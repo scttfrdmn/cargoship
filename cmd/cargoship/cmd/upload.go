@@ -368,6 +368,9 @@ Examples:
 			if err != nil {
 				return err
 			}
+			hotDays, _ := cmd.Flags().GetInt("tier-hot-days")
+			coldDays, _ := cmd.Flags().GetInt("tier-cold-days")
+			archiveDays, _ := cmd.Flags().GetInt("tier-archive-days")
 			tierStrategy, _ := cmd.Flags().GetString("tier-strategy") // Issue #164
 			if tierStrategy != "youngest-file" && tierStrategy != "tier-aware" {
 				return fmt.Errorf("%w: invalid --tier-strategy %q (must be 'youngest-file' or 'tier-aware')", ErrUsage, tierStrategy)
@@ -444,16 +447,6 @@ Examples:
 			// that request; the manifest, KMS and cost records use the bucket's.
 			region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
-			// Optional access-control posture preflight (#529): report whether
-			// the target bucket is exposed before writing to it, and (with
-			// --fail-on) abort if the posture is too weak.
-			if checkAccess, _ := cmd.Flags().GetBool("check-access"); checkAccess {
-				failOn, _ := cmd.Flags().GetString("fail-on")
-				if err := runAccessPreflight(ctx, s3Client, region, "", kmsKeyID, bucket, prefix, failOn); err != nil {
-					return err
-				}
-			}
-
 			// The directory read: the source itself, or the one its link points
 			// to (#1359). The manifest records it as source_path, and the link
 			// as source_link.
@@ -488,47 +481,40 @@ Examples:
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if detectedState != nil && !detectedState.IsComplete() {
-					resumeThis := false
-					switch {
-					case resumeFlag:
-						resumeThis = true // explicit --resume: no prompt
-					case resume.ShouldPromptForResume(detectedState):
-						resumeThis = promptForResume(detectedState)
-					}
-					if resumeThis {
-						// #1624 review round 3: security.require_encryption, against
-						// the key the resume takes. First, since only a new upload
-						// can take a key the upload started without.
-						if aerr := requireStartedEncryption(settings, detectedState, "upload",
-							"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); aerr != nil {
-							return aerr
-						}
-						// #913, #1527: resume with the encryption the upload started with.
-						var aerr error
-						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, encryptionFlags{
+					// #1628 review: with --resume, what a resume keeps is settled
+					// before anything else. In a terminal the prompt comes first,
+					// so a "no" starts a new upload whatever the flags, and a "yes"
+					// the flags can't resume is refused, saying a "no" starts fresh.
+					asked := resumeAsked{
+						encryption: encryptionFlags{
 							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
 							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
 							configKeyID: settings.KMSKeyID,
-						})
+						},
+						storageClass: storageClass, autoTier: autoTier,
+						tiers: tierSettings{hotDays: hotDays, coldDays: coldDays, archiveDays: archiveDays,
+							max: tierMax, strategy: tierStrategy},
+						changed:      cmd.Flags().Changed,
+						directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
+						chunkFlags: chunkFlags, shardCount: shardCount,
+						incremental: incrementalMode, prev: prevLoaded,
+					}
+					shouldPrompt := resume.ShouldPromptForResume(detectedState)
+					resumeThis := resumeFlag // explicit --resume: no prompt
+					if !resumeFlag && shouldPrompt {
+						resumeThis = promptForResume(detectedState)
+					}
+					if resumeThis {
+						kept, aerr := settleResume(settings, detectedState, asked, !resumeFlag)
 						if aerr != nil {
 							return aerr
 						}
-						// #1282: and in the transfer mode it started in.
-						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
-							return aerr
-						}
-						if resumeMode == resume.TransferModeDirect && len(chunkFlags) > 0 { // #1461
-							return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-								"resume it without them, or use --force-restart to start a new upload",
-								ErrUsage, detectedState.UploadID, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
-						}
-						// #1439: and over the shards it started with.
-						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
-							return aerr
-						}
-						// #1623: and as the version it started as.
-						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
-							return aerr
+						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
+						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
+						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
+						resumeMode, shardCount = kept.mode, kept.shardCount
+						if !autoTier {
+							jsonRes.StorageClass = storageClass
 						}
 						// #1625 review round 3: a completed upload is refused before
 						// anything judges it as an interrupted one (resumeChecks, and
@@ -538,7 +524,7 @@ Examples:
 						}
 						resumeUploadID, resumed = detectedState.UploadID, detectedState
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
-					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
+					} else if !resumeFlag && shouldPrompt {
 						fmt.Println("Starting fresh upload...")
 					}
 				}
@@ -562,6 +548,17 @@ Examples:
 			role := parentRole{}
 			if resumed != nil {
 				role = parentRole{resumed: resumeUploadID, cycle: cycleOf(resumed), again: "run the same command with --resume again"}
+			}
+
+			// Optional access-control posture preflight (#529): report whether
+			// the target bucket is exposed before writing to it, and (with
+			// --fail-on) abort if the posture is too weak. #1628 review: after the
+			// resume is decided, so it checks the key the upload is resumed with.
+			if checkAccess, _ := cmd.Flags().GetBool("check-access"); checkAccess {
+				failOn, _ := cmd.Flags().GetString("fail-on")
+				if err := runAccessPreflight(ctx, s3Client, region, "", kmsKeyID, bucket, prefix, failOn); err != nil {
+					return err
+				}
 			}
 
 			// Issue #106: Auto-detect optimal shard count if not specified
@@ -705,11 +702,8 @@ Examples:
 			// Issue #32: Build TierSelector if --auto-tier is enabled
 			var tierSelector *pipeline.StorageTierSelector
 			if autoTier {
-				hotDays, _ := cmd.Flags().GetInt("tier-hot-days")
-				coldDays, _ := cmd.Flags().GetInt("tier-cold-days")
-				archiveDays, _ := cmd.Flags().GetInt("tier-archive-days")
-
-				// Issue #168: tierMax, the --tier-max cap, was checked above.
+				// Issue #168: tierMax, the --tier-max cap, was checked above. A
+				// resume tiers by the thresholds the upload started with (#1628).
 				tierSelector = &pipeline.StorageTierSelector{
 					Enabled:         true,
 					DefaultClass:    types.StorageClassStandard,
@@ -1573,6 +1567,162 @@ Examples:
 	return cmd
 }
 
+// resumeStorageClass returns the storage class a resume of state stores the
+// rest of its upload in (#1628): the one the upload started with, as
+// `cargoship resume` uses, whatever --storage-class defaults to now.
+// storageClass is the class the flags and the config file give, classSet
+// whether --storage-class was passed, and autoTier --auto-tier. A
+// --storage-class that names another class exits 2, and so does a resume
+// that turns --auto-tier on or off: each would store the rest of the upload
+// in classes the chunks already stored aren't in. A state saved before the
+// settings were recorded (#1011) says nothing of --auto-tier, but an
+// --auto-tier upload recorded STANDARD, the flag's default, so one in another
+// class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
+func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
+	const restart = "or use --force-restart to start a new upload"
+	if state.Settings == nil && autoTier && state.StorageClass != "" &&
+		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
+		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which would store the rest "+
+			"of it in other classes; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
+	}
+	if state.Settings != nil {
+		switch tiered := state.Settings.Tier != nil; {
+		case tiered && !autoTier:
+			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class; "+
+				"resume it with --auto-tier, which tiers by the --tier-* settings it started with, or with `cargoship resume %s`, %s",
+				ErrUsage, state.UploadID, state.UploadID, restart)
+		case !tiered && autoTier:
+			started := state.StorageClass
+			if started == "" {
+				started = string(cargoconfig.StorageClassStandard)
+			}
+			return "", fmt.Errorf("%w: upload %s was started without --auto-tier, and stores its chunks in %s; "+
+				"resume it without --auto-tier, %s", ErrUsage, state.UploadID, started, restart)
+		}
+	}
+	if autoTier || state.StorageClass == "" {
+		return storageClass, nil
+	}
+	if classSet && !strings.EqualFold(storageClass, state.StorageClass) {
+		return "", fmt.Errorf("%w: upload %s was started with --storage-class %s, and --storage-class is %s; "+
+			"resume it without --storage-class, or with %s, %s",
+			ErrUsage, state.UploadID, state.StorageClass, storageClass, state.StorageClass, restart)
+	}
+	return state.StorageClass, nil
+}
+
+// tierSettings are the --tier-* settings an --auto-tier upload tiers by.
+type tierSettings struct {
+	hotDays, coldDays, archiveDays int
+	max                            types.StorageClass // "" is no cap
+	strategy                       string             // --tier-strategy
+}
+
+// resumeTierSettings returns the --tier-* settings an --auto-tier resume of
+// state tiers the rest of its upload by (#1628): the ones the upload started
+// with, as `cargoship resume` uses, whatever the flags default to now. tiers
+// are the flags' values, and changed reports whether a flag was passed. A
+// passed flag with another value exits 2: the rest of the upload would be
+// tiered, or chunked, unlike the chunks already stored. A state that records
+// no tier selector keeps tiers: an upload started without --auto-tier, which
+// resumeStorageClass refuses, or one saved before the settings were recorded
+// (#1011), which says nothing of them.
+func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool) (tierSettings, error) {
+	if state.Settings == nil || state.Settings.Tier == nil {
+		return tiers, nil
+	}
+	t := state.Settings.Tier
+	started := tierSettings{hotDays: t.HotDays, coldDays: t.ColdDays, archiveDays: t.ArchiveDays,
+		max: types.StorageClass(t.MaxTier), strategy: state.Settings.TierChunkingStrategy}
+	if started.strategy != "tier-aware" {
+		started.strategy = "youngest-file" // the pipeline reads anything else, "" too, as youngest-file
+	}
+	for _, f := range []struct{ flag, was, is string }{
+		{"tier-hot-days", fmt.Sprint(started.hotDays), fmt.Sprint(tiers.hotDays)},
+		{"tier-cold-days", fmt.Sprint(started.coldDays), fmt.Sprint(tiers.coldDays)},
+		{"tier-archive-days", fmt.Sprint(started.archiveDays), fmt.Sprint(tiers.archiveDays)},
+		{"tier-max", string(started.max), string(tiers.max)},
+		{"tier-strategy", started.strategy, tiers.strategy},
+	} {
+		if !changed(f.flag) || f.was == f.is {
+			continue
+		}
+		was, is, keep := "with --"+f.flag+" "+f.was, f.is, ", or with "+f.was
+		if f.was == "" {
+			was, keep = "without --"+f.flag, ""
+		}
+		if is == "" {
+			is = "empty"
+		}
+		return tierSettings{}, fmt.Errorf("%w: upload %s was started %s, and --%s is %s; resume it without --%s%s, "+
+			"or use --force-restart to start a new upload", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep)
+	}
+	return started, nil
+}
+
+// resumeAsked is what the flags of an `upload --resume` ask for.
+type resumeAsked struct {
+	encryption   encryptionFlags
+	storageClass string // --storage-class, or the config file's default
+	autoTier     bool
+	tiers        tierSettings
+	changed      func(flag string) bool // whether the flag was passed
+	// directUpload, forceDirectUpload and noDirectUpload are --direct-upload,
+	// --force-direct-upload and --direct-upload=false.
+	directUpload, forceDirectUpload, noDirectUpload bool
+	chunkFlags                                      []string           // the chunk-shaping flags passed
+	shardCount                                      int                // --shard-count, 0 for automatic
+	incremental                                     bool               // --incremental
+	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
+}
+
+// resumeKept is what a resume keeps from the upload it continues.
+type resumeKept struct {
+	kmsKeyID        string
+	encryptManifest bool
+	storageClass    string
+	tiers           tierSettings
+	mode            string // the transfer mode, "" when the state records none
+	shardCount      int
+}
+
+// keptOnResume returns what a resume of state keeps from the upload it
+// continues, asked being its flags: the encryption (#913, #1527), the storage
+// class and --tier-* settings (#1628), the transfer mode (#1282), the shard
+// count (#1439) and the version (#1623) the upload started with. Flags that
+// ask for others exit 2. upload settles this once the resume is decided: with
+// --resume before anything else, and in a terminal after a "yes", so a "no"
+// starts a new upload whatever the flags (#1628 review).
+func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, error) {
+	var k resumeKept
+	var err error
+	if k.kmsKeyID, k.encryptManifest, err = resumeEncryption(state, asked.encryption); err != nil {
+		return resumeKept{}, err
+	}
+	if k.storageClass, err = resumeStorageClass(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier); err != nil {
+		return resumeKept{}, err
+	}
+	if k.tiers, err = resumeTierSettings(state, asked.tiers, asked.changed); err != nil {
+		return resumeKept{}, err
+	}
+	if k.mode, err = resumeTransferMode(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload); err != nil {
+		return resumeKept{}, err
+	}
+	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461
+		return resumeKept{}, fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
+			"resume it without them, or use --force-restart to start a new upload",
+			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags))
+	}
+	if k.shardCount, err = resumeShardCount(state, asked.shardCount); err != nil {
+		return resumeKept{}, err
+	}
+	// #1623: and as the version it started as.
+	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
+		return resumeKept{}, err
+	}
+	return k, nil
+}
+
 // transporterS3Config is the S3 config the --transporter is built with. It
 // carries --storage-class as the transporter's default class (#1000: it was
 // omitted, so every chunk on the default staging path was stored STANDARD while
@@ -1717,11 +1867,17 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, allow
 	return nil
 }
 
-// loadPrevManifest reads --prev-manifest's file.
+// loadPrevManifest reads --prev-manifest's file. One that records no upload
+// ID is no upload's manifest, so no version can build on it: a usage error
+// that says so (#1628 review), not a resume refused as building on "upload ".
 func loadPrevManifest(path string) (*manifest.Manifest, error) {
 	prev, err := manifest.LoadManifestFromFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load previous manifest: %w", err)
+	}
+	if prev.UploadID == "" {
+		return nil, fmt.Errorf("%w: --prev-manifest %s records no upload ID, so it isn't an upload's manifest and no "+
+			"version can build on it; pass the manifest of the upload to build on", ErrUsage, path)
 	}
 	return prev, nil
 }
@@ -2919,18 +3075,21 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 // again, so what it stored is no version's. It exited 0 as "No changes" and
 // left the upload's objects and resume state behind, so every later run found
 // it again. Its state is removed; its objects are named for `cargoship
-// delete`.
+// delete`, which refuses an upload that stored something too recently to be
+// told from a running one, so the message says how long to wait (#1628
+// review).
 func nothingToResume(bucket, prefix, uploadID, prevUploadID string) error {
 	root := fmt.Sprintf("s3://%s/%s%s", bucket, manifest.UploadsPrefix(prefix), uploadID)
 	what := fmt.Sprintf("upload %s, the upload this run resumes, has nothing left to upload: nothing has changed since "+
 		"upload %s, the version it builds on, so the files it was uploading are as they were. It isn't recorded as a "+
 		"version", uploadID, prevUploadID)
+	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
+		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
+		"be running", root, int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))
 	if err := resume.DeleteState(uploadID); err != nil {
-		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. Delete what it stored with `cargoship delete %s`",
-			what, err, root)
+		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. %s", what, err, del)
 	}
-	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. Delete what it stored with "+
-		"`cargoship delete %s`", what, root)
+	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. %s", what, del)
 }
 
 // autoTierMayArchive reports whether --auto-tier, as configured by sel, can store
