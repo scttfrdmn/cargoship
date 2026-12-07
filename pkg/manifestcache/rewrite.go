@@ -27,6 +27,14 @@ type Rewrite struct {
 	// Objects are the data objects stored under the version's roots then,
 	// sorted.
 	Objects []string `json:"objects"`
+	// Files is how many stored files the dataset as cached read from under
+	// the version's roots when every one of Objects held one of them, and 0
+	// when that isn't known (#1801). It is known when the version was
+	// recorded as the one the cycle built on: the dataset as of a version
+	// reads every file the version stores. While the dataset still reads as
+	// many, no object of Objects holds only files it no longer reads, so a
+	// prune that removes the version's manifest keeps every one of them.
+	Files int `json:"files,omitempty"`
 }
 
 // rewritesFile is a source's Rewrites as stored.
