@@ -319,12 +319,12 @@ func TestAccrualLedger_Validate(t *testing.T) {
 		{"accrual from after what its digest settled", func(l *AccrualLedger) { l.Entries[0].AccrueFrom = day(2027, 4, 1) }, "settled"},
 		{"dropped ids out of order", func(l *AccrualLedger) {
 			d := l.Digests["p"]
-			d.Dropped = []string{"e2", "a"}
+			d.Dropped = []AccrualDropped{{ID: "e2"}, {ID: "a"}}
 			l.Digests["p"] = d
 		}, "sorted"},
 		{"a dropped id twice", func(l *AccrualLedger) {
 			d := l.Digests["p"]
-			d.Dropped = []string{"e2", "e2"}
+			d.Dropped = []AccrualDropped{{ID: "e2"}, {ID: "e2"}}
 			l.Digests["p"] = d
 		}, "sorted"},
 		{"an entry that can't be priced", func(l *AccrualLedger) { l.Entries[0].Rate.List = 0 }, "storage rate"},
@@ -333,6 +333,30 @@ func TestAccrualLedger_Validate(t *testing.T) {
 			d.Days = map[string]AccrualCost{"someday": {}}
 			l.Digests["q"] = d
 		}, "day"},
+	}
+	carried := AccrualSeen{Records: 2, Bytes: 2 * gib, First: day(2026, 1, 1), Last: day(2026, 1, 2)}
+	for name, bad := range map[string]func(*AccrualSeen){
+		"a negative count":          func(s *AccrualSeen) { s.Records = -1 },
+		"negative bytes":            func(s *AccrualSeen) { s.Bytes = -1 },
+		"records with no first":     func(s *AccrualSeen) { s.First = time.Time{} },
+		"a last before their first": func(s *AccrualSeen) { s.Last = s.First.Add(-time.Hour) },
+	} {
+		for field, set := range map[string]func(*AccrualDigest, AccrualSeen){
+			"carried totals": func(d *AccrualDigest, s AccrualSeen) { d.Carried = s },
+			"most carried":   func(d *AccrualDigest, s AccrualSeen) { d.Carried, d.CarriedPeak = carried, s },
+		} {
+			s := carried
+			bad(&s)
+			tests = append(tests, struct {
+				name   string
+				mutate func(*AccrualLedger)
+				want   string
+			}{field + ": " + name, func(l *AccrualLedger) {
+				d := l.Digests["q"]
+				set(&d, s)
+				l.Digests["q"] = d
+			}, field})
+		}
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

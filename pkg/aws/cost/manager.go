@@ -53,6 +53,10 @@ type Manager struct {
 	// every load: at construction and at each Reload (#1441).
 	fileBudgets map[string]config.ProjectBudget
 	fileGlobal  *config.GlobalBudget
+
+	// accrual is the accrual ledger (#1472) beside the store, with every
+	// legacy record adopted. Nothing enforces it yet (#1475).
+	accrual *accrualBook
 }
 
 // BudgetTracker tracks budget usage and alerts
@@ -240,6 +244,12 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// A store that cannot be read is fatal (#1031): continuing with an empty state
 	// would silently stop enforcing every budget, and the next save would replace
 	// the store with that empty state.
+	//
+	// #1472: the accrual ledger beside the store is read first, and every legacy
+	// record adopted into it: a record another writer trimmed between the reads
+	// is then one that left, never one adopted again (accrualBook).
+	book := &accrualBook{store: accrualStoreFor(store), pricer: pricingMgr.accrualPricer(), lookup: pricingMgr.liveStoragePrice}
+	accrual, accrualErr := book.read()
 	state, _, err := store.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load budgets: %w", err)
@@ -303,7 +313,29 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// Budgets that came from the config file are part of the baseline, so they
 	// are not copied into the store unless this process changes them.
 	m.baseline = fingerprintLedger(m.currentState())
+	// One it can't read is warned of, and the legacy store carries on.
+	book.logger = m.logger
+	book.readLegacy = func() (LedgerState, Token, error) { return m.store.Load() }
+	book.loadFrom(accrual, accrualErr, state)
+	m.accrual = book
 	return m, nil
+}
+
+// AccrualLedger is the accrual ledger (#1444, #1472) as this Manager holds
+// it: the store's, with the entries of the uploads this process recorded and
+// every legacy record in the store adopted. It is a copy. Nothing enforces it
+// yet: every limit is checked on the legacy ledger (#1475).
+func (m *Manager) AccrualLedger() AccrualLedger {
+	return m.accrualBook().ledger()
+}
+
+// accrualBook is m's accrual ledger, an empty one with no store if m has
+// none.
+func (m *Manager) accrualBook() *accrualBook {
+	if m.accrual == nil {
+		m.accrual = &accrualBook{pricer: m.pricingMgr.accrualPricer(), logger: m.logger}
+	}
+	return m.accrual
 }
 
 // currentState is this process's in-memory view in store shape: project
@@ -335,24 +367,66 @@ func (m *Manager) currentState() LedgerState {
 // The save had read the store anyway. It doesn't adopt the alert config
 // (adopt says why); Reload does.
 func (m *Manager) saveState() error {
+	_, err := m.saveLedger()
+	return err
+}
+
+// saveLedger is saveState, returning the store's ledger as the save wrote
+// it, or nil when there was nothing to write.
+func (m *Manager) saveLedger() (*LedgerState, error) {
 	if m.store == nil {
 		m.store = localStore{}
 	}
 	if m.baseline.budgets == nil {
 		m.baseline = fingerprintLedger(LedgerState{})
 	}
-	cur := m.currentState()
-	d := diffLedger(m.baseline, cur)
+	d := diffLedger(m.baseline, m.currentState())
 	if d.empty() {
-		return nil
+		return nil, nil
 	}
 	d.maxRecords = m.ledgerCap
 	var saved LedgerState
 	if err := saveMerged(savingStore{BudgetStore: m.store, saved: &saved}, d, m.saveWait); err != nil {
-		return err
+		return nil, err
 	}
 	m.adopt(m.withFileBudgets(saved))
+	m.accrualBook().refresh(saved)
+	return &saved, nil
+}
+
+// saveRecorded saves the ledger with the records this process recorded,
+// then their accrual entries (#1444 §2.4's write order): an entry is saved
+// only once its record is. The accrual ledger is read before the records'
+// save, and the entries' first save attempt adopts what that save wrote,
+// which it read from the store after (accrualBook.save), so it reads the
+// store no further. An accrual save that fails is warned of, not returned:
+// nothing enforces the accrual ledger yet (#1475), the records are saved,
+// and a later load adopts them. ctx is the command's: the save's adoption
+// asks the Price List under it.
+func (m *Manager) saveRecorded(ctx context.Context) error {
+	book := m.accrualBook()
+	first, readErr := book.read()
+	saved, err := m.saveLedger()
+	if err != nil {
+		return err
+	}
+	book.wait = m.saveWait
+	_ = book.save(ctx, first, readErr, saved) // warned of
 	return nil
+}
+
+// recordAccrual keeps the accrual entries of the records an upload recorded,
+// for saveRecorded to save after them.
+func (m *Manager) recordAccrual(priced []pricedRecord) {
+	for _, p := range priced {
+		e, err := recordedEntry(p.record, p.estimate)
+		if err != nil {
+			m.logger.Warn("budget store: an upload's accrual entry can't be priced from its estimate; a later load adopts its record instead",
+				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
+			continue
+		}
+		m.accrualBook().record(e)
+	}
 }
 
 // savingStore is a BudgetStore that keeps the last state it saved in *saved.
@@ -419,6 +493,8 @@ func (m *Manager) Reload() error {
 	if m.store == nil {
 		m.store = localStore{}
 	}
+	book := m.accrualBook()
+	accrual, accrualErr := book.read() // before the store: adoptLegacy's precondition
 	fresh, _, err := m.store.Load()
 	if err != nil {
 		return fmt.Errorf("reload budgets: %w", err)
@@ -438,6 +514,7 @@ func (m *Manager) Reload() error {
 	m.reporter.SeedCarried(state.Carried)
 	m.adoptAlertConfig(state.AlertConfig)
 	m.baseline = fingerprintLedger(view)
+	book.loadFrom(accrual, accrualErr, state) // one it can't read is warned of
 	return nil
 }
 
@@ -485,8 +562,8 @@ func (m *Manager) rebuiltNotifier(config *BudgetAlertConfig) *BudgetAlertNotifie
 // persistLedger is the best-effort variant of saveState used on the
 // operation-recording path: a storage failure is logged, not returned, so it
 // can't fail an operation whose work already completed (#246).
-func (m *Manager) persistLedger() {
-	if err := m.saveState(); err != nil {
+func (m *Manager) persistLedger(ctx context.Context) {
+	if err := m.saveRecorded(ctx); err != nil {
 		m.logger.Warn("failed to persist budget ledger", "error", err)
 	}
 }
@@ -604,14 +681,16 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 	}
 
 	// Both checks passed, record cost with reporter
-	err = m.reporter.RecordArchivalCost(ctx, fileName, sizeBytes, objects, storageClass, region, jobID, projectID, tags)
+	priced, err := m.reporter.recordArchivalCosts(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}},
+		region, jobID, projectID, tags)
 	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
+	m.recordAccrual(priced)
 
 	// Persist the recorded ledger so `budget status` reflects this upload across
 	// process restarts (#246). Best-effort.
-	m.persistLedger()
+	m.persistLedger(ctx)
 
 	// Update legacy budget tracking (for backward compatibility)
 	if estimate != nil {
@@ -654,10 +733,12 @@ func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, si
 // caller measured it, and on its raw SizeBytes otherwise (#1702); the volume
 // quota counts SizeBytes either way. It returns RecordCompletedUpload's errors.
 func (m *Manager) RecordCompletedUploadByClass(ctx context.Context, fileName string, usage []ClassUsage, region string, jobID string, projectID string, tags map[string]string) error {
-	if err := m.reporter.RecordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags); err != nil {
+	priced, err := m.reporter.recordArchivalCosts(ctx, fileName, usage, region, jobID, projectID, tags)
+	if err != nil {
 		return fmt.Errorf("failed to record cost: %w", err)
 	}
-	saveErr := m.saveState()
+	m.recordAccrual(priced)
+	saveErr := m.saveRecorded(ctx)
 	if err := m.checkAndSendBudgetAlerts(ctx, projectID); err != nil {
 		m.logger.Error("Failed to check budget alerts", "error", err)
 	}

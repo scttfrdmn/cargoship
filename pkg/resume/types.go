@@ -92,9 +92,9 @@ type UploadSettings struct {
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
 	// Cycle is the command whose cycle the upload is (#1625 review):
 	// CycleSync for `cargoship sync`, CycleGhostship for a `cargoship
-	// ghostship run` agent's, "" for an upload. A cycle saves no snapshot of
-	// the version it builds on, and the way on from a resume that can't
-	// complete is the command's next cycle: an `upload --incremental` records
+	// ghostship run` agent's, "" for an upload. A cycle saves its snapshot of
+	// the version it builds on as an upload does (#1773). The way on from a
+	// resume that can't complete is the command's next cycle: an `upload --incremental` records
 	// none of the files the cycle found deleted.
 	Cycle string `json:"cycle,omitempty"`
 

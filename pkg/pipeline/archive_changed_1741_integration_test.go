@@ -77,11 +77,13 @@ func TestUpload_FileChangedBetweenScanAndReadRestoresAndVerifies(t *testing.T) {
 			RequireChunkedUpload(cfg)
 			p, err := NewPipeline(cfg)
 			require.NoError(t, err)
+			// The walk's goroutine calls this, so it reports with assert:
+			// require's FailNow must run on the test's goroutine (#1834).
 			p.scanVisited = func(path string) {
 				name := filepath.Base(path)
 				if (name == "a.dat" || name == "b.dat") && !changed[name] {
 					changed[name] = true
-					require.NoError(t, os.WriteFile(path, want[name], 0o600))
+					assert.NoError(t, os.WriteFile(path, want[name], 0o600))
 				}
 			}
 			result, err := p.Run(ctx, src)
@@ -124,7 +126,9 @@ func TestUpload_FileChangedBetweenScanAndReadRestoresAndVerifies(t *testing.T) {
 			v := manifest.NewDeepVerifier(m, client).SetBucket(bucket).SetPrefix(cfg.S3Prefix)
 			chunks, err := v.VerifyChunks(ctx)
 			require.NoError(t, err)
-			assert.True(t, chunks.NotApplicable() || chunks.Passed(), "chunks: %+v", chunks)
+			// RequireChunkedUpload: the files are in chunks, so the chunk check
+			// applies, and a run that stored none fails it (#1834).
+			assert.True(t, chunks.Passed(), "chunks: %+v", chunks)
 			files, err := v.VerifyFiles(ctx)
 			require.NoError(t, err)
 			assert.True(t, files.Passed(), "files: %+v", files)

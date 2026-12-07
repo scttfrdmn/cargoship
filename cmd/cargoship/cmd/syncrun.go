@@ -362,7 +362,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
 	}
+	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
+	// interrupted cycle compares the version it builds on with how the cycle
+	// found it. What couldn't be saved or removed goes to the heartbeat.
+	var snapNote strings.Builder
+	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent)
 	result, err := pipe.Run(ctx, p.sourcePath)
+	dropSnapshot()
+	parentWarning = joinWarnings(parentWarning, strings.TrimSpace(strings.TrimPrefix(snapNote.String(), "⚠️  ")))
 	if err != nil {
 		return nil, fmt.Errorf("sync run: %w", err)
 	}

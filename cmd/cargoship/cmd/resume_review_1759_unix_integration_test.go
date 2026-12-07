@@ -119,15 +119,15 @@ var cycleKinds1759 = []struct {
 }{
 	{"cargoship sync", func(cfg *pipeline.PipelineConfig) {
 		cfg.SyncCycle, cfg.DeletedPaths = newSyncPipelineConfig(syncPipelineParams{}).SyncCycle, nil
-	}, "was started by `cargoship sync`, which saves no snapshot of the version it builds on",
+	}, "started by `cargoship sync`, records no snapshot of the version it builds on",
 		"Run the same `cargoship sync` again", "ghostship"},
 	{"a ghostship agent", func(cfg *pipeline.PipelineConfig) {
 		g := newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{}, nil, "", "", nil, "", 0))
 		cfg.SyncCycle, cfg.DeletedPaths = g.SyncCycle, nil
-	}, "was started by a `cargoship ghostship run` cycle, which saves no snapshot of the version it builds on",
+	}, "started by a `cargoship ghostship run` cycle, records no snapshot of the version it builds on",
 		"`cargoship ghostship run`", "Run the same `cargoship sync` again"},
 	{"saved before the cycle was recorded", nil,
-		"was started by `cargoship sync` or a `cargoship ghostship run` cycle, which saves no snapshot of the version it builds on",
+		"started by `cargoship sync` or a `cargoship ghostship run` cycle, records no snapshot of the version it builds on",
 		"`cargoship ghostship run`", ""},
 }
 
@@ -225,7 +225,7 @@ func TestUploadResume_RefusesATakenVersionNumber(t *testing.T) {
 	assert.ErrorContains(t, err, taken)
 	assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 	assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
-	assert.False(t, resume.StateExists(u.id), "it can't be resumed, so the local state is removed")
+	assert.True(t, resume.StateExists(u.id), "#1795 review round 2: a refusal before anything is written keeps the local state")
 }
 
 // TestUploadResume_ChecksTheVersionNumberAgainBeforeTheManifest: another

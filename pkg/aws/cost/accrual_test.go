@@ -377,6 +377,17 @@ func TestAccrualEntry_Validate(t *testing.T) {
 		{"a close with negative counts", func(e *AccrualEntry) { e.Closes[0].RemainingBytes = -1 }, "close"},
 		{"a close with no reason", func(e *AccrualEntry) { e.Closes[0].Reason = "" }, "close"},
 		{"a partial close that lists nothing", func(e *AccrualEntry) { e.Closes[0].Whole = false }, "lists nothing"},
+		{"settled from, on a close not settled", func(e *AccrualEntry) { e.Closes[0].SettledFrom = day(2027, 1, 1) }, "isn't settled"},
+		{"settled from its settled accrual's end", func(e *AccrualEntry) {
+			e.AccrueFrom, e.Closes[0].Settled, e.Closes[0].SettledFrom = day(2027, 3, 1), true, day(2027, 3, 1)
+		}, "settled from"},
+		{"settled from before its start", func(e *AccrualEntry) {
+			e.AccrueFrom, e.Closes[0].Settled, e.Closes[0].SettledFrom = day(2027, 3, 1), true, day(2026, 12, 1)
+		}, "settled from"},
+		{"an unknown left", func(e *AccrualEntry) { e.Left = "lost" }, "unknown left"},
+		{"left on an entry with no record", func(e *AccrualEntry) {
+			e.Origin, e.UploadID, e.Left = AccrualCarried, CarriedForwardKey, AccrualLeftCarried
+		}, "has no record"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -550,7 +561,8 @@ func TestAccrualLedger_Settle(t *testing.T) {
 	p, q := settled.Digests["p"], settled.Digests["q"]
 	assert.Equal(t, boundary, p.SettledThrough)
 	assert.Equal(t, boundary, q.SettledThrough)
-	assert.Equal(t, []string{"e2"}, p.Dropped, "a dropped entry is remembered, so it isn't adopted again")
+	require.Len(t, p.Dropped, 1, "a dropped entry is remembered, so it isn't adopted again")
+	assert.Equal(t, "e2", p.Dropped[0].ID)
 	assert.Empty(t, q.Dropped)
 	assert.Positive(t, p.Days["2027-02-05"].EarlyDeletion.ListCost, "the early deletion is in the digest, on its day")
 	require.NoError(t, p.Validate())
