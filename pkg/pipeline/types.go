@@ -461,6 +461,9 @@ type PipelineConfig struct {
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
+	// directKept is set by KeepDirectUpload: the version an incremental
+	// builds on stores each file as its own object, so this one does too.
+	directKept bool
 
 	// Partial manifest saving (Issue #157: Resume capability)
 	EnablePartialManifest       bool          // Enable periodic manifest saves (default: true for real S3)

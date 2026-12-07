@@ -45,18 +45,3 @@ func TestPipelineConfig(t *testing.T) {
 		})
 	}
 }
-
-// TestPipelineConfig_PackChunks pins #1647: PackChunks turns automatic
-// direct mode off, as pipeline.DisableAutoDirectUpload does, and without it
-// the default stays.
-func TestPipelineConfig_PackChunks(t *testing.T) {
-	m := NewMigrator(&MigratorConfig{})
-	dest := &S3Location{Bucket: "b", Key: "dataset"}
-	packed := m.pipelineConfig(&MigrateRequest{ShardCount: 4, PackChunks: true}, dest, "/src")
-	want := pipeline.DefaultUploadConfig()
-	pipeline.DisableAutoDirectUpload(want)
-	assert.Equal(t, want.DirectUploadMaxFiles, packed.DirectUploadMaxFiles)
-
-	auto := m.pipelineConfig(&MigrateRequest{ShardCount: 4}, dest, "/src")
-	assert.Equal(t, pipeline.DefaultUploadConfig().DirectUploadMaxFiles, auto.DirectUploadMaxFiles)
-}

@@ -289,14 +289,19 @@ cargoship dataset prune s3://my-bucket/backups/ --dataset-id <id> --keep-last 5
 It doesn't yet handle two kinds of dataset, and refuses them rather than risk
 them:
 
-- **Mixed chains.** Each sync decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
+- **Mixed chains.** A full version decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
   and chunks from the size of the whole source tree, and since v0.52.0 packs
-  into chunks when `--shard-count`, `--shard-strategy` or `--compression-level`
-  is set. A dataset that starts small
-  (direct versions) and later grows past the thresholds (chunked versions), or the
-  reverse, mixes the two, and then `prune` refuses it. So does setting one of
-  those flags on some syncs of a small tree and not on others. The data stays fully
-  restorable. A version that only records deletions stores neither, so it
+  into chunks when `--shard-count`, `--shard-strategy` or a
+  `--compression-level` other than `0` is set. Since v0.52.0 an incremental
+  keeps its dataset's mode, so a dataset's mode changes only at a full version.
+  Before, each sync decided afresh, so a dataset that started small (direct
+  versions) and later grew past the thresholds (chunked versions), or the
+  reverse, mixed the two. A dataset with both kinds of version is mixed, and
+  then `prune` refuses it, even when the versions it would keep start at a full
+  version ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)). So if
+  your versions are direct and you prune, a chunk-only flag mixes the dataset at
+  its next full version: leave the flag off, or don't prune until #1817 lands.
+  The data stays fully restorable. A version that only records deletions stores neither, so it
   doesn't make a chain mixed. Before v0.51.0 it counted as direct, and `prune`
   refused every chunked dataset that had one.
 - **Encrypted manifests** (`--encrypt-manifest`).

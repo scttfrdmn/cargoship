@@ -23,7 +23,14 @@ datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
 when some versions were stored as direct uploads and others packed into chunks:
 the mode follows the whole source tree's file count and size at each version,
 and --direct-upload, --force-direct-upload and --encrypt-manifest
-(https://github.com/scttfrdmn/cargoship/issues/1269).
+(https://github.com/scttfrdmn/cargoship/issues/1269). A flag that only shapes
+chunks (--shard-count, --shard-strategy, a --compression-level other than 0,
+--enable-dedup, --frame-size) packs a small tree into chunks too: in upload
+since v0.51.0, and in a full version of sync or ghostship run since v0.52.0.
+Since v0.52.0 an incremental of sync or ghostship run keeps its dataset's mode,
+so a dataset's mode changes only at a full version. Refusing only a mixed chain
+that prune must compact is tracked in
+https://github.com/scttfrdmn/cargoship/issues/1817.
 
 A kept version whose chain's versions were uploaded from different source
 directories (an upload --incremental --prev-manifest of a parent from another

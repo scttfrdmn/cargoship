@@ -106,6 +106,47 @@ func chunkFlagsNotice(flags []string) string {
 		strings.Join(flags, ", "), shapesVerb(flags))
 }
 
+// chunkFlagsDeferredNotice is the line a writer prints when chunk-only flags
+// are set on an incremental of a dataset whose versions store each file as
+// its own object (#1798 review round 1). The incremental keeps that, so the
+// flags apply from the dataset's next full version; how says how to make
+// one, or is empty.
+func chunkFlagsDeferredNotice(flags []string, how string) string {
+	list := strings.Join(flags, ", ")
+	applies := "applies"
+	if len(flags) > 1 {
+		applies = "apply"
+	}
+	return fmt.Sprintf("📦 %s %s chunks, but this dataset's versions store each file as its own object, and an "+
+		"incremental keeps its dataset's transfer mode: %s %s from the next full version%s\n",
+		list, shapesVerb(flags), list, applies, how)
+}
+
+// chunkFlagsFleetNotice is chunkFlagsNotice for ghostship run, printed before
+// any cycle, so before it knows how each dataset stores its files. An
+// incremental of a dataset whose versions are direct objects keeps that
+// (#1798 review round 1), and its cycle logs that the flags apply later.
+func chunkFlagsFleetNotice(flags []string) string {
+	return strings.TrimSuffix(chunkFlagsNotice(flags), "\n") +
+		". A dataset whose versions are direct objects keeps that until its next full version\n"
+}
+
+// chunkFlagsSet returns the chunkShapingFlags set on cmd's command line, as
+// --name. --compression-level 0 is the default, content-aware selection per
+// chunk, so it asks for nothing and is left out (#1798 review round 1).
+func chunkFlagsSet(cmd *cobra.Command) []string {
+	var set []string
+	for _, f := range changedFlags(cmd, chunkShapingFlags...) {
+		if f == "--compression-level" {
+			if level, err := cmd.Flags().GetInt("compression-level"); err == nil && level == 0 {
+				continue
+			}
+		}
+		set = append(set, f)
+	}
+	return set
+}
+
 // shapesVerb is "shapes" or "shape", to agree with a list of flags.
 func shapesVerb(flags []string) string {
 	if len(flags) == 1 {

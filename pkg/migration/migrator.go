@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -188,6 +189,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.FilesUploaded = uploadResult.FilesUploaded
 	result.BytesUploaded = uploadResult.BytesUploaded
 	result.ShardsCreated = uploadResult.ShardsCreated
+	result.ShardIDs = uploadResult.ShardIDs
 	result.ChunksCreated = uploadResult.ChunksCreated
 	result.ObjectsStored = uploadResult.ObjectsStored
 	result.CompressionRatio = uploadResult.CompressionRatio
@@ -381,6 +383,10 @@ func (m *Migrator) extractArchive(ctx context.Context, req *MigrateRequest, sour
 // content-aware compression; 1-22 pins every chunk to it (#316).
 func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourcePath string) *pipeline.PipelineConfig {
 	cfg := pipeline.DefaultUploadConfig()
+	// #1811: migrate re-packs an archive into compressed, sharded chunks, as
+	// its help says, whatever its size. Automatic direct mode stored a small
+	// archive's files as one object each, uncompressed and in no shard.
+	pipeline.DisableAutoDirectUpload(cfg)
 	cfg.ScannerWorkers = 4
 	cfg.ArchiverWorkers = 4
 	cfg.UploaderWorkers = 4
@@ -395,9 +401,6 @@ func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourceP
 	// CargoHold sharding
 	cfg.EnableArchiverSharding = true
 	cfg.ShardCount = req.ShardCount
-	if req.PackChunks { // #1647: a chunk-only option was given
-		pipeline.DisableAutoDirectUpload(cfg)
-	}
 
 	cfg.EnablePartialManifest = true
 	cfg.SourcePath = sourcePath
@@ -435,25 +438,24 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		return nil, fmt.Errorf("pipeline completed with errors: %d errors", len(result.Errors))
 	}
 
-	// Build upload stats. #1647: a direct-mode upload makes no chunk and uses
-	// no shard. It was reported as making --shard-count shards, and a chunk
-	// for each batch of files the direct uploader stored.
-	shards, chunks := req.ShardCount, result.TotalChunks
-	if result.DirectUpload {
-		shards, chunks = 0, 0
-	}
+	// Build upload stats. #1798 review round 1: the shards are the ones the
+	// chunks are in. They were reported as --shard-count, though an archive
+	// with fewer chunks than that uses fewer shards.
+	stored := pipe.GetManifest()
+	shardIDs := chunkShards(stored)
 	stats := &uploadStats{
 		Success:          result.Success,
 		UploadID:         result.UploadID,
 		FilesUploaded:    result.TotalFiles,
 		BytesUploaded:    result.TotalBytes, // Uncompressed bytes
-		ShardsCreated:    shards,
-		ChunksCreated:    chunks,
+		ShardsCreated:    len(shardIDs),
+		ShardIDs:         shardIDs,
+		ChunksCreated:    result.TotalChunks,
 		ObjectsStored:    result.StoredObjects(),
 		CompressionRatio: 0.0, // Not directly available from Result
 		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,
 			manifest.UploadKey(dest.Key, result.UploadID, manifest.ManifestFileNameGZ)),
-		Manifest: pipe.GetManifest(),
+		Manifest: stored,
 	}
 
 	slog.Info("upload complete",
@@ -464,6 +466,23 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		"chunks", stats.ChunksCreated)
 
 	return stats, nil
+}
+
+// chunkShards returns the shards m's chunks are in, ascending, each once.
+func chunkShards(m *manifest.Manifest) []int {
+	if m == nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	var ids []int
+	for _, c := range m.Chunks {
+		if !seen[c.ShardID] {
+			seen[c.ShardID] = true
+			ids = append(ids, c.ShardID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // deleteOriginalArchive deletes the source archive from S3
@@ -625,6 +644,7 @@ type uploadStats struct {
 	FilesUploaded    int64
 	BytesUploaded    int64
 	ShardsCreated    int
+	ShardIDs         []int // the shards the chunks are in, ascending
 	ChunksCreated    int
 	ObjectsStored    int64 // pipeline.Result.StoredObjects (#1294)
 	CompressionRatio float64

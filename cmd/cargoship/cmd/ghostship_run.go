@@ -207,10 +207,12 @@ Examples:
 			}
 			// #1647: these shape chunks, and automatic direct mode makes none,
 			// so a small tree dropped them without a word. Setting one packs
-			// every cycle into chunks, as upload does (#1461).
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			// every cycle into chunks, as upload does (#1461). #1798 review
+			// round 1: except an incremental of a dataset whose versions are
+			// direct objects, which keeps that until its next full version.
+			chunkFlags := chunkFlagsSet(cmd)
 			if len(chunkFlags) > 0 {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsNotice(chunkFlags))
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsFleetNotice(chunkFlags))
 			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
@@ -755,6 +757,10 @@ Examples:
 						// The cache refused an entry or failed to save. Not fatal, but it means this
 						// or the next cycle re-uploads everything, so it must be visible.
 						srcLog.Warn("manifest cache", "note", res.CacheNote, "delta_source", res.DeltaSource)
+					}
+					if res.ModeNote != "" {
+						// #1798 review round 1: the chunk flags wait for a full version.
+						srcLog.Info("chunk flags", "note", res.ModeNote)
 					}
 					if res.CostNote != "" {
 						// #991: the writer's quota won't count this cycle.

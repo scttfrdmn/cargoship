@@ -31,13 +31,6 @@ type MigrateRequest struct {
 	// default, keeps per-chunk content-aware selection, as upload does (#316, #1038).
 	CompressionLevel int
 
-	// PackChunks packs every file into chunks, as a chunk-only option the
-	// caller was given asks (migrate's --shard-count or --compression-level,
-	// #1647). Without it, an archive small enough for automatic direct mode
-	// is stored as one object per file, in no shard, and those options do
-	// nothing.
-	PackChunks bool
-
 	// StorageClass is the S3 storage class (default: STANDARD)
 	StorageClass string
 
@@ -75,9 +68,13 @@ type MigrateResult struct {
 	// BytesUploaded is the total bytes uploaded (compressed)
 	BytesUploaded int64
 
-	// ShardsCreated is the number of shards created: 0 when the upload stored
-	// each file as its own object (direct mode), which uses none (#1647)
+	// ShardsCreated is the number of shards the upload's chunks are in, which
+	// is fewer than ShardCount when there are fewer chunks (#1798 review
+	// round 1). It used to be ShardCount, whatever the upload made.
 	ShardsCreated int
+
+	// ShardIDs are the shards the upload's chunks are in, ascending.
+	ShardIDs []int
 
 	// ChunksCreated is the number of chunks created
 	ChunksCreated int

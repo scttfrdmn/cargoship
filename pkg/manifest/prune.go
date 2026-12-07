@@ -27,6 +27,10 @@ type PrunePlan struct {
 // versions (#1269).
 const mixedChainIssue = "https://github.com/scttfrdmn/cargoship/issues/1269"
 
+// mixedPruneIssue tracks refusing only a mixed chain that prune must compact,
+// not every dataset with a direct and a chunked version (#1817).
+const mixedPruneIssue = "https://github.com/scttfrdmn/cargoship/issues/1817"
+
 // mixedChainError is prune's refusal of a dataset whose versions a and b were
 // stored in different modes (#1251). It used to blame "the direct fast path for
 // a small delta" and call the limitation "tracked for a follow-up". The mode is
@@ -44,11 +48,16 @@ func mixedChainError(a, b *Manifest) error {
 	}
 	return fmt.Errorf("dataset mixes direct-upload and chunked versions (version %d (upload %s) is %s, "+
 		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. The mode is chosen "+
-		"for each version from the whole source tree, not from its delta, so a chain mixes when the tree crosses "+
-		"a direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), or "+
-		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest. Every "+
-		"version is still fully restorable. Pruning a mixed chain is tracked in %s",
-		a.VersionOrdinal, a.UploadID, mode(a), b.VersionOrdinal, b.UploadID, mode(b), mixedChainIssue)
+		"for each version from the whole source tree, not from its delta (since v0.52.0, an incremental of sync "+
+		"or ghostship run keeps its dataset's mode instead), so a chain mixes when the tree crosses a "+
+		"direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), "+
+		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest, or when "+
+		"one was uploaded with a flag that only shapes chunks (--shard-count, --shard-strategy, a "+
+		"--compression-level other than 0, --enable-dedup or --frame-size), which packs a small tree into "+
+		"chunks: in upload since v0.51.0, and in a full version of sync or ghostship run since v0.52.0. "+
+		"Every version is still fully restorable. Pruning a mixed chain is tracked in %s, and refusing only a "+
+		"chain prune must compact in %s",
+		a.VersionOrdinal, a.UploadID, mode(a), b.VersionOrdinal, b.UploadID, mode(b), mixedChainIssue, mixedPruneIssue)
 }
 
 // PlanKeepLast computes a keep-last-N prune plan for the dataset `members` (all

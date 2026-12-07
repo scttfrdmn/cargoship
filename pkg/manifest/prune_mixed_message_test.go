@@ -28,6 +28,10 @@ func TestPlanKeepLast_MixedChainMessage(t *testing.T) {
 		"version 1 (upload u1) is chunked", "version 2 (upload u2) is direct",
 		"fully restorable",
 		"https://github.com/scttfrdmn/cargoship/issues/1269",
+		// #1798 review round 1: a chunk-only flag mixes a small tree's dataset
+		// too, and #1817 tracks refusing only a chain prune must compact.
+		"--shard-count", "a --compression-level other than 0", "keeps its dataset's mode",
+		"https://github.com/scttfrdmn/cargoship/issues/1817",
 	} {
 		assert.Contains(t, msg, want)
 	}

@@ -339,7 +339,9 @@ Examples:
 			// #1461: these shape chunks, and direct mode makes none, so automatic
 			// direct mode dropped them without a word. Setting one now packs the
 			// tree into chunks; forcing direct mode as well is a contradiction.
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			// #1798 review round 1: --compression-level 0 is the default, so it
+			// isn't one.
+			chunkFlags := chunkFlagsSet(cmd)
 			if len(chunkFlags) > 0 && (directUpload || forceDirectUpload) {
 				return fmt.Errorf("%w: %s %s chunks, and --direct-upload and --force-direct-upload store each file as its own object, in no chunk",
 					ErrUsage, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -48,6 +49,10 @@ The migrate command:
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
 
+It always packs into chunks, whatever the archive's size. upload and sync
+store a small tree's files as one object each (direct mode); migrate re-packs
+an archive, so it never does.
+
 Examples:
   # Migrate archive with default settings
   cargoship migrate s3://bucket/archive.tar.zst s3://bucket/dataset-sharded
@@ -83,7 +88,6 @@ Examples:
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...) // #1647
 			// #1532: the config file's storage.default_storage_class is the
 			// --storage-class default, as in upload and sync (#989); migrate
 			// ignored it, so the re-uploaded data went out in STANDARD.
@@ -129,15 +133,11 @@ Examples:
 				// #1038: an override, as in upload and sync (#316); 0, the
 				// default, is content-aware.
 				CompressionLevel: compressionLevel,
-				// #1647: --shard-count and --compression-level shape chunks,
-				// and automatic direct mode makes none, so a small archive
-				// dropped them without a word. Setting one packs into chunks.
-				PackChunks:     len(chunkFlags) > 0,
-				StorageClass:   storageClass,
-				KMSKeyID:       kmsKeyID, // #1459
-				DryRun:         dryRun,
-				Quiet:          quiet,
-				SkipValidation: skipValidation,
+				StorageClass:     storageClass,
+				KMSKeyID:         kmsKeyID, // #1459
+				DryRun:           dryRun,
+				Quiet:            quiet,
+				SkipValidation:   skipValidation,
 			}
 
 			// Handle dry run mode
@@ -187,9 +187,6 @@ Examples:
 					fmt.Println("Compression: zstd, content-aware level per chunk")
 				}
 				fmt.Println()
-				if len(chunkFlags) > 0 {
-					_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsNotice(chunkFlags)) // #1647
-				}
 			}
 
 			// Perform migration
@@ -428,11 +425,7 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	}
 	fmt.Printf("  Location: %s\n", upload)
 	fmt.Printf("  Manifest: %s\n", result.ManifestLocation)
-	if result.ShardsCreated > 0 {
-		fmt.Printf("  Shards:   shard-0 through shard-%d\n", result.ShardsCreated-1)
-	} else { // #1647: a direct-mode upload uses no shard
-		fmt.Printf("  Shards:   none: each file is its own object (direct mode)\n")
-	}
+	fmt.Printf("  Shards:   %s\n", shardsLine(result.ShardIDs))
 	fmt.Println()
 
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
@@ -442,4 +435,23 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	fmt.Printf("  • List files:       cargoship list %s\n", upload)
 	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", upload)
 	fmt.Println()
+}
+
+// shardsLine is migrate's report of ids, the shards the new upload's chunks
+// are in (#1798 review round 1). It said "shard-0 through shard-N" for
+// N+1 = --shard-count, whatever the upload made.
+func shardsLine(ids []int) string {
+	switch {
+	case len(ids) == 0:
+		return "none (no chunks)"
+	case len(ids) == 1:
+		return fmt.Sprintf("1 (shard-%d)", ids[0])
+	case ids[0] == 0 && ids[len(ids)-1] == len(ids)-1:
+		return fmt.Sprintf("%d (shard-0 through shard-%d)", len(ids), len(ids)-1)
+	}
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = fmt.Sprintf("shard-%d", id)
+	}
+	return fmt.Sprintf("%d (%s)", len(ids), strings.Join(names, ", "))
 }

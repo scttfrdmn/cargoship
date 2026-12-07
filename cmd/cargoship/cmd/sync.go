@@ -218,7 +218,7 @@ version instead.
 			// #1647: these shape chunks, and automatic direct mode makes none,
 			// so a small tree dropped them without a word. Setting one packs
 			// the tree into chunks, as upload does (#1461).
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			chunkFlags := chunkFlagsSet(cmd)
 			// #989: the config file's storage.default_storage_class is the
 			// --storage-class default, and security.require_encryption refuses a
 			// sync with no KMS key, from --kms-key-id or the file (above).
@@ -519,9 +519,15 @@ version instead.
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
 				chunkFlags:       chunkFlags,     // #1647
+				// #1798 review round 1: an incremental keeps its dataset's mode.
+				parentMode: parentTransferMode(previousManifest),
 			})
 			if len(chunkFlags) > 0 && !quiet {
-				_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsNotice(chunkFlags))
+				notice := chunkFlagsNotice(chunkFlags)
+				if parentTransferMode(previousManifest) == resume.TransferModeDirect {
+					notice = chunkFlagsDeferredNotice(chunkFlags, " (sync --force)")
+				}
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), notice)
 			}
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
@@ -702,6 +708,10 @@ type syncPipelineParams struct {
 	// (chunkShapingFlags). Any packs the tree into chunks (#1647): automatic
 	// direct mode makes none, and dropped them without a word.
 	chunkFlags []string
+	// parentMode is how the dataset an incremental builds on stores its
+	// files (parentTransferMode), which the incremental keeps; "" for a full
+	// version, which chooses afresh (#1798 review round 1).
+	parentMode string
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -851,10 +861,42 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// interrupted run is not cleaned up (its deletes would be cancelled too);
 	// delete removes it.
 	cfg.CleanupOnFailure = p.cleanupOnFailure
-	if len(p.chunkFlags) > 0 { // #1647
+
+	// #1647: a chunk-only flag packs the tree into chunks. #1798 review
+	// round 1: but an incremental keeps the transfer mode of the dataset it
+	// builds on, so a dataset's mode changes only at a full version. A
+	// chunk-only flag on a small tree mixed a direct dataset, and prune
+	// refuses a mixed one. On a direct dataset the flags apply from its next
+	// full version.
+	switch p.parentMode {
+	case resume.TransferModeChunked:
 		pipeline.DisableAutoDirectUpload(cfg)
+	case resume.TransferModeDirect:
+		pipeline.KeepDirectUpload(cfg)
+	default:
+		if len(p.chunkFlags) > 0 {
+			pipeline.DisableAutoDirectUpload(cfg)
+		}
 	}
 	return cfg
+}
+
+// parentTransferMode is how m, the dataset an incremental sync builds on with
+// its chain merged, stores its files (#1798 review round 1):
+// resume.TransferModeDirect when each file is its own object, and
+// resume.TransferModeChunked when it has chunks, as a mixed one does too,
+// since chunks store any file. It is "" when m is nil, as for a full
+// version, or stores neither, as a dataset of deletions only.
+func parentTransferMode(m *manifest.Manifest) string {
+	switch {
+	case m == nil:
+		return ""
+	case m.IsDirectUpload():
+		return resume.TransferModeDirect
+	case len(m.Chunks) > 0:
+		return resume.TransferModeChunked
+	}
+	return ""
 }
 
 // completedCost is one finished upload or sync to record against a budget.

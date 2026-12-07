@@ -21,6 +21,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // syncRunParams carries the inputs for one headless incremental sync cycle (#604).
@@ -113,6 +114,11 @@ type syncRunResult struct {
 	// or that the record of that count couldn't be used (#1639 review). Empty
 	// otherwise.
 	ScanWarning string
+	// ModeNote says that the cycle's chunk-only flags don't apply to it: it
+	// is an incremental of a dataset whose versions are direct objects, and
+	// keeps that until the dataset's next full version (#1798 review round
+	// 1). Empty otherwise.
+	ModeNote string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -303,8 +309,13 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		datasetID, versionOrdinal = id, ord
 	}
 
-	pc := newSyncPipelineConfig(ghostshipPipelineParams(p, includeFiles, syncType,
-		previousUploadID, delta.Deleted, datasetID, versionOrdinal))
+	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
+	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
+	var modeNote string
+	if len(p.chunkFlags) > 0 && pp.parentMode == resume.TransferModeDirect {
+		modeNote = strings.TrimSpace(strings.TrimPrefix(chunkFlagsDeferredNotice(p.chunkFlags, ""), "📦 "))
+	}
+	pc := newSyncPipelineConfig(pp)
 	pc.S3Client = writeClient // #1506
 	pc.MagikaConfig = magikaConfigFromViper()
 
@@ -332,7 +343,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		return nil, fmt.Errorf("sync run: %w", err)
 	}
 	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
-		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
+		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote}
 	if !result.Success {
 		// Do NOT cache a partial upload. Its manifest would list files as stored that
 		// never landed, and the next delta would skip them forever — the one failure mode
