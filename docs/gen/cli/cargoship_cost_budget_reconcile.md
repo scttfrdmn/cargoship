@@ -10,8 +10,9 @@ CargoShip show up in the budget's figures.
 
 It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
-it wrote. Nothing is ever rewritten: what it finds is written as closes and
-new entries dated at the snapshot, the store's time when the listing began.
+it wrote. Nothing is ever rewritten: what it finds is written as closes,
+re-pricings and new entries dated at the snapshot, the store's time when the
+listing began.
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored: its entry is closed
@@ -39,6 +40,20 @@ For each upload it finds one of these, each with a code that --json gives:
                  is given that location, so later runs check it unasked.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
+  repriced       its data didn't change, but its price did: the AWS Price
+                 List, or a price override, prices it otherwise than the
+                 rate in force, or the contract pricing changed its net
+                 price. It accrues at the new rate from the snapshot on, and
+                 what it accrued before keeps its rate. A contract change
+                 counts from the reconcile that sees it, never before. Its
+                 minimum storage duration still counts from its start, and
+                 an early deletion is charged once, at the rate in force
+                 when the data is deleted.
+
+An entry is re-priced only to the AWS Price List's price or an override's,
+never to the dated fallback table's. Where the Price List doesn't answer for
+it, and no override applies, it keeps its rate and is listed as not
+re-priced (fallback_price), with the reason.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
@@ -72,7 +87,6 @@ versioned bucket a deleted upload is closed as gone though its noncurrent
 versions are still billed, which errs low. An S3-compatible endpoint that
 lists every object as STANDARD, or with no class, makes an entry in another
 class look moved (class_closed books its minimum), which errs high.
-Re-pricing an entry whose data didn't change is not done yet (#1883).
 
 Examples:
   # What would change, for every project

@@ -57,8 +57,9 @@ CargoShip show up in the budget's figures.
 
 It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
-it wrote. Nothing is ever rewritten: what it finds is written as closes and
-new entries dated at the snapshot, the store's time when the listing began.
+it wrote. Nothing is ever rewritten: what it finds is written as closes,
+re-pricings and new entries dated at the snapshot, the store's time when the
+listing began.
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored: its entry is closed
@@ -86,6 +87,20 @@ For each upload it finds one of these, each with a code that --json gives:
                  is given that location, so later runs check it unasked.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
+  repriced       its data didn't change, but its price did: the AWS Price
+                 List, or a price override, prices it otherwise than the
+                 rate in force, or the contract pricing changed its net
+                 price. It accrues at the new rate from the snapshot on, and
+                 what it accrued before keeps its rate. A contract change
+                 counts from the reconcile that sees it, never before. Its
+                 minimum storage duration still counts from its start, and
+                 an early deletion is charged once, at the rate in force
+                 when the data is deleted.
+
+An entry is re-priced only to the AWS Price List's price or an override's,
+never to the dated fallback table's. Where the Price List doesn't answer for
+it, and no override applies, it keeps its rate and is listed as not
+re-priced (fallback_price), with the reason.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
@@ -119,7 +134,6 @@ versioned bucket a deleted upload is closed as gone though its noncurrent
 versions are still billed, which errs low. An S3-compatible endpoint that
 lists every object as STANDARD, or with no class, makes an entry in another
 class look moved (class_closed books its minimum), which errs high.
-Re-pricing an entry whose data didn't change is not done yet (#1883).
 
 Examples:
   # What would change, for every project
@@ -395,7 +409,7 @@ func shortID(id string) string {
 // printReconcile writes rep as text.
 func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
-	p("Reconcile of the accrual ledger at %s (UTC): every close and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
+	p("Reconcile of the accrual ledger at %s (UTC): every close, re-pricing and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
 	if !rep.Apply {
 		p("Dry run: nothing is written. --apply writes these changes.\n")
 	}
@@ -426,6 +440,12 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 		}
 	}
 	p("\nUnchanged: %d entries agree with the listing\n", rep.Unchanged)
+	if len(rep.NotRepriced) > 0 {
+		p("\nNot re-priced (each keeps its rate: an entry is re-priced only to the AWS Price List's price or a price override's, never to the fallback table's):\n")
+		for _, s := range rep.NotRepriced {
+			p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
+		}
+	}
 
 	byBucket := map[string][]cost.ReconcileSkip{}
 	var others []cost.ReconcileSkip
@@ -514,6 +534,20 @@ func describeChange(c cost.ReconcileChange) string {
 		if c.Rate != nil {
 			fmt.Fprintf(&b, ", at $%.6g list / $%.6g net per GB-month (%s)", c.Rate.List, c.Rate.Net, c.Rate.Source)
 		}
+	case cost.ReconcileRepriced:
+		fmt.Fprintf(&b, "%s in %d objects", formatBytes(c.ToBytes), c.ToObjects)
+		if f, r := c.FromRate, c.Rate; f != nil && r != nil {
+			fmt.Fprintf(&b, ", $%.6g list / $%.6g net per GB-month, now $%.6g list / $%.6g net (%s)", f.List, f.Net, r.List, r.Net, r.Source)
+			if f.StandardList != r.StandardList || f.StandardNet != r.StandardNet {
+				fmt.Fprintf(&b, ", its overhead at STANDARD's $%.6g list / $%.6g net, now $%.6g list / $%.6g net",
+					f.StandardList, f.StandardNet, r.StandardList, r.StandardNet)
+			}
+			if f.MonitoringList != r.MonitoringList || f.MonitoringNet != r.MonitoringNet {
+				fmt.Fprintf(&b, ", its monitoring fee $%.6g list / $%.6g net per 1,000 objects, now $%.6g list / $%.6g net",
+					f.MonitoringList, f.MonitoringNet, r.MonitoringList, r.MonitoringNet)
+			}
+		}
+		fmt.Fprintf(&b, " (%s)", c.Detail)
 	}
 	if c.EarlyDeletion.ListCost > 0 || c.EarlyDeletion.NetCost > 0 {
 		fmt.Fprintf(&b, "; early deletion %s list / %s net", dollars(c.EarlyDeletion.ListCost), dollars(c.EarlyDeletion.NetCost))
@@ -521,10 +555,10 @@ func describeChange(c cost.ReconcileChange) string {
 	return b.String()
 }
 
-// tally counts rep's changes: closes, corrections, entries opened, and
-// locations given.
+// tally counts rep's changes: closes, corrections, entries opened,
+// locations given, and re-pricings.
 func tally(rep cost.ReconcileReport) string {
-	var closes, resized, opened, located int
+	var closes, resized, opened, located, repriced int
 	for _, c := range rep.Changes {
 		switch c.Code {
 		case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed:
@@ -535,9 +569,12 @@ func tally(rep cost.ReconcileReport) string {
 			opened++
 		case cost.ReconcileLocated:
 			located++
+		case cost.ReconcileRepriced:
+			repriced++
 		}
 	}
-	return fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d", closes, resized, opened, located)
+	return fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d, re-pricings %d",
+		closes, resized, opened, located, repriced)
 }
 
 // dollars is v in dollars, to the cent, or to six places below a cent.

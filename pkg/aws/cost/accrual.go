@@ -241,6 +241,27 @@ type AccrualEntry struct {
 	// region and class for re-prices it once, from Start, and clears it
 	// (reprice). nil on every other entry.
 	Provisional *AccrualProvisional `json:"provisional,omitempty"`
+	// Repricings are the changes of the entry's rate that `budget reconcile`
+	// found (#1883), in the order of their At: from each one's At on, what
+	// the entry stores accrues at its Rate, and Rate until the first. Each
+	// is priced from the AWS Price List, or a price override, never from the
+	// fallback table. The entry keeps its one Start, so its minimum storage
+	// duration counts from there whatever its rate.
+	Repricings []AccrualRepricing `json:"repricings,omitempty"`
+}
+
+// AccrualRepricing is a change of an entry's rate at At: the price
+// `budget reconcile` found at its snapshot, which differed from the rate in
+// force (#1883). It changes no stretch before At, so a rate is still frozen
+// once it applies (P11), and the price change shows as a dated change.
+type AccrualRepricing struct {
+	// ID identifies it, so concurrent writers' copies merge as a set:
+	// reconcileID("reprice", entry, At).
+	ID string `json:"id"`
+	// At is the snapshot it was found at.
+	At time.Time `json:"at"`
+	// Rate is the rate from At on: Source RateLive or RateCustom.
+	Rate AccrualRate `json:"rate"`
 }
 
 // AccrualProvisional is what a provisional adoption is re-priced with: its
@@ -540,10 +561,11 @@ func (e *AccrualEntry) accrueFrom() time.Time {
 }
 
 // accrualSpan is a stretch of time over which an entry stores bytes as
-// objects objects. A zero to is open: it runs on.
+// objects objects, at rate. A zero to is open: it runs on.
 type accrualSpan struct {
 	from, to       time.Time
 	bytes, objects int64
+	rate           *AccrualRate
 }
 
 // accrualCharge is an early-deletion charge, booked at at.
@@ -554,12 +576,16 @@ type accrualCharge struct {
 
 // timeline returns the spans e stores data over, in order, and its
 // early-deletion charges. The last span is open unless e is fully closed.
+// A span is at the rate in force over it (rateAt): spans split at each
+// re-pricing (#1883), which changes the rate and nothing else.
 //
 // Closes apply in orderedCloses' order. A close takes effect at its At, or at
 // the entry's settled accrual (accrueFrom) when it is dated before it: the
 // digest already holds the storage before that, so the rest of the minimum is
 // booked there. A settled close books no charge: its early deletion is in the
-// digest.
+// digest. A charge is the rest of the minimum, which counts from Start
+// whatever the re-pricings, at the rate in force where the close takes
+// effect: a later re-pricing changes no charge booked before it.
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -581,12 +607,12 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		}
 		at := latest(c.At.UTC(), lo, cur.from)
 		if at.After(cur.from) {
-			spans = append(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
+			spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
 		}
 		if !c.Settled && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
 			charges = append(charges, accrualCharge{
 				at:     at,
-				amount: e.monthly(closedBytes, closedObjects).Times(storageMonths(at, minEnd)),
+				amount: e.monthlyAt(e.rateAt(at), closedBytes, closedObjects).Times(storageMonths(at, minEnd)),
 			})
 		}
 		if leftBytes <= 0 && leftObjects <= 0 {
@@ -594,7 +620,49 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		}
 		cur = accrualSpan{from: at, bytes: leftBytes, objects: leftObjects}
 	}
-	return append(spans, cur), charges
+	return e.atRates(spans, cur), charges
+}
+
+// atRates is spans with s appended, split at each of e's re-pricings
+// within it, each part at the rate in force over it.
+func (e *AccrualEntry) atRates(spans []accrualSpan, s accrualSpan) []accrualSpan {
+	for _, r := range e.orderedRepricings() {
+		if at := r.At.UTC(); at.After(s.from) && (s.to.IsZero() || at.Before(s.to)) {
+			part := s
+			part.to, part.rate = at, e.rateAt(s.from)
+			spans = append(spans, part)
+			s.from = at
+		}
+	}
+	s.rate = e.rateAt(s.from)
+	return append(spans, s)
+}
+
+// orderedRepricings is e's re-pricings by their At, then ID (Validate
+// requires them so, each later than the one before).
+func (e *AccrualEntry) orderedRepricings() []AccrualRepricing {
+	if slices.IsSortedFunc(e.Repricings, compareRepricings) {
+		return e.Repricings
+	}
+	return slices.SortedStableFunc(slices.Values(e.Repricings), compareRepricings)
+}
+
+// compareRepricings orders re-pricings by their At, then ID.
+func compareRepricings(a, b AccrualRepricing) int {
+	return cmp.Or(a.At.Compare(b.At), strings.Compare(a.ID, b.ID))
+}
+
+// rateAt is the rate e accrues at at t: its latest re-pricing at or before
+// t's (#1883), or Rate before any.
+func (e *AccrualEntry) rateAt(t time.Time) *AccrualRate {
+	r := &e.Rate
+	var in time.Time
+	for i := range e.Repricings {
+		if at := e.Repricings[i].At; !at.After(t) && !at.Before(in) {
+			r, in = &e.Repricings[i].Rate, at
+		}
+	}
+	return r
 }
 
 // orderedCloses is e's closes in the order they apply, each id once (Validate
@@ -681,6 +749,11 @@ func fraction(part, whole int64) float64 {
 // archive classes' 8 KB an object at STANDARD's, and Intelligent-Tiering's
 // monitoring fee.
 func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
+	return e.monthlyAt(&e.Rate, bytes, objects)
+}
+
+// monthlyAt is monthly at rate r, one of e's (rateAt).
+func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist.Amount {
 	if bytes <= 0 && objects <= 0 {
 		return pricelist.Amount{}
 	}
@@ -691,13 +764,13 @@ func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
 	}
 	avgObjectKB := float64(bytes) / float64(objects) / 1024
 	billed := pricingfallback.BilledStorageGB(e.Class, int(objects), sizeGB, avgObjectKB)
-	m := pricelist.Rate{List: e.Rate.List, Net: e.Rate.Net}.Cost(billed.ClassGB)
+	m := pricelist.Rate{List: r.List, Net: r.Net}.Cost(billed.ClassGB)
 	if billed.StandardGB > 0 {
-		m = m.Plus(pricelist.Rate{List: e.Rate.StandardList, Net: e.Rate.StandardNet}.Cost(billed.StandardGB))
+		m = m.Plus(pricelist.Rate{List: r.StandardList, Net: r.StandardNet}.Cost(billed.StandardGB))
 	}
 	if fee := pricingfallback.MonitoringCost(e.Class, int(objects), avgObjectKB); fee > 0 {
 		thousands := fee / pricingfallback.IntelligentTieringMonitoringFee
-		m = m.Plus(pricelist.Rate{List: e.Rate.MonitoringList, Net: e.Rate.MonitoringNet}.Cost(thousands))
+		m = m.Plus(pricelist.Rate{List: r.MonitoringList, Net: r.MonitoringNet}.Cost(thousands))
 	}
 	return m
 }
@@ -739,7 +812,7 @@ func (e *AccrualEntry) Cost(from, to time.Time) AccrualCost {
 			b = s.to
 		}
 		if b.After(a) {
-			c.Storage = c.Storage.Plus(e.monthly(s.bytes, s.objects).Times(storageMonths(a, b)))
+			c.Storage = c.Storage.Plus(e.monthlyAt(s.rate, s.bytes, s.objects).Times(storageMonths(a, b)))
 		}
 	}
 	if within(e.Start, from, to) && !e.Start.Before(lo) {
@@ -866,7 +939,61 @@ func (e *AccrualEntry) validate() error {
 				c.SettledFrom.UTC().Format(time.RFC3339), e.Start.UTC().Format(time.RFC3339), e.accrueFrom().UTC().Format(time.RFC3339))
 		}
 	}
+	if err := e.validateRepricings(); err != nil {
+		return err
+	}
 	return e.validateListings()
+}
+
+// validateRepricings refuses a re-pricing (#1883) with no id or time, or an
+// id twice; one not after the entry's start, or not after the one before
+// it; one at or after the entry's whole close, which would price nothing;
+// one priced otherwise than from the AWS Price List or a price override
+// (reconcile never re-prices to the fallback table), or at a rate that
+// isn't a price (validateRate); and any on a provisional adoption, which a
+// save re-prices from its start, or a carried entry, which stands for no
+// upload's data.
+func (e *AccrualEntry) validateRepricings() error {
+	if len(e.Repricings) == 0 {
+		return nil
+	}
+	switch {
+	case e.Provisional != nil:
+		return errors.New("it is a provisional adoption, which a save re-prices from its start, so it has no re-pricing")
+	case e.Origin == AccrualCarried:
+		return errors.New("it is a carried entry, which stands for no upload's data, so it has no re-pricing")
+	}
+	seen := make(map[string]bool, len(e.Repricings))
+	for i, r := range e.Repricings {
+		switch {
+		case r.ID == "":
+			return errors.New("a re-pricing has no id")
+		case seen[r.ID]:
+			return fmt.Errorf("re-pricing %q is in it twice", r.ID)
+		case r.At.IsZero():
+			return fmt.Errorf("re-pricing %q has no time", r.ID)
+		case !r.At.After(e.Start):
+			return fmt.Errorf("re-pricing %q at %s isn't after the entry's start (%s)", r.ID,
+				r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
+		case i > 0 && !r.At.After(e.Repricings[i-1].At):
+			return fmt.Errorf("re-pricing %q at %s isn't after the one before it (%s)", r.ID,
+				r.At.UTC().Format(time.RFC3339Nano), e.Repricings[i-1].At.UTC().Format(time.RFC3339Nano))
+		case r.Rate.Source != RateLive && r.Rate.Source != RateCustom:
+			return fmt.Errorf("re-pricing %q is priced from %q, but a re-pricing is priced from the AWS Price List or a price override (%q or %q)",
+				r.ID, r.Rate.Source, RateLive, RateCustom)
+		}
+		seen[r.ID] = true
+		if err := validateRate(e.Class, r.Rate); err != nil {
+			return fmt.Errorf("re-pricing %q: %w", r.ID, err)
+		}
+	}
+	if end, closed := e.ClosedAt(); closed {
+		if last := e.Repricings[len(e.Repricings)-1]; !last.At.Before(end) {
+			return fmt.Errorf("re-pricing %q at %s is at or after the entry was closed (%s), so it prices nothing", last.ID,
+				last.At.UTC().Format(time.RFC3339Nano), end.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	return nil
 }
 
 // validateListings refuses a partial close that doesn't list both bytes and
@@ -916,7 +1043,12 @@ func (e *AccrualEntry) validateMinDays() error {
 // an object (GLACIER, DEEP_ARCHIVE), or for INTELLIGENT_TIERING's
 // monitoring. A net of 0 is a price (credits).
 func (e *AccrualEntry) validateRate() error {
-	r := e.Rate
+	return validateRate(e.Class, e.Rate)
+}
+
+// validateRate is AccrualEntry.validateRate for a rate r of an entry of
+// class: its own, or a re-pricing's.
+func validateRate(class config.StorageClass, r AccrualRate) error {
 	for _, v := range []float64{r.List, r.Net, r.StandardList, r.StandardNet, r.MonitoringList, r.MonitoringNet} {
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return fmt.Errorf("a rate of %v isn't a price", v)
@@ -924,11 +1056,11 @@ func (e *AccrualEntry) validateRate() error {
 	}
 	switch {
 	case r.List <= 0:
-		return fmt.Errorf("no storage rate for %s: a list price of 0 would price it at $0", e.Class)
-	case pricingfallback.BilledStorageGB(e.Class, 1, 1, 1<<20).StandardGB > 0 && r.StandardList <= 0:
-		return fmt.Errorf("no STANDARD rate for %s's 8 KB an object (standard_list)", e.Class)
-	case pricingfallback.MonitoringCost(e.Class, 1, 1<<20) > 0 && r.MonitoringList <= 0:
-		return fmt.Errorf("no monitoring rate for %s (monitoring_list)", e.Class)
+		return fmt.Errorf("no storage rate for %s: a list price of 0 would price it at $0", class)
+	case pricingfallback.BilledStorageGB(class, 1, 1, 1<<20).StandardGB > 0 && r.StandardList <= 0:
+		return fmt.Errorf("no STANDARD rate for %s's 8 KB an object (standard_list)", class)
+	case pricingfallback.MonitoringCost(class, 1, 1<<20) > 0 && r.MonitoringList <= 0:
+		return fmt.Errorf("no monitoring rate for %s (monitoring_list)", class)
 	}
 	return nil
 }
@@ -1132,6 +1264,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	for _, e := range l.Entries { // Validate: each id once, none dropped
 		e.Closes = slices.Clone(e.Closes)
 		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)
+		e.Repricings = cloneRepricings(e.Repricings)
 		lo := e.accrueFrom()
 		if !lo.Before(boundary) {
 			out.Entries = append(out.Entries, e)
@@ -1262,7 +1395,57 @@ func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
 	if len(a.Closes) == 0 {
 		a.Closes = nil
 	}
+	if a.Repricings, err = mergeRepricings(fresh.Repricings, other.Repricings); err != nil {
+		return AccrualEntry{}, fmt.Errorf("accrual entry %q: %w", a.ID, err)
+	}
+	if end, closed := a.ClosedAt(); closed {
+		// One at or after the whole close prices nothing: a reconcile's,
+		// merged with a deletion dated before its snapshot.
+		a.Repricings = slices.DeleteFunc(a.Repricings, func(r AccrualRepricing) bool { return !r.At.Before(end) })
+	}
+	if len(a.Repricings) == 0 {
+		a.Repricings = nil
+	}
 	return a, nil
+}
+
+// mergeRepricings merges two copies' re-pricings as a set, by ID, in the
+// order of their At (#1883). A re-pricing is written once, by the reconcile
+// that found the price, and never changes, so copies of one that differ are
+// refused.
+func mergeRepricings(fresh, other []AccrualRepricing) ([]AccrualRepricing, error) {
+	byID := make(map[string]AccrualRepricing, len(fresh)+len(other))
+	for _, r := range fresh {
+		byID[r.ID] = r
+	}
+	for _, r := range other {
+		if f, ok := byID[r.ID]; ok && !sameRepricing(f, r) {
+			return nil, fmt.Errorf("two copies of re-pricing %q differ: %+v and %+v", r.ID, f, r)
+		}
+		byID[r.ID] = r
+	}
+	out := slices.SortedFunc(maps.Values(byID), compareRepricings)
+	return cloneRepricings(out), nil
+}
+
+// sameRepricing reports whether a and b are the same re-pricing.
+func sameRepricing(a, b AccrualRepricing) bool {
+	x, y := a.Rate, b.Rate
+	return a.ID == b.ID && a.At.Equal(b.At) && x.PricedAt.Equal(y.PricedAt) && slices.Equal(x.Discounts, y.Discounts) &&
+		x.List == y.List && x.Net == y.Net && x.StandardList == y.StandardList && x.StandardNet == y.StandardNet &&
+		x.MonitoringList == y.MonitoringList && x.MonitoringNet == y.MonitoringNet && x.Source == y.Source && x.VerifiedOn == y.VerifiedOn
+}
+
+// cloneRepricings is rs, sharing nothing with it.
+func cloneRepricings(rs []AccrualRepricing) []AccrualRepricing {
+	if rs == nil {
+		return nil
+	}
+	out := slices.Clone(rs)
+	for i := range out {
+		out[i].Rate.Discounts = slices.Clone(out[i].Rate.Discounts)
+	}
+	return out
 }
 
 // preferRecording reports whether b's recording (its rate, one-time cost,
@@ -1285,7 +1468,7 @@ func preferRecording(a, b AccrualEntry) (bool, error) {
 		return c > 0, nil
 	}
 	recording := func(e AccrualEntry) ([]byte, error) {
-		e.AccrueFrom, e.Closes, e.Left = time.Time{}, nil, ""
+		e.AccrueFrom, e.Closes, e.Left, e.Repricings = time.Time{}, nil, "", nil
 		return json.Marshal(e)
 	}
 	x, err := recording(a)
