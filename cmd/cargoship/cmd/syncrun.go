@@ -462,14 +462,24 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
 	// interrupted cycle compares the version it builds on with how the cycle
-	// found it. What couldn't be saved or removed goes to the heartbeat.
+	// found it. #1848: a snapshot that couldn't be saved matters only to that
+	// resume, so it is named with the failure of a cycle that left a state to
+	// resume from, which the heartbeat's last_error carries. A cycle that
+	// completed leaves none, and said so in its warning all the same. One that
+	// couldn't be removed is named either way.
 	var snapNote strings.Builder
-	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent)
+	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent, resume.CycleGhostship)
+	saveNote := noteText(snapNote.String())
+	snapNote.Reset()
 	result, err := pipe.Run(ctx, p.sourcePath)
+	resumable := resume.StateExists(pc.UploadID)
 	dropSnapshot()
-	parentWarning = joinWarnings(parentWarning, strings.TrimSpace(strings.TrimPrefix(snapNote.String(), "⚠️  ")))
+	snapshotNote := noteText(snapNote.String())
+	if resumable {
+		snapshotNote = joinWarnings(saveNote, snapshotNote)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("sync run: %w", err)
+		return nil, withNote(fmt.Errorf("sync run: %w", err), snapshotNote)
 	}
 	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
 		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote,
@@ -486,16 +496,18 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// never landed, and the next delta would skip them forever — the one failure mode
 		// of this feature that loses data rather than wasting bandwidth.
 		if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
-			return res, refused // #1506
+			return res, withNote(refused, snapshotNote) // #1506
 		}
 		// #1622: with the first error's text, since the pipeline doesn't print
 		// an unconfirmed manifest's; the agent logs it and puts it in the
 		// heartbeat. The next cycle is the rerun.
 		if len(result.Errors) > 0 {
-			return res, fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0])
+			return res, withNote(fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0]),
+				snapshotNote)
 		}
-		return res, fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
+		return res, withNote(fmt.Errorf("sync completed with %d error(s)", len(result.Errors)), snapshotNote)
 	}
+	res.ParentWarning = joinWarnings(res.ParentWarning, snapshotNote)
 
 	// #991: record what this cycle stored against the writer, so its quota
 	// fills. The gate above used to be the only budget call, so a per-writer
@@ -1047,6 +1059,21 @@ func readFiles(cached *manifest.Manifest, prefix string) map[string]int {
 
 // joinWarnings is a and b, for one heartbeat warning, with "; " between
 // them when both are set.
+// noteText is a warning line as a heartbeat carries it: without its
+// "⚠️  " and its newline.
+func noteText(line string) string {
+	return strings.TrimSpace(strings.TrimPrefix(line, "⚠️  "))
+}
+
+// withNote is err followed by note, or err for none (#1848). errors.Is and
+// errors.As see err.
+func withNote(err error, note string) error {
+	if note == "" {
+		return err
+	}
+	return fmt.Errorf("%w; %s", err, note)
+}
+
 func joinWarnings(a, b string) string {
 	if a == "" || b == "" {
 		return a + b
