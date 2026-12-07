@@ -77,6 +77,11 @@ var failures = []struct {
 		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
 	{"an invalid signature", fmt.Errorf("get products: %w", &smithy.GenericAPIError{Code: "InvalidSignatureException"}),
 		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	// Round 8.
+	{"an incomplete signature", responseError(400, "IncompleteSignatureException"),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	{"no authentication token", responseError(403, "MissingAuthenticationTokenException"),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
 }
 
 // TestFallbackReason: a lookup's error says why its price is the table's.

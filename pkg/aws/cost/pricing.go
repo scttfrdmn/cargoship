@@ -517,10 +517,11 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 // (liveAnswer): a save's adoption prices a legacy record's rate with it
 // (#1472, liveLookup), as an upload's own entry is priced.
 //   - livePriced: a price above 0 (a price of 0 would make an entry free,
-//     erring low), from the cache when it holds one.
+//     erring low), from the cache when it holds one, whether or not ctx has
+//     ended (the #1768 review, round 8).
 //   - liveLater: the Price List didn't answer (a network failure, a timeout,
-//     ctx ending, or a throttled or failed request), which a later save may
-//     not meet.
+//     a throttled or failed request, credentials it didn't take), which a
+//     later save may not meet, or ctx had ended, and nothing was asked.
 //   - liveNone, for good: the API is off, the credentials are denied it, it
 //     lists no price for the region and class, or it rejects the query
 //     (failureAnswer).
@@ -534,10 +535,17 @@ func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.Sto
 	if !pm.apiOn() {
 		return 0, liveNone
 	}
-	if cached, ok := pm.getCachedPrice(storageCacheKey(class, region)); !ok || cached.Source != "aws_api" {
-		if answer, failing := pm.failure.recent(time.Now()); failing {
-			return 0, answer
+	if cached, ok := pm.getCachedPrice(storageCacheKey(class, region)); ok && cached.Source == "aws_api" {
+		if cached.Price > 0 {
+			return cached.Price, livePriced
 		}
+		return 0, liveNone
+	}
+	if ctx.Err() != nil {
+		return 0, liveLater // a save cut short asks nothing (liveLookup.at)
+	}
+	if answer, failing := pm.failure.recent(time.Now()); failing {
+		return 0, answer
 	}
 	price, err := pm.getStoragePrice(ctx, class, region)
 	if err != nil { // getStoragePrice falls back rather than fail; an error is no live price either

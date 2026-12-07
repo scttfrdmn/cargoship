@@ -226,9 +226,9 @@ func (p accrualPricer) adoptedEntry(r CostRecord, prem premiums, now time.Time) 
 //     as an upload's is.
 //   - Else, outside us-east-1 (or with no region), every price scaled by k,
 //     and the storage prices raised to the evidence, as far as each class's
-//     maxRegionalPremium (regional).
+//     ceiling (regional).
 //   - Else, in us-east-1, whose prices the table holds, the table's, raised
-//     to the evidence no further than k (raise).
+//     to the evidence no further than ×tablePremium (raise).
 //
 // The record's own list cost floors its first month (floor), so an entry
 // never accrues less for it than the legacy ledger counted.
@@ -241,7 +241,7 @@ func (p accrualPricer) adopt(e *AccrualEntry, recorded float64, prem premiums, n
 	case e.Region != tableRegion:
 		s = regional(e, prem, k)
 	default:
-		s = raise(even(1), e, prem, k)
+		s = raise(even(1), e, prem)
 	}
 	p.price(e, s, now)
 	p.floor(e, recorded)
@@ -254,9 +254,9 @@ func (p accrualPricer) adopt(e *AccrualEntry, recorded float64, prem premiums, n
 // provisional ones from the entry's Start, not from now, as if the save that
 // adopted it had had the Price List's answer: the stretch already settled
 // into its project's digest (before AccrueFrom) is re-priced there, day by
-// day, by the difference. The entry is then no longer provisional, so it is
-// re-priced once. An entry its digest dropped (closed and settled) is no
-// longer in l, and keeps its provisional prices.
+// day (refold). The entry is then no longer provisional, so it is re-priced
+// once. An entry its digest dropped (closed and settled) is no longer in l,
+// and keeps its provisional prices.
 func (p accrualPricer) reprice(l AccrualLedger, i int, prem premiums, now time.Time) AccrualLedger {
 	was := l.Entries[i]
 	e := was
@@ -265,21 +265,30 @@ func (p accrualPricer) reprice(l AccrualLedger, i int, prem premiums, now time.T
 		return l
 	}
 	l.Entries[i] = e
+	if d, ok := l.Digests[e.Project]; ok {
+		l.Digests[e.Project] = refold(d, was, e)
+	}
+	return l
+}
+
+// refold is d, the digest of was's project, with what settlement folded for
+// was on each day before its settled accrual replaced by what it would have
+// folded for priced, the same entry priced otherwise (pricedAs): an
+// adoption re-priced (reprice), or taken over by its record's own entry
+// (applyOwnEntries). Each day is replayed as the settlement that folded it
+// saw the entry (folded), so it is exact whatever closes the entry has, and
+// however late they were settled.
+func refold(d AccrualDigest, was, priced AccrualEntry) AccrualDigest {
 	settled := was.accrueFrom()
 	if !settled.After(was.Start) {
-		return l
-	}
-	d, ok := l.Digests[e.Project]
-	if !ok {
-		return l
+		return d
 	}
 	d = d.clone()
-	before, after := unsettledCopy(was), unsettledCopy(e)
 	start := was.Start.UTC()
 	for day := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, time.UTC); day.Before(settled); day = day.AddDate(0, 0, 1) {
 		next := day.AddDate(0, 0, 1)
 		k := day.Format(time.DateOnly)
-		c := d.Days[k].less(before.Cost(day, next)).Plus(after.Cost(day, next))
+		c := d.Days[k].less(was.folded(day, next)).Plus(priced.folded(day, next))
 		if c == (AccrualCost{}) {
 			delete(d.Days, k)
 			continue
@@ -289,20 +298,53 @@ func (p accrualPricer) reprice(l AccrualLedger, i int, prem premiums, now time.T
 		}
 		d.Days[k] = c
 	}
-	l.Digests[e.Project] = d
-	return l
+	return d
 }
 
-// unsettledCopy is e as it was before any settlement: accruing from Start,
-// with no close settled, so its Cost of each day is what settlement folded
-// for it.
-func unsettledCopy(e AccrualEntry) AccrualEntry {
-	e.AccrueFrom = e.Start
-	e.Closes = slices.Clone(e.Closes)
-	for j := range e.Closes {
-		e.Closes[j].Settled = false
+// folded is what Settle folded for e into its project's digest on the UTC
+// day from day to next: e's Cost of the day as the settlement that folded it
+// saw e. That settlement accrued e from the latest SettledFrom of e's
+// closes before next (Start when none is), held the closes settled from
+// then or before, and had settled those settled from before it; a close not
+// yet settled is in no settlement, and the digest holds none of it. A day a
+// settlement folded with no close settled from its start replays as the
+// settlement before it: the closes it held all took effect before the day,
+// so booked no early deletion on it, and left what they left whatever
+// their order (a whole close leaves nothing either way).
+func (e AccrualEntry) folded(day, next time.Time) AccrualCost {
+	settledFrom := func(c AccrualClose) time.Time { return latest(c.SettledFrom.UTC(), e.Start.UTC()) }
+	from := e.Start.UTC()
+	for _, c := range e.Closes {
+		if s := settledFrom(c); c.Settled && s.Before(next) && s.After(from) {
+			from = s
+		}
 	}
+	seen := e
+	seen.AccrueFrom, seen.Closes = from, nil
+	for _, c := range e.Closes {
+		if s := settledFrom(c); c.Settled && !s.After(from) {
+			c.Settled = s.Before(from)
+			seen.Closes = append(seen.Closes, c)
+		}
+	}
+	return seen.Cost(day, next)
+}
+
+// pricedAs is e priced as o is: o's rates and one-time cost, and what o
+// measured (stored size, object count) and was recorded with (minimum
+// duration), with e's closes and settlement.
+func (e AccrualEntry) pricedAs(o AccrualEntry) AccrualEntry {
+	e.Rate, e.OneTime, e.StoredBytes, e.Objects, e.MinDays = o.Rate, o.OneTime, o.StoredBytes, o.Objects, o.MinDays
 	return e
+}
+
+// pricedAlike reports whether a and b accrue alike, closes and settlement
+// aside: the same rates, one-time cost, size, object count and minimum.
+func pricedAlike(a, b AccrualEntry) bool {
+	ra, rb := a.Rate, b.Rate
+	return ra.List == rb.List && ra.Net == rb.Net && ra.StandardList == rb.StandardList && ra.StandardNet == rb.StandardNet &&
+		ra.MonitoringList == rb.MonitoringList && ra.MonitoringNet == rb.MonitoringNet && a.OneTime == b.OneTime &&
+		a.StoredBytes == b.StoredBytes && a.Objects == b.Objects && a.MinDays == b.MinDays
 }
 
 // less is c with o taken off, each figure no less than 0: a digest's day
@@ -369,10 +411,10 @@ func (p accrualPricer) liveScale(e *AccrualEntry) (scale, liveAnswer) {
 // cost a year).
 //
 // Each is the highest storage premium over us-east-1 of any region for the
-// class, rounded up to two decimals, with 10% more for headroom. The figures
+// class, ×1.1 for headroom, then rounded up to two decimals. The figures
 // come from the live AWS Price List on 2026-12-07 (UTC), in the #1768
-// review's round 6: the first tier, for 36 USD-priced regions. The dearest region was
-// sa-east-1 for every class:
+// review's round 6: the first tier, for 36 USD-priced regions. The dearest
+// region was sa-east-1 for every class:
 //   - STANDARD ×1.761 (0.0405 against 0.023);
 //   - STANDARD_IA ×1.768 (0.0221 against 0.0125);
 //   - ONEZONE_IA ×1.770 (0.0177 against 0.01);
@@ -382,6 +424,9 @@ func (p accrualPricer) liveScale(e *AccrualEntry) (scale, liveAnswer) {
 //     TimedStorage-GDA-ByteHrs, not the staging one);
 //   - INTELLIGENT_TIERING's frequent tier ×1.761 (0.0405 against 0.023);
 //   - REDUCED_REDUNDANCY ×1.358 (0.0326 against 0.024).
+//
+// EXPRESS_ONEZONE, which the table prices for an old record that names it,
+// wasn't measured; it takes STANDARD's figure.
 //
 // A region added since, or a price raised since, can be dearer than these.
 // An adoption there with no Price List answer then errs low by that region's
@@ -396,15 +441,38 @@ var regionalPremiums = map[config.StorageClass]float64{
 	config.StorageClassDeepArchive:        3.56,
 	config.StorageClassIntelligentTiering: 1.94,
 	"REDUCED_REDUNDANCY":                  1.50,
+	"EXPRESS_ONEZONE":                     1.94,
 }
 
-// maxRegionalPremium is class's figure in regionalPremiums, or the highest of
-// them for a class it doesn't hold.
+// tablePremium is as far over the table's storage price the ledger's
+// evidence raises a storage price in us-east-1, whose prices the table
+// holds (raise): evidence above them is a price change since the table was
+// verified, or an entry priced wrongly (the #1768 review, round 8: capped
+// only at the record's cost over the table's, an entry priced ×50 raised
+// GLACIER of 1 GiB in 1000 objects to ×6.88 the table's rate, and
+// DEEP_ARCHIVE to ×30, for good).
+const tablePremium = 1.10
+
+// maxRegionalPremium is class's figure in regionalPremiums, in any spelling
+// of it an old record could name (upper or lower case, '-' for '_'), or the
+// highest of them for a class it doesn't hold.
 func maxRegionalPremium(class config.StorageClass) float64 {
-	if p, ok := regionalPremiums[class]; ok {
+	name := config.StorageClass(strings.ReplaceAll(strings.ToUpper(strings.TrimSpace(string(class))), "-", "_"))
+	if p, ok := regionalPremiums[name]; ok {
 		return p
 	}
 	return slices.Max(slices.Collect(maps.Values(regionalPremiums)))
+}
+
+// regionalCeiling is as far the ledger's evidence raises e's storage price
+// outside us-east-1: the lower of the ceilings (maxRegionalPremium) of the
+// class its rate prices (the recorded one, for a class CargoShip doesn't
+// model) and of the class its evidence is (e.Class: STANDARD for a class it
+// doesn't model), so neither class's evidence goes beyond what either
+// costs anywhere (the #1768 review, round 8).
+func regionalCeiling(e *AccrualEntry) float64 {
+	priced := config.StorageClass(cmp.Or(e.RecordedClass, string(e.Class)))
+	return min(maxRegionalPremium(priced), maxRegionalPremium(e.Class))
 }
 
 // regional is the scale for e, outside us-east-1 (or of no region), when
@@ -412,22 +480,20 @@ func maxRegionalPremium(class config.StorageClass) float64 {
 // k, the record's cost over the table's (dearer), so its first month is the
 // record's, and its storage price, and STANDARD's for the archive overhead,
 // raised to the ledger's evidence of its region (prem) where that is
-// dearer, as far as its class's maxRegionalPremium (the class the rate
-// prices: the recorded one, for a class CargoShip doesn't model), never
-// lowered. The table is us-east-1's, and nothing tells how much of k is the
-// region's prices and how much requests for objects beyond the count
-// adoption assumes, so k errs high: by about the region's premium at the
-// default chunk size, and further with a small --chunk-size-mb, which makes
-// many. And with requests a small part of the record's cost (large
-// objects), k is below the region's premium, which the evidence makes up: a
-// record a release priced from the table itself (its credentials had no
-// pricing:GetProducts) is k = 1, and with no evidence keeps the table's
-// prices, below the region's. A storage price the evidence raised is named
-// so: RateRegional.
+// dearer, as far as regionalCeiling, and STANDARD's ceiling for the
+// overhead, never lowered. The table is us-east-1's, and nothing tells how
+// much of k is the region's prices and how much requests for objects beyond
+// the count adoption assumes, so k errs high: by about the region's premium
+// at the default chunk size, and further with a small --chunk-size-mb,
+// which makes many. And with requests a small part of the record's cost
+// (large objects), k is below the region's premium, which the evidence
+// makes up: a record a release priced from the table itself (its
+// credentials had no pricing:GetProducts) is k = 1, and with no evidence
+// keeps the table's prices, below the region's. A storage price the
+// evidence raised is named so: RateRegional.
 func regional(e *AccrualEntry, prem premiums, k float64) scale {
 	s := scaledTo(k)
-	priced := config.StorageClass(cmp.Or(e.RecordedClass, string(e.Class)))
-	if ev := min(prem.of(e.Region, e.Class), maxRegionalPremium(priced)); ev > s.storage {
+	if ev := min(prem.of(e.Region, e.Class), regionalCeiling(e)); ev > s.storage {
 		s.storage, s.source = ev, RateRegional
 	}
 	if hasStandardOverhead(e.Class) {
@@ -438,19 +504,20 @@ func regional(e *AccrualEntry, prem premiums, k float64) scale {
 
 // raise is s with e's storage price, and STANDARD's for the archive
 // overhead, raised to the ledger's evidence of e's region (prem) where that
-// is dearer, never lowered, and raised no further than the most of s's own
-// price and k, the record's cost over the table's (dearer). It prices a
-// record in us-east-1, whose prices the table holds, so evidence above them
-// is a price change since the table was verified, or an entry priced
-// wrongly: one such entry would otherwise price every adoption in the
-// region and class, for good. A storage price the evidence raised is named
-// so: RateRegional.
-func raise(s scale, e *AccrualEntry, prem premiums, k float64) scale {
-	if ev := min(prem.of(e.Region, e.Class), max(s.storage, k)); ev > s.storage {
+// is dearer, never lowered, and raised no further than tablePremium. It
+// prices a record in us-east-1, whose prices the table holds, so evidence
+// above them is a price change since the table was verified, or an entry
+// priced wrongly: one such entry would otherwise price every adoption in
+// the region and class, for good. The record's cost over the table's
+// doesn't bound it: that is mostly requests for objects beyond the count
+// adoption assumes, which its first month books (floor). A storage price
+// the evidence raised is named so: RateRegional.
+func raise(s scale, e *AccrualEntry, prem premiums) scale {
+	if ev := min(prem.of(e.Region, e.Class), tablePremium); ev > s.storage {
 		s.storage, s.source = ev, RateRegional
 	}
 	if hasStandardOverhead(e.Class) {
-		s.standard = max(s.standard, min(prem.of(e.Region, config.StorageClassStandard), max(s.standard, k)))
+		s.standard = max(s.standard, min(prem.of(e.Region, config.StorageClassStandard), tablePremium))
 	}
 	return s
 }
@@ -809,7 +876,13 @@ func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTota
 // legacy ledger read after fresh: an entry fresh doesn't have is added; one
 // it has is merged into its copy (mergeEntry), so an entry written with its
 // record takes over an adoption of the record; and one its project's digest
-// dropped is left out, since the digest holds its accrual.
+// dropped is left out, since the digest holds its accrual. An entry that
+// takes over an adoption replaces the adoption's prices from its Start: the
+// stretch settled at them is re-priced in the digest (refold), as if the
+// entry had been saved with its record (the #1768 review, round 8: the
+// digest kept a provisional adoption's prices, 10 GiB of sa-east-1 STANDARD
+// a year +0.0484 off). One whose adoption the digest dropped (closed and
+// settled) keeps the adoption's.
 //
 // So is one whose record has left the legacy ledger (legacy doesn't hold it)
 // into the carried totals adoption has seen (the most they held), when fresh
@@ -827,11 +900,15 @@ func applyOwnEntries(fresh AccrualLedger, own []AccrualEntry, legacy LedgerState
 	}
 	for _, e := range own {
 		if i, ok := at[e.ID]; ok {
-			merged, err := mergeEntry(out.Entries[i], e)
+			was := out.Entries[i]
+			merged, err := mergeEntry(was, e)
 			if err != nil {
 				return AccrualLedger{}, err
 			}
 			out.Entries[i] = merged
+			if d, ok := out.Digests[was.Project]; ok && !pricedAlike(was, merged) {
+				out.Digests[was.Project] = refold(d, was, was.pricedAs(merged))
+			}
 			continue
 		}
 		d := out.Digests[e.Project]
@@ -861,18 +938,17 @@ type liveLookup func(ctx context.Context, class config.StorageClass, region stri
 // at is l under ctx, the save's context, as accrualPricer.live: the
 // command's, which the agent's and a library caller's signal or deadline
 // ends (the CLI's upload covers only its run with its signal handler, so a
-// Ctrl-C during the save ends the process). Once ctx has ended it asks
-// nothing, and answers liveLater: a save cut short adopts provisionally
-// what needs the Price List, and a later save re-prices it. nil, with no
-// lookup, prices from the table alone.
+// Ctrl-C during the save ends the process). Once ctx has ended, the lookup
+// (PricingManager.liveStoragePrice) answers a price the Price List gave
+// from its cache, and asks nothing: it answers liveLater for the rest, so a
+// save cut short adopts provisionally what needs the Price List, and a
+// later save re-prices it. nil, with no lookup, prices from the table
+// alone.
 func (l liveLookup) at(ctx context.Context) func(config.StorageClass, string) (float64, liveAnswer) {
 	if l == nil {
 		return nil
 	}
 	return func(class config.StorageClass, region string) (float64, liveAnswer) {
-		if ctx.Err() != nil {
-			return 0, liveLater
-		}
 		return l(ctx, class, region)
 	}
 }

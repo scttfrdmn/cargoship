@@ -984,6 +984,21 @@ func TestPricingManager_StopsAskingAfterASharedFailure(t *testing.T) {
 		assert.Equal(t, 1, c.askedIn("sa-east-1"), "and isn't asked again yet")
 	})
 
+	t.Run("a price cached from the Price List stays its answer", func(t *testing.T) {
+		c := &countingPricingClient{listed: listed, failOnce: map[string]error{"sa-east-1": unreachable}}
+		pm := newPM(c)
+		_, answer := pm.liveStoragePrice(ctx, config.StorageClassStandard, "us-east-1")
+		require.Equal(t, livePriced, answer)
+		_, answer = pm.liveStoragePrice(ctx, config.StorageClassStandard, "sa-east-1")
+		require.Equal(t, liveLater, answer, "a failure every lookup shares, after it")
+		price, answer := pm.liveStoragePrice(ctx, config.StorageClassStandard, "us-east-1")
+		assert.Equal(t, livePriced, answer, "the cached price, which the failure doesn't stop")
+		assert.InDelta(t, 0.023, price, 1e-12)
+		_, answer = pm.liveStoragePrice(ctx, config.StorageClassStandard, "eu-west-1")
+		assert.Equal(t, liveLater, answer, "one not cached is stopped")
+		assert.Equal(t, 2, c.askedIn("us-east-1", "sa-east-1", "eu-west-1"), "the cached price isn't asked again")
+	})
+
 	t.Run("denied", func(t *testing.T) {
 		c := &countingPricingClient{err: &smithy.GenericAPIError{Code: "AccessDeniedException"}}
 		pm := newPM(c)
@@ -1143,7 +1158,9 @@ func TestManager_RepricesAProvisionalAdoptionOnce(t *testing.T) {
 // adopts the record provisionally, as the table prices it; the next save
 // re-prices it (round 5: a cancelled lookup stored it by the table's rules,
 // for good; round 6: left unadopted, it had no entry for a release's trim
-// to keep).
+// to keep). A price the Price List gave, cached, is its answer all the same
+// (round 8: the ended context was checked before the cache, and the record
+// adopted provisionally).
 func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
 	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
@@ -1151,10 +1168,12 @@ func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		ended  bool
+		cached bool
 		source string
 	}{
-		{"the command running", false, RateLive},
-		{"the command ended", true, RateRegional},
+		{"the command running", false, false, RateLive},
+		{"the command ended", true, false, RateRegional},
+		{"the command ended, its price cached", true, true, RateLive},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store, sibling := localTestStore(t)
@@ -1162,6 +1181,11 @@ func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
 			m := testManager(t, store, nil)
 			c := &countingPricingClient{listed: regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}}
 			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, c
+			if tt.cached {
+				_, answer := m.pricingMgr.liveStoragePrice(context.Background(), config.StorageClassStandard, old.Region)
+				require.Equal(t, livePriced, answer)
+			}
+			asked := c.askedIn(old.Region)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			if tt.ended {
@@ -1171,11 +1195,14 @@ func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
 			e, stored := storedEntries(t, sibling)[AccrualID(old)]
 			assert.True(t, stored)
 			assert.Equal(t, tt.source, e.Rate.Source)
-			assert.Equal(t, tt.ended, isProvisional(e), "provisional once the command ended")
+			assert.Equal(t, tt.source == RateRegional, isProvisional(e), "provisional once the command ended, unless its price was cached")
 			if !tt.ended {
 				return
 			}
-			assert.Zero(t, c.askedIn(old.Region), "nothing asked once the command ended")
+			assert.Equal(t, asked, c.askedIn(old.Region), "nothing asked once the command ended")
+			if tt.cached {
+				return
+			}
 			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up2", twoClassUsage[:1], "us-east-1", "up2", "p", nil))
 			e = storedEntries(t, sibling)[AccrualID(old)]
 			assert.Equal(t, RateLive, e.Rate.Source, "the next save re-prices it")

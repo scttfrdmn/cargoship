@@ -68,7 +68,8 @@ The warning gives the reason:
 - the Price List couldn't be reached (no credentials, no network, a timeout);
 - the Price List throttled or failed the request (throttling, a 5xx or 429);
 - the AWS credentials were expired or not recognized (an expired session
-  token or request, an unknown access key, a bad signature);
+  token or request, an unknown access key, a bad, incomplete or missing
+  signature);
 - the Price List rejected the request (any other error it answers with, such
   as a query it doesn't know);
 - the Price List has no S3 prices for the region;

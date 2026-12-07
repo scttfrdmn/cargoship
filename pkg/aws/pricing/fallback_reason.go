@@ -78,13 +78,14 @@ func ClassifyFailure(err error) Failure {
 }
 
 // credentialsNotTaken reports whether apiErr says the request's credentials
-// were expired or not recognized. AWS didn't answer the query itself, and the
-// same lookup with fresh credentials gets a price (the #1768 review, round
-// 7).
+// were expired or not recognized, or its signature incomplete or missing.
+// AWS didn't answer the query itself, and the same lookup with fresh
+// credentials gets a price (the #1768 review, rounds 7 and 8).
 func credentialsNotTaken(apiErr smithy.APIError) bool {
 	switch apiErr.ErrorCode() {
 	case "ExpiredToken", "ExpiredTokenException", "RequestExpired",
-		"UnrecognizedClientException", "InvalidClientTokenId", "InvalidSignatureException":
+		"UnrecognizedClientException", "InvalidClientTokenId",
+		"InvalidSignatureException", "IncompleteSignatureException", "MissingAuthenticationTokenException":
 		return true
 	default:
 		return false

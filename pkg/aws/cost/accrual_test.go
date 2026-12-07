@@ -377,6 +377,13 @@ func TestAccrualEntry_Validate(t *testing.T) {
 		{"a close with negative counts", func(e *AccrualEntry) { e.Closes[0].RemainingBytes = -1 }, "close"},
 		{"a close with no reason", func(e *AccrualEntry) { e.Closes[0].Reason = "" }, "close"},
 		{"a partial close that lists nothing", func(e *AccrualEntry) { e.Closes[0].Whole = false }, "lists nothing"},
+		{"settled from, on a close not settled", func(e *AccrualEntry) { e.Closes[0].SettledFrom = day(2027, 1, 1) }, "isn't settled"},
+		{"settled from its settled accrual's end", func(e *AccrualEntry) {
+			e.AccrueFrom, e.Closes[0].Settled, e.Closes[0].SettledFrom = day(2027, 3, 1), true, day(2027, 3, 1)
+		}, "settled from"},
+		{"settled from before its start", func(e *AccrualEntry) {
+			e.AccrueFrom, e.Closes[0].Settled, e.Closes[0].SettledFrom = day(2027, 3, 1), true, day(2026, 12, 1)
+		}, "settled from"},
 		{"an unknown left", func(e *AccrualEntry) { e.Left = "lost" }, "unknown left"},
 		{"left on an entry with no record", func(e *AccrualEntry) {
 			e.Origin, e.UploadID, e.Left = AccrualCarried, CarriedForwardKey, AccrualLeftCarried

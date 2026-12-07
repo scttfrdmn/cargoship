@@ -487,8 +487,9 @@ Error: cost_control.require_live_pricing is set, and the budget check would take
   or failed it (a 5xx). Run the command again later.
 - **`credentials were expired or not recognized`:** AWS didn't take the
   credentials the request was signed with (an expired session token, an
-  unknown access key, a bad signature, or a skewed clock). Refresh them, as in
-  "Expired or rotated credentials mid-run" above, and run the command again.
+  unknown access key, a bad, incomplete or missing signature, or a skewed
+  clock). Refresh them, as in "Expired or rotated credentials mid-run" above,
+  and run the command again.
 - **`rejected the request`:** the Price List answered with an error, which the
   warning gives (a query it doesn't know, for instance). Fix what it names.
 - **`has no S3 prices for` the region:** the Price List doesn't cover it; this

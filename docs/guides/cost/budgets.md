@@ -445,7 +445,7 @@ stored, and they are priced in the first of these ways that applies:
   upload priced from the Price List, the storage prices are raised to
   theirs if that is more, up to a ceiling for the class: the highest
   premium over `us-east-1` that any region charged for it on 2026-12-07 (UTC),
-  with 10% headroom.
+  ×1.1 for headroom, then rounded up to two decimals.
 
   | Class | Ceiling (× the table's) |
   |---|---|
@@ -455,7 +455,13 @@ stored, and they are priced in the first of these ways that applies:
   | `GLACIER` | 2.34 |
   | `DEEP_ARCHIVE` | 3.56 |
   | `REDUCED_REDUNDANCY` | 1.50 |
-  | any other class | 3.56 |
+  | `EXPRESS_ONEZONE` | 1.94 (`STANDARD`'s; not measured) |
+
+  A record of a class cargoship doesn't upload to (`REDUCED_REDUNDANCY`,
+  `EXPRESS_ONEZONE`, or one it doesn't know) is priced as its own class
+  where the table has that class's price, and otherwise at the table's
+  highest. Its evidence is `STANDARD`'s, so its ceiling is the lower of its
+  class's and `STANDARD`'s.
 
   So a record that cost little more than the table prices it (large
   objects, or a machine that priced it from the table because it couldn't
@@ -466,8 +472,9 @@ stored, and they are priced in the first of these ways that applies:
   the difference.
 - **It doesn't, and the record is in `us-east-1`.** The monthly prices are
   the table's, erring high where the table can't price the class exactly.
-  The ledger's own entries can raise them, no further than what the record
-  cost scales them.
+  The ledger's own entries can raise them, no further than 1.10 times the
+  table's, since the table holds `us-east-1`'s prices: evidence above that
+  is a price raised since the table was verified, or an entry priced wrongly.
 
 In every case the entry's first calendar month costs at least what the
 record cost, at list prices: what the monthly prices and the requests don't
@@ -483,7 +490,12 @@ rejects stops only that lookup.
 
 | The Price List | The record's entry |
 |---|---|
-| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. |
+| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. One exception: an entry deleted in full, and settled into its project's history, before then is no longer in the ledger, and keeps its provisional prices. A cancelled command still takes a price the Price List gave earlier in the same run. |
+
+The same holds when the upload's own entry, which failed to save, later
+takes over another machine's adoption of its record. The upload's prices
+replace the adoption's from the record's time, the months already settled
+included, unless the adoption was deleted in full and settled first.
 | refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
 
 The warning says which: "couldn't be reached" (no response), "throttled or

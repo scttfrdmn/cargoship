@@ -172,6 +172,12 @@ type AccrualClose struct {
 	// Settled marks a close whose effect, its early deletion with it, is in
 	// its project's digest.
 	Settled bool `json:"settled,omitempty"`
+	// SettledFrom is where the entry's unsettled accrual started (its
+	// accrueFrom) when Settle folded the close: the close took effect there
+	// if it was dated before it (timeline), and its early deletion was
+	// booked there. Zero on a close not settled. A re-price replays each
+	// settlement from it (AccrualEntry.folded).
+	SettledFrom time.Time `json:"settled_from,omitzero"`
 }
 
 // AccrualEntry is one upload's data in one storage class, accruing over time
@@ -847,6 +853,10 @@ func (e *AccrualEntry) validate() error {
 		if c.Settled && !c.At.Before(e.accrueFrom()) {
 			return fmt.Errorf("close %q is marked settled, but isn't before the entry's settled accrual (%s)", c.ID, e.accrueFrom().UTC().Format(time.RFC3339))
 		}
+		if !c.SettledFrom.IsZero() && (c.SettledFrom.Before(e.Start) || !c.SettledFrom.Before(e.accrueFrom())) {
+			return fmt.Errorf("close %q was settled from %s, outside the entry's settled accrual (%s to %s)", c.ID,
+				c.SettledFrom.UTC().Format(time.RFC3339), e.Start.UTC().Format(time.RFC3339), e.accrueFrom().UTC().Format(time.RFC3339))
+		}
 	}
 	return e.validateListings()
 }
@@ -927,6 +937,8 @@ func (c AccrualClose) validate() error {
 		return errors.New("the close has a negative size")
 	case !c.Whole && c.StoredBytes+c.RemainingBytes <= 0 && c.Objects+c.RemainingObjects <= 0:
 		return errors.New("a partial close that lists nothing can't say what it deleted")
+	case !c.Settled && !c.SettledFrom.IsZero():
+		return errors.New("the close says where it was settled from, but isn't settled")
 	}
 	switch c.Reason {
 	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile:
@@ -1083,7 +1095,8 @@ func SettlementBoundary(now time.Time) time.Time {
 // bounded by UTC midnights changes its total.
 //
 // Each close folded is marked Settled, so the entry doesn't book its early
-// deletion again.
+// deletion again, with where the entry's accrual was settled from then
+// (SettledFrom).
 //
 // Settle is a pure function of l and boundary: it doesn't change l, and
 // settling again at the same boundary changes nothing. It refuses a ledger
@@ -1138,8 +1151,8 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 			}
 		} else {
 			for j := range e.Closes {
-				if e.Closes[j].At.Before(boundary) {
-					e.Closes[j].Settled = true // takes effect before the boundary (timeline)
+				if c := &e.Closes[j]; c.At.Before(boundary) && !c.Settled {
+					c.Settled, c.SettledFrom = true, lo.UTC() // takes effect before the boundary (timeline)
 				}
 			}
 			e.AccrueFrom = boundary
@@ -1151,16 +1164,23 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 }
 
 // mergeClose merges two copies of one close. A close is written once, by the
-// writer that deleted the data, and only Settled changes after: a copy that
-// says it is settled wins, so its early deletion isn't booked again. Copies
-// that differ in anything else are refused.
+// writer that deleted the data, and only Settled and SettledFrom change
+// after: a copy that says it is settled wins, so its early deletion isn't
+// booked again, with where it was settled from. Two settled copies that
+// differ there come of two histories of the store (a backup restored); the
+// earlier is kept, so the merge doesn't depend on their order. Copies that
+// differ in anything else are refused.
 func mergeClose(a, b AccrualClose) (AccrualClose, error) {
 	x, y := a, b
-	x.At, y.At, x.Settled, y.Settled = time.Time{}, time.Time{}, false, false
+	x.At, y.At, x.Settled, y.Settled, x.SettledFrom, y.SettledFrom = time.Time{}, time.Time{}, false, false, time.Time{}, time.Time{}
 	if x != y || !a.At.Equal(b.At) {
 		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", a.ID, a, b)
 	}
-	a.Settled = a.Settled || b.Settled
+	switch {
+	case !b.Settled:
+	case !a.Settled, b.SettledFrom.Before(a.SettledFrom):
+		a.Settled, a.SettledFrom = true, b.SettledFrom
+	}
 	return a, nil
 }
 

@@ -1,7 +1,9 @@
 package cost
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -388,8 +390,9 @@ func liveEntry(id, region string, class config.StorageClass, k float64) AccrualE
 // capped at the record's cost, a record whose requests were a small part of
 // it accrued ×0.62 to ×0.92 its region's price, with that price in the
 // ledger), and in us-east-1, whose prices the table holds, no further than
-// the record's cost scales them. A record that cost less, or in another
-// currency, is priced from the table.
+// ×1.10 the table's (round 8: capped at the record's cost there, an entry
+// priced ×50 raised a record of many small objects to ×30). A record that
+// cost less, or in another currency, is priced from the table.
 func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
 	record := func(region, class string, cost float64) CostRecord {
@@ -432,16 +435,17 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 		{"no region", record("", "STANDARD", 0.5), nil, dearer, RateRegional},
 		{"evidence never lowers it", record("sa-east-1", "STANDARD", 0.5),
 			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 1.5)}, dearer, RateRegional},
-		{"evidence raises it", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.5)}, 1.5, RateRegional},
+		{"evidence raises it", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.05)}, 1.05, RateRegional},
 		{"the dearest evidence", dear, []AccrualEntry{
-			liveEntry("e1", "us-east-1", config.StorageClassStandard, 1.6),
-			liveEntry("e2", "us-east-1", config.StorageClassStandard, 1.3),
-		}, 1.6, RateRegional},
-		// Evidence raises a price no further than the record's cost scales
-		// it in us-east-1, and than maxRegionalPremium elsewhere (the #1768
+			liveEntry("e1", "us-east-1", config.StorageClassStandard, 1.08),
+			liveEntry("e2", "us-east-1", config.StorageClassStandard, 1.03),
+		}, 1.08, RateRegional},
+		// Evidence raises a price no further than ×1.10 in us-east-1, whatever
+		// the record cost, and than maxRegionalPremium elsewhere (the #1768
 		// review, round 4: evidence priced ×50 made a record accrue ×28 its
-		// cost a year).
-		{"evidence no dearer than the record", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 50)}, dearer, RateRegional},
+		// cost a year; round 8, in us-east-1).
+		{"evidence no dearer than ×1.10", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.5)}, tablePremium, RateRegional},
+		{"evidence ×50, no dearer than ×1.10", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 50)}, tablePremium, RateRegional},
 		{"elsewhere, evidence below the record's cost", record("sa-east-1", "STANDARD", 0.5),
 			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, dearer, RateRegional},
 		{"elsewhere, evidence past the ceiling", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, maxRegionalPremium(config.StorageClassStandard), RateRegional},
@@ -492,19 +496,20 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 	}
 	t.Run("the overhead's STANDARD evidence", func(t *testing.T) {
 		// An archive class's overhead is billed at STANDARD's price, so
-		// STANDARD's evidence raises it, as far as the record's cost allows;
-		// the storage price, and its source, stay the table's.
+		// STANDARD's evidence raises it, as far as ×1.10 the table's, however
+		// much dearer the record was; the storage price, and its source, stay
+		// the table's.
 		r := record("us-east-1", "DEEP_ARCHIVE", 0.5)
 		plain := table(r)
 		k := recordedList(r) / firstMonthList(plain)
-		require.Less(t, 1.3, k, "the record allows the raise, or the case tests nothing")
+		require.Less(t, 10*tablePremium, k, "the record's cost would allow more, or the case tests less")
 		for _, tt := range []struct {
 			name     string
 			evidence float64
 			want     float64
 		}{
-			{"raises it", 1.3, 1.3},
-			{"no further than the record's cost", 10 * k, k},
+			{"raises it", 1.05, 1.05},
+			{"no further than ×1.10", k, tablePremium},
 			{"never lowers it", 0.8, 1},
 		} {
 			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, tt.evidence)}},
@@ -884,44 +889,106 @@ func TestAccrualMerge_Commutes(t *testing.T) {
 	}
 }
 
-// TestAdoptLegacy_RaisesToEachClassesCeiling: outside us-east-1, with no
-// Price List answer, a class's evidence raises its storage price as far as
-// its own ceiling (maxRegionalPremium), the highest premium any region
-// charges for it, with headroom (the #1768 review, round 6: one ceiling of
-// ×2 for every class held sa-east-1's DEEP_ARCHIVE, ×3.232 us-east-1's, at
-// ×2, and its records accrued ×0.75 to ×0.80 their price). A record that
-// cost what the table prices it at (k = 1) shows the ceiling alone.
+// TestAdoptLegacy_RaisesToEachClassesCeiling: with no Price List answer, a
+// class's evidence raises its storage price as far as its ceiling, and no
+// further. A record that cost what the table prices it at (k = 1) shows the
+// ceiling alone.
+//   - Outside us-east-1, the ceiling is the class's maxRegionalPremium: the
+//     highest premium any region charges for it, with headroom (the #1768
+//     review, round 6: one ceiling of ×2 for every class held sa-east-1's
+//     DEEP_ARCHIVE, ×3.232 us-east-1's, at ×2, and its records accrued ×0.75
+//     to ×0.80 their price).
+//   - A record of a class CargoShip doesn't model is priced as its own class,
+//     with STANDARD's evidence, so its ceiling is the lower of the two
+//     classes' (round 8: REDUCED_REDUNDANCY spelled as an old config could
+//     spell it, EXPRESS_ONEZONE and a class no table holds took ×3.56, the
+//     highest).
+//   - In us-east-1, whose prices the table holds, ×1.10 (round 8: there the
+//     evidence was capped only at k).
 func TestAdoptLegacy_RaisesToEachClassesCeiling(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
 	for _, tt := range []struct {
-		class    config.StorageClass
-		evidence float64
+		region   string
+		class    string
+		evidence float64 // of the class, or STANDARD's for one CargoShip doesn't model
 		want     float64
 	}{
-		{config.StorageClassDeepArchive, 3.232, 3.232},
-		{config.StorageClassDeepArchive, 50, 3.56},
-		{config.StorageClassGlacier, 2.125, 2.125},
-		{config.StorageClassGlacier, 50, 2.34},
-		{config.StorageClassGlacierIR, 2.075, 2.075},
-		{config.StorageClassGlacierIR, 50, 2.29},
-		{config.StorageClassStandardIA, 50, 1.95},
-		{config.StorageClassOneZoneIA, 50, 1.95},
-		{config.StorageClassIntelligentTiering, 50, 1.94},
-		{config.StorageClassStandard, 1.761, 1.761},
-		{config.StorageClassStandard, 50, 1.94},
+		{"sa-east-1", "DEEP_ARCHIVE", 3.232, 3.232},
+		{"sa-east-1", "DEEP_ARCHIVE", 50, 3.56},
+		{"sa-east-1", "GLACIER", 2.125, 2.125},
+		{"sa-east-1", "GLACIER", 50, 2.34},
+		{"sa-east-1", "GLACIER_IR", 2.075, 2.075},
+		{"sa-east-1", "GLACIER_IR", 50, 2.29},
+		{"sa-east-1", "STANDARD_IA", 50, 1.95},
+		{"sa-east-1", "ONEZONE_IA", 50, 1.95},
+		{"sa-east-1", "INTELLIGENT_TIERING", 50, 1.94},
+		{"sa-east-1", "STANDARD", 1.761, 1.761},
+		{"sa-east-1", "STANDARD", 50, 1.94},
+		{"sa-east-1", "REDUCED_REDUNDANCY", 1.358, 1.358},
+		{"sa-east-1", "REDUCED_REDUNDANCY", 50, 1.50},
+		{"sa-east-1", "reduced-redundancy", 50, 1.50},
+		{"sa-east-1", "EXPRESS_ONEZONE", 50, 1.94},
+		{"sa-east-1", "A_CLASS_NO_TABLE_HOLDS", 50, 1.94},
+		{"us-east-1", "STANDARD", 1.05, 1.05},
+		{"us-east-1", "STANDARD", 50, 1.10},
+		{"us-east-1", "GLACIER", 50, 1.10},
+		{"us-east-1", "DEEP_ARCHIVE", 50, 1.10},
+		{"us-east-1", "REDUCED_REDUNDANCY", 50, 1.10},
 	} {
-		t.Run(fmt.Sprintf("%s/×%g", tt.class, tt.evidence), func(t *testing.T) {
-			r := legacyRecord("r", "p", string(tt.class), 10*gib, day(2027, 2, 1))
-			r.Region = "sa-east-1"
+		t.Run(fmt.Sprintf("%s/%s/×%g", tt.region, tt.class, tt.evidence), func(t *testing.T) {
+			r := legacyRecord("r", "p", tt.class, 10*gib, day(2027, 2, 1))
+			r.Region = tt.region
 			plain := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
 			p.price(&plain, even(1), adoptNow)
 			r.Cost = firstMonthList(plain) // priced as the table prices it: k = 1
 			r.OriginalCost = r.Cost
-			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", "sa-east-1", tt.class, tt.evidence)}},
+			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", tt.region, plain.Class, tt.evidence)}},
 				LedgerState{Records: []CostRecord{r}}, p, adoptNow)
 			e := entriesByID(t, got)[AccrualID(r)]
 			assert.InDelta(t, tt.want*plain.Rate.List, e.Rate.List, 1e-15, "its storage price")
 			assert.Equal(t, RateRegional, e.Rate.Source)
+		})
+	}
+}
+
+// TestMaxRegionalPremium: a class the table of ceilings doesn't hold gets
+// the highest of them, in any spelling of one it holds its own.
+func TestMaxRegionalPremium(t *testing.T) {
+	assert.Equal(t, 3.56, maxRegionalPremium("A_CLASS_NO_TABLE_HOLDS"), "the highest")
+	assert.Equal(t, 1.50, maxRegionalPremium("REDUCED_REDUNDANCY"))
+	assert.Equal(t, 1.50, maxRegionalPremium(" reduced-redundancy "))
+	assert.Equal(t, 1.94, maxRegionalPremium("EXPRESS_ONEZONE"), "STANDARD's: not measured")
+}
+
+// TestAdoptLegacy_CapsTheEvidenceInUSEast1: in us-east-1, with no Price List
+// answer, an entry priced ×50 raises an adoption's storage price no further
+// than ×1.10 the table's, however much dearer than the table its record
+// was (the #1768 review, round 8: capped only at the record's cost over the
+// table's, GLACIER of 1 GiB in 1000 objects accrued at ×6.88 the table's
+// rate, and DEEP_ARCHIVE at ×30, for good where the Price List refuses the
+// credentials or is off).
+func TestAdoptLegacy_CapsTheEvidenceInUSEast1(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	listed := regionalPricingClient{"us-east-1": {"Standard": "0.023", "Amazon Glacier": "0.0036", "Glacier Deep Archive": "0.00099"}}
+	for _, class := range []config.StorageClass{config.StorageClassGlacier, config.StorageClassDeepArchive, config.StorageClassStandard} {
+		t.Run(string(class), func(t *testing.T) {
+			store, sibling := localTestStore(t)
+			m := testManager(t, store, nil)
+			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, listed
+			usage := []ClassUsage{{StorageClass: class, SizeBytes: gib, Objects: 1000}}
+			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", usage, "us-east-1", "up", "p", nil))
+			records := m.reporter.SnapshotRecords()
+			require.Len(t, records, 1)
+			own := entriesByID(t, AccrualLedger{Entries: readAccrualDoc(t, sibling).Entries})[AccrualID(records[0])]
+			bogus := own
+			bogus.ID, bogus.UploadID = "evidence", "evidence"
+			bogus.Rate.List = 50 * pricingfallback.StoragePrice(class)
+			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{bogus}}, LedgerState{Records: records}, accrualPricer{contract: m.pricingMgr.contract}, adoptNow)
+			adopted := entriesByID(t, got)[AccrualID(records[0])]
+			year := func(e AccrualEntry) float64 { return e.Cost(e.Start, e.Start.AddDate(1, 0, 0)).Total().ListCost }
+			t.Logf("rate ×%.3f the table's, a year ×%.3f the record's own entry's", adopted.Rate.List/pricingfallback.StoragePrice(class), year(adopted)/year(own))
+			assert.InDelta(t, 1.10*pricingfallback.StoragePrice(class), adopted.Rate.List, 1e-15, "×1.10 the table's, at most")
+			assert.LessOrEqual(t, year(adopted)/year(own), 1.10+1e-9, "a year no more than ×1.10 the record's own entry's")
 		})
 	}
 }

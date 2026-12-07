@@ -54,6 +54,50 @@ func TestMergeAccrualClose(t *testing.T) {
 	other.At = day(2027, 1, 21)
 	_, err = mergeClose(c, other)
 	assert.ErrorContains(t, err, "differ")
+
+	// Where it was settled from is the settled copy's; of two, the earlier,
+	// in either order.
+	from := settled
+	from.SettledFrom = day(2027, 1, 1)
+	later := settled
+	later.SettledFrom = day(2027, 2, 1)
+	for _, tt := range []struct {
+		a, b, want AccrualClose
+	}{
+		{c, from, from},
+		{from, c, from},
+		{from, later, from},
+		{later, from, from},
+	} {
+		got, err := mergeClose(tt.a, tt.b)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, got)
+	}
+}
+
+// TestAccrualLedger_SettleRecordsWhereEachCloseWasSettledFrom: Settle marks
+// each close it folds with the entry's accrual start then, which a close
+// dated before it took effect at: Start for one in time, the boundary
+// before for one merged after a settlement. Settling again leaves it.
+func TestAccrualLedger_SettleRecordsWhereEachCloseWasSettledFrom(t *testing.T) {
+	start := day(2027, 1, 10).Add(5 * time.Hour)
+	e := testEntry("e", "p", config.StorageClassStandard, 10*gib, 10, start)
+	e.Closes = []AccrualClose{{ID: "in time", At: day(2027, 1, 20), StoredBytes: gib, RemainingBytes: 9 * gib, Objects: 1, RemainingObjects: 9, Reason: ClosePrune}}
+	l := mustSettle(t, AccrualLedger{Entries: []AccrualEntry{e}}, day(2027, 2, 1))
+	l.Entries[0].Closes = append(l.Entries[0].Closes,
+		AccrualClose{ID: "late", At: day(2027, 1, 25), StoredBytes: gib, RemainingBytes: 8 * gib, Objects: 1, RemainingObjects: 8, Reason: ClosePrune})
+	l = mustSettle(t, l, day(2027, 3, 1))
+	again := mustSettle(t, l, day(2027, 4, 1))
+	for _, l := range []AccrualLedger{l, again} {
+		byID := map[string]AccrualClose{}
+		for _, c := range l.Entries[0].Closes {
+			byID[c.ID] = c
+		}
+		assert.True(t, byID["in time"].Settled)
+		assert.Equal(t, start, byID["in time"].SettledFrom, "folded from the entry's start")
+		assert.True(t, byID["late"].Settled)
+		assert.Equal(t, day(2027, 2, 1), byID["late"].SettledFrom, "folded from the boundary before")
+	}
 }
 
 // TestMergeAccrualEntry: a union-by-id merge that keeps a stale copy of an
