@@ -550,6 +550,20 @@ func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.M
 	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version); sErr != nil {
 		res.CacheNote = sErr.Error()
 	}
+	// #1758 round 4: a full version builds on no earlier one, so the
+	// versions this writer found rewritten are out of its chain. A record
+	// left behind would fail a later cycle on a version it no longer needs.
+	// #1758 round 5: one that can't be cleared, as a directory at its path
+	// can't, is the heartbeat's to say, not the log's alone: when it can't be
+	// read either, every cycle uploads a full version until it is removed.
+	if previous == nil {
+		k := cacheKeyFor(p)
+		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
+			res.ParentWarning = joinWarnings(res.ParentWarning, fmt.Sprintf("the record of the versions this writer "+
+				"found rewritten, %s, couldn't be cleared after this full version (%v). Remove it: while it is there "+
+				"and can't be read, each cycle uploads every file again as a full version", p.manifestCache.RewritesPath(k), err))
+		}
+	}
 }
 
 // cachedParentCheck is what a cycle found about the version its manifest
@@ -562,8 +576,12 @@ type cachedParentCheck struct {
 	// gone is set when it is no longer stored: a delete removed it, or
 	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
-	// warning is for the heartbeat when it is gone or couldn't be listed.
+	// warning is for the heartbeat when it is gone, couldn't be listed, or
+	// was rewritten since it was cached (#1751).
 	warning string
+	// rewritten is set when parent was rewritten since it was cached, and
+	// is built on as stored (lostCachedParent).
+	rewritten bool
 }
 
 // checkCachedParent lists the upload cached, the manifest cache's entry for
@@ -626,11 +644,19 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// before it to build on, as a sync that reads its manifests does once
 		// the version is deleted, so it starts a full version, as for one
 		// deleted outright.
+		cp := cachedParentCheck{parent: parent, warning: warning}
 		var lost *parentDataLostError
 		if errors.As(parent.checkData(cached), &lost) {
-			return cachedParentCheck{gone: true, warning: lost.cacheWarning()}, nil
+			if cp = lostCachedParent(parent, cached, lost); cp.gone {
+				return cp, nil
+			}
+			// A rewritten parent keeps #1643's warning of a listing S3
+			// denied beside its own.
+			if warning != "" {
+				cp.warning = warning + "; " + cp.warning
+			}
 		}
-		return cachedParentCheck{parent: parent, warning: warning}, nil
+		return checkRewrites(ctx, p, cached, cp)
 	case errors.As(err, &changed):
 		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
 			"builds on, is no longer in s3://%s/%s (it was deleted), so this cycle uploads every file again as a full "+
@@ -642,6 +668,134 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err)}, nil
 	}
 	return cachedParentCheck{}, err
+}
+
+// checkRewrites holds a cycle that builds on cp.parent to what earlier
+// cycles listed of the versions they found rewritten and built on (#1758
+// round 4). The writer can't read a rewritten version's stored manifest, so
+// that listing is all it knows of the version's data. An object of it that
+// is gone, of the parent or of a version the dataset chains through, is lost
+// data, as #1638's is, and the cycle uploads a full version. So is a record
+// that can't be used: it can't vouch for the versions it named. When the
+// parent is itself a rewrite, what the cycle listed of it is recorded for
+// the cycles after, in place of what an earlier cycle listed, except in a
+// dry run. A full version clears the record (cacheEffective).
+//
+// #1758 round 5: a version is checked, and kept, only while cached, the
+// dataset as the cache records it, reads an object under its roots. Once
+// newer versions replaced its files, its data is no longer the dataset's,
+// and a routine `dataset prune` removes it: it is dropped from the record
+// without a word, which also bounds the record, and the listing each entry
+// costs. A version the dataset still reads whose manifest is gone, as a
+// prune that compacts the version after it removes it, keeping the objects
+// the kept versions read, isn't lost data either: the writer can't tell which
+// of its objects compaction kept. Whether its data is gone is #1643's call
+// (goneUploads), which checkCachedParent made before this, and its entry is
+// dropped, since there is nothing left to check it against.
+func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manifest, cp cachedParentCheck) (cachedParentCheck, error) {
+	k := cacheKeyFor(p)
+	rewrites, err := p.manifestCache.LoadRewrites(k)
+	if err != nil {
+		return cachedParentCheck{gone: true, warning: fmt.Sprintf("the record of the versions this writer found "+
+			"rewritten since it cached them, and built on, can't be used (%v), so this cycle can't check that their "+
+			"data is still stored, and uploads every file again as a full version of the dataset instead of chaining "+
+			"to them", err)}, nil
+	}
+	reads := readUploads(cached, p.prefix)
+	keep := make([]manifestcache.Rewrite, 0, len(rewrites)+1)
+	for _, r := range rewrites {
+		if !reads[r.UploadID] {
+			continue // out of the dataset
+		}
+		stored := cp.parent.objects
+		if r.UploadID != cp.parent.uploadID {
+			anc, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, r.UploadID)
+			var changed *parentChangedError
+			switch {
+			case errors.As(err, &changed):
+				continue // its manifest is gone: goneUploads judged its data
+			case err != nil:
+				return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten and the "+
+					"dataset chains through: %w", r.UploadID, err)
+			default:
+				stored = anc.objects
+			}
+		}
+		if gone := missingObjects(stored, r.Objects); len(gone) > 0 {
+			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone)}, nil
+		}
+		if r.UploadID == cp.parent.uploadID && cp.rewritten {
+			continue // listed again below
+		}
+		keep = append(keep, r)
+	}
+	if cp.rewritten {
+		keep = append(keep, manifestcache.Rewrite{UploadID: cp.parent.uploadID, At: time.Now(),
+			Objects: cp.parent.dataObjects()})
+	}
+	if p.dryRun || (!cp.rewritten && len(keep) == len(rewrites)) {
+		return cp, nil
+	}
+	if err := p.manifestCache.SaveRewrites(k, keep); err != nil {
+		if cp.rewritten {
+			cp.warning += fmt.Sprintf(". What this cycle listed of it wasn't recorded (%v), so a cycle after this "+
+				"one doesn't see a loss of it", err)
+		} else {
+			cp.warning = joinWarnings(cp.warning, fmt.Sprintf("the record of the versions this writer found "+
+				"rewritten couldn't drop the ones the dataset no longer reads (%v); they are dropped again next cycle", err))
+		}
+	}
+	return cp, nil
+}
+
+// readUploads returns the uploads under prefix whose roots, current and
+// pre-#1012, hold an object cached, the dataset as a manifest cache entry
+// records it, reads.
+func readUploads(cached *manifest.Manifest, prefix string) map[string]bool {
+	lps := manifest.UploadsPrefixes(prefix)
+	ids := make(map[string]bool)
+	for _, k := range manifest.OwnObjectKeys(cached, prefix) {
+		for _, lp := range lps {
+			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
+				ids[id] = true
+				break
+			}
+		}
+	}
+	return ids
+}
+
+// joinWarnings is a and b, for one heartbeat warning, with "; " between
+// them when both are set.
+func joinWarnings(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
+// missingObjects returns the keys, sorted, that stored doesn't hold.
+func missingObjects(stored map[string]string, keys []string) []string {
+	var gone []string
+	for _, k := range keys {
+		if _, ok := stored[k]; !ok {
+			gone = append(gone, k)
+		}
+	}
+	return gone
+}
+
+// rewriteLostWarning is the heartbeat warning of a cycle that uploads a full
+// version because objects gone were listed under r's version, which this
+// writer found rewritten and built on (checkRewrites).
+func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string) string {
+	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
+		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+
+		"second `cargoship balance --execute` of it. The dataset in s3://%s/%s chains through it, and this writer "+
+		"can't read its stored manifest to check, so this cycle uploads every file again as a full version of the "+
+		"dataset instead of chaining to it. %s", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone),
+		len(r.Objects), r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix,
+		sentence((&parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID}).ifInterrupted()))
 }
 
 // goneUploads returns, sorted, the uploads other than cached's own that hold
@@ -672,17 +826,10 @@ func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 			}
 		}
 	}
-	seen := make(map[string]bool)
 	var gone []string
-	for _, k := range manifest.OwnObjectKeys(cached, prefix) {
-		for _, lp := range lps {
-			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
-				if id != cached.UploadID && !present[id] && !seen[id] {
-					seen[id] = true
-					gone = append(gone, id)
-				}
-				break
-			}
+	for id := range readUploads(cached, prefix) {
+		if id != cached.UploadID && !present[id] {
+			gone = append(gone, id)
 		}
 	}
 	sort.Strings(gone)
@@ -1114,12 +1261,22 @@ func isAccessDenied(err error) bool {
 }
 
 // isDenial reports whether e itself, not anything it wraps, is S3's access
-// denial: an API error coded AccessDenied or Forbidden, or an HTTP 403. Or
-// KMS's, AccessDeniedException (#1561): the write-only policy lets a writer
-// GET its own manifests, but its kms:Decrypt is only through S3, so KMS
-// refuses it the key of an --encrypt-manifest one. That manifest is as
-// unreadable to it as one S3 refuses, and its cache stands in, as it always
-// did; counting the refusal as any other failure failed every cycle.
+// denial: an API error coded AccessDenied, or Forbidden, the code of a HEAD's
+// 403, which has no body to say why. Or KMS's, AccessDeniedException (#1561):
+// the write-only policy lets a writer GET its own manifests, but its
+// kms:Decrypt is only through S3, so KMS refuses it the key of an
+// --encrypt-manifest one. That manifest is as unreadable to it as one S3
+// refuses, and its cache stands in, as it always did; counting the refusal as
+// any other failure failed every cycle.
+//
+// #1778: an S3 error is judged by its code alone. The comment said any HTTP
+// 403 was a denial, but S3's *s3shared.ResponseError unwraps straight to the
+// API error, past the *awshttp.ResponseError it embeds, so the status check
+// below never sees one; it matches only a bare *awshttp.ResponseError, as
+// another service's client may return. That is what keeps a 403 that is no
+// refused permission (SignatureDoesNotMatch, RequestTimeTooSkewed,
+// InvalidAccessKeyId) from being taken for one, as #1777's s3:ListBucket
+// remedy relies on.
 func isDenial(e error) bool {
 	if apiErr, ok := e.(smithy.APIError); ok {
 		switch apiErr.ErrorCode() {

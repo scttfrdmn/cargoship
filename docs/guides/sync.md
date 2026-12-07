@@ -442,20 +442,75 @@ Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all
 ([#1638](https://github.com/scttfrdmn/cargoship/issues/1638)). `cargoship delete`
 removes an upload's data objects before its manifest, so a delete interrupted
-between them leaves a manifest whose files are gone. Before v0.52.0 the next sync
-built on it, recorded the unchanged files as stored, and never uploaded them
-again, so they didn't restore. Now the sync names the version and the objects it
-is missing, records nothing, and exits `1`, and so does every sync after, until
-you either:
+between them leaves a manifest whose files are gone. So does removing an upload's
+objects outside CargoShip. Before v0.52.0 the next sync built on it, recorded the
+unchanged files as stored, and never uploaded them again, so they didn't restore.
+Now the sync names the version and the objects it is missing, records nothing,
+and exits `1`, and so does every sync after, until you either:
 
-- finish the delete with the `cargoship delete s3://…/uploads/<id>` it prints; the
-  next sync builds on the version before it, or
+- finish an interrupted delete with the `cargoship delete s3://…/uploads/<id>` it
+  prints; the next sync builds on the version before it, or
 - run `sync --force`, which uploads every file as a full version of the dataset.
 
 A `ghostship run` cycle that reads its manifests fails the same way. A writer that
 diffs against its manifest cache can't read the version before the broken one,
 so its cycle uploads a full version in the same dataset, as for a version that
-was deleted, and its heartbeat warning names the version to delete.
+was deleted, and its heartbeat warning names the version.
+
+`cargoship balance --execute` doesn't leave a version so: it stores the manifest
+that names the new chunks before it deletes the ones it vacated. A writer that
+diffs against its manifest cache still holds the manifest from before the
+balance, which names the vacated chunks, but it finds the balance's chunks
+stored in their place. Its cycle builds on the balanced version as a restore
+reads it, and its heartbeat warning says the version was rewritten and that the
+writer, which can't read the new manifest, couldn't check its data
+([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)). Only what a
+balance leaves counts as a rewrite:
+
+- every object the cache names that is gone is a chunk;
+- everything else stored under the version's `uploads/<id>/` is a chunk under a
+  balance's name, `shard-N/chunk-rebalance-M.tar.zst` (or `.tar` uncompressed),
+  where N is one of the version's shards and M is above the ID of every chunk
+  the cache names under it, as a balance numbers them;
+- and there is at least one such chunk.
+
+A direct upload's lost file, or lost data beside anything else, such as a stray
+`.DS_Store`, a folder marker or a chunk numbered as no balance numbers it, is
+lost data, and the cycle uploads a full version.
+
+The cycle that builds on a rewritten version records what it listed under the
+version's `uploads/<id>/`, beside the cache entry
+(`~/.cargoship/manifest-cache/<hash>.rewrites`). From then until the writer's
+next full version, every cycle checks that each of those objects is still
+stored, for that version and for any other rewritten version the dataset
+chains through. When one is gone, as a later interrupted delete or a removal
+outside CargoShip leaves it, the cycle uploads a full version and its heartbeat
+warning names the version and the object. So does a second balance of the same
+version, which vacates the first one's chunks, and a record that can't be read.
+The record is read as the scan record is: a link there isn't followed, and
+anything but a regular file of up to 16 MiB is a record that can't be read.
+
+A version stays in the record only while the dataset reads files from under its
+`uploads/<id>/`. Once it doesn't, as after a `cargoship dataset prune` compacts
+the chain past it, the cycle drops it from the record without a warning, and
+without checking its objects, which the prune may have removed. When the dataset
+still reads files from under a version whose manifest is gone, the version is
+judged as any version whose manifest is gone is: by whether its data is still
+stored ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). A full
+version clears the record. When it can't, the heartbeat warning names the file;
+remove it.
+
+The writer can't see a loss between the balance and the first cycle that lists
+the version after it. That cycle takes what it finds for what the balance left,
+as long as it has the shape above. So when, in that window, an interrupted
+`cargoship delete` of the version, or a removal outside CargoShip, takes chunks
+the balance stored or kept but leaves at least one balance chunk and no other
+data object the cache names, the cycle records the lost files as stored. The
+same goes for a cached chunk lost after a balance that failed once it had
+stored some of its chunks: `balance` doesn't remove those, and they look like
+a finished balance's. To close the window, run a cycle soon after a balance, and
+check a version a delete or a failed balance may have touched with
+`cargoship verify --deep` from a role that can read it.
 
 ## JSON output
 
