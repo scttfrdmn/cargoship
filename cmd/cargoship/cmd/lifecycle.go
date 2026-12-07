@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -454,46 +455,96 @@ func showCurrentPolicy(ctx context.Context, manager *lifecycle.Manager) error {
 	fmt.Printf("✅ Active lifecycle policy found\n")
 	fmt.Printf("   Rules: %d\n\n", len(currentPolicy.Rules))
 
-	// Display rules in a readable format
+	// Display rules in a readable format. #1921: every field but Status is
+	// optional, and rules other tools wrote (the console, Terraform) leave
+	// out what they don't use. A date-based transition (no Days) or a rule
+	// with no ID panicked this.
 	for i, rule := range currentPolicy.Rules {
-		fmt.Printf("🔧 Rule %d: %s\n", i+1, *rule.ID)
+		id := aws.ToString(rule.ID)
+		if id == "" {
+			id = "(no ID)"
+		}
+		fmt.Printf("🔧 Rule %d: %s\n", i+1, id)
 		fmt.Printf("   Status: %s\n", rule.Status)
-
-		// Show filter
-		if rule.Filter != nil {
-			if rule.Filter.Prefix != nil {
-				fmt.Printf("   Prefix: %s\n", *rule.Filter.Prefix)
-			}
-			if rule.Filter.Tag != nil {
-				fmt.Printf("   Tag: %s = %s\n", *rule.Filter.Tag.Key, *rule.Filter.Tag.Value)
-			}
-			if and := rule.Filter.And; and != nil {
-				if and.Prefix != nil {
-					fmt.Printf("   Prefix: %s\n", *and.Prefix)
-				}
-				for _, tag := range and.Tags {
-					fmt.Printf("   Tag: %s = %s\n", aws.ToString(tag.Key), aws.ToString(tag.Value))
-				}
-			}
+		for _, line := range lifecycleFilterLines(rule) {
+			fmt.Printf("   %s\n", line)
 		}
 
 		// Show transitions
 		if len(rule.Transitions) > 0 {
 			fmt.Printf("   Transitions:\n")
 			for _, transition := range rule.Transitions {
-				fmt.Printf("      • After %d days → %s\n", *transition.Days, transition.StorageClass)
+				fmt.Printf("      • %s → %s\n", lifecycleWhen(transition.Days, transition.Date), transition.StorageClass)
 			}
 		}
 
 		// Show expiration
-		if rule.Expiration != nil && rule.Expiration.Days != nil {
-			fmt.Printf("   Expiration: After %d days\n", *rule.Expiration.Days)
+		if e := rule.Expiration; e != nil {
+			switch {
+			case e.Days != nil || e.Date != nil:
+				fmt.Printf("   Expiration: %s\n", lifecycleWhen(e.Days, e.Date))
+			case aws.ToBool(e.ExpiredObjectDeleteMarker):
+				fmt.Printf("   Expiration: expired object delete markers\n")
+			}
 		}
 
 		fmt.Println()
 	}
 
 	return nil
+}
+
+// lifecycleWhen is when a transition or an expiration of a lifecycle rule
+// takes effect: after a number of days, or on a date, which S3 keeps at
+// midnight UTC (#1921).
+func lifecycleWhen(days *int32, date *time.Time) string {
+	switch {
+	case days != nil:
+		return fmt.Sprintf("After %d days", aws.ToInt32(days))
+	case date != nil:
+		return "On " + aws.ToTime(date).UTC().Format(time.DateOnly)
+	default:
+		return "With no time set"
+	}
+}
+
+// lifecycleFilterLines is what rule applies to, one line each: its prefix,
+// tags and object sizes, or every object (#1921). A rule may have no filter,
+// an empty one, or the top-level prefix rules had before Filter.
+func lifecycleFilterLines(rule s3types.LifecycleRule) []string {
+	var lines []string
+	add := func(prefix *string, tags []s3types.Tag, over, under *int64) {
+		if p := aws.ToString(prefix); p != "" {
+			lines = append(lines, "Prefix: "+p)
+		}
+		for _, tag := range tags {
+			lines = append(lines, fmt.Sprintf("Tag: %s = %s", aws.ToString(tag.Key), aws.ToString(tag.Value)))
+		}
+		if over != nil {
+			lines = append(lines, fmt.Sprintf("Size: over %d bytes", aws.ToInt64(over)))
+		}
+		if under != nil {
+			lines = append(lines, fmt.Sprintf("Size: under %d bytes", aws.ToInt64(under)))
+		}
+	}
+	if f := rule.Filter; f != nil {
+		var tags []s3types.Tag
+		if f.Tag != nil {
+			tags = []s3types.Tag{*f.Tag}
+		}
+		add(f.Prefix, tags, f.ObjectSizeGreaterThan, f.ObjectSizeLessThan)
+		if a := f.And; a != nil {
+			add(a.Prefix, a.Tags, a.ObjectSizeGreaterThan, a.ObjectSizeLessThan)
+		}
+	} else {
+		// S3 still returns rules scoped by the deprecated top-level prefix.
+		//lint:ignore SA1019 see above
+		add(rule.Prefix, nil, nil, nil) //nolint:staticcheck // see above
+	}
+	if len(lines) == 0 {
+		return []string{"Filter: every object"}
+	}
+	return lines
 }
 
 // tagChunksFlagHelp is the --tag-chunks help shared by every command that

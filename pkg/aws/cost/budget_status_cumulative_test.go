@@ -45,7 +45,9 @@ func TestProjectBudgetStatus_IsCumulative(t *testing.T) {
 	first := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, now.Location()).AddDate(0, 0, -40)
 	seedDailyRecords(m, "p1", first, 30, 10, 1)
 
-	st, err := m.GetProjectBudgetStatus("p1")
+	// The status as of that now, which GetProjectBudgetStatus would read
+	// again: past midnight, the history would be 42 days (#1918).
+	st, err := m.projectBudgetStatusAt("p1", now)
 	require.NoError(t, err)
 
 	assert.Equal(t, "cumulative", st.PeriodType, "a project budget never resets, so it has no monthly period")

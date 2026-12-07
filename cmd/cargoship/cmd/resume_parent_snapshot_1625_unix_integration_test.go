@@ -70,7 +70,7 @@ func (e *uploadEmulator) interruptedUploadCmd(t *testing.T, src, prefix string, 
 		done <- result{out, err}
 	}()
 	saved := func() bool {
-		states, err := resume.ListStates()
+		states, _, err := resume.ListStates()
 		if err != nil {
 			return false
 		}
@@ -162,8 +162,8 @@ func TestResume_ComparesTheParentWithItsStateWhenTheUploadStarted(t *testing.T) 
 // manifest was stored) was refused once a later version took a number after
 // its own, or once a prune rewrote the version it builds on, and told to
 // delete what it stored: `cargoship delete` then removed a complete version.
-// It is refused as already completed now, before those checks, and nothing is
-// deleted.
+// It is found already completed now, before those checks, and nothing is
+// deleted. Since #1786 review round 2 the resume says so and succeeds.
 func TestResume_ACompletedUploadWhoseStateWasKept(t *testing.T) {
 	cmds := []struct {
 		name   string
@@ -217,12 +217,12 @@ func TestResume_ACompletedUploadWhoseStateWasKept(t *testing.T) {
 				before := e.keys(t, v.prefix)
 
 				out, err = cmd.resume(t, e, v, prev, id)
-				require.Error(t, err, out)
-				assert.ErrorContains(t, err, "already completed")
-				assert.NotContains(t, err.Error(), "cargoship delete", "a complete version isn't to be deleted")
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "already completed — nothing to resume")
+				assert.NotContains(t, out, "cargoship delete", "a complete version isn't to be deleted")
 				assert.Contains(t, versionsUnder(t, e, v.prefix), id)
 				assert.ElementsMatch(t, before, e.keys(t, v.prefix), "nothing is uploaded or deleted")
-				assert.True(t, resume.StateExists(id), "it is refused as the pipeline refuses a completed upload, which keeps the state")
+				assert.True(t, resume.StateExists(id), "the state is kept, marked completed")
 			})
 		}
 	}

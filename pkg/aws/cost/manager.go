@@ -419,7 +419,10 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 // for saveRecorded to save after them, each with the location its usage
 // gave (#1472). A location that isn't an s3://bucket/prefix is left out,
 // with a warning, as for an adopted entry: the upload is recorded either
-// way, and reconcile's --location finds its data.
+// way, and reconcile's --location finds its data. Every CLI record site
+// gives its upload's location, so none given warns too (#1867 review, note
+// 3): RecordCompletedUpload and RecordOperationCost take none, and
+// RecordCompletedUploadByClass takes it in ClassUsage.Location.
 func (m *Manager) recordAccrual(priced []pricedRecord) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
@@ -431,6 +434,9 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 		if e.Location, err = canonicalLocation(p.location); err != nil {
 			m.logger.Warn("budget store: an upload's accrual entry is recorded without its location",
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
+		} else if e.Location == "" {
+			m.logger.Warn("budget store: an upload's accrual entry is recorded without its location; budget reconcile checks it only under a --location given",
+				"job_id", p.record.JobID, "storage_class", p.record.StorageClass)
 		}
 		m.accrualBook().record(e)
 	}
@@ -728,6 +734,9 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 // log line and a nil error, and the callers' "cost tracking failed" warnings
 // never fired. The record stays in this Manager, so it still counts here, and
 // a later save of this Manager writes it.
+//
+// Its accrual entry records no location, with a warning;
+// RecordCompletedUploadByClass takes one (ClassUsage.Location).
 func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	return m.RecordCompletedUploadByClass(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}}, region, jobID, projectID, tags)
 }

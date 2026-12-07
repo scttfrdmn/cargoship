@@ -777,15 +777,17 @@ with its code and the reason:
   `--location` given, or is under more than one. It is never closed for
   that, since it may be stored anywhere.
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
-  upload can't be matched to one entry, or its location can't be listed.
+  upload can't be matched to one entry, or its location can't be listed. An
+  upload whose entries are in more than one project is still closed, `gone`
+  or `bucket_gone`, when none of it is stored.
 
 Any other listing failure, such as access denied, stops the reconcile before
 it writes anything.
 
-**Entries with no location.** Entries adopted from an older release's records,
-and entries recorded before uploads recorded their location, have none.
-`--location s3://bucket/prefix` lists that location too, and matches those
-entries to it by their upload ID:
+**Entries with no location.** An entry adopted from a release before v0.52.0
+has none: that release's records don't say where an upload is stored.
+`--location s3://bucket/prefix` lists that location too, and matches each such
+entry to it by its upload ID:
 
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --apply
@@ -793,8 +795,9 @@ cargoship budget reconcile project1 --location s3://research-data/backups --appl
 
 **Untracked data.** An upload under a listed location that no open entry
 stands for is reported as untracked. `--adopt` opens entries for it in the
-project named, from the snapshot, once it has a final manifest and was stored
-before `--min-age`:
+project named, from the snapshot, once it has a final manifest, was stored
+before `--min-age`, and no entry of its upload, under any location or
+project, was closed within it:
 
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
@@ -814,6 +817,27 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   `class_closed` books the rest of its minimum storage duration, and
   `class_opened` opens a STANDARD entry. Run reconcile against such an
   endpoint only for entries in STANDARD.
+- **An object that isn't CargoShip's, under `uploads/<id>/`, errs high.**
+  Everything there except CargoShip's control objects is counted as the
+  upload's data. That includes an object you stored there yourself, and a
+  directory marker a console or a tool such as rclone created (`shard-0/`).
+  A marker is 0 bytes, but it counts as one of the upload's objects. A class
+  billed per object (a minimum object size, an archive's overhead per
+  object, Intelligent-Tiering's monitoring fee) then prices the entry on one
+  object more, and a raw-basis entry's correction counts it.
+- **A file named like a control object errs low.** A direct upload from
+  v0.31.0 to v0.43.x whose source root held a file named `manifest.json`,
+  `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
+  upload's root. Reconcile takes it for a control object, so that file's
+  size isn't counted.
+- **Deleting a copy CargoShip didn't record errs low.** Once `delete`,
+  `dataset prune` and `ghostship scuttle` record their deletions in the
+  ledger ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), a
+  deletion matches an entry with no location by its upload ID alone. Say you
+  copied an upload elsewhere outside CargoShip, with `aws s3 sync`, and then
+  deleted the copy. The deletion closes the entry, which stood for the
+  original, still stored. Once `--min-age` has passed, `budget reconcile
+  <project> --location <original> --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 
 It doesn't re-price an entry whose data didn't change

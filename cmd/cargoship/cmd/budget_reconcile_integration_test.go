@@ -35,11 +35,17 @@ func reconcileCLI(t *testing.T, args ...string) (string, error) {
 // uploadedID uploads src under prefix for project p and returns its upload ID.
 func (e *uploadEmulator) uploadedID(t *testing.T, src, prefix string) string {
 	t.Helper()
+	return e.uploadedIDWith(t, src, prefix, "--project", "p")
+}
+
+// uploadedIDWith uploads src under prefix with args and returns its upload ID.
+func (e *uploadEmulator) uploadedIDWith(t *testing.T, src, prefix string, args ...string) string {
+	t.Helper()
 	before := map[string]bool{}
 	for _, k := range e.keys(t, prefix) {
 		before[k] = true
 	}
-	out, err := e.upload(t, src, prefix, "--project", "p")
+	out, err := e.upload(t, src, prefix, args...)
 	require.NoError(t, err, out)
 	for _, k := range e.keys(t, prefix) {
 		if id, _, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(prefix), k); ok && !before[k] {
@@ -87,22 +93,38 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 	useBudgetStore(t)
 	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the table's prices
 	src := writeSourceTree(t, map[string]string{"a.txt": strings.Repeat("a", 64<<10), "b/c.txt": strings.Repeat("c", 32<<10)})
+	// No project and no budget store: this upload records nothing, and is
+	// then recorded as cargoship recorded uploads before #1472, unlocated
+	// and at a size the listing corrects.
+	old := e.uploadedIDWith(t, src, "rec")
+	require.Empty(t, accrualEntryOf(t, old))
+	recordUpload(t, "p", old, cargoconfig.StorageClassStandard, 1, 1)
 	kept := e.uploadedID(t, src, "rec")
 	moved := e.uploadedID(t, src, "rec")
 	loc := "s3://" + e.bucket + "/rec"
+	std := func(id string) cost.AccrualEntry { return openEntriesOf(t, id)[cargoconfig.StorageClassStandard] }
 
-	// Entries recorded before uploads record their location are found by
-	// upload ID, given it, and measured.
+	// An upload records where it is stored (#1472), so reconcile checks it
+	// without a --location.
+	for _, id := range []string{kept, moved} {
+		assert.Equal(t, loc, std(id).Location, id)
+	}
+	assert.Empty(t, std(old).Location)
+
+	// An entry recorded without its location is found by upload ID, given
+	// it, and measured.
 	out, err := reconcileCLI(t, "p", "--location", loc+"/")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Dry run: nothing is written")
-	assert.Empty(t, openEntriesOf(t, kept)[cargoconfig.StorageClassStandard].Location, "a dry run writes nothing")
+	assert.Empty(t, std(old).Location, "a dry run writes nothing")
 	out, err = reconcileCLI(t, "p", "--location", loc, "--apply")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "locations given 2.")
-	for _, id := range []string{kept, moved} {
-		assert.Equal(t, loc, openEntriesOf(t, id)[cargoconfig.StorageClassStandard].Location, id)
-	}
+	assert.Contains(t, out, "corrections 1, entries opened 0, locations given 1.", "only the unlocated entry changes")
+	measured, recorded := std(old), std(kept)
+	assert.Equal(t, loc, measured.Location)
+	require.NotEmpty(t, measured.Closes)
+	assert.Equal(t, recorded.PricedBytes(), measured.Closes[len(measured.Closes)-1].RemainingBytes,
+		"measured: the size an upload of the same files recorded")
 	out, err = reconcileCLI(t, "p", "--apply")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
@@ -155,11 +177,10 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 		other := newUploadEmulator(t)
 		id := other.uploadedID(t, src, "gone")
 		gone := "s3://" + other.bucket + "/gone"
-		out, err := reconcileCLI(t, "p", "--location", gone, "--apply")
-		require.NoError(t, err, out)
+		require.Equal(t, gone, std(id).Location)
 		dropBucket(t, other.s3, other.bucket)
 
-		out, err = reconcileCLI(t, "p", "--apply")
+		out, err := reconcileCLI(t, "p", "--apply")
 		require.Error(t, err, out)
 		assert.Contains(t, out, "Bucket not found")
 		assert.Contains(t, err.Error(), "were left open, unreconciled")

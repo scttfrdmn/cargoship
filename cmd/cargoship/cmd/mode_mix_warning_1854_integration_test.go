@@ -98,6 +98,10 @@ func TestWriters_AModeMixWarningPrintsUnderQuiet(t *testing.T) {
 		{"upload --force-direct-upload on a chunked dataset", "mixwarn-upload-force", []string{"--shard-count", "4"},
 			[]string{"--force-direct-upload"},
 			incrementalModeMixNotice("--force-direct-upload", resume.TransferModeChunked, how)},
+		// #1889: the warning names the flag given.
+		{"upload --direct-upload on a chunked dataset", "mixwarn-upload-direct", []string{"--shard-count", "4"},
+			[]string{"--direct-upload"},
+			incrementalModeMixNotice("--direct-upload", resume.TransferModeChunked, how)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := mixTree1854(t)

@@ -64,6 +64,7 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		PreviousUploadID:     config.PreviousUploadID,
 		DeletedPaths:         slices.Clone(config.DeletedPaths),
 		TrackDeletes:         cloneBool(config.TrackDeletes),    // #1757
+		Replaces:             config.Replaces,                   // #1890 review round 3
 		AllowMixedRoots:      cloneBool(config.AllowMixedRoots), // #1827
 		DatasetID:            config.DatasetID,
 		VersionOrdinal:       config.VersionOrdinal,
@@ -109,6 +110,7 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.PreviousUploadID = s.PreviousUploadID
 	config.DeletedPaths = slices.Clone(s.DeletedPaths)
 	config.TrackDeletes = cloneBool(s.TrackDeletes)       // #1757
+	config.Replaces = s.Replaces                          // #1890 review round 3
 	config.AllowMixedRoots = cloneBool(s.AllowMixedRoots) // #1827
 	config.DatasetID = s.DatasetID
 	config.VersionOrdinal = s.VersionOrdinal
