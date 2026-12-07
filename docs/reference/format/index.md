@@ -150,7 +150,10 @@ A conformant reader **must** follow these rules to remain forward-compatible.
    additive. A future `3.0` would signal a breaking change and warrant explicit
    handling. CargoShip itself refuses a manifest whose major version is newer
    than it reads (since v0.43.0), with "upgrade cargoship", instead of misreading
-   it.
+   it. A manifest that doesn't decode as `2.x` is judged by its `version` and
+   `required_features` alone, so a newer format may change the type of any
+   other field and still get that refusal, not a parse error (since v0.52.0,
+   [#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 4. **Do not assume compression from the manifest alone.** A chunk may be a plain
    `.tar` even when the manifest's top-level `compression_type` is `zstd`. See
    [Compression](/reference/format/compression) for the authoritative per-chunk

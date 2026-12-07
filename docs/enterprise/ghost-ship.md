@@ -334,7 +334,39 @@ way past is a new full version, such as `cannot read the previous backup state`,
 the `docker compose exec ghostship cargoship sync --force …` command to run, with each
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
-which backed up the excluded files.
+which backed up the excluded files. If you ran that bare sync, its full version holds
+the files the patterns keep out, and the command now named leaves them out. When they
+are most of the dataset, the deletion guard refuses that full version (`refusing to
+upload a full version of … without N of the M files … (upload …; P%, over the 50%
+cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
+little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
+refuses a run whose source is missing more than that, which `--max-delete-percent 100`
+would let through, since 100 turns the check off.
+
+A manifest under the writer's prefix that can't be read is the exception: since v0.52.0
+the `cannot read the previous backup state` refusal for it names no full version
+([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)). Every cycle lists the
+manifests there and is refused while one can't be read, since it may be the newest
+version, so the full version went through and the next cycle failed the same way. Make
+the manifest readable. A manifest a newer cargoship wrote (`this archive needs a newer
+cargoship`) isn't damaged: run that cargoship, or a later one, and don't remove it. A
+damaged one that can't be repaired can be removed by hand, which gives up its version
+and every later version that builds on it, since none of them restores without it; the
+refusal names those versions. The next cycle is then refused on their broken chain, and
+names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+the rest of an upload's objects, and refuses one that a later version builds on, so
+delete the versions given up first, in the order the refusal names them (the furthest
+down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
+While another manifest under the prefix can't be read, whether it, or a version whose
+chain runs through it, builds on the one removed is unknown, so the refusal names those
+as what the removal may also give up, and delete refuses on the same grounds. Pass
+`--allow-unreadable` only once you know none of them builds on the upload. A newer
+cargoship reads its own manifests, so when one of them sits beside a damaged one, run it
+first: it names every version the removal gives up, or, beside a second damaged one,
+more of them, and those it may also give up. If delete names other uploads that use the upload's objects (a compacted version or
+a copy that names them, or an interrupted upload), leave those objects in place rather
+than pass `--allow-dependents`.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
