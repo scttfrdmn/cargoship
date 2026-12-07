@@ -1,0 +1,345 @@
+package cost
+
+// A delete's closes (#1473, #1444 §1.3): `delete`, `dataset prune` and
+// `ghostship scuttle` record what S3 confirmed they deleted of an upload as
+// closes of the upload's accrual entries, dated at the store's clock:
+//   - a deletion S3 confirmed of every object of the upload closes each of
+//     its open entries whole;
+//   - one that deleted only some (a prune, or a delete that failed part-way)
+//     closes, in each class, what it deleted, given with what is still
+//     stored there, and the entry accrues on the rest. Data S3 didn't confirm
+//     deleted is never closed.
+//
+// Deleting data before its class's minimum storage duration books the rest
+// of the minimum at the deletion, at the entry's frozen rates (timeline).
+//
+// Entries are matched by the upload's ID only, and only entries it can tell
+// apart are closed. An entry recorded under another location is another
+// copy's, and is left. When two open entries of the upload are in one class,
+// or its open entries are in more than one project, which of them stands for
+// the data deleted can't be told, so none of them is closed. An entry left
+// open errs high, which a later `budget reconcile` can correct.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+)
+
+// AccrualDeletion is what S3 confirmed deleted of one upload under one
+// location, for RecordDeletion.
+type AccrualDeletion struct {
+	// UploadID is the upload deleted. Its entries are matched by it.
+	UploadID string `json:"upload_id"`
+	// Location is the s3://bucket/prefix it was deleted under
+	// (UploadLocation). An entry recorded under another location isn't
+	// closed.
+	Location string `json:"location"`
+	// Reason is what deleted it: CloseDelete, ClosePrune or CloseScuttle.
+	Reason CloseReason `json:"reason"`
+	// By names the writer that deleted it.
+	By string `json:"by,omitempty"`
+	// Whole is S3 confirming every one of the upload's objects under
+	// Location deleted. Each of its open entries is closed whole.
+	Whole bool `json:"whole,omitempty"`
+	// Classes is what a deletion that isn't whole confirmed deleted, and what
+	// is still stored, by the storage class S3 lists the objects in
+	// (STANDARD for none). A class it deleted nothing in is left out.
+	Classes map[string]DeletedClass `json:"classes,omitempty"`
+}
+
+// DeletedClass is what a deletion confirmed deleted of an upload's objects
+// in one storage class, and what is still stored there, as a listing, or
+// the deletion's own count of what it didn't delete, gives them.
+type DeletedClass struct {
+	DeletedBytes     int64 `json:"deleted_bytes"`
+	DeletedObjects   int64 `json:"deleted_objects"`
+	RemainingBytes   int64 `json:"remaining_bytes"`
+	RemainingObjects int64 `json:"remaining_objects"`
+}
+
+// DeletionCode says what a deletion did to an entry, or why it left it.
+// The codes are stable.
+type DeletionCode string
+
+// What a deletion does to an entry of the upload (#1473).
+const (
+	// DeletionClosed closes the entry whole.
+	DeletionClosed DeletionCode = "closed"
+	// DeletionPartial closes what was deleted of the entry's class.
+	DeletionPartial DeletionCode = "partial"
+	// DeletionElsewhere leaves an entry recorded under another location.
+	DeletionElsewhere DeletionCode = "elsewhere"
+	// DeletionAmbiguous leaves the entries of a class two open entries of the
+	// upload are in.
+	DeletionAmbiguous DeletionCode = "ambiguous"
+	// DeletionMixedProjects leaves the upload's open entries when they are in
+	// more than one project.
+	DeletionMixedProjects DeletionCode = "mixed_projects"
+	// DeletionBadLocation leaves an entry whose location isn't an
+	// s3://bucket/prefix, which can't be compared.
+	DeletionBadLocation DeletionCode = "bad_location"
+)
+
+// DeletionClose is a close a deletion wrote, or would write, to an entry.
+type DeletionClose struct {
+	Code     DeletionCode `json:"code"`
+	Project  string       `json:"project"`
+	UploadID string       `json:"upload_id"`
+	Class    string       `json:"class"`
+	EntryID  string       `json:"entry_id"`
+	CloseID  string       `json:"close_id"`
+	// DeletedBytes and DeletedObjects are what it closed: the entry's open
+	// size for a whole close.
+	DeletedBytes   int64 `json:"deleted_bytes"`
+	DeletedObjects int64 `json:"deleted_objects"`
+	// RemainingBytes and RemainingObjects are what a partial close leaves
+	// stored.
+	RemainingBytes   int64 `json:"remaining_bytes,omitempty"`
+	RemainingObjects int64 `json:"remaining_objects,omitempty"`
+	// EarlyDeletion is the rest of the class's minimum storage duration the
+	// close books, if the data was deleted before it ended.
+	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
+}
+
+// DeletionSkip is an open entry of the upload a deletion left open, and why.
+type DeletionSkip struct {
+	Code     DeletionCode `json:"code"`
+	Project  string       `json:"project"`
+	UploadID string       `json:"upload_id"`
+	Location string       `json:"location,omitempty"`
+	Class    string       `json:"class"`
+	EntryID  string       `json:"entry_id"`
+	Reason   string       `json:"reason"`
+}
+
+// DeletionReport is what RecordDeletion did.
+type DeletionReport struct {
+	// At is when the closes are dated: the store's time.
+	At time.Time `json:"at"`
+	// Closed is the closes, by class.
+	Closed []DeletionClose `json:"closed"`
+	// Skipped is the upload's open entries it left open.
+	Skipped []DeletionSkip `json:"skipped"`
+	// Untracked is the classes a partial deletion deleted data in that no
+	// open entry of the upload under its location is in.
+	Untracked []string `json:"untracked"`
+	// Written is whether the closes were saved.
+	Written bool `json:"written"`
+}
+
+// validate returns d's location in UploadLocation's form and its classes
+// by the name S3 lists them by, or why d can't be recorded.
+func (d AccrualDeletion) validate() (string, map[string]DeletedClass, error) {
+	if d.UploadID == "" {
+		return "", nil, errors.New("record a deletion: no upload ID")
+	}
+	loc, err := canonicalLocation(d.Location)
+	switch {
+	case err != nil:
+		return "", nil, fmt.Errorf("record the deletion of upload %q: %w", d.UploadID, err)
+	case loc == "":
+		return "", nil, fmt.Errorf("record the deletion of upload %q: no location", d.UploadID)
+	}
+	switch d.Reason {
+	case CloseDelete, ClosePrune, CloseScuttle:
+	default:
+		return "", nil, fmt.Errorf("record the deletion of upload %q: %q isn't a reason a deletion closes for", d.UploadID, d.Reason)
+	}
+	switch {
+	case d.Whole && len(d.Classes) > 0:
+		return "", nil, fmt.Errorf("record the deletion of upload %q: a whole deletion gives no classes", d.UploadID)
+	case !d.Whole && len(d.Classes) == 0:
+		return "", nil, fmt.Errorf("record the deletion of upload %q: it deleted nothing", d.UploadID)
+	}
+	classes := make(map[string]DeletedClass, len(d.Classes))
+	for name, c := range d.Classes {
+		class := normClass(name)
+		switch _, dup := classes[class]; {
+		case dup:
+			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s is given twice", d.UploadID, class)
+		case c.DeletedBytes < 0 || c.DeletedObjects < 0 || c.RemainingBytes < 0 || c.RemainingObjects < 0:
+			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s has a negative size", d.UploadID, class)
+		case c.DeletedBytes <= 0 && c.DeletedObjects <= 0:
+			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s: nothing deleted", d.UploadID, class)
+		}
+		classes[class] = c
+	}
+	return loc, classes, nil
+}
+
+// deletionID is the id of a close a deletion writes: a hash of what it
+// closes and when, so a re-plan of the same deletion writes the same id.
+func deletionID(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{"deletion"}, parts...), "\x00")))
+	return hex.EncodeToString(sum[:16])
+}
+
+// earlyDeletionBooked is every early-deletion charge e books.
+func (e *AccrualEntry) earlyDeletionBooked() pricelist.Amount {
+	_, charges := e.timeline()
+	var a pricelist.Amount
+	for _, c := range charges {
+		a = a.Plus(c.amount)
+	}
+	return a
+}
+
+// planDeletion returns l with d's closes at at, and the report of them. It
+// changes nothing in l.
+func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedger, DeletionReport, error) {
+	loc, classes, err := d.validate()
+	if err != nil {
+		return AccrualLedger{}, DeletionReport{}, err
+	}
+	if at.IsZero() {
+		return AccrualLedger{}, DeletionReport{}, fmt.Errorf("record the deletion of upload %q: no time", d.UploadID)
+	}
+	at = at.UTC()
+	out := l.clone()
+	rep := DeletionReport{At: at, Closed: []DeletionClose{}, Skipped: []DeletionSkip{}, Untracked: []string{}}
+	skip := func(e *AccrualEntry, code DeletionCode, reason string) {
+		rep.Skipped = append(rep.Skipped, DeletionSkip{
+			Code: code, Project: e.Project, UploadID: e.UploadID, Location: e.Location,
+			Class: e.listedClass(), EntryID: e.ID, Reason: reason,
+		})
+	}
+
+	var matched []int
+	projects := map[string]bool{}
+	for _, i := range out.live() {
+		e := &out.Entries[i]
+		if e.UploadID != d.UploadID || e.Origin == AccrualCarried {
+			continue
+		}
+		if _, _, open := e.openSize(); !open {
+			continue
+		}
+		key, err := canonicalLocation(e.Location)
+		switch {
+		case err != nil:
+			skip(e, DeletionBadLocation, err.Error())
+		case key != "" && key != loc:
+			skip(e, DeletionElsewhere, fmt.Sprintf("it is recorded under %q, not %q, so it stands for another copy", key, loc))
+		default:
+			matched = append(matched, i)
+			projects[e.Project] = true
+		}
+	}
+	if len(projects) > 1 {
+		names := slices.Sorted(maps.Keys(projects))
+		for _, i := range matched {
+			skip(&out.Entries[i], DeletionMixedProjects, fmt.Sprintf("the upload's open entries are in more than one project (%s), so which stands for the data deleted can't be told", strings.Join(quoteAll(names), ", ")))
+		}
+		return out, rep, nil
+	}
+
+	byClass := map[string][]int{}
+	for _, i := range matched {
+		c := out.Entries[i].listedClass()
+		byClass[c] = append(byClass[c], i)
+	}
+	for _, class := range slices.Sorted(maps.Keys(byClass)) {
+		is := byClass[class]
+		if len(is) > 1 {
+			for _, i := range is {
+				skip(&out.Entries[i], DeletionAmbiguous, fmt.Sprintf("%d open entries of the upload are in %s, so which stands for the data deleted can't be told", len(is), class))
+			}
+			continue
+		}
+		e := &out.Entries[is[0]]
+		c, deleted := classes[class]
+		switch {
+		case d.Whole:
+			bytes, objects, _ := e.openSize()
+			closeEntry(e, d, loc, at, AccrualClose{Whole: true}, &rep, DeletionClose{Code: DeletionClosed, DeletedBytes: bytes, DeletedObjects: objects})
+		case !deleted:
+		case c.RemainingBytes <= 0 && c.RemainingObjects <= 0:
+			closeEntry(e, d, loc, at, AccrualClose{Whole: true}, &rep, DeletionClose{Code: DeletionClosed, DeletedBytes: c.DeletedBytes, DeletedObjects: c.DeletedObjects})
+		default:
+			closeEntry(e, d, loc, at, AccrualClose{
+				StoredBytes: c.DeletedBytes, Objects: c.DeletedObjects, RemainingBytes: c.RemainingBytes, RemainingObjects: c.RemainingObjects,
+			}, &rep, DeletionClose{
+				Code: DeletionPartial, DeletedBytes: c.DeletedBytes, DeletedObjects: c.DeletedObjects,
+				RemainingBytes: c.RemainingBytes, RemainingObjects: c.RemainingObjects,
+			})
+		}
+	}
+	for _, class := range slices.Sorted(maps.Keys(classes)) {
+		if _, ok := byClass[class]; !ok {
+			rep.Untracked = append(rep.Untracked, class)
+		}
+	}
+	if err := out.Validate(); err != nil {
+		return AccrualLedger{}, DeletionReport{}, fmt.Errorf("record the deletion of upload %q: %w", d.UploadID, err)
+	}
+	return out, rep, nil
+}
+
+// closeEntry appends c, a close of e for d at at, to e, and reports it as
+// ch.
+func closeEntry(e *AccrualEntry, d AccrualDeletion, loc string, at time.Time, c AccrualClose, rep *DeletionReport, ch DeletionClose) {
+	before := e.earlyDeletionBooked()
+	c.ID = deletionID(e.ID, loc, string(d.Reason), at.Format(time.RFC3339Nano))
+	c.At, c.Reason, c.By = at, d.Reason, d.By
+	e.Closes = append(e.Closes, c)
+	after := e.earlyDeletionBooked()
+	ch.Project, ch.UploadID, ch.Class, ch.EntryID, ch.CloseID = e.Project, e.UploadID, e.listedClass(), e.ID, c.ID
+	ch.EarlyDeletion = pricelist.NewAmount(after.ListCost-before.ListCost, after.NetCost-before.NetCost)
+	rep.Closed = append(rep.Closed, ch)
+}
+
+// quoteAll is each of ss quoted (%q).
+func quoteAll(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = fmt.Sprintf("%q", s)
+	}
+	return out
+}
+
+// recordDeletion writes d's closes (savePlannedLocked), dated at the
+// store's time, planned again on each fresh read of the store, so an entry
+// another writer closed meanwhile isn't closed again. It refuses a ledger
+// that can't be used.
+func (b *accrualBook) recordDeletion(ctx context.Context, d AccrualDeletion) (DeletionReport, error) {
+	if _, _, err := d.validate(); err != nil {
+		return DeletionReport{}, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.unusableLocked(); err != nil {
+		return DeletionReport{}, fmt.Errorf("record the deletion of upload %q: the accrual ledger can't be used: %w", d.UploadID, err)
+	}
+	at := b.storeNowLocked()
+	var rep DeletionReport
+	wrote, _, err := b.savePlannedLocked(ctx, func(l AccrualLedger) (AccrualLedger, bool, error) {
+		planned, r, err := planDeletion(l, d, at)
+		rep = r
+		return planned, len(r.Closed) > 0, err
+	})
+	if err != nil {
+		return DeletionReport{}, fmt.Errorf("record the deletion of upload %q: %w", d.UploadID, err)
+	}
+	rep.Written = wrote
+	return rep, nil
+}
+
+// RecordDeletion records d, what S3 confirmed a delete, prune or scuttle
+// deleted of an upload, as closes of the upload's accrual entries (#1473),
+// dated at the budget store's time, and saved with a compare-and-swap, as
+// every save is. Give only what S3 confirmed: a delete that failed part-way
+// gives Classes, with the objects it couldn't delete as remaining, never
+// Whole. The report says what it closed and what it left open, and why.
+// It changes nothing when no open entry of the upload can be told apart.
+func (m *Manager) RecordDeletion(ctx context.Context, d AccrualDeletion) (DeletionReport, error) {
+	return m.accrualBook().recordDeletion(ctx, d)
+}
