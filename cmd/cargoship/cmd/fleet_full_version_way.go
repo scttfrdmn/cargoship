@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -31,8 +32,10 @@ func fleetForceSync(p syncRunParams, purpose string) string {
 // fleetForceSyncCommand is the `cargoship sync --force` command line for
 // p's source and destination, with what the cycle stores it with: its
 // writer, its exclude patterns, its encryption, region and storage class,
-// its chunk tagging and delete tracking, its deletion guard and its budget
-// project. Each value is quoted for a POSIX shell.
+// the chunk-shaping flags ghostship run was started with, its chunk tagging
+// and delete tracking, its deletion guard and its budget project. Each value
+// is quoted for a POSIX shell. --ignore-budget is left out: without it the
+// sync is held to the writer's cap, which fails safe.
 func fleetForceSyncCommand(p syncRunParams) string {
 	src := p.sourcePath
 	if p.sourceLink != "" {
@@ -61,6 +64,21 @@ func fleetForceSyncCommand(p syncRunParams) string {
 	}
 	if p.storageClass != "" {
 		args = append(args, "--storage-class", shellWord(p.storageClass))
+	}
+	// #1828 review: --compression-level, --shard-count and --shard-strategy,
+	// each as the cycle uses it, when ghostship run was started with it
+	// (p.chunkFlags, #1647). Unset, ghostship run's defaults are sync's. Set,
+	// one packs the version into chunks, as it packs every cycle, so passing
+	// only those keeps the transfer mode the cycle's own choice would make.
+	for _, f := range p.chunkFlags {
+		switch f {
+		case "--compression-level":
+			args = append(args, f, strconv.Itoa(p.compressionLevel))
+		case "--shard-count":
+			args = append(args, f, strconv.Itoa(p.shardCount))
+		case "--shard-strategy":
+			args = append(args, f, shellWord(p.shardStrategy))
+		}
 	}
 	if p.tagChunks {
 		args = append(args, "--tag-chunks")
@@ -95,6 +113,20 @@ func fleetSyncURL(p syncRunParams) (string, bool) {
 		}
 	}
 	return "s3://" + p.bucket + "/" + p.prefix, false
+}
+
+// fleetDataLost is err, from the check of the version an agent cycle that
+// read S3 builds on (syncParent.checkData, #1638), with the way to a full
+// version that refusal names made the cycle's (#1828 review): fleetForceSync,
+// as the cycle's other refusals name it (#1784). It named a bare `cargoship
+// sync --force`, which backed up what the watch path's exclude_patterns keep
+// out. Any other err is returned as it is.
+func fleetDataLost(p syncRunParams, err error) error {
+	var lost *parentDataLostError
+	if errors.As(err, &lost) {
+		lost.fleetWay = fleetForceSync(p, "to upload every file as a full version of the dataset")
+	}
+	return err
 }
 
 // removeCacheEntry is the way to a new full version for an agent cycle that

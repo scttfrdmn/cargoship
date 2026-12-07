@@ -1250,13 +1250,24 @@ type parentDataLostError struct {
 	bucket, prefix, uploadID string
 	lost                     []string // sorted
 	named                    int      // the data objects its manifest names under its own root
+	// fleetWay is set for an agent cycle's refusal (fleetDataLost): the
+	// fleetForceSync that uploads a full version as the watch path is
+	// configured. "" for a plain sync, whose own --force does.
+	fleetWay string
 }
 
 func (e *parentDataLostError) Error() string {
+	again := " and sync again, which builds on the version before it"
+	full := "run `cargoship sync --force` to upload every file as a full version of the dataset"
+	if e.fleetWay != "" {
+		// #1828 review: a bare `cargoship sync --force` scans with no
+		// excludes, so its full version backed up what the watch path's
+		// exclude_patterns keep out, without its encryption (#1784).
+		again, full = "; the next cycle builds on the version before it", e.fleetWay
+	}
 	return fmt.Sprintf("upload %s, the version this sync builds on, %s. %s A version built on it would record its "+
-		"files as stored, and they wouldn't restore, so nothing was recorded. %s and sync again, which builds on the "+
-		"version before it. Or run `cargoship sync --force` to upload every file as a full version of the dataset",
-		e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
+		"files as stored, and they wouldn't restore, so nothing was recorded. %s%s. Or %s",
+		e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()), again, full)
 }
 
 // cacheWarning is the heartbeat warning of a cycle that builds a full

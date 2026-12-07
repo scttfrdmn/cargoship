@@ -177,3 +177,56 @@ func TestRunOneSync_TheSyncARefusalNamesKeepsTheWatchPath(t *testing.T) {
 	assert.Equal(t, deltaSourceS3, res.DeltaSource)
 	assert.Equal(t, forced.UploadID, res.PrevUploadID)
 }
+
+// TestRunOneSync_TheSyncTheLostDataRefusalNamesRuns pins the #1828 review,
+// end to end. A cycle that read S3 and found the version it builds on
+// missing data objects of its own (#1638) named a bare `cargoship sync
+// --force`, which backed up what the watch path's excludes keep out. It
+// names the sync that keeps them, and the chunk-shaping flags ghostship run
+// was started with, and that sync runs as given: its full version leaves the
+// excluded paths out and is packed as the cycles are, and the next cycle
+// builds on it.
+func TestRunOneSync_TheSyncTheLostDataRefusalNamesRuns(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1828 a\n", "b.txt": "cargoship-test 1828 b\n",
+		"c.tmp": "cargoship-test 1828 c\n", "scratch/x.txt": "cargoship-test 1828 x\n"})
+	p := fleetCycleParams(t, e, src, e.s3)
+	p.manifestCache = nil
+	p.excludePatterns = []string{"scratch", "*.tmp"}
+	p.shardCount, p.compressionLevel = 3, 5
+	p.chunkFlags = []string{"--compression-level", "--shard-count"} // as ghostship run sets them
+
+	first, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	v1 := first.Result.UploadID
+	dropUploadData(t, e, p.prefix, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 1828 a, v2\n", time.Now().Add(-time.Hour))
+	_, err = runOneSync(ctx, p)
+	t.Log(err)
+	var lost *parentDataLostError
+	require.ErrorAs(t, err, &lost)
+
+	var out bytes.Buffer
+	c := NewSyncCmd()
+	c.SetArgs(append(namedSync(t, err), "--quiet"))
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SilenceUsage = true
+	require.NoError(t, c.Execute(), "the named sync runs as given: %s", out.String())
+
+	vs := deletionTestVersions(t, e, p.prefix)
+	require.Len(t, vs, 2)
+	forced := vs[1]
+	assert.Equal(t, manifest.SyncTypeFull, forced.SyncType)
+	assert.Equal(t, []string{"a.txt", "b.txt"}, syncedPaths(t, e, p.prefix, forced), "it keeps the watch path's excludes")
+	assert.Positive(t, forced.TotalChunks, "packed into chunks, as the cycles are")
+	assert.Equal(t, 3, forced.ShardCount, "with the cycles' --shard-count")
+	assert.Equal(t, p.writerID, forced.WriterID)
+
+	touchFile(t, src, "b.txt", "cargoship-test 1828 b, v3\n", time.Now().Add(-time.Hour))
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err, "the next cycle builds on the full version")
+	assert.Equal(t, deltaSourceS3, res.DeltaSource)
+	assert.Equal(t, forced.UploadID, res.PrevUploadID)
+}

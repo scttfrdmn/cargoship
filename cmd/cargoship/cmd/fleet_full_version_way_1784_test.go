@@ -122,6 +122,19 @@ func TestFleetForceSyncCommand(t *testing.T) {
 			"--max-delete-percent 80 --project 'w1'"},
 		{"the default deletion cap", func(p *syncRunParams) { p.maxDeletePercent = manifest.DefaultMaxDeletePercent },
 			"cargoship sync --force '/share/data' 's3://b' --writer-id 'w1'"},
+		// #1828 review: the chunk-shaping flags ghostship run was started
+		// with, at its values, so the version is packed as the cycle's are.
+		{"ghostship run's chunk-shaping flags", func(p *syncRunParams) {
+			p.compressionLevel, p.shardCount, p.shardStrategy = 19, 4, "hash"
+			p.chunkFlags = []string{"--compression-level", "--shard-count", "--shard-strategy"}
+		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1' --compression-level 19 --shard-count 4 " +
+			"--shard-strategy 'hash'"},
+		{"one set, at its default value", func(p *syncRunParams) {
+			p.shardCount, p.shardStrategy, p.chunkFlags = 10, "round-robin", []string{"--shard-count"}
+		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1' --shard-count 10"},
+		{"none set: ghostship run's defaults are sync's", func(p *syncRunParams) {
+			p.shardCount, p.shardStrategy = 10, "round-robin"
+		}, "cargoship sync --force '/share/data' 's3://b' --writer-id 'w1'"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			p := base

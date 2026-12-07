@@ -191,7 +191,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// refused, every cycle, until it is deleted: the cycle after that
 		// builds on the version before it.
 		if err := parent.checkData(previousManifest); err != nil {
-			return nil, err
+			return nil, fleetDataLost(p, err)
 		}
 	case previousManifest != nil && deltaSource == deltaSourceCache:
 		cp, err := checkCachedParent(ctx, p, previousManifest, prev.rewritten)

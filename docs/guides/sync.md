@@ -186,10 +186,18 @@ scan and in the upload, so an excluded file is never uploaded and never counts a
 a change ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Repeat it for more patterns. The rules
 are those of a `ghostship` watch path's
 [`exclude_patterns`](/enterprise/ghost-ship#exclude-patterns). Each path relative to
-`SOURCE_DIR` is matched with `filepath.Match` syntax. A pattern without a `/`
-matches any single path segment, so `#recycle` leaves out that directory and all
-under it. A pattern with a `/` leaves out that path and all under it. A pattern
-that isn't valid is a usage error (exit `2`).
+`SOURCE_DIR` is matched with `filepath.Match` syntax (`*`, `?` and `[...]`, none of
+which cross a `/`). A pattern matches a path when it matches:
+
+1. the whole relative path; or
+2. for a pattern with a `/` inside it, such as `build/cache`, that path or anything
+   under it; or
+3. otherwise, any single path segment, so `#recycle` leaves out a directory of
+   that name, and all under it, at any depth.
+
+A trailing `/` is ignored: `scratch/` is the same as `scratch`, so it matches a
+segment anywhere in the tree, not only `scratch` at the top. A pattern that isn't
+valid is a usage error (exit `2`).
 
 ```bash
 cargoship sync ./my-data s3://my-bucket/backups/ --exclude '#recycle' --exclude '*.tmp'
@@ -514,10 +522,18 @@ and exits `1`, and so does every sync after, until you either:
   prints; the next sync builds on the version before it, or
 - run `sync --force`, which uploads every file as a full version of the dataset.
 
-A `ghostship run` cycle that reads its manifests fails the same way. A writer that
-diffs against its manifest cache can't read the version before the broken one,
-so its cycle uploads a full version in the same dataset, as for a version that
-was deleted, and its heartbeat warning names the version.
+A `ghostship run` cycle that reads its manifests fails the same way, and the next
+cycle after the delete is finished builds on the version before it. Since v0.52.0
+its error names the full version to run instead as a `docker compose exec ghostship
+cargoship sync --force …` command, with the watch path's `exclude_patterns` as
+`--exclude`, its encryption and storage class, and the chunk-shaping flags the
+agent runs with. Run it once, from the directory that holds `compose.yaml`
+([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, the error
+named a bare `sync --force`, which backed up what the excludes leave out.
+
+A writer that diffs against its manifest cache can't read the version before the
+broken one, so its cycle uploads a full version in the same dataset, as for a
+version that was deleted, and its heartbeat warning names the version.
 
 `cargoship balance --execute` doesn't leave a version so: it stores the manifest
 that names the new chunks before it deletes the ones it vacated. A writer that
