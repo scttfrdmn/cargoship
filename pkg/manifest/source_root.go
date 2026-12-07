@@ -77,19 +77,21 @@ func FilesOutsideRoot(sourcePath string, files []FileEntry) OutsideRoot {
 // "my-data/", or "/srv/./data" with files under "/srv/data/", is then equal
 // to the paths walked under it (#1735 review).
 //
-// A UNC path (`\\srv\share`, or `//srv/share` from a Windows source) keeps
-// its two leading slashes, which path.Clean would make one: it isn't the
-// POSIX path /srv/share (#1785).
+// A UNC path keeps its two leading slashes, which path.Clean would make one:
+// it isn't the POSIX path /srv/share (#1785). A Windows writer recorded one
+// as `\\srv\share` before v0.45.0 and as `//srv/share` since (#1047), so
+// exactly two leading slashes are a UNC path on any OS, whatever win says
+// (#1833 review). A POSIX writer's root is absolute and clean
+// (filepath.Abs), so it never starts with "//", and "///srv" is /srv.
 func cleanSlash(win bool, p string) string {
-	unc := strings.HasPrefix(p, `\\`)
 	if win {
 		p = strings.ReplaceAll(p, `\`, "/")
-		unc = unc || strings.HasPrefix(p, "//")
 	} else {
 		p = filepath.ToSlash(p)
 	}
+	unc := strings.HasPrefix(p, "//") && !strings.HasPrefix(p, "///")
 	p = path.Clean(p)
-	if unc && strings.HasPrefix(p, "/") {
+	if unc {
 		p = "/" + p
 	}
 	return p

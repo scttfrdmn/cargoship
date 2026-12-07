@@ -23,6 +23,8 @@ func storedAt(paths ...string) []FileEntry {
 // its files counted as outside, and restore blamed a chain merged from
 // different directories. A UNC root isn't the POSIX root it cleans to: a
 // Unix `/srv/share` doesn't hold `\\srv\share`'s files, nor it the Unix one's.
+// That holds for the slash form a Windows writer has recorded since v0.45.0
+// (#1047), `//srv/share`, too (#1833 review).
 func TestFilesOutsideRoot_WindowsRootsOnAnyOS(t *testing.T) {
 	for _, c := range []struct {
 		root  string
@@ -37,6 +39,8 @@ func TestFilesOutsideRoot_WindowsRootsOnAnyOS(t *testing.T) {
 		{`C:foo\`, []string{`C:foo\x.txt`, `C:foo\sub\y.txt`}, 0},
 		{`\\srv\share`, []string{`\\srv\share\x.txt`, `//srv/share/y.txt`}, 0},
 		{`\\srv\share\`, []string{`\\srv\share\x.txt`}, 0},
+		{"//srv/share", []string{"//srv/share/x.txt", `\\srv\share\y.txt`}, 0},
+		{"/srv", []string{"///srv/x.txt"}, 0}, // three slashes aren't UNC
 
 		{"data", []string{`other\x.txt`}, 1},
 		{"data", []string{`data\..\other\x.txt`}, 1},
@@ -46,6 +50,9 @@ func TestFilesOutsideRoot_WindowsRootsOnAnyOS(t *testing.T) {
 		{`\\srv\share`, []string{"/srv/share/x.txt"}, 1},
 		{"/srv/share", []string{`\\srv\share\x.txt`}, 1},
 		{"/", []string{`\\srv\share\x.txt`}, 1},
+		{"//srv/share", []string{"/srv/share/x.txt"}, 1},
+		{"/srv/share", []string{"//srv/share/x.txt"}, 1},
+		{"/", []string{"//srv/share/x.txt"}, 1},
 
 		{"data", []string{"data/x.txt"}, 0},
 		{"data", []string{"other/x.txt"}, 1},
@@ -64,7 +71,9 @@ func TestFilesOutsideRoot_WindowsRootsOnAnyOS(t *testing.T) {
 }
 
 // TestMixedSourceRoots_WindowsRootsOnAnyOS (#1785): spellings of one
-// Windows root are one root on any OS, and a UNC root isn't a POSIX one.
+// Windows root are one root on any OS, and a UNC root isn't a POSIX one. A
+// UNC chain whose versions straddle v0.45.0 records `\\srv\share` and then
+// `//srv/share` (#1047), one root (#1833 review).
 func TestMixedSourceRoots_WindowsRootsOnAnyOS(t *testing.T) {
 	chain := func(roots ...string) []*Manifest {
 		var out []*Manifest
@@ -78,11 +87,15 @@ func TestMixedSourceRoots_WindowsRootsOnAnyOS(t *testing.T) {
 		{`C:foo/sub\`, "C:foo/sub"}, // a drive-relative root spelled with both separators (#1004)
 		{"data", `.\data`, `data\`},
 		{`\\srv\share`, `\\srv\share\`},
+		{`\\srv\share\data`, "//srv/share/data"},
+		{"//srv/share", "//srv/share/"},
+		{"///srv/share", "/srv/share"},
 	} {
 		assert.Nil(t, MixedSourceRoots(chain(roots...)), "%q are one root", roots)
 	}
 	for _, roots := range [][]string{
 		{`\\srv\share`, "/srv/share"},
+		{"//srv/share", "/srv/share"},
 		{"C:foo", "C:bar"},
 		{"data", `other\data`},
 	} {

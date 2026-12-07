@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,6 +22,31 @@ func TestDownloadAllowMixedRoots_CoversASelection(t *testing.T) {
 	require.NotNil(t, f)
 	assert.NotContains(t, f.Usage, "every file")
 	assert.Contains(t, f.Usage, "Download files of a version")
+}
+
+// TestRefuseMixedRoot_AUNCRootInEitherSpelling (#1833 review): a Windows
+// writer has recorded a UNC root in slash form since v0.45.0 (#1047), so an
+// `upload --incremental --prev-manifest` of a manifest from before then
+// builds `//srv/share/data` on `\\srv\share\data`, one root. A POSIX root
+// of the same letters is another.
+func TestRefuseMixedRoot_AUNCRootInEitherSpelling(t *testing.T) {
+	for _, c := range []struct {
+		prev, here string
+		mixed      bool
+	}{
+		{`\\srv\share\data`, "//srv/share/data", false},
+		{"//srv/share/data", "//srv/share/data", false},
+		{"/srv/share/data", "//srv/share/data", true},
+		{"//srv/share/data", "/srv/share/data", true},
+	} {
+		prev := &manifest.Manifest{UploadID: "u1", SourcePath: c.prev}
+		err := refuseMixedRoot(io.Discard, prev, c.here, false)
+		if c.mixed {
+			assert.True(t, errors.Is(err, ErrUsage), "%q on %q: %v", c.here, c.prev, err)
+		} else {
+			assert.NoError(t, err, "%q on %q", c.here, c.prev)
+		}
+	}
 }
 
 // TestMixedRootsOutsideRefusal_HasATroubleshootingRow (#1785): the refusal

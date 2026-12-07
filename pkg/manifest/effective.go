@@ -426,7 +426,9 @@ type ChainRoot struct {
 // and roots are compared as OutsideSourceRoot compares paths (cleanSlash):
 // `C:\data\` and `C:\data` are one root on any OS (#1735 review), and so
 // are a Windows writer's relative "C:foo" and `C:foo\`, or "data" and
-// `.\data`, while `\\srv\share` isn't /srv/share (#1785).
+// `.\data`, while `\\srv\share` isn't /srv/share (#1785). Nor is
+// `//srv/share`, as a Windows writer has recorded that root since v0.45.0,
+// and it is `\\srv\share` (#1833 review).
 func MixedSourceRoots(chain []*Manifest) []ChainRoot {
 	var roots []ChainRoot
 	at := make(map[string]int)
