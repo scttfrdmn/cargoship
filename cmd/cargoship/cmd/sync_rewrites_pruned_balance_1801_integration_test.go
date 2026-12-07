@@ -178,23 +178,29 @@ func TestRunOneSync_ALossAfterAnOlderBalanceIsStillSeen(t *testing.T) {
 	assertFullVersion(t, e, p, 2, want)
 }
 
-// TestRunOneSync_ARecordWithoutItsTimeTakesAnyBalanceChunkForNew (#1847
-// review round 2): a record written before it saved an S3 time can't tell an
-// older balance from one since, so any balance chunk the cache doesn't name,
-// under a root the dataset reads, that the record doesn't list, stands the
-// check down, as main's rule did: no warning and no full version.
-func TestRunOneSync_ARecordWithoutItsTimeTakesAnyBalanceChunkForNew(t *testing.T) {
+// TestRunOneSync_ARecordWithoutItsTimeDoesntTakeARecordedChunkForNew (#1847
+// review rounds 2 and 3): a record written before it saved an S3 time can't
+// tell an older balance from one since, so any balance chunk under a root
+// the dataset reads that the cache doesn't name stands the check down, as
+// main's rule did (TestSyncParent_BalancedSince), unless a record lists it,
+// since it was stored when that version was recorded. v1's balance chunks
+// are v1's record's, so when an object of v2's is removed outside
+// CargoShip, the loss is seen without the times too. In round 2 this cycle
+// took v1's chunks for a balance since: no changes, no warning, and v2 left
+// out of the record, on a dataset that didn't restore.
+func TestRunOneSync_ARecordWithoutItsTimeDoesntTakeARecordedChunkForNew(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
-	p, v1, v2, _, chunks := twiceBalancedPrunedWriter(t, e)
+	p, _, v2, want, chunks := twiceBalancedPrunedWriter(t, e)
 
 	stripRecordTimes(t, p)
 	deleteKeys(t, e, chunks[0])
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	t.Logf("parent warning: %s", res.ParentWarning)
-	assert.True(t, res.NoChanges, "v1's balance chunks may be a balance since")
-	assert.NotContains(t, res.ParentWarning, "upload "+v2)
-	assert.Len(t, deletionTestVersions(t, e, p.prefix), 1, "no full version")
-	assert.Equal(t, []string{v1}, recordedRewrites(t, p), "v2 is left to #1643's rule")
+	require.False(t, res.NoChanges, "v1's balance chunks are v1's record's: the dataset reads the object that is gone")
+	assert.Contains(t, res.ParentWarning, "upload "+v2+", a version this writer found rewritten since it cached it")
+	assert.Contains(t, res.ParentWarning, chunks[0])
+	assert.Contains(t, res.ParentWarning, "its manifest is gone")
+	assertFullVersion(t, e, p, 2, want)
 }
