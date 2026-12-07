@@ -15,15 +15,16 @@ import (
 
 // TestBeforeRefusal pins #1778 nit 2: of the refusals of the version check
 // before a resume uploads anything, only a number another upload holds shows
-// the resume can't complete, so only it abandons the resume, removing the
-// local state and saying to delete what the upload stored. Every refusal but
-// a denied listing was abandoned, so one the check gave later would have
-// removed the state of a resume that could still complete.
+// the resume can't complete, so only it says to delete what the upload stored
+// and its local state. Every refusal but a denied listing was abandoned, so
+// one the check gave later would have removed the state of a resume that
+// could still complete. #1795 review round 2: none removes the state, since
+// the resume has written nothing.
 func TestBeforeRefusal(t *testing.T) {
 	for i, tc := range []struct {
-		name      string
-		err       func(id string) error
-		abandoned bool
+		name     string
+		err      func(id string) error
+		hopeless bool
 	}{
 		{"a number another upload holds", func(id string) error {
 			return &versionTakenError{uploadID: id, datasetID: "d", ordinal: 3,
@@ -46,9 +47,11 @@ func TestBeforeRefusal(t *testing.T) {
 
 			err := beforeRefusal(refusal, state)
 			require.ErrorIs(t, err, refusal)
-			assert.Equal(t, !tc.abandoned, resume.StateExists(id), "the local state is kept unless abandoned")
-			if tc.abandoned {
-				assert.ErrorContains(t, err, "its local resume state was removed")
+			assert.True(t, resume.StateExists(id), "a refusal before anything is written keeps the local state")
+			if tc.hopeless {
+				assert.ErrorContains(t, err, "its local resume state is kept")
+				assert.ErrorContains(t, err, "`cargoship delete s3://b/p/uploads/"+id+"`")
+				assert.ErrorContains(t, err, "`cargoship resume clean "+id+"`")
 				return
 			}
 			assert.Equal(t, refusal, err, "the refusal is returned as it is")

@@ -59,6 +59,24 @@ func uploadKeyCandidates(prefix, uploadID, name string) []string {
 	return keys
 }
 
+// manifestReadOrder returns the keys a read of upload uploadID's final manifest
+// under prefix tries, in turn, as DownloadFromS3WithOptions reads it: the
+// encrypted names, then the plaintext ones, at the current location before
+// the legacy one, each compressed before not. A read moves on to the next key
+// only when there's no object at one, so every key before the one it read
+// held none (IfUnchanged, #1791).
+func manifestReadOrder(prefix, uploadID string) []string {
+	var keys []string
+	for _, names := range [][]string{{EncryptedManifestFileNameGZ, EncryptedManifestFileName}, {ManifestFileNameGZ, ManifestFileName}} {
+		for _, base := range UploadsPrefixes(prefix) {
+			for _, name := range names {
+				keys = append(keys, base+uploadID+"/"+name)
+			}
+		}
+	}
+	return keys
+}
+
 // ManifestObjectKeys returns every key a final manifest of uploadID may have
 // under prefix: plaintext and encrypted, compressed and not, current and legacy
 // location. Deleting an upload must remove all of them; deleting a key that

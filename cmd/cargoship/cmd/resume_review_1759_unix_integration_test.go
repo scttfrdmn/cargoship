@@ -225,7 +225,7 @@ func TestUploadResume_RefusesATakenVersionNumber(t *testing.T) {
 	assert.ErrorContains(t, err, taken)
 	assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 	assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
-	assert.False(t, resume.StateExists(u.id), "it can't be resumed, so the local state is removed")
+	assert.True(t, resume.StateExists(u.id), "#1795 review round 2: a refusal before anything is written keeps the local state")
 }
 
 // TestUploadResume_ChecksTheVersionNumberAgainBeforeTheManifest: another
