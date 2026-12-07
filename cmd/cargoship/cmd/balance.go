@@ -351,7 +351,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// attempt of it was stored, and none still in flight can be. That counts
 	// as refused whatever attempts recorded, which also counts the 412's
 	// read-back and any earlier attempt that got no answer.
-	if werr := m.UploadToS3(ctx, writeClient, true, manifest.IfUnchanged(src)); werr != nil {
+	var sent manifest.SentObject
+	if werr := m.UploadToS3(ctx, writeClient, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent)); werr != nil {
 		refused := attempts.refusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
 		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys,
 			werr, refused); err != nil {
@@ -365,9 +366,18 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// first; if that fails, keep the chunks so the old manifest stays valid.
 	// refuseRelocatedRebalance ensured the bucket UploadToS3 wrote to (the one
 	// the manifest records) is the one it was read from (#1209).
+	//
+	// #1858 review round 7: RemoveLegacyManifests stores the manifest again
+	// when it doesn't read back as stored, on condition that it is still the
+	// one this run stored. Another balance that read it, and stored its own
+	// between that HEAD and the read-back, had this run's manifest stored
+	// over its own, which then named the chunks the other run deleted. When
+	// the write's response was lost (rebalancedManifestWriteFailed found it
+	// stored), its ETag isn't known, and the restore is a plain write.
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
+	ours := manifest.ManifestSource{Bucket: sent.Bucket, Key: sent.Key, ETag: sent.ETag}
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
-		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
+		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours)) })
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}
@@ -376,6 +386,11 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		if len(result.ObsoleteChunkKeys) > 0 {
 			_, _ = fmt.Fprintf(errOut, "Warning: left the %d vacated chunk(s) in place: an older manifest of this upload may still name them\n",
 				len(result.ObsoleteChunkKeys))
+		}
+		if errors.Is(lerr, manifest.ErrManifestChanged) {
+			return fmt.Errorf("rebalanced, but another command, such as another balance, stored a manifest of %s while "+
+				"this run removed its pre-#1012 copy, so that command's manifest is kept, not this run's, and the "+
+				"chunks this run vacated are left in place: %w", m.UploadID, lerr)
 		}
 		return fmt.Errorf("rebalanced, but a pre-#1012 manifest of %s could not be removed: %w", m.UploadID, lerr)
 	}
