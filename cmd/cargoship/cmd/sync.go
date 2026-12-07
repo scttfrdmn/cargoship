@@ -529,11 +529,7 @@ version instead.
 				// #1798 review round 1: an incremental keeps its dataset's mode.
 				parentMode: parentTransferMode(previousManifest),
 			})
-			if len(chunkFlags) > 0 && !quiet {
-				notice := chunkFlagsNotice(chunkFlags)
-				if parentTransferMode(previousManifest) == resume.TransferModeDirect {
-					notice = chunkFlagsDeferredNotice(chunkFlags, " (sync --force)")
-				}
+			if notice := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); notice != "" && !quiet {
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), notice)
 			}
 			// Issue #30: AI file-type detection, if configured.
@@ -904,6 +900,25 @@ func parentTransferMode(m *manifest.Manifest) string {
 		return resume.TransferModeChunked
 	}
 	return ""
+}
+
+// syncModeNotice is the line sync (and a ghostship run cycle, with how "")
+// prints about the transfer mode a version takes, or "" for none: a version
+// with chunk-only flags packs into chunks (chunkFlagsNotice), but an
+// incremental of a dataset whose versions are direct objects (parentMode)
+// keeps that, and the flags wait for a full version (#1798 review round 1),
+// unless --encrypt-manifest packs it into chunks anyway, which mixes the
+// dataset (round 2).
+func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) string {
+	switch {
+	case parentMode == resume.TransferModeDirect && encryptManifest:
+		return encryptManifestModeNotice(how)
+	case len(chunkFlags) == 0:
+		return ""
+	case parentMode == resume.TransferModeDirect:
+		return chunkFlagsDeferredNotice(chunkFlags, how)
+	}
+	return chunkFlagsNotice(chunkFlags)
 }
 
 // completedCost is one finished upload or sync to record against a budget.

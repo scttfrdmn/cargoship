@@ -122,6 +122,20 @@ func chunkFlagsDeferredNotice(flags []string, how string) string {
 		list, shapesVerb(flags), list, applies, how)
 }
 
+// encryptManifestModeNotice is the line a writer prints when --encrypt-manifest
+// is set on an incremental of a dataset whose versions store each file as its
+// own object (#1798 review round 2). Direct mode can't hide the names an
+// encrypted manifest hides (#1037), so this version packs into chunks: the
+// one exception, with a file too large for one object, to an incremental
+// keeping its dataset's mode. how says how to make a full version, or is
+// empty.
+func encryptManifestModeNotice(how string) string {
+	return "📦 --encrypt-manifest packs every file into chunks, since an object per file would be named by its " +
+		"path, but this dataset's versions store each file as its own object, so from this version it mixes the " +
+		"two, and `dataset prune` can't compact a version with the direct ones before it. Upload a full version" +
+		how + " to store the whole dataset in chunks\n"
+}
+
 // chunkFlagsFleetNotice is chunkFlagsNotice for ghostship run, printed before
 // any cycle, so before it knows how each dataset stores its files. An
 // incremental of a dataset whose versions are direct objects keeps that

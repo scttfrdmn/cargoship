@@ -453,9 +453,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	}
 	if len(chunkFlags) > 0 {
 		pipeline.DisableAutoDirectUpload(pipelineConfig)
-		if !quiet {
-			_, _ = fmt.Fprint(out, chunkFlagsNotice(chunkFlags))
-		}
 	}
 
 	// Handle resume mode with auto-detect upload ID
@@ -482,6 +479,21 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			return err
 		}
 		if started != nil {
+			// #1798 review round 2: a resume keeps the transfer mode the upload
+			// started in (#1282), so on one that stores each file as its own
+			// object these flags can't apply. It said it packed every file into
+			// chunks, and resumed direct. Upload refuses them so (#1461).
+			if len(chunkFlags) > 0 {
+				mode, err := resumedTransferMode(ctx, s3Client, bucket, prefix, sourceDirs[0], started.UploadID)
+				if err != nil {
+					return err
+				}
+				if mode == resume.TransferModeDirect {
+					return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
+						"resume it without them, or run without --resume to start a new upload",
+						ErrUsage, started.UploadID, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+				}
+			}
 			if started.EncryptManifest {
 				// #1624 review: found by its encrypted partial manifest alone
 				// (no local state), it is resumed where it was started.
@@ -511,6 +523,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// with its own key.
 			return err
 		}
+	}
+
+	if len(chunkFlags) > 0 && !quiet {
+		_, _ = fmt.Fprint(out, chunkFlagsNotice(chunkFlags))
 	}
 
 	// #1249: the caps, for every directory's upload together. #1294: each is
@@ -830,6 +846,28 @@ func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, pref
 		return &resume.UploadState{UploadID: id, EncryptManifest: true}, true, nil
 	}
 	return nil, false, nil
+}
+
+// resumedTransferMode is the transfer mode upload id resumes in (#1798 review
+// round 2): its local state's, or, when that records none, the one its
+// partial manifest shows, as the pipeline keeps it (keepStoredTransferMode).
+// It is "" when neither tells, and the resume then chooses.
+func resumedTransferMode(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (string, error) {
+	local, err := localResumeState(id, source, bucket, prefix)
+	if err != nil {
+		return "", err
+	}
+	if local != nil && local.Settings != nil && local.Settings.TransferMode != "" {
+		return local.Settings.TransferMode, nil
+	}
+	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+	switch {
+	case manifest.IsNotFound(err):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read the partial manifest of upload %s to resume it in its transfer mode: %w", id, err)
+	}
+	return parentTransferMode(m), nil
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

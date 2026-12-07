@@ -333,9 +333,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
+	// The run said what the chunk-only flags do before any cycle; a cycle on a
+	// direct dataset says how its version differs (#1798 review rounds 1, 2).
 	var modeNote string
-	if len(p.chunkFlags) > 0 && pp.parentMode == resume.TransferModeDirect {
-		modeNote = strings.TrimSpace(strings.TrimPrefix(chunkFlagsDeferredNotice(p.chunkFlags, ""), "📦 "))
+	if pp.parentMode == resume.TransferModeDirect {
+		modeNote = strings.TrimSpace(strings.TrimPrefix(syncModeNotice(p.chunkFlags, pp.parentMode, p.enc.encryptManifest, ""), "📦 "))
 	}
 	pc := newSyncPipelineConfig(pp)
 	pc.S3Client = writeClient // #1506
