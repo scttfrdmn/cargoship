@@ -79,19 +79,25 @@ one: it starts a dataset of its own. On a dataset whose versions are direct, a
 chunk-only flag applies from the next full version, and the command says so:
 `📦 --shard-count shapes chunks, but this dataset's versions store each file as
 its own object, and an incremental keeps its dataset's transfer mode:
---shard-count applies from the next full version (sync --force)`.
+--shard-count applies from the next full version (sync --force)`. A
+`ghostship run` cycle logs it at INFO and names how to write that version: the
+`cargoship sync --force` to run in the agent's container, which takes the
+flags, or, for a writer that can't read its manifests, the manifest cache entry
+to remove.
 
 Two things still mix a dataset's modes at an incremental. A file over the 5 GiB
 one PutObject stores packs an incremental of a direct dataset into chunks, and
 `upload`'s `--direct-upload`, `--force-direct-upload`, `--direct-upload=false`
 and `--direct-upload-threshold-mb 0` choose the mode outright, on an
-incremental too; `upload` says so when one stores the version the other way
+incremental too; `upload` warns when one stores the version the other way
 from the dataset's. `dataset prune` can't compact a mixed chain: prune with a
 `--keep-last` that keeps the dataset's full version, or write a full version
 and prune to it. `--encrypt-manifest`, which direct mode can't use, also packs
-an incremental of a direct dataset into chunks, and the command says so, but
+an incremental of a direct dataset into chunks, and the command warns of it, but
 no full version helps there: `dataset prune` refuses a dataset that holds any
-version with an encrypted manifest, whatever it would keep. Before v0.52.0,
+version with an encrypted manifest, whatever it would keep. These warnings print
+on stderr, even under `--quiet`. A `ghostship run` cycle logs the
+`encrypt_manifest` one at WARN and puts it in its heartbeat. Before v0.52.0,
 each version chose afresh from the whole tree, and a dataset whose tree crossed
 a threshold mixed the two modes, which `dataset prune` refuses.
 

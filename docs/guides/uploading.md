@@ -138,7 +138,9 @@ differs. A same-size file is read and its MD5 compared with the one the previous
 manifest recorded, so an edit that keeps both size and modification time is caught;
 when the previous manifest has no MD5 (an upload made before v0.46.0 or with
 `--no-file-checksums`), a changed modification time counts instead. If nothing has
-changed, the upload writes nothing and exits 0. The new version joins the previous
+changed, the upload writes nothing and exits 0, once it has checked that the previous
+version still holds its data objects (see **A version a delete left without its
+data**, below). The new version joins the previous
 upload's dataset, numbered after the dataset's newest version.
 
 The tree is compared with every file of the version `--prev-manifest` names:
@@ -158,6 +160,33 @@ fails, the upload compares with `--prev-manifest`'s own files instead, with a
 warning that names the reason. So a file whose object an interrupted
 `cargoship delete` removed is uploaded again, and a chain a restore refuses is
 refused, even when nothing has changed since `--prev-manifest`'s version.
+
+An upload stores regular files only, and never follows a symbolic link. Since
+v0.52.0 an incremental upload reads nothing through a link or a special file (a
+FIFO, a socket, a device), and leaves each out of the files it uploads
+([#1755](https://github.com/scttfrdmn/cargoship/issues/1755)). A file the version
+`--prev-manifest` names holds, from its own files or its chain's, that is now a
+link or a special file is named on stderr, once:
+
+```text
+⚠️  "/data/project/b.txt" is now a symbolic link: not stored; the previous version's copy stands
+```
+
+The new version records nothing at that path, so the dataset's file there is still
+the previous version's. When that copy is from a version before `--prev-manifest`'s,
+its data object is checked as a skipped file's is. If it isn't stored, the upload
+compares with `--prev-manifest`'s own files instead, and the warning names each
+such path: it can't be uploaded again, and no stored copy of it remains. A new
+link or special file is named as a full upload names one (`Skipping "…": symbolic
+link (not followed)`). With nothing else changed, the run is "No changes" and
+exits 0, so a scheduled run goes on working while the link is there. With other
+changes, they are stored, and the note still prints. When the copy is
+`--prev-manifest`'s own and its data object isn't stored, the upload exits `1`, as
+for any data object that version is missing (below), and the refusal names the
+path: it can't be uploaded again, and no stored copy of it remains.
+`--json` counts these entries under `skipped`. Before, a link was followed, so one
+to a file with the old file's content, or with its size and modification time when
+no MD5 was recorded, was taken for the file, and a FIFO could hold the upload.
 
 The new version builds on the upload `--prev-manifest` names, even when that is
 not the newest version: it uploads what changed since that version, and the
@@ -235,7 +264,11 @@ first, as described above.
   `--prev-manifest`'s version names under its own `uploads/<id>/` isn't
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`
-  does. If a delete of the version was interrupted, the message names the
+  does. Since v0.52.0 a run with no changes checks this too, before it says
+  "No changes", at the cost of one listing of the version's `uploads/<id>/`
+  each run. Before, it exited 0, every run, on a version no restore can read
+  in full ([#1818](https://github.com/scttfrdmn/cargoship/issues/1818)). If a
+  delete of the version was interrupted, the message names the
   `cargoship delete` that finishes it.
   Then upload again on another version of the dataset, or without
   `--incremental` to store every file. The check reads the version's manifest
@@ -268,16 +301,17 @@ destination writes one, numbered after the dataset's newest version.
 A file over 5 GiB, which no single object holds, still packs an incremental of
 a direct dataset into chunks. `--direct-upload`, `--force-direct-upload`,
 `--direct-upload=false` and `--direct-upload-threshold-mb 0` still choose the
-mode outright, on an incremental too, and the upload says so when one stores the
-version the other way from the dataset's:
+mode outright, on an incremental too, and the upload warns on stderr, even under
+`--quiet`, when one stores the version the other way from the dataset's:
 
 ```text
-📦 --direct-upload=false packs every file into chunks, but this dataset's versions store each file as its own object, so from this version it mixes the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that keeps the dataset's full version, or write a full version (sync --force of this directory to this destination; an upload without --incremental starts a dataset of its own) and prune to it
+⚠️  --direct-upload=false packs every file into chunks, but this dataset's versions store each file as its own object, so from this version it mixes the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that keeps the dataset's full version, or write a full version (sync --force of this directory to this destination; an upload without --incremental starts a dataset of its own) and prune to it
 ```
 
 `--encrypt-manifest`, which direct mode can't use, packs an incremental of a
-direct dataset into chunks too, and the upload says so. No full version helps
-there: [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
+direct dataset into chunks too, and the upload warns of it the same way. No
+full version helps there:
+[`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
 dataset that holds any version with an encrypted manifest, whatever it would
 keep. Before, each incremental chose afresh from the tree, so one after the
 tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the

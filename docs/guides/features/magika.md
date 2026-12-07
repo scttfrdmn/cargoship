@@ -82,6 +82,14 @@ CargoShip logs a warning and falls back to extension-based detection — uploads
 always work either way.
 :::
 
+Magika opens each file it is given itself, by its path. Since v0.52.0 a file the
+upload's own read would refuse isn't handed to it: a link or a FIFO put in its
+place since the scan, or another file renamed over it. Such a file keeps
+extension-based detection, and the upload refuses to read it as before. The
+check comes just before Magika runs, so a swap in the moment between the two
+isn't caught: Magika then reports the other file's content type, though never
+its bytes ([#1755](https://github.com/scttfrdmn/cargoship/issues/1755)).
+
 ## See also
 
 - [Compression & content-aware](/guides/features/compression).

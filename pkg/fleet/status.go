@@ -140,7 +140,10 @@ type SourceStatus struct {
 	HeadUploadID string `json:"head_upload_id,omitempty"`
 	// Warning is a problem the last cycle worked around without failing, for
 	// the operator to act on (#1561): the version it built on was gone, or
-	// couldn't be confirmed. Empty when there was none.
+	// couldn't be confirmed; its scan found far fewer files than before
+	// (#1639); or its version mixes the dataset's transfer modes, so `dataset
+	// prune` refuses the dataset (#1854), which a failed cycle whose manifest
+	// may be stored (#1622) says too. Empty when there was none.
 	Warning string `json:"warning,omitempty"`
 }
 

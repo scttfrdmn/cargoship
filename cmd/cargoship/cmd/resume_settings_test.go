@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -148,6 +149,14 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 	st, err := resume.LoadState(orig.UploadID)
 	require.NoError(t, err)
 	got := newResumePipelineConfig(st, &s3.Client{}, nil)
+	// #1835 review: the rebuilt selector applies the access times the first
+	// run recorded only to a file not modified since that run started, which
+	// the first run's own selector has no need of.
+	require.NotNil(t, got.TierSelector)
+	require.False(t, st.StartTime.IsZero())
+	assert.True(t, got.TierSelector.RecordedSince.Equal(st.StartTime),
+		"the resume bounds the recorded access times by the first run's start")
+	got.TierSelector.RecordedSince = time.Time{}
 
 	ov, gv := reflect.ValueOf(orig).Elem(), reflect.ValueOf(got).Elem()
 	compared := 0
