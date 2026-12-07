@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,8 +38,9 @@ type MigratorConfig struct {
 	// bytes of the regular files it holds, before anything is written to the
 	// destination. An error refuses the migration: nothing is uploaded, and
 	// Migrate returns the error wrapped. The CLI's budget gate uses it (#1249).
-	// objects is the data objects the upload will store: one per file when the
-	// pipeline will store them directly, else 0, not known (#1294).
+	// objects is the data objects the upload will store, 0 when not known
+	// (#1294). Migrate always packs into chunks (#1811), whose number isn't
+	// known before the upload, so it is 0.
 	BeforeUpload func(ctx context.Context, extractedBytes, objects int64) error
 
 	// Pricer prices EstimateMigration's costs (#1443). nil is the fallback
@@ -162,11 +164,9 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	// #1249: the caller's pre-write check (the budget gate), now that the
 	// size to store is known and before any of it is written.
 	if m.config != nil && m.config.BeforeUpload != nil {
-		var objects int64
-		if direct, perr := pipeline.PlanDirectUpload(ctx, m.pipelineConfig(req, dest, tempDir), tempDir); perr == nil && direct {
-			objects = extractStats.FilesExtracted
-		}
-		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, objects); err != nil {
+		// #1811: no object count. #1294 counted a direct upload's, one a
+		// file, and migrate no longer uploads direct.
+		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, 0); err != nil {
 			return nil, fmt.Errorf("refused before upload: %w", err)
 		}
 	}
@@ -188,6 +188,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.FilesUploaded = uploadResult.FilesUploaded
 	result.BytesUploaded = uploadResult.BytesUploaded
 	result.ShardsCreated = uploadResult.ShardsCreated
+	result.ShardIDs = uploadResult.ShardIDs
 	result.ChunksCreated = uploadResult.ChunksCreated
 	result.ObjectsStored = uploadResult.ObjectsStored
 	result.CompressionRatio = uploadResult.CompressionRatio
@@ -436,19 +437,24 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		return nil, fmt.Errorf("pipeline completed with errors: %d errors", len(result.Errors))
 	}
 
-	// Build upload stats
+	// Build upload stats. #1798 review round 1: the shards are the ones the
+	// chunks are in. They were reported as --shard-count, though an archive
+	// with fewer chunks than that uses fewer shards.
+	stored := pipe.GetManifest()
+	shardIDs := chunkShards(stored)
 	stats := &uploadStats{
 		Success:          result.Success,
 		UploadID:         result.UploadID,
 		FilesUploaded:    result.TotalFiles,
 		BytesUploaded:    result.TotalBytes, // Uncompressed bytes
-		ShardsCreated:    req.ShardCount,
+		ShardsCreated:    len(shardIDs),
+		ShardIDs:         shardIDs,
 		ChunksCreated:    result.TotalChunks,
 		ObjectsStored:    result.StoredObjects(),
 		CompressionRatio: 0.0, // Not directly available from Result
 		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,
 			manifest.UploadKey(dest.Key, result.UploadID, manifest.ManifestFileNameGZ)),
-		Manifest: pipe.GetManifest(),
+		Manifest: stored,
 	}
 
 	slog.Info("upload complete",
@@ -459,6 +465,23 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		"chunks", stats.ChunksCreated)
 
 	return stats, nil
+}
+
+// chunkShards returns the shards m's chunks are in, ascending, each once.
+func chunkShards(m *manifest.Manifest) []int {
+	if m == nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	var ids []int
+	for _, c := range m.Chunks {
+		if !seen[c.ShardID] {
+			seen[c.ShardID] = true
+			ids = append(ids, c.ShardID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }
 
 // deleteOriginalArchive deletes the source archive from S3
@@ -620,6 +643,7 @@ type uploadStats struct {
 	FilesUploaded    int64
 	BytesUploaded    int64
 	ShardsCreated    int
+	ShardIDs         []int // the shards the chunks are in, ascending
 	ChunksCreated    int
 	ObjectsStored    int64 // pipeline.Result.StoredObjects (#1294)
 	CompressionRatio float64

@@ -40,6 +40,27 @@ func TestMigrateDisplayResult_NextStepsNameTheUpload(t *testing.T) {
 	assert.NotContains(t, out, "s3://b//uploads", "a bucket-root destination")
 }
 
+// TestMigrateDisplayResult_ShardsAreTheChunksShards pins the #1798 review's
+// N3 and d9: migrate printed "shard-0 through shard-N" for N+1 =
+// --shard-count, whatever the upload made. It prints the shards the chunks
+// are in.
+func TestMigrateDisplayResult_ShardsAreTheChunksShards(t *testing.T) {
+	tests := []struct {
+		ids  []int
+		want string
+	}{
+		{nil, "  Shards:   none (no chunks)\n"},
+		{[]int{0}, "  Shards:   1 (shard-0)\n"},
+		{[]int{0, 1, 2}, "  Shards:   3 (shard-0 through shard-2)\n"},
+		{[]int{1, 4}, "  Shards:   2 (shard-1, shard-4)\n"},
+	}
+	for _, tt := range tests {
+		res := &migration.MigrateResult{Success: true, UploadID: "u1", ShardsCreated: len(tt.ids), ShardIDs: tt.ids}
+		out := captureStdout(t, func() { displayResult(res, "s3://b/old.tar.gz", "s3://b/new") })
+		assert.Contains(t, out, tt.want, "shards %v", tt.ids)
+	}
+}
+
 // TestFleetCheckError: one monitor pass fails when a writer is stale (#1045)
 // or unhealthy (#1420), no writer was found (#1421), or an alert or budget
 // check failed.
