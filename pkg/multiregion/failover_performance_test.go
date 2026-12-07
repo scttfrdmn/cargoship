@@ -378,8 +378,15 @@ func TestFailoverThroughput(t *testing.T) {
 	})
 }
 
-// TestFailoverScalability tests scalability with increasing numbers of regions
+// TestFailoverScalability tests scalability with increasing numbers of regions.
+// Its bound is wall-clock time, under 1ms a region, so 10 ms in all for 10
+// regions: one scheduler stall on a busy machine is more than that, and it
+// failed so in the short suite (#1945). It is skipped there, as the file's
+// other performance tests are.
 func TestFailoverScalability(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping scalability test in short mode (a wall-clock bound a loaded machine misses)")
+	}
 	regionCounts := []int{10, 50, 100, 500}
 
 	for _, regionCount := range regionCounts {

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -157,13 +158,58 @@ type RebalancePlan struct {
 	ChunksAffected int          // Number of chunks that will be modified
 }
 
-// FileMove represents moving a single file from one shard to another
+// FileMove represents moving a single file from one shard to another. The
+// file is read from the chunk its entry's S3Key names (sourceChunkKey), not
+// the one SourceChunk numbers (#1930).
 type FileMove struct {
 	File        manifest.FileEntry // File to move
 	SourceShard int                // Current shard ID
 	TargetShard int                // Destination shard ID
-	SourceChunk int                // Current chunk ID
+	SourceChunk int                // Current chunk ID, as recorded; not unique in a compacted manifest
 	TargetChunk int                // New chunk ID (TBD during execution)
+}
+
+// sourceChunkKey is the key, as the manifest records it, of the chunk mv's
+// file is read from: the one the file's entry names. #1930: a chunk's ID is
+// unique only among the chunks of the upload that wrote it, and a manifest
+// dataset prune compacted holds the chunks of every version it merged, each
+// numbered from 0 (#1451), so its chunks 0 of shard 0 are several. Balance
+// found a moved file's chunk by that ID, read the file from the first chunk
+// with it, and stored those bytes as the file: another version's, where that
+// chunk holds the file at the same size. A chunk's key is its own, and is how
+// restore, verify --deep and the compaction itself (MergeChain) find it.
+func (mv FileMove) sourceChunkKey() string { return mv.File.S3Key }
+
+// chunksByKey indexes m's chunks by the key each records.
+func chunksByKey(m *manifest.Manifest) map[string]*manifest.ChunkEntry {
+	out := make(map[string]*manifest.ChunkEntry, len(m.Chunks))
+	for i := range m.Chunks {
+		if _, ok := out[m.Chunks[i].S3Key]; !ok {
+			out[m.Chunks[i].S3Key] = &m.Chunks[i]
+		}
+	}
+	return out
+}
+
+// checkRecordedChecksum returns an error when ef's bytes, read from the chunk
+// at key, aren't the ones the checksum its entry records vouches for (#1930),
+// as restore never writes a file that fails its checksum (#270). A balance
+// stores the bytes it reads as the file, under a digest of the chunk it
+// builds, which then vouches for them. An entry with no checksum, or one in
+// an algorithm that can't be recomputed here, is not checked.
+func checkRecordedChecksum(m *manifest.Manifest, key string, ef extractedFile) error {
+	if ef.Entry.Checksum == "" || (m.ChecksumAlgorithm != "" && m.ChecksumAlgorithm != manifest.ChecksumAlgorithmSHA256) {
+		return nil
+	}
+	sum := sha256.Sum256(ef.Data)
+	if hex.EncodeToString(sum[:]) != ef.Entry.Checksum {
+		return fmt.Errorf("file %s read from chunk %s doesn't match the checksum its manifest records, so it isn't "+
+			"moved and nothing is written. A balance by a release from v0.31.0 to v0.51.1 of a version prune compacted "+
+			"may have stored another version's bytes as the file: run `verify --deep` on the version, and don't run "+
+			"`dataset prune` on its dataset or `delete` it until it is repaired "+
+			"(https://github.com/scttfrdmn/cargoship/issues/1940)", ef.Entry.Path, key)
+	}
+	return nil
 }
 
 // extractedFile holds file data extracted from a chunk
@@ -331,7 +377,7 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 	// Greedy redistribution algorithm
 	var moves []FileMove
 	var totalBytes int64
-	chunksAffected := make(map[int]bool)
+	chunksAffected := make(map[string]bool)
 
 	for _, srcShard := range overloaded {
 		// Calculate how much to move from this shard
@@ -389,8 +435,8 @@ func createRebalancePlan(m *manifest.Manifest, balance *ShardBalance, threshold 
 			moved += file.Size
 			totalBytes += file.Size
 
-			// Track affected chunks
-			chunksAffected[file.ChunkID] = true
+			// Track affected chunks, by key (#1930)
+			chunksAffected[file.S3Key] = true
 		}
 	}
 
@@ -627,10 +673,11 @@ func getChunkObject(ctx context.Context, s3Client *s3.Client, bucket, key string
 	return out, found, nil
 }
 
-// InspectSourceChunks returns the chunks plan reads files from, in chunk ID
-// order, as HeadObject finds them (#1531). Each is marked Vacated when no file
-// references it once the moves are made, which is how executeRebalancing
-// decides what to delete. A chunk missing at its key is looked for at its
+// InspectSourceChunks returns the chunks plan reads files from, in the order
+// of the keys they record, as HeadObject finds them (#1531): each the chunk
+// a moved file's entry names (sourceChunkKey, #1930). Each is marked Vacated
+// when no file references it once the moves are made, which is how
+// executeRebalancing decides what to delete. A chunk missing at its key is looked for at its
 // other keys (chunkKeys), as getChunkObject does.
 func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, m *manifest.Manifest, plan *RebalancePlan) ([]SourceChunk, error) {
 	if plan == nil || len(plan.Moves) == 0 {
@@ -644,12 +691,12 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 		}
 	}
 	moved := make(map[int]bool, len(plan.Moves))
-	ids := make(map[int]bool)
+	sourceKeys := make(map[string]bool)
 	for _, mv := range plan.Moves {
 		if i, ok := first[mv.File.Path]; ok {
 			moved[i] = true
 		}
-		ids[mv.SourceChunk] = true
+		sourceKeys[mv.sourceChunkKey()] = true
 	}
 	referenced := make(map[string]bool, len(m.Files))
 	for i, f := range m.Files {
@@ -657,29 +704,19 @@ func InspectSourceChunks(ctx context.Context, client *s3.Client, bucket string, 
 			referenced[manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)] = true
 		}
 	}
-	chunks := make(map[int]*manifest.ChunkEntry, len(m.Chunks))
-	for i := range m.Chunks {
-		if _, ok := chunks[m.Chunks[i].ID]; !ok {
-			chunks[m.Chunks[i].ID] = &m.Chunks[i]
-		}
-	}
-
-	sorted := make([]int, 0, len(ids))
-	for id := range ids {
-		sorted = append(sorted, id)
-	}
-	sort.Ints(sorted)
+	chunks := chunksByKey(m)
+	sorted := slices.Sorted(maps.Keys(sourceKeys))
 	at := chunkKeys(m)
 	out := make([]SourceChunk, 0, len(sorted))
-	for _, id := range sorted {
-		c := chunks[id]
+	for _, recorded := range sorted {
+		c := chunks[recorded]
 		if c == nil {
-			return nil, fmt.Errorf("chunk %d not found in manifest", id)
+			return nil, fmt.Errorf("chunk %s not found in manifest", recorded)
 		}
 		key := manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)
 		head, found, err := headChunkObject(ctx, client, bucket, key, at.Alternates(key))
 		if err != nil {
-			return nil, fmt.Errorf("inspect source chunk %d: %w", id, err)
+			return nil, fmt.Errorf("inspect source chunk %s: %w", key, err)
 		}
 		sc := SourceChunk{
 			Key:           found,
@@ -980,11 +1017,13 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		return fmt.Errorf("S3 client required for rebalancing execution")
 	}
 
-	// Step 1: Group moves by source chunk (download each chunk once)
-	movesBySourceChunk := make(map[int][]FileMove)
+	// Step 1: Group moves by source chunk (download each chunk once), by its
+	// key (#1930)
+	movesBySourceChunk := make(map[string][]FileMove)
 	for _, move := range plan.Moves {
-		movesBySourceChunk[move.SourceChunk] = append(movesBySourceChunk[move.SourceChunk], move)
+		movesBySourceChunk[move.sourceChunkKey()] = append(movesBySourceChunk[move.sourceChunkKey()], move)
 	}
+	chunks := chunksByKey(m)
 
 	// Step 2: Download and extract files from source chunks
 	extractedFilesByTarget := make(map[int][]extractedFile)
@@ -994,17 +1033,11 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	at := chunkKeys(m)
 	stored := manifest.NewStoredUploads(config.S3Client, config.Bucket)
 
-	for sourceChunkID, moves := range movesBySourceChunk {
-		// Find chunk metadata
-		var chunk *manifest.ChunkEntry
-		for i := range m.Chunks {
-			if m.Chunks[i].ID == sourceChunkID {
-				chunk = &m.Chunks[i]
-				break
-			}
-		}
+	for _, recorded := range slices.Sorted(maps.Keys(movesBySourceChunk)) {
+		moves := movesBySourceChunk[recorded]
+		chunk := chunks[recorded]
 		if chunk == nil {
-			return fmt.Errorf("chunk %d not found in manifest", sourceChunkID)
+			return fmt.Errorf("chunk %s not found in manifest", recorded)
 		}
 
 		// Build list of files to extract
@@ -1023,7 +1056,12 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		extracted, found, err := downloadAndExtractFiles(ctx, config.S3Client, config.Bucket,
 			key, at.Alternates(key), filesToExtract, config.CompressionType)
 		if err != nil {
-			return fmt.Errorf("failed to extract files from chunk %d: %w", sourceChunkID, err)
+			return fmt.Errorf("failed to extract files from chunk %s: %w", key, err)
+		}
+		for _, ef := range extracted {
+			if err := checkRecordedChecksum(m, found, ef); err != nil {
+				return err
+			}
 		}
 		// #1637: whether the chunk may be deleted where it was read is known
 		// before anything is written, so a check that fails stops the balance
@@ -1031,7 +1069,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		read := sourceRead{key: found, deletable: true}
 		if legacy, ok := manifest.LegacySlashedKey(m.Prefix, key); found != key && (!ok || found != legacy) {
 			if read.deletable, err = obsoleteAt(ctx, stored, found); err != nil {
-				return fmt.Errorf("chunk %d was read at %s, not at its key %s: %w", sourceChunkID, found, key, err)
+				return fmt.Errorf("chunk %s was read at %s, not at its key: %w", key, found, err)
 			}
 		}
 

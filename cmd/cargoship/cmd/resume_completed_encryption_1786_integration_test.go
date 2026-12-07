@@ -5,9 +5,13 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -120,47 +124,113 @@ func TestUploadResume_ACompletedUploadKeepsItsEncryption(t *testing.T) {
 // --resume checked the upload's encryption before it settled the upload, so
 // a --kms-key-id the plaintext upload was stored without exited 2; it is
 // settled first now, as upload settles it, and the new upload takes the key.
+//
+// #1895 review round 2, I-C: create upload --resume holds a resume to the
+// upload's storage class and shard count (keptOnResume, #1887), once the
+// upload is settled. Held before, a GLACIER upload over 2 shards that
+// completed refused the new upload's --storage-class or --shards with exit
+// 2, and without them the new upload was stored in GLACIER over 2 shards.
 func TestUploadResume_AChangedCompletedUploadTakesTheRunsFlags(t *testing.T) {
+	glacier := func(cfg *pipeline.PipelineConfig) { cfg.S3StorageClass = "GLACIER" }
 	for i, c := range []struct {
 		name string
+		set  func(*pipeline.PipelineConfig) // the completed upload's settings; nil for none
 		// run runs the resume, and returns its output, the KMS key the new
 		// upload must be stored under ("" for no check), and its error.
 		run func(t *testing.T, e *uploadEmulator, src, prefix, id string, st *resume.UploadState) (string, string, error)
+		// check checks the new upload's manifest, and the data objects it
+		// stored; nil for none.
+		check func(t *testing.T, e *uploadEmulator, m *manifest.Manifest, data []string)
 	}{
-		{"upload --resume --shard-count", func(t *testing.T, e *uploadEmulator, src, prefix, _ string, st *resume.UploadState) (string, string, error) {
+		{name: "upload --resume --shard-count", run: func(t *testing.T, e *uploadEmulator, src, prefix, _ string, st *resume.UploadState) (string, string, error) {
 			require.Positive(t, st.ShardCount, "a resume of it refuses another --shard-count")
 			out, err := e.upload(t, src, prefix, "--resume", "--direct-upload=false", "--shard-count", strconv.Itoa(st.ShardCount+1))
 			return out, "", err
 		}},
-		{"create upload --resume --kms-key-id", func(t *testing.T, e *uploadEmulator, src, prefix, id string, st *resume.UploadState) (string, string, error) {
+		{name: "create upload --resume --kms-key-id", run: func(t *testing.T, e *uploadEmulator, src, prefix, id string, st *resume.UploadState) (string, string, error) {
 			require.Empty(t, st.KMSKeyID, "a resume of it refuses a --kms-key-id")
 			key := e.newKey(t)
 			out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--kms-key-id", key)
 			return out, key, err
 		}},
+		{name: "create upload --resume --storage-class", set: glacier,
+			run: func(t *testing.T, e *uploadEmulator, src, prefix, id string, st *resume.UploadState) (string, string, error) {
+				require.Equal(t, "GLACIER", st.StorageClass, "a resume of it refuses another --storage-class")
+				out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "STANDARD_IA")
+				return out, "", err
+			},
+			check: func(t *testing.T, e *uploadEmulator, _ *manifest.Manifest, data []string) {
+				assert.Equal(t, []string{"STANDARD_IA"}, e.classesOf(t, data), "the new upload is stored in the run's class")
+			}},
+		{name: "create upload --resume --shards", set: glacier,
+			run: func(t *testing.T, e *uploadEmulator, src, prefix, id string, st *resume.UploadState) (string, string, error) {
+				require.Equal(t, 2, st.ShardCount, "a resume of it refuses another --shards")
+				out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--shards", "4")
+				return out, "", err
+			},
+			check: func(t *testing.T, _ *uploadEmulator, m *manifest.Manifest, _ []string) {
+				assert.Equal(t, 4, m.ShardCount, "the new upload is stored over the run's shards")
+			}},
+		{name: "create upload --resume, neither", set: glacier,
+			run: func(t *testing.T, e *uploadEmulator, src, prefix, id string, _ *resume.UploadState) (string, string, error) {
+				out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+				return out, "", err
+			},
+			check: func(t *testing.T, e *uploadEmulator, m *manifest.Manifest, data []string) {
+				assert.Equal(t, []string{"STANDARD"}, e.classesOf(t, data), "the run's class, --storage-class's default")
+				assert.Equal(t, 8, m.ShardCount, "the run's shards, --shards's default")
+			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			prefix := fmt.Sprintf("completed-changed-flags-1786-r4-%d", i)
-			src, id := completedWithLeftState(t, e, prefix)
+			src, id := completedWithLeftStateWith(t, e, prefix, c.set)
 			st, err := resume.LoadState(id)
 			require.NoError(t, err)
 			newTonight(t, src)
+			before := e.keys(t, prefix)
 
 			out, key, err := c.run(t, e, src, prefix, id, st)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "changed since")
 			other, holds := e.otherUpload(t, prefix, id, "new-tonight.dat")
 			assert.True(t, holds, "new upload %s stores new-tonight.dat", other)
-			if key == "" {
-				return
-			}
 			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, other)
 			require.NoError(t, err)
-			require.NotNil(t, m.Encryption, "the new upload is stored under the run's key")
-			assert.Equal(t, key, m.Encryption.DataKMSKeyID)
+			if key != "" {
+				require.NotNil(t, m.Encryption, "the new upload is stored under the run's key")
+				assert.Equal(t, key, m.Encryption.DataKMSKeyID)
+			}
+			if c.check != nil {
+				_, data := splitKeys(e.keys(t, prefix))
+				data = slices.DeleteFunc(data, func(k string) bool {
+					return slices.Contains(before, k) || !strings.Contains(k, "/uploads/"+other+"/")
+				})
+				require.NotEmpty(t, data, "the new upload stored data objects")
+				c.check(t, e, m, data)
+			}
 		})
 	}
+}
+
+// classesOf returns the storage classes the objects at keys are stored in,
+// sorted, each once.
+func (e *uploadEmulator) classesOf(t *testing.T, keys []string) []string {
+	t.Helper()
+	var classes []string
+	for _, k := range keys {
+		h, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+		require.NoError(t, err, k)
+		class := string(h.StorageClass)
+		if class == "" {
+			class = "STANDARD" // S3 omits the header for STANDARD
+		}
+		if !slices.Contains(classes, class) {
+			classes = append(classes, class)
+		}
+	}
+	slices.Sort(classes)
+	return classes
 }
 
 // TestResume_AChangedCompletedUploadNeedsAKeyUnderRequireEncryption pins

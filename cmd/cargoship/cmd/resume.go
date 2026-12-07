@@ -253,10 +253,11 @@ Displays:
 State files are read from ~/.cargoship/state/
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			states, err := resume.ListStates()
+			states, skipped, err := resume.ListStates()
 			if err != nil {
 				return fmt.Errorf("failed to list upload states: %w", err)
 			}
+			warnSkippedStates(cmd.ErrOrStderr(), skipped) // #1906
 
 			if len(states) == 0 {
 				fmt.Println("No resumable uploads found")
@@ -345,14 +346,14 @@ Each file is typically 10-50 KB.
 
 			if cleanCompleted {
 				// Clean only completed uploads
-				count, err := cleanCompletedStates()
+				count, err := cleanCompletedStates(cmd.ErrOrStderr())
 				if err != nil {
 					return fmt.Errorf("failed to clean completed states: %w", err)
 				}
 				fmt.Printf("✅ Removed %d completed upload state(s)\n", count)
 			} else {
 				// Clean by age
-				count, err := resume.CleanupOldStates(maxAge)
+				count, err := resume.CleanupOldStates(maxAge, cmd.ErrOrStderr())
 				if err != nil {
 					return fmt.Errorf("failed to clean old states: %w", err)
 				}
@@ -1361,18 +1362,21 @@ func makeProgressBar(percent float64, width int) string {
 	return bar
 }
 
-// cleanCompletedStates removes state files for completed uploads
-func cleanCompletedStates() (int, error) {
-	states, err := resume.ListStates()
+// cleanCompletedStates removes state files for completed uploads, and writes
+// a warning on warn for each it skipped or couldn't remove (#1906: on
+// os.Stderr, and on stdout).
+func cleanCompletedStates(warn io.Writer) (int, error) {
+	states, skipped, err := resume.ListStates()
 	if err != nil {
 		return 0, err
 	}
+	warnSkippedStates(warn, skipped)
 
 	count := 0
 	for _, state := range states {
 		if state.IsComplete() {
 			if err := resume.DeleteState(state.UploadID); err != nil {
-				fmt.Printf("⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
+				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				continue
 			}
 			count++
@@ -1381,10 +1385,29 @@ func cleanCompletedStates() (int, error) {
 	// #1625: and the parent snapshots no state is left for. A day old, since a
 	// running upload saves its state only once its first chunk is stored.
 	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
-		fmt.Printf("⚠️  Warning: %v\n", err)
+		// #1936 review: a line for each snapshot it couldn't remove.
+		for _, e := range joinedErrors(err) {
+			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
+		}
 	}
 
 	return count, nil
+}
+
+// warnSkippedStates writes a warning line on w for each state file
+// resume.ListStates skipped, once for the command's one listing (#1906).
+func warnSkippedStates(w io.Writer, skipped []resume.SkippedState) {
+	for _, s := range skipped {
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
+	}
+}
+
+// joinedErrors returns the errors err joins (errors.Join), or err alone.
+func joinedErrors(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	return []error{err}
 }
 
 // truncateKey shortens a KMS key ID or ARN for display.

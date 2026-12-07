@@ -131,7 +131,8 @@ func TestRewriteLostCause_IsWhatTheWarningsSayFirst(t *testing.T) {
 	gone := []string{"p/uploads/u-1929/k"}
 	p := syncRunParams{bucket: "b", prefix: "p"}
 	cause := rewriteLostCause(r, gone)
-	assert.True(t, strings.HasPrefix(rewriteLostWarning(p, r, gone), cause+". "), "rewriteLostWarning")
+	assert.True(t, strings.HasPrefix(rewriteLostWarning(p, r, gone, false), cause+". "), "rewriteLostWarning")
+	assert.True(t, strings.HasPrefix(rewriteLostWarning(p, r, gone, true), cause+". "), "of an ancestor (#1802)")
 	assert.True(t, strings.HasPrefix(prunedRewriteLostWarning(p, r, gone), cause+", and its manifest is gone"),
 		"prunedRewriteLostWarning")
 }
