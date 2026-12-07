@@ -1267,6 +1267,22 @@ type DeletionCapError struct {
 	// than against the dataset.
 	LastScanRecord string
 	LastScanAt     time.Time
+	// UnusableRecord, set on a Full refusal, is the file that records the
+	// writer's count but can't be used, so the version was checked against
+	// the dataset (#1923). Deleting it is the way past for a source whose
+	// files are really gone, as it is for LastScanRecord.
+	UnusableRecord string
+	// CapOnce, when set, says why the way past the refusal is to raise the
+	// cap for one cycle and not to delete a record (#1928 review round 2):
+	// there is none to delete, or deleting it leaves the check as it is.
+	CapOnce string
+}
+
+// capOnceWay is the way past a refusal whose cap is to be raised for one
+// cycle, for why (DeletionCapError.CapOnce).
+func (e *DeletionCapError) capOnceWay() string {
+	return fmt.Sprintf("raise the cap with %s for this one cycle (100 turns it off), and put it back once the full "+
+		"version is written: %s", e.OptIn, e.CapOnce)
 }
 
 // LastScanReset says how to delete LastScanRecord, the way past a refusal
@@ -1276,18 +1292,28 @@ type DeletionCapError struct {
 // through `docker compose exec`. The path is absolute, since the commands
 // run from another directory (round 4), and quoted for a shell.
 func (e *DeletionCapError) LastScanReset() string {
+	return recordRemoval("the record of that count", e.LastScanRecord)
+}
+
+// UnusableRecordReset is LastScanReset for UnusableRecord (#1923).
+func (e *DeletionCapError) UnusableRecordReset() string {
+	return recordRemoval("the record of how many files this writer's cycles found, which can't be used", e.UnusableRecord)
+}
+
+// recordRemoval says how to delete record, which what names.
+func recordRemoval(what, record string) string {
 	// A record path rooted with "/" is kept as it is: it is the agent's
 	// own path, and a container's on a Windows host, where filepath.Abs
 	// would give it the host's drive (#1639 round 4).
-	record := e.LastScanRecord
 	if !filepath.IsAbs(record) && !strings.HasPrefix(record, "/") {
 		if abs, err := filepath.Abs(record); err == nil {
 			record = abs
 		}
 	}
 	q := shellQuote(record)
-	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
-		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose", q, q)
+	return fmt.Sprintf("delete %s, with `docker compose exec ghostship rm %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose",
+		what, q, q)
 }
 
 // Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
@@ -1307,25 +1333,38 @@ func shellQuote(s string) string {
 
 func (e *DeletionCapError) Error() string {
 	if e.LastScanRecord != "" {
+		way := fmt.Sprintf("%s: the next cycle uploads the full version and records the count it finds. Or raise the "+
+			"cap with %s (100 turns it off)", e.LastScanReset(), e.OptIn)
+		if e.CapOnce != "" {
+			way = e.capOnceWay()
+		}
 		return fmt.Sprintf("refusing to upload a full version of %s: its scan found %s, %d fewer than the %d this "+
 			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
 			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
 			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
-			"exclude_patterns leave the files out. If they are really gone, %s: the next cycle uploads the full version "+
-			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			"exclude_patterns leave the files out. If they are really gone, %s",
 			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
 			e.LastScanAt.UTC().Format(time.RFC3339),
-			e.Percent(), e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
+			e.Percent(), e.MaxPercent, e.Root, way)
 	}
 	if e.Full {
+		way := fmt.Sprintf("raise the cap with %s (100 turns it off)", e.OptIn)
+		if e.CapOnce != "" {
+			way = e.capOnceWay()
+		}
+		if e.UnusableRecord != "" {
+			// #1923: the dataset stood in for a count that can't be used.
+			way = fmt.Sprintf("%s: it was checked against the dataset for want of that count, and the next cycle "+
+				"uploads the full version and records the count it finds. Or %s", e.UnusableRecordReset(), way)
+		}
 		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
 			"(upload %s; %d%%, over the %d%% cap). A full version builds on no earlier version, so the files it leaves "+
 			"out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes "+
 			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. So do "+
 			"a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset "+
 			"still holds them), and a chain whose versions were synced from different source roots (#1713). Check the "+
-			"source; if those files are really gone, raise the cap with %s (100 turns it off)",
-			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, e.OptIn)
+			"source; if those files are really gone, %s",
+			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, way)
 	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
 		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+

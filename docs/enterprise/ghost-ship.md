@@ -498,10 +498,14 @@ versions already record another root, as an `upload --incremental --prev-manifes
 directory recorded before v0.52.0
 ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
 either. The one in place of a version of another root is checked as a version built on it would
-have been, and against the count as well. The one in place of a chain of two roots is checked
-against the count, not as a version built on the chain would have been. With no count to
-check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
-as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
+have been, and against the count as well. With no count recorded, or a record that can't be
+used, it is checked against the dataset it replaces instead
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923), and [below](#no-count-recorded)).
+The one in place of a chain of two roots is checked against the count, not as a version
+built on the chain would have been. With no count to check against (no manifest cache, a
+fresh one, a record you deleted, or one that can't be used), it is checked as `cargoship sync`
+checks it, against the dataset's files of its own root. Deleting the record doesn't get past a
+refusal of it, so the refusal says to raise `max_delete_percent` for one cycle. Either way the cycle
 diffs against the files of its own root, so `track_deletes` doesn't record the other root's
 files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
 With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
@@ -541,7 +545,11 @@ The record is anchored:
   the record.
 - **Two agents that share the cache directory** don't write over each other's count:
   each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
-  it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
+  it, so a rise one agent recorded stands. The lock file stays behind. Once a record is
+  saved, the agent writes a mark into it, which marks that a record was written for the
+  watch path here, so don't delete it: a record missing beside a marked lock is one you
+  deleted, and one missing beside an empty lock, or without one, was
+  [never recorded](#no-count-recorded).
   Two agents for one writer with local configs that share a cache can still race the
   guard's check before an upload, while an agent in pull mode can't, because the
   [baseline lock](#signed-config-over-s3-pull-mode) ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)) lets only one run per writer.
@@ -563,13 +571,55 @@ docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<has
 
 For an agent run without compose, `rm` the path the error names on the host that runs it.
 The next cycle uploads the full version and records the count it finds. Or raise the watch
-path's `max_delete_percent` (`100` turns the check off) and re-sign the config. With no
-count recorded, as for the first full version after upgrading from a release before v0.52.0
-when the entry expires before any cycle records one, or with a record that can't be read
-(which the heartbeat warns about, and the next cycle replaces), the full version is checked
-only for an empty source, unless it replaces a
-[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count). A link at the
-record's path is never followed.
+path's `max_delete_percent` (`100` turns the check off) and re-sign the config.
+
+A record that can't be read, which the heartbeat warns about, isn't taken as no count. Until a
+cycle that goes ahead replaces it, the full version is checked against the dataset it
+replaces, as `cargoship sync --force` checks one. A cycle whose scan the dataset would refuse
+as a full version doesn't replace it, as with [no count recorded](#no-count-recorded). A
+refusal names the record and how to
+delete it, after which the next cycle uploads the full version
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). With the record deleted, the full
+version is checked only for an empty source. That holds only where its lock is marked, as a
+cycle that saved the record marks it. With an unmarked lock, the writer reads as having
+[no count recorded](#no-count-recorded) once the record is deleted, so the refusal says to
+raise the cap for one cycle instead. The other exception is the full version in place of a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count): with no
+usable count it is always checked against the dataset, so its refusal doesn't name the record.
+A link at the record's path is never followed.
+
+<a id="no-count-recorded"></a>**No count recorded.** A record missing with no marked
+`<hash>.lastscan.lock` beside it was never written here
+([#1928](https://github.com/scttfrdmn/cargoship/pull/1928)). That is the case:
+
+- on the first cycle of any kind after an upgrade from a release before v0.52.0, which
+  recorded no count;
+- after the `cargoship-state` volume was recreated;
+- for a watch path whose spelling changed, as a relative one's does once the agent backs up
+  its absolute path ([#1717](https://github.com/scttfrdmn/cargoship/issues/1717)), since
+  `<hash>` is of the path;
+- after an agent stopped, or the disk filled, between locking the record and saving it.
+
+The full version is then checked against the dataset it replaces, as with no manifest cache.
+If its files are really gone, raise the watch path's `max_delete_percent` for that one cycle,
+and put it back once the full version is written: there is no record to delete. A cycle the
+check refuses records nothing, so the next one is refused too, rather than passing against
+the count of what is left.
+
+Until a count is recorded, a cycle of any kind records one only when the dataset would take
+its scan as a full version, within `max_delete_percent` of the dataset's files of its own
+root. Without `track_deletes`, a partly mounted source whose remaining files are unchanged
+is a cycle with no changes. It goes ahead, but records no count, and its heartbeat warns:
+`the scan of … found N files, and M of the K files of the dataset as of upload … aren't among
+them …`. The warning repeats each cycle until the files are back, so a missing mount shows
+before a full version is needed, and that full version is checked against the dataset.
+
+Check that the source is fully mounted before you start the upgraded agent. A writer
+without `track_deletes` whose dataset still holds files deleted from the source long ago
+([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) is refused on that first check
+against the dataset even when the source is fully mounted, and warned of on each cycle
+before it. The way past is the same: raise `max_delete_percent` for one cycle, and put it
+back once the full version is written.
 
 ## Provisioning a writer (`init`)
 
