@@ -27,11 +27,16 @@ type PrunePlan struct {
 // versions (#1269).
 const mixedChainIssue = "https://github.com/scttfrdmn/cargoship/issues/1269"
 
-// mixedChainError is prune's refusal of a dataset whose versions a and b were
+// mixedChainError is prune's refusal of a chain whose versions a and b were
 // stored in different modes (#1251). It used to blame "the direct fast path for
 // a small delta" and call the limitation "tracked for a follow-up". The mode is
 // chosen from the whole source tree (startStages estimates the root and ignores
 // IncludeOnlyFiles), and nothing tracked it.
+//
+// #1845 review: since v0.52.0 an incremental keeps its dataset's mode, so the
+// tree chooses only a full version's, and the message says what still mixes
+// an incremental. It names no --encrypt-manifest cause: prune refuses a
+// dataset with an encrypted-manifest version before it judges the chain.
 func mixedChainError(a, b *Manifest) error {
 	mode := func(m *Manifest) string {
 		switch {
@@ -42,13 +47,49 @@ func mixedChainError(a, b *Manifest) error {
 		}
 		return "chunked"
 	}
-	return fmt.Errorf("dataset mixes direct-upload and chunked versions (version %d (upload %s) is %s, "+
-		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. The mode is chosen "+
-		"for each version from the whole source tree, not from its delta, so a chain mixes when the tree crosses "+
-		"a direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), or "+
-		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest. Every "+
-		"version is still fully restorable. Pruning a mixed chain is tracked in %s",
+	return fmt.Errorf("the chain mixes direct-upload and chunked versions (version %d (upload %s) is %s, "+
+		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. A full version's mode "+
+		"is chosen from the whole source tree, so a chain mixes when the tree crosses a direct-mode threshold "+
+		"(1,000 files, 500 MB in total, or a 5 MB average file size) between full versions, or when a full "+
+		"version was uploaded with a flag that only shapes chunks (--shard-count, --shard-strategy, a "+
+		"--compression-level other than 0, --enable-dedup or --frame-size), which packs a small tree into "+
+		"chunks: in upload since v0.51.0, and in sync or ghostship run since v0.52.0. Since v0.52.0 an "+
+		"incremental of upload, sync or ghostship run keeps its dataset's mode (before, each version chose "+
+		"from the whole tree, not from its delta), unless a file over 5 GiB, which no single object holds, "+
+		"packs it into chunks, or upload's --direct-upload, --force-direct-upload, --direct-upload=false or "+
+		"--direct-upload-threshold-mb 0 chooses its mode outright. Every version is still fully restorable. "+
+		"Pruning a mixed chain is tracked in %s",
 		a.VersionOrdinal, a.UploadID, mode(a), b.VersionOrdinal, b.UploadID, mode(b), mixedChainIssue)
+}
+
+// mixedCompactionError is prune's refusal to compact kept version k, whose
+// chain back to its full version, full, mixes modes (#1817). Only that chain
+// is merged, so the refusal names k and full, and the --keep-last that keeps
+// full (keep): a kept range that starts at a full version compacts nothing.
+func mixedCompactionError(k, full *Manifest, keep int, mixed error) error {
+	return fmt.Errorf("prune would compact version %d (upload %s), the oldest version it keeps of its branch, "+
+		"with the versions it builds on back to its full version %d (upload %s): %w. Deleting whole versions "+
+		"needs no compaction, whatever their mode: --keep-last %d keeps version %d, so the range kept starts at a "+
+		"full version; or upload a full version (sync --force) and prune to it",
+		k.VersionOrdinal, k.UploadID, full.VersionOrdinal, full.UploadID, mixed, keep, full.VersionOrdinal)
+}
+
+// mixedModes returns the first two versions of chain (newest first, as
+// ResolveChain returns it), counted from its full version, that were stored
+// in different modes, or nil, nil when it has one mode. A deletion-only
+// version stores neither, so it mixes nothing (#1452).
+func mixedModes(chain []*Manifest) (a, b *Manifest) {
+	for i := len(chain) - 1; i >= 0; i-- {
+		m := chain[i]
+		switch {
+		case deletionOnly(m):
+		case a == nil:
+			a = m
+		case (len(m.Chunks) == 0) != (len(a.Chunks) == 0):
+			return a, m
+		}
+	}
+	return nil, nil
 }
 
 // PlanKeepLast computes a keep-last-N prune plan for the dataset `members` (all
@@ -64,34 +105,19 @@ func mixedChainError(a, b *Manifest) error {
 // version's effective object keys (resolved via fetch) so an object that a
 // pruned version also lists is still protected when a kept version needs it.
 //
-// It errors if the dataset mixes direct and chunked uploads (MergeChain assumes a
-// single mode) or if n < 1. When n >= len(members) nothing is pruned.
+// It errors if n < 1, or if a version it must compact builds on versions back
+// to its full version that mix direct and chunked uploads: compaction merges
+// that chain with MergeChain, which assumes a single mode. Versions of
+// different modes elsewhere in the dataset are no reason to refuse (#1817):
+// deleting a whole version merges nothing, and a kept version that isn't
+// compacted keeps its chain as it is. When n >= len(members) nothing is
+// pruned.
 func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFetcher) (*PrunePlan, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("keep-last must be >= 1")
 	}
 	if len(members) == 0 {
 		return nil, fmt.Errorf("no versions found for this dataset")
-	}
-	// Reject a mixed-mode chain up front: every member must be all-direct
-	// (no chunks) or all-chunked. Compaction via MergeChain assumes one mode.
-	//
-	// #1452: a deletion-only version (a --track-deletes run whose only change
-	// was deletions) stores no files and no chunks, so it is neither. Counted
-	// as direct, it made prune refuse every chunked dataset that had one, as a
-	// mixed chain.
-	var first *Manifest
-	for _, m := range members {
-		if deletionOnly(m) {
-			continue
-		}
-		if first == nil {
-			first = m
-			continue
-		}
-		if (len(m.Chunks) == 0) != (len(first.Chunks) == 0) {
-			return nil, mixedChainError(first, m)
-		}
 	}
 
 	sorted := append([]*Manifest(nil), members...)
@@ -110,22 +136,6 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 	plan.Keep = sorted[:n]
 	plan.Prune = sorted[n:]
 
-	// Protect every object a kept version's effective view references, at
-	// every key it may be stored at: restore reads it from the first of them
-	// that holds it (ObjectKeys.Alternates, #1637).
-	for _, k := range plan.Keep {
-		eff, err := ResolveEffective(ctx, k, fetch)
-		if err != nil {
-			return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
-		}
-		keys := NewObjectKeys(eff, eff.Prefix)
-		for _, key := range objectKeysOf(eff) {
-			plan.KeepObjectKeys[key] = true
-			for _, alt := range keys.Alternates(key) {
-				plan.KeepObjectKeys[alt] = true
-			}
-		}
-	}
 	// A kept version whose parent is pruned chains through pruned ancestors →
 	// compact it so it no longer depends on a pruned manifest. A kept version
 	// whose parent is kept needs nothing: its chain reaches a compacted or root
@@ -135,11 +145,52 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		pruned[m.UploadID] = true
 	}
 	for _, k := range plan.Keep {
-		if k.PreviousManifestID != "" && pruned[k.PreviousManifestID] {
-			plan.CompactIDs = append(plan.CompactIDs, k.UploadID)
+		if k.PreviousManifestID == "" || !pruned[k.PreviousManifestID] {
+			continue
+		}
+		plan.CompactIDs = append(plan.CompactIDs, k.UploadID)
+		// #1817: compaction merges k's chain back to its full version, so
+		// that chain alone must have one mode.
+		chain, err := ResolveChain(ctx, k, fetch)
+		if err != nil {
+			return nil, fmt.Errorf("resolve chain of kept version %s: %w", k.UploadID, err)
+		}
+		if a, b := mixedModes(chain); a != nil {
+			full := chain[len(chain)-1]
+			return nil, mixedCompactionError(k, full, keepThrough(sorted, full), mixedChainError(a, b))
+		}
+	}
+
+	// Protect every object a kept version's effective view references, at
+	// every key it may be stored at: restore reads it from the first of them
+	// that holds it (ObjectKeys.Alternates, #1637). The view of a version
+	// that isn't compacted may mix direct and chunked versions (#1817), so
+	// every key it names counts: its chunks', and each file's own.
+	for _, k := range plan.Keep {
+		eff, err := ResolveEffective(ctx, k, fetch)
+		if err != nil {
+			return nil, fmt.Errorf("resolve effective view of kept version %s: %w", k.UploadID, err)
+		}
+		keys := NewObjectKeys(eff, eff.Prefix)
+		for _, key := range OwnObjectKeys(eff, eff.Prefix) {
+			plan.KeepObjectKeys[key] = true
+			for _, alt := range keys.Alternates(key) {
+				plan.KeepObjectKeys[alt] = true
+			}
 		}
 	}
 	return plan, nil
+}
+
+// keepThrough returns the --keep-last that keeps v: its place in sorted,
+// newest first, counted from 1.
+func keepThrough(sorted []*Manifest, v *Manifest) int {
+	for i, m := range sorted {
+		if m.UploadID == v.UploadID {
+			return i + 1
+		}
+	}
+	return len(sorted)
 }
 
 // deletionOnly reports whether m stores nothing: no files and no chunks, only

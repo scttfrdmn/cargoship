@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,6 +29,10 @@ type IncrementalStats struct {
 
 	// BytesUploaded is the total uncompressed size of files that will be uploaded.
 	BytesUploaded int64
+
+	// NotRegular is the number of entries left out of the change set for not
+	// being regular files (see IncrementalScanner.NotRegular).
+	NotRegular int64
 
 	// EstimatedTimeSaved is a rough estimate of time saved by skipping unchanged files,
 	// computed assuming a 100 MB/s upload rate.
@@ -57,6 +62,59 @@ type IncrementalScanner struct {
 
 	mu    sync.Mutex
 	stats IncrementalStats
+	// skipped are the entries of the files found unchanged (#1805 review
+	// round 2), so a caller can check what it skips them on the word of.
+	skipped []manifest.FileEntry
+	// notRegular are the entries kept out of the change set for not being
+	// regular files, once each, and seen the paths among them.
+	notRegular []NotRegularEntry
+	seen       map[string]bool
+}
+
+// NotRegularEntry is an entry of the tree that the incremental scan kept out
+// of the change set because it isn't a regular file (#1818 review round 3): a
+// symbolic link, which an upload doesn't follow, or a FIFO, socket or device
+// node, which it can't store. The scan of the change set would skip it, so
+// with it in the set, a run whose only change was a link failed: the #1239
+// check took the skipped entry for a tree with no regular file.
+type NotRegularEntry struct {
+	// Path is the entry's path as the walk found it.
+	Path string
+	// Mode is its type.
+	Mode os.FileMode
+	// Tracked is true when the previous manifest records a file at the
+	// path. That copy stands: the new version records nothing there, so the
+	// dataset's file at the path is the previous version's.
+	Tracked bool
+	// Previous is the previous manifest's entry at the path when Tracked, so
+	// a caller can check that the copy which stands is stored, as it checks
+	// the files Skipped returns (#1818 review round 3, with #1805).
+	Previous manifest.FileEntry
+}
+
+// Note is the line a run prints about e, as the scan names a skipped entry.
+// A tracked entry's is manifest.NotRegularPath's, the line sync and
+// ghostship run print for such a path too (#1864).
+func (e NotRegularEntry) Note() string {
+	if e.Tracked {
+		p := manifest.NotRegularPath{Type: e.Mode.Type(), Files: 1}
+		if e.Previous.S3Key == "" {
+			p.Unstored = 1
+		}
+		return p.Note(e.Path)
+	}
+	if e.Mode&os.ModeSymlink != 0 {
+		return fmt.Sprintf("⚠️  Skipping %q: symbolic link (not followed)\n", e.Path)
+	}
+	return fmt.Sprintf("⚠️  Skipping %q: not a regular file (%s)\n", e.Path, e.Mode.Type())
+}
+
+// NotRegular returns the entries ShouldUpload kept out of the change set for
+// not being regular files, once each, in the order it saw them.
+func (s *IncrementalScanner) NotRegular() []NotRegularEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.notRegular)
 }
 
 // NewIncrementalScanner creates an IncrementalScanner backed by prev.
@@ -116,27 +174,48 @@ func NewChainIncrementalScanner(ctx context.Context, prev *manifest.Manifest, fe
 // inside the source root) needs to be included in the upload.
 //
 // Returns false only when the file is conclusively unchanged compared to the
-// previous manifest.  On stat or hash errors the file is conservatively treated
-// as needing upload (true is returned) so that no data is silently skipped.
+// previous manifest, or isn't a regular file (NotRegular).  On stat or hash
+// errors the file is conservatively treated as needing upload (true is
+// returned) so that no data is silently skipped.
 //
 // ShouldUpload is safe to call concurrently from multiple goroutines.
 func (s *IncrementalScanner) ShouldUpload(absPath, relPath string) bool {
+	return s.shouldUpload("", absPath, relPath)
+}
+
+// shouldUpload is ShouldUpload for a file below root, the directory a hash
+// read of it is confined to (#1755): FilterFiles' root, or "" for the file's
+// own directory.
+func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 	// Tier 1: existence check against previous manifest. The index is keyed by
 	// slash-separated paths; the walk gives the OS separator, so on Windows every
 	// file in a subdirectory missed and looked new.
 	prev, found := s.fileIndex[filepath.ToSlash(relPath)]
+
+	// #1818 review round 1: Lstat, as the archiver follows no link. Stat
+	// followed a link swapped in for the file, so when no hash was recorded,
+	// one whose target had the entry's size and modification time was judged
+	// unchanged and skipped. Round 3: an entry that isn't a regular file, new
+	// or at a path the previous manifest tracks, is kept out of the change
+	// set, since the scan of the set would skip it. In the set, a run whose
+	// only change was a link failed "nothing to upload", and a new link alone
+	// would make a version of no files.
+	fi, err := os.Lstat(absPath)
+	if err != nil {
+		// Cannot stat → conservatively upload.
+		s.recordUpload(0)
+		return true
+	}
+	if !fi.Mode().IsRegular() {
+		s.recordNotRegular(NotRegularEntry{Path: absPath, Mode: fi.Mode().Type(), Tracked: found, Previous: prev})
+		return false
+	}
 	if !found {
 		s.recordUpload(0)
 		return true
 	}
 
 	// Tier 2: size comparison (single cheap syscall).
-	fi, err := os.Stat(absPath)
-	if err != nil {
-		// Cannot stat → conservatively upload.
-		s.recordUpload(0)
-		return true
-	}
 	if fi.Size() != prev.Size {
 		s.recordUpload(fi.Size())
 		return true
@@ -145,14 +224,20 @@ func (s *IncrementalScanner) ShouldUpload(absPath, relPath string) bool {
 	// Tier 3: MD5 content hash comparison.
 	// Only applied when the previous manifest recorded a hash.
 	if prev.ContentHash != "" {
-		hash, err := s.cache.GetOrCompute(absPath)
+		// #1755: read as the archiver reads a source file, following no link
+		// below root and refusing a FIFO. By path, a link swapped in for a
+		// file was followed, so the comparison told whether the link's target
+		// had the file's old content, and a FIFO hung the scan.
+		hash, err := s.cache.GetOrComputeFrom(absPath, func() (*os.File, error) {
+			return probeContainedSourceFile(root, absPath, "", nil)
+		})
 		if err != nil {
 			// Cannot hash the file → conservatively upload.
 			s.recordUpload(fi.Size())
 			return true
 		}
 		if hash == prev.ContentHash {
-			s.recordSkip(fi.Size())
+			s.recordSkip(fi.Size(), prev)
 			return false
 		}
 		s.recordUpload(fi.Size())
@@ -166,7 +251,7 @@ func (s *IncrementalScanner) ShouldUpload(absPath, relPath string) bool {
 		s.recordUpload(fi.Size())
 		return true
 	}
-	s.recordSkip(fi.Size())
+	s.recordSkip(fi.Size(), prev)
 	return false
 }
 
@@ -194,7 +279,7 @@ func (s *IncrementalScanner) FilterFiles(rootPath string) ([]string, error) {
 		if err != nil {
 			return nil // skip files with unresolvable paths
 		}
-		if s.ShouldUpload(path, relPath) {
+		if s.shouldUpload(rootPath, path, relPath) {
 			upload = append(upload, relPath)
 		}
 		return nil
@@ -221,18 +306,51 @@ func (s *IncrementalScanner) Stats() IncrementalStats {
 	return snap
 }
 
+// Previous returns the manifest the scanner compares with: the one it was
+// built on, or for NewChainIncrementalScanner that one's merged chain.
+func (s *IncrementalScanner) Previous() *manifest.Manifest {
+	return s.prev
+}
+
+// Skipped returns the previous manifest's entries of the files ShouldUpload
+// found unchanged, in the order it found them (#1805 review round 2).
+func (s *IncrementalScanner) Skipped() []manifest.FileEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.skipped)
+}
+
 // SaveCache persists the hash cache to the backing file configured at construction.
 // This is a no-op when the cache is in-memory-only (cacheFile was "").
 func (s *IncrementalScanner) SaveCache() error {
 	return s.cache.Save()
 }
 
-// recordSkip updates statistics for a file determined to be unchanged.
-func (s *IncrementalScanner) recordSkip(size int64) {
+// recordNotRegular records e, an entry kept out of the change set for not
+// being a regular file, once for its path.
+func (s *IncrementalScanner) recordNotRegular(e NotRegularEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen[e.Path] {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[e.Path] = true
+	s.notRegular = append(s.notRegular, e)
+	s.stats.FilesScanned++
+	s.stats.NotRegular++
+}
+
+// recordSkip updates statistics for a file determined to be unchanged, whose
+// previous entry is prev.
+func (s *IncrementalScanner) recordSkip(size int64, prev manifest.FileEntry) {
 	s.mu.Lock()
 	s.stats.FilesScanned++
 	s.stats.FilesSkipped++
 	s.stats.BytesSaved += size
+	s.skipped = append(s.skipped, prev)
 	s.mu.Unlock()
 }
 

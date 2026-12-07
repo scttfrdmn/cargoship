@@ -179,8 +179,10 @@ func TestTruncateKey(t *testing.T) {
 	}
 }
 
-// TestResumedUploadBytes pins #1438: a resume records the whole upload, its
-// final manifest's size, and falls back only without one.
+// TestResumedUploadBytes pins #1438: a resume records the whole upload, from
+// its final manifest, and falls back only without one. #1837: what its
+// objects hold, so a file --enable-dedup recorded as a duplicate counts once,
+// as an uninterrupted run counts it, not at the manifest's TotalBytes.
 func TestResumedUploadBytes(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -188,7 +190,13 @@ func TestResumedUploadBytes(t *testing.T) {
 		fallback int64
 		want     int64
 	}{
-		{"the manifest's size", &manifest.Manifest{TotalBytes: 900}, 300, 900},
+		{"the manifest's files", &manifest.Manifest{TotalBytes: 900, Files: []manifest.FileEntry{
+			{Path: "a", Size: 500}, {Path: "b", Size: 400}}}, 300, 900},
+		{"a duplicate once", &manifest.Manifest{TotalBytes: 1900, Files: []manifest.FileEntry{
+			{Path: "a", Size: 500}, {Path: "b", Size: 400},
+			{Path: "a2", Size: 500, IsDuplicate: true}, {Path: "a3", Size: 500, IsDuplicate: true}}}, 300, 900},
+		{"split parts", &manifest.Manifest{TotalBytes: 1000, Files: []manifest.FileEntry{
+			{Path: "big", Size: 600, PartIndex: 0, TotalParts: 2}, {Path: "big", Size: 400, PartIndex: 1, TotalParts: 2}}}, 300, 1000},
 		{"no manifest", nil, 300, 300},
 		{"an empty manifest", &manifest.Manifest{}, 300, 300},
 	} {

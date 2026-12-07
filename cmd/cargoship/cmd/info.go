@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewInfoCmd creates the 'info' command for displaying upload metadata
@@ -90,30 +92,39 @@ Examples:
 			// info reported the files it changed as the dataset's. The chain
 			// is resolved for the whole dataset as of this version; the rest of
 			// the report is the version's own, and says so. --json prints the
-			// version's manifest as stored, as it always has.
-			var eff *manifest.Manifest
-			var chainErr error
-			var m *manifest.Manifest
-			var src manifest.ManifestSource
-			if json {
-				if m, src, err = downloadUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated); err != nil {
+			// version's manifest as stored, as it always has. #1827: it resolves
+			// the chain too, for the warning about its source roots.
+			eff, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+			if es.own == nil {
+				// The version's own manifest couldn't be read. #1863 review
+				// round 2: --json says so as it did before it resolved the
+				// chain; err is resolveEffectiveManifest's "failed to load
+				// manifest" around the download's error.
+				if json {
+					if inner := errors.Unwrap(err); inner != nil {
+						err = inner
+					}
 					return fmt.Errorf("failed to download manifest from S3: %w", err)
 				}
-			} else {
-				var es effectiveSource
-				eff, es, err = resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
-				if es.own == nil {
-					return err // the version's own manifest couldn't be read
-				}
-				// The version was read; a chain that failed to resolve is
-				// reported below, and info then exits non-zero.
-				m, src, chainErr = es.own, es.form, err
+				return err
 			}
+			// The version was read; a chain that failed to resolve is
+			// reported below, and info then exits non-zero.
+			m, src, chainErr := es.own, es.form, err
 			// #1426: on stderr with --json, whose stdout is the manifest alone.
 			if note := relocatedNote(uploadID, src.RelocatedFrom); json {
 				_, _ = fmt.Fprint(os.Stderr, note)
+				// #1827: as info and list --json say it (#1713). A chain that
+				// can't be resolved doesn't fail --json, which prints the
+				// version's own manifest, as before.
+				_, _ = fmt.Fprint(os.Stderr, es.mixedRoots.warning(uploadID))
+				if chainErr != nil {
+					_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v, so whether its versions share one source root isn't checked\n", chainErr)
+				}
 			} else {
 				fmt.Print(note)
+				// #1713: a chain of two source roots, as list and restore say.
+				fmt.Print(es.mixedRoots.warning(uploadID))
 			}
 
 			// JSON output for scripting
@@ -121,6 +132,22 @@ Examples:
 				jsonData, err := m.ToJSON()
 				if err != nil {
 					return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
+				}
+				// #1827: and the warning's mixed_source_roots, as list --json has
+				// it, after the manifest's own members; left out when its files
+				// share one root.
+				if mr := es.mixedRoots.asJSON(); mr != nil {
+					if jsonData, err = withJSONField(jsonData, "mixed_source_roots", mr); err != nil {
+						return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
+					}
+				}
+				// #1863 review round 2: a chain that couldn't be resolved isn't
+				// one root, so the document says the roots aren't known rather
+				// than leave the field out.
+				if chainErr != nil {
+					if jsonData, err = withJSONField(jsonData, "mixed_source_roots_unknown", true); err != nil {
+						return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
+					}
 				}
 				fmt.Println(string(jsonData))
 				return nil
@@ -388,9 +415,16 @@ func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error 
 		return fmt.Errorf("%w: upload ID is required (give s3://bucket/prefix/uploads/<id> or --upload-id)", ErrUsage)
 	}
 	// #1620: an ID given by --upload-id passes the checks parseUploadPath
-	// applies to one in the URL.
-	if *uploadID == "uploads" || strings.Contains(*uploadID, "/") {
-		return fmt.Errorf("%w: --upload-id %q is not an upload ID (an upload ID holds no \"/\")", ErrUsage, *uploadID)
+	// applies to one in the URL. #1744 follow-up: and those of
+	// resume.ValidateUploadID, which refuses "\" and ".." too, so one rule
+	// says what an upload ID is before any request.
+	if *uploadID == "uploads" || resume.ValidateUploadID(*uploadID) != nil {
+		from := "--upload-id"
+		if len(args) > 0 {
+			from = "the upload ID in " + args[0]
+		}
+		return fmt.Errorf("%w: %s %q is not an upload ID (an upload ID holds no \"/\", \"\\\" or \"..\", and isn't \"uploads\")",
+			ErrUsage, from, *uploadID)
 	}
 	return nil
 }

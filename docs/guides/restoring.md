@@ -66,6 +66,15 @@ matches by file name; if more than one file matches, the restore is refused and
 the candidates are listed, so it never picks one silently. `cargoship list` shows
 the recorded paths.
 
+Since v0.52.0, a `--file` holding a `\`, such as `sub\y.txt` copied from a
+Windows listing, is matched as written first, since on macOS and Linux a file
+name may hold a `\`. If no file matches it that way, its `\` is read as a
+separator. For a version uploaded from macOS or Linux, the restore then says on
+stderr which file it took the target for, and where under the output directory
+it wrote it. A Windows writer's version uses `\` as its separator, so there the
+target names the file exactly and nothing is said. `restore --dry-run` and
+`download --files` say the same.
+
 `--hash` looks the hash up among the MD5s CargoShip records as it uploads each
 file, in the same pass that takes the file's SHA-256. They are recorded whenever
 per-file checksums are on, which is the default. An upload made with
@@ -157,6 +166,39 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   copied or moved from that upload, and the keys it names are that upload's.
   Restore refuses it (exit `1`); `--allow-relocated` reads it from this upload's
   own objects instead.
+- **A chain uploaded from more than one directory.** An `upload --incremental
+  --prev-manifest` of a parent uploaded from another directory made a chain whose
+  versions record different source roots. Files are matched by their whole path,
+  so a file a newer version replaced would come back, and an older directory's
+  files would be written under their whole path. Since v0.52.0 restore refuses it
+  (exit `1`), and restore, `list` and `verify` name each directory and the
+  versions that record it. `--allow-mixed-roots` restores it anyway
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The same holds
+  for:
+  - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
+    dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest
+    with one root, so readers judge it by its files instead: restore refuses one
+    whose files aren't all under the root it records, and `list` and `verify`
+    name that root and a file outside it. That covers one compacted before
+    v0.52.0. A root recorded relative or unclean (`ghostship run ./my-data`
+    records `./my-data`) is compared clean, so it holds the files walked under
+    it.
+  - **`download`.** It refuses to write a file outside the version's source
+    root, whether no selector chose the files or one did (`--pattern '*'`
+    selects every file). A selection of files under that root only gets the
+    warning.
+  - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
+    would write `.dvc` files for the copies a newer version replaced. `dvc
+    stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
+  - **`info --json` and `list --json`.** They warn on stderr too, and say it in
+    a `mixed_source_roots` field
+    ([#1827](https://github.com/scttfrdmn/cargoship/issues/1827); see
+    [Inspecting](/guides/inspecting)). `info --json`'s stdout is still the
+    version's manifest as stored, with the field after its own members. A
+    chain it can't resolve gets a warning on stderr, and doesn't fail it.
+  - **`restore jobs download`.** A job keeps the restore's `--allow-mixed-roots`.
+    One saved without it, as every job before v0.52.0 was, is refused and stays
+    ready for a run with the flag.
 
 For the guarantee this backs and how to audit it yourself, see the
 [Integrity model](/project/integrity).
@@ -224,8 +266,13 @@ for you and reports the estimated cost:
   more. S3 has no expedited retrieval from DEEP_ARCHIVE, so `--tier expedited` is
   refused before anything is requested when a chunk to restore is in DEEP_ARCHIVE.
 - `--wait` — block until the thaw finishes, then download automatically.
-- `--restore-days` — how many days to keep the restored copy available (default 7).
+- `--restore-days` — how many days to keep the restored copy available (default 7;
+  1 or more).
 - `--max-restore-cost` — abort if the estimated retrieval cost exceeds this USD limit.
+  Leave it out for no cap; a value must be more than 0, and finite. To see the cost
+  and request nothing, use `--dry-run`. Before v0.52.0, `0` or a
+  negative value turned the cap off without a word, and `--restore-days 0` or less
+  kept the copy for the default 7 days; each is now a usage error (exit `2`).
   The check runs before any retrieval is requested, so an aborted restore costs nothing.
   It compares the **net** retrieval cost, after your
   [contract pricing](/guides/cost/pricing#contract-pricing).

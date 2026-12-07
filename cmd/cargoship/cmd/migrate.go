@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -47,6 +48,10 @@ The migrate command:
 3. Re-uploads them as compressed, sharded chunks
 4. Generates a manifest for selective extraction
 5. Optionally deletes the original archive
+
+It always packs into chunks, whatever the archive's size. upload and sync
+store a small tree's files as one object each (direct mode); migrate re-packs
+an archive, so it never does.
 
 Examples:
   # Migrate archive with default settings
@@ -420,7 +425,7 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	}
 	fmt.Printf("  Location: %s\n", upload)
 	fmt.Printf("  Manifest: %s\n", result.ManifestLocation)
-	fmt.Printf("  Shards:   shard-0 through shard-%d\n", result.ShardsCreated-1)
+	fmt.Printf("  Shards:   %s\n", shardsLine(result.ShardIDs))
 	fmt.Println()
 
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag
@@ -430,4 +435,23 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	fmt.Printf("  • List files:       cargoship list %s\n", upload)
 	fmt.Printf("  • Download files:   cargoship download %s ./restored\n", upload)
 	fmt.Println()
+}
+
+// shardsLine is migrate's report of ids, the shards the new upload's chunks
+// are in (#1798 review round 1). It said "shard-0 through shard-N" for
+// N+1 = --shard-count, whatever the upload made.
+func shardsLine(ids []int) string {
+	switch {
+	case len(ids) == 0:
+		return "none (no chunks)"
+	case len(ids) == 1:
+		return fmt.Sprintf("1 (shard-%d)", ids[0])
+	case ids[0] == 0 && ids[len(ids)-1] == len(ids)-1:
+		return fmt.Sprintf("%d (shard-0 through shard-%d)", len(ids), len(ids)-1)
+	}
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = fmt.Sprintf("shard-%d", id)
+	}
+	return fmt.Sprintf("%d (%s)", len(ids), strings.Join(names, ", "))
 }

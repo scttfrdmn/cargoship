@@ -50,6 +50,8 @@ type budgetStore struct {
 	home, work string
 	// uploads counts the uploads, for a distinct destination each.
 	uploads int
+	// extraEnv is set in the binaries' environment beside env's own.
+	extraEnv map[string]string
 }
 
 // bucketSeq names each test's buckets apart.
@@ -98,6 +100,7 @@ func (s *budgetStore) env() []string {
 		"XDG_CACHE_HOME":         filepath.Join(s.home, ".cache"),
 		"XDG_STATE_HOME":         filepath.Join(s.home, ".local", "state"),
 	}
+	maps.Copy(set, s.extraEnv)
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		_, ok := set[k]
@@ -113,15 +116,22 @@ func (s *budgetStore) env() []string {
 // it exits 0.
 func (s *budgetStore) run(t *testing.T, bin string, args ...string) string {
 	t.Helper()
+	out, stdout, stderr, err := s.try(bin, args...)
+	require.NoError(t, err, "%s %s\nstdout:\n%s\nstderr:\n%s", binName(bin), strings.Join(args, " "), stdout, stderr)
+	return out
+}
+
+// try runs bin with args against s, and returns its stdout and stderr
+// together and apart, and its error.
+func (s *budgetStore) try(bin string, args ...string) (out, stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env, cmd.Dir = s.env(), s.work
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	require.NoError(t, err, "%s %s\nstdout:\n%s\nstderr:\n%s", binName(bin), strings.Join(args, " "), stdout.String(), stderr.String())
-	return stdout.String() + stderr.String()
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	err = cmd.Run()
+	return o.String() + e.String(), o.String(), e.String(), err
 }
 
 // binName names bin for messages: its version directory, or "current".
@@ -129,8 +139,8 @@ func binName(bin string) string { return filepath.Base(filepath.Dir(bin)) }
 
 // upload uploads a small directory with bin, recorded against project, and
 // fails t if the binary says it couldn't record the cost: every release only
-// warns about that and exits 0.
-func (s *budgetStore) upload(t *testing.T, bin, project string) {
+// warns about that and exits 0. It returns the binary's output.
+func (s *budgetStore) upload(t *testing.T, bin, project string) string {
 	t.Helper()
 	s.uploads++
 	src := filepath.Join(s.work, fmt.Sprintf("src-%d", s.uploads))
@@ -141,6 +151,7 @@ func (s *budgetStore) upload(t *testing.T, bin, project string) {
 	dest := fmt.Sprintf("s3://%s/up-%d", s.data, s.uploads)
 	out := s.run(t, bin, "upload", src, dest, "--region", "us-east-1", "--project", project)
 	require.NotContains(t, out, "cost tracking", "%s recorded its upload's cost:\n%s", binName(bin), out)
+	return out
 }
 
 // awsConfig is an SDK config for the emulator.

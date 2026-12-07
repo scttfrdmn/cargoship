@@ -9,6 +9,11 @@ Display detailed budget status for a specific project.
 Budgets are cumulative: spending and volume count everything recorded for the
 project since its first upload, and they never reset.
 
+The Window line is the budget's window (see budget set --period) and what
+accrued in it so far. Windows aren't enforced yet: the limits are checked on
+the cumulative figures, as before. A budget set before windows has none, which
+is lifetime: everything recorded since the first record.
+
 Shows:
 - Maximum cost budget and current spending
 - Maximum volume quota and current usage
@@ -30,7 +35,7 @@ Examples:
 
 
 ```
-cargoship budget status <project-id> [flags]
+cargoship budget status [project-id] [flags]
 ```
 
 ### Options

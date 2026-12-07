@@ -75,6 +75,10 @@ type Job struct {
 	// modification time actually archived when they differ from the scan's (#910).
 	archived   map[string]archivedFile
 	archivedMu sync.Mutex
+	// archivedBytes is the file bytes the archiver wrote to the chunk, once
+	// archivedBytesSet (#1820). Guarded by archivedMu; read by uncompressedSize.
+	archivedBytes    int64
+	archivedBytesSet bool
 
 	// #436: per-file data offset within the chunk's uncompressed tar stream,
 	// captured by the archiver's framer, keyed like fileChecksums (path, or
@@ -259,6 +263,11 @@ type Pipeline struct {
 	s3Uploader     *S3UploaderStage     // Real AWS S3 uploader (single-prefix)
 	directUploader *DirectUploaderStage // Issue #166: Direct uploader (fast path for small files)
 
+	// scanVisited, when set, is the scanner's visited hook
+	// (ScannerStage.visited) for the run: a hook for tests to change the tree
+	// after the scan has read a file and before it is archived (#1741).
+	scanVisited func(path string)
+
 	// Phase 3: Multi-prefix parallel upload stages
 	router              *PrefixRouter               // Routes jobs to per-prefix channels
 	multiPrefixUploader *S3MultiPrefixUploaderStage // Per-prefix worker pools
@@ -292,6 +301,13 @@ type Pipeline struct {
 	// Local state tracking (Issue #119: Enhanced resume)
 	uploadState   interface{} // *resume.UploadState for local state persistence (type: *github.com/scttfrdmn/cargoship/pkg/resume.UploadState)
 	uploadStateMu sync.Mutex  // Protects uploadState updates
+	// accessRecords are the access times the scan tiered the source's files
+	// by, with the file each was read of, by slash-separated relative path
+	// and as RecordedAccess.String encodes them, for the local resume state
+	// to record (#1825, #1835 review). Only a run that keeps a state records
+	// them.
+	accessRecords   map[string]string
+	accessRecordsMu sync.Mutex
 
 	// firstStored closes when the first chunk (or direct file) is stored, so the
 	// resume state is saved then, not first at the 30 s tick (#1244).
@@ -304,6 +320,10 @@ type Pipeline struct {
 	saversStop     chan struct{}
 	saversStopOnce sync.Once
 	saversWG       sync.WaitGroup
+	// saveBound is how long a resume-state save may run once the run is
+	// cancelled; zero is interruptSaveTimeout. Tests shorten it (#1779 review
+	// round 2).
+	saveBound time.Duration
 
 	// Cleanup tracking (Issue #158)
 	resumeIdx      *resumeIndex // #904: stored state of a resumed upload (nil unless ResumeMode)
@@ -439,8 +459,11 @@ type PipelineConfig struct {
 	SyncType         string   // "full" or "incremental" (for manifest)
 	PreviousUploadID string   // Previous upload ID (for manifest chaining)
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
+	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
+	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)
+	AllowMixedRoots  *bool    // Whether `upload --incremental` was run with --allow-mixed-roots (#1827), recorded in its resume state so a resume applies it; nil for an upload that builds on no version, and for a sync or ghostship cycle, which takes no --allow-mixed-roots
 
 	// Progress tracking
 	EnableProgress   bool
@@ -460,6 +483,9 @@ type PipelineConfig struct {
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
+	// directKept is set by KeepDirectUpload: the version an incremental
+	// builds on stores each file as its own object, so this one does too.
+	directKept bool
 
 	// Partial manifest saving (Issue #157: Resume capability)
 	EnablePartialManifest       bool          // Enable periodic manifest saves (default: true for real S3)
@@ -596,6 +622,11 @@ type Result struct {
 	FailedJobs     []*Job   // Issue #103: Track failed jobs for detailed error reporting
 	UploadedKeys   []string // Issue #158: Track all uploaded S3 keys for cleanup on failure
 	UploadID       string   // Issue #158: Upload ID for cleanup operations
+	// ManifestStamp is the final manifest object this run stored, as S3
+	// reported it (#1830); nil when it stored none. A write-only writer
+	// records it in its manifest cache, to see in a listing later that the
+	// manifest was replaced in place.
+	ManifestStamp *manifest.ObjectStamp
 	// Interrupted is set when the caller cancelled the run (SIGINT or SIGTERM in
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).
@@ -644,11 +675,20 @@ type ScannerConfig struct {
 	// Issue #164: Tier-aware chunking configuration
 	TierSelector         *StorageTierSelector // For tier-aware chunking (nil = tier-aware chunking disabled)
 	TierChunkingStrategy string               // "youngest-file" (default) or "tier-aware"
+
+	// mounts is the run's record of its SMB mounts, which each identity is
+	// read on (#1732 review round 6); NewScannerStage makes one for a nil.
+	mounts *smbMounts
 }
 
 // ArchiverConfig configures the archiver stage
 type ArchiverConfig struct {
 	Workers int
+
+	// mounts is the run's record of its SMB mounts, which each file's
+	// identity is checked on (#1732 review round 6); the constructor makes
+	// one for a nil.
+	mounts *smbMounts
 
 	// SourcePath is the scan root. Source files are opened through an os.Root
 	// anchored here so a path swapped to a symlink after scanning can't redirect

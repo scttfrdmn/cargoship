@@ -136,6 +136,20 @@ that version, as `restore` and `download` do (since v0.51.0; they used to show
 only the files that version uploaded). `info` also prints what the version stored
 itself, and `list --json` adds it as `version_files` and `version_bytes`.
 
+When a dataset's files don't share one source root (a chain uploaded from more
+than one directory, see
+[Restoring](/guides/restoring#restoring-a-dataset-version)), `list` and `info`
+warn, and since v0.52.0 `list --json` and `info --json` say so on stderr and
+in a `mixed_source_roots` field
+([#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). It holds `roots`,
+each root with the `upload_ids` of the versions that record it, newest first;
+or, for a compacted chain, `outside_root`: the root the manifest records, how
+many `files` aren't under it, and the `first` of them. `info --json` adds the
+field after the manifest's own members. The field is left out when the files
+share one root. When `info --json` can't resolve the version's chain, it still
+prints the version's manifest, says why on stderr, and adds
+`"mixed_source_roots_unknown": true` in place of the field.
+
 To restore a version, see
 [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To
 reclaim space, `dataset prune` deletes old versions while keeping every object a
@@ -146,8 +160,10 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b
   --keep-last 5 --dry-run
 ```
 
-`prune` refuses datasets that mix direct and chunked versions, and datasets with
-encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+`prune` refuses to compact a chain that mixes direct and chunked versions, and
+datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+A kept range that starts at a full version compacts nothing, so it prunes
+whatever mode the older versions were stored in.
 
 `verify` checks a pruned dataset like any other. The version prune rewrote
 self-contained holds the chunks of every version it merged, each with the chunk
@@ -203,6 +219,46 @@ encrypted upload (the new chunks and manifest wouldn't carry its encryption) and
 copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
 templates. `balance` also supports `--format json` for scripting.
 :::
+
+When a step fails before the updated manifest is stored, such as writing a
+new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
+and the previous manifest stays as it was. So does an interrupt (Ctrl-C) while
+it writes chunks. A new chunk it can't delete is named in the error, so you can
+delete it by hand. Each run's new chunks have keys of their own, so the cleanup
+of a run that fails can't delete the chunks of another run of the same upload,
+such as an overlapping cron run, and a retry writes new keys rather than
+reusing the old ones.
+
+When the manifest's write fails, `balance` reads the manifest back first:
+
+- **It names the new chunks:** S3 stored the write and the response was lost,
+  so the balance completes.
+- **It can't be read:** every new chunk is kept and named in the error.
+- **S3 refused the write:** it answered every attempt with a 4xx, or the write
+  was refused before it was sent. Nothing was stored, so the new chunks the
+  manifest as read back doesn't name are deleted.
+- **The write got no answer, timed out or got a 5xx:** S3 may still store it,
+  so every new chunk is kept and named in the error. Once the upload's manifest
+  doesn't name one, delete it.
+
+Before v0.52.0, the new chunks were left in place, billed, with nothing naming
+them.
+
+Since v0.52.0, `--execute` stores the updated manifest only if it is still the
+one the run read, with an S3 conditional write (`If-Match` on the ETag it
+read). So when two runs on one upload overlap, such as two cron runs, only the
+first to store its manifest succeeds. The other finds the manifest changed,
+deletes the new chunks it wrote, deletes no vacated chunk, and exits `1`:
+
+```text
+Error: another balance, or another writer, changed the manifest of 20261203-9f3a6c2e1b0d4f57 while this balance ran, so this rebalance isn't stored: the manifest is as that one left it, and no vacated chunk was deleted. Run balance again to rebalance the upload as it is now: … (the new chunks it wrote are deleted)
+```
+
+Run `balance` again to rebalance the upload as the other run left it. Before,
+both runs stored their manifest, and the one stored last named none of the
+other run's new chunks, which were left in place, billed, with nothing naming
+them, and neither run said so. An S3-compatible store that doesn't implement
+conditional writes gets a plain write, as before.
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that

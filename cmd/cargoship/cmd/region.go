@@ -45,6 +45,13 @@ func loadAWSConfigForProfile(ctx context.Context, profile, regionFlag, bucket st
 
 // loadAWSConfigWith is loadAWSConfig with every option exposed.
 func loadAWSConfigWith(ctx context.Context, o cargoconfig.RegionalConfigOptions) (aws.Config, error) {
+	cfg, _, err := loadAWSConfigSource(ctx, o)
+	return cfg, err
+}
+
+// loadAWSConfigSource is loadAWSConfigWith, and also says which step of the
+// order chose the region.
+func loadAWSConfigSource(ctx context.Context, o cargoconfig.RegionalConfigOptions) (aws.Config, cargoconfig.RegionSource, error) {
 	// #989: the config file's aws.region and aws.profile, below the flags and
 	// the environment.
 	s := userSettings()
@@ -59,12 +66,12 @@ func loadAWSConfigWith(ctx context.Context, o cargoconfig.RegionalConfigOptions)
 	if err != nil {
 		if profileFromFile {
 			// Name the file: the profile wasn't on the command line.
-			return aws.Config{}, fmt.Errorf("%s sets aws.profile %q (fix or remove it): %w", s.Path, s.Profile, err)
+			return aws.Config{}, "", fmt.Errorf("%s sets aws.profile %q (fix or remove it): %w", s.Path, s.Profile, err)
 		}
-		return aws.Config{}, err
+		return aws.Config{}, "", err
 	}
 	slog.Debug("Resolved AWS region", "region", cfg.Region, "source", string(source))
-	return cfg, nil
+	return cfg, source, nil
 }
 
 // fileProfile is the config file's aws.profile when the environment names no

@@ -146,12 +146,13 @@ Each entry names one directory to back up. Only `path` is required.
 
 | Field | Status | What it does |
 |---|---|---|
-| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). Mount it into the container read-only at the same path. |
+| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). An agent before v0.52.0 recorded a relative or unclean path (`./data`, `/srv/./data`) in its manifests as written, while their files were under the cleaned path, so its next cycle saw every file as new (with `track_deletes`, as all deleted), and a restore wrote each under the whole path. Since v0.52.0 ([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)) the agent records the path cleaned, and its next cycle finds a version recorded either way unchanged. One recorded absolute but unclean (`/srv/./data`) names the agent's root, so the cycle builds on it. One recorded relative (`./data`, `data/`, `../data`) names a relative root, another than the absolute path the agent backs up now, and restore and `dataset prune` refuse a chain of two roots. So the first cycle with a change uploads a full version of the dataset instead of building on it, and its heartbeat warning says why. Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
+| `drop_encryption` | **works** (since v0.52.0) | `true` says the config drops this path's encryption on purpose. The next cycle with weaker encryption than the dataset it would continue starts a new dataset with a full version, and leaves the encrypted one as it is. Without it that cycle fails. See [Encryption](#encryption). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
-| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted. Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after an expired manifest cache entry couldn't be re-validated, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -244,7 +245,13 @@ So:
   skipped. The first cycle backs up the directory and **pins** it. In pull mode
   (`--config-url`) the pin is saved in the writer's
   [baseline](#signed-config-over-s3-pull-mode), as `root_links` (watch path →
-  directory), so a restart or a `--once` run keeps it.
+  directory), so a restart or a `--once` run keeps it. The directory is absolute, even
+  for a relative `path` through a relative link. It is the directory itself, with every
+  link resolved, those in the agent's working directory included, so repointing any of
+  them is seen. Before v0.52.0 such a pin was saved
+  relative, so it named a different directory from another working directory. A relative
+  pin saved then is pinned again, absolute, when it names the same directory from the
+  agent's working directory.
 - **Once the link points anywhere else**, every cycle for that path is refused, and
   the baseline is left as it is. The error names both directories:
 
@@ -322,11 +329,29 @@ files are not merely skipped — they stop being reported as new work on every c
 ([#716](https://github.com/scttfrdmn/cargoship/issues/716)). Excluded directories are
 pruned rather than walked, so a large excluded tree costs nothing per cycle.
 
+Since v0.52.0 `cargoship sync --exclude` takes the same patterns. A cycle refusal whose
+way past is a new full version, such as `cannot read the previous backup state`, names
+the `docker compose exec ghostship cargoship sync --force …` command to run, with each
+of the watch path's patterns as an `--exclude`, and its encryption
+([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
+which backed up the excluded files.
+
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
 cycle also records them as deleted. Delete tracking is a flag of `ghostship run`,
 not a config key, and the `compose.yaml` that `init` writes doesn't pass it: add
-`- --track-deletes` to the service's `command:` list to turn it on.
+`- --track-deletes` to the service's `command:` list to turn it on. Since v0.52.0
+each version records which ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)).
+Without it, a file deleted locally stays in the backup, so `dataset prune` refuses
+to remove the last versions that hold a file the kept versions don't, unless
+`--allow-dropping-files`. A full version leaves such files out. A cycle uploads one when
+the version its cache entry names was deleted, or when the entry expires: every 30 days
+before v0.52.0, and since then only when the entry
+[can't be re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 a cycle
+with a change also uploads one when the version it would build on records a relative root, as
+an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
+deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
+goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):
@@ -344,6 +369,167 @@ v0.47.0 such keys are reported rather than silently dropped (#1306):
   with a warning, until you fix it and re-sign.
 
 See also [Signed config over S3](#signed-config-over-s3-pull-mode) below.
+
+### An expired cache entry is re-validated
+
+A writer that diffs against its manifest cache trusts the entry for 30 days, because the
+cache can't see that an object it names was deleted, expired by a lifecycle rule, or lost.
+Before v0.52.0 the writer then uploaded a full version. Without `--track-deletes`, that
+version left out every file deleted locally since the last one, and once `dataset prune`
+removed the versions before it, the backup no longer held those files, though the writer
+was configured not to record deletes.
+
+Since v0.52.0 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)) the cycle
+checks the entry against what is stored instead, and refreshes it, so the cycle chains on
+as before it expired, when both of these hold:
+
+- **Every data object the entry names is listed,** at its key or at one a read finds it
+  at. The cycle lists the writer's `uploads/` prefix, in its current and pre-v0.44.0
+  forms, with no delimiter: one request per 1,000 objects, once every 30 days. A version
+  whose objects are gone because `cargoship balance --execute` rewrote it, with only the
+  chunks a balance stores in their place, counts as stored. The cycle builds on it as
+  stored, and records what it listed of it, as it does for the version it builds on
+  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)). The entry is the dataset
+  as of its version, so it doesn't name an older version's own `chunk-N` chunks once a
+  later version replaced their files. Those count neither way: what the cycle recorded of
+  the version says which are its own, or, with no record, their names do. A
+  `chunk-rebalance-*` chunk must still be there.
+- **The chain a restore of the entry's version reads is stored.** When the cycle can read
+  the manifests, it reads them as a restore does, from the entry's version along each
+  version's previous one, and needs exactly those. A version that `dataset prune`
+  compacted builds on nothing, so the versions it pruned aren't needed. When it can't
+  read them (a write-only role can't decrypt an encrypted manifest, and a role without
+  `s3:GetObject` on them can't read a plaintext one), it judges the chain the entry
+  records from the listing: it needs a manifest for each version, up to the first a prune
+  compacted. The log line says when it stopped there. An entry that records no chain, as
+  one written before v0.52.0 doesn't, can't be judged that way, so it gets a full version,
+  which records one.
+- **Each manifest is the one the writer stored**, when the cycle can't read the manifests
+  ([#1830](https://github.com/scttfrdmn/cargoship/issues/1830)). The entry records the
+  key, size and ETag S3 reported for each manifest of its chain when the writer stored it,
+  and the listing must show the same object. A manifest written over, or replaced by a
+  copy of another version's, gets a full version. A version a prune compacted is judged
+  by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
+  manifest is no longer the one recorded and the backup is its size, so a prune stopped
+  between the two leaves the version's chain as it was. A manifest a balance rewrote is
+  judged by its chunks, as above, whether or not the balance left a chunk the entry names
+  gone: one that moves files out of a chunk it keeps, or whose delete of a vacated chunk
+  failed, leaves them all, with its own `chunk-rebalance-*` chunks beside them. A refresh
+  records what it listed. An entry that records no stamp of a manifest gets a full
+  version, which records them: one written before v0.52.0, or written by an older
+  release after a downgrade, which drops the stamps it doesn't know. So a downgrade
+  costs one more full version, at the first expiry after the upgrade back.
+
+Data objects are compared by key only, not by size. Before v0.52.0, the full version at
+every expiry uploaded every file still in the source again, so it also replaced a data
+object that had been overwritten in place with different bytes. A refresh doesn't upload
+them, so it doesn't repair such an object: run `cargoship verify --deep` to find one. A
+manifest's size and ETag show that its bytes changed, not that the new bytes are wrong.
+Some copies give the same bytes a new ETag, so the manifest gets a full version, which
+records the new one: a copy of an SSE-KMS object onto its own key, as S3 Batch Operations
+re-encryption or `aws s3 cp` of an object onto itself makes, and any multipart copy. A
+lifecycle transition keeps the ETag. Replication does too, except of an SSE-KMS object:
+S3 gives its replica another ETag, so a manifest that replication writes over the
+writer's from another bucket, as two-way replication can, gets a full version too.
+So a manifest replaced after a compaction or a balance rewrote it, before the writer
+listed it, passes as that rewrite. So does a manifest written over beside the
+`chunk-rebalance-*` chunks of a balance killed before it wrote the manifest: nothing in
+a listing tells them from a finished balance's
+([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). A writer that can read
+its manifests reads each one instead.
+
+When something is missing, the role may not list the prefix, or the chain can't be
+judged, the cycle uploads a full version as before. A dry run uploads nothing and says it
+would. The heartbeat warning of that full version says why, and names each file of the
+dataset that version leaves out: the first 20, then a count. A file whose data object is
+still stored stays only in the older versions, until they are pruned. One whose data
+object is gone is lost. The warning is in the heartbeat for that one cycle's interval
+only, and `fleet monitor` doesn't alert on it, so check the agent's log, or the heartbeat
+just after an expiry, for it.
+
+### A full version is checked against the writer's last count
+
+A writer that diffs against its manifest cache uploads a full version when the version its
+entry names was deleted, and when an expired entry can't be
+[re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 any writer uploads
+one, at its next change, when the version it would build on records another root than its own
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)), or is of a chain whose older
+versions already record another root, as an `upload --incremental --prev-manifest` of another
+directory recorded before v0.52.0
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
+either. The one in place of a version of another root is checked as a version built on it would
+have been, and against the count as well. The one in place of a chain of two roots is checked
+against the count, not as a version built on the chain would have been. With no count to
+check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
+as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
+diffs against the files of its own root, so `track_deletes` doesn't record the other root's
+files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
+With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
+since a full version of no files records nothing.
+A writer that reads its manifests numbers either after every version of the dataset stored. A
+full version builds on
+no earlier one, so every file its scan doesn't find drops out of the dataset, with or
+without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
+([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
+version against how many files its own cycles found, not against the dataset: a
+writer that doesn't track deletes keeps every path it ever saw in its dataset, so a drop
+folder whose files come and go would be refused at every expiry.
+
+Each successful cycle records its count in a file of its own beside the cache entry, in
+the `cargoship-state` volume (`~/.cargoship/manifest-cache/<hash>.lastscan`, mode `0600`).
+The record is anchored:
+
+- **The anchor** is the count the writer's last full version found. A cycle that finds
+  more raises it, before it uploads anything, so an agent that stops after the upload
+  keeps the rise. A version that records deletions (with `--track-deletes`, which the
+  cap accepted) lowers it by those deletions: those files are out of the dataset, so a
+  full version without them leaves nothing out. A
+  [refresh](#an-expired-cache-entry-is-re-validated) of an expired cache entry vouches for
+  the dataset as a full version does, so it resets the anchor to its count, but only when
+  that count is within the cap of the anchor. Nothing else lowers it.
+- **A full version is checked against the anchor.** It may be at most `max_delete_percent`
+  (default `50`) below it.
+- **A cycle within the cap of the anchor** records its count.
+- **A cycle further below the anchor** records nothing. Without `--track-deletes` such a
+  cycle records no deletion and goes ahead. A writer that diffs against its manifest cache
+  (a write-only role) leaves a heartbeat warning, on that cycle and on every cycle after it
+  until the files are back. A drop counts from the anchor, not from the cycle before, so a
+  share that loses its files in small steps can't walk the count down to what the full
+  version at expiry then finds. A writer that reads its versions from S3 doesn't warn: it
+  never uploads the full version the anchor guards.
+- **An empty scan,** which goes ahead only with `allow_empty_source: true`, never moves
+  the record.
+- **Two agents that share the cache directory** don't write over each other's count:
+  each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
+  it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
+  Two agents for one writer with local configs that share a cache can still race the
+  guard's check before an upload, while an agent in pull mode can't, because the
+  [baseline lock](#signed-config-over-s3-pull-mode) ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)) lets only one run per writer.
+
+The warning looks like this:
+
+```text
+warning: the scan of /data found 40 files, 60 fewer than the 100 this writer's cycles found at 2026-12-01T09:30:00Z (60%, over the 50% cap). The full version this writer uploads when its expired manifest cache entry can't be re-validated, or when the version it cached is deleted, is checked against 100, so it is refused until the files are back, and this warning repeats each cycle until then. …
+```
+
+The full version is then refused until the files are back, and the cycle fails each
+interval with an error that names the record's path. If the files really are gone, reset
+the count once by deleting the record. The warning and the error name both commands. In
+the container `init`'s `compose.yaml` runs, from the directory that holds `compose.yaml`:
+
+```bash
+docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<hash>.lastscan'
+```
+
+For an agent run without compose, `rm` the path the error names on the host that runs it.
+The next cycle uploads the full version and records the count it finds. Or raise the watch
+path's `max_delete_percent` (`100` turns the check off) and re-sign the config. With no
+count recorded, as for the first full version after upgrading from a release before v0.52.0
+when the entry expires before any cycle records one, or with a record that can't be read
+(which the heartbeat warns about, and the next cycle replaces), the full version is checked
+only for an empty source, unless it replaces a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count). A link at the
+record's path is never followed.
 
 ## Provisioning a writer (`init`)
 
@@ -401,10 +587,9 @@ identity with your own tooling. That policy is the genuine write-only footprint
 
 With `--kms-key-arn` the config skeleton also sets `s3_config.kms_key_id`, so the agent
 stores data and manifests under the key (see [Encryption](#encryption)). It must be the
-key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID`. The key's ARN may be in any partition
-(`arn:aws-cn:kms:…`, `arn:aws-us-gov:kms:…`), but the S3 statements of the minted policy name
-the `aws` partition only, so in another partition the policy grants no S3 access
-([#1763](https://github.com/scttfrdmn/cargoship/issues/1763)). A policy grants a KMS
+key's ARN, `arn:aws:kms:REGION:ACCOUNT:key/KEY-ID`, in any partition (`arn:aws-cn:kms:…`,
+`arn:aws-us-gov:kms:…`). The policy's ARNs are then in the key's partition (see "The
+policy's partition" below). A policy grants a KMS
 key by its key ARN only, so `init` and `iam-policy` refuse a key id, an alias or an alias
 ARN with exit `2` (`aws kms describe-key --key-id alias/NAME` prints the key ARN). Before
 v0.52.0 they wrote one into the policy, which then granted no key, so every SSE-KMS write
@@ -445,6 +630,30 @@ For a writer you created yourself (without `--mint`), `ghostship iam-policy` emi
 same policy `init` does. It scopes data to `writers/<id>/` at the bucket root, where a
 `--config-url` agent writes. Pass `--data-under-base` for a writer that runs
 `cargoship sync --writer-id` or `ghostship run SOURCE s3://BUCKET/BASE`.
+
+**The policy's partition.** The policy's ARNs are in the partition the writer's account
+is in: `arn:aws-cn:s3:::…` for a China region, `arn:aws-us-gov:s3:::…` for GovCloud, and
+likewise for the other partitions. `init` and `iam-policy` take the partition from
+`--kms-key-arn` when one is given, else from `--region`, else from the region the AWS SDK
+finds (`AWS_REGION`, the profile, the config file's `aws.region`), else from `us-east-1`,
+which is in `aws`. The `aws-*-global` pseudo-regions are in their own partitions, as the
+SDK has them. A FIPS pseudo-region (`fips-us-gov-west-1`, `us-gov-west-1-fips`) is in
+the partition of the region it names, since the S3 client sends its requests there with
+FIPS endpoints. Neither command makes an AWS call for it, and a profile it can't load is an
+error. With `--write-only`, `kms:Decrypt` is granted only through S3: `kms:ViaService`
+is `s3.*.amazonaws.com` in every partition, China's included, as the AWS KMS guide
+specifies. These exit `2`:
+
+- a `--region` and a `--kms-key-arn` in different partitions;
+- a key ARN whose region isn't in its own partition, or whose partition isn't an AWS
+  partition (such as `aws-gov` for `aws-us-gov`);
+- a region that isn't written in lower case with no spaces, such as `CN-NORTH-1`. The
+  refusal names what set it: `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, the AWS
+  profile, or `aws.region` in the config file.
+
+Before v0.52.0 every S3 ARN named the `aws` partition. In another partition the policy
+granted no S3 access, so every write was denied
+([#1763](https://github.com/scttfrdmn/cargoship/issues/1763)).
 
 ::: warning Regenerate policies made before v0.46.0
 A writer policy made with an earlier release has no `kms:Decrypt` through S3, so the
@@ -591,9 +800,10 @@ the operating system releases when the agent exits, however it exits. A second
 exits `1` and names the one that holds it, as its lock file records it: the host, the pid
 and when it took the lock. A lock file the agent can't write records nothing, so then the
 error names no process (an earlier one's record would be stale). The agent opens only a
-regular file there, not a symbolic link (on Windows, a reparse point), a directory or a
-named pipe, and refuses to start if it finds one: remove it, and the next start creates
-the lock file afresh.
+regular file there with no other name. It refuses to start if it finds a symbolic link
+(on Windows, a reparse point), a directory, a named pipe, or a hard link to another
+file: remove it, and the next start creates the lock file afresh. Before v0.52.0 a hard
+link was opened, and the agent overwrote the other file with its lock record.
 
 ```text
 Error: another process (pid 4242 on host lab-nas-1, started 2026-12-06T09:00:00Z) holds the lock /home/cargoship/.cargoship/fleet-baseline/3f…a1.lock for writer "lab-nas-1" at s3://my-bucket/nas/fleet/lab-nas-1, so another `ghostship run` for this writer is running. ...
@@ -756,9 +966,35 @@ s3_config:
   without a key is refused, and the agent keeps its last-good config.
 - `encrypt_manifest: true` also envelope-encrypts each manifest (like
   `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
-  readable without the key names a file.
+  readable without the key names a file. Turned on for a dataset whose versions store
+  each file as its own object, it packs the next cycle's version into chunks, so the
+  dataset mixes the two modes, and from then on `dataset prune` refuses the dataset.
+  Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
+  cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
+  `warning`, as does a failed cycle whose manifest may still be stored.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
+- Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
+  weaker encryption than that dataset's newest version, as `cargoship sync` doesn't
+  ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)). That covers a config
+  accepted with `allow_scope_expansion: true`, one signed before that check, and a
+  flag-mode agent run without `--kms-key-id` or `--encrypt-manifest`. It also covers the
+  full version a write-only writer uploads when its expired manifest cache entry can't be
+  re-validated, which continues the same dataset. The cycle fails each interval, with the error in the
+  heartbeat, until the setting is back. Before v0.52.0 the cycle wrote a version with a
+  plaintext manifest listing the changed files, or its data under the bucket's default
+  encryption.
+
+  To drop the encryption on purpose, set `drop_encryption: true` on the watch path and
+  re-sign the config (`--drop-encryption` in flag mode). The next cycle starts a new
+  dataset with a full version. It doesn't build on the encrypted dataset, which stays as
+  it is, and the heartbeat warns once, naming it. The key acts only on a cycle that would
+  weaken a dataset's encryption, so you can remove it once the new dataset exists. A pulled config that drops `kms_key_id` or `encrypt_manifest`
+  still needs `allow_scope_expansion: true` to be adopted. `drop_encryption` is the one
+  way past the refusal. `cargoship sync --force` isn't: a write-only writer can't read
+  the encrypted manifests it leaves, so it stays on its cache and is refused again, and
+  for a writer that can read them it adds a plaintext full version to the encrypted
+  dataset.
 - The heartbeat (`writers/<id>/status.json`) is stored SSE-KMS under the same key. The
   writer policy's `kms:GenerateDataKey` on that key covers it. Reading heartbeats
   (`fleet status`, `fleet monitor`, the dashboard) needs `kms:Decrypt` on the key; a

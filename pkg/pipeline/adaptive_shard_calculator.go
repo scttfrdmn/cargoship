@@ -6,8 +6,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"runtime"
-
-	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
 // WorkloadClass represents the size class of a workload
@@ -57,9 +55,11 @@ type sampleEstimator interface {
 	EstimateCompressionRatio(path string) (float64, error)
 }
 
-// newCompressionEstimator is the estimator the shard estimate reads samples with.
-func newCompressionEstimator() (sampleEstimator, error) {
-	return chunking.NewCompressionEstimator()
+// newCompressionEstimator is the estimator the shard estimate reads samples
+// below root with. #1711 review: through the contained open;
+// chunking.NewCompressionEstimator's opened each sample by name.
+func newCompressionEstimator(root string) (sampleEstimator, error) {
+	return newContainedSampleEstimator(root)
 }
 
 // CalculationResult contains the calculated shard count and detailed rationale
@@ -285,7 +285,7 @@ func (asc *AdaptiveShardCalculator) estimateCompression(
 ) (float64, AccessTimes, error) {
 	newEstimator := asc.newEstimator
 	if newEstimator == nil {
-		newEstimator = newCompressionEstimator
+		newEstimator = func() (sampleEstimator, error) { return newCompressionEstimator(sourcePath) }
 	}
 	estimator, err := newEstimator()
 	if err != nil {

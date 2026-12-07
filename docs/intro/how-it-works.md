@@ -42,8 +42,9 @@ a running upload, the budget and cost ledger, and caches.
 
 Packing pays off when there are many files. For a small tree, `upload`, `sync`
 and `create upload` skip it automatically and use **direct upload**: each file is stored as its own
-S3 object, uncompressed, with no chunks and no shards. Direct mode is chosen when
-all three hold:
+S3 object, uncompressed, with no chunks and no shards. `migrate` never does: it
+re-packs an archive into chunks, whatever its size (since v0.52.0). Direct mode
+is chosen when all three hold:
 
 - at most 1,000 files,
 - under 500 MB in total (`--direct-upload-threshold-mb` changes this),
@@ -53,6 +54,52 @@ all three hold:
 does `--direct-upload-threshold-mb 0` for the automatic choice.
 `--encrypt-manifest` never uses direct mode, because direct object keys name your
 files.
+
+A flag that only shapes chunks also packs every file, since direct mode makes
+no chunk for it to shape. These flags are `upload`'s, `sync`'s and
+`ghostship run`'s `--shard-count`, `--shard-strategy` and a
+`--compression-level` other than `0` (with `upload`'s `--enable-dedup` and
+`--frame-size`), and `create upload`'s `--shards` and `--chunk-size-mb`. The
+command says so: `📦 --shard-count shapes chunks: packing every file into
+chunks, not direct objects`. `upload` has done this since v0.51.0, as has
+`create upload` for `--chunk-size-mb`, though silently. `sync`,
+`ghostship run` and `create upload --shards` have done it since v0.52.0.
+Before then they dropped those flags on a small tree, without a word.
+`--compression-level 0` is the default, content-aware selection, so since
+v0.52.0 it doesn't count; in `upload` it used to. `migrate` packs whatever
+its flags (above).
+
+Since v0.52.0, an incremental of `sync`, `ghostship run` or
+`upload --incremental` keeps the mode of the dataset it builds on, whatever
+the tree's size now, so a dataset's mode changes only at a full version:
+`sync --force`, or a `ghostship run` cycle with no previous version to build
+on. `sync --force` of the same directory to the same destination also writes a
+full version of an `upload` dataset. A plain `upload` is no full version of
+one: it starts a dataset of its own. On a dataset whose versions are direct, a
+chunk-only flag applies from the next full version, and the command says so:
+`📦 --shard-count shapes chunks, but this dataset's versions store each file as
+its own object, and an incremental keeps its dataset's transfer mode:
+--shard-count applies from the next full version (sync --force)`. A
+`ghostship run` cycle logs it at INFO and names how to write that version: the
+`cargoship sync --force` to run in the agent's container, which takes the
+flags, or, for a writer that can't read its manifests, the manifest cache entry
+to remove.
+
+Two things still mix a dataset's modes at an incremental. A file over the 5 GiB
+one PutObject stores packs an incremental of a direct dataset into chunks, and
+`upload`'s `--direct-upload`, `--force-direct-upload`, `--direct-upload=false`
+and `--direct-upload-threshold-mb 0` choose the mode outright, on an
+incremental too; `upload` warns when one stores the version the other way
+from the dataset's. `dataset prune` can't compact a mixed chain: prune with a
+`--keep-last` that keeps the dataset's full version, or write a full version
+and prune to it. `--encrypt-manifest`, which direct mode can't use, also packs
+an incremental of a direct dataset into chunks, and the command warns of it, but
+no full version helps there: `dataset prune` refuses a dataset that holds any
+version with an encrypted manifest, whatever it would keep. These warnings print
+on stderr, even under `--quiet`. A `ghostship run` cycle logs the
+`encrypt_manifest` one at WARN and puts it in its heartbeat. Before v0.52.0,
+each version chose afresh from the whole tree, and a dataset whose tree crossed
+a threshold mixed the two modes, which `dataset prune` refuses.
 
 ## What lands in S3
 

@@ -25,6 +25,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 func newGhostshipRunCmd() *cobra.Command {
@@ -56,6 +57,7 @@ func newGhostshipRunCmd() *cobra.Command {
 		manifestCacheDir string
 		baselineDir      string // #1027
 		strict           bool   // #1306: refuse a config with unknown keys
+		dropEncryption   bool   // #1641: a single source's drop_encryption
 	)
 	cmd := &cobra.Command{
 		Use:   "run [SOURCE_DIR S3_URL]",
@@ -199,9 +201,23 @@ Examples:
 			if encryptMan && kmsKeyID == "" && singleSource {
 				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
+			// #1641: a config says so on each watch path, where it is signed.
+			if dropEncryption && !singleSource {
+				return fmt.Errorf("%w: --drop-encryption applies only with SOURCE_DIR S3_URL: a config sets drop_encryption: "+
+					"true on each watch path, where it is signed", ErrUsage)
+			}
+			// #1647: these shape chunks, and automatic direct mode makes none,
+			// so a small tree dropped them without a word. Setting one packs
+			// every cycle into chunks, as upload does (#1461). #1798 review
+			// round 1: except an incremental of a dataset whose versions are
+			// direct objects, which keeps that until its next full version.
+			chunkFlags := chunkFlagsSet(cmd)
+			if len(chunkFlags) > 0 {
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsFleetNotice(chunkFlags))
+			}
 			d := runDefaults{
 				region: region, storageClass: storageClass, shardCount: shardCount,
-				shardStrategy: shardStrategy, compression: compression, trackDeletes: trackDeletes,
+				shardStrategy: shardStrategy, compression: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 				tagChunks: tagChunks, kmsKeyID: kmsKeyID, encryptManifest: encryptMan,
 				fileKMSKeyID: fileKMSKeyID, settings: settings,
 			}
@@ -454,7 +470,7 @@ Examples:
 				sources = []syncRunParams{{
 					bucket: bucket, prefix: pipeline.WriterPrefix(prefix, writerID), sourcePath: sourceDir,
 					region: region, writerID: writerID, projectID: writerID, storageClass: storageClass, shardCount: shardCount,
-					shardStrategy: shardStrategy, compressionLevel: compression, trackDeletes: trackDeletes,
+					shardStrategy: shardStrategy, compressionLevel: compression, chunkFlags: chunkFlags, trackDeletes: trackDeletes,
 					tagChunks: tagChunks, enc: syncEncryption{kmsKeyID: kmsKeyID, encryptManifest: encryptMan},
 					allowEmptySource: allowEmptySource, maxDeletePercent: maxDeletePercent, guardFlagOptIns: true, // #1632
 				}}
@@ -462,6 +478,9 @@ Examples:
 
 			if len(sources) == 0 {
 				return fmt.Errorf("no sources to back up (config has no watch_paths)")
+			}
+			if dropEncryption { // #1641: the single source's; with a config it is refused above
+				sources[0].dropEncryption = true
 			}
 
 			// #629: per-writer cap gate. Build the cost manager once; nil = enforcement
@@ -611,6 +630,7 @@ Examples:
 			}
 			statusBySource := make(map[string]*fleet.SourceStatus, len(sources))
 			firstCycle := true
+			var sweep orphanSnapshotSweep // #1848 item 4
 
 			// #1359: what a cycle backs up for watch path p. A symbolic link is
 			// refused unless the config sets follow_root_symlink on it; then the
@@ -687,6 +707,9 @@ Examples:
 					refreshConfig(ctx)
 				}
 				firstCycle = false
+				if sweep.due(time.Now()) {
+					sweepOrphanedSnapshots(logger)
+				}
 
 				// Rebuild the per-source status accumulator for the current sources,
 				// preserving prior state (LastSuccess) for paths that carried over and
@@ -720,6 +743,12 @@ Examples:
 						srcLog.Error("sync cycle failed", "err", rerr)
 						ss.OK = false
 						ss.LastError = rerr.Error()
+						if res != nil && res.ModeWarning != "" {
+							// #1854: the cycle's manifest may be stored (#1622),
+							// and with it a version that mixes the dataset.
+							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
+							ss.Warning = res.ModeWarning
+						}
 						if firstErr == nil {
 							firstErr = rerr
 						}
@@ -731,10 +760,23 @@ Examples:
 						// couldn't be confirmed; the heartbeat carries it too.
 						srcLog.Warn("previous version", "warning", res.ParentWarning, "delta_source", res.DeltaSource)
 					}
+					if res.ScanWarning != "" {
+						// #1639 review: the scan found far fewer files than the cycles before it.
+						srcLog.Warn("source scan", "warning", res.ScanWarning)
+					}
 					if res.CacheNote != "" {
 						// The cache refused an entry or failed to save. Not fatal, but it means this
 						// or the next cycle re-uploads everything, so it must be visible.
 						srcLog.Warn("manifest cache", "note", res.CacheNote, "delta_source", res.DeltaSource)
+					}
+					if res.ModeNote != "" {
+						// #1798 review round 1: the chunk flags wait for a full version.
+						srcLog.Info("chunk flags", "note", res.ModeNote)
+					}
+					if res.ModeWarning != "" {
+						// #1854: the version mixes its dataset's transfer modes, so
+						// prune refuses the dataset; the heartbeat carries it too.
+						srcLog.Warn("transfer mode", "warning", res.ModeWarning)
 					}
 					if res.CostNote != "" {
 						// #991: the writer's quota won't count this cycle.
@@ -820,6 +862,8 @@ Examples:
 		"AWS KMS key ID or ARN: data and manifests stored with SSE-KMS (a config's s3_config.kms_key_id sets it too; the two must agree); default: the config file's storage.kms_key_id")
 	cmd.Flags().BoolVar(&encryptMan, "encrypt-manifest", false,
 		"Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on")
+	cmd.Flags().BoolVar(&dropEncryption, "drop-encryption", false,
+		"With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead")
 	cmd.Flags().BoolVar(&tagChunks, "tag-chunks", false, tagChunksFlagHelp+"; a config's tag_chunks: true also turns it on") // #1077
 	cmd.Flags().IntVar(&shardCount, "shard-count", 10, "Number of shards for parallel uploads (1-100)")
 	cmd.Flags().StringVar(&shardStrategy, "shard-strategy", pipeline.ShardStrategyRoundRobin,
@@ -850,6 +894,7 @@ type runDefaults struct {
 	shardCount    int
 	shardStrategy string
 	compression   int
+	chunkFlags    []string // #1647: the chunk-only flags set; any packs into chunks
 	trackDeletes  bool
 	tagChunks     bool // #1077: --tag-chunks; a config's tag_chunks also turns it on
 	// #990: --kms-key-id and --encrypt-manifest. A config's s3_config.kms_key_id
@@ -946,6 +991,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			shardCount:       d.shardCount,
 			shardStrategy:    d.shardStrategy,
 			compressionLevel: d.compression,
+			chunkFlags:       d.chunkFlags, // #1647
 			trackDeletes:     d.trackDeletes,
 			// #1077: opt-in lifecycle tag, from --tag-chunks or the signed config.
 			tagChunks: d.tagChunks || cfg.TagChunks,
@@ -956,6 +1002,7 @@ func buildRunPlan(cfg *launch.GhostShipConfig, flagWriterID string, d runDefault
 			followRootSymlink: wp.FollowRootSymlink, // #1359
 			allowEmptySource:  wp.AllowEmptySource,  // #1450
 			maxDeletePercent:  wp.MaxDeletePercent,  // #1450
+			dropEncryption:    wp.DropEncryption,    // #1641
 			enc:               enc,                  // #990; attachClients adds the KMS client
 		})
 	}
@@ -1155,6 +1202,13 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	ss.SyncType = res.SyncType
 	ss.DeltaSource = res.DeltaSource
 	ss.Warning = res.ParentWarning // #1561
+	if res.ScanWarning != "" {     // #1639 review
+		if ss.Warning != "" {
+			ss.Warning += "; "
+		}
+		ss.Warning += res.ScanWarning
+	}
+	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles
@@ -1167,6 +1221,48 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 		ss.HeadUploadID = res.Result.UploadID
 	case res.NoChanges:
 		ss.HeadUploadID = res.PrevUploadID
+	}
+}
+
+// orphanSnapshotSweepEvery is how often an agent removes the parent
+// snapshots no resume state is left for (#1848 item 4).
+const orphanSnapshotSweepEvery = 24 * time.Hour
+
+// orphanSnapshotAge is how old such a snapshot is before an agent removes
+// it, as `cargoship resume clean` does: a running upload's snapshot is saved
+// before its state, which waits for its first stored chunk (#1625).
+const orphanSnapshotAge = 24 * time.Hour
+
+// orphanSnapshotSweep is when an agent last removed the parent snapshots no
+// resume state is left for (#1848 item 4). Each cycle saves one, the listing
+// of the version it builds on (#1773), which stays while the cycle's state
+// does and outlives it when the cycle stopped before its first save. Only
+// `resume clean` removed such orphans, which an agent doesn't run.
+type orphanSnapshotSweep struct{ last time.Time }
+
+// due reports whether a sweep is due at now: at the agent's first cycle,
+// then at the first one orphanSnapshotSweepEvery after the last sweep. It
+// records a due sweep as done.
+func (s *orphanSnapshotSweep) due(now time.Time) bool {
+	if !s.last.IsZero() && now.Sub(s.last) < orphanSnapshotSweepEvery {
+		return false
+	}
+	s.last = now
+	return true
+}
+
+// sweepOrphanedSnapshots removes the parent snapshots no resume state is
+// left for, orphanSnapshotAge old, and logs what it did. Resume states are
+// left alone: one is an interrupted cycle's, which `cargoship resume`
+// continues.
+func sweepOrphanedSnapshots(logger *slog.Logger) {
+	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
+	switch {
+	case err != nil:
+		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", err)
+	case n > 0:
+		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,
+			"older_than", orphanSnapshotAge.String())
 	}
 }
 

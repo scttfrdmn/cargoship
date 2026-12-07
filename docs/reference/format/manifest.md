@@ -97,6 +97,14 @@ type Manifest struct {
 	// Absent on pre-#555 manifests (treated as "no deletes").
 	DeletedPaths []string `json:"deleted_paths,omitempty"`
 
+	// TrackDeletes records whether the sync that wrote this version records
+	// the files deleted from its source (#1757): true for `sync
+	// --track-deletes` and `ghostship run --track-deletes`, false for one
+	// without. Nil on an upload that isn't a sync and on every manifest
+	// written before v0.52.0: not known. Omitempty and inert; a reader that
+	// doesn't know it ignores it.
+	TrackDeletes *bool `json:"track_deletes,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
@@ -174,6 +182,17 @@ link as given (`/data/latest`). `sync` matches earlier versions of a dataset on
 is optional: a reader that doesn't know it loses nothing, and a manifest without
 it (every one written before v0.48.0, and any whose source was a directory) reads
 exactly as before.
+
+Since v0.52.0 `source_path` is recorded cleaned, the form the `path`s under it
+take ([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). A reader
+relates a `path` to `source_path` as recorded and, when it isn't under it, with
+both cleaned. A `ghostship run` agent before v0.52.0 recorded a relative or unclean
+root as written (`./data`, with its files under `data/`), and that manifest reads
+as one of the cleaned root, `data`. That is still a relative root, another than
+`/srv/data`: a chain with versions of each records two roots, which restore and
+`dataset prune` refuse. So an agent since v0.52.0 that backs up
+`/srv/data` uploads a full version of the dataset, at its next change, rather than
+build on such a version.
 :::
 
 ::: tip `previous_manifest_id` and `dataset_id` (since v0.52.0)
@@ -313,7 +332,8 @@ One entry per chunk (one `.tar.zst` or `.tar` object).
 ::: warning Identify a chunk by `s3_key`
 Since v0.24.3 chunk IDs are unique within an upload, but not necessarily
 contiguous: a resumed upload numbers new chunks above the stored ones, and
-`balance --execute` adds `chunk-rebalance-{n}` objects. Archives written earlier
+`balance --execute` adds `chunk-rebalance-{n}` objects, numbered since v0.52.0
+from a random offset of up to 2^40 above the upload's IDs. Archives written earlier
 can repeat an `id` across shards
 ([#494](https://github.com/scttfrdmn/cargoship/issues/494)). A chunk's stable,
 unique identity is therefore its **`s3_key`**: join a `FileEntry` to its chunk on

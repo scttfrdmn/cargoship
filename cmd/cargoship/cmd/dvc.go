@@ -3,7 +3,10 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/archivefs"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // NewDVCCmd returns the 'dvc' parent command with subcommands for interacting
@@ -52,7 +56,7 @@ func newDVCStagesCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			m, err := loadManifestFromS3URL(ctx, args[0], region)
+			m, _, err := loadManifestFromS3URL(ctx, args[0], region, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -114,7 +118,7 @@ func newDVCStatusCmd() *cobra.Command {
 				return fmt.Errorf("resolve local path: %w", err)
 			}
 
-			m, err := loadManifestFromS3URL(ctx, s3URL, region)
+			m, _, err := loadManifestFromS3URL(ctx, s3URL, region, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -138,14 +142,15 @@ func newDVCStatusCmd() *cobra.Command {
 			}
 			results := make([]fileStatus, 0, len(files))
 
+			localCopy := manifest.DVCLocalPathFunc(m, absLocal)
 			for _, fe := range files {
 				// #984: by the path relative to the upload's source, as dvc
 				// export lays out its .dvc files.
-				localFile, err := manifest.DVCLocalPath(m.SourcePath, absLocal, fe.Path)
+				localFile, err := localCopy(fe.Path)
 				if err != nil {
 					return fmt.Errorf("dvc status: %w", err)
 				}
-				status := computeFileStatus(localFile, fe.ContentHash)
+				status := computeFileStatus(cmd.ErrOrStderr(), absLocal, localFile, fe.ContentHash)
 				rel, rerr := filepath.Rel(absLocal, localFile)
 				if rerr != nil {
 					rel = localFile
@@ -178,9 +183,10 @@ func newDVCStatusCmd() *cobra.Command {
 // newDVCExportCmd returns the 'dvc export' subcommand.
 func newDVCExportCmd() *cobra.Command {
 	var (
-		region    string
-		outputDir string
-		force     bool
+		region     string
+		outputDir  string
+		force      bool
+		allowMixed bool // #1735 review
 	)
 
 	cmd := &cobra.Command{
@@ -198,9 +204,16 @@ func newDVCExportCmd() *cobra.Command {
 				out = "dvc-files"
 			}
 
-			m, err := loadManifestFromS3URL(ctx, args[0], region)
+			m, mr, err := loadManifestFromS3URL(ctx, args[0], region, cmd.ErrOrStderr())
 			if err != nil {
 				return err
+			}
+			// #1735 review: as download refuses them, the .dvc files of a
+			// version's files outside its source root, which may be copies
+			// a newer version replaced.
+			if sel := manifest.OutsideSourceRoot(m); sel.Files > 0 && !allowMixed {
+				return mr.outsideRefusal("export", m.UploadID, "its files", sel,
+					"re-run with --allow-mixed-roots to write .dvc files for them anyway")
 			}
 
 			skipped := 0
@@ -224,6 +237,9 @@ func newDVCExportCmd() *cobra.Command {
 	_ = cmd.Flags().MarkDeprecated("cache-dir", dvcCacheDirDeprecation)
 	cmd.Flags().StringVar(&outputDir, "output-dir", "", "Directory to write .dvc files (default: dvc-files)")
 	cmd.Flags().BoolVar(&force, "force", false, "Replace existing .dvc files (by default they are kept)")
+	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
+		"Write .dvc files for a version whose files aren't all under its source root (a chain uploaded from different "+
+			"directories, or one a prune compacted): a file a newer version replaced gets one too, at its whole path")
 	return cmd
 }
 
@@ -240,28 +256,31 @@ const dvcCacheDirDeprecation = "it has no effect: the .dvc files don't use the D
 
 // loadManifestFromS3URL parses an s3://bucket/prefix/uploads/<id> URL, creates
 // an S3 client, and loads the version's effective manifest: for an incremental
-// version, the whole dataset rather than its delta (#975). Quiet, since the dvc
-// commands can print JSON on stdout.
-func loadManifestFromS3URL(ctx context.Context, s3URL, region string) (*manifest.Manifest, error) {
+// version, the whole dataset rather than its delta (#975). It prints nothing on
+// stdout, since the dvc commands can print JSON there. When the dataset's
+// files don't share one source root it says so on warn, as restore does, and
+// returns how (#1735 review).
+func loadManifestFromS3URL(ctx context.Context, s3URL, region string, warn io.Writer) (*manifest.Manifest, mixedRoots, error) {
 	// #1238: the upload's URL, parsed as info parses it.
 	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
 	if err != nil {
-		return nil, err
+		return nil, mixedRoots{}, err
 	}
 
 	cfg, err := loadAWSConfig(ctx, region, bucket)
 	if err != nil {
-		return nil, fmt.Errorf("load AWS config: %w", err)
+		return nil, mixedRoots{}, fmt.Errorf("load AWS config: %w", err)
 	}
 	s3Client := newS3Client(cfg)
 	kmsClient := newKMSClient(cfg, s3Client, bucket)
 
 	// Decryption-aware: handles --encrypt-manifest uploads (#479).
-	m, _, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
+	m, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 	if err != nil {
-		return nil, err
+		return nil, mixedRoots{}, err
 	}
-	return m, nil
+	_, _ = fmt.Fprint(warn, es.mixedRoots.warning(uploadID))
+	return m, es.mixedRoots, nil
 }
 
 // filterByStage returns only files whose DVCMetadata.Stage matches stage.
@@ -275,22 +294,45 @@ func filterByStage(files []manifest.FileEntry, stage string) []manifest.FileEntr
 	return out
 }
 
-// computeFileStatus returns "unchanged", "modified", "missing", or "cannot
-// compare (no checksum)" for the local file at localPath compared to the
-// manifest's ContentHash.
-func computeFileStatus(localPath, contentHash string) string {
-	if _, err := os.Stat(localPath); err != nil {
-		return "missing"
+// Statuses computeFileStatus returns for a file it can't compare (#1821).
+const (
+	statusNotRegular = "cannot compare (not a regular file)"
+	statusUnreadable = "cannot compare (unreadable)"
+)
+
+// computeFileStatus returns "unchanged", "modified", "missing", "cannot
+// compare (no checksum)", statusNotRegular or statusUnreadable for the local
+// file at localPath, below root, compared to the manifest's ContentHash.
+//
+// #1821: the file is opened as an upload opens a source file
+// (pipeline.OpenSourceFile), following no link below root and refusing a
+// FIFO, socket or device without opening it. It was hashed by path, so a
+// FIFO hung the command, and a link to a device such as /dev/zero (which a
+// git checkout can hold) was read without end. A file that can't be read
+// was reported missing; why is said on w.
+func computeFileStatus(w io.Writer, root, localPath, contentHash string) string {
+	f, err := pipeline.OpenSourceFile(root, localPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "missing"
+		}
+		_, _ = fmt.Fprintf(w, "warning: dvc status: %v\n", err)
+		if fi, lerr := os.Lstat(localPath); lerr == nil && !fi.Mode().IsRegular() {
+			return statusNotRegular
+		}
+		return statusUnreadable
 	}
+	defer func() { _ = f.Close() }()
 	if contentHash == "" {
 		// #984: no MD5 in the manifest (--no-file-checksums, or an upload from
 		// before #987), so there is nothing to compare with. Presence alone
 		// isn't "unchanged".
 		return "cannot compare (no checksum)"
 	}
-	h, err := manifest.ComputeContentHash(localPath)
+	h, err := manifest.ContentHashOf(f)
 	if err != nil {
-		return "missing"
+		_, _ = fmt.Fprintf(w, "warning: dvc status: read %s: %v\n", localPath, err)
+		return statusUnreadable
 	}
 	if h == contentHash {
 		return "unchanged"

@@ -22,6 +22,22 @@ duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
 days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
+When --execute fails before the updated manifest is stored, it deletes the
+new chunks it wrote, and the previous manifest stays as it was. So does an
+interrupt while it writes chunks. Each run's new chunks have keys of their own,
+so its cleanup can't delete another run's, and a retry writes new ones. When
+the manifest's write fails but S3 may still store it (no answer, a timeout, or
+a 5xx), or the manifest can't be read back, the new chunks are kept. A new
+chunk it keeps, or can't delete, is named in the error: once the upload's
+manifest doesn't name it, delete it.
+
+--execute stores the updated manifest only if it is still the one the run
+read (an S3 conditional write), so of two overlapping runs on one upload only
+the first to store its manifest succeeds. The other finds the manifest
+changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
+manifest as the first run stored it, and exits 1, saying another balance
+changed the manifest and to run balance again.
+
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4

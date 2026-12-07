@@ -73,7 +73,19 @@ each upload's cost (see above), **net** of your
 recorded after each upload. That is the size of the files before compression,
 for a chunked upload and a direct upload alike; a chunked upload adds any
 archive padding to it. The check before an upload counts the source's size, the
-same measure. Alerts by default at 75% of the limit.
+same measure. That check, like `cargoship estimate`, can only count each file
+at the size the scan found; the volume recorded, and the `Total Size` line of
+the upload's summary, are the bytes read, so a file that changed size between
+the scan and its read is recorded at the size it was read (since v0.52.0,
+[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). `cargoship resume
+list` still shows the scan's sizes. With `--enable-dedup`, a file whose content
+another file has is stored once and recorded once. The `--json` result's
+`bytes` is the manifest's total, which counts every file, duplicates included.
+Since v0.52.0 a resumed upload records what the same upload, uninterrupted,
+records; before, it recorded the manifest's total, so a resumed
+`--enable-dedup` upload counted its duplicates
+([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)). Alerts by
+default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`
@@ -180,7 +192,7 @@ If an upload proceeds past a limit you thought you set, confirm that the
 ## Setting and adjusting budgets
 
 ```bash
-cargoship budget set <project-id> [flags]
+cargoship budget set [project-id] [flags]   # a project ID, or --global for the org-wide budget
 ```
 
 | Flag | Meaning | Default |
@@ -189,6 +201,8 @@ cargoship budget set <project-id> [flags]
 | `--volume` | Max volume quota in GB (0 = unlimited) | 0 |
 | `--cost-alert` | Cost alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.8 |
 | `--volume-alert` | Volume alert threshold, 0.0–1.0 (0 = no threshold alert) | 0.75 |
+| `--period` | The budget's window: `monthly`, `quarterly`, `yearly` (or `annual`), `fixed` or `lifetime` ([Budget windows](#budget-windows)) | `monthly` for a new budget |
+| `--start`, `--end` | A `fixed` window's first and last days, `YYYY-MM-DD` (UTC), both counted | none |
 
 Only the flags you pass change. On an existing budget, every limit and threshold
 you leave out keeps its value; the defaults apply to a new budget. To remove a
@@ -221,10 +235,113 @@ One exception, which no command creates: a project's cost alert threshold of 0
 takes the `alert_threshold` of a budget period that applies to the project, if
 there is one. That is a `budget_period` stored with the project's budget, or the
 active `cost_control.budget_periods` entry of a program that configures
-CargoShip's Go library with one. `budget set` writes no budget period, and
+CargoShip's Go library with one. The `budget_period` that `budget set --period`
+writes (the budget's [window](#budget-windows)) has an `alert_threshold` of 0,
+and a window's change keeps the threshold of a period stored by hand.
 `cargoship` reads no budget periods from the config file, so for a budget you
 set with `--cost-alert 0` there is no cost threshold alert. The volume threshold
 has no such fallback.
+
+### Budget windows
+
+Since v0.52.0 a budget has a window: the span of time its cost is counted
+over, from the [accrual ledger](#the-accrual-ledger)
+([#1474](https://github.com/scttfrdmn/cargoship/issues/1474)). **Windows aren't
+enforced yet.** Until a later release, every limit is checked as before, on the
+spend recorded since the project's first record, cumulative. `budget set`,
+`budget status` and `budget list` say so beside each window.
+
+| `--period` | Window |
+|---|---|
+| `monthly` | The calendar month that holds now. A new budget gets this. |
+| `quarterly` | The calendar quarter that holds now: from January, April, July or October 1 to the end of its third month. |
+| `yearly` (or `annual`) | The calendar year that holds now. |
+| `fixed`, with `--start` and `--end` | The days from `--start` to `--end`, both counted, such as a grant's period. |
+| `lifetime` | Everything recorded, open-ended. |
+
+Every bound is a UTC midnight: a month runs from 00:00 UTC on its first day
+to 00:00 UTC on the next month's. The window that holds now is picked on the
+store's clock (S3's `Date` for an S3 store), so every machine picks the same
+one at a boundary. A window counts cost; the volume quota counts everything
+recorded, as before.
+
+Without `--period`, a budget that exists keeps its window, and only a new
+budget gets `monthly`. A budget set before v0.52.0 has no window, which is
+lifetime: it counts everything accrued since its first record, and stays
+lifetime until you pass `--period`. Nothing is migrated or written for it, and
+`budget status` and `budget list` say so on each of its lines: "lifetime, since
+2026-03-04 (UTC); `budget set P --period monthly` to cap a month".
+
+```bash
+# A cost budget per calendar quarter
+cargoship budget set genomics-2026 --cost 3000 --period quarterly
+
+# A grant's budget, for its fixed period
+cargoship budget set clinical-2026 --cost 50000 --period fixed --start 2026-07-01 --end 2027-06-30
+
+# Cap everything recorded, open-ended
+cargoship budget set clinical-2026 --period lifetime
+```
+
+`budget set` prints the window it applied:
+
+```
+   Window:           $50000.00 for 2026-07-01 to 2027-06-30 inclusive (UTC)
+                     (not enforced yet: this budget caps recorded spend since 2026-03-04, as before)
+```
+
+These are usage errors (exit 2), and nothing is written: a `--period` it
+doesn't know; `daily`, `weekly`, `fiscal_year` and `grant`, which a stored
+budget can hold but this release doesn't support; `custom`, which is how a
+fixed window is stored; `--start` or `--end` without `--period fixed`; `fixed`
+without both; a date that isn't `YYYY-MM-DD`; and a `--start` after `--end`.
+Both days are counted, so `--start 2027-06-30 --end 2027-06-30` is a one-day
+window.
+
+A project's window is kept in its budget, as `budget_period`, in the store's
+file or the project's S3 object: a field every release since v0.14.0 keeps as
+it read it when it uploads, trims or sets another project's budget. Its
+`alert_threshold` is 0, so no release's threshold fallback changes. Its
+`max_budget` is the budget's cost limit (0 for none), and every `budget set`
+of the project keeps it in step. A release before v0.47.0 projects a
+project's spend against that figure, not the budget's own, so its
+`budget status` and `fleet monitor` project the budget as one it created
+itself; with a 0 there, they reported "WILL EXCEED" for any spend. A release
+from v0.47.0 that changes the project's cost limit leaves the window's
+`max_budget` as it was until this release next sets the budget, so a release
+before v0.47.0 reading the store meanwhile projects against the old limit.
+A release before v0.47.0 rebuilds a budget it sets from its flags, so its
+`budget set` of the project drops the window, which is then lifetime.
+`--period lifetime` stores no period, since none says lifetime to a release
+before v0.52.0, so it drops a hand-stored period's `grant_name` and
+`alert_threshold`, and `budget set` names what it dropped. The
+global budget's window is the accrual ledger's `global_period`, in
+`accrual/v1/meta.json`, or at the top of a local store's `budgets.accrual.json`;
+one with no global budget is ignored, and a new global budget replaces it. A
+stored period this release doesn't support (a hand edit, or a later release's)
+counts as lifetime, which counts the most, and is kept as found; the status
+says why.
+
+`budget set --global` writes the global budget's limits first and then its
+window. When the window can't be written, the command exits 1. It says which
+limits were saved, which window wasn't and the window the budget has
+meanwhile, and gives the command that retries, with the same arguments:
+
+```
+Error: the global budget's limits were saved (cost $10000.00, unlimited volume), but its window, monthly, wasn't: … Until it is, the global budget's window is lifetime. Retry with: cargoship budget set --global --period monthly --cost 10000
+```
+
+With `--period` and an accrual ledger cargoship can't use (the three cases in
+[The accrual ledger](#the-accrual-ledger)), `budget set --global` exits 1
+before it writes anything. A new global budget without `--period` on such a
+ledger is saved, and its window shows as unknown until the ledger can be read.
+
+What a window has accrued is the accrual ledger's cost in it: from its start
+to now, or to its end for a fixed window that has ended, which is its final
+total; nothing for one that hasn't started; and for a lifetime window,
+everything since the first record. It books storage for each month it is
+kept, where the recorded spend counts one month per upload, so for data kept
+longer than a month it is the higher figure.
 
 For such a program, a budget period's volume quota (`max_volume_gb`) alerts as
 a project's does: past its `volume_alert_threshold` (0 is no threshold alert),
@@ -242,6 +359,7 @@ cargoship budget status genomics-2026
 Budget Status for Project: genomics-2026
 
 History: since 2026-10-12 (50 days). Budgets are cumulative and never reset.
+Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far (not enforced yet: this budget caps recorded spend since 2026-10-12, as before)
 
 === Cost Budget ===
   Maximum Budget:    $5000.00
@@ -292,10 +410,23 @@ the savings (`list_cost`, `net_cost`, `savings`). `projected_eop_spend` and
 `projected_eop_volume` are the totals `projection_days` (30) from today, and
 `target_daily_rate` is the daily spend that would reach the budget at that point.
 
+The **Window** line is the budget's [window](#budget-windows) and what the
+accrual ledger accrued in it so far, which isn't enforced yet. In the JSON,
+`window` has its `type` (`monthly`, `quarterly`, `yearly`, `fixed` or
+`lifetime`), its first and last days, `start` and `end` (`YYYY-MM-DD`, the end
+counted: `end_inclusive`), `timezone` (`UTC`), and `enforced`, `false` until
+windows are enforced. A lifetime window's `start` is its first record's day,
+and it has no `end`. `unsupported` says why a stored period counts as
+lifetime, and `unavailable` why the accrual ledger can't give the window's
+total. `window_accrued` is that total (`list_cost`, `net_cost`, `savings`),
+absent when the ledger can't be read; the global budget's window is then
+`unknown`, since the ledger holds it. `budget status --global` has the same
+line and fields.
+
 ## Listing and removing
 
 ```bash
-# List every configured project budget
+# List every configured project budget, with its window
 cargoship budget list
 
 # Remove a project's budget — it falls back to global limits
@@ -366,7 +497,9 @@ S3 store.
 If the store exists but can't be parsed, for example after a hand edit or a disk
 error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail with
 an error that names the file, and no cargoship command overwrites it. Repair the
-JSON, or move the file aside to start over with no budgets.
+JSON, or move the file aside to start over with no budgets. Move its
+[accrual ledger](#the-accrual-ledger) (`budgets.accrual.json` beside it) aside
+with it, or the ledger keeps the spend the old file recorded.
 
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project
@@ -396,6 +529,319 @@ What each one checks, and records once it has stored its data:
 
 Without `--project`, only the global ceiling applies. Each of these takes
 `--ignore-budget` to skip the check.
+
+### The accrual ledger
+
+Since v0.52.0, cargoship also keeps an accrual ledger beside the store's
+records ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). It holds
+one entry for each recorded upload in each storage class, with the size stored
+and the rate it was priced at, so that storage can be costed by the day it
+accrues rather than once when the upload is recorded. Budgets are still
+enforced on the records, as before. The ledger is kept so that a later release
+can enforce on accrued cost with the history in place.
+
+| Store | The accrual ledger |
+|---|---|
+| a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+
+No cargoship before v0.52.0 reads or writes these, and the store's own files
+keep the format they have always had, so a machine that hasn't been updated
+yet keeps working on a shared store. A record written by such a machine, or
+before the update, gets its entry once, when an updated machine next saves
+the ledger: with an upload, or another recorded operation. That save may ask
+the AWS Price List for the record's prices, as the upload already does for
+its own. A command that only reads the store, such as `budget status` or
+`cost project`, asks it nothing for the ledger.
+
+The entry's monthly prices are the storage rate and, where the class has
+them, the archive classes' per-object overhead and Intelligent-Tiering's
+monitoring fee. The entry books them every month for as long as it is
+stored, and they are priced in the first of these ways that applies:
+
+- **The AWS Price List prices the record's region and class.** The monthly
+  prices are the Price List's, as an upload's own entry is priced
+  (`use_aws_pricing_api`, and `pricing:GetProducts` for the credentials), so
+  they are exact. Nothing else changes them. The monitoring fee is
+  cargoship's built-in table's, as it is for an upload.
+- **It doesn't, and the record is outside `us-east-1`** (or names no region).
+  The built-in table holds only `us-east-1`'s prices. So when the record cost
+  more than the table prices a month of its storage and its upload
+  requests, every price is raised by as much as the record was dearer. This
+  usually errs high: nothing tells how much of the difference was the
+  region's prices and how much was requests for more objects than the table
+  assumes. At the default chunk size that is about the region's premium; a
+  small `--chunk-size-mb` makes many objects, and raises it further.
+  Where the ledger holds entries of the same region and class that an
+  upload priced from the Price List, the storage prices are raised to
+  theirs if that is more, up to a ceiling for the class: the highest
+  premium over `us-east-1` that any region charged for it on 2026-12-07 (UTC),
+  ×1.1 for headroom, then rounded up to two decimals.
+
+  | Class | Ceiling (× the table's) |
+  |---|---|
+  | `STANDARD`, `INTELLIGENT_TIERING` | 1.94 |
+  | `STANDARD_IA`, `ONEZONE_IA` | 1.95 |
+  | `GLACIER_IR` | 2.29 |
+  | `GLACIER` | 2.34 |
+  | `DEEP_ARCHIVE` | 3.56 |
+  | `REDUCED_REDUNDANCY` | 1.50 |
+  | `EXPRESS_ONEZONE` | 1.94 (19 regions; `sa-east-1`, 0.194 against 0.11: ×1.7636, ×1.1 = 1.94) |
+
+  A record of a class cargoship doesn't upload to (`REDUCED_REDUNDANCY`,
+  `EXPRESS_ONEZONE`, or one it doesn't know) is priced as its own class
+  where the table has that class's price, and otherwise at the table's
+  highest. Its evidence is `STANDARD`'s, so its ceiling is the lower of its
+  class's and `STANDARD`'s.
+
+  So a record that cost little more than the table prices it (large
+  objects, or a machine that priced it from the table because it couldn't
+  reach the Price List either) still gets its region's price. With no such
+  entry, it keeps the table's prices, which can be below the region's. A
+  region added later, or a price raised later, can exceed its class's
+  ceiling, and its records are then priced below their region's price by
+  the difference.
+- **It doesn't, and the record is in `us-east-1`.** The monthly prices are
+  the table's, erring high where the table can't price the class exactly.
+  The ledger's own entries can raise them, no further than 1.10 times the
+  table's, since the table holds `us-east-1`'s prices: evidence above that
+  is a price raised since the table was verified, or an entry priced wrongly.
+  Nor further than the record's own cost over the table's, so a record that
+  cost what the table prices it keeps the table's prices.
+
+In every case the entry's first calendar month costs at least what the
+record cost, at list prices: what the monthly prices and the requests don't
+reach is booked once, at the upload, as requests, so no later month books it
+again.
+
+When the save can't get an answer from the Price List, what happens depends
+on why. Either way the entry is stored, so the ledger counts the record even
+if an older release later trims or wipes it, and the save warns once. After
+a failure that every other lookup would meet too (no answer, or refused
+credentials) it asks nothing more for 15 minutes; a query the Price List
+rejects stops only that lookup.
+
+| The Price List | The record's entry |
+|---|---|
+| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. One exception: an entry deleted in full, and settled into its project's history, before then is no longer in the ledger, and keeps its provisional prices. A cancelled command still takes a price the Price List gave earlier in the same run. |
+| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
+
+When the upload's own entry, which failed to save, later takes over
+another machine's adoption of its record, whichever row priced the
+adoption, the upload's prices replace the adoption's from the record's
+time, the months already settled included, unless the adoption was deleted
+in full and settled first.
+
+The warning says which: "couldn't be reached" (no response), "throttled or
+failed the request", "credentials were expired or not recognized", "refused
+the request", "has no S3 prices for" the region, "doesn't list this price",
+or "rejected the request".
+
+Records already folded into a carried-forward total become one entry for their
+project, priced as `STANDARD`. The totals keep no region, so, as for a record
+outside `us-east-1`, every price is raised to what the records cost, if that
+was more.
+
+A record that leaves the store keeps its entry. One folded into a
+carried-forward total isn't counted a second time, and one that a release
+before v0.47.0 dropped (those releases keep no total) still counts. Records
+can come back, when a v0.14.0 machine saves a copy of the store it read
+before another machine trimmed it, or when a backup of the store is restored.
+A record that comes back keeps its one entry, and once an updated machine has
+seen it back, leaving again doesn't count it again. Two cases can count such
+a record twice, erring high: a record that had no entry of its own (a
+carried-forward entry stood for it) is given one when it comes back, and a
+record that comes back and leaves again with no updated machine seeing it in
+between can be counted again by a carried-forward entry. Carried-forward
+totals can shrink while their oldest record stays the same (the same
+causes). That is taken as a rollback, not a new start: the records they
+carried stay counted, once, and each record trimmed into them since is
+counted once, by its own entry or, with none, by a carried-forward entry.
+That needs an updated machine to save once between the restore and the
+trims that follow it. With no such save, a record with no entry of its own
+that is trimmed in that time can be lost, erring low. Only totals that start
+again, from nothing or from a later record, are counted afresh.
+
+Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
+on the ledger's objects as well as on the store's. A policy scoped to
+`global.json` and `projects/*` is not enough:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject"],
+  "Resource": [
+    "arn:aws:s3:::research-data/budgets/global.json",
+    "arn:aws:s3:::research-data/budgets/projects/*",
+    "arn:aws:s3:::research-data/budgets/accrual/*"
+  ]
+}
+```
+
+While budgets are enforced on the records, a ledger cargoship can't use stops
+nothing. Every command that loads the store warns, naming the object, and goes
+on with the records:
+
+- **Access denied.** The warning names the object, the permission, and the
+  `accrual/*` resource the policy needs. The ledger isn't written, and its
+  entries are made once the policy allows it.
+- **A newer cargoship wrote it.** This one doesn't read it and never writes it,
+  and keeps budgets on its own records.
+- **It doesn't parse, or holds a value no cargoship writes**, such as a negative
+  size. It is never overwritten, so it is kept for diagnosis. Repair it, or move
+  it aside (the local file, or the S3 objects under `accrual/`) to start the
+  ledger again: the next save makes an entry for each of the store's records.
+
+::: warning Fix these before budgets move to the ledger
+Once a release enforces budgets on the accrual ledger, the budget-checked
+commands will refuse in these three cases instead of warning, as they refuse a
+store they can't load. Grant the `accrual/*` permissions now.
+:::
+
+### Reconciling the ledger with S3
+
+The ledger knows what cargoship recorded. Data deleted outside cargoship, moved
+to another class by a lifecycle rule, or stored at a size the record didn't
+measure isn't in it until `cargoship budget reconcile` checks it against an S3
+listing ([#1477](https://github.com/scttfrdmn/cargoship/issues/1477)):
+
+```bash
+# What would change: a dry run, which writes nothing
+cargoship budget reconcile project1
+
+# Write it
+cargoship budget reconcile project1 --apply
+
+# The plan as JSON, with a code for each change
+cargoship budget reconcile --json
+```
+
+It lists `<prefix>/uploads/` under the location of each open entry, and sums
+each upload's data objects by storage class. Every object under
+`uploads/<id>/` is data except cargoship's manifests, partial manifests
+(`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
+covers a chunked upload's `shard-N/` chunks and a direct upload's files,
+wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
+and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
+finds is written as closes and new entries dated at the snapshot, the store's
+time when the listing began. Nothing already in the ledger is rewritten.
+Without `--apply` it only says what it would write; with it, it says exactly
+what it wrote.
+
+Locations are compared in one form, `s3://bucket/prefix` with no slash at
+either end of the prefix, so `s3://b/p/` and `s3://b/p` are the same location.
+The output quotes every location, bucket, upload ID and project it names, so a
+character that changes how a line reads, such as a bidi override or a
+zero-width space, shows as an escape.
+
+| Code | What it found | What it writes |
+|---|---|---|
+| `gone` | none of the upload's objects is stored | a close of its entry at the snapshot |
+| `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
+| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
+| `located` | an entry with no location was found under a `--location` by its upload ID | the location, so later runs check it unasked |
+| `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
+
+**A close dates the deletion at the snapshot, so it errs high.** The data left
+at some time between when the ledger last saw it (its upload, or the last
+correction of its size, which the output gives) and the snapshot. Its storage
+is counted to the snapshot. Before the class's minimum storage duration it
+makes no difference, since the rest of the minimum is charged either way.
+After it, the overcount is the storage from when the data left to the
+snapshot.
+
+An entry it opens is priced at today's prices: the AWS Price List's where it
+answers, otherwise the built-in table's, which the output warns of, with the
+table's date. It books no requests, since the data wasn't uploaded then. Its
+class's minimum counts from the snapshot, later than S3 counts it, so an
+early deletion of it can be charged more than S3 charges, or when S3 charges
+none (errs high).
+
+**It leaves an entry as it is when it can't tell.** Each such entry is listed
+with its code and the reason:
+
+- `bucket_not_found`: S3 answered that the bucket doesn't exist. A wrong
+  endpoint, or an S3-compatible endpoint, can answer that for a bucket that
+  does exist, and closing every entry in it would undercount spend. So nothing
+  is closed until `--bucket-gone BUCKET` confirms it. The entries are listed
+  under their bucket, and the command exits 1 while any are left.
+- `recent`: the upload was recorded, or an entry of it closed, within
+  `--min-age` (15 minutes) of the snapshot. Another machine's clock can be
+  behind the store's, and the listing may have missed what it was storing.
+  The next run judges it.
+- `manifest_only`: its manifest is stored, but nothing else is under
+  `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
+  `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
+  still there.
+- `not_found`, `ambiguous`: an entry with no location isn't under any
+  `--location` given, or is under more than one. It is never closed for
+  that, since it may be stored anywhere.
+- `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
+  upload can't be matched to one entry, or its location can't be listed.
+
+Any other listing failure, such as access denied, stops the reconcile before
+it writes anything.
+
+**Entries with no location.** Entries adopted from an older release's records,
+and entries recorded before uploads recorded their location, have none.
+`--location s3://bucket/prefix` lists that location too, and matches those
+entries to it by their upload ID:
+
+```bash
+cargoship budget reconcile project1 --location s3://research-data/backups --apply
+```
+
+**Untracked data.** An upload under a listed location that no open entry
+stands for is reported as untracked. `--adopt` opens entries for it in the
+project named, from the snapshot, once it has a final manifest and was stored
+before `--min-age`:
+
+```bash
+cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
+```
+
+**Where it errs, and which way:**
+
+- **A versioned bucket errs low.** A delete there leaves a delete marker, and
+  the objects' noncurrent versions are still stored and billed until a
+  lifecycle rule expires them. Reconcile lists current objects only, so it
+  closes the upload as `gone`, and the ledger then undercounts what S3 bills
+  for those versions. Expire noncurrent versions with a lifecycle rule, or
+  budget for them separately.
+- **An S3-compatible endpoint that doesn't report storage classes errs
+  high.** One that lists every object as STANDARD, or with no class, makes
+  an entry in GLACIER, DEEP_ARCHIVE or another class look moved:
+  `class_closed` books the rest of its minimum storage duration, and
+  `class_opened` opens a STANDARD entry. Run reconcile against such an
+  endpoint only for entries in STANDARD.
+- **An object that isn't CargoShip's, under `uploads/<id>/`, errs high.**
+  Everything there except CargoShip's control objects is counted as the
+  upload's data. That includes an object you stored there yourself, and a
+  directory marker a console or a tool such as rclone created (`shard-0/`).
+  A marker is 0 bytes, but it counts as one of the upload's objects. A class
+  billed per object (a minimum object size, an archive's overhead per
+  object, Intelligent-Tiering's monitoring fee) then prices the entry on one
+  object more, and a raw-basis entry's correction counts it.
+- **A file named like a control object errs low.** A direct upload from
+  v0.31.0 to v0.43.x whose source root held a file named `manifest.json`,
+  `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
+  upload's root. Reconcile takes it for a control object, so that file's
+  size isn't counted.
+- It doesn't see incomplete multipart uploads.
+
+It doesn't re-price an entry whose data didn't change
+([#1883](https://github.com/scttfrdmn/cargoship/issues/1883)).
+
+Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
+the store's `accrual/*` permissions above:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::research-data"
+}
+```
 
 ## Common patterns
 

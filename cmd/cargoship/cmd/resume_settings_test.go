@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -122,6 +123,7 @@ var notResumed = map[string]string{
 	"EnableAutoDirectUpload": "routing", "DirectUploadThresholdMB": "routing", "DirectUploadMaxFiles": "routing",
 	"DirectUploadAvgSizeMB": "routing", "DirectUploadWorkers": "routing",
 	"transferModeKept": "routing: unexported, set by KeepTransferMode from the recorded mode (#1359)",
+	"directKept":       "routing: unexported, set by KeepDirectUpload for an incremental; a resume keeps the recorded mode (#1798)",
 	"DVCPipelineData":  "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
 }
 
@@ -139,7 +141,7 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		IncludeOnlyFiles: []string{"/data/a"}, ExcludePatterns: []string{"#recycle"},
 		SyncType: "incremental", PreviousUploadID: "20251231-prev", DeletedPaths: []string{"/data/gone"},
 		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"},
-		TierChunkingStrategy: "tier-aware", TagChunks: true,
+		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
 		TierSelector: &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
 			HotDays: 5, ColdDays: 50, ArchiveDays: 500, MaxTier: types.StorageClassGlacier, FallbackToMtime: true},
 	}
@@ -147,6 +149,14 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 	st, err := resume.LoadState(orig.UploadID)
 	require.NoError(t, err)
 	got := newResumePipelineConfig(st, &s3.Client{}, nil)
+	// #1835 review: the rebuilt selector applies the access times the first
+	// run recorded only to a file not modified since that run started, which
+	// the first run's own selector has no need of.
+	require.NotNil(t, got.TierSelector)
+	require.False(t, st.StartTime.IsZero())
+	assert.True(t, got.TierSelector.RecordedSince.Equal(st.StartTime),
+		"the resume bounds the recorded access times by the first run's start")
+	got.TierSelector.RecordedSince = time.Time{}
 
 	ov, gv := reflect.ValueOf(orig).Elem(), reflect.ValueOf(got).Elem()
 	compared := 0

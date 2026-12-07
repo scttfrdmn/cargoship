@@ -192,6 +192,10 @@ func ReadFileSettings(path string) (*FileSettings, error) {
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return s, fmt.Errorf("%s is not a YAML mapping", path)
 	}
+	// Keys are read whatever their case, as viper reads them (#1614).
+	if err := foldKeyCase(doc.Content[0]); err != nil {
+		return s, fmt.Errorf("%s: %w", path, err)
+	}
 
 	// One Reader for the walk and the contract-pricing reader: each mapping is
 	// read once, and all they read counts against one budget (#1644).
@@ -468,11 +472,8 @@ func readSection(key string) bool {
 // isReadKey reports whether key is read: a read key, a key under a read
 // section, or an empty section that holds read keys (a bare "aws:").
 func isReadKey(key string) bool {
-	// #1651: the magika section is read through viper, which folds case, so
-	// Magika.Enabled is read. Every other key is read exact-case.
-	if k := strings.ToLower(key); k == "magika" || strings.HasPrefix(k, "magika.") {
-		key = k
-	}
+	// Key case was folded as the file was read (foldKeyCase), as viper folds
+	// it, so Magika.Enabled is magika.enabled here (#1651, #1614).
 	for _, r := range readKeys {
 		if key == r || strings.HasPrefix(key, r+".") || strings.HasPrefix(r, key+".") {
 			return true

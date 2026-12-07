@@ -28,7 +28,10 @@ chunk is stored and then **every 30 seconds**:
 **Ctrl-C (`SIGINT`) or `SIGTERM`** stops the upload cleanly: it saves both
 checkpoints as they are at that moment, keeps the chunks already stored, and exits
 `130` (`SIGINT`) or `143` (`SIGTERM`) with a message naming `--resume`. A second
-Ctrl-C ends it at once. Before v0.47.0 the first checkpoint waited for the first
+Ctrl-C ends it at once. Saving can take up to 60 seconds: a save of the partial
+manifest in flight at the signal finishes first, then the upload saves its own,
+each bounded at 30 seconds. Under a supervisor that kills after a grace period,
+allow at least that ([Docker](/start/install#docker)). Before v0.47.0 the first checkpoint waited for the first
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
 
@@ -37,6 +40,13 @@ too: the checkpoints are kept and `--resume` writes the manifest. If the manifes
 was stored before the signal, the upload is complete. Before v0.51.0 such a signal
 ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
+
+Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
+upload does. It saves the partial manifest, keeps the upload's local resume state,
+exits `130` or `143`, and names the command that continues it. A resume that
+fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
+a signal killed it mid-run, and a failure said only `resume did not complete
+successfully`.
 
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
@@ -48,7 +58,12 @@ Run the **same** `cargoship upload` command again (same source, same destination
 What happens next depends on where it runs:
 
 - **In a terminal**, CargoShip shows the interrupted upload and asks
-  `Resume this upload? [Y/n]`.
+  `Resume this upload? [Y/n]`. A "no" starts a new upload, whatever the
+  command's flags. After a "yes", the flags are checked against what the
+  resume keeps (see [What a resume keeps](#what-a-resume-keeps)). If they
+  can't resume it, it exits `2`, and since v0.52.0 the message says that
+  answering no starts a new upload instead. With `--resume` there is no
+  prompt, and the flags are checked at once.
 - **In a script, cron job or CI** (no terminal on stdin), it doesn't ask and
   doesn't resume. It prints `Non-interactive terminal detected - skipping resume
   prompt and starting a fresh upload`, names `--resume`, and starts a **new**
@@ -120,15 +135,49 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
   for the state, remove the file under `~/.cargoship/state/`, or run without
   `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
-  it) exits `2` before any request.
+  it) exits `2` before any request. Since v0.52.0, `create upload` with
+  `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
+  before any request: they apply only to a resume, and the run was a new
+  upload under a new ID
+  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
+  `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
+  is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
+- **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
+  upload in the storage class it started with, as `cargoship resume` does,
+  whatever `--storage-class` or the config file defaults to now. An
+  `--auto-tier` upload resumes with `--auto-tier`, and tiers the rest by the
+  `--tier-hot-days`, `--tier-cold-days`, `--tier-archive-days`, `--tier-max`
+  and `--tier-strategy` it started with, not by the flags' defaults. These
+  exit `2`: a `--storage-class` that names another class, a `--tier-*` flag
+  with another value, `--auto-tier` added to an upload that started without
+  it, and `--auto-tier` left off one that started with it. Use
+  `--force-restart` to start a new upload instead. Before v0.52.0 the rest went
+  to the flag's default class, beside chunks stored in another, and an
+  `--auto-tier` resume tiered by the flags as given.
+
+  A config file whose `storage.default_storage_class` isn't a storage class
+  still stops `upload --resume` (exit `2`), though the resume doesn't use it.
+  Fix the file, pass the upload's own `--storage-class`, or resume it with
+  `cargoship resume <upload-id>`, which doesn't read that setting.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
+  Since v0.52.0 `create upload --resume` does too, from the upload's local state
+  ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
+  resumed with its own settings, so an interrupted `upload --incremental`
+  stored the whole tree, not its change set. Without the local state (another
+  host), an upload that is a version after its dataset's first exits `2`,
+  naming `cargoship resume <upload-id>` on the host that started it: only the
+  state records the files the version changes.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
   left to upload (`--ignore-budget` skips that). An interrupted upload records no
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
-  `create upload --resume`) records the whole upload, at the size its final
-  manifest gives. Before v0.51.0 it left out the chunks the resumed run skipped
-  as already stored. `cargoship resume` finishes an upload started with
+  `create upload --resume`) records the whole upload: the bytes of the files
+  its objects hold, each once. Before v0.51.0 it left out the chunks the
+  resumed run skipped as already stored. Before v0.52.0 it was the manifest's
+  total, which counts each file `--enable-dedup` stored once as a duplicate of
+  another; it is now what the same upload, uninterrupted, records
+  ([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)).
+  `cargoship resume` finishes an upload started with
   `--auto-tier` tiered, with the thresholds its saved state records. Since
   v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can
   reach, and records the cost per class, as `upload --auto-tier` does
@@ -176,7 +225,154 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--resume` refused the completed upload).
 
 A completed upload can't be resumed: CargoShip checks for its final manifest and
-refuses, because a resumed run would overwrite its chunks and manifest.
+refuses, because a resumed run would overwrite its chunks and manifest. Since
+v0.52.0 that check comes before the checks below. So a completed upload whose
+local state was left behind (the run stopped just after its manifest was
+stored) is refused as completed, and its state is kept. The checks below no
+longer judge it as an interrupted upload, and none of them tells you to delete
+it.
+
+An upload started with `--incremental` builds on another version, and its resume
+checks that version as the upload did. Since v0.52.0 that includes
+`cargoship resume <upload-id>` and `create upload --resume`, and all three
+resumes check it the same way
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625),
+[#1740](https://github.com/scttfrdmn/cargoship/issues/1740)):
+
+- **Compared with the version as the upload found it.** When it starts, the
+  upload saves a snapshot of that version (its manifest and data objects, by
+  ETag) beside its local state, and the resume compares the version with it.
+  An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
+  agent saves one too
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A cycle that
+  couldn't save it says so with its failure: an agent's heartbeat `last_error`
+  ends with "the snapshot of the version this cycle builds on (upload …)
+  couldn't be saved", and names the cycle's upload to resume
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A cycle that
+  completes leaves nothing to resume, so it doesn't say it. A state saved
+  before v0.52.0 has no snapshot, and neither has one whose upload or cycle
+  couldn't list the version or save the snapshot. The warning says which. For
+  a state saved since v0.52.0, it says the upload, or the cycle it names,
+  couldn't list the version or save the snapshot. A state saved before then
+  doesn't record which command started it. One that recorded
+  deleted files was a cycle's, so the warning names `cargoship sync` and a
+  ghostship cycle. One that recorded none may be an upload's too, so the
+  warning names all three: `upload --incremental`, `cargoship sync` and a
+  ghostship cycle
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read, or
+  that is of another version, counts as none. For those the resume takes a
+  snapshot when it starts, saves it for a resume after this one, and warns
+  that it can't see a rewrite made before then. A later resume that compares
+  with that snapshot repeats the warning. It still sees a version whose
+  manifest is gone, and any change after the resume starts. Since v0.52.0 it
+  also sees a version whose data objects a `cargoship delete` removed: it
+  checks the version's manifest in the destination against the objects it
+  lists, as `upload --incremental` does when it starts
+  ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)). A version
+  built on it would record files as stored that don't restore. If S3 or KMS
+  refuses to read the manifest, `upload --resume` checks the `--prev-manifest`
+  file it was given instead, as `upload --incremental` does; a refusal then
+  can't tell a rebalance from a delete, so it keeps the local state and
+  deletes nothing. `cargoship resume`, which takes no file, gets a warning
+  and no check. A refusal of a version missing its data keeps the local
+  state, and names two deletes, in order: first what the interrupted upload
+  stored, since a delete of the version is refused while that upload's
+  partial manifest names it; then, if a delete of the version was
+  interrupted, the version.
+- **Changed before the resume.** If the version was deleted, lost objects, or
+  was rewritten by `dataset prune`, the resume exits `1` without uploading
+  anything, and keeps the local state: no refusal before the resume writes
+  anything removes it. The interrupted upload can't be completed. Delete what
+  it stored with `cargoship delete`, and its local state with
+  `cargoship resume clean <upload-id>`, as the message says. Then upload again
+  with `cargoship upload --incremental`, passing the
+  dataset's current manifest as `--prev-manifest`. For a `cargoship sync`
+  cycle, run the same sync again instead, and for a `cargoship ghostship run`
+  agent's, let the agent run its next cycle: a cycle builds on the dataset's
+  current version and records the files the source no longer has, which an
+  upload doesn't, so a restore would bring them back. A state saved before
+  v0.52.0 doesn't record which command started it. One that recorded deleted
+  files was a cycle's, so the message names both cycles' ways on. One that
+  recorded none may be an upload's too, so the message names all three
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)).
+  `upload --resume` refused a deleted version sooner, as a `--prev-manifest`
+  missing from the destination, and exited `2`.
+- **Changed while the resume runs.** The new version isn't recorded. What the
+  upload stored is deleted, and so is its local state.
+- **Couldn't be checked.** If listing the version fails just before the
+  manifest is written (a `503 SlowDown`, a timeout), nothing shows it changed.
+  The version isn't recorded, but nothing is deleted and the local state is
+  kept: run the resume again.
+- **Its version number taken.** Another upload may have become the version
+  this one would be, or a later one, since it started. The resume would then
+  give the dataset two versions with one number, so it exits `2`. Delete what
+  the upload stored and its local state, and upload again, or run the cycle
+  again, as above. A full version of a dataset past its first, saved before
+  v0.52.0, was a cycle's: `sync --force` and a ghostship full re-upload saved
+  one, and no upload does, since an upload numbers a version only on the
+  version it builds on. Its message names both cycles' ways on
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). The check
+  runs before the resume uploads anything, which keeps the local state, and
+  again just before its manifest is written, which removes it. A version whose
+  dataset can't be determined
+  (a legacy chain with a missing ancestor) is taken as its own dataset's, as
+  numbering a new version takes it, and the resume names it in a warning. The
+  versions are read with KMS, so an encrypted version holds its number whether
+  or not the upload resumed is encrypted. Before the resume uploads anything:
+  - if listing the versions is denied, the resume exits `1` without uploading
+    anything, names the permission the check needs (`s3:ListBucket` on the
+    destination's `<prefix>/uploads/` and on the legacy `<prefix>//uploads/`,
+    where versions before v0.44.0 stored some manifests), and
+    keeps the local state: grant it, then run the resume again;
+  - if the listing fails otherwise (a `503 SlowDown`, a timeout), or some
+    versions can't be read, it warns and goes on.
+
+  Just before the manifest is written, the check runs again. A version that
+  holds the number, among those it reads, exits `2` as above. Otherwise, if
+  the listing fails, or a manifest stored since the resume started can't be
+  read, the version isn't recorded, nothing is deleted, and the local state
+  is kept, as under **Couldn't be checked**: run the resume again. A manifest
+  that couldn't be read before the resume started stays a warning, so one
+  broken manifest doesn't block every resume.
+
+- **Its version chain.** Once the checks above pass, the resume judges the
+  chain of versions the upload builds on as a restore reads it, as
+  `upload --incremental` judges its `--prev-manifest`'s. A chain a restore
+  would refuse, or one that doesn't resolve (an ancestor's manifest deleted),
+  exits `1` before the resume uploads anything, and the local state is kept:
+  fix the chain and resume again, or start a new full upload, as the message
+  says. A role that can't read the version's manifest gets a warning, and the
+  chain isn't judged.
+- **Its encryption.** The resume holds the upload's encryption, the one it
+  started with, to the version it builds on and to every version of the
+  dataset numbered at or after that one, which the upload would follow as the
+  newest, as `upload --incremental` does when it starts. A manifest under the
+  destination that can't be read counts as one of those, at the encryption
+  its HEAD shows. A plaintext upload on version 1, numbered 3 after an
+  encrypted version 2 (as v0.51.1 started one), exits `2` before the resume
+  uploads anything, and the local state is kept. Start a new upload with the
+  key, or a full one, as the message says. Before v0.52.0 only
+  `upload --resume` made this check.
+- **Its source root** (since v0.52.0,
+  [#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). The resume
+  checks the directory it uploads against the version it builds on, and that
+  version's chain, as `upload --incremental` checks its `--prev-manifest`
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). It applies the
+  `--allow-mixed-roots` the upload was run with, which its local state records.
+  So a version of another directory, or a chain that already has two roots,
+  exits `2` before the resume uploads anything, and the local state is kept,
+  when the upload was run without the flag. When it was run with it, the
+  resume warns and goes on. A state saved before v0.52.0 records no flag, so
+  that resume warns and goes on too, and so does a resume of a
+  `cargoship sync` or `cargoship ghostship run` cycle, which takes no
+  `--allow-mixed-roots`; the warning says which it is. `upload --resume --incremental` takes
+  `--allow-mixed-roots` itself as well. Before, the resumes didn't check the
+  root, and `upload --resume` checked it under its own flags only.
+
+Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
+version chained to one that was gone, or numbered as another version already
+was, and exited 0. Neither judged the chain. `upload --resume` took a new
+snapshot of the version, so it missed a change made before the resume.
 
 ## Managing saved states
 
@@ -218,6 +414,9 @@ cargoship resume clean --older-than 7d
 
 # Remove only fully completed uploads
 cargoship resume clean --completed
+
+# Remove one upload's state, whatever its age
+cargoship resume clean 20260721-a1b2c3d4
 ```
 
 - `--older-than` — age threshold as a Go duration (`24h`, `168h`) or in days (`7d`,
@@ -226,8 +425,23 @@ cargoship resume clean --completed
   age. A completed upload removes its own state, so this finds only a state that
   couldn't be removed then; the upload marks that state completed instead.
 
-Give one of the two. Since v0.51.0, `--completed` with `--older-than` is refused
-(exit `2`); `--older-than` used to be ignored with it.
+- an upload ID — remove that upload's state alone, and its parent snapshot,
+  whatever its age (since v0.52.0). A resume refused before it writes anything
+  keeps the state, and names this once what the upload stored is deleted.
+
+Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
+refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
+with either is refused too.
+
+Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
+(`<upload-id>.parent`) whose state is gone, as when the upload was killed before
+its first save. `--older-than` removes one older than its threshold, and
+`--completed` one older than a day. A newer one may be a running upload's, which
+saves its state only once its first chunk is stored. A `cargoship ghostship run`
+agent removes them too, since an agent doesn't run `resume clean`: at its first
+cycle and once a day after, every such snapshot more than a day old
+([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). It leaves resume
+states alone: an interrupted cycle's is kept for `cargoship resume`.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

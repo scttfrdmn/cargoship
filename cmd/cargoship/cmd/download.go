@@ -31,10 +31,11 @@ func NewDownloadCmd() *cobra.Command {
 
 		allowRelocated bool // #1426
 		trustPlaintext bool // #1581
+		allowMixed     bool // #1713 review
 	)
 
 	cmd := &cobra.Command{
-		Use:   "download S3_URL OUTPUT_DIR",
+		Use:   "download S3_URL [OUTPUT_DIR]",
 		Short: "Download and extract files from a CargoShip upload",
 		Long: `Download and selectively extract files from a CargoShip upload using the manifest.
 
@@ -57,6 +58,14 @@ under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so download
 refuses it and writes nothing from it; --trust-plaintext-manifest accepts one
 you know is genuine. One written before v0.44.0 gets a warning.
+
+A version whose files don't share one source root (a chain uploaded from
+different directories, or such a chain a prune compacted) gets a warning. A
+download that would write a file outside the version's source root is
+refused, as restore is, with no selector or with one (--pattern '*' selects
+every file): such a file may be one a newer version replaced, and it would be
+written under its whole path. A selection under the root gets the warning
+only. --allow-mixed-roots downloads them anyway.
 
 Examples:
   # Download all files from an upload
@@ -141,7 +150,6 @@ Examples:
 			if err != nil {
 				return err
 			}
-
 			// One extractor selects and downloads. Both storage layouts go
 			// through it: `download` used to carry its own tar loop for the
 			// chunked case, which joined the untrusted tar header name onto the
@@ -165,6 +173,10 @@ Examples:
 			// Step 2: Determine which files to download based on filters
 			query := manifest.NewManifestQuery(m)
 			var filesToDownload []manifest.FileEntry
+			// #1886 review round 3: the files are restored by the paths
+			// they record, so the restore can't say which file it took a `\`
+			// target for, as restore --file does. It is said here.
+			var slashed []string
 
 			if len(files) > 0 {
 				// #1250: matched as restore --file matches, not by exact path.
@@ -172,6 +184,7 @@ Examples:
 				if err != nil {
 					return err
 				}
+				slashed = extractor.SlashedTargets(files, outputDir)
 				for _, p := range missing {
 					fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", p)
 				}
@@ -206,6 +219,14 @@ Examples:
 				fmt.Println("⚠️  The manifest records no files")
 				return nil
 			}
+			// #1713 review: as restore --all refuses a version whose files
+			// don't share one root, by the files selected (#1735 review), not
+			// by whether a selector was given: --pattern '*' selects them all.
+			// A selection under the version's root gets the warning above.
+			if sel := manifest.SelectionOutsideRoot(m, filesToDownload); sel.Files > 0 && !allowMixed {
+				return es.mixedRoots.outsideRefusal("download", uploadID, "the files selected", sel,
+					"re-run with --allow-mixed-roots to download them anyway, or select only files under "+sel.SourcePath)
+			}
 
 			// Calculate total size
 			var totalSize int64
@@ -233,6 +254,7 @@ Examples:
 				fmt.Printf("🎯 Need to download %d chunks (out of %d total)\n\n", len(chunkFiles), m.TotalChunks)
 			}
 			if dryRun {
+				printSlashed(cmd.ErrOrStderr(), "Would download", slashed)
 				printDownloadPlan(m, bucket, chunkFiles, directFiles)
 				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 				return nil
@@ -253,6 +275,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
 			}
+			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
 			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
 				return err
 			}
@@ -304,6 +327,7 @@ Examples:
 	existing.add(cmd)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
+	addAllowMixedRootsFlag(cmd, &allowMixed, "Download files of") // #1713 review; a selection too (#1735, #1785)
 
 	return cmd
 }

@@ -17,6 +17,15 @@ check, that check reports "unknown" with the IAM action it needs, and the rest
 of the report still runs. Checks are bucket-level (a prefix is recorded for
 context but S3 policy/ACL/BPA/ownership apply to the whole bucket).
 
+Give several URLs and access-check reports on each in turn, once each: a URL
+given twice is checked once, with a warning. With --format json and several
+URLs, even one URL twice, it writes one JSON array of the reports, in the order
+given; a bucket it can't reach has no report there, and its error is logged on
+stderr. With one URL it writes the one JSON object. Every URL is parsed before
+any bucket is checked. --bucket, --prefix and --kms-key-id apply to each URL: a
+--prefix gives a URL with no prefix its own, and a flag that disagrees with a
+URL is a usage error.
+
 Examples:
   # Report on a bucket/prefix
   cargoship access-check s3://my-bucket/archives
@@ -30,23 +39,26 @@ Examples:
   # Inspect a specific KMS key's policy instead of the bucket default
   cargoship access-check s3://my-bucket/archives --kms-key-id alias/cargoship
 
+  # Two buckets, each reported on
+  cargoship access-check s3://my-bucket/archives s3://my-other-bucket
+
 Exit Codes:
-  0 - Report produced (regardless of findings)
-  1 - Could not reach the bucket (missing/invalid credentials, no such bucket)
+  0 - Report produced (regardless of findings), for each URL given
+  1 - Could not reach the bucket, or any bucket given (missing/invalid credentials, no such bucket)
   2 - Usage error
 
 
 ```
-cargoship access-check [s3://bucket/prefix] [flags]
+cargoship access-check [s3://bucket/prefix ...] [flags]
 ```
 
 ### Options
 
 ```
   -b, --bucket string       S3 bucket name
-      --format string       output format: table or json (default "table")
+      --format string       output format: table or json (one JSON object, or with several URLs one array) (default "table")
   -h, --help                help for access-check
-      --kms-key-id string   KMS key ID/ARN/alias to inspect (default: the bucket's SSE-KMS key)
+      --kms-key-id string   KMS key ID/ARN/alias to inspect, for every bucket given (default: each bucket's SSE-KMS key)
   -p, --prefix string       S3 prefix (for context; checks are bucket-level)
       --profile string      AWS profile
   -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)

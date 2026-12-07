@@ -24,11 +24,22 @@ func TestPlanKeepLast_MixedChainMessage(t *testing.T) {
 	assert.NotContains(t, msg, "tracked for a follow-up")
 	for _, want := range []string{
 		"whole source tree",
-		"--direct-upload", "--force-direct-upload", "--encrypt-manifest",
+		"--direct-upload", "--force-direct-upload",
 		"version 1 (upload u1) is chunked", "version 2 (upload u2) is direct",
 		"fully restorable",
 		"https://github.com/scttfrdmn/cargoship/issues/1269",
+		// #1798 review round 1: a chunk-only flag mixes a small tree's dataset
+		// too. Round 2: upload's incrementals keep the mode too, but for two
+		// exceptions.
+		"--shard-count", "a --compression-level other than 0", "keeps its dataset's mode",
+		"an incremental of upload, sync or ghostship run", "a file over 5 GiB",
+		// #1845 review: the tree chooses a full version's mode, and upload's
+		// mode flags choose an incremental's outright.
+		"between full versions", "--direct-upload=false or --direct-upload-threshold-mb 0 chooses its mode outright",
 	} {
 		assert.Contains(t, msg, want)
 	}
+	// Prune refuses a dataset with an encrypted-manifest version before it
+	// judges the chain, so that is no cause of a chain it judges.
+	assert.NotContains(t, msg, "--encrypt-manifest")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -62,6 +63,11 @@ type ScannerStage struct {
 	// a first sync of n files O(n²) (#1013).
 	includeSet map[string]struct{}
 
+	// visited, when set, is called with each path the walk has visited, at
+	// the end of its callback: a hook for tests to change the tree as the
+	// walk runs (#1732 review round 3).
+	visited func(path string)
+
 	// Error from run() method
 	runError error
 
@@ -76,6 +82,11 @@ type ScannerStage struct {
 func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeline) (*ScannerStage, error) {
 	if config == nil {
 		return nil, fmt.Errorf("scanner config cannot be nil")
+	}
+	// #1732 review round 7: a scanner built outside a run (estimate's) had
+	// none, so each identity on an SMB mount read the mount table again.
+	if config.mounts == nil {
+		config.mounts = newSMBMounts()
 	}
 
 	// Create chunking strategy - use provided config or fall back to defaults
@@ -144,7 +155,7 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 		}
 	}
 
-	return &ScannerStage{
+	s := &ScannerStage{
 		config:            config,
 		output:            output,
 		strategy:          strategy,
@@ -155,7 +166,24 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 			Name: "scanner",
 		},
 		pipeline: pipeline, // Store reference for manifest tracking
-	}, nil
+	}
+	if compressedChunker != nil {
+		compressedChunker.SetOpener(s.openSample) // #1755
+	}
+	return s, nil
+}
+
+// openSample opens file for the compressed-aware chunker's estimate (#1755),
+// as the archiver opens it: below the source root, following no link,
+// refusing a FIFO, and only if it is the file the scan found. The estimator
+// opened the path by name, so a link swapped in since the scan had its
+// target sampled, and a FIFO held the scan.
+func (s *ScannerStage) openSample(file chunking.File) (io.ReadCloser, error) {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // Name returns the stage name
@@ -440,6 +468,57 @@ func (s *ScannerStage) walkError(rootPath, path string, info os.FileInfo, err er
 	return err
 }
 
+// trailError decides what the walk does with a path the scan's trail
+// couldn't open, or read the identity of (#1732 review round 3), as walkError
+// does with one Walk couldn't stat: the source root is always an error; one
+// gone since the walk listed it, or a directory that no longer is one, is
+// churn and skipped; one that is a link now is skipped as the scan skips a
+// link; and anything else fails the walk. isDir says path was a directory.
+func (s *ScannerStage) trailError(rootPath, path string, isDir bool, err error) error {
+	if filepath.Clean(path) == filepath.Clean(rootPath) {
+		return err
+	}
+	var skip error
+	if isDir {
+		skip = filepath.SkipDir
+	}
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNoLongerDir):
+		return skip
+	case errors.Is(err, errNowLink):
+		s.skipSymlink(path, "symbolic link (not followed)")
+		return skip
+	}
+	return fmt.Errorf("scan %q: %w", path, err)
+}
+
+// scanRelPath is path's slash-separated path relative to rootPath, the key a
+// resume state records a file's access time by (#1825), or "" when path isn't
+// below rootPath.
+func scanRelPath(rootPath, path string) string {
+	rel, err := filepath.Rel(rootPath, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// skipSymlink counts the symbolic link at path the walk skips, naming it
+// with reason while few have been (#1239).
+func (s *ScannerStage) skipSymlink(path, reason string) {
+	if n := atomic.AddInt64(&s.skippedSymlinks, 1); n <= maxNamedNonRegular {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: %s\n", path, reason)
+	}
+}
+
+// skipNonRegular counts the file at path, of mode, that the walk skips for
+// not being a regular file, naming it while few have been (#1010).
+func (s *ScannerStage) skipNonRegular(path string, mode os.FileMode) {
+	if n := atomic.AddInt64(&s.skippedNonRegular, 1); n <= maxNamedNonRegular {
+		fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: not a regular file (%s)\n", path, mode.Type())
+	}
+}
+
 // maxNamedNonUTF8 caps how many names that aren't valid UTF-8 the scan prints one
 // by one; the final error counts them all (#1003).
 const maxNamedNonUTF8 = 20
@@ -480,6 +559,8 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		var nonUTF8 []string  // #1003: relative paths left out because of their names
 		var emitted int64     // #1239: files sent on, to tell "all skipped" from empty
 		var rootTarget string // #1359: where the root points, when it is a link
+		trail := newScanTrail(rootPath, s.config.mounts)
+		defer trail.close()
 		err := filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				return s.walkError(rootPath, path, info, err)
@@ -497,6 +578,14 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			if info.IsDir() {
 				if path != rootPath && s.shouldExclude(path, rootPath) {
 					return filepath.SkipDir
+				}
+				// #1732 review round 3: opened, so its files' identities are
+				// read in it rather than through their paths.
+				if err := trail.enter(path); err != nil {
+					return s.trailError(rootPath, path, true, err)
+				}
+				if s.visited != nil {
+					s.visited(path)
 				}
 				return nil
 			}
@@ -525,9 +614,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 					rootTarget = manifest.RootLinkTarget(path)
 					reason = fmt.Sprintf("symbolic link to %s (not followed)", rootTarget)
 				}
-				if n := atomic.AddInt64(&s.skippedSymlinks, 1); n <= maxNamedNonRegular {
-					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: %s\n", path, reason)
-				}
+				s.skipSymlink(path, reason)
 				return nil
 			}
 
@@ -538,9 +625,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// counted. A symlink only gets here with FollowSymlinks, which the open
 			// enforces separately. #1283: storedByScan is the rule the estimate shares.
 			if info.Mode()&os.ModeSymlink == 0 && !storedByScan(info.Mode()) {
-				if n := atomic.AddInt64(&s.skippedNonRegular, 1); n <= maxNamedNonRegular {
-					fmt.Fprintf(os.Stderr, "⚠️  Skipping %q: not a regular file (%s)\n", path, info.Mode().Type())
-				}
+				s.skipNonRegular(path, info.Mode())
 				return nil
 			}
 
@@ -558,23 +643,44 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 				return nil
 			}
 
-			// Extract extended file times (atime, ctime) if available
-			// Non-fatal: if extraction fails, continue with zero values
-			atime, mtime, ctime, err := GetFileTimes(info)
+			// #1711 review: the file the scan found, which the archiver's open
+			// must be (a rename over it isn't a link, and was read). #1732
+			// review round 3: read in the directory the walk holds open, not
+			// through the path Walk lstat'd, which a directory swapped for a
+			// link redirects. Every file the scan emits has one. Round 4: and
+			// its size and times, from the same stat, not Walk's.
+			st, err := trail.identity(path)
 			if err != nil {
-				atime = time.Time{} // Zero value
-				mtime = info.ModTime()
-				ctime = time.Time{}
+				return s.trailError(rootPath, path, false, err)
 			}
-			// #1539: a file CargoShip read before the scan reached it (a sample
-			// of the shard estimate) is tiered from its access time before that
-			// read, which the read can have updated.
-			if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
+			if info.Mode().IsRegular() && !st.mode.IsRegular() {
+				// Replaced since Walk's lstat: skipped as what it is now.
+				if st.mode&os.ModeSymlink != 0 {
+					s.skipSymlink(path, "symbolic link (not followed)")
+				} else {
+					s.skipNonRegular(path, st.mode)
+				}
+				return nil
+			}
+			atime, mtime, ctime := st.atime, st.mtime, st.ctime
+			// #1825: a resume tiers a file its upload's first run scanned from
+			// the access time that run tiered it by, which its local resume
+			// state records: a read between the runs can have refreshed it.
+			// #1835 review: only while it is the file the record was made of,
+			// by its modification time, size and identity. #1539: a file
+			// CargoShip read before the scan reached it (a sample of the shard
+			// estimate) is tiered from its access time before that read, which
+			// the read can have updated.
+			rel := scanRelPath(rootPath, path)
+			if recorded, ok := s.config.TierSelector.RecordedAccessTime(rel, mtime, st.size, st.id); ok {
+				atime = recorded
+			} else if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
 				atime = prior
 			}
+			s.pipeline.recordAccessTime(rel, atime, st)
 
 			// Initialize metadata map
-			metadata := make(map[string]string)
+			metadata := map[string]string{sourceIDKey: st.id}
 
 			// Store extended times in metadata (if available)
 			if !atime.IsZero() {
@@ -586,7 +692,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// #1516: a file the resumed upload already stored is grouped in the
 			// class it was stored in, not by an access time its read can have
 			// updated.
-			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), info.Size(), mtime); ok {
+			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime); ok {
 				metadata[chunking.StoredTierKey] = string(class)
 			}
 
@@ -602,7 +708,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// Windows APIs accept either separator.
 			case fileChan <- chunking.File{
 				Path:      filepath.ToSlash(path),
-				Size:      info.Size(),
+				Size:      st.size,
 				ModTime:   mtime,
 				Directory: filepath.ToSlash(filepath.Dir(path)),
 				Metadata:  metadata,
@@ -610,6 +716,9 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 				emitted++
 			}
 
+			if s.visited != nil {
+				s.visited(path)
+			}
 			return nil
 		})
 		if err == nil && len(nonUTF8) > 0 {
@@ -624,8 +733,13 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		}
 		// #1239: entries were found and every one was skipped, so the upload would
 		// store nothing. A failed scan writes no final manifest (#999). An empty
-		// tree is not an error.
-		if err == nil && emitted == 0 && symlinks+nonRegular > 0 {
+		// tree is not an error. #1818 review round 3: a full walk only. A walk
+		// of IncludeOnlyFiles sees only the change set, so a skipped entry
+		// there says nothing of the tree's other, regular files, and the
+		// refusal said the tree "holds no regular files" when it did. The
+		// incremental scan leaves entries that aren't regular files out of the
+		// set (IncrementalScanner.NotRegular).
+		if err == nil && emitted == 0 && symlinks+nonRegular > 0 && s.includeSet == nil {
 			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular, RootTarget: rootTarget}
 		}
 
@@ -667,6 +781,13 @@ func (s *ScannerStage) processBatch(ctx context.Context, files []chunking.File, 
 	uniqueFiles := files
 	if s.pipeline != nil && s.pipeline.dedupEnabled {
 		uniqueFiles = s.filterDuplicates(ctx, files)
+		// #1627: a batch of duplicates alone leaves nothing to chunk, and
+		// chunking nothing is an error ("no files to chunk"), which failed the
+		// upload. filterDuplicates has recorded each of its files, as a
+		// duplicate of a file an earlier batch holds.
+		if len(uniqueFiles) == 0 {
+			return nil
+		}
 	}
 
 	var chunks []chunking.Chunk
@@ -848,6 +969,15 @@ func (s *ScannerStage) enrichWithMagika(ctx context.Context, files []chunking.Fi
 			// Skip Magika for obvious types (60-70% of files typically)
 			continue
 		}
+		// #1755: magika opens each path it is given itself, by path. A file
+		// the archiver's open refuses (a link or a FIFO swapped in since the
+		// scan, or another file renamed over it) isn't handed to it: a FIFO
+		// held the run until magika's timeout, and magika said the other
+		// file's type. A swap after this check and before magika's own open
+		// isn't caught; magika reports only a content type, never the bytes.
+		if !s.stillScanned(file) {
+			continue
+		}
 		needsDetection = append(needsDetection, file)
 	}
 
@@ -899,6 +1029,59 @@ func (s *ScannerStage) enrichWithMagika(ctx context.Context, files []chunking.Fi
 	return files
 }
 
+// sourceRoot is the directory the archiver confines its reads to
+// (openContainedSourceFile): the upload's source path.
+func (s *ScannerStage) sourceRoot() string {
+	switch {
+	case s.pipeline != nil && s.pipeline.config != nil:
+		return s.pipeline.config.SourcePath
+	case s.config != nil:
+		return s.config.RootPath
+	}
+	return ""
+}
+
+// sourceMounts is the run's record of its SMB mounts, which a source file's
+// identity is read on (openSource).
+func (s *ScannerStage) sourceMounts() *smbMounts {
+	if s.config == nil {
+		return nil
+	}
+	return s.config.mounts
+}
+
+// stillScanned reports whether file opens as the archiver would open it now
+// (#1755): below the source root, following no link, a regular file, and the
+// file the scan found.
+func (s *ScannerStage) stillScanned(file chunking.File) bool {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// addToDedupIndex adds file to idx (#1755), read as the archiver reads it:
+// below the source root, following no link and refusing a FIFO, and only if it
+// is the file the scan found. By path, a link swapped in since the scan had its
+// target hashed, so a file outside the tree, or an excluded one, could be
+// recorded as a duplicate of a file in it: an oracle for its content. And a
+// FIFO hung the scan. info is the opened file's, for the duplicate's mode.
+func (s *ScannerStage) addToDedupIndex(idx *manifest.FileDeduplicationIndex, file chunking.File) (
+	isDuplicate bool, location *manifest.FileLocation, info os.FileInfo, err error) {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return false, nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err = f.Stat(); err != nil {
+		return false, nil, nil, fmt.Errorf("stat %s: %w", file.Path, err)
+	}
+	isDuplicate, location, err = idx.AddOpenedFile(f, file.Path, -1, -1, "")
+	return isDuplicate, location, info, err
+}
+
 // Error returns any error that occurred during scanning
 func (s *ScannerStage) Error() error {
 	s.mu.RLock()
@@ -927,7 +1110,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 	for _, file := range files {
 		// Check if file with this content hash already exists
 		// Use placeholder location since we don't know actual location yet
-		isDuplicate, location, err := dedupIndex.AddFile(file.Path, -1, -1, "")
+		isDuplicate, location, info, err := s.addToDedupIndex(dedupIndex, file)
 
 		if err != nil {
 			// Error computing hash - treat as unique and upload anyway
@@ -956,13 +1139,10 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 				}
 				// #1431: the duplicate's own mode. It has no tar member, so
 				// restore gave it the original's: a 0600 duplicate of a 0644
-				// file restored 0644. Without one, restore still does (#1510).
-				if fi, serr := os.Stat(file.Path); serr == nil {
-					mode := manifest.UnixModeBits(fi.Mode())
-					entry.Mode = &mode
-				} else {
-					fmt.Fprintf(os.Stderr, "⚠️  Can't read the mode of duplicate %s: %v (it restores with its original's mode)\n", file.Path, serr)
-				}
+				// file restored 0644. #1755: from the file hashed, not a stat
+				// by path.
+				mode := manifest.UnixModeBits(info.Mode())
+				entry.Mode = &mode
 				manifestBuilder.AddFile(entry)
 			}
 

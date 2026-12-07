@@ -69,6 +69,11 @@ refused unless --allow-relocated is given; then it is read from its own
 objects, as restore, browse and download read it.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// #1651, and the #1767 review: checked with or without a URL, so
+			// a bad value isn't taken without a word by the generic REPL.
+			if err := checkCacheGB(cacheGB); err != nil {
+				return err
+			}
 			if len(args) == 1 {
 				return runArchiveShell(cmd.Context(), args[0], region, cacheGB, trustPlaintext, allowRelocated)
 			}
@@ -81,7 +86,7 @@ objects, as restore, browse and download read it.`,
 	}
 
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	return cmd
@@ -158,8 +163,9 @@ func shellView(m *manifest.Manifest) (*manifest.Manifest, map[string]string) {
 	view := *m
 	view.Files = make([]manifest.FileEntry, len(m.Files))
 	paths := make(map[string]string, len(m.Files))
+	restorePath := manifest.RestoreRelativePathFunc(m)
 	for i, f := range m.Files {
-		rel, err := manifest.RestoreRelativePath(m, f.Path)
+		rel, err := restorePath(f.Path)
 		if err != nil {
 			// No safe name to restore to: shown as recorded, and get says
 			// why a restore refuses it.

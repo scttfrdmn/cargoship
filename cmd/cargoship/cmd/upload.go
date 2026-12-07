@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,6 +76,7 @@ func NewUploadCmd() *cobra.Command {
 		incrementalMode bool
 		prevManifest    string
 		trustPlaintext  bool // #1652: --trust-plaintext-manifest, for the chain --incremental builds on
+		allowMixedRoots bool // #1713: --allow-mixed-roots, a version of another root than --prev-manifest's
 
 		// Issue #180: DVC .dvc file generation
 		generateDVCFiles bool
@@ -285,7 +287,7 @@ Examples:
 				return fmt.Errorf("%w: --prev-manifest is only used with --incremental", ErrUsage)
 			}
 			if !incrementalMode {
-				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest"); err != nil { // #1652
+				if err := flagsApplyOnly(cmd, "with --incremental", "trust-plaintext-manifest", "allow-mixed-roots"); err != nil { // #1652, #1713
 					return err
 				}
 			}
@@ -339,7 +341,9 @@ Examples:
 			// #1461: these shape chunks, and direct mode makes none, so automatic
 			// direct mode dropped them without a word. Setting one now packs the
 			// tree into chunks; forcing direct mode as well is a contradiction.
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			// #1798 review round 1: --compression-level 0 is the default, so it
+			// isn't one.
+			chunkFlags := chunkFlagsSet(cmd)
 			if len(chunkFlags) > 0 && (directUpload || forceDirectUpload) {
 				return fmt.Errorf("%w: %s %s chunks, and --direct-upload and --force-direct-upload store each file as its own object, in no chunk",
 					ErrUsage, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
@@ -365,6 +369,9 @@ Examples:
 			if err != nil {
 				return err
 			}
+			hotDays, _ := cmd.Flags().GetInt("tier-hot-days")
+			coldDays, _ := cmd.Flags().GetInt("tier-cold-days")
+			archiveDays, _ := cmd.Flags().GetInt("tier-archive-days")
 			tierStrategy, _ := cmd.Flags().GetString("tier-strategy") // Issue #164
 			if tierStrategy != "youngest-file" && tierStrategy != "tier-aware" {
 				return fmt.Errorf("%w: invalid --tier-strategy %q (must be 'youngest-file' or 'tier-aware')", ErrUsage, tierStrategy)
@@ -441,16 +448,6 @@ Examples:
 			// that request; the manifest, KMS and cost records use the bucket's.
 			region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
-			// Optional access-control posture preflight (#529): report whether
-			// the target bucket is exposed before writing to it, and (with
-			// --fail-on) abort if the posture is too weak.
-			if checkAccess, _ := cmd.Flags().GetBool("check-access"); checkAccess {
-				failOn, _ := cmd.Flags().GetString("fail-on")
-				if err := runAccessPreflight(ctx, s3Client, region, "", kmsKeyID, bucket, prefix, failOn); err != nil {
-					return err
-				}
-			}
-
 			// The directory read: the source itself, or the one its link points
 			// to (#1359). The manifest records it as source_path, and the link
 			// as source_link.
@@ -465,7 +462,9 @@ Examples:
 			// chunks already uploaded (resume fields applied to the config below).
 			// #1439: before the shard count is chosen, which a resume keeps.
 			var resumeUploadID string
-			var resumeMode string // #1282: the interrupted upload's transfer mode
+			var resumeMode string           // #1282: the interrupted upload's transfer mode
+			var parentMode string           // #1798 review round 2: --incremental's dataset's transfer mode
+			var resumed *resume.UploadState // #1625: the state of the upload this run resumes
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
@@ -480,51 +479,50 @@ Examples:
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if detectedState != nil && !detectedState.IsComplete() {
-					resumeThis := false
-					switch {
-					case resumeFlag:
-						resumeThis = true // explicit --resume: no prompt
-					case resume.ShouldPromptForResume(detectedState):
-						resumeThis = promptForResume(detectedState)
-					}
-					if resumeThis {
-						// #1624 review round 3: security.require_encryption, against
-						// the key the resume takes. First, since only a new upload
-						// can take a key the upload started without.
-						if aerr := requireStartedEncryption(settings, detectedState, "upload",
-							"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); aerr != nil {
-							return aerr
-						}
-						// #913, #1527: resume with the encryption the upload started with.
-						var aerr error
-						kmsKeyID, encryptManifest, aerr = resumeEncryption(detectedState, encryptionFlags{
+					// #1628 review: with --resume, what a resume keeps is settled
+					// before anything else. In a terminal the prompt comes first,
+					// so a "no" starts a new upload whatever the flags, and a "yes"
+					// the flags can't resume is refused, saying a "no" starts fresh.
+					asked := resumeAsked{
+						encryption: encryptionFlags{
 							kmsKeyID: kmsKeyID, encryptManifest: encryptManifest,
 							keySet: cmd.Flags().Changed("kms-key-id"), manifestSet: cmd.Flags().Changed("encrypt-manifest"),
 							configKeyID: settings.KMSKeyID,
-						})
+						},
+						storageClass: storageClass, autoTier: autoTier,
+						tiers: tierSettings{hotDays: hotDays, coldDays: coldDays, archiveDays: archiveDays,
+							max: tierMax, strategy: tierStrategy},
+						changed:      cmd.Flags().Changed,
+						directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
+						chunkFlags: chunkFlags, shardCount: shardCount,
+						incremental: incrementalMode, prev: prevLoaded,
+					}
+					shouldPrompt := resume.ShouldPromptForResume(detectedState)
+					resumeThis := resumeFlag // explicit --resume: no prompt
+					if !resumeFlag && shouldPrompt {
+						resumeThis = promptForResume(detectedState)
+					}
+					if resumeThis {
+						kept, aerr := settleResume(settings, detectedState, asked, !resumeFlag)
 						if aerr != nil {
 							return aerr
 						}
-						// #1282: and in the transfer mode it started in.
-						if resumeMode, aerr = resumeTransferMode(detectedState, directUpload, forceDirectUpload, noDirectUpload); aerr != nil {
+						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
+						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
+						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
+						resumeMode, shardCount = kept.mode, kept.shardCount
+						if !autoTier {
+							jsonRes.StorageClass = storageClass
+						}
+						// #1625 review round 3: a completed upload is refused before
+						// anything judges it as an interrupted one (resumeChecks, and
+						// nothingToResume), which said to delete a complete version.
+						if aerr = refuseCompletedResume(ctx, s3Client, detectedState); aerr != nil {
 							return aerr
 						}
-						if resumeMode == resume.TransferModeDirect && len(chunkFlags) > 0 { // #1461
-							return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-								"resume it without them, or use --force-restart to start a new upload",
-								ErrUsage, detectedState.UploadID, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
-						}
-						// #1439: and over the shards it started with.
-						if shardCount, aerr = resumeShardCount(detectedState, shardCount); aerr != nil {
-							return aerr
-						}
-						// #1623: and as the version it started as.
-						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
-							return aerr
-						}
-						resumeUploadID = detectedState.UploadID
+						resumeUploadID, resumed = detectedState.UploadID, detectedState
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
-					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
+					} else if !resumeFlag && shouldPrompt {
 						fmt.Println("Starting fresh upload...")
 					}
 				}
@@ -540,6 +538,31 @@ Examples:
 			// above was skipped if an interrupted upload could be resumed.
 			if resumeUploadID == "" {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
+					return err
+				}
+				// #1713. #1827: a resume checks the root under the
+				// --allow-mixed-roots its upload was run with (resumeGuards).
+				if incrementalMode {
+					if err := refuseMixedRoot(cmd.ErrOrStderr(), prevLoaded, absPath, mixedRootsRuleOf(allowMixedRoots),
+						incrementalWay{}); err != nil {
+						return err
+					}
+				}
+			}
+			// #1625: what the parent check says, and keeps when it can't run, is
+			// a resume's when this run resumes an upload.
+			role := parentRole{}
+			if resumed != nil {
+				role = parentRole{resumed: resumeUploadID, cycle: cycleOf(resumed), again: "run the same command with --resume again"}
+			}
+
+			// Optional access-control posture preflight (#529): report whether
+			// the target bucket is exposed before writing to it, and (with
+			// --fail-on) abort if the posture is too weak. #1628 review: after the
+			// resume is decided, so it checks the key the upload is resumed with.
+			if checkAccess, _ := cmd.Flags().GetBool("check-access"); checkAccess {
+				failOn, _ := cmd.Flags().GetString("fail-on")
+				if err := runAccessPreflight(ctx, s3Client, region, "", kmsKeyID, bucket, prefix, failOn); err != nil {
 					return err
 				}
 			}
@@ -685,11 +708,8 @@ Examples:
 			// Issue #32: Build TierSelector if --auto-tier is enabled
 			var tierSelector *pipeline.StorageTierSelector
 			if autoTier {
-				hotDays, _ := cmd.Flags().GetInt("tier-hot-days")
-				coldDays, _ := cmd.Flags().GetInt("tier-cold-days")
-				archiveDays, _ := cmd.Flags().GetInt("tier-archive-days")
-
-				// Issue #168: tierMax, the --tier-max cap, was checked above.
+				// Issue #168: tierMax, the --tier-max cap, was checked above. A
+				// resume tiers by the thresholds the upload started with (#1628).
 				tierSelector = &pipeline.StorageTierSelector{
 					Enabled:         true,
 					DefaultClass:    types.StorageClassStandard,
@@ -702,6 +722,10 @@ Examples:
 				// #1539: the shard estimate read its samples before the scan; the
 				// scan tiers them from their access times before that read.
 				tierSelector.PriorAccessTimes = estimateAtimes
+				// #1825: a resume tiers the files its upload's first run scanned
+				// by the access times that run tiered them by, which its state
+				// records; a read since can have refreshed them.
+				pipeline.KeepRecordedAccesses(tierSelector, resumed)
 
 				if !quiet {
 					fmt.Println("📊 Automatic storage tier selection enabled")
@@ -768,29 +792,54 @@ Examples:
 
 			// Issue #179: Incremental sync — determine which files need uploading.
 			var includeOnlyFiles []string
+			// planSkipped counts the entries the plan kept out of the change set
+			// for not being regular files (#1818 review round 3), which the scan
+			// of the set doesn't see.
+			var planSkipped skippedEntries
 			var prevUploadID, datasetID string
 			var versionOrdinal int
 			// parent is the stored state of the version --incremental builds on,
 			// looked at again just before the new version is written (#1562, as
 			// sync does since #1506); nil without one.
 			var parent *syncParent
+			// #1652: the versions are read as a restore reads them, so with a
+			// KMS client even without encryption flags: an encrypted one may be
+			// among them (building the client makes no request). #1625 review:
+			// a resume's check of its version number too.
+			readKMS := kmsClient
+			if readKMS == nil {
+				readKMS = newKMSClient(awsCfg, s3Client, bucket)
+			}
+			// #1625 review: a resumed run checks what `cargoship resume` checks:
+			// the version it builds on, against the snapshot its upload saved
+			// when it started (a new snapshot missed a change made since), and
+			// that no other upload took its version number. #1795 review round
+			// 2: with every check a resume makes, in the composition all three
+			// resumes run (resumeGuards), before the plan: its --incremental
+			// checks below were upload's own, and the other resumes lacked some.
+			// #1761 review round 3: the --prev-manifest file is what the
+			// version's data check falls back to when the stored manifest can't
+			// be read, as --incremental's does.
+			var numbered *numberCheck
+			if resumed != nil {
+				given := prevFile{m: prevLoaded, trust: trustPlaintext, allowMixed: allowMixedRoots}
+				if parent, numbered, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
+					incrementalWay{resumed: resumeUploadID}, given); err != nil {
+					return err
+				}
+			}
 			if incrementalMode {
 				// #1652: the version it builds on is judged as sync judges its
 				// parent: no weaker encryption than it, and a chain a read trusts.
-				// The versions are read as a restore reads them, so with a KMS
-				// client even without encryption flags: an encrypted one may be
-				// among them (building the client makes no request).
-				readKMS := kmsClient
-				if readKMS == nil {
-					readKMS = newKMSClient(awsCfg, s3Client, bucket)
-				}
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
-				plan, err := planIncrementalFrom(ctx, prevLoaded, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
-					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				}, func(lctx context.Context, prev *manifest.Manifest) error {
+				fetch := guarded.fetcherFor(prevLoaded)
+				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, func(lctx context.Context, prev *manifest.Manifest) error {
+					if resumed != nil {
+						return nil // resumeGuards judged it, as every resume's
+					}
 					if err := located(lctx, prev); err != nil {
 						return err
 					}
@@ -799,8 +848,72 @@ Examples:
 				if err != nil {
 					return err
 				}
+				// #1805 review round 2: files skipped on the word of the versions
+				// before --prev-manifest's are skipped only once that chain is
+				// judged and their data objects are found, before any "No
+				// changes" exit too. Otherwise the plan compares with its own
+				// files, and the judgment below refuses a chain a read refuses.
+				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
+					func(cctx context.Context, p *incrementalPlan) error {
+						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
+							return err
+						}
+						return chainSkipsStored(cctx, s3Client, bucket, prefix, p)
+					}); err != nil {
+					return err
+				}
 				includeOnlyFiles = plan.files
 				prevUploadID = plan.prevUploadID
+				// #1798 review round 2: the new version keeps the transfer mode
+				// of the dataset it builds on, as sync's incrementals do.
+				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
+				})
+				noChanges := len(includeOnlyFiles) == 0
+				if noChanges && resumeUploadID != "" { // #1623 review
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
+				}
+				// #1562, #1652 review: its stored state is recorded before it's
+				// judged, so a change after the judgment is seen when the new
+				// version is written, not taken as the baseline. The judgment
+				// waits for the plan (#1652 review): a run with no changes
+				// writes no version, so has none to judge it for. #1625: a
+				// resumed run compares it with the snapshot its upload saved
+				// instead. #1795 review round 2: a resumed run's checks are
+				// resumeGuards', above.
+				//
+				// #1818 review round 4: #1746's check of its data objects runs
+				// before the "No changes" exit too, at the cost of the one
+				// listing. That exit said a version with an object gone was
+				// unchanged, and exited 0, every run, and a path now a link
+				// that only that version recorded was said to stand.
+				if resumed == nil {
+					checked := role
+					checked.unchanged = noChanges
+					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, checked); err != nil {
+						return err
+					}
+					if !noChanges {
+						chain, err := judgeIncrementalParent(ctx, guarded, plan.prev, way)
+						if err != nil {
+							return err
+						}
+						// #1827: nor one whose chain already doesn't share one source root.
+						if err := refuseMixedChain(cmd.ErrOrStderr(), plan.prev, chain, mixedRootsRuleOf(allowMixedRoots), way); err != nil {
+							return err
+						}
+					}
+					// #1746: nor one an interrupted delete left without its data, as
+					// sync refuses since #1638. #1761 review round 2: judged by the
+					// manifest the destination holds, which `cargoship balance`
+					// rewrites, not by the --prev-manifest file.
+					prevEncrypted := plan.prev.Encryption != nil && plan.prev.Encryption.ManifestEncrypted
+					if err := checkIncrementalParentData(ctx, cmd.ErrOrStderr(), parent, checked, plan.prev,
+						storedVersion(guarded, prevUploadID, prevEncrypted)); err != nil {
+						return lostNotRegular(err, plan, prefix)
+					}
+				}
+				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
 
 				if !quiet {
 					stats := plan.stats
@@ -808,32 +921,22 @@ Examples:
 					fmt.Printf("   Files scanned:     %d\n", stats.FilesScanned)
 					fmt.Printf("   Unchanged (skip):  %d (%.2f GB saved)\n",
 						stats.FilesSkipped, float64(stats.BytesSaved)/(1024*1024*1024))
+					if stats.NotRegular > 0 {
+						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
+					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
 				// scanner reads as "every file", so it ran a full upload labelled
 				// incremental.
-				if len(includeOnlyFiles) == 0 {
-					if resumeUploadID != "" { // #1623 review
-						return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
-					}
+				if noChanges {
 					if !quiet {
 						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
+					jsonRes.Skipped = planSkipped
 					return nil
-				}
-				// #1562, #1652 review: its stored state is recorded before it's
-				// judged, so a change after the judgment is seen when the new
-				// version is written, not taken as the baseline. Both wait for
-				// the plan (#1652 review): a run with no changes writes no
-				// version, so has none to check them for.
-				if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID); err != nil {
-					return err
-				}
-				if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
-					return err
 				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
 				var heads datasetHeads
@@ -842,11 +945,13 @@ Examples:
 				})
 				// #1652 review: and so no weaker than any version it follows as
 				// HEAD, nor than a manifest that can't be read, which may be one.
-				if err := refuseHeadDowngrade(heads.versions, prevUploadID, kmsKeyID, encryptManifest, way); err != nil {
-					return err
-				}
-				if err := refuseUnreadHeadDowngrade(ctx, guarded.s3, bucket, prefix, heads.unread, kmsKeyID, encryptManifest, way); err != nil {
-					return err
+				if resumed == nil {
+					if err := refuseHeadDowngrade(heads.versions, prevUploadID, kmsKeyID, encryptManifest, way); err != nil {
+						return err
+					}
+					if err := refuseUnreadHeadDowngrade(ctx, guarded.s3, bucket, prefix, heads.unread, kmsKeyID, encryptManifest, way); err != nil {
+						return err
+					}
 				}
 			}
 
@@ -877,7 +982,7 @@ Examples:
 			pipelineConfig.S3Prefix = prefix
 			pipelineConfig.S3Region = region
 			pipelineConfig.WriterID = resolvedWriterID
-			pipelineConfig.S3Client = incrementalGuard(parent, s3Client) // #1562: s3Client without a parent
+			pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered) // #1562: s3Client without a parent
 			pipelineConfig.S3StorageClass = storageClass
 			pipelineConfig.TierSelector = tierSelector         // Issue #32: Automatic tier selection
 			pipelineConfig.TierChunkingStrategy = tierStrategy // Issue #164: Tier chunking strategy
@@ -899,6 +1004,12 @@ Examples:
 				return "full"
 			}()
 			pipelineConfig.PreviousUploadID = prevUploadID
+			if incrementalMode {
+				// #1827: recorded in the resume state, so a resume builds on a
+				// chain of two source roots only when this upload may.
+				allow := allowMixedRoots
+				pipelineConfig.AllowMixedRoots = &allow
+			}
 			// #1002: the delta joins its predecessor's dataset (#521); unset, it
 			// started a new dataset of its own as v1.
 			pipelineConfig.DatasetID = datasetID
@@ -960,16 +1071,52 @@ Examples:
 			pipelineConfig.DirectUploadThresholdMB = directThresholdMB
 			pipelineConfig.DirectUploadWorkers = func() int { v, _ := cmd.Flags().GetInt("direct-upload-workers"); return v }()
 			// #1243: an explicit --direct-upload=false never uses direct mode, and
-			// threshold 0 turns only the automatic choice off.
+			// threshold 0 turns only the automatic choice off. #1845 review: on
+			// an incremental, these and --direct-upload or --force-direct-upload
+			// choose the mode outright, so one that differs from the dataset's
+			// mixes it, and says so. #1854: a warning that a version mixes its
+			// dataset changes what prune can do, so it goes to stderr even
+			// under --quiet.
+			warn := cmd.ErrOrStderr()
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
-				if !quiet {
+				switch {
+				case parentMode == resume.TransferModeDirect:
+					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
+				case !quiet:
 					fmt.Println("📦 --direct-upload=false: packing every file into chunks")
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-			case len(chunkFlags) > 0 && !forceDirectUpload && !directUpload:
+				if parentMode == resume.TransferModeDirect {
+					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
+				}
+			case forceDirectUpload || directUpload:
+				if parentMode == resume.TransferModeChunked {
+					flag := "--direct-upload"
+					if forceDirectUpload {
+						flag = "--force-direct-upload"
+					}
+					_, _ = fmt.Fprint(warn, incrementalModeMixNotice(flag, parentMode, uploadFullVersionHow))
+				}
+			case parentMode == resume.TransferModeChunked:
+				// #1798 review round 2: an incremental keeps the transfer mode of
+				// the dataset it builds on, so a dataset's mode changes only at a
+				// full version, as sync's do. It chose afresh from the tree, so a
+				// version of a direct dataset with a chunk-only flag, or after the
+				// tree crossed a direct-mode threshold, mixed the dataset, and
+				// prune refuses to compact a mixed chain.
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			case parentMode == resume.TransferModeDirect:
+				pipeline.KeepDirectUpload(pipelineConfig)
+				switch {
+				case encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
+				case len(chunkFlags) > 0 && !quiet:
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, uploadFullVersionHow))
+				}
+			case len(chunkFlags) > 0:
 				// #1461: a chunk-only flag was set, so pack the tree into chunks
 				// rather than drop the flag in automatic direct mode.
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
@@ -1093,6 +1240,13 @@ Examples:
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
+			// #1625: the version this upload builds on, as it is stored now,
+			// so a resume compares it with that. A resumed run keeps the one
+			// its upload saved when it started.
+			if resumeUploadID == "" {
+				dropSnapshot := saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent, "")
+				defer dropSnapshot()
+			}
 
 			// Setup progress tracking with per-shard visibility
 			if !quiet {
@@ -1168,8 +1322,10 @@ Examples:
 					metricsCollector.RecordUploadError(ctx, result.UploadID, "upload_failed", "pipeline")
 				}
 				// #1562: the version --incremental builds on changed, so this one
-				// wasn't recorded, and what it stored is removed.
-				if refused := refusedIncremental(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors); refused != nil {
+				// wasn't recorded, and what it stored is removed. #1625 review: or
+				// another upload took the resumed version's number, or that
+				// couldn't be checked.
+				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -1319,6 +1475,8 @@ Examples:
 			}
 
 			jsonRes.setFromPipeline(pipe, result, encryptManifest)
+			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
+			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
 			return nil
 		},
@@ -1419,7 +1577,7 @@ Examples:
 	cmd.Flags().String("fail-on", "none", "With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied)")
 
 	// Issue #166: Direct upload optimization (fast path for small files)
-	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees; --direct-upload=false: never, pack every file into chunks")
+	cmd.Flags().Bool("direct-upload", false, "Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees, and an incremental keeps its dataset's mode; --direct-upload=false: never, pack every file into chunks")
 	cmd.Flags().Bool("force-direct-upload", false, "Force direct upload regardless of thresholds (for benchmarking)")
 	cmd.Flags().Int("direct-upload-threshold-mb", 500, "Max total size in MB for automatic direct upload; 0 turns automatic direct upload off")
 	cmd.Flags().Int("direct-upload-workers", 256, "Worker count for direct upload; 0 means the default")
@@ -1428,6 +1586,11 @@ Examples:
 	cmd.Flags().BoolVar(&incrementalMode, "incremental", false, "Enable incremental sync: only upload new or changed files")
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
+	cmd.Flags().BoolVar(&allowMixedRoots, "allow-mixed-roots", false,
+		"With --incremental, record a version of another directory than --prev-manifest's upload, or one on a chain that "+
+			"already has two source roots (#1827): the chain then has two source roots, which restore refuses without "+
+			"--allow-mixed-roots, and a file the new version replaced stays in it. A resume applies the flag the upload "+
+			"was run with")
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
@@ -1448,6 +1611,162 @@ Examples:
 	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name")
 
 	return cmd
+}
+
+// resumeStorageClass returns the storage class a resume of state stores the
+// rest of its upload in (#1628): the one the upload started with, as
+// `cargoship resume` uses, whatever --storage-class defaults to now.
+// storageClass is the class the flags and the config file give, classSet
+// whether --storage-class was passed, and autoTier --auto-tier. A
+// --storage-class that names another class exits 2, and so does a resume
+// that turns --auto-tier on or off: each would store the rest of the upload
+// in classes the chunks already stored aren't in. A state saved before the
+// settings were recorded (#1011) says nothing of --auto-tier, but an
+// --auto-tier upload recorded STANDARD, the flag's default, so one in another
+// class wasn't tiered, and --auto-tier on it exits 2 too (#1628 review).
+func resumeStorageClass(state *resume.UploadState, storageClass string, classSet, autoTier bool) (string, error) {
+	const restart = "or use --force-restart to start a new upload"
+	if state.Settings == nil && autoTier && state.StorageClass != "" &&
+		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
+		return "", fmt.Errorf("%w: upload %s was started in %s, so not with --auto-tier, which would store the rest "+
+			"of it in other classes; resume it without --auto-tier, %s", ErrUsage, state.UploadID, state.StorageClass, restart)
+	}
+	if state.Settings != nil {
+		switch tiered := state.Settings.Tier != nil; {
+		case tiered && !autoTier:
+			return "", fmt.Errorf("%w: upload %s was started with --auto-tier, which picks each chunk's storage class; "+
+				"resume it with --auto-tier, which tiers by the --tier-* settings it started with, or with `cargoship resume %s`, %s",
+				ErrUsage, state.UploadID, state.UploadID, restart)
+		case !tiered && autoTier:
+			started := state.StorageClass
+			if started == "" {
+				started = string(cargoconfig.StorageClassStandard)
+			}
+			return "", fmt.Errorf("%w: upload %s was started without --auto-tier, and stores its chunks in %s; "+
+				"resume it without --auto-tier, %s", ErrUsage, state.UploadID, started, restart)
+		}
+	}
+	if autoTier || state.StorageClass == "" {
+		return storageClass, nil
+	}
+	if classSet && !strings.EqualFold(storageClass, state.StorageClass) {
+		return "", fmt.Errorf("%w: upload %s was started with --storage-class %s, and --storage-class is %s; "+
+			"resume it without --storage-class, or with %s, %s",
+			ErrUsage, state.UploadID, state.StorageClass, storageClass, state.StorageClass, restart)
+	}
+	return state.StorageClass, nil
+}
+
+// tierSettings are the --tier-* settings an --auto-tier upload tiers by.
+type tierSettings struct {
+	hotDays, coldDays, archiveDays int
+	max                            types.StorageClass // "" is no cap
+	strategy                       string             // --tier-strategy
+}
+
+// resumeTierSettings returns the --tier-* settings an --auto-tier resume of
+// state tiers the rest of its upload by (#1628): the ones the upload started
+// with, as `cargoship resume` uses, whatever the flags default to now. tiers
+// are the flags' values, and changed reports whether a flag was passed. A
+// passed flag with another value exits 2: the rest of the upload would be
+// tiered, or chunked, unlike the chunks already stored. A state that records
+// no tier selector keeps tiers: an upload started without --auto-tier, which
+// resumeStorageClass refuses, or one saved before the settings were recorded
+// (#1011), which says nothing of them.
+func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool) (tierSettings, error) {
+	if state.Settings == nil || state.Settings.Tier == nil {
+		return tiers, nil
+	}
+	t := state.Settings.Tier
+	started := tierSettings{hotDays: t.HotDays, coldDays: t.ColdDays, archiveDays: t.ArchiveDays,
+		max: types.StorageClass(t.MaxTier), strategy: state.Settings.TierChunkingStrategy}
+	if started.strategy != "tier-aware" {
+		started.strategy = "youngest-file" // the pipeline reads anything else, "" too, as youngest-file
+	}
+	for _, f := range []struct{ flag, was, is string }{
+		{"tier-hot-days", fmt.Sprint(started.hotDays), fmt.Sprint(tiers.hotDays)},
+		{"tier-cold-days", fmt.Sprint(started.coldDays), fmt.Sprint(tiers.coldDays)},
+		{"tier-archive-days", fmt.Sprint(started.archiveDays), fmt.Sprint(tiers.archiveDays)},
+		{"tier-max", string(started.max), string(tiers.max)},
+		{"tier-strategy", started.strategy, tiers.strategy},
+	} {
+		if !changed(f.flag) || f.was == f.is {
+			continue
+		}
+		was, is, keep := "with --"+f.flag+" "+f.was, f.is, ", or with "+f.was
+		if f.was == "" {
+			was, keep = "without --"+f.flag, ""
+		}
+		if is == "" {
+			is = "empty"
+		}
+		return tierSettings{}, fmt.Errorf("%w: upload %s was started %s, and --%s is %s; resume it without --%s%s, "+
+			"or use --force-restart to start a new upload", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep)
+	}
+	return started, nil
+}
+
+// resumeAsked is what the flags of an `upload --resume` ask for.
+type resumeAsked struct {
+	encryption   encryptionFlags
+	storageClass string // --storage-class, or the config file's default
+	autoTier     bool
+	tiers        tierSettings
+	changed      func(flag string) bool // whether the flag was passed
+	// directUpload, forceDirectUpload and noDirectUpload are --direct-upload,
+	// --force-direct-upload and --direct-upload=false.
+	directUpload, forceDirectUpload, noDirectUpload bool
+	chunkFlags                                      []string           // the chunk-shaping flags passed
+	shardCount                                      int                // --shard-count, 0 for automatic
+	incremental                                     bool               // --incremental
+	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
+}
+
+// resumeKept is what a resume keeps from the upload it continues.
+type resumeKept struct {
+	kmsKeyID        string
+	encryptManifest bool
+	storageClass    string
+	tiers           tierSettings
+	mode            string // the transfer mode, "" when the state records none
+	shardCount      int
+}
+
+// keptOnResume returns what a resume of state keeps from the upload it
+// continues, asked being its flags: the encryption (#913, #1527), the storage
+// class and --tier-* settings (#1628), the transfer mode (#1282), the shard
+// count (#1439) and the version (#1623) the upload started with. Flags that
+// ask for others exit 2. upload settles this once the resume is decided: with
+// --resume before anything else, and in a terminal after a "yes", so a "no"
+// starts a new upload whatever the flags (#1628 review).
+func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, error) {
+	var k resumeKept
+	var err error
+	if k.kmsKeyID, k.encryptManifest, err = resumeEncryption(state, asked.encryption); err != nil {
+		return resumeKept{}, err
+	}
+	if k.storageClass, err = resumeStorageClass(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier); err != nil {
+		return resumeKept{}, err
+	}
+	if k.tiers, err = resumeTierSettings(state, asked.tiers, asked.changed); err != nil {
+		return resumeKept{}, err
+	}
+	if k.mode, err = resumeTransferMode(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload); err != nil {
+		return resumeKept{}, err
+	}
+	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461
+		return resumeKept{}, fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
+			"resume it without them, or use --force-restart to start a new upload",
+			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags))
+	}
+	if k.shardCount, err = resumeShardCount(state, asked.shardCount); err != nil {
+		return resumeKept{}, err
+	}
+	// #1623: and as the version it started as.
+	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
+		return resumeKept{}, err
+	}
+	return k, nil
 }
 
 // transporterS3Config is the S3 config the --transporter is built with. It
@@ -1543,6 +1862,44 @@ type incrementalPlan struct {
 	datasetID      string
 	versionOrdinal int // after prev's; versionFromHead numbers it after HEAD
 	stats          pipeline.IncrementalStats
+	// effective is the merged chain the tree was compared with (#1723), nil
+	// when it was compared with prev's own files, and fromChain the entries
+	// of the files it found unchanged that prev's own files don't hold: the
+	// files skipped on the word of the versions before prev (#1805 review
+	// round 2).
+	effective *manifest.Manifest
+	fromChain []manifest.FileEntry
+	// notRegular are the entries kept out of files for not being regular
+	// files (#1818 review round 3), and fromChainNotRegular those of them
+	// whose copy, which stands, a version before prev records. Their entries
+	// are in fromChain too, so that copy is checked as a skipped file's is.
+	notRegular          []pipeline.NotRegularEntry
+	fromChainNotRegular []pipeline.NotRegularEntry
+}
+
+// noteNotRegular names on w the entries an incremental plan kept out of its
+// change set for not being regular files (#1818 review round 3), as the scan
+// names the entries it skips: one line each for the first
+// manifest.MaxNamedSkipped, then a count. A link at a path the previous
+// version tracks isn't stored, and that version's copy stands. It returns
+// them counted as the JSON result's skipped entries.
+func noteNotRegular(w io.Writer, entries []pipeline.NotRegularEntry) skippedEntries {
+	var skipped skippedEntries
+	for i, e := range entries {
+		if e.Mode&os.ModeSymlink != 0 {
+			skipped.Symlinks++
+		} else {
+			skipped.Special++
+		}
+		if i < manifest.MaxNamedSkipped {
+			_, _ = fmt.Fprint(w, e.Note())
+		}
+	}
+	if len(entries) > manifest.MaxNamedSkipped {
+		_, _ = fmt.Fprintf(w, "⚠️  %d entries in all are not regular files (symbolic links, FIFOs, sockets or devices): "+
+			"none is stored, and where the previous version has a file, its copy stands\n", len(entries))
+	}
+	return skipped
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -1557,42 +1914,254 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 	if err != nil {
 		return nil, err
 	}
-	return planIncrementalFrom(ctx, prev, absPath, fetch, located)
+	return planIncrementalFrom(ctx, io.Discard, prev, absPath, fetch, located)
 }
 
-// loadPrevManifest reads --prev-manifest's file.
+// refuseMixedRoot refuses `upload --incremental` of the directory absPath
+// (the source root, resolved) on prev, a version uploaded from another root
+// (#1713). The chain merges files by their whole path, so a version of
+// directory B on a version of directory A kept A's files B replaced, and a
+// restore wrote A's files under their whole path; the upload exited 0. Its
+// rule is the readers', manifest.MixedSourceRoots, so it refuses the chain
+// they warn about and restore refuses, and a link to the same directory is
+// the same root. Under a rule that allows it, it records the chain anyway,
+// with a warning on w. #1827: a resume checks the root too, against
+// the version its state names, under the --allow-mixed-roots its upload was
+// run with (resumedMixedRootsRule); way says which.
+func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule mixedRootsRule, way incrementalWay) error {
+	// absPath as the OS spells it: a Windows UNC root, `\\srv\share`, is
+	// one whatever its files (#1833 review).
+	here := &manifest.Manifest{UploadID: "this upload", SourcePath: absPath}
+	roots := manifest.MixedSourceRoots([]*manifest.Manifest{prev, here})
+	if roots == nil {
+		return nil
+	}
+	switch {
+	case !rule.allowed && way.resumed == "":
+		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
+			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
+			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
+			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
+			roots[1].SourcePath, roots[1].SourcePath)
+	case !rule.allowed:
+		return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
+			"--allow-mixed-roots: a version of one directory built on a version of another keeps the files it replaced, "+
+			"and a restore refuses the chain without --allow-mixed-roots (#1713, #1827). %s", ErrUsage, way.resumed,
+			roots[1].SourcePath, prev.UploadID, prev.SourcePath, way.mixedRootsWay())
+	case rule.unrecorded != "":
+		_, _ = fmt.Fprintf(w, "⚠️  This upload, of %s, is recorded as a version of upload %s, of %s: %s. Its chain has two "+
+			"source roots: a file this version replaced under the other root stays in the dataset, and restore refuses "+
+			"the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath, rule.unrecorded)
+		return nil
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  --allow-mixed-roots: this upload, of %s, is recorded as a version of upload %s, of %s. Its chain "+
+		"has two source roots: a file this version replaced under the other root stays in the dataset, and restore "+
+		"refuses the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
+	return nil
+}
+
+// loadPrevManifest reads --prev-manifest's file. One that records no upload
+// ID is no upload's manifest, so no version can build on it: a usage error
+// that says so (#1628 review), not a resume refused as building on "upload ".
 func loadPrevManifest(path string) (*manifest.Manifest, error) {
 	prev, err := manifest.LoadManifestFromFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("load previous manifest: %w", err)
 	}
+	if prev.UploadID == "" {
+		return nil, fmt.Errorf("%w: --prev-manifest %s records no upload ID, so it isn't an upload's manifest and no "+
+			"version can build on it; pass the manifest of the upload to build on", ErrUsage, path)
+	}
 	return prev, nil
+}
+
+// incrementalParentMode is the transfer mode of the dataset an `upload
+// --incremental` with plan builds on (#1798 review round 2): its prev's
+// (parentTransferMode), or, when prev stores neither, as a version of
+// deletions only, that of its chain merged. That is plan.effective, when the
+// tree was compared with it (#1723); otherwise fetch reads the chain (#1854:
+// it read the chain again when the plan had already merged it). It is ""
+// when the chain can't be read either, and the upload then chooses from the
+// tree, as before.
+func incrementalParentMode(ctx context.Context, plan *incrementalPlan, fetch manifest.ChainFetcher) string {
+	if plan == nil || plan.prev == nil {
+		return ""
+	}
+	if mode := parentTransferMode(plan.prev); mode != "" {
+		return mode
+	}
+	effective := plan.effective
+	if effective == nil {
+		var err error
+		if effective, err = manifest.ResolveEffective(ctx, plan.prev, fetch); err != nil {
+			return ""
+		}
+	}
+	return parentTransferMode(effective)
 }
 
 // planIncrementalFrom is planIncremental with --prev-manifest already read,
 // so a resume checks the same manifest the plan diffs against (#1623 review).
-func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher,
-	located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
+//
+// #1723: the tree is compared with the files of prev's whole chain, merged as
+// restore merges them (pipeline.NewChainIncrementalScanner), with fetch
+// reading the versions before prev. An incremental version records only what
+// changed in it, so against prev's own files a file unchanged since an earlier
+// version was taken for a new one and uploaded again. When fetch can't read
+// the chain, the tree is compared with prev's own files, with a warning on w:
+// that uploads more than the change set, and loses nothing. The version
+// judgment after the plan refuses a chain that can't be read, once the scan
+// finds changes. A file skipped on the word of a version before prev is
+// skipped only once trustChainPlan checks that version (#1805 review round
+// 2).
+func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
+	fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
 		return nil, err
 	}
+	sc, err := pipeline.NewChainIncrementalScanner(ctx, prev, fetch, "")
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("read the versions upload %s builds on: %w", prev.UploadID, cerr)
+		}
+		_, _ = fmt.Fprintf(w, "⚠️  %v. Comparing with the files upload %s itself records instead, so a file unchanged since "+
+			"an earlier version is uploaded again\n", err, prev.UploadID)
+		return planOwnFiles(ctx, prev, absPath, fetch)
+	}
+	return planWith(ctx, sc, prev, absPath, fetch, true)
+}
+
+// planOwnFiles is planIncrementalFrom comparing the tree with prev's own
+// files, as before #1723.
+func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
 	sc, err := pipeline.NewIncrementalScanner(prev, "")
 	if err != nil {
 		return nil, fmt.Errorf("create incremental scanner: %w", err)
 	}
+	return planWith(ctx, sc, prev, absPath, fetch, false)
+}
+
+// planWith is the plan of an upload built on prev, with sc comparing the tree
+// at absPath; chained says sc compares with prev's merged chain.
+func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manifest.Manifest, absPath string,
+	fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
 	files, err := sc.FilterFiles(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("incremental scan of %s failed, so the change set is incomplete; nothing was uploaded: %w", absPath, err)
 	}
 	datasetID, ordinal := manifest.NextVersion(ctx, prev, fetch)
-	return &incrementalPlan{
+	plan := &incrementalPlan{
 		files:          files,
 		prev:           prev,
 		prevUploadID:   prev.UploadID,
 		datasetID:      datasetID,
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
-	}, nil
+		notRegular:     sc.NotRegular(),
+	}
+	if chained {
+		plan.effective = sc.Previous()
+		own := make(map[string]bool, len(prev.Files))
+		for _, f := range prev.Files {
+			own[f.Path+"\x00"+f.S3Key] = true
+		}
+		for _, f := range sc.Skipped() {
+			if !own[f.Path+"\x00"+f.S3Key] {
+				plan.fromChain = append(plan.fromChain, f)
+			}
+		}
+		// #1818 review round 3: a path kept out for not being a regular file
+		// stands on its previous copy, which the note says. When a version
+		// before prev records that copy, it's checked too: the new version
+		// can't store the path, so with the copy's object gone no stored copy
+		// would remain.
+		for _, e := range plan.notRegular {
+			if e.Tracked && !own[e.Previous.Path+"\x00"+e.Previous.S3Key] {
+				plan.fromChain = append(plan.fromChain, e.Previous)
+				plan.fromChainNotRegular = append(plan.fromChainNotRegular, e)
+			}
+		}
+	}
+	return plan, nil
+}
+
+// trustChainPlan returns plan when it skipped no file on the word of the
+// versions before prev, or when confirm finds those versions as a read needs
+// them (#1805 review round 2). Otherwise it returns the plan against prev's
+// own files, with a warning on w: it uploads those files again, as before
+// #1723, and loses nothing. #1746's check covers prev's own data objects
+// only, and the chain was judged only once the scan found changes, so a file
+// whose object an interrupted delete removed was recorded as unchanged, and a
+// run with no changes exited 0 on a chain a restore refuses. A cancelled ctx
+// is returned, not taken for a failed check.
+func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, absPath string, fetch manifest.ChainFetcher,
+	confirm func(context.Context, *incrementalPlan) error) (*incrementalPlan, error) {
+	if len(plan.fromChain) == 0 {
+		return plan, nil
+	}
+	err := confirm(ctx, plan)
+	if err == nil {
+		return plan, nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, fmt.Errorf("check the versions upload %s builds on: %w", plan.prevUploadID, cerr)
+	}
+	_, _ = fmt.Fprint(w, chainFallbackWarning(plan, err))
+	return planOwnFiles(ctx, plan.prev, absPath, fetch)
+}
+
+// maxNamedLostPaths is how many paths a warning or a refusal names of those
+// no stored copy of remains (namedLostPaths).
+const maxNamedLostPaths = 5
+
+// chainFallbackWarning is the line trustChainPlan prints when confirm refuses
+// plan's files from the chain with err. The files it skipped are uploaded
+// again. A path that is no longer a regular file can't be (#1818 review round
+// 3), so one whose copy chainSkipsStored found isn't stored is named: no
+// stored copy of it remains. #1818 review round 4, N3: the lead counts and
+// names regular files only, and leaves those paths to the clause that names
+// them. It blamed the regular files for a link's copy, and counted that
+// copy's object as one more file's.
+func chainFallbackWarning(plan *incrementalPlan, err error) string {
+	id := plan.prevUploadID
+	var missing *chainObjectsMissingError
+	errors.As(err, &missing)
+	links := make(map[string]bool, len(plan.fromChainNotRegular))
+	var lost []string
+	for _, e := range plan.fromChainNotRegular {
+		links[e.Previous.Path] = true
+		if missing != nil && missing.lacks(e.Previous.Path) {
+			lost = append(lost, e.Path)
+		}
+	}
+	why := err // what is wrong with the regular files' objects, or nil
+	if missing != nil {
+		if rest := missing.without(links); rest != nil {
+			why = rest
+		} else {
+			why = nil
+		}
+	}
+	var b strings.Builder
+	switch regular := len(plan.fromChain) - len(plan.fromChainNotRegular); {
+	case regular > 0 && why != nil:
+		_, _ = fmt.Fprintf(&b, "⚠️  %d file(s) are unchanged since a version before upload %s, and %v. Comparing with the "+
+			"files upload %s itself records instead, so they are uploaded again", regular, id, why, id)
+	case regular > 0:
+		_, _ = fmt.Fprintf(&b, "⚠️  %d file(s) are unchanged since a version before upload %s, and their data objects are "+
+			"stored, but a copy the chain records of a path kept out for not being a regular file isn't. Comparing with "+
+			"the files upload %s itself records instead, so they are uploaded again", regular, id, id)
+	default:
+		_, _ = fmt.Fprintf(&b, "⚠️  A version before upload %s records the copy of %d path(s) kept out for not being "+
+			"regular files, and %v. Comparing with the files upload %s itself records instead", id, len(plan.fromChainNotRegular), err, id)
+	}
+	if len(lost) > 0 {
+		_, _ = fmt.Fprintf(&b, ". %d path(s) are no longer regular files and can't be uploaded again; the copy a version "+
+			"before upload %s recorded for each isn't stored, so no stored copy of them remains: %s", len(lost), id,
+			namedLostPaths(lost))
+	}
+	b.WriteString("\n")
+	return b.String()
 }
 
 // versionFromHead returns the dataset and version number of the version plan
@@ -1681,43 +2250,170 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 	return out
 }
 
+// parentRole is the command an incremental version's parent check speaks for
+// (#1625): `upload --incremental` (resumed is ""), or a resume, `cargoship
+// resume` or `upload --resume`, finishing the interrupted upload resumed. The
+// check is the same; what its refusals and warnings say is the command's.
+type parentRole struct {
+	resumed string
+	// cycle is the command whose cycle the upload resumed is (cycleOf, #1625
+	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown,
+	// cycleUnrecorded (#1848), or "" for an upload.
+	cycle string
+	// again is what to run to resume the upload again, once a check that
+	// couldn't run can (#1625 review); a resume's only.
+	again string
+	// unchanged is set for an upload with no changes, which records no
+	// version: its version is checked only for data objects a delete
+	// removed (#1818 review round 4).
+	unchanged bool
+}
+
+// retry is what to do once the check couldn't run: it showed no change, so
+// a resume keeps what its upload stored, and its local resume state.
+func (r parentRole) retry() string {
+	if r.resumed == "" {
+		return "Upload again"
+	}
+	return fmt.Sprintf("Nothing was deleted, and upload %s's local resume state is kept: %s", r.resumed, r.again)
+}
+
+// version names the parent, upload id.
+func (r parentRole) version(id string) string {
+	if r.resumed == "" {
+		return fmt.Sprintf("the version this upload builds on (upload %s, --prev-manifest)", id)
+	}
+	return fmt.Sprintf("the version upload %s builds on (upload %s)", r.resumed, id)
+}
+
+// when is when a change the check sees was made.
+func (r parentRole) when() string {
+	if r.resumed == "" {
+		return "while the upload ran"
+	}
+	return "since upload " + r.resumed + " started"
+}
+
+// remedy is what to do once the check refused the version.
+func (r parentRole) remedy() string {
+	if r.resumed == "" {
+		return "Pass the manifest of the dataset's current version as --prev-manifest and upload again"
+	}
+	// #1625 review: an upload records none of the files a cycle found
+	// deleted, so a restore would bring them back. Round 3: a ghostship
+	// agent's cycle is redone by the agent.
+	const redo = "it builds on the dataset's current version, and records the files the source no longer has, which an " +
+		"upload doesn't"
+	switch r.cycle {
+	case "":
+	case cycleUnrecorded: // #1848 item 1
+		return "Redo it with the command that started it, as a state saved before v0.52.0 doesn't record which command " +
+			"that was: run the same `cargoship sync` again, or let the `cargoship ghostship run` agent run its next cycle, " +
+			"either of which builds on the dataset's current version and records the files the source no longer has; or, " +
+			"for an upload, upload the source again with `cargoship upload --incremental` and the manifest of the " +
+			"dataset's current version as --prev-manifest"
+	case resume.CycleSync:
+		return "Run the same `cargoship sync` again: " + redo
+	case resume.CycleGhostship:
+		return "Let the `cargoship ghostship run` agent run its next cycle: " + redo
+	default:
+		return "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle, let it run its " +
+			"next one: " + redo
+	}
+	return "Upload the source again with `cargoship upload --incremental` and the manifest of the dataset's current " +
+		"version as --prev-manifest"
+}
+
+// unlisted is the warning that the parent, upload id, can't be listed (err),
+// so it isn't checked.
+func (r parentRole) unlisted(id string, err error) string {
+	if r.unchanged {
+		return fmt.Sprintf("⚠️  %s can't be listed (%v), so it isn't checked for data objects a `cargoship delete` "+
+			"removed\n", r.version(id), err)
+	}
+	return fmt.Sprintf("⚠️  %s can't be listed (%v), so it isn't checked before this version is recorded: a delete or "+
+		"prune of it %s isn't seen\n", r.version(id), err, r.when())
+}
+
 // incrementalParent records the stored state of upload uploadID, the version
 // an `upload --incremental` builds on, so it can be checked again just before
 // the new version's manifest is written (#1562; syncParent, #1506). A role
 // that can't list the destination (write-only) gets a warning and no check.
-func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, uploadID string) (*syncParent, error) {
-	p, err := snapshotSyncParent(ctx, client, bucket, prefix, uploadID)
+func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, uploadID string,
+	role parentRole) (*syncParent, error) {
+	objects, err := uploadRootObjects(ctx, client, bucket, prefix, uploadID)
 	switch {
-	case err == nil:
-		return p, nil
 	case isAccessDenied(err):
-		_, _ = fmt.Fprintf(warn, "⚠️  the --prev-manifest upload %s can't be listed (%v), so it isn't checked again before "+
-			"this version is recorded: a delete or prune of it while this runs isn't seen\n", uploadID, err)
+		_, _ = fmt.Fprint(warn, role.unlisted(uploadID, err))
 		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("record %s: %w", role.version(uploadID), err)
+	case !hasFinalManifest(objects):
+		return nil, incrementalParentError(role, &parentChangedError{uploadID: uploadID, what: "was deleted"})
 	}
-	var changed *parentChangedError
-	if errors.As(err, &changed) {
-		return nil, incrementalParentError(changed)
+	return &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID, objects: objects}, nil
+}
+
+// saveParentSnapshot saves p, the version upload uploadID builds on as it is
+// stored now, beside the upload's resume state (#1625), so `cargoship
+// resume` compares the version with how it was when the upload started. It
+// returns the function that removes the snapshot once the run is over,
+// unless the run left a state to resume (which removes the snapshot with
+// it). A nil p saves nothing. cycle is the command whose cycle the upload
+// is, resume.CycleSync or resume.CycleGhostship, or "" for an upload: a
+// warning names the version and the resume by it (#1848).
+func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle string) (drop func()) {
+	if p == nil {
+		return func() {}
 	}
-	return nil, err
+	if err := resume.SaveParentSnapshot(uploadID, &resume.ParentSnapshot{UploadID: p.uploadID, Objects: p.objects}); err != nil {
+		version, run := parentRole{}.version(p.uploadID), "this upload"
+		switch cycle {
+		case resume.CycleSync:
+			version, run = fmt.Sprintf("the version this sync builds on (upload %s)", p.uploadID), "this sync"
+		case resume.CycleGhostship:
+			version = fmt.Sprintf("the version this cycle builds on (upload %s)", p.uploadID)
+			run = fmt.Sprintf("this cycle (upload %s)", uploadID)
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of %s doesn't see "+
+			"a change to it made before the resume\n", version, err, run)
+		return func() {}
+	}
+	return func() {
+		if resume.StateExists(uploadID) {
+			return
+		}
+		if err := resume.DeleteParentSnapshot(uploadID); err != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  %v\n", err)
+		}
+	}
 }
 
 // incrementalGuard returns c with p's check run before the write of the new
-// version's final manifest (syncParent.guard, #1506), the refusal said of
-// `upload --incremental` (#1562). A nil p returns c.
-func incrementalGuard(p *syncParent, c *s3.Client) *s3.Client {
-	if p == nil || c == nil {
+// version's final manifest (syncParent.guard, #1506), the refusal said for
+// role (#1562), and numbered's, a resume's check of its version number
+// (#1625 review). With neither it returns c.
+func incrementalGuard(p *syncParent, c *s3.Client, role parentRole, numbered *numberCheck) *s3.Client {
+	if (p == nil && numbered == nil) || c == nil {
 		return c
 	}
 	check := middleware.InitializeMiddlewareFunc("CargoShipIncrementalParentCheck", func(ctx context.Context, in middleware.InitializeInput,
 		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
-		if put, ok := in.Parameters.(*s3.PutObjectInput); ok && p.isNewVersionManifest(aws.ToString(put.Key)) {
-			if err := p.verify(ctx); err != nil {
-				var changed *parentChangedError
-				if errors.As(err, &changed) {
-					err = incrementalParentError(changed)
+		if put, ok := in.Parameters.(*s3.PutObjectInput); ok {
+			key := aws.ToString(put.Key)
+			if p != nil && p.isNewVersionManifest(key) {
+				if err := p.verify(ctx); err != nil {
+					var changed *parentChangedError
+					if errors.As(err, &changed) {
+						err = incrementalParentError(role, changed)
+					}
+					return middleware.InitializeOutput{}, middleware.Metadata{}, err
 				}
-				return middleware.InitializeOutput{}, middleware.Metadata{}, err
+			}
+			if numbered != nil && numbered.isManifest(key) {
+				if err := numbered.check(ctx); err != nil {
+					return middleware.InitializeOutput{}, middleware.Metadata{}, err
+				}
 			}
 		}
 		return next.HandleInitialize(ctx, in)
@@ -1729,11 +2425,60 @@ func incrementalGuard(p *syncParent, c *s3.Client) *s3.Client {
 	})
 }
 
+// numberCheck is a resume's check that no other upload took the version
+// number of the upload it resumes, run again just before that upload's final
+// manifest is written (#1625 review): it ran only before the resume uploaded
+// anything, so a version stored while the resume ran was missed.
+type numberCheck struct {
+	prefix, uploadID string
+	check            func(context.Context) error
+}
+
+// isManifest reports whether key is the final manifest of the upload n
+// resumes.
+func (n *numberCheck) isManifest(key string) bool {
+	for _, lp := range manifest.UploadsPrefixes(n.prefix) {
+		if id, name, ok := manifest.UploadIDFromKey(lp, key); ok {
+			return id == n.uploadID && isFinalManifestName(name)
+		}
+	}
+	return false
+}
+
+// refusedRun is the failure of a run whose version a check refused just
+// before its manifest was written (incrementalGuard): the version it builds on
+// changed (refusedIncremental), or, for a resume of state's upload, another
+// upload took its version number, so the upload can't be completed
+// (abandonResume), or that couldn't be checked, which keeps its local state
+// (#1625 review). It returns nil for any other failure. state is nil for a
+// new upload. Every resume shares it (#1740).
+func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
+	role parentRole, state *resume.UploadState) error {
+	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role); refused != nil {
+		return refused
+	}
+	if state == nil {
+		return nil
+	}
+	if taken := numberTaken(errs); taken != nil {
+		return abandonResume(taken, state)
+	}
+	return numberUnchecked(errs)
+}
+
 // refusedIncremental returns the upload's failure when the check of the
 // version it builds on refused it (one of errs is a *parentChangedError),
 // after deleting what the upload stored under its own uploads/<uploadID>/: no
-// manifest names those objects. It returns nil for any other failure.
-func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error) error {
+// manifest names those objects. Its local resume state is removed then too
+// (#1625). It returns nil for any other failure.
+//
+// #1625 review: a check that couldn't run (the version's LIST failed: a 503
+// SlowDown, a timeout) shows no change, so a resume deletes nothing and keeps
+// its local state, and can run again. It deleted what every run of the upload
+// had stored. A new upload's run has no earlier runs, and its failure's
+// cleanup has removed what it stored, as for any failed upload.
+func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
+	role parentRole) error {
 	var changed *parentChangedError
 	for _, err := range errs {
 		if errors.As(err, &changed) {
@@ -1743,38 +2488,263 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if changed == nil {
 		return nil
 	}
-	refused := incrementalParentError(changed)
+	refused := incrementalParentError(role, changed)
+	if changed.err != nil && role.resumed != "" {
+		return refused
+	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %v",
+		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %w",
 			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+	}
+	// #1625: nothing is left to resume, so the local resume state goes too. A
+	// resumed run keeps it on failure, and it named an upload that was gone.
+	if err := resume.DeleteState(uploadID); err != nil {
+		return fmt.Errorf("%w. The objects this upload stored were deleted, but not its local resume state: %w", refused, err)
 	}
 	return fmt.Errorf("%w. The objects this upload stored were deleted", refused)
 }
 
 // incrementalParentError is changed, the parent check sync shares (#1506),
-// said of `upload --incremental`.
-func incrementalParentError(changed *parentChangedError) error {
-	return &incrementalParentChangedError{changed: changed}
+// said for role.
+func incrementalParentError(role parentRole, changed *parentChangedError) error {
+	return &incrementalParentChangedError{role: role, changed: changed}
 }
 
-// incrementalParentChangedError is an `upload --incremental` refusing to
-// record its version because the version it builds on changed while it ran
-// (#1562). It unwraps to the *parentChangedError.
+// incrementalParentChangedError is an incremental upload refusing to record
+// its version because the version it builds on changed (#1562), as role says
+// it: `upload --incremental`, while it ran, or `cargoship resume`, since the
+// upload it finishes started (#1625). It unwraps to the *parentChangedError.
 type incrementalParentChangedError struct {
+	role    parentRole
 	changed *parentChangedError
 }
 
+// Error says what changed, for the command that refused.
 func (e *incrementalParentChangedError) Error() string {
-	msg := fmt.Sprintf("the version this upload builds on (upload %s, --prev-manifest) %s while the upload ran",
-		e.changed.uploadID, e.changed.what)
 	if e.changed.err != nil {
-		msg += ": " + e.changed.err.Error()
+		// #1625 review: the check couldn't run, which shows no change.
+		return fmt.Sprintf("%s %s just before this version's manifest was written: %v; it can't be shown to be there, so "+
+			"the version was not recorded. %s", e.role.version(e.changed.uploadID), e.changed.what, e.changed.err, e.role.retry())
 	}
-	return msg + "; the new version would chain to it and might not restore, so it was not recorded. " +
-		"Pass the manifest of the dataset's current version as --prev-manifest and upload again"
+	return fmt.Sprintf("%s %s %s; the new version would chain to it and might not restore, so it was not recorded. %s",
+		e.role.version(e.changed.uploadID), e.changed.what, e.role.when(), e.role.remedy())
 }
 
+// Unwrap returns the shared check's *parentChangedError.
 func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
+
+// storedVersion returns the read of upload id's final manifest in store's
+// destination, as a restore reads it (readVersion), the encrypted form first
+// when encrypted.
+func storedVersion(store syncManifestStore, id string, encrypted bool) func(context.Context) (*manifest.Manifest, error) {
+	return func(ctx context.Context) (*manifest.Manifest, error) {
+		m, _, err := store.readVersion(ctx, id, encrypted)
+		return m, err
+	}
+}
+
+// checkIncrementalParentData returns an *incrementalParentDataError when the
+// version an incremental upload builds on, p's, is missing data objects of
+// its own: ones its manifest names under its own uploads/<id>/ that aren't
+// stored (#1746; syncParent.checkData, #1638). The new version would record
+// the files it doesn't change as stored, at objects that are gone. role says
+// whose upload it is: an `upload --incremental`'s, or a resume's.
+//
+// #1761 review round 2: the manifest judged is the one the destination holds,
+// which stored reads, not local, the --prev-manifest file. `cargoship balance
+// --execute` moves an upload's chunks and rewrites its manifest, so a copy
+// saved before it names chunks that are gone, and the refusal said to finish
+// the delete of a healthy version. The version is listed again before it is
+// refused, since p was listed before the manifest was read. A manifest S3 or
+// KMS refuses to read (a write-only role) is judged by local instead, and a
+// refusal then says it can't tell a rebalance from a delete; with no local
+// (`cargoship resume`, which takes no --prev-manifest), it gets a warning and
+// no check. A nil p (a role that can't list the destination) has nothing to
+// check against.
+//
+// #1761 review round 3: a listing that accepts the version is p's snapshot
+// from then on. It was only judged, and p kept the first, so the check just
+// before the new manifest is written saw the chunk a rebalance vacated as
+// lost, refused the version, and deleted everything the upload stored (for
+// a resume, every run's). The second listing was taken after m was read, so
+// it holds every object m names, and a change after it is still seen then.
+func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
+	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, error)) error {
+	if p == nil {
+		return nil
+	}
+	m, err := stored(ctx)
+	var unread error
+	switch {
+	case isAccessDenied(err) && local == nil:
+		_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so it isn't checked for data objects a "+
+			"`cargoship delete` removed\n", role.version(p.uploadID), err)
+		return nil
+	case isAccessDenied(err):
+		m, unread = local, err
+	case err != nil:
+		return fmt.Errorf("read the manifest of %s, to check that its data objects are stored: %w",
+			role.version(p.uploadID), err)
+	}
+	var lost *parentDataLostError
+	if err := p.checkData(m); !errors.As(err, &lost) {
+		if err == nil && unread != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so its data objects were checked against "+
+				"the --prev-manifest file, which names them as they were when it was saved\n", role.version(p.uploadID), unread)
+		}
+		return err
+	}
+	if unread == nil {
+		// p was listed before m was read, so a rebalance between the two
+		// may have left m naming chunks written after the listing. Each
+		// object m names was written before m was read, so a listing after
+		// that holds them all unless some were deleted.
+		now, err := p.list(ctx)
+		if err != nil {
+			return fmt.Errorf("list %s again, to check that its data objects are stored: %w", role.version(p.uploadID), err)
+		}
+		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
+		if err := again.checkData(m); !errors.As(err, &lost) {
+			if err == nil {
+				p.objects = now
+			}
+			return err
+		}
+	}
+	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
+}
+
+// incrementalParentDataError is an incremental upload refusing to build on a
+// version missing data objects of its own (#1746), as sync refuses one
+// (#1638), said for role. unread is why the version's stored manifest
+// couldn't be read, when the --prev-manifest file was judged instead (#1761
+// review round 2). notRegular are the paths, now not regular files, whose
+// copy the version records is one of those objects (lostNotRegular, #1818
+// review round 4). It unwraps to the *parentDataLostError.
+type incrementalParentDataError struct {
+	role       parentRole
+	lost       *parentDataLostError
+	unread     error
+	notRegular []string
+}
+
+// lostNotRegular is err, from checkIncrementalParentData of the version plan
+// builds on, with the paths plan kept out for not being regular files whose
+// copy that version records is among the data objects it found missing
+// (#1818 review round 4). Such a path can't be uploaded again, so no stored
+// copy of it remains, and the refusal names it. Any other err is returned as
+// it is.
+func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
+	var de *incrementalParentDataError
+	if !errors.As(err, &de) {
+		return err
+	}
+	lost := make(map[string]bool, len(de.lost.lost))
+	for _, k := range de.lost.lost {
+		lost[k] = true
+	}
+	at := manifest.NewObjectKeys(plan.prev, prefix)
+	for _, e := range plan.notRegular {
+		if !e.Tracked || e.Previous.S3Key == "" {
+			continue
+		}
+		k := at.Key(e.Previous.S3Key)
+		gone := lost[k]
+		for _, alt := range at.Alternates(k) {
+			gone = gone || lost[alt]
+		}
+		if gone {
+			de.notRegular = append(de.notRegular, e.Path)
+		}
+	}
+	return err
+}
+
+// namedLostPaths quotes the first maxNamedLostPaths of paths, and counts the
+// rest (#1818 review round 3).
+func namedLostPaths(paths []string) string {
+	quoted := make([]string, 0, min(len(paths), maxNamedLostPaths))
+	for _, p := range paths[:min(len(paths), maxNamedLostPaths)] {
+		quoted = append(quoted, strconv.Quote(p))
+	}
+	named := strings.Join(quoted, ", ")
+	if n := len(paths) - maxNamedLostPaths; n > 0 {
+		named += fmt.Sprintf(", and %d more", n)
+	}
+	return named
+}
+
+// #1761 review round 3: a delete of the version is said only as what to run
+// if one was interrupted, since data objects that aren't stored don't show
+// one was. A resume's refusal names the delete of what the resumed upload
+// stored first (resumeParentRefusal, then): its partial manifest names the
+// version as the one it builds on, so `cargoship delete` refuses the
+// version's delete while it is there. #1818 review round 4: then it names
+// the paths, now not regular files, of which no stored copy remains.
+func (e *incrementalParentDataError) Error() string {
+	msg := e.refusal()
+	if n := len(e.notRegular); n > 0 {
+		msg += fmt.Sprintf(". %d path(s) are no longer regular files and can't be uploaded again; the copy upload %s "+
+			"recorded for each isn't stored, so no stored copy of them remains: %s", n, e.lost.uploadID,
+			namedLostPaths(e.notRegular))
+	}
+	return msg
+}
+
+// refusal is Error without the paths no stored copy of remains.
+func (e *incrementalParentDataError) refusal() string {
+	l := e.lost
+	switch {
+	case e.unread != nil:
+		// #1761 review round 2: the file may predate a rebalance, so this
+		// can't say the version was deleted, nor to delete it.
+		why := fmt.Sprintf("doesn't hold %d of the %d data objects the --prev-manifest file names under its own "+
+			"uploads/%s/ (%s among them), and its manifest in the destination can't be read (%v) to tell why: "+
+			"`cargoship balance --execute` moves an upload's chunks and rewrites its manifest, so a copy saved "+
+			"before it names chunks that are gone. %s A version built on it might record files as stored "+
+			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread, lostDataCauses)
+		if e.role.resumed != "" {
+			// Round 3: `upload --resume` judges the file too, when the
+			// stored manifest can't be read. Which it is isn't known, so
+			// nothing is deleted.
+			return fmt.Sprintf("upload %s, the version upload %s builds on, %s, so the resume uploaded nothing. "+
+				"Nothing was deleted, and upload %s's local resume state is kept. If the version was rebalanced, "+
+				"download its manifest again with a role that can read it, and run the same command with --resume "+
+				"and that file as --prev-manifest. Otherwise delete what upload %s stored with `cargoship delete "+
+				"%s`, then, %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(),
+				l.ifInterrupted())
+		}
+		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s, so nothing was "+
+			"uploaded. If it was rebalanced, download its manifest again with a role that can read it and pass "+
+			"that as --prev-manifest; otherwise upload without --incremental to store every file", l.uploadID, why)
+	case e.role.resumed != "":
+		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. %s A version built on it would record "+
+			"its files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
+			e.role.resumed, l.what(), lostDataCauses)
+	}
+	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. %s A version built on "+
+		"it would record its files as stored, and they wouldn't restore, so nothing was uploaded. %s. Then upload "+
+		"again with --prev-manifest naming another version of the dataset, or upload without --incremental to "+
+		"store every file", l.uploadID, l.what(), lostDataCauses, sentence(l.ifInterrupted()))
+}
+
+// then is what a resume's refusal says to run once what the resumed upload
+// stored is deleted (abandonResumeThen, #1761 review round 3): the delete of
+// the version, if one was interrupted, which is refused until then, and the
+// way on.
+func (e *incrementalParentDataError) then() string {
+	l := e.lost
+	return fmt.Sprintf("Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
+		"delete is refused. %s", l.ifInterrupted(), e.role.resumed, e.role.remedy())
+}
+
+// resumedURL is the S3 URL of the resumed upload, as `cargoship delete`
+// takes it.
+func (e *incrementalParentDataError) resumedURL() string {
+	return "s3://" + e.lost.bucket + "/" + manifest.UploadsPrefix(e.lost.prefix) + e.role.resumed
+}
+
+func (e *incrementalParentDataError) Unwrap() error { return e.lost }
 
 // prevManifestLocated returns the check that --prev-manifest's upload is in the
 // destination (#1087). The new version chains to it, and restore fetches the
@@ -1822,7 +2792,7 @@ func refuseIncrementalDowngrade(prev *manifest.Manifest, kmsKeyID string, encryp
 	if prev == nil {
 		return nil
 	}
-	return refuseWeakerEncryption(prev, "the version this upload builds on (upload "+prev.UploadID+", --prev-manifest)",
+	return refuseWeakerEncryption(prev, "the version this upload builds on (upload "+prev.UploadID+way.prevFlag()+")",
 		way.encryption, kmsKeyID, encryptManifest)
 }
 
@@ -1837,8 +2807,8 @@ func refuseHeadDowngrade(heads []*manifest.Manifest, prevUploadID, kmsKeyID stri
 		if h.UploadID == prevUploadID {
 			continue
 		}
-		version := fmt.Sprintf("version %d of this dataset (upload %s), numbered at or after --prev-manifest's, which this "+
-			"upload follows as the newest version,", h.VersionOrdinal, h.UploadID)
+		version := fmt.Sprintf("version %d of this dataset (upload %s), numbered at or after %s, which this "+
+			"upload follows as the newest version,", h.VersionOrdinal, h.UploadID, way.prevName())
 		if err := refuseWeakerEncryption(h, version, way.encryption, kmsKeyID, encryptManifest); err != nil {
 			return err
 		}
@@ -1920,7 +2890,42 @@ var incrementalRole = chainRole{name: "the version this upload builds on (--prev
 // (resumeIncremental, resumeEncryption), so it is told to start over with
 // --force-restart. resumed is the ID of the upload a resume continues, ""
 // for a new upload.
-type incrementalWay struct{ resumed string }
+//
+// #1740: by is the command that resumes it when that takes no --prev-manifest
+// and none of upload's flags, `cargoship resume` (resumeByCommand) or `create
+// upload --resume` (resumeByCreate), so its refusals name that command's way
+// past; "" for upload.
+type incrementalWay struct{ resumed, by string }
+
+// The resumes that take no --prev-manifest, as incrementalWay.by (#1740).
+const (
+	resumeByCommand = "cargoship resume"
+	resumeByCreate  = "create upload --resume"
+)
+
+// chain is the role of the version the upload builds on in what the chain
+// judgment says: upload's --prev-manifest, or the version the resumed upload
+// builds on for a resume that takes none (#1740).
+func (w incrementalWay) chain() chainRole {
+	if w.by == "" {
+		return incrementalRole
+	}
+	return chainRole{name: "the version upload " + w.resumed + " builds on", skipUnread: true}
+}
+
+// trust is the way past the chain judgment's refusal of a plaintext manifest
+// it can't authenticate, when the manifest is known to be genuine:
+// --trust-plaintext-manifest, which only upload takes, with --incremental
+// (#1740).
+func (w incrementalWay) trust() string {
+	if w.by == "" {
+		return trustPlaintextHint
+	}
+	return fmt.Sprintf("if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten by "+
+		"hand), resume upload %s with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental "+
+		"--trust-plaintext-manifest`, its source and destination, and the manifest of the version it builds on as "+
+		"--prev-manifest", w.resumed)
+}
 
 // encryption is refuseWeakerEncryption's way past: pass, the flag that keeps
 // keep, or a full version without it.
@@ -1928,8 +2933,8 @@ func (w incrementalWay) encryption(pass, keep string) string {
 	if w.resumed == "" {
 		return passOr("upload without --incremental to store a full version")(pass, keep)
 	}
-	return fmt.Sprintf("a resume keeps the encryption upload %s started with, so use --force-restart to start a new "+
-		"upload, with %s %s, or without --incremental to store a full version without it", w.resumed, pass, keep)
+	return fmt.Sprintf("a resume keeps the encryption upload %s started with, so %s, with %s %s, or without "+
+		"--incremental to store a full version without it", w.resumed, w.restart(), pass, keep)
 }
 
 // unread is refuseUnreadHeadDowngrade's way past: pass, the flags that keep
@@ -1939,16 +2944,49 @@ func (w incrementalWay) unread(pass string) string {
 		return fmt.Sprintf("pass %s to keep its encryption, make it readable and retry, or upload without "+
 			"--incremental to store a full version", pass)
 	}
-	return fmt.Sprintf("make it readable and retry, or, as a resume keeps the encryption upload %s started with, use "+
-		"--force-restart to start a new upload, with %s to keep its encryption, or without --incremental to store a "+
-		"full version", w.resumed, pass)
+	return fmt.Sprintf("make it readable and retry, or, as a resume keeps the encryption upload %s started with, %s, "+
+		"with %s to keep its encryption, or without --incremental to store a full version", w.resumed, w.restart(), pass)
+}
+
+// restart is how a resume's refusal says to start a new upload instead:
+// upload's --force-restart, named as a command by the resumes that take none
+// of upload's flags (#1795 review round 2).
+func (w incrementalWay) restart() string {
+	if w.by == "" {
+		return "use --force-restart to start a new upload"
+	}
+	return "start a new upload with `cargoship upload --force-restart`"
+}
+
+// prevFlag and prevName say where the version the upload builds on came
+// from, in a refusal: upload's --prev-manifest, which the resumes that take
+// none don't name (#1795 review round 2).
+func (w incrementalWay) prevFlag() string {
+	if w.by == "" {
+		return ", --prev-manifest"
+	}
+	return ""
+}
+
+func (w incrementalWay) prevName() string {
+	if w.by == "" {
+		return "--prev-manifest's"
+	}
+	return "the version it builds on"
 }
 
 // full is the way past a refusal of the version's chain: a full version that
 // doesn't build on it.
 func (w incrementalWay) full() string {
-	if w.resumed == "" {
+	switch {
+	case w.resumed == "":
 		return "upload without --incremental to store every file as a full version that doesn't build on it"
+	case w.by == resumeByCreate:
+		return "run the same command without --resume to start a new upload that stores every file as a full " +
+			"version that doesn't build on it"
+	case w.by != "":
+		return "start a new upload that stores every file as a full version that doesn't build on it with " +
+			"`cargoship upload --force-restart`, without --incremental"
 	}
 	return "use --force-restart without --incremental to start a new upload that stores every file as a full " +
 		"version that doesn't build on it (a resume keeps --incremental)"
@@ -1963,19 +3001,23 @@ func (w incrementalWay) full() string {
 // --trust-plaintext-manifest, which makes a refusal a note. A refusal wraps
 // manifest.ErrManifestDowngrade. A chain that can't be resolved, or checked,
 // is refused too (#1652 review): a version built on it might not restore the
-// files it doesn't change. way says how past a refusal.
-func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest, way incrementalWay) error {
-	_, err := store.guardedChain(ctx, prev, incrementalRole)
+// files it doesn't change. way says how past a refusal. It returns the chain
+// it judged, newest first, for the check of its source roots (#1827): the
+// part the role read when it can't read all of it (#1863 review round 2), and
+// nil when it can't read prev's own manifest object.
+func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
+	way incrementalWay) ([]*manifest.Manifest, error) {
+	chain, err := store.guardedChain(ctx, prev, way.chain())
 	if err == nil {
-		return nil
+		return chain, nil
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
-		return fmt.Errorf("upload refused: %w; %s, or %s", err, trustPlaintextHint, way.full())
+		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
-		return fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
+		return nil, fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
 	}
-	return fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
+	return nil, fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
 		"doesn't change; fix it and retry, or %s", err, way.full())
 }
 
@@ -2288,18 +3330,21 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 // again, so what it stored is no version's. It exited 0 as "No changes" and
 // left the upload's objects and resume state behind, so every later run found
 // it again. Its state is removed; its objects are named for `cargoship
-// delete`.
+// delete`, which refuses an upload that stored something too recently to be
+// told from a running one, so the message says how long to wait (#1628
+// review).
 func nothingToResume(bucket, prefix, uploadID, prevUploadID string) error {
 	root := fmt.Sprintf("s3://%s/%s%s", bucket, manifest.UploadsPrefix(prefix), uploadID)
 	what := fmt.Sprintf("upload %s, the upload this run resumes, has nothing left to upload: nothing has changed since "+
 		"upload %s, the version it builds on, so the files it was uploading are as they were. It isn't recorded as a "+
 		"version", uploadID, prevUploadID)
+	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
+		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
+		"be running", root, int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))
 	if err := resume.DeleteState(uploadID); err != nil {
-		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. Delete what it stored with `cargoship delete %s`",
-			what, err, root)
+		return fmt.Errorf("%s, and its resume state couldn't be removed: %w. %s", what, err, del)
 	}
-	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. Delete what it stored with "+
-		"`cargoship delete %s`", what, root)
+	return fmt.Errorf("%s, and its resume state was removed, so the next run uploads afresh. %s", what, del)
 }
 
 // autoTierMayArchive reports whether --auto-tier, as configured by sel, can store

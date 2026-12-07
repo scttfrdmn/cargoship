@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -36,6 +38,16 @@ type DeltaResult struct {
 	Modified []FileInfo // Files that changed (size or mtime)
 	Deleted  []string   // Files in manifest but not in local filesystem
 	Same     []FileInfo // Files that haven't changed
+	// NotRegular are the paths the scan now finds as a symbolic link or a
+	// special file (SyncOptions.SkippedPaths) where the previous manifest
+	// records a file, or under which it records files, as at a directory
+	// that is now a link, sorted by path (#1864). One stands for all the
+	// files at or under it. They are no change: a version records nothing
+	// there, so the previous version's copies stand, as `upload
+	// --incremental` keeps them (#1818). `sync --track-deletes` recorded them
+	// deleted, so the dataset no longer restored them, while upload kept
+	// them. A caller warns of each path once (NotRegularPath.Note).
+	NotRegular []NotRegularPath
 }
 
 // SyncOptions configures delta detection behavior (Issue #148)
@@ -54,6 +66,13 @@ type SyncOptions struct {
 	// and then discarding. This field exists for callers that supply their own file
 	// list. It was inert until #716.
 	IgnorePatterns []string
+
+	// SkippedPaths are the entries the scan skipped for not being regular
+	// files, as LocalTree.SkippedPaths holds them (#1864). A previous file at
+	// one of their paths, or under one, is reported in DeltaResult.NotRegular,
+	// and never as deleted. nil, as from a caller with only a file list,
+	// judges no path that way: such a file is deleted, as before.
+	SkippedPaths map[string]fs.FileMode
 }
 
 // RelativeToSource returns entryPath relative to sourcePath when it sits under it,
@@ -62,19 +81,41 @@ type SyncOptions struct {
 // — incremental delta detection (ComputeDelta) and restore layout — normalize
 // through this. Comparison is in slash form and requires a path-segment boundary so
 // "/a/bc" is not treated as under "/a/b" (Issue #624).
+//
+// #1782: a path that isn't under the root as recorded is compared again with
+// both cleaned. The walk joins each name to the root, which cleans it, so a root
+// recorded relative or unclean holds its files under its cleaned form: a
+// ghostship cycle of "./src" recorded "./src" with "src/a.txt", and one of
+// "/srv/./data" recorded it with "/srv/data/a.txt". Neither matched, so the next
+// cycle's delta saw every file as new, and restore wrote each under its whole
+// path. A path that was under the root as recorded relates exactly as before.
 func RelativeToSource(sourcePath, entryPath string) string {
 	if sourcePath == "" {
 		return entryPath
 	}
 	e := filepath.ToSlash(entryPath)
-	r := strings.TrimRight(filepath.ToSlash(sourcePath), "/")
-	if e == r {
-		return filepath.Base(e)
+	s := filepath.ToSlash(sourcePath)
+	// As recorded first, so a path that was under the root relates exactly as
+	// it did; then both cleaned.
+	if rel, ok := underSourceRoot(strings.TrimRight(s, "/"), e); ok {
+		return rel
 	}
-	if strings.HasPrefix(e, r+"/") {
-		return strings.TrimPrefix(e, r+"/")
+	if rel, ok := underSourceRoot(strings.TrimRight(path.Clean(s), "/"), path.Clean(e)); ok {
+		return rel
 	}
 	return entryPath
+}
+
+// underSourceRoot returns e relative to r, both in slash form, when e is r or
+// under it at a segment boundary. e that is r is its base name.
+func underSourceRoot(r, e string) (string, bool) {
+	if e == r {
+		return path.Base(e), true
+	}
+	if strings.HasPrefix(e, r+"/") {
+		return strings.TrimPrefix(e, r+"/"), true
+	}
+	return "", false
 }
 
 // ComputeDelta compares local filesystem state against a previous manifest (Issue #148)
@@ -138,6 +179,37 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		}
 	}
 
+	// #1864: a previous file whose path is now a link or a special file isn't
+	// stored, and its copy stands, as upload keeps it (#1818), so it is no
+	// deletion. Nor is one under such a path, as under a directory that is
+	// now a link or a Windows junction, which the scan doesn't walk into. With
+	// delete tracking or without, each path is reported once, so a caller
+	// warns of it.
+	if len(opts.SkippedPaths) > 0 {
+		kept := make(map[string]*NotRegularPath)
+		for key, file := range manifestFiles {
+			at, mode, ok := skippedAtOrAbove(opts.SkippedPaths, key)
+			if !ok {
+				continue
+			}
+			p := kept[at]
+			if p == nil {
+				p = &NotRegularPath{At: at, Type: mode}
+				kept[at] = p
+			}
+			p.Dir = p.Dir || at != key
+			p.Files++
+			if file.S3Key == "" {
+				p.Unstored++
+			}
+			delete(manifestFiles, key)
+		}
+		for _, p := range kept {
+			result.NotRegular = append(result.NotRegular, *p)
+		}
+		sort.Slice(result.NotRegular, func(i, j int) bool { return result.NotRegular[i].At < result.NotRegular[j].At })
+	}
+
 	// Track deleted files if requested
 	if opts.TrackDeletes {
 		// Emit the stored (full) FileEntry.Path so tombstones match the manifest
@@ -158,6 +230,18 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 // which is what the pipeline's include filter compares against.
 func deltaKey(p string) string {
 	return filepath.ToSlash(p)
+}
+
+// skippedAtOrAbove finds key, a previous file's delta key, or the nearest
+// directory above it in skipped, and returns that path and its type bits
+// (#1864).
+func skippedAtOrAbove(skipped map[string]fs.FileMode, key string) (string, fs.FileMode, bool) {
+	for p := key; p != "." && p != "/" && p != ""; p = path.Dir(p) {
+		if mode, ok := skipped[p]; ok {
+			return p, mode, true
+		}
+	}
+	return "", 0, false
 }
 
 // hasChanged determines if a local file has changed compared to manifest entry
@@ -258,6 +342,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute path: %w", err)
 	}
+	tree.Root = absRoot
 
 	// #705: paths the walk could not read. Collected rather than returned immediately so
 	// the error names the full extent of the problem instead of whichever path happened
@@ -369,7 +454,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 			return nil
 		}
 		if !info.Mode().IsRegular() {
-			tree.skip(path, info.Mode())
+			tree.skipUnder(path, relPath, info.Mode())
 			return nil
 		}
 
@@ -841,10 +926,7 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 		}
 		return &EmptySourceError{Root: root, PreviousFiles: prevFiles, PreviousUploadID: prevID, OptIn: g.emptyOptIn()}
 	}
-	pct := g.MaxDeletePercent
-	if pct <= 0 {
-		pct = DefaultMaxDeletePercent
-	}
+	pct := g.maxPercent()
 	if delta == nil || prevFiles == 0 || pct >= 100 {
 		return nil
 	}
@@ -852,6 +934,115 @@ func (g DeletionGuard) Check(root string, scanned int, previous *Manifest, delta
 		return &DeletionCapError{Root: root, Deleted: n, PreviousFiles: prevFiles, MaxPercent: pct, OptIn: g.maxDeleteOptIn()}
 	}
 	return nil
+}
+
+// CheckFull is Check for a full version: one that builds on no earlier
+// version but takes the place of replaced, the dataset as of its newest
+// version, as that dataset's newest (#1639). `sync --force` uploads one; a
+// ghostship writer's, after its expired manifest cache entry couldn't be
+// re-validated (#1757) or its cached version was deleted, is checked by
+// CheckScan. It records only the files the
+// scan finds, so every file of
+// replaced it leaves out drops out of the dataset from it on, with
+// --track-deletes or without, and a later dataset prune deletes their data.
+// Those files count as Check counts a version's deletions; Check alone saw no
+// previous version, so a partly mounted source became the dataset's newest
+// version. local is the scan. A nil replaced is a first sync, so only an
+// empty source is refused.
+func (g DeletionGuard) CheckFull(root string, local []FileInfo, replaced *Manifest) error {
+	if replaced == nil {
+		return g.Check(root, len(local), nil, nil)
+	}
+	err := g.Check(root, len(local), replaced, &DeltaResult{Deleted: leftOut(local, replaced)})
+	var capErr *DeletionCapError
+	if errors.As(err, &capErr) {
+		capErr.Full, capErr.PreviousUploadID = true, replaced.UploadID
+	}
+	return err
+}
+
+// LeftOut returns the paths, as replaced records them, of the files of
+// replaced, a dataset, that a full version of local leaves out of it: what
+// CheckFull counts, for a caller that names them (#1757). nil for a nil
+// replaced.
+func LeftOut(local []FileInfo, replaced *Manifest) []string {
+	if replaced == nil {
+		return nil
+	}
+	return leftOut(local, replaced)
+}
+
+// leftOut returns the paths, as replaced records them, of its files that
+// local doesn't hold, a split file's once, matched as ComputeDelta matches
+// them.
+func leftOut(local []FileInfo, replaced *Manifest) []string {
+	have := make(map[string]bool, len(local))
+	for i := range local {
+		if !local[i].IsDir {
+			have[deltaKey(local[i].Path)] = true
+		}
+	}
+	seen := make(map[string]bool, len(replaced.Files))
+	var out []string
+	for i := range replaced.Files {
+		f := &replaced.Files[i]
+		k := deltaKey(RelativeToSource(replaced.SourcePath, f.Path))
+		if have[k] || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, f.Path)
+	}
+	return out
+}
+
+// CheckScan is CheckFull for an unattended writer (#1639 review): a full
+// version a ghostship writer uploads when its expired manifest cache entry
+// couldn't be re-validated (#1757), or when the version it cached was deleted, is checked against the anchor of
+// the writer's record, anchor at anchorAt: the count its last full version
+// found, or the most any cycle found since. It isn't checked against the
+// dataset. A writer that doesn't track deletes keeps every path it ever saw in
+// its dataset, so a drop folder whose files came and went was refused at every
+// expiry, and its backups stopped. Its own recent count is what tells a source
+// that just lost files from one whose files came and went. record names the
+// file the count is kept in, the way past a real loss. An empty scan is
+// Check's to judge, as it is for an incremental version.
+func (g DeletionGuard) CheckScan(root string, scanned, anchor int, anchorAt time.Time, record string) error {
+	if scanned == 0 {
+		return g.Check(root, scanned, nil, nil)
+	}
+	if g.WithinCap(scanned, anchor) {
+		return nil
+	}
+	return g.ScanDrop(root, scanned, anchor, anchorAt, record)
+}
+
+// ScanDrop is the DeletionCapError for a scan of root that found scanned
+// files, below anchor, the anchor at anchorAt of a writer's record kept in
+// record (#1639 review). CheckScan returns it for a full version, and a
+// ghostship cycle that goes ahead words its heartbeat warning from it, so the
+// two can't disagree. It doesn't judge: callers check WithinCap first.
+func (g DeletionGuard) ScanDrop(root string, scanned, anchor int, anchorAt time.Time, record string) *DeletionCapError {
+	return &DeletionCapError{Root: root, Deleted: anchor - scanned, PreviousFiles: anchor, MaxPercent: g.maxPercent(),
+		OptIn: g.maxDeleteOptIn(), Full: true, LastScanAt: anchorAt, LastScanRecord: record}
+}
+
+// WithinCap reports whether a scan that found scanned files is within the
+// cap of lastFiles, the count found before: whether no more than
+// MaxDeletePercent of them are gone. A writer's LastScan record moves only by
+// a scan within the cap of its anchor, so a source that drops by more from
+// it, at once or in steps, keeps the count it had (#1639 review).
+func (g DeletionGuard) WithinCap(scanned, lastFiles int) bool {
+	pct := g.maxPercent()
+	return pct >= 100 || scanned >= lastFiles || (lastFiles-scanned)*100 <= pct*lastFiles
+}
+
+// maxPercent is MaxDeletePercent, or DefaultMaxDeletePercent when it is unset.
+func (g DeletionGuard) maxPercent() int {
+	if g.MaxDeletePercent <= 0 {
+		return DefaultMaxDeletePercent
+	}
+	return g.MaxDeletePercent
 }
 
 func (g DeletionGuard) emptyOptIn() string {
@@ -906,7 +1097,8 @@ func (e *EmptySourceError) Error() string {
 }
 
 // DeletionCapError is a sync refused because it would record more than
-// MaxPercent of the previous version's files deleted (#1450).
+// MaxPercent of the previous version's files deleted (#1450), or, as a full
+// version, leave them out (#1639).
 type DeletionCapError struct {
 	Root          string
 	Deleted       int
@@ -914,14 +1106,83 @@ type DeletionCapError struct {
 	MaxPercent    int
 	// OptIn names the option that raises the cap.
 	OptIn string
+	// Full is set for a full version (DeletionGuard.CheckFull), which leaves
+	// the files out rather than recording them deleted; PreviousUploadID is
+	// then the newest version of the dataset it replaces.
+	Full             bool
+	PreviousUploadID string
+	// LastScanRecord, set by DeletionGuard.CheckScan and ScanDrop, is the
+	// file that records PreviousFiles, the anchor of the writer's count: what
+	// its last full version found, or the most a cycle found since, at
+	// LastScanAt. The refused version was checked against that count rather
+	// than against the dataset.
+	LastScanRecord string
+	LastScanAt     time.Time
+}
+
+// LastScanReset says how to delete LastScanRecord, the way past a refusal
+// for a source whose files are really gone (#1639 review). In the container
+// the compose.yaml `ghostship init` writes runs, the record's path is in the
+// container's cargoship-state volume, not on the host, so it is deleted
+// through `docker compose exec`. The path is absolute, since the commands
+// run from another directory (round 4), and quoted for a shell.
+func (e *DeletionCapError) LastScanReset() string {
+	// A record path rooted with "/" is kept as it is: it is the agent's
+	// own path, and a container's on a Windows host, where filepath.Abs
+	// would give it the host's drive (#1639 round 4).
+	record := e.LastScanRecord
+	if !filepath.IsAbs(record) && !strings.HasPrefix(record, "/") {
+		if abs, err := filepath.Abs(record); err == nil {
+			record = abs
+		}
+	}
+	q := shellQuote(record)
+	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose", q, q)
+}
+
+// Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
+// share over the cap never reads as at or under it (#1639 round 4): 101 of
+// 200 is 51%, not 50%.
+func (e *DeletionCapError) Percent() int {
+	if e.PreviousFiles <= 0 {
+		return 0
+	}
+	return (e.Deleted*100 + e.PreviousFiles - 1) / e.PreviousFiles
+}
+
+// shellQuote is s as one single-quoted POSIX shell word.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func (e *DeletionCapError) Error() string {
+	if e.LastScanRecord != "" {
+		return fmt.Sprintf("refusing to upload a full version of %s: its scan found %s, %d fewer than the %d this "+
+			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
+			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
+			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
+			"exclude_patterns leave the files out. If they are really gone, %s: the next cycle uploads the full version "+
+			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
+			e.LastScanAt.UTC().Format(time.RFC3339),
+			e.Percent(), e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
+	}
+	if e.Full {
+		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
+			"(upload %s; %d%%, over the %d%% cap). A full version builds on no earlier version, so the files it leaves "+
+			"out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes "+
+			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. So do "+
+			"a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset "+
+			"still holds them), and a chain whose versions were synced from different source roots (#1713). Check the "+
+			"source; if those files are really gone, raise the cap with %s (100 turns it off)",
+			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, e.OptIn)
+	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
 		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
 		"dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise "+
 		"the cap with %s (100 turns it off)",
-		e.Deleted, e.PreviousFiles, e.Root, e.Deleted*100/e.PreviousFiles, e.MaxPercent, e.OptIn)
+		e.Deleted, e.PreviousFiles, e.Root, e.Percent(), e.MaxPercent, e.OptIn)
 }
 
 // GetChangedFiles returns all files that need to be uploaded (new + modified)
@@ -967,13 +1228,19 @@ func PrepareSyncPlan(ctx context.Context, s3Client *s3.Client, bucket, prefix, s
 	}
 
 	// Scan local filesystem
-	localFiles, err := ScanLocalFiles(sourcePath)
+	tree, err := ScanLocalTree(sourcePath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan local files: %w", err)
 	}
 
-	// Compute delta against previous manifest
-	delta, err := ComputeDelta(localFiles, previousManifest, opts)
+	// Compute delta against previous manifest. #1864: with the entries the
+	// scan skipped, as sync and ghostship run compute it, so a file that is
+	// now a link isn't taken for a deleted one.
+	deltaOpts := *opts
+	if deltaOpts.SkippedPaths == nil {
+		deltaOpts.SkippedPaths = tree.SkippedPaths
+	}
+	delta, err := ComputeDelta(tree.Files, previousManifest, &deltaOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute delta: %w", err)
 	}

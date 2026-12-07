@@ -2,6 +2,7 @@
 package cost
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -81,6 +82,16 @@ type BudgetStatus struct {
 	// Optional grant information
 	GrantName      string `json:"grant_name,omitempty"`
 	EnableRollover bool   `json:"enable_rollover,omitempty"`
+
+	// Window is the budget's window (#1474): a project's budget_period, or
+	// the accrual ledger's global_period for the global budget; nil for a
+	// global status with no global budget. It isn't enforced yet
+	// (Window.Enforced): the figures above are, as before.
+	Window *BudgetWindowStatus `json:"window,omitempty"`
+	// WindowAccrued is what the accrual ledger accrued in Window so far, at
+	// list prices and net; nil when the ledger can't be used
+	// (Window.Unavailable says why).
+	WindowAccrued *pricelist.Amount `json:"window_accrued,omitempty"`
 }
 
 // BudgetExceededError represents an error when budget would be exceeded
@@ -438,10 +449,14 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 	// wasn't (alert_threshold is omitempty), and a set flag in
 	// config.ProjectBudget would reach every reader and writer of it, so the
 	// fallback stays, and the budgets guide says when it applies (the review's
-	// round 4). No command sets a budget period: `budget set` writes none, and
-	// the CLI reads no config-file periods. The volume threshold has no
-	// fallback.
+	// round 4). `budget set --period` writes a project's period (#1474) with
+	// an alert_threshold of 0, so its fallback is no threshold alert, as with
+	// no period, and it keeps a replaced period's threshold and grant name
+	// (WindowSpec.replacing); the CLI reads no config-file periods. The
+	// volume threshold has no fallback.
 	period := m.configuredBudgetPeriod(projectBudget)
+	// The window is the project's own period, never a config file's.
+	window, accrued := m.accrualBook().windowOf(projectBudget.BudgetPeriod, projectID, false)
 	alertThreshold := projectBudget.AlertThreshold
 	grantName := ""
 	if period != nil {
@@ -490,6 +505,9 @@ func (m *Manager) projectBudgetStatusAt(projectID string, now time.Time) (*Budge
 		WillExceedVolume:     willExceedVolume,
 
 		GrantName: grantName,
+
+		Window:        window,
+		WindowAccrued: accrued,
 	}, nil
 }
 
@@ -617,6 +635,14 @@ func (m *Manager) ListProjectBudgets() []config.ProjectBudget {
 	return budgets
 }
 
+// ProjectBudget returns projectID's budget, and whether it has one. Its
+// period is a copy.
+func (m *Manager) ProjectBudget(projectID string) (config.ProjectBudget, bool) {
+	b, ok := m.config.ProjectBudgets[projectID]
+	b.BudgetPeriod = clonePeriod(b.BudgetPeriod)
+	return b, ok
+}
+
 // Default alert thresholds of a budget created without its own (#1307).
 const (
 	// DefaultCostAlertThreshold is the cost alert fraction a new budget gets.
@@ -627,14 +653,20 @@ const (
 
 // BudgetLimitsUpdate is a partial update to a budget's limits (#1307). A nil
 // field keeps the budget's current value, or for a budget that doesn't exist
-// yet its default: 0 (unlimited) for MaxBudget and MaxVolumeGB, and
-// DefaultCostAlertThreshold and DefaultVolumeAlertThreshold for the alerts. A
-// limit set to 0 is cleared (unlimited).
+// yet its default: 0 (unlimited) for MaxBudget and MaxVolumeGB,
+// DefaultCostAlertThreshold and DefaultVolumeAlertThreshold for the alerts,
+// and the calendar month for Window (P2). A limit set to 0 is cleared
+// (unlimited).
 type BudgetLimitsUpdate struct {
 	MaxBudget            *float64
 	MaxVolumeGB          *float64
 	AlertThreshold       *float64
 	VolumeAlertThreshold *float64
+	// Window is the budget's window (#1474), as ParseWindowSpec gives it. A
+	// budget that exists keeps its own when it is nil: one set before
+	// windows has none, which is lifetime, and stays so, with nothing
+	// written (P3).
+	Window *WindowSpec
 }
 
 // apply writes the fields u sets into the four limits.
@@ -725,6 +757,13 @@ func (m *Manager) UpdateProjectBudget(projectID string, u BudgetLimitsUpdate) (c
 	}
 	b.ProjectID = projectID
 	u.apply(&b.MaxBudget, &b.MaxVolumeGB, &b.AlertThreshold, &b.VolumeAlertThreshold)
+	switch {
+	case u.Window != nil:
+		b.BudgetPeriod = u.Window.replacing(b.BudgetPeriod)
+	case !exists:
+		b.BudgetPeriod = monthlyPeriod()
+	}
+	b.BudgetPeriod = withCostLimit(b.BudgetPeriod, b.MaxBudget)
 	if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
 		return config.ProjectBudget{}, err
 	}
@@ -745,9 +784,18 @@ func (m *Manager) UpdateProjectBudget(projectID string, u BudgetLimitsUpdate) (c
 		"max_budget", b.MaxBudget,
 		"max_volume_gb", b.MaxVolumeGB,
 		"cost_alert_threshold", b.AlertThreshold,
-		"volume_alert_threshold", b.VolumeAlertThreshold)
+		"volume_alert_threshold", b.VolumeAlertThreshold,
+		"period", periodName(b.BudgetPeriod))
 
 	return b, nil
+}
+
+// periodName is p's type, as a log gives it; lifetime for none.
+func periodName(p *config.BudgetPeriod) string {
+	if p == nil {
+		return string(WindowLifetime)
+	}
+	return string(p.Type)
 }
 
 // DeleteProjectBudget removes a project budget
@@ -791,20 +839,62 @@ func (m *Manager) SetGlobalBudget(maxBudget, maxVolumeGB, costAlertThreshold, vo
 	return err
 }
 
+// ErrGlobalWindowUnsaved reports a global budget's window that can't be
+// written because the accrual ledger, which holds it (global_period), can't
+// be used: nothing was saved (#1474's delta 5).
+var ErrGlobalWindowUnsaved = errors.New("the global budget's window is kept in the accrual ledger, which can't be written now, so nothing was saved")
+
+// GlobalWindowError is an UpdateGlobalBudget whose limits were saved but
+// whose window wasn't (#1474's delta 5): the limits are written first, to
+// global.json, and then the window, to the accrual ledger. Until the window
+// is written the budget's window is the one the ledger holds: lifetime when
+// it holds none.
+type GlobalWindowError struct {
+	// Budget is the global budget as saved.
+	Budget config.GlobalBudget
+	// Window is the window that wasn't saved.
+	Window WindowSpec
+	// Err is why.
+	Err error
+}
+
+// Error says what was saved, and what wasn't.
+func (e *GlobalWindowError) Error() string {
+	return fmt.Sprintf("the global budget's limits were saved, but its window (%s) wasn't: %v", e.Window, e.Err)
+}
+
+// Unwrap is why the window wasn't saved.
+func (e *GlobalWindowError) Unwrap() error { return e.Err }
+
 // UpdateGlobalBudget applies u to the org/team-wide budget ceiling, creating it
 // if none is set, persists it, and returns it. Only the limits u sets change;
 // the others, and the description, keep their values (#1307).
+//
+// Its window (#1474) is the accrual ledger's global_period, not global.json's
+// (R2). u.Window sets it; without it a new budget gets the calendar month
+// (P2) and one that exists keeps its own. The limits are saved first and the
+// window then, so a window that can't be saved leaves a budget whose window
+// is the one it had, and the error is a *GlobalWindowError. With u.Window
+// and a ledger that can't be used, nothing is saved
+// (ErrGlobalWindowUnsaved); a new budget without it is saved with no window,
+// which is lifetime (the ledger's warning says why), and errs high.
 func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget, error) {
 	g := config.GlobalBudget{
 		AlertThreshold:       DefaultCostAlertThreshold,
 		VolumeAlertThreshold: DefaultVolumeAlertThreshold,
 	}
-	if m.config.GlobalBudget != nil {
+	created := m.config.GlobalBudget == nil
+	if !created {
 		g = *m.config.GlobalBudget
 	}
 	u.apply(&g.MaxBudget, &g.MaxVolumeGB, &g.AlertThreshold, &g.VolumeAlertThreshold)
 	if err := validateBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold); err != nil {
 		return config.GlobalBudget{}, err
+	}
+	book := m.accrualBook()
+	unusable := book.usable()
+	if u.Window != nil && unusable != nil {
+		return config.GlobalBudget{}, fmt.Errorf("%w: %w", ErrGlobalWindowUnsaved, unusable)
 	}
 
 	m.config.GlobalBudget = &g
@@ -817,6 +907,20 @@ func (m *Manager) UpdateGlobalBudget(u BudgetLimitsUpdate) (config.GlobalBudget,
 		"max_volume_gb", g.MaxVolumeGB,
 		"cost_alert_threshold", g.AlertThreshold,
 		"volume_alert_threshold", g.VolumeAlertThreshold)
+
+	// A global_period with no global budget is ignored, so a new budget's
+	// window replaces whatever one is there.
+	spec := u.Window
+	if spec == nil && created && unusable == nil {
+		spec = &WindowSpec{Type: WindowMonthly}
+	}
+	if spec == nil {
+		return g, nil
+	}
+	if err := book.setGlobalPeriod(spec.budgetPeriod()); err != nil {
+		return g, &GlobalWindowError{Budget: g, Window: *spec, Err: err}
+	}
+	m.logger.Info("Global budget window set", "period", spec.String())
 	return g, nil
 }
 
@@ -836,6 +940,7 @@ func (m *Manager) GetGlobalTeamBudgetStatus() *BudgetStatus {
 	if gb == nil {
 		return status
 	}
+	status.Window, status.WindowAccrued = m.accrualBook().windowOf(nil, "", true)
 	status.MaxBudget = gb.MaxBudget
 	status.AlertThreshold = gb.AlertThreshold
 	if gb.MaxBudget > 0 {
