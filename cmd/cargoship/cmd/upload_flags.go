@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -10,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -144,6 +148,102 @@ func encryptManifestModeNotice() string {
 		"would be named by its path, but this dataset's versions store each file as its own object, so from this " +
 		"version it mixes the two. `dataset prune` refuses a dataset that holds a version with an encrypted manifest, whatever it " +
 		"would keep, so from this version on this dataset can't be pruned\n"
+}
+
+// encryptManifestPruneNotice is the warning a writer prints when
+// --encrypt-manifest gives a dataset whose versions have plaintext manifests
+// a version with an encrypted one in any other way (#1888): an incremental of
+// a chunked dataset, a version that records only deletions, or a full version
+// that stays in the dataset (#1454). `dataset prune` refuses the dataset from
+// then on, so it is a warning, as encryptManifestModeNotice is (#1854).
+func encryptManifestPruneNotice() string {
+	return modeMixWarningPrefix + "--encrypt-manifest gives this dataset a version with an encrypted manifest, and " +
+		"`dataset prune` refuses a dataset that holds one, whatever it would keep, so from this version on this " +
+		"dataset can't be pruned\n"
+}
+
+// addedEncryptionNotice is encryptManifestPruneNotice for a version with an
+// encrypted manifest (encryptManifest) written after prior, the version of
+// its dataset it follows, when prior's manifest is plaintext, and "" when it
+// isn't, or the version starts a dataset (prior is nil). modeNotice reports
+// that the writer prints encryptManifestModeNotice for the version, which
+// says as much.
+func addedEncryptionNotice(prior *manifest.Manifest, encryptManifest, modeNotice bool) string {
+	if !encryptManifest || modeNotice || prior == nil || (prior.Encryption != nil && prior.Encryption.ManifestEncrypted) {
+		return ""
+	}
+	return encryptManifestPruneNotice()
+}
+
+// syncEncryptionNotice is addedEncryptionNotice for a sync or a ghostship run
+// cycle. Its version follows previous, or, as a full version that continues
+// the dataset (#1454), replaced, the version it replaces. syncModeNotice
+// warns of an incremental of a direct dataset, unless the version records
+// only deletions (deletionOnly), and so packs no file into chunks.
+func syncEncryptionNotice(previous, replaced *manifest.Manifest, encryptManifest, deletionOnly bool) string {
+	prior := previous
+	if prior == nil {
+		prior = replaced
+	}
+	return addedEncryptionNotice(prior, encryptManifest,
+		!deletionOnly && parentTransferMode(previous) == resume.TransferModeDirect)
+}
+
+// keptEncryptionNotice is the warning of a sync's full version with a
+// plaintext manifest that continues the dataset of replaced (#1454), among
+// all, while the dataset holds a version with an encrypted manifest (#1888
+// review round 2). `sync --force` is the way past refuseEncryptionDowngrade,
+// but its version doesn't make the dataset prunable. "" otherwise.
+//
+// Round 3: delete refuses a version a newer one builds on, so they are named
+// in the order to delete them, the highest ordinal first, since a version's
+// exceeds that of the one it builds on. An upload ID doesn't give the order:
+// those of one day sort by their random part. The list grows with the
+// dataset, so it names at most manifest.MaxNamedSkipped and says how to find
+// the rest; no listing shows a version's manifest encryption.
+func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Manifest, all []*manifest.Manifest,
+	encryptManifest bool) string {
+	if encryptManifest || previous != nil {
+		return ""
+	}
+	dataset, _, ok := manifest.NextFullVersion(ctx, replaced, all)
+	if !ok {
+		return ""
+	}
+	fetch := inMemoryFetch(all)
+	var encrypted []*manifest.Manifest
+	for _, m := range all {
+		if m.Encryption == nil || !m.Encryption.ManifestEncrypted {
+			continue
+		}
+		if id, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && id == dataset {
+			encrypted = append(encrypted, m)
+		}
+	}
+	if len(encrypted) == 0 {
+		return ""
+	}
+	slices.SortFunc(encrypted, func(a, b *manifest.Manifest) int {
+		if c := cmp.Compare(b.VersionOrdinal, a.VersionOrdinal); c != 0 {
+			return c
+		}
+		return strings.Compare(a.UploadID, b.UploadID)
+	})
+	named := make([]string, 0, min(len(encrypted), manifest.MaxNamedSkipped))
+	for _, m := range encrypted[:cap(named)] {
+		named = append(named, "upload "+m.UploadID)
+	}
+	const order = "in the order named (the furthest down the chain first, so none builds on one before it)"
+	how := "them " + order
+	list := strings.Join(named, ", ")
+	if n := len(encrypted) - len(named); n > 0 {
+		list += fmt.Sprintf(", and %d more", n)
+		how = "them. Delete those named first, " + order + ". Then `cargoship dataset prune` names one of the rest " +
+			"each time it refuses, and `cargoship delete` of that one refuses while versions build on it, and names them"
+	}
+	return fmt.Sprintf(modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues "+
+		"still holds %d version(s) with an encrypted manifest (%s), so `dataset prune` refuses the dataset until you "+
+		"`cargoship delete` %s\n", len(encrypted), list, how)
 }
 
 // uploadFullVersionHow is how an `upload --incremental` notice says to write a
