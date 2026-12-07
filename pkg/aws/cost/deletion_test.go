@@ -211,6 +211,9 @@ func TestPlanDeletion_TellsEntriesApart(t *testing.T) {
 		{name: "two in one class, one elsewhere", entries: []AccrualEntry{
 			located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassStandard, "s3://b/other"),
 		}, d: wholeDeletion("up-1"), closed: []string{"a"}, left: []DeletionCode{DeletionElsewhere}},
+		{name: "no location, and a copy elsewhere", entries: []AccrualEntry{
+			located("a", config.StorageClassStandard, ""), located("b", config.StorageClassGlacier, "s3://b/other"),
+		}, d: wholeDeletion("up-1"), left: []DeletionCode{DeletionElsewhere, DeletionAmbiguous}},
 		{name: "two projects", entries: func() []AccrualEntry {
 			a, b := located("a", config.StorageClassStandard, testLocation), located("b", config.StorageClassGlacier, testLocation)
 			b.Project = "q"

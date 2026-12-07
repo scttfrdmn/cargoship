@@ -15,10 +15,12 @@ package cost
 //
 // Entries are matched by the upload's ID only, and only entries it can tell
 // apart are closed. An entry recorded under another location is another
-// copy's, and is left. When two open entries of the upload are in one class,
-// or its open entries are in more than one project, which of them stands for
-// the data deleted can't be told, so none of them is closed. An entry left
-// open errs high, which a later `budget reconcile` can correct.
+// copy's, and is left, and then so is an entry that records no location,
+// since which copy it stands for can't be told. When two open entries of the
+// upload are in one class, or its open entries are in more than one
+// project, which of them stands for the data deleted can't be told, so none
+// of them is closed. An entry left open errs high, which a later `budget
+// reconcile` can correct.
 
 import (
 	"context"
@@ -213,8 +215,8 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		})
 	}
 
-	var matched []int
-	projects := map[string]bool{}
+	var matched, unlocated []int
+	elsewhere := false
 	for _, i := range out.live() {
 		e := &out.Entries[i]
 		if e.UploadID != d.UploadID || e.Origin == AccrualCarried {
@@ -229,10 +231,23 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 			skip(e, DeletionBadLocation, err.Error())
 		case key != "" && key != loc:
 			skip(e, DeletionElsewhere, fmt.Sprintf("it is recorded under %q, not %q, so it stands for another copy", key, loc))
+			elsewhere = true
+		case key == "":
+			unlocated = append(unlocated, i)
 		default:
 			matched = append(matched, i)
-			projects[e.Project] = true
 		}
+	}
+	if elsewhere {
+		for _, i := range unlocated {
+			skip(&out.Entries[i], DeletionAmbiguous, "it records no location, and the upload is also recorded under another location, so which copy it stands for can't be told")
+		}
+	} else {
+		matched = append(matched, unlocated...)
+	}
+	projects := map[string]bool{}
+	for _, i := range matched {
+		projects[out.Entries[i].Project] = true
 	}
 	if len(projects) > 1 {
 		names := slices.Sorted(maps.Keys(projects))
