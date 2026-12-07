@@ -647,17 +647,19 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			atime, mtime, ctime := st.atime, st.mtime, st.ctime
 			// #1825: a resume tiers a file its upload's first run scanned from
 			// the access time that run tiered it by, which its local resume
-			// state records: a read between the runs can have refreshed it. #1539:
-			// a file CargoShip read before the scan reached it (a sample of the
-			// shard estimate) is tiered from its access time before that read,
-			// which the read can have updated.
+			// state records: a read between the runs can have refreshed it.
+			// #1835 review: only while it is the file the record was made of,
+			// by its modification time, size and identity. #1539: a file
+			// CargoShip read before the scan reached it (a sample of the shard
+			// estimate) is tiered from its access time before that read, which
+			// the read can have updated.
 			rel := scanRelPath(rootPath, path)
-			if recorded, ok := s.config.TierSelector.RecordedAccessTime(rel, mtime); ok {
+			if recorded, ok := s.config.TierSelector.RecordedAccessTime(rel, mtime, st.size, st.id); ok {
 				atime = recorded
 			} else if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
 				atime = prior
 			}
-			s.pipeline.recordAccessTime(rel, atime)
+			s.pipeline.recordAccessTime(rel, atime, st)
 
 			// Initialize metadata map
 			metadata := map[string]string{sourceIDKey: st.id}

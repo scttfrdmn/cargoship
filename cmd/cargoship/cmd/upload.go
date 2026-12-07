@@ -720,7 +720,7 @@ Examples:
 				// by the access times that run tiered them by, which its state
 				// records; a read since can have refreshed them.
 				if resumed != nil && resumed.Settings != nil && resumed.Settings.Tier != nil {
-					tierSelector.RecordedAccessTimes = pipeline.RecordedAccessTimesFrom(resumed.Settings.Tier.AccessTimes)
+					tierSelector.RecordedAccessTimes = pipeline.RecordedAccessesFrom(resumed.Settings.Tier.AccessRecords)
 					tierSelector.RecordedSince = resumed.StartTime // #1835 review: not a file written since
 				}
 

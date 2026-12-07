@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +40,10 @@ func writeTierAged(t *testing.T, src string, i int, f tierAgedFile) {
 
 // rewriteFiles writes every file under src again, with new bytes, and sets
 // its access and modification times to now, as an edit between two runs does.
-func rewriteFiles(t *testing.T, src string) {
+// A write doesn't update a file's access time: the Chtimes here stands in for
+// the read an editor makes first. A file written and not read since keeps its
+// old access time, and is tiered by it, as it is without a resume.
+func rewriteFiles(t *testing.T, src string, _ time.Time) {
 	t.Helper()
 	entries, err := os.ReadDir(src)
 	require.NoError(t, err)
@@ -56,7 +60,7 @@ func rewriteFiles(t *testing.T, src string) {
 // refreshAccessTimes sets the access time of every file under src to now and
 // keeps its modification time, as Spotlight's importer, a backup tool or an
 // antivirus scan reading the source between two runs does.
-func refreshAccessTimes(t *testing.T, src string) {
+func refreshAccessTimes(t *testing.T, src string, _ time.Time) {
 	t.Helper()
 	entries, err := os.ReadDir(src)
 	require.NoError(t, err)
@@ -66,6 +70,94 @@ func refreshAccessTimes(t *testing.T, src string) {
 		require.NoError(t, err)
 		require.NoError(t, os.Chtimes(filepath.Join(src, ent.Name()), now, info.ModTime()))
 	}
+}
+
+// eachFile calls change for every file under src, by its path, with the
+// file's stat before the change.
+func eachFile(t *testing.T, src string, change func(p string, info os.FileInfo)) {
+	t.Helper()
+	entries, err := os.ReadDir(src)
+	require.NoError(t, err)
+	for _, ent := range entries {
+		info, err := ent.Info()
+		require.NoError(t, err)
+		change(filepath.Join(src, ent.Name()), info)
+	}
+}
+
+// otherBytes is a body of n bytes unlike any writeTierAged writes.
+func otherBytes(n int64) []byte {
+	b := []byte(strings.Repeat("x", int(n)))
+	copy(b, "cargoship-test resume-1835 another version")
+	return b
+}
+
+// replaceFiles replaces every file under src with another version of the
+// same size, written beside it and renamed over it, as `rsync -a`, `cp -p`,
+// `tar x` or `unzip` of another version between two runs does: new bytes and
+// a new inode, with the version's modification time, 30 days ago, and an
+// access time of now, the write's.
+func replaceFiles(t *testing.T, src string, _ time.Time) {
+	t.Helper()
+	now, then := time.Now(), time.Now().Add(-30*24*time.Hour)
+	eachFile(t, src, func(p string, info os.FileInfo) {
+		tmp := filepath.Join(src, "."+filepath.Base(p)+".tmp")
+		require.NoError(t, os.WriteFile(tmp, otherBytes(info.Size()), 0o600))
+		require.NoError(t, os.Chtimes(tmp, now, then))
+		require.NoError(t, os.Rename(tmp, p))
+	})
+}
+
+// moveOverFiles renames another file, from outside the tree, over every file
+// under src, as `mv other.dat f.dat` does: another inode, size and
+// modification time (30 days ago), accessed now.
+func moveOverFiles(t *testing.T, src string, _ time.Time) {
+	t.Helper()
+	elsewhere := t.TempDir()
+	now, then := time.Now(), time.Now().Add(-30*24*time.Hour)
+	eachFile(t, src, func(p string, info os.FileInfo) {
+		other := filepath.Join(elsewhere, "other-"+filepath.Base(p))
+		require.NoError(t, os.WriteFile(other, otherBytes(info.Size()+7), 0o600))
+		require.NoError(t, os.Chtimes(other, now, then))
+		require.NoError(t, os.Rename(other, p))
+	})
+}
+
+// touchBackFiles edits every file under src in place, with new bytes of the
+// same size, and then sets its modification time back, as an edit followed by
+// `touch -m -d <old>` does: the same inode and size, and another modification
+// time, 30 days ago. The access time of now stands in for the edit's read, as
+// in rewriteFiles.
+func touchBackFiles(t *testing.T, src string, _ time.Time) {
+	t.Helper()
+	now, then := time.Now(), time.Now().Add(-30*24*time.Hour)
+	eachFile(t, src, func(p string, info os.FileInfo) {
+		f, err := os.OpenFile(p, os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = f.WriteAt(otherBytes(info.Size()), 0)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Chtimes(p, now, then))
+	})
+}
+
+// editBehindClock appends to every file under src, with a modification time
+// by a clock 10 minutes behind this machine's while the first run, which
+// started at start, was going on, as an edit on a NAS whose clock is behind
+// does after the first run's scan reached the file: the same inode, another
+// size, and a modification time before start. The access time of now stands
+// in for the edit's read, as in rewriteFiles.
+func editBehindClock(t *testing.T, src string, start time.Time) {
+	t.Helper()
+	now := time.Now()
+	eachFile(t, src, func(p string, _ os.FileInfo) {
+		f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND, 0)
+		require.NoError(t, err)
+		_, err = f.WriteString("cargoship-test resume-1835 edited on the NAS\n")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Chtimes(p, now, start.Add(-10*time.Minute).Add(time.Second)))
+	})
 }
 
 // TestResume_AutoTierKeepsFirstScanAccessTimes pins #1825. A resumed
@@ -88,6 +180,18 @@ func refreshAccessTimes(t *testing.T, src string) {
 //     prior times are the setup's here, and the files are read before it.
 //   - The added file has an access time of now and an old modification time,
 //     so it is tiered by its own access time, not by its modification time.
+//     N-b: a second added file has an old access time, and is tiered cold by
+//     it.
+//
+// #1835 re-review (I1'): the modification time against the first run's start
+// can't tell a file only read since from one replaced, or rewritten and given
+// an old modification time, and then read. Each of these four was tiered by
+// the time recorded for the file it replaced, an archive class, where without
+// a resume it is STANDARD: a replace by another version (rsync -a, cp -p, tar
+// x), a rename over it, an edit followed by `touch -m -d <old>`, and an edit
+// during the first run on a NAS whose clock is 10 minutes behind. The record
+// now applies only to the file it was made of: the same modification time,
+// size and identity.
 func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 	e := newUploadEmulator(t)
 	first := []tierAgedFile{
@@ -109,11 +213,15 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 	}
 	between := []struct {
 		name    string
-		touch   func(t *testing.T, src string)
+		touch   func(t *testing.T, src string, start time.Time)
 		written bool // every file is then tiered by its own stat: now
 	}{
 		{"read between the runs", refreshAccessTimes, false},
 		{"written between the runs", rewriteFiles, true},
+		{"replaced by another version between the runs", replaceFiles, true},
+		{"moved over between the runs", moveOverFiles, true},
+		{"edited and touched back between the runs", touchBackFiles, true},
+		{"edited during the first run under a clock behind", editBehindClock, true},
 	}
 	for _, path := range paths {
 		for _, b := range between {
@@ -134,7 +242,7 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 					}
 				}
 				// The shard estimate's read before the first run's scan.
-				refreshAccessTimes(t, src)
+				refreshAccessTimes(t, src, time.Time{})
 				prefix := fmt.Sprintf("resume-1825-%d", time.Now().UnixNano())
 				id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
 				// A chunk for each tier, so the first is stored and the rest held.
@@ -150,19 +258,34 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, state.Settings)
 				require.NotNil(t, state.Settings.Tier)
-				recorded := map[string]int64{}
+				// The interrupted run's state records the access time each file
+				// was tiered by, the one before the read, and the file it read:
+				// its modification time, size and identity (#1835 re-review).
+				recorded := pipeline.RecordedAccessesFrom(state.Settings.Tier.AccessRecords)
+				require.Len(t, recorded, len(first), "%v", state.Settings.Tier.AccessRecords)
 				for p, at := range prior {
-					recorded[filepath.Base(p)] = at.Unix()
+					r, ok := recorded[filepath.Base(p)]
+					require.True(t, ok, p)
+					info, err := os.Stat(p)
+					require.NoError(t, err)
+					assert.Equal(t, at.Unix(), r.AccessTime.Unix(), "the access time before the read: %s", p)
+					assert.Equal(t, info.ModTime().UnixNano(), r.ModTime.UnixNano(), p)
+					assert.Equal(t, info.Size(), r.Size, p)
+					assert.NotEmpty(t, r.ID, p)
 				}
-				assert.Equal(t, recorded, state.Settings.Tier.AccessTimes,
-					"the interrupted run's state records the access time each file was tiered by: the one before the read")
 
-				b.touch(t, src)
+				b.touch(t, src, state.StartTime)
 				// New since the first run: accessed now, modified long ago.
 				added := filepath.Join(src, "added.dat")
 				require.NoError(t, os.WriteFile(added, []byte("cargoship-test resume-1825 added\n"), 0o600))
 				require.NoError(t, os.Chtimes(added, time.Now(), time.Now().Add(-400*24*time.Hour)))
 				want["added.dat"] = cargoconfig.StorageClassStandard
+				// N-b: new since the first run, and accessed 120 days ago.
+				addedCold := filepath.Join(src, "added-cold.dat")
+				require.NoError(t, os.WriteFile(addedCold, []byte("cargoship-test resume-1825 added, cold\n"), 0o600))
+				coldAt := time.Now().Add(-120 * 24 * time.Hour)
+				require.NoError(t, os.Chtimes(addedCold, coldAt, coldAt))
+				want["added-cold.dat"] = cargoconfig.StorageClassGlacier
 
 				out, err := path.resume(t, src, prefix, id)
 				require.NoError(t, err, out)

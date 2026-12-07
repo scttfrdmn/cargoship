@@ -1828,11 +1828,11 @@ func (p *Pipeline) saveLocalState() error {
 	p.progress.mu.RUnlock()
 	// #1825: and the access times the scan has tiered the files by so far.
 	if s := state.Settings; s != nil && s.Tier != nil {
-		p.accessTimesMu.Lock()
-		if len(p.accessTimes) > 0 {
-			s.Tier.AccessTimes = maps.Clone(p.accessTimes)
+		p.accessRecordsMu.Lock()
+		if len(p.accessRecords) > 0 {
+			s.Tier.AccessRecords = maps.Clone(p.accessRecords)
 		}
-		p.accessTimesMu.Unlock()
+		p.accessRecordsMu.Unlock()
 	}
 
 	// Save to disk with atomic write
@@ -1847,21 +1847,24 @@ func (p *Pipeline) saveLocalState() error {
 }
 
 // recordAccessTime records atime, the access time the scan tiered the file
-// at rel (its slash-separated path relative to the source) by, for the local
-// resume state, which a resume tiers the file by (#1825). Only a tier-aware
-// run that keeps a state records them: a resumed run keeps none of its own,
-// so its upload's first run's stay. p may be nil.
-func (p *Pipeline) recordAccessTime(rel string, atime time.Time) {
+// at rel (its slash-separated path relative to the source) by, with the
+// modification time, size and identity st, the scan's stat, gives of the file,
+// for the local resume state. A resume tiers the file by it while it is the
+// same file (#1825, #1835 review). Only a tier-aware run that keeps a state
+// records them: a resumed run keeps none of its own, so its upload's first
+// run's stay. p may be nil.
+func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
 	if p == nil || p.uploadState == nil || rel == "" || atime.IsZero() ||
 		p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
 		return
 	}
-	p.accessTimesMu.Lock()
-	if p.accessTimes == nil {
-		p.accessTimes = map[string]int64{}
+	r := RecordedAccess{AccessTime: atime, ModTime: st.mtime, Size: st.size, ID: st.id}.String()
+	p.accessRecordsMu.Lock()
+	if p.accessRecords == nil {
+		p.accessRecords = map[string]string{}
 	}
-	p.accessTimes[rel] = atime.Unix()
-	p.accessTimesMu.Unlock()
+	p.accessRecords[rel] = r
+	p.accessRecordsMu.Unlock()
 }
 
 // deleteLocalState removes the local state file after successful completion (Issue #119)
