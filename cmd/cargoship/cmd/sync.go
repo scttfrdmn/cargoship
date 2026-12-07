@@ -507,6 +507,7 @@ version instead.
 				storageClass:     storageClass,
 				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
+				trackDeletes:     trackDeletes,
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
 				sourcePath:       absPath,
@@ -681,6 +682,7 @@ type syncPipelineParams struct {
 	// (CSH-SEC-002); only `sync --no-file-checksums` turns it off.
 	fileChecksums  bool
 	deletedPaths   []string
+	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
 	s3Client       *s3.Client
@@ -825,6 +827,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.SyncType = p.syncType
 	cfg.PreviousUploadID = p.previousUploadID
 	cfg.DeletedPaths = p.deletedPaths
+	cfg.TrackDeletes = &p.trackDeletes // #1757
 
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID

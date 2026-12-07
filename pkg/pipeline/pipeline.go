@@ -294,6 +294,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if len(config.DeletedPaths) > 0 {
 				builder.SetDeletedPaths(config.DeletedPaths)
 			}
+			// #1757: so prune knows whether the dataset drops deleted files.
+			if config.TrackDeletes != nil {
+				builder.SetTrackDeletes(*config.TrackDeletes)
+			}
 
 			// #521: dataset-versioning identity. An explicit DatasetID (threaded
 			// from sync, inherited from the predecessor) is used as-is; otherwise
