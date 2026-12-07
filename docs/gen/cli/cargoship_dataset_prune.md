@@ -33,6 +33,14 @@ such a chain, and --allow-mixed-roots compacts it anyway; readers still name
 the files outside the root it records, and restore refuses it without the
 same flag.
 
+A file that a pruned version holds and no kept version does leaves the backup
+with the prune, which names each one, in a dry run too: a file a kept version
+recorded deleted (sync --track-deletes), or one a full version left out. When
+every kept version records that its sync doesn't track deletes, the dataset
+promises that a file deleted from the source stays in the backup, so the prune
+is refused, in a dry run too; --allow-dropping-files prunes it anyway. A
+version written before v0.52.0 records neither, so it only warns.
+
 ```
 cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ```
@@ -40,13 +48,14 @@ cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]
 ### Options
 
 ```
-      --allow-mixed-roots   Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
-      --dataset-id string   Dataset ID to prune (from 'cargoship dataset list')
-      --dry-run             Preview what would be pruned without deleting
-      --force               Skip the confirmation prompt
-  -h, --help                help for prune
-      --keep-last int       Keep the newest N versions; delete older ones (required, >= 1)
-  -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --allow-dropping-files   Prune a dataset whose kept versions don't track deletes even though files that only the pruned versions hold leave the backup
+      --allow-mixed-roots      Compact a kept version whose chain's versions were uploaded from different source directories into one manifest (restore then refuses it, and readers warn, without the same flag)
+      --dataset-id string      Dataset ID to prune (from 'cargoship dataset list')
+      --dry-run                Preview what would be pruned without deleting
+      --force                  Skip the confirmation prompt
+  -h, --help                   help for prune
+      --keep-last int          Keep the newest N versions; delete older ones (required, >= 1)
+  -r, --region string          AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
 ```
 
 ### Options inherited from parent commands

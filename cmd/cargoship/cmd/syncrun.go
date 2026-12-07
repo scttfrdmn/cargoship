@@ -1342,5 +1342,6 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		s3Client:         p.s3Client,
 		enc:              p.enc, // #990
 		ghostship:        true,  // #1625 review round 3
+		trackDeletes:     p.trackDeletes,
 	}
 }
