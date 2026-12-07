@@ -576,7 +576,11 @@ func (mq *ManifestQuery) FilesInShard(shardID int) []FileEntry {
 	return files
 }
 
-// FilesInChunk returns all files in a specific chunk
+// FilesInChunk returns all files whose entry records chunkID. A chunk ID is
+// unique only among the chunks of the upload that wrote them: a manifest
+// dataset prune compacted holds the chunks of every version it merged, each
+// numbered from 0 (#1451), and for it this returns the files of every chunk
+// with that ID. A file's chunk is the one its S3Key names (#1930).
 func (mq *ManifestQuery) FilesInChunk(chunkID int) []FileEntry {
 	var files []FileEntry
 	for _, file := range mq.manifest.Files {

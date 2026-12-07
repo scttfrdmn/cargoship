@@ -312,7 +312,18 @@ Examples:
 			// so an upload started with a key and resumed without the flag was
 			// refused. Checked here, before any request, when there is nothing
 			// to resume, or a key to check already.
-			if forceRestart || kmsKeyID != "" || !interruptedUploadOf(root.Resolved, bucket, prefix) {
+			//
+			// #1936 review: this is the run's first look at its local resume
+			// states, so a state file that can't be read is warned of here,
+			// once, before a refusal that ends the run. The later look, which
+			// settles the resume, says nothing more of it.
+			interrupted := false
+			if !forceRestart {
+				var skipped []resume.SkippedState
+				interrupted, skipped = interruptedUploadOf(root.Resolved, bucket, prefix)
+				warnSkippedStates(cmd.ErrOrStderr(), skipped)
+			}
+			if forceRestart || kmsKeyID != "" || !interrupted {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
 					return err
 				}
@@ -468,6 +479,7 @@ Examples:
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
+			var parentVersion *manifest.Manifest // #1888: the version --incremental's builds on
 			if incrementalMode {
 				var lerr error
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
@@ -475,7 +487,9 @@ Examples:
 				}
 			}
 			if !forceRestart {
-				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// #1906: the state files it skips were warned of at the first
+				// look (interruptedUploadOf).
+				detectedState, _, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				// #1786 review round 3: the upload's final manifest, to compare
 				// the source with when a resume finds the upload completed.
 				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
@@ -499,7 +513,7 @@ Examples:
 					incremental: incrementalMode, prev: prevLoaded,
 				}
 				if derr != nil {
-					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
 					// a state marked completed, as a resume that found its
@@ -945,10 +959,8 @@ Examples:
 				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
+				parentVersion = plan.prev
 				noChanges := len(includeOnlyFiles) == 0
-				if noChanges && resumeUploadID != "" { // #1623 review
-					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
-				}
 				// #1562, #1652 review: its stored state is recorded before it's
 				// judged, so a change after the judgment is seen when the new
 				// version is written, not taken as the baseline. The judgment
@@ -1001,6 +1013,11 @@ Examples:
 						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
 					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
+				}
+				// #1623 review; #1889: after the counts and notes, as a run with
+				// no changes prints them.
+				if noChanges && resumeUploadID != "" {
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
@@ -1152,12 +1169,16 @@ Examples:
 			// choose the mode outright, so one that differs from the dataset's
 			// mixes it, and says so. #1854: a warning that a version mixes its
 			// dataset changes what prune can do, so it goes to stderr even
-			// under --quiet.
+			// under --quiet. #1888: so does one that gives the dataset an
+			// encrypted manifest, which prune refuses whatever it would keep,
+			// so a mix with --encrypt-manifest says that, not how to prune.
 			warn := cmd.ErrOrStderr()
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
 				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
 				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
 				case !quiet:
@@ -1165,7 +1186,10 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-				if parentMode == resume.TransferModeDirect {
+				switch {
+				case parentMode == resume.TransferModeDirect && encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
+				case parentMode == resume.TransferModeDirect:
 					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
 				}
 			case forceDirectUpload || directUpload:
@@ -1200,6 +1224,10 @@ Examples:
 					fmt.Printf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
 						strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
 				}
+			}
+			// #1888: of a dataset that isn't direct, which the switch warned of.
+			if line := addedEncryptionNotice(parentVersion, encryptManifest, parentMode == resume.TransferModeDirect); line != "" {
+				_, _ = fmt.Fprint(warn, line)
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
 
@@ -1451,10 +1479,11 @@ Examples:
 			if resumeUploadID != "" {
 				uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
 			}
+			location := cost.UploadLocation(bucket, prefix)
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, result, uploadedBytes, uploadTagMap)
+				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadTagMap)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, result, uploadedBytes, nil)
+				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, nil)
 			}
 
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
@@ -1714,13 +1743,13 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 }
 
 // resumeStorageClassOr is resumeStorageClass for a command whose refusals name
-// restart, how it starts a new upload instead (create upload has no
+// restart, how it starts a new upload instead (#1887: create upload has no
 // --force-restart). #1786 review round 7: create upload --resume of an upload
-// that completed checks the class with it. A --storage-class on an --auto-tier
-// upload exits 2 as well: the tier selector picks each chunk's class, so the
-// flag would be taken and not used. upload refuses --auto-tier with
-// --storage-class before it gets here; create upload takes no --auto-tier, and
-// keeps a tiered upload's tiers.
+// that completed checks the class with it. A --storage-class on a resume of
+// an --auto-tier upload exits 2 as well: the tier selector picks each chunk's
+// class, so the flag would be taken and not used. upload refuses --auto-tier
+// with --storage-class before it gets here; create upload takes no
+// --auto-tier, and resumes a tiered upload tiered.
 func resumeStorageClassOr(state *resume.UploadState, storageClass string, classSet, autoTier bool, restart string) (string, error) {
 	if state.Settings == nil && autoTier && state.StorageClass != "" &&
 		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
@@ -1776,6 +1805,14 @@ type tierSettings struct {
 // resumeStorageClass refuses, or one saved before the settings were recorded
 // (#1011), which says nothing of them.
 func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool) (tierSettings, error) {
+	return resumeTierSettingsOr(state, tiers, changed, "or use --force-restart to start a new upload")
+}
+
+// resumeTierSettingsOr is resumeTierSettings for a command whose refusals
+// name restart as the way to start a new upload instead (#1895 review round
+// 2, keptOnResume).
+func resumeTierSettingsOr(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool,
+	restart string) (tierSettings, error) {
 	if state.Settings == nil || state.Settings.Tier == nil {
 		return tiers, nil
 	}
@@ -1803,13 +1840,19 @@ func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed f
 			is = "empty"
 		}
 		return tierSettings{}, fmt.Errorf("%w: upload %s was started %s, and --%s is %s; resume it without --%s%s, "+
-			"or use --force-restart to start a new upload", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep)
+			"%s", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep, restart)
 	}
 	return started, nil
 }
 
-// resumeAsked is what the flags of an `upload --resume` ask for.
+// resumeAsked is what the flags of an `upload --resume` ask for, or those of
+// a `create upload --resume` (by).
 type resumeAsked struct {
+	// by is resumeByCreate for `create upload --resume` (#1887), "" for
+	// upload. create upload has no --force-restart, names the shard count
+	// --shards, and resumes the version an upload started as from its state's
+	// settings (#1740), with no --incremental to check.
+	by           string
 	encryption   encryptionFlags
 	storageClass string // --storage-class, or the config file's default
 	autoTier     bool
@@ -1834,37 +1877,62 @@ type resumeKept struct {
 	shardCount      int
 }
 
+// restart is how the command of a resume asked of starts a new upload instead,
+// for its refusals: upload's --force-restart, or a run without --resume for
+// create upload, which has none (#1624, #1887).
+func (a resumeAsked) restart() string {
+	if a.by == resumeByCreate {
+		return "or run it without --resume to start a new upload"
+	}
+	return "or use --force-restart to start a new upload"
+}
+
+// shardFlag is the shard-count flag of the command of a resume asked of.
+func (a resumeAsked) shardFlag() string {
+	if a.by == resumeByCreate {
+		return "--shards"
+	}
+	return "--shard-count"
+}
+
 // keptOnResume returns what a resume of state keeps from the upload it
 // continues, asked being its flags: the encryption (#913, #1527), the storage
 // class and --tier-* settings (#1628), the transfer mode (#1282), the shard
 // count (#1439) and the version (#1623) the upload started with. Flags that
 // ask for others exit 2. upload settles this once the resume is decided: with
 // --resume before anything else, and in a terminal after a "yes", so a "no"
-// starts a new upload whatever the flags (#1628 review).
+// starts a new upload whatever the flags (#1628 review). create upload
+// settles it once it has found the upload it resumes (#1887).
 func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, error) {
 	var k resumeKept
 	var err error
-	if k.kmsKeyID, k.encryptManifest, err = resumeEncryption(state, asked.encryption); err != nil {
+	restart := asked.restart()
+	if k.kmsKeyID, k.encryptManifest, err = resumeEncryptionOr(state, asked.encryption, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.storageClass, err = resumeStorageClass(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier); err != nil {
+	if k.storageClass, err = resumeStorageClassOr(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.tiers, err = resumeTierSettings(state, asked.tiers, asked.changed); err != nil {
+	if k.tiers, err = resumeTierSettingsOr(state, asked.tiers, asked.changed, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.mode, err = resumeTransferMode(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload); err != nil {
+	if k.mode, err = resumeTransferModeOr(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload,
+		restart); err != nil {
 		return resumeKept{}, err
 	}
 	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461
 		return resumeKept{}, fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-			"resume it without them, or use --force-restart to start a new upload",
-			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags))
+			"resume it without them, %s",
+			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags), restart)
 	}
-	if k.shardCount, err = resumeShardCount(state, asked.shardCount); err != nil {
+	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
 		return resumeKept{}, err
 	}
-	// #1623: and as the version it started as.
+	// #1623: and as the version it started as. create upload resumes it so
+	// from the state's settings (#1740), and takes no --incremental.
+	if asked.by == resumeByCreate {
+		return k, nil
+	}
 	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
 		return resumeKept{}, err
 	}
@@ -2734,8 +2802,10 @@ type incrementalParentDataError struct {
 // builds on, with the paths plan kept out for not being regular files whose
 // copy that version records is among the data objects it found missing
 // (#1818 review round 4). Such a path can't be uploaded again, so no stored
-// copy of it remains, and the refusal names it. Any other err is returned as
-// it is.
+// copy of it remains, and the refusal names it. checkData records a missing
+// object by the key a read finds it at, having found it at none of that key's
+// alternates, so the copy's key is looked up alone (#1889). Any other err is
+// returned as it is.
 func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	var de *incrementalParentDataError
 	if !errors.As(err, &de) {
@@ -2747,15 +2817,7 @@ func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
 	}
 	at := manifest.NewObjectKeys(plan.prev, prefix)
 	for _, e := range plan.notRegular {
-		if !e.Tracked || e.Previous.S3Key == "" {
-			continue
-		}
-		k := at.Key(e.Previous.S3Key)
-		gone := lost[k]
-		for _, alt := range at.Alternates(k) {
-			gone = gone || lost[alt]
-		}
-		if gone {
+		if e.Tracked && e.Previous.S3Key != "" && lost[at.Key(e.Previous.S3Key)] {
 			de.notRegular = append(de.notRegular, e.Path)
 		}
 	}
@@ -3149,8 +3211,10 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // command error — the upload has already succeeded. bytes is the upload's size:
 // result.TotalBytes, or the whole upload's for a resume (#1438). An upload
 // whose objects are in several storage classes (--auto-tier) is recorded per
-// class (#1497; see uploadClassUsage).
-func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, bytes int64, tags map[string]string) {
+// class (#1497; see uploadClassUsage). location is where it is stored,
+// cost.UploadLocation(bucket, prefix), which each class's accrual entry
+// records (#1472).
+func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
@@ -3159,7 +3223,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 	if err := mgr.RecordCompletedUploadByClass(
 		ctx,
 		result.UploadID,
-		uploadClassUsage(storageClass, result, bytes),
+		locatedUsage(uploadClassUsage(storageClass, result, bytes), location),
 		region,
 		result.UploadID,
 		projectID,
@@ -3303,10 +3367,12 @@ func (f encryptionFlags) keySource() string {
 }
 
 // interruptedUploadOf reports whether an interrupted upload of source to
-// bucket and prefix has a saved state, which a run can resume.
-func interruptedUploadOf(source, bucket, prefix string) bool {
-	st, err := resume.DetectInterruptedUpload(source, bucket, prefix)
-	return err == nil && st != nil && !st.IsComplete()
+// bucket and prefix has a saved state, which a run can resume, and returns
+// the state files it skipped, which couldn't be read, for the caller to warn
+// of (#1906).
+func interruptedUploadOf(source, bucket, prefix string) (bool, []resume.SkippedState) {
+	st, skipped, err := resume.DetectInterruptedUpload(source, bucket, prefix)
+	return err == nil && st != nil && !st.IsComplete(), skipped
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming

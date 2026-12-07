@@ -5,10 +5,14 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -63,11 +67,14 @@ func TestManifestWriteFailed_KeepsTheResumeStateWhenNothingIsStored(t *testing.T
 			p := saverPipeline(t, f, http.DefaultTransport)
 			p.config.CleanupOnFailure = tc.cleanup
 			p.haltSavers()
+			var earlier time.Time // when the earlier run saved the state
 			if tc.resumed {
-				// The state the earlier run saved. A resumed run saves none of
-				// its own (NewPipeline leaves EnableLocalState off).
+				// The state the earlier run saved, which a resumed run
+				// continues and saves (#1722). Saved an hour ago, so this
+				// run's save shows: the state is on disk either way.
 				require.NoError(t, p.saveLocalState())
-				p.config.ResumeMode, p.config.EnableLocalState = true, false
+				earlier = backdateState(t, p.config.UploadID, time.Hour)
+				p.config.ResumeMode = true
 			}
 			final := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, manifest.ManifestFileNameGZ)
 			if tc.plant {
@@ -92,14 +99,20 @@ func TestManifestWriteFailed_KeepsTheResumeStateWhenNothingIsStored(t *testing.T
 				assert.NotContains(t, stdout, "failed files", "no file failed")
 			}
 
-			_, err := resume.LoadState(p.config.UploadID)
+			st, err := resume.LoadState(p.config.UploadID)
 			_, herr := f.plain.HeadObject(f.ctx, &s3.HeadObjectInput{Bucket: aws.String(f.bucket), Key: aws.String(p.partialManifestKeys()[0])})
 			if !tc.kept {
 				assert.ErrorIs(t, err, resume.ErrStateNotFound, "no local state is kept")
 				assert.True(t, manifest.IsNotFound(herr), "no partial manifest is kept: %v", herr)
 				return
 			}
-			assert.NoError(t, err, "the run keeps the local state `cargoship resume` reads")
+			require.NoError(t, err, "the run keeps the local state `cargoship resume` reads")
+			if tc.resumed {
+				// #1729 review round 3: saved by this run, not only by the
+				// earlier one, which the state's being there can't tell.
+				assert.True(t, st.LastSave.After(earlier), "the resumed run saves the state it continues: %v, saved %v",
+					st.LastSave, earlier)
+			}
 			require.NoError(t, herr, "and the partial manifest it resumes from")
 			partial, err := manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, p.config.S3Prefix, p.config.UploadID)
 			require.NoError(t, err)
@@ -107,6 +120,24 @@ func TestManifestWriteFailed_KeepsTheResumeStateWhenNothingIsStored(t *testing.T
 			assert.Equal(t, "a.txt", partial.Files[0].Path, "the partial manifest records this run's files")
 		})
 	}
+}
+
+// backdateState rewrites upload id's local resume state as last saved by
+// ago, and returns that time. resume.SaveState stamps LastSave with the time
+// of the save, so the file is written here.
+func backdateState(t *testing.T, id string, by time.Duration) time.Time {
+	t.Helper()
+	st, err := resume.LoadState(id)
+	require.NoError(t, err)
+	st.LastSave = time.Now().Add(-by)
+	data, err := json.MarshalIndent(st, "", "  ")
+	require.NoError(t, err)
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, id+resume.StateFileExtension), data, 0o600))
+	back, err := resume.LoadState(id)
+	require.NoError(t, err)
+	return back.LastSave
 }
 
 // TestKeepResumeState_SavesOnACancelledContext pins the #1917 review's nit.

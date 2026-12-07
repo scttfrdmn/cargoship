@@ -290,6 +290,61 @@ func TestCrossVersionFixtureCoverage(t *testing.T) {
 	}
 }
 
+// TestCrossVersionChunkedFilesNameTheirChunkByKey pins what #1930 relies on
+// in the manifests every captured release wrote: each file of a chunked
+// archive names the chunk it is in by the key that chunk records, the
+// string itself. Balance reads a file it moves from that chunk, as restore
+// and verify --deep read it, since a chunk's ID is unique only among the
+// chunks of the upload that wrote it. It reads the manifests as stored, with
+// a narrow type of its own, as archiveManifest does.
+func TestCrossVersionChunkedFilesNameTheirChunkByKey(t *testing.T) {
+	versions := committedFixtureVersions(t)
+	if len(versions) == 0 {
+		t.Fatalf("no archive fixtures under %s", archivesDir)
+	}
+	for _, version := range versions {
+		t.Run(version, func(t *testing.T) {
+			found, err := filepath.Glob(filepath.Join(archivesDir, version, "chunked", "objects", "*", "uploads", "*",
+				"manifest.json.gz"))
+			if err != nil || len(found) != 1 {
+				t.Fatalf("want one chunked manifest for %s, found %v (%v)", version, found, err)
+			}
+			raw, err := os.ReadFile(found[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			zr, err := gzip.NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Chunks []struct {
+					S3Key string `json:"s3_key"`
+				} `json:"chunks"`
+				Files []struct {
+					Path  string `json:"path"`
+					S3Key string `json:"s3_key"`
+				} `json:"files"`
+			}
+			if err := json.NewDecoder(zr).Decode(&doc); err != nil {
+				t.Fatal(err)
+			}
+			chunks := map[string]bool{}
+			for _, c := range doc.Chunks {
+				chunks[c.S3Key] = true
+			}
+			if len(doc.Files) == 0 || len(chunks) == 0 {
+				t.Fatalf("%s records %d files in %d chunks; it proves nothing", found[0], len(doc.Files), len(chunks))
+			}
+			for _, f := range doc.Files {
+				if !chunks[f.S3Key] {
+					t.Errorf("%s: %s names %q, which no chunk records", found[0], f.Path, f.S3Key)
+				}
+			}
+		})
+	}
+}
+
 // --- fixture generation (opt-in) --------------------------------------------
 
 // TestGenerateArchiveFixtures captures archives from released binaries. It skips
