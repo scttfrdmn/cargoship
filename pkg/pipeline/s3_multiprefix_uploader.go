@@ -65,6 +65,7 @@ type S3MultiPrefixUploaderStage struct {
 	// #424: real congestion control. Shared across all shard workers (one BBR
 	// prober fed by every stream); nil-safe passthrough when optimization is off.
 	// Note: per-shard pacers for independent BBR/CUBIC state is a future refinement.
+	// #1868: Start builds it, and it stops when the workers finish.
 	pacer *s3transport.CongestionPacer
 
 	// Manifest tracking (Issue #97)
@@ -162,11 +163,6 @@ func NewS3MultiPrefixUploaderStage(
 		stage.transporter = config.Transporter
 	}
 
-	// #424: build the congestion pacer. Disabled → a transparent passthrough with
-	// no prober goroutine. Uses context.Background(); the prober loop is torn down
-	// by Stop() → pacer.Close().
-	stage.pacer = s3transport.NewCongestionPacer(context.Background(), config.CongestionControl, config.EnableOptimization)
-
 	return stage, nil
 }
 
@@ -180,6 +176,13 @@ func (s *S3MultiPrefixUploaderStage) Start(ctx context.Context) error {
 	// Create child context from parent (inherits trace context for Issue #155)
 	s.ctx, s.cancel = context.WithCancel(ctx)
 
+	// #424: the congestion pacer. Disabled, it is a passthrough with no prober
+	// goroutine. #1868: enabled, its prober loop runs until the workers finish,
+	// or the run's context ends. It used to be started on context.Background()
+	// when the stage was built, and only Stop stopped it, which the pipeline
+	// never called, so every upload left a prober ticking at 10 Hz.
+	s.pacer = s3transport.NewCongestionPacer(s.ctx, s.config.CongestionControl, s.config.EnableOptimization)
+
 	// Start worker pools for each prefix
 	for prefix, inputChan := range s.inputs {
 		// Launch workers for this prefix
@@ -189,9 +192,11 @@ func (s *S3MultiPrefixUploaderStage) Start(ctx context.Context) error {
 		}
 	}
 
-	// Close output when all workers done
+	// Close output when all workers done. The pacer first: the pipeline's
+	// wait for the results ends when the output closes.
 	go func() {
 		s.wg.Wait()
+		s.pacer.Close()
 		close(s.output)
 	}()
 
