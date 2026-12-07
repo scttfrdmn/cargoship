@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -782,6 +783,10 @@ Examples:
 
 			// Issue #179: Incremental sync — determine which files need uploading.
 			var includeOnlyFiles []string
+			// planSkipped counts the entries the plan kept out of the change set
+			// for not being regular files (#1818 review round 3), which the scan
+			// of the set doesn't see.
+			var planSkipped skippedEntries
 			var prevUploadID, datasetID string
 			var versionOrdinal int
 			// parent is the stored state of the version --incremental builds on,
@@ -855,6 +860,46 @@ Examples:
 				parentMode = incrementalParentMode(ctx, plan.prev, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
+				noChanges := len(includeOnlyFiles) == 0
+				if noChanges && resumeUploadID != "" { // #1623 review
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
+				}
+				// #1562, #1652 review: its stored state is recorded before it's
+				// judged, so a change after the judgment is seen when the new
+				// version is written, not taken as the baseline. The judgment
+				// waits for the plan (#1652 review): a run with no changes
+				// writes no version, so has none to judge it for. #1625: a
+				// resumed run compares it with the snapshot its upload saved
+				// instead. #1795 review round 2: a resumed run's checks are
+				// resumeGuards', above.
+				//
+				// #1818 review round 4: #1746's check of its data objects runs
+				// before the "No changes" exit too, at the cost of the one
+				// listing. That exit said a version with an object gone was
+				// unchanged, and exited 0, every run, and a path now a link
+				// that only that version recorded was said to stand.
+				if resumed == nil {
+					checked := role
+					checked.unchanged = noChanges
+					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, checked); err != nil {
+						return err
+					}
+					if !noChanges {
+						if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
+							return err
+						}
+					}
+					// #1746: nor one an interrupted delete left without its data, as
+					// sync refuses since #1638. #1761 review round 2: judged by the
+					// manifest the destination holds, which `cargoship balance`
+					// rewrites, not by the --prev-manifest file.
+					prevEncrypted := plan.prev.Encryption != nil && plan.prev.Encryption.ManifestEncrypted
+					if err := checkIncrementalParentData(ctx, cmd.ErrOrStderr(), parent, checked, plan.prev,
+						storedVersion(guarded, prevUploadID, prevEncrypted)); err != nil {
+						return lostNotRegular(err, plan, prefix)
+					}
+				}
+				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
 
 				if !quiet {
 					stats := plan.stats
@@ -862,45 +907,22 @@ Examples:
 					fmt.Printf("   Files scanned:     %d\n", stats.FilesScanned)
 					fmt.Printf("   Unchanged (skip):  %d (%.2f GB saved)\n",
 						stats.FilesSkipped, float64(stats.BytesSaved)/(1024*1024*1024))
+					if stats.NotRegular > 0 {
+						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
+					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
 				// scanner reads as "every file", so it ran a full upload labelled
 				// incremental.
-				if len(includeOnlyFiles) == 0 {
-					if resumeUploadID != "" { // #1623 review
-						return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
-					}
+				if noChanges {
 					if !quiet {
 						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
+					jsonRes.Skipped = planSkipped
 					return nil
-				}
-				// #1562, #1652 review: its stored state is recorded before it's
-				// judged, so a change after the judgment is seen when the new
-				// version is written, not taken as the baseline. Both wait for
-				// the plan (#1652 review): a run with no changes writes no
-				// version, so has none to check them for. #1625: a resumed run
-				// compares it with the snapshot its upload saved instead. #1795
-				// review round 2: a resumed run's checks are resumeGuards', above.
-				if resumed == nil {
-					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, role); err != nil {
-						return err
-					}
-					if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
-						return err
-					}
-					// #1746: nor one an interrupted delete left without its data, as
-					// sync refuses since #1638. #1761 review round 2: judged by the
-					// manifest the destination holds, which `cargoship balance`
-					// rewrites, not by the --prev-manifest file.
-					prevEncrypted := plan.prev.Encryption != nil && plan.prev.Encryption.ManifestEncrypted
-					if err := checkIncrementalParentData(ctx, cmd.ErrOrStderr(), parent, role, plan.prev,
-						storedVersion(guarded, prevUploadID, prevEncrypted)); err != nil {
-						return err
-					}
 				}
 				// #1562: numbered after the dataset's HEAD, not after --prev-manifest.
 				var heads datasetHeads
@@ -1433,6 +1455,8 @@ Examples:
 			}
 
 			jsonRes.setFromPipeline(pipe, result, encryptManifest)
+			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
+			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
 			return nil
 		},
@@ -1823,6 +1847,37 @@ type incrementalPlan struct {
 	// round 2).
 	effective *manifest.Manifest
 	fromChain []manifest.FileEntry
+	// notRegular are the entries kept out of files for not being regular
+	// files (#1818 review round 3), and fromChainNotRegular those of them
+	// whose copy, which stands, a version before prev records. Their entries
+	// are in fromChain too, so that copy is checked as a skipped file's is.
+	notRegular          []pipeline.NotRegularEntry
+	fromChainNotRegular []pipeline.NotRegularEntry
+}
+
+// noteNotRegular names on w the entries an incremental plan kept out of its
+// change set for not being regular files (#1818 review round 3), as the scan
+// names the entries it skips: one line each for the first
+// manifest.MaxNamedSkipped, then a count. A link at a path the previous
+// version tracks isn't stored, and that version's copy stands. It returns
+// them counted as the JSON result's skipped entries.
+func noteNotRegular(w io.Writer, entries []pipeline.NotRegularEntry) skippedEntries {
+	var skipped skippedEntries
+	for i, e := range entries {
+		if e.Mode&os.ModeSymlink != 0 {
+			skipped.Symlinks++
+		} else {
+			skipped.Special++
+		}
+		if i < manifest.MaxNamedSkipped {
+			_, _ = fmt.Fprint(w, e.Note())
+		}
+	}
+	if len(entries) > manifest.MaxNamedSkipped {
+		_, _ = fmt.Fprintf(w, "⚠️  %d entries in all are not regular files (symbolic links, FIFOs, sockets or devices): "+
+			"none is stored, and where the previous version has a file, its copy stands\n", len(entries))
+	}
+	return skipped
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -1957,6 +2012,7 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 		datasetID:      datasetID,
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
+		notRegular:     sc.NotRegular(),
 	}
 	if chained {
 		plan.effective = sc.Previous()
@@ -1967,6 +2023,17 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 		for _, f := range sc.Skipped() {
 			if !own[f.Path+"\x00"+f.S3Key] {
 				plan.fromChain = append(plan.fromChain, f)
+			}
+		}
+		// #1818 review round 3: a path kept out for not being a regular file
+		// stands on its previous copy, which the note says. When a version
+		// before prev records that copy, it's checked too: the new version
+		// can't store the path, so with the copy's object gone no stored copy
+		// would remain.
+		for _, e := range plan.notRegular {
+			if e.Tracked && !own[e.Previous.Path+"\x00"+e.Previous.S3Key] {
+				plan.fromChain = append(plan.fromChain, e.Previous)
+				plan.fromChainNotRegular = append(plan.fromChainNotRegular, e)
 			}
 		}
 	}
@@ -1994,10 +2061,62 @@ func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, abs
 	if cerr := ctx.Err(); cerr != nil {
 		return nil, fmt.Errorf("check the versions upload %s builds on: %w", plan.prevUploadID, cerr)
 	}
-	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) are unchanged since a version before upload %s, and %v. Comparing with the "+
-		"files upload %s itself records instead, so they are uploaded again\n", len(plan.fromChain), plan.prevUploadID, err,
-		plan.prevUploadID)
+	_, _ = fmt.Fprint(w, chainFallbackWarning(plan, err))
 	return planOwnFiles(ctx, plan.prev, absPath, fetch)
+}
+
+// maxNamedLostPaths is how many paths a warning or a refusal names of those
+// no stored copy of remains (namedLostPaths).
+const maxNamedLostPaths = 5
+
+// chainFallbackWarning is the line trustChainPlan prints when confirm refuses
+// plan's files from the chain with err. The files it skipped are uploaded
+// again. A path that is no longer a regular file can't be (#1818 review round
+// 3), so one whose copy chainSkipsStored found isn't stored is named: no
+// stored copy of it remains. #1818 review round 4, N3: the lead counts and
+// names regular files only, and leaves those paths to the clause that names
+// them. It blamed the regular files for a link's copy, and counted that
+// copy's object as one more file's.
+func chainFallbackWarning(plan *incrementalPlan, err error) string {
+	id := plan.prevUploadID
+	var missing *chainObjectsMissingError
+	errors.As(err, &missing)
+	links := make(map[string]bool, len(plan.fromChainNotRegular))
+	var lost []string
+	for _, e := range plan.fromChainNotRegular {
+		links[e.Previous.Path] = true
+		if missing != nil && missing.lacks(e.Previous.Path) {
+			lost = append(lost, e.Path)
+		}
+	}
+	why := err // what is wrong with the regular files' objects, or nil
+	if missing != nil {
+		if rest := missing.without(links); rest != nil {
+			why = rest
+		} else {
+			why = nil
+		}
+	}
+	var b strings.Builder
+	switch regular := len(plan.fromChain) - len(plan.fromChainNotRegular); {
+	case regular > 0 && why != nil:
+		_, _ = fmt.Fprintf(&b, "⚠️  %d file(s) are unchanged since a version before upload %s, and %v. Comparing with the "+
+			"files upload %s itself records instead, so they are uploaded again", regular, id, why, id)
+	case regular > 0:
+		_, _ = fmt.Fprintf(&b, "⚠️  %d file(s) are unchanged since a version before upload %s, and their data objects are "+
+			"stored, but a copy the chain records of a path kept out for not being a regular file isn't. Comparing with "+
+			"the files upload %s itself records instead, so they are uploaded again", regular, id, id)
+	default:
+		_, _ = fmt.Fprintf(&b, "⚠️  A version before upload %s records the copy of %d path(s) kept out for not being "+
+			"regular files, and %v. Comparing with the files upload %s itself records instead", id, len(plan.fromChainNotRegular), err, id)
+	}
+	if len(lost) > 0 {
+		_, _ = fmt.Fprintf(&b, ". %d path(s) are no longer regular files and can't be uploaded again; the copy a version "+
+			"before upload %s recorded for each isn't stored, so no stored copy of them remains: %s", len(lost), id,
+			namedLostPaths(lost))
+	}
+	b.WriteString("\n")
+	return b.String()
 }
 
 // versionFromHead returns the dataset and version number of the version plan
@@ -2099,6 +2218,10 @@ type parentRole struct {
 	// again is what to run to resume the upload again, once a check that
 	// couldn't run can (#1625 review); a resume's only.
 	again string
+	// unchanged is set for an upload with no changes, which records no
+	// version: its version is checked only for data objects a delete
+	// removed (#1818 review round 4).
+	unchanged bool
 }
 
 // retry is what to do once the check couldn't run: it showed no change, so
@@ -2153,6 +2276,10 @@ func (r parentRole) remedy() string {
 // unlisted is the warning that the parent, upload id, can't be listed (err),
 // so it isn't checked.
 func (r parentRole) unlisted(id string, err error) string {
+	if r.unchanged {
+		return fmt.Sprintf("⚠️  %s can't be listed (%v), so it isn't checked for data objects a `cargoship delete` "+
+			"removed\n", r.version(id), err)
+	}
 	return fmt.Sprintf("⚠️  %s can't be listed (%v), so it isn't checked before this version is recorded: a delete or "+
 		"prune of it %s isn't seen\n", r.version(id), err, r.when())
 }
@@ -2430,11 +2557,60 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 // version missing data objects of its own (#1746), as sync refuses one
 // (#1638), said for role. unread is why the version's stored manifest
 // couldn't be read, when the --prev-manifest file was judged instead (#1761
-// review round 2). It unwraps to the *parentDataLostError.
+// review round 2). notRegular are the paths, now not regular files, whose
+// copy the version records is one of those objects (lostNotRegular, #1818
+// review round 4). It unwraps to the *parentDataLostError.
 type incrementalParentDataError struct {
-	role   parentRole
-	lost   *parentDataLostError
-	unread error
+	role       parentRole
+	lost       *parentDataLostError
+	unread     error
+	notRegular []string
+}
+
+// lostNotRegular is err, from checkIncrementalParentData of the version plan
+// builds on, with the paths plan kept out for not being regular files whose
+// copy that version records is among the data objects it found missing
+// (#1818 review round 4). Such a path can't be uploaded again, so no stored
+// copy of it remains, and the refusal names it. Any other err is returned as
+// it is.
+func lostNotRegular(err error, plan *incrementalPlan, prefix string) error {
+	var de *incrementalParentDataError
+	if !errors.As(err, &de) {
+		return err
+	}
+	lost := make(map[string]bool, len(de.lost.lost))
+	for _, k := range de.lost.lost {
+		lost[k] = true
+	}
+	at := manifest.NewObjectKeys(plan.prev, prefix)
+	for _, e := range plan.notRegular {
+		if !e.Tracked || e.Previous.S3Key == "" {
+			continue
+		}
+		k := at.Key(e.Previous.S3Key)
+		gone := lost[k]
+		for _, alt := range at.Alternates(k) {
+			gone = gone || lost[alt]
+		}
+		if gone {
+			de.notRegular = append(de.notRegular, e.Path)
+		}
+	}
+	return err
+}
+
+// namedLostPaths quotes the first maxNamedLostPaths of paths, and counts the
+// rest (#1818 review round 3).
+func namedLostPaths(paths []string) string {
+	quoted := make([]string, 0, min(len(paths), maxNamedLostPaths))
+	for _, p := range paths[:min(len(paths), maxNamedLostPaths)] {
+		quoted = append(quoted, strconv.Quote(p))
+	}
+	named := strings.Join(quoted, ", ")
+	if n := len(paths) - maxNamedLostPaths; n > 0 {
+		named += fmt.Sprintf(", and %d more", n)
+	}
+	return named
 }
 
 // #1761 review round 3: a delete of the version is said only as what to run
@@ -2442,8 +2618,20 @@ type incrementalParentDataError struct {
 // one was. A resume's refusal names the delete of what the resumed upload
 // stored first (resumeParentRefusal, then): its partial manifest names the
 // version as the one it builds on, so `cargoship delete` refuses the
-// version's delete while it is there.
+// version's delete while it is there. #1818 review round 4: then it names
+// the paths, now not regular files, of which no stored copy remains.
 func (e *incrementalParentDataError) Error() string {
+	msg := e.refusal()
+	if n := len(e.notRegular); n > 0 {
+		msg += fmt.Sprintf(". %d path(s) are no longer regular files and can't be uploaded again; the copy upload %s "+
+			"recorded for each isn't stored, so no stored copy of them remains: %s", n, e.lost.uploadID,
+			namedLostPaths(e.notRegular))
+	}
+	return msg
+}
+
+// refusal is Error without the paths no stored copy of remains.
+func (e *incrementalParentDataError) refusal() string {
 	l := e.lost
 	switch {
 	case e.unread != nil:
