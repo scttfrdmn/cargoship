@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -53,8 +54,7 @@ func changeSince(m *manifest.Manifest, absPath string, excludes []string, countG
 // the final manifest too, as stored, for what the upload was stored with.
 func completedChange(ctx context.Context, store syncManifestStore, done *pipeline.CompletedUploadError,
 	state *resume.UploadState, absPath string) (sourceChange, *manifest.Manifest, error) {
-	encrypted := strings.HasPrefix(path.Base(done.Key), "manifest.encrypted.")
-	stored, _, err := store.readVersion(ctx, done.UploadID, encrypted)
+	stored, err := storedFinal(ctx, store, done)
 	if err != nil {
 		return sourceChange{}, nil, fmt.Errorf("whether %s changed since upload %s completed can't be told: its final "+
 			"manifest can't be read: %w", absPath, done.UploadID, err)
@@ -79,10 +79,21 @@ func completedChange(ctx context.Context, store syncManifestStore, done *pipelin
 	return change, stored, nil
 }
 
+// storedFinal reads done's final manifest from store, as it is stored: the
+// encrypted form first when that is the one the resume found.
+func storedFinal(ctx context.Context, store syncManifestStore, done *pipeline.CompletedUploadError) (*manifest.Manifest, error) {
+	m, _, err := store.readVersion(ctx, done.UploadID, strings.HasPrefix(path.Base(done.Key), "manifest.encrypted."))
+	return m, err
+}
+
 // completedHolds are the checks settleCompleted makes of a run that found its
-// upload completed, given the upload's final manifest as stored. Either may
-// be nil.
+// upload completed, given the upload's final manifest as stored, and how it
+// records the upload. Any may be nil.
 type completedHolds struct {
+	// record records the upload's cost when nothing did (recordFoundCompleted,
+	// #1934). It runs before either check: the upload is stored whatever the
+	// run does next.
+	record func(stored *manifest.Manifest)
 	// unchanged holds a run whose source is unchanged since, which has
 	// nothing to do, to what the upload was stored with (completedKept,
 	// #1786 review round 4).
@@ -125,6 +136,9 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 	if err != nil {
 		return false, err
 	}
+	if holds.record != nil {
+		holds.record(stored)
+	}
 	if change.any() {
 		if holds.superseding != nil {
 			if err := holds.superseding(stored); err != nil {
@@ -141,6 +155,97 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 	reportCompleted(out, warn, done)
 	_, _ = fmt.Fprintf(out, "   %s is unchanged since, so there is nothing to upload.\n", absPath)
 	return true, nil
+}
+
+// recordFoundCompleted records the cost of upload id, which a run found
+// stored, when nothing recorded it (#1934). Its run lost the response to the
+// write of its final manifest, and to every retry, so it failed before it
+// recorded anything, and the resume, or the next cycle, that found the upload
+// stored recorded nothing either: the upload accrued no cost at all.
+//
+// It records an upload this machine ran, while its local resume state is
+// there: a run that completes removes its state before it records, and a run
+// on another host is that host's to record. And only while the budget ledger
+// has no entry of the upload, so it records once: the next resume, or the
+// next cycle, finds the entry. stored reads the upload's final manifest, and
+// is called only then.
+//
+// The record is c, as the run would make it for an upload it stored
+// (recordCompletedCost): its project, region, tags and location. The upload's
+// storage class is its state's, and its size what its files hold, as a
+// resume records it (resumedUploadBytes), in the objects its manifest names
+// (manifestObjects). The manifest doesn't record which class each object is
+// in, so an --auto-tier upload is recorded in the class it was started with.
+// mgr is the run's manager, nil to load one. Best-effort, as every record is:
+// a failure is a warning on warn.
+func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, id string,
+	stored func() (*manifest.Manifest, error), c completedCost) {
+	if c.projectID == "" && !budgetStoreExists() {
+		return
+	}
+	state, err := resume.LoadState(id)
+	if err != nil {
+		return // none on this machine; what reads an unreadable one says so
+	}
+	if mgr == nil {
+		if mgr, err = loadCostManager(ctx); err != nil {
+			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
+			return
+		}
+	}
+	for _, en := range mgr.AccrualLedger().Entries {
+		if en.UploadID == id {
+			return
+		}
+	}
+	m, err := stored()
+	if err != nil {
+		project := c.projectID
+		if project == "" {
+			project = "PROJECT"
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
+			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
+			"--apply` records it\n", id, err, project, c.location)
+		return
+	}
+	c.uploadID, c.usage = id, nil
+	if state.StorageClass != "" {
+		c.storageClass = state.StorageClass
+	}
+	c.bytes, c.objects = resumedUploadBytes(m, state.TotalBytes), manifestObjects(m)
+	recordCompletedCost(ctx, warn, mgr, c)
+}
+
+// manifestObjects is how many data objects m's upload stores: one per file
+// key of a direct upload (DirectObjects), else one per chunk.
+func manifestObjects(m *manifest.Manifest) int64 {
+	if n, _ := m.DirectObjects(); n > 0 {
+		return int64(n)
+	}
+	return int64(max(m.TotalChunks, len(m.Chunks)))
+}
+
+// recordBuiltOn is recordFoundCompleted for version id under store, which a
+// sync or a cycle builds on: a version a run of it stored, whose response to
+// its manifest's write was lost, is recorded once (#1934). The next run found
+// it stored, built on it, and recorded nothing, as it records only what it
+// stores itself.
+func recordBuiltOn(ctx context.Context, warn io.Writer, mgr *cost.Manager, store syncManifestStore, id string,
+	c completedCost) {
+	recordFoundCompleted(ctx, warn, mgr, id, func() (*manifest.Manifest, error) {
+		m, _, err := store.readVersion(ctx, id, false)
+		return m, err
+	}, c)
+}
+
+// recordCompleted is completedHolds.record for a run whose record is c, with
+// mgr, nil to load one (recordFoundCompleted).
+func recordCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, done *pipeline.CompletedUploadError,
+	c completedCost) func(*manifest.Manifest) {
+	return func(stored *manifest.Manifest) {
+		recordFoundCompleted(ctx, warn, mgr, done.UploadID, func() (*manifest.Manifest, error) { return stored, nil }, c)
+	}
 }
 
 // completedKept holds an `upload --resume` of state's upload, which a resume

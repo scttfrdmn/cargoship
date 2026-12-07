@@ -289,6 +289,28 @@ or the write's own check found another upload's manifest at the key.
   `cargoship delete` to remove. A [`ghostship`](/enterprise/ghost-ship) agent
   logs the error, and its next cycle is the rerun.
 
+The run that lost the response fails before it records the upload's cost in
+the budget. Since v0.52.0 the run that finds the upload stored records it, once,
+from its final manifest at `s3://<bucket>/<prefix>`
+([#1934](https://github.com/scttfrdmn/cargoship/issues/1934)): `upload --resume`,
+`create upload --resume` or `cargoship resume <upload-id>` that finds the final
+manifest stored and says "already completed", or the next `sync` or ghostship
+cycle that builds on the version. It records it as it records an upload of its
+own, under its `--project`, or the upload's own for `cargoship resume`, with the
+budget rules that apply to any upload: it records when it has a project or a
+budget store exists, and a ghostship cycle only into a budget store that exists.
+A dry run records nothing. It records only what this machine's resume state
+names, and only while the budget has no entry of the upload, so a second run
+records nothing. `cargoship resume` of a state already marked completed doesn't
+look at S3, so it records nothing; `upload --resume` of it does. The manifest
+doesn't say which class each object is in, so an `--auto-tier` upload is
+recorded whole in one class, the one its resume state names, not per class as a
+run that stores it records it; `cargoship budget reconcile` checks it against
+the classes S3 lists. When nothing records it (the resume state was removed, the
+run was on another host, or the manifest couldn't be read), record it with
+`cargoship budget reconcile <project> --location s3://<bucket>/<prefix> --adopt --apply`,
+after a dry run without `--apply`.
+
 Releases up to v0.51.1 counted every failed manifest write as a failed run, and
 its cleanup deleted the objects a stored manifest names. In a `sync` (v0.51.0 and
 v0.51.1) that was silent: the next sync found the stored version, which matched
