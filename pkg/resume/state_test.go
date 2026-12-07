@@ -2,6 +2,7 @@ package resume
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,7 +102,7 @@ func TestListStates(t *testing.T) {
 	}
 
 	// List states
-	listed, err := ListStates()
+	listed, _, err := ListStates()
 	if err != nil {
 		t.Fatalf("Failed to list states: %v", err)
 	}
@@ -200,7 +201,7 @@ func TestMarkCompleted(t *testing.T) {
 		t.Error("MarkCompleted of a missing state must fail")
 	}
 
-	if _, err := CleanupOldStates(24 * time.Hour); err != nil {
+	if _, err := CleanupOldStates(24*time.Hour, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if StateExists("mark-done") {
@@ -237,7 +238,7 @@ func TestCleanupOldStates(t *testing.T) {
 	}
 
 	// Cleanup states older than 1 hour
-	count, err := CleanupOldStates(1 * time.Hour)
+	count, err := CleanupOldStates(1*time.Hour, io.Discard)
 	if err != nil {
 		t.Fatalf("CleanupOldStates failed: %v", err)
 	}
@@ -280,7 +281,7 @@ func TestFindStateBySource(t *testing.T) {
 	}
 
 	// Find state by source
-	found, err := FindStateBySource("/test/source/data", "test-bucket", "test/prefix")
+	found, _, err := FindStateBySource("/test/source/data", "test-bucket", "test/prefix")
 	if err != nil {
 		t.Fatalf("FindStateBySource failed: %v", err)
 	}
@@ -294,7 +295,7 @@ func TestFindStateBySource(t *testing.T) {
 	}
 
 	// Try finding with non-matching source
-	found, err = FindStateBySource("/different/source", "test-bucket", "test/prefix")
+	found, _, err = FindStateBySource("/different/source", "test-bucket", "test/prefix")
 	if err != nil {
 		t.Fatalf("FindStateBySource failed: %v", err)
 	}

@@ -597,10 +597,31 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
 					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, started.UploadID, where)
 			}
-			if kmsKeyID, err = resumeKey(started); err != nil {
+			// #1459, #1624 review round 3: against the key the resume takes,
+			// first, since only a new upload can take a key the upload started
+			// without. It said to pass --kms-key-id or set storage.kms_key_id,
+			// which the resume then refused.
+			if err := requireStartedEncryption(settings, started, "create upload",
+				"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
 				return err
 			}
-			pipelineConfig.KMSKeyID = kmsKeyID
+			// #1887: with the key, what upload --resume keeps (keptOnResume),
+			// from the upload's local state: the storage class, which was
+			// --storage-class's, STANDARD by default, so the rest of a GLACIER
+			// upload was stored in STANDARD and priced there, and the shard
+			// count. Its tiers and transfer mode are the state's settings,
+			// applied below (ApplyUploadSettings).
+			kept, kerr := keptOnResume(found.keptFrom(started), createResumeAsked(cmd, found.local,
+				encryptionFlags{kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
+				storageClass))
+			if kerr != nil {
+				return kerr
+			}
+			kmsKeyID, storageClass = kept.kmsKeyID, kept.storageClass
+			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
+			if kept.shardCount > 0 {
+				pipelineConfig.ShardCount = kept.shardCount
+			}
 		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -654,7 +675,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 
 	// #1249: the caps, for every directory's upload together. #1294: each is
 	// priced on its own, as one object per file when the pipeline will store
-	// that directory's files directly.
+	// that directory's files directly. #1887: a resume of an --auto-tier
+	// upload is tiered by its state's selector, so it is priced at the dearest
+	// class that reaches, as upload's is (#1443); it was priced at
+	// --storage-class's.
 	if costMgr != nil {
 		loads := make([]budgetLoad, 0, len(sourceDirs))
 		for _, dir := range sourceDirs {
@@ -669,7 +693,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			dirConfig := *pipelineConfig
 			dirConfig.SourcePath = dir
 			loads = append(loads, budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
-				objects: gateObjects(ctx, &dirConfig, dir, len(files))})
+				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)})
 		}
 		if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
 			return err
@@ -817,7 +841,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		// global ceiling fill, under the rule upload and sync follow: with
 		// --project, or into an existing budget store. Best-effort: the bytes
 		// are already in S3. #1438: a resume records the whole upload, not
-		// only what it sent.
+		// only what it sent. #1887: per class, as upload records it (#1497):
+		// a resume of an --auto-tier upload is tiered. It recorded the whole
+		// upload in --storage-class's class.
 		uploadedBytes := result.TotalBytes
 		if resumeMode {
 			uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
@@ -825,6 +851,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
+			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
 			location: cost.UploadLocation(bucket, prefix),
 		})
 
@@ -1136,6 +1163,46 @@ func (f *createResumeFound) transferMode() string {
 		return f.local.Settings.TransferMode
 	}
 	return ""
+}
+
+// keptFrom is the state `create upload --resume` checks its flags against
+// (keptOnResume, #1887): upload f.id's local resume state, which records its
+// storage class, shard count and settings, or else started, the encryption
+// its partial manifest records (encryption). When both are there they record
+// the same encryption, since encryption refuses one that doesn't. Without the
+// local state the class isn't known, so --storage-class's is taken. The shard
+// count is the one the partial manifest records, which the pipeline keeps
+// (keepStoredShardCount), so a --shards that names another is refused, as with
+// the state (#1895 review round 2): it was accepted, and ignored.
+func (f *createResumeFound) keptFrom(started *resume.UploadState) *resume.UploadState {
+	if f.local != nil {
+		return f.local
+	}
+	if f.partial != nil && f.partial.ShardCount > 0 {
+		kept := *started
+		kept.ShardCount = f.partial.ShardCount
+		return &kept
+	}
+	return started
+}
+
+// createResumeAsked is what the flags of a `create upload --resume` ask of
+// the upload it resumes, local being its local resume state, nil when none is
+// saved (#1887). create upload takes no --auto-tier and no --tier-* flag, and
+// resumes an --auto-tier upload tiered by the state's settings, so the flags
+// ask for --auto-tier when the state records it. --shards asks for a shard
+// count only when it is passed: its default is no choice. The chunk flags were
+// checked against the transfer mode the upload resumes in, as the pipeline
+// keeps it (createResumeFound.transferMode), which the local state's may not
+// be, so they aren't asked here.
+func createResumeAsked(cmd *cobra.Command, local *resume.UploadState, enc encryptionFlags, storageClass string) resumeAsked {
+	shards := 0
+	if cmd.Flags().Changed("shards") {
+		shards, _ = cmd.Flags().GetInt("shards")
+	}
+	return resumeAsked{by: resumeByCreate, encryption: enc, storageClass: storageClass,
+		autoTier: local != nil && local.Settings != nil && local.Settings.Tier != nil,
+		changed:  cmd.Flags().Changed, shardCount: shards}
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

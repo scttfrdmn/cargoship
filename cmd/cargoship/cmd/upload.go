@@ -312,7 +312,18 @@ Examples:
 			// so an upload started with a key and resumed without the flag was
 			// refused. Checked here, before any request, when there is nothing
 			// to resume, or a key to check already.
-			if forceRestart || kmsKeyID != "" || !interruptedUploadOf(root.Resolved, bucket, prefix) {
+			//
+			// #1936 review: this is the run's first look at its local resume
+			// states, so a state file that can't be read is warned of here,
+			// once, before a refusal that ends the run. The later look, which
+			// settles the resume, says nothing more of it.
+			interrupted := false
+			if !forceRestart {
+				var skipped []resume.SkippedState
+				interrupted, skipped = interruptedUploadOf(root.Resolved, bucket, prefix)
+				warnSkippedStates(cmd.ErrOrStderr(), skipped)
+			}
+			if forceRestart || kmsKeyID != "" || !interrupted {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
 					return err
 				}
@@ -476,7 +487,9 @@ Examples:
 				}
 			}
 			if !forceRestart {
-				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// #1906: the state files it skips were warned of at the first
+				// look (interruptedUploadOf).
+				detectedState, _, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				// #1786 review round 3: the upload's final manifest, to compare
 				// the source with when a resume finds the upload completed.
 				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
@@ -507,7 +520,7 @@ Examples:
 					incremental: incrementalMode, prev: prevLoaded,
 				}
 				if derr != nil {
-					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
 					// a state marked completed, as a resume that found its
@@ -1741,13 +1754,13 @@ func resumeStorageClass(state *resume.UploadState, storageClass string, classSet
 }
 
 // resumeStorageClassOr is resumeStorageClass for a command whose refusals name
-// restart, how it starts a new upload instead (create upload has no
+// restart, how it starts a new upload instead (#1887: create upload has no
 // --force-restart). #1786 review round 7: create upload --resume of an upload
-// that completed checks the class with it. A --storage-class on an --auto-tier
-// upload exits 2 as well: the tier selector picks each chunk's class, so the
-// flag would be taken and not used. upload refuses --auto-tier with
-// --storage-class before it gets here; create upload takes no --auto-tier, and
-// keeps a tiered upload's tiers.
+// that completed checks the class with it. A --storage-class on a resume of
+// an --auto-tier upload exits 2 as well: the tier selector picks each chunk's
+// class, so the flag would be taken and not used. upload refuses --auto-tier
+// with --storage-class before it gets here; create upload takes no
+// --auto-tier, and resumes a tiered upload tiered.
 func resumeStorageClassOr(state *resume.UploadState, storageClass string, classSet, autoTier bool, restart string) (string, error) {
 	if state.Settings == nil && autoTier && state.StorageClass != "" &&
 		!strings.EqualFold(state.StorageClass, string(cargoconfig.StorageClassStandard)) {
@@ -1803,6 +1816,14 @@ type tierSettings struct {
 // resumeStorageClass refuses, or one saved before the settings were recorded
 // (#1011), which says nothing of them.
 func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool) (tierSettings, error) {
+	return resumeTierSettingsOr(state, tiers, changed, "or use --force-restart to start a new upload")
+}
+
+// resumeTierSettingsOr is resumeTierSettings for a command whose refusals
+// name restart as the way to start a new upload instead (#1895 review round
+// 2, keptOnResume).
+func resumeTierSettingsOr(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool,
+	restart string) (tierSettings, error) {
 	if state.Settings == nil || state.Settings.Tier == nil {
 		return tiers, nil
 	}
@@ -1830,13 +1851,19 @@ func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed f
 			is = "empty"
 		}
 		return tierSettings{}, fmt.Errorf("%w: upload %s was started %s, and --%s is %s; resume it without --%s%s, "+
-			"or use --force-restart to start a new upload", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep)
+			"%s", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep, restart)
 	}
 	return started, nil
 }
 
-// resumeAsked is what the flags of an `upload --resume` ask for.
+// resumeAsked is what the flags of an `upload --resume` ask for, or those of
+// a `create upload --resume` (by).
 type resumeAsked struct {
+	// by is resumeByCreate for `create upload --resume` (#1887), "" for
+	// upload. create upload has no --force-restart, names the shard count
+	// --shards, and resumes the version an upload started as from its state's
+	// settings (#1740), with no --incremental to check.
+	by           string
 	encryption   encryptionFlags
 	storageClass string // --storage-class, or the config file's default
 	autoTier     bool
@@ -1861,37 +1888,62 @@ type resumeKept struct {
 	shardCount      int
 }
 
+// restart is how the command of a resume asked of starts a new upload instead,
+// for its refusals: upload's --force-restart, or a run without --resume for
+// create upload, which has none (#1624, #1887).
+func (a resumeAsked) restart() string {
+	if a.by == resumeByCreate {
+		return "or run it without --resume to start a new upload"
+	}
+	return "or use --force-restart to start a new upload"
+}
+
+// shardFlag is the shard-count flag of the command of a resume asked of.
+func (a resumeAsked) shardFlag() string {
+	if a.by == resumeByCreate {
+		return "--shards"
+	}
+	return "--shard-count"
+}
+
 // keptOnResume returns what a resume of state keeps from the upload it
 // continues, asked being its flags: the encryption (#913, #1527), the storage
 // class and --tier-* settings (#1628), the transfer mode (#1282), the shard
 // count (#1439) and the version (#1623) the upload started with. Flags that
 // ask for others exit 2. upload settles this once the resume is decided: with
 // --resume before anything else, and in a terminal after a "yes", so a "no"
-// starts a new upload whatever the flags (#1628 review).
+// starts a new upload whatever the flags (#1628 review). create upload
+// settles it once it has found the upload it resumes (#1887).
 func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, error) {
 	var k resumeKept
 	var err error
-	if k.kmsKeyID, k.encryptManifest, err = resumeEncryption(state, asked.encryption); err != nil {
+	restart := asked.restart()
+	if k.kmsKeyID, k.encryptManifest, err = resumeEncryptionOr(state, asked.encryption, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.storageClass, err = resumeStorageClass(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier); err != nil {
+	if k.storageClass, err = resumeStorageClassOr(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.tiers, err = resumeTierSettings(state, asked.tiers, asked.changed); err != nil {
+	if k.tiers, err = resumeTierSettingsOr(state, asked.tiers, asked.changed, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.mode, err = resumeTransferMode(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload); err != nil {
+	if k.mode, err = resumeTransferModeOr(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload,
+		restart); err != nil {
 		return resumeKept{}, err
 	}
 	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461
 		return resumeKept{}, fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-			"resume it without them, or use --force-restart to start a new upload",
-			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags))
+			"resume it without them, %s",
+			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags), restart)
 	}
-	if k.shardCount, err = resumeShardCount(state, asked.shardCount); err != nil {
+	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
 		return resumeKept{}, err
 	}
-	// #1623: and as the version it started as.
+	// #1623: and as the version it started as. create upload resumes it so
+	// from the state's settings (#1740), and takes no --incremental.
+	if asked.by == resumeByCreate {
+		return k, nil
+	}
 	if err := resumeIncremental(state, asked.incremental, asked.prev); err != nil {
 		return resumeKept{}, err
 	}
@@ -2820,26 +2872,34 @@ func (e *incrementalParentDataError) refusal() string {
 	switch {
 	case e.unread != nil:
 		// #1761 review round 2: the file may predate a rebalance, so this
-		// can't say the version was deleted, nor to delete it.
+		// can't say the version was deleted. #1802: it names a delete of the
+		// version only to finish one the user ran, and says not to run it
+		// otherwise (ranDelete), and the causes follow a sentence about the
+		// copy, so they name the version.
 		why := fmt.Sprintf("doesn't hold %d of the %d data objects the --prev-manifest file names under its own "+
 			"uploads/%s/ (%s among them), and its manifest in the destination can't be read (%v) to tell why: "+
 			"`cargoship balance --execute` moves an upload's chunks and rewrites its manifest, so a copy saved "+
-			"before it names chunks that are gone. %s A version built on it might record files as stored "+
-			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread, lostDataCauses)
+			"before it names chunks that are gone. A `cargoship delete` interrupted before it removed the manifest "+
+			"leaves the version itself without them, as does removing its objects outside CargoShip. A version "+
+			"built on it might record files as stored that wouldn't restore", len(l.lost), l.named, l.uploadID,
+			l.lost[0], e.unread)
 		if e.role.resumed != "" {
 			// Round 3: `upload --resume` judges the file too, when the
 			// stored manifest can't be read. Which it is isn't known, so
-			// nothing is deleted.
+			// nothing is deleted. #1802: then the way on, as the other
+			// form says it.
 			return fmt.Sprintf("upload %s, the version upload %s builds on, %s, so the resume uploaded nothing. "+
 				"Nothing was deleted, and upload %s's local resume state is kept. If the version was rebalanced, "+
 				"download its manifest again with a role that can read it, and run the same command with --resume "+
 				"and that file as --prev-manifest. Otherwise delete what upload %s stored with `cargoship delete "+
-				"%s`, then, %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(),
-				l.ifInterrupted())
+				"%s`. Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
+				"delete is refused. %s. %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed,
+				e.resumedURL(), ranDelete(l), e.role.resumed, ranDeleteOnly, e.role.remedy())
 		}
 		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s, so nothing was "+
 			"uploaded. If it was rebalanced, download its manifest again with a role that can read it and pass "+
-			"that as --prev-manifest; otherwise upload without --incremental to store every file", l.uploadID, why)
+			"that as --prev-manifest; otherwise upload without --incremental to store every file. %s. %s",
+			l.uploadID, why, sentence(ranDelete(l)), ranDeleteOnly)
 	case e.role.resumed != "":
 		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. %s A version built on it would record "+
 			"its files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
@@ -2860,6 +2920,20 @@ func (e *incrementalParentDataError) then() string {
 	return fmt.Sprintf("Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
 		"delete is refused. %s", l.ifInterrupted(), e.role.resumed, e.role.remedy())
 }
+
+// ranDelete is the delete of the version a refusal judged by the
+// --prev-manifest file names (#1802): only to finish a delete the user ran,
+// since the file may predate a rebalance of a healthy version, and always
+// followed by ranDeleteOnly. A delete still refuses a version others build on.
+// It is a clause; sentence starts a sentence with it.
+func ranDelete(l *parentDataLostError) string {
+	return fmt.Sprintf("if you ran `cargoship delete` of upload %s and it was interrupted, finish it with "+
+		"`cargoship delete %s`", l.uploadID, l.url())
+}
+
+// ranDeleteOnly follows ranDelete.
+const ranDeleteOnly = "Don't run it otherwise: the version may be healthy, and only rebalanced since this file " +
+	"was saved"
 
 // resumedURL is the S3 URL of the resumed upload, as `cargoship delete`
 // takes it.
@@ -3326,10 +3400,12 @@ func (f encryptionFlags) keySource() string {
 }
 
 // interruptedUploadOf reports whether an interrupted upload of source to
-// bucket and prefix has a saved state, which a run can resume.
-func interruptedUploadOf(source, bucket, prefix string) bool {
-	st, err := resume.DetectInterruptedUpload(source, bucket, prefix)
-	return err == nil && st != nil && !st.IsComplete()
+// bucket and prefix has a saved state, which a run can resume, and returns
+// the state files it skipped, which couldn't be read, for the caller to warn
+// of (#1906).
+func interruptedUploadOf(source, bucket, prefix string) (bool, []resume.SkippedState) {
+	st, skipped, err := resume.DetectInterruptedUpload(source, bucket, prefix)
+	return err == nil && st != nil && !st.IsComplete(), skipped
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming

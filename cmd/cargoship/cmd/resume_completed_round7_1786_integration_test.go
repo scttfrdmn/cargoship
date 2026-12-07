@@ -59,6 +59,11 @@ func TestResume_AChangedCompletedEncryptedUploadKeepsItsEncryption(t *testing.T)
 		{name: "upload --resume --kms-key-id --encrypt-manifest=false, --encrypt-manifest", encryptManifest: true,
 			withKey: true, extra: []string{"--encrypt-manifest=false"},
 			usage: "passes --encrypt-manifest=false, so it would be stored with its manifest, which lists every file's path, in plaintext"},
+		// #1895 review round 2: --encrypt-manifest=false isn't why there is no key.
+		{name: "upload --resume --encrypt-manifest=false, --encrypt-manifest", encryptManifest: true,
+			extra: []string{"--encrypt-manifest=false"},
+			usage: "this run names no KMS key and passes --encrypt-manifest=false, so it would be stored without a KMS key " +
+				"and with its manifest, which lists every file's path, in plaintext"},
 		{name: "create upload --resume --kms-key-id \"\", a KMS key", create: true, extra: []string{"--kms-key-id", ""},
 			usage: "passes --kms-key-id \"\", so it would be stored without one"},
 		{name: "create upload --resume --kms-key-id \"\", a KMS key, no local state", create: true, noState: true,
