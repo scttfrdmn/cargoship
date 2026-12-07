@@ -33,13 +33,16 @@ import (
 // listed before a `cargoship balance --execute`, until the upload's manifest
 // is first read: the version was listed before the rebalance, and its
 // manifest read after it (#1761 review round 3). Everything else, and every
-// request after that read, goes to the emulator.
+// request after that read, goes to the emulator, but for a LIST of
+// uploads/<id>/ after the read, which failAfter, unless 0, is the status
+// of (503 SlowDown).
 type staleRootList struct {
-	url           string
-	stale, passed atomic.Int32
+	url                   string
+	stale, passed, failed atomic.Int32
 }
 
-func newStaleRootList(t *testing.T, e *uploadEmulator, prefix, id string, objects []types.Object) *staleRootList {
+func newStaleRootList(t *testing.T, e *uploadEmulator, prefix, id string, objects []types.Object,
+	failAfter int) *staleRootList {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
@@ -65,6 +68,14 @@ func newStaleRootList(t *testing.T, e *uploadEmulator, prefix, id string, object
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Query().Get("prefix") == root {
+			if failAfter != 0 {
+				sl.failed.Add(1)
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(failAfter)
+				_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>SlowDown</Code>`+
+					`<Message>cargoship-test 1761 r3</Message></Error>`)
+				return
+			}
 			sl.passed.Add(1)
 		}
 		proxy.ServeHTTP(w, r)
@@ -129,7 +140,7 @@ func TestUpload_IncrementalListedBeforeARebalanceRecordsTheVersion(t *testing.T)
 	const prefix = "incr-listed-before-rebalance-r3-1761"
 	var before []types.Object
 	src, want, v1, prev := rebalancedVersionWith(t, e, prefix, func(id string) { before = listRoot(t, e, prefix, id) })
-	sl := newStaleRootList(t, e, prefix, v1, before)
+	sl := newStaleRootList(t, e, prefix, v1, before, 0)
 	endpointFor1625(t, sl.url)
 
 	body := "cargoship-test 1761 r3 f000, version two\n"
@@ -159,7 +170,7 @@ func TestResumedParent_ListedBeforeARebalanceKeepsTheSecondListing(t *testing.T)
 	_, _, v1, _ := rebalancedVersionWith(t, e, prefix, func(id string) { before = listRoot(t, e, prefix, id) })
 	after := rootKeys(listRoot(t, e, prefix, v1))
 	require.NotEqual(t, rootKeys(before), after, "the rebalance changed the version's objects")
-	sl := newStaleRootList(t, e, prefix, v1, before)
+	sl := newStaleRootList(t, e, prefix, v1, before, 0)
 	client := s3.NewFromConfig(aws.Config{Region: testRegion, BaseEndpoint: aws.String(sl.url),
 		Credentials: e.s3.Options().Credentials}, func(o *s3.Options) { o.UsePathStyle = true })
 
@@ -169,7 +180,7 @@ func TestResumedParent_ListedBeforeARebalanceKeepsTheSecondListing(t *testing.T)
 	require.NoError(t, resume.SaveState(state))
 	t.Cleanup(func() { _ = resume.DeleteState(id) })
 
-	p, err := resumedParent(ctx, io.Discard, client, nil, state)
+	p, err := resumedParent(ctx, io.Discard, client, nil, state, nil)
 	require.NoError(t, err)
 	require.NotNil(t, p)
 	require.Positive(t, sl.stale.Load(), "the version was never listed before its manifest was read")
@@ -180,4 +191,32 @@ func TestResumedParent_ListedBeforeARebalanceKeepsTheSecondListing(t *testing.T)
 	require.NotNil(t, snap)
 	assert.True(t, snap.TakenByResume)
 	assert.Equal(t, after, snap.Objects, "and is what a later resume compares with")
+}
+
+// TestCheckIncrementalParentData_ARelistThatFailsRefuses pins #1761's review
+// round 3, nit 6(a): when the version's stored manifest names objects its
+// listing doesn't hold, it is listed again before it is judged, and a second
+// listing that fails refuses the upload: the version can't be shown to hold
+// its data. No test failed the second listing, so returning nil there passed.
+func TestCheckIncrementalParentData_ARelistThatFailsRefuses(t *testing.T) {
+	ctx := context.Background()
+	e := newUploadEmulator(t)
+	const prefix = "incr-relist-fails-r3-1761"
+	var before []types.Object
+	_, _, v1, prev := rebalancedVersionWith(t, e, prefix, func(id string) { before = listRoot(t, e, prefix, id) })
+	local, err := manifest.LoadManifestFromFile(prev)
+	require.NoError(t, err)
+	sl := newStaleRootList(t, e, prefix, v1, before, http.StatusServiceUnavailable)
+	client := s3.NewFromConfig(aws.Config{Region: testRegion, BaseEndpoint: aws.String(sl.url),
+		Credentials: e.s3.Options().Credentials}, func(o *s3.Options) { o.UsePathStyle = true; o.RetryMaxAttempts = 1 })
+	listed, err := incrementalParent(ctx, io.Discard, client, e.bucket, prefix, v1, parentRole{})
+	require.NoError(t, err)
+	require.NotNil(t, listed)
+
+	store := syncManifestStore{s3: client, bucket: e.bucket, prefix: prefix}
+	err = checkIncrementalParentData(ctx, io.Discard, listed, parentRole{}, local, storedVersion(store, v1, false))
+	require.Positive(t, sl.failed.Load(), "the version was never listed again")
+	require.Error(t, err, "a version that can't be listed again can't be shown to hold its data")
+	t.Log(err)
+	assert.ErrorContains(t, err, "list the version this upload builds on (upload "+v1+", --prev-manifest) again")
 }

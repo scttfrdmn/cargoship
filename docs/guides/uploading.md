@@ -193,7 +193,8 @@ upload writes no version, so it skips them.
   `--prev-manifest`'s version names under its own `uploads/<id>/` isn't
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`
-  does. The message names the `cargoship delete` that finishes the delete.
+  does. If a delete of the version was interrupted, the message names the
+  `cargoship delete` that finishes it.
   Then upload again on another version of the dataset, or without
   `--incremental` to store every file. The check reads the version's manifest
   in the destination, not your `--prev-manifest` file. `cargoship balance

@@ -163,7 +163,7 @@ func TestResume_ASnapshotItCantUse(t *testing.T) {
 			out, err := runResumeCmd(t, u.id)
 			require.NoError(t, err, "a snapshot the resume can't use is no snapshot: %s", out)
 			assert.Contains(t, out, tc.want, "the resume says why it doesn't use the snapshot")
-			assert.Contains(t, out, "a rewrite of it before this resume isn't seen, though a delete is")
+			assert.Contains(t, out, "a rewrite of it before this resume isn't seen; one from now until the manifest is written is")
 			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, u.prefix, u.id)
 			require.NoError(t, err)
 			assert.Equal(t, u.parent, m.PreviousManifestID)

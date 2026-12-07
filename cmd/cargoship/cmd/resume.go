@@ -153,7 +153,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			if err := refuseCompletedResume(ctx, s3Client, state); err != nil { // #1625 review round 3
 				return err
 			}
-			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role)
+			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role, nil)
 			if err != nil {
 				return err
 			}
@@ -374,13 +374,20 @@ func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState,
 // removed, as when the check refuses the manifest's write (refusedIncremental),
 // and the refusal says how to delete the objects it stored, which nothing
 // else removes. So is one on a version missing data objects of its own (#1761
-// review round 2). Any other err (the version couldn't be listed) is returned
+// review round 2), after which the version's delete, if one was interrupted,
+// is said (round 3): it is refused while the upload's partial manifest names
+// the version, so it goes second. Any other err (the version couldn't be
+// listed, or the --prev-manifest file was judged because the stored manifest
+// couldn't be read, which can't tell a rebalance from a delete) is returned
 // as it is, and the state kept.
 func resumeParentRefusal(state *resume.UploadState, err error) error {
 	var changed *parentChangedError
-	var lost *incrementalParentDataError
-	if errors.As(err, &changed) || (errors.As(err, &lost) && lost.unread == nil) {
+	if errors.As(err, &changed) {
 		return abandonResume(err, state)
+	}
+	var lost *incrementalParentDataError
+	if errors.As(err, &lost) && lost.unread == nil {
+		return abandonResumeThen(err, state, lost.then())
 	}
 	return err
 }
@@ -389,8 +396,17 @@ func resumeParentRefusal(state *resume.UploadState, err error) error {
 // can't be completed (#1625), after removing the upload's local resume
 // state, with the command that deletes what the upload stored.
 func abandonResume(err error, state *resume.UploadState) error {
+	return abandonResumeThen(err, state, "")
+}
+
+// abandonResumeThen is abandonResume, saying then, if not "", as what to run
+// once what the upload stored is deleted (#1761 review round 3).
+func abandonResumeThen(err error, state *resume.UploadState, then string) error {
 	del := fmt.Sprintf("delete what it stored with `cargoship delete s3://%s/%s%s`",
 		state.Bucket, manifest.UploadsPrefix(state.Prefix), state.UploadID)
+	if then != "" {
+		del += " first. " + then
+	}
 	if derr := resume.DeleteState(state.UploadID); derr != nil {
 		return fmt.Errorf("%w. Upload %s can't be resumed, and its local resume state couldn't be removed (%w); %s",
 			err, state.UploadID, derr, del)
@@ -438,11 +454,12 @@ func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, 
 // readKMS reads the destination's versions, also when the resumed upload
 // isn't encrypted (#1625 review): one that is may hold its version number.
 // role is the resume's, which a check that can't run just before the
-// manifest is written says to run again.
+// manifest is written says to run again. local is the --prev-manifest file
+// `upload --resume` was given, nil for `cargoship resume` (resumedParent).
 func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState, role parentRole) (parent *syncParent, numbered *numberCheck, err error) {
+	state *resume.UploadState, role parentRole, local *manifest.Manifest) (parent *syncParent, numbered *numberCheck, err error) {
 	if state.Settings != nil && state.Settings.PreviousUploadID != "" {
-		if parent, err = resumedParent(ctx, warn, client, readKMS, state); err != nil {
+		if parent, err = resumedParent(ctx, warn, client, readKMS, state, local); err != nil {
 			return nil, nil, resumeParentRefusal(state, err)
 		}
 	}
@@ -480,9 +497,18 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 // with readKMS), as `upload --incremental` checks it when it starts (#1746).
 // The snapshot stood for that check, so a resume without one built on a
 // version whose data was gone.
+//
+// #1761 review round 3: local, the --prev-manifest file `upload --resume` was
+// given (nil for `cargoship resume`), is what a stored manifest S3 or KMS
+// refuses to read is judged by instead, as `upload --incremental` judges it.
+// It was never passed, so a write-only role got no check. A file of another
+// version is not used.
 func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
-	state *resume.UploadState) (*syncParent, error) {
+	state *resume.UploadState, local *manifest.Manifest) (*syncParent, error) {
 	id, role := state.Settings.PreviousUploadID, parentRole{resumed: state.UploadID, cycle: cycleOf(state)}
+	if local != nil && local.UploadID != id {
+		local = nil
+	}
 	saved, err := resume.LoadParentSnapshot(state.UploadID)
 	var why string
 	switch {
@@ -502,14 +528,17 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 			"was when the upload started (a state saved before v0.52.0, or by an upload that couldn't list it)", state.UploadID, id)
 	}
 	if why != "" {
-		_, _ = fmt.Fprintf(warn, "⚠️  %s, so a rewrite of it before this resume isn't seen, though a delete is; one from "+
-			"now until the manifest is written is\n", why)
+		// #1761 review round 3: it said a delete before then was seen, but
+		// the data check below is skipped for a role that can't read the
+		// version's manifest; what that check finds is said by it.
+		_, _ = fmt.Fprintf(warn, "⚠️  %s, so a rewrite of it before this resume isn't seen; one from now until the "+
+			"manifest is written is\n", why)
 		p, err := incrementalParent(ctx, warn, client, state.Bucket, state.Prefix, id, role)
 		if err != nil || p == nil {
 			return p, err
 		}
 		store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
-		if err := checkIncrementalParentData(ctx, warn, p, role, nil, storedVersion(store, id, state.EncryptManifest)); err != nil {
+		if err := checkIncrementalParentData(ctx, warn, p, role, local, storedVersion(store, id, state.EncryptManifest)); err != nil {
 			return nil, err
 		}
 		// #1625 review: saved, so a resume interrupted too compares the
@@ -524,9 +553,11 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	if saved.TakenByResume {
 		// #1625 review round 3: it compared without a word, as if the upload
 		// had taken the snapshot when it started.
+		// #1761 review round 3: it said a delete before that resume was
+		// seen, a check this one doesn't run.
 		_, _ = fmt.Fprintf(warn, "⚠️  upload %s's snapshot of the version it builds on (upload %s) was taken by an earlier "+
-			"resume, not when the upload started, so a rewrite of it before that resume isn't seen, though a delete is; "+
-			"one since then is\n", state.UploadID, id)
+			"resume, not when the upload started, so a rewrite of it before that resume isn't seen; one since then "+
+			"is\n", state.UploadID, id)
 	}
 	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects}
 	now, err := p.list(ctx)

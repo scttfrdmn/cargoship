@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/aws/smithy-go"
@@ -61,10 +62,16 @@ func TestIncrementalParentDataError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const id = "20261206-00000000000000c3"
-			err := error(&incrementalParentDataError{role: parentRole{resumed: id, cycle: tc.cycle}, lost: lost})
+			// #1761 review round 3: as resumeParentRefusal says it, what
+			// the resumed upload stored first, then the version.
+			err := resumeParentRefusal(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p"},
+				&incrementalParentDataError{role: parentRole{resumed: id, cycle: tc.cycle}, lost: lost})
 			assert.Contains(t, err.Error(), "upload "+parent+", the version upload "+id+" builds on, is missing 1 of the 2")
 			assert.Contains(t, err.Error(), "the resume uploaded nothing")
 			assert.Contains(t, err.Error(), del)
+			own := "cargoship delete s3://b/" + manifest.UploadsPrefix("p") + id + "` first"
+			assert.Contains(t, err.Error(), own)
+			assert.Less(t, strings.Index(err.Error(), own), strings.Index(err.Error(), del), "the resumed upload's first")
 			assert.Contains(t, err.Error(), tc.remedy)
 			assert.NotContains(t, err.Error(), "--prev-manifest)", "it is said of the resume")
 			assert.Equal(t, ExitError, ExitCode(err))
