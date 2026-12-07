@@ -848,9 +848,11 @@ type syncPipelineParams struct {
 	// sourceLink is the symbolic link the source was given as, when the sync
 	// followed it to sourcePath (#1359); "" for a directory.
 	sourceLink string
-	// cleanupOnFailure deletes what a failed run stored (#1563). A sync saves
-	// no partial manifest and can't be resumed, so nothing else finds those
-	// objects. A ghostship writer's role grants no s3:DeleteObject by design
+	// cleanupOnFailure deletes what a failed run stored (#1563). An
+	// interrupted sync keeps what it stored, and `cargoship resume` finishes
+	// it (#1773), but one that failed otherwise leaves no state to resume
+	// from, so nothing else finds those objects. A ghostship writer's role
+	// grants no s3:DeleteObject by design
 	// (fleet.WriterIAMPolicy), so its cycles leave them for the operator's
 	// `cargoship delete`.
 	cleanupOnFailure bool

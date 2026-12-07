@@ -74,8 +74,8 @@ func TestSaveParentSnapshot_NamesTheRunThatCantBeResumedAsWell(t *testing.T) {
 		line := w.String()
 		assert.True(t, strings.HasPrefix(line, "⚠️  the snapshot of "+tc.version+" couldn't be saved ("), "%q: %s",
 			tc.cycle, line)
-		assert.True(t, strings.HasSuffix(line, "), so a resume of "+tc.resume+" doesn't see a change to it made "+
-			"before the resume\n"), "%q: %s", tc.cycle, line)
+		assert.True(t, strings.HasSuffix(line, "), so a resume of "+tc.resume+" doesn't see a rewrite of it made "+
+			"before the resume, by `dataset prune` or `balance --execute`\n"), "%q: %s", tc.cycle, line)
 		assert.Equal(t, 1, strings.Count(line, "\n"), "nothing more from the drop: there's no snapshot to remove")
 	}
 }

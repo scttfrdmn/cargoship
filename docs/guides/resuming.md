@@ -260,12 +260,19 @@ resumes check it the same way
   ETag) beside its local state, and the resume compares the version with it.
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
-  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A cycle that
-  couldn't save it says so with its failure: an agent's heartbeat `last_error`
-  ends with "the snapshot of the version this cycle builds on (upload …)
-  couldn't be saved", and names the cycle's upload to resume
-  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A cycle that
-  completes leaves nothing to resume, so it doesn't say it. A state saved
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A
+  `cargoship sync` that couldn't save it prints a note on stderr when it
+  starts, so a sync that completes shows it too. An agent's cycle that couldn't
+  save it, and failed leaving a state to resume from, ends its heartbeat
+  `last_error` with the note: "…; the snapshot of the version this cycle
+  builds on (upload …) couldn't be saved (…), so a resume of this cycle
+  (upload …) doesn't see a rewrite of it made before the resume, by `dataset
+  prune` or `balance --execute`"
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). An agent's
+  cycle that completes leaves nothing to resume, so its heartbeat doesn't
+  carry the note. The agent logs it at info instead
+  ([#1906](https://github.com/scttfrdmn/cargoship/issues/1906)), so a state
+  directory that stays broken still shows. A state saved
   before v0.52.0 has no snapshot, and neither has one whose upload or cycle
   couldn't list the version or save the snapshot. The warning says which. For
   a state saved since v0.52.0, it says the upload, or the cycle it names,
