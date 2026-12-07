@@ -141,21 +141,44 @@ when the previous manifest has no MD5 (an upload made before v0.46.0 or with
 changed, the upload writes nothing and exits 0. The new version joins the previous
 upload's dataset, numbered after the dataset's newest version.
 
+The tree is compared with every file of the version `--prev-manifest` names:
+the files of its whole chain, merged as `restore` merges them. An incremental
+version records only what changed in it, so before v0.52.0, when the comparison
+used only those files, a file unchanged since an earlier version was uploaded
+again ([#1723](https://github.com/scttfrdmn/cargoship/issues/1723)). If the
+versions it builds on can't be read, the upload compares with `--prev-manifest`'s
+own files, with a warning: it then uploads more than changed, and loses nothing.
+
+A file is skipped because a version before `--prev-manifest`'s holds it only
+once two checks pass, before any "No changes" exit too. The chain must be one a
+restore trusts (judged as described under **A plaintext manifest beside
+KMS-encrypted data**, below). The file's data object must also be stored, which
+the upload finds with one listing of each upload that holds one. If either check
+fails, the upload compares with `--prev-manifest`'s own files instead, with a
+warning that names the reason. So a file whose object an interrupted
+`cargoship delete` removed is uploaded again, and a chain a restore refuses is
+refused, even when nothing has changed since `--prev-manifest`'s version.
+
 An upload stores regular files only, and never follows a symbolic link. Since
 v0.52.0 an incremental upload reads nothing through a link or a special file (a
 FIFO, a socket, a device), and leaves each out of the files it uploads
-([#1755](https://github.com/scttfrdmn/cargoship/issues/1755)). A file the previous
-version records that is now a link or a special file is named on stderr, once:
+([#1755](https://github.com/scttfrdmn/cargoship/issues/1755)). A file the version
+`--prev-manifest` names holds, from its own files or its chain's, that is now a
+link or a special file is named on stderr, once:
 
 ```text
 ⚠️  "/data/project/b.txt" is now a symbolic link: not stored; the previous version's copy stands
 ```
 
 The new version records nothing at that path, so the dataset's file there is still
-the previous version's. A new link or special file is named as a full upload names
-one (`Skipping "…": symbolic link (not followed)`). With nothing else changed,
-the run is "No changes" and exits 0, so a scheduled run goes on working while the
-link is there. With other changes, they are stored, and the note still prints.
+the previous version's. When that copy is from a version before `--prev-manifest`'s,
+its data object is checked as a skipped file's is. If it isn't stored, the upload
+compares with `--prev-manifest`'s own files instead, and the warning names each
+such path: it can't be uploaded again, and no stored copy of it remains. A new
+link or special file is named as a full upload names one (`Skipping "…": symbolic
+link (not followed)`). With nothing else changed, the run is "No changes" and
+exits 0, so a scheduled run goes on working while the link is there. With other
+changes, they are stored, and the note still prints.
 `--json` counts these entries under `skipped`. Before, a link was followed, so one
 to a file with the old file's content, or with its size and modification time when
 no MD5 was recorded, was taken for the file, and a FIFO could hold the upload.
@@ -182,7 +205,9 @@ as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
 below, against `--prev-manifest`'s own version, comes before the scan, so it
 applies to every run. The rest wait for the scan: a run that finds nothing to
-upload writes no version, so it skips them.
+upload writes no version, so it skips them. The exception is a scan that skipped
+a file because an earlier version holds it, which checks that version's chain
+first, as described above.
 
 - **Encryption.** The new version can't have weaker encryption than the one it
   builds on. If that version stored its data under a KMS key, pass

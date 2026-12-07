@@ -21,6 +21,9 @@ func TestCreateUpload_ResumeTakesOneDir(t *testing.T) {
 		{"one dir with --resume", []string{a, "--resume"}, false},
 		{"two dirs with --resume", []string{a, b, "--resume"}, true},
 		{"two dirs with --upload-id", []string{a, b, "--upload-id", "20260101-abcd1234"}, true},
+		// #1834: a value that asks for nothing names no upload.
+		{"two dirs with --resume=false", []string{a, b, "--resume=false"}, false},
+		{"two dirs with an empty --upload-id", []string{a, b, "--upload-id", ""}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

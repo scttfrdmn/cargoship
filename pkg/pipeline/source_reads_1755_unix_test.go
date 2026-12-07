@@ -118,7 +118,7 @@ func TestIncremental_HashReadsTheFileTheScanFound(t *testing.T) {
 	// unchanged.
 	assert.Empty(t, files)
 	assert.Zero(t, sc.Stats().FilesSkipped, "the link's target isn't read to compare it")
-	assert.Equal(t, []NotRegularEntry{{Path: b, Mode: os.ModeSymlink, Tracked: true}}, sc.NotRegular())
+	assert.Equal(t, []NotRegularEntry{{Path: b, Mode: os.ModeSymlink, Tracked: true, Previous: prev.Files[0]}}, sc.NotRegular())
 }
 
 // TestEnrichWithMagika_SkipsAFileTheArchiverRefuses pins #1755 for magika,
@@ -228,7 +228,7 @@ func TestIncremental_ALinkOrAFIFOIsNotStored(t *testing.T) {
 			assert.Empty(t, files, "what is at b.txt now isn't stored")
 			assert.Zero(t, sc.Stats().FilesSkipped, "nor judged unchanged")
 			got := sc.NotRegular()
-			assert.Equal(t, []NotRegularEntry{{Path: b, Mode: tc.mode, Tracked: true}}, got)
+			assert.Equal(t, []NotRegularEntry{{Path: b, Mode: tc.mode, Tracked: true, Previous: prev.Files[0]}}, got)
 			if len(got) == 1 {
 				assert.Contains(t, got[0].Note(), "not stored; the previous version's copy stands")
 			}
@@ -268,7 +268,7 @@ func TestIncremental_AFIFOAtAnEmptyFilesPathIsntRead(t *testing.T) {
 	case r := <-done:
 		require.NoError(t, r.err)
 		assert.Empty(t, r.files)
-		assert.Equal(t, []NotRegularEntry{{Path: b, Mode: os.ModeNamedPipe, Tracked: true}}, sc.NotRegular())
+		assert.Equal(t, []NotRegularEntry{{Path: b, Mode: os.ModeNamedPipe, Tracked: true, Previous: prev.Files[0]}}, sc.NotRegular())
 	case <-time.After(10 * time.Second):
 		t.Fatal("FilterFiles didn't return: the hash read blocked on the FIFO")
 	}

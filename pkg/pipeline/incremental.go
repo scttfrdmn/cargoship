@@ -62,6 +62,9 @@ type IncrementalScanner struct {
 
 	mu    sync.Mutex
 	stats IncrementalStats
+	// skipped are the entries of the files found unchanged (#1805 review
+	// round 2), so a caller can check what it skips them on the word of.
+	skipped []manifest.FileEntry
 	// notRegular are the entries kept out of the change set for not being
 	// regular files, once each, and seen the paths among them.
 	notRegular []NotRegularEntry
@@ -83,6 +86,10 @@ type NotRegularEntry struct {
 	// path. That copy stands: the new version records nothing there, so the
 	// dataset's file at the path is the previous version's.
 	Tracked bool
+	// Previous is the previous manifest's entry at the path when Tracked, so
+	// a caller can check that the copy which stands is stored, as it checks
+	// the files Skipped returns (#1818 review round 3, with #1805).
+	Previous manifest.FileEntry
 }
 
 // Note is the line a run prints about e, as the scan names a skipped entry.
@@ -198,7 +205,7 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 		return true
 	}
 	if !fi.Mode().IsRegular() {
-		s.recordNotRegular(NotRegularEntry{Path: absPath, Mode: fi.Mode().Type(), Tracked: found})
+		s.recordNotRegular(NotRegularEntry{Path: absPath, Mode: fi.Mode().Type(), Tracked: found, Previous: prev})
 		return false
 	}
 	if !found {
@@ -228,7 +235,7 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 			return true
 		}
 		if hash == prev.ContentHash {
-			s.recordSkip(fi.Size())
+			s.recordSkip(fi.Size(), prev)
 			return false
 		}
 		s.recordUpload(fi.Size())
@@ -242,7 +249,7 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 		s.recordUpload(fi.Size())
 		return true
 	}
-	s.recordSkip(fi.Size())
+	s.recordSkip(fi.Size(), prev)
 	return false
 }
 
@@ -297,6 +304,20 @@ func (s *IncrementalScanner) Stats() IncrementalStats {
 	return snap
 }
 
+// Previous returns the manifest the scanner compares with: the one it was
+// built on, or for NewChainIncrementalScanner that one's merged chain.
+func (s *IncrementalScanner) Previous() *manifest.Manifest {
+	return s.prev
+}
+
+// Skipped returns the previous manifest's entries of the files ShouldUpload
+// found unchanged, in the order it found them (#1805 review round 2).
+func (s *IncrementalScanner) Skipped() []manifest.FileEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.skipped)
+}
+
 // SaveCache persists the hash cache to the backing file configured at construction.
 // This is a no-op when the cache is in-memory-only (cacheFile was "").
 func (s *IncrementalScanner) SaveCache() error {
@@ -320,12 +341,14 @@ func (s *IncrementalScanner) recordNotRegular(e NotRegularEntry) {
 	s.stats.NotRegular++
 }
 
-// recordSkip updates statistics for a file determined to be unchanged.
-func (s *IncrementalScanner) recordSkip(size int64) {
+// recordSkip updates statistics for a file determined to be unchanged, whose
+// previous entry is prev.
+func (s *IncrementalScanner) recordSkip(size int64, prev manifest.FileEntry) {
 	s.mu.Lock()
 	s.stats.FilesScanned++
 	s.stats.FilesSkipped++
 	s.stats.BytesSaved += size
+	s.skipped = append(s.skipped, prev)
 	s.mu.Unlock()
 }
 
