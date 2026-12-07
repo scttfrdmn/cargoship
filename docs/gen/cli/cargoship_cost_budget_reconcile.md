@@ -52,8 +52,9 @@ For each upload it finds one of these, each with a code that --json gives:
 
 An entry is re-priced only to the AWS Price List's price or an override's,
 never to the dated fallback table's. Where the Price List doesn't answer for
-it, and no override applies, it keeps its rate and is listed as not
-re-priced (fallback_price), with the reason.
+it, and no override applies, it keeps its rate, and is counted as not
+re-priced (fallback_price) under its reason. --verbose lists each such
+entry, and --json gives them all.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
@@ -123,6 +124,7 @@ cargoship cost budget reconcile [project-id] [flags]
       --location stringArray      An s3://bucket/prefix to list, besides the entries' own; an entry with no location is matched to one by its upload ID (repeatable)
       --min-age duration          Leave uploads recorded, or closed, this recently before the snapshot for a later run (default 15m0s)
       --region string             AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+  -v, --verbose                   List each entry not re-priced (fallback_price), not just how many there are for each reason
 ```
 
 ### Options inherited from parent commands
@@ -136,6 +138,5 @@ cargoship cost budget reconcile [project-id] [flags]
       --profile                      Enable performance profiling. This will generate profile files in a temp directory
       --store string                 Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the config file's cost_control.budget_store_location, else the local default file). upload, sync and the other budget-checked commands enforce from that default, not from --store
   -t, --trace                        Enable trace messages in output
-  -v, --verbose                      Enable verbose output
 ```
 

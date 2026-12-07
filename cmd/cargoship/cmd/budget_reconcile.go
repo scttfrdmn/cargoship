@@ -6,6 +6,7 @@ package cmd
 // says what was found.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,7 @@ type reconcileOptions struct {
 	apply       bool
 	adopt       bool
 	jsonOutput  bool
+	verbose     bool // list each entry not re-priced, not just their count
 	minAge      time.Duration
 	region      string
 }
@@ -99,8 +101,9 @@ For each upload it finds one of these, each with a code that --json gives:
 
 An entry is re-priced only to the AWS Price List's price or an override's,
 never to the dated fallback table's. Where the Price List doesn't answer for
-it, and no override applies, it keeps its rate and is listed as not
-re-priced (fallback_price), with the reason.
+it, and no override applies, it keeps its rate, and is counted as not
+re-priced (fallback_price) under its reason. --verbose lists each such
+entry, and --json gives them all.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
@@ -172,6 +175,8 @@ Examples:
 		"Leave uploads recorded, or closed, this recently before the snapshot for a later run")
 	cmd.Flags().StringVar(&o.region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&o.jsonOutput, "json", false, "Output as JSON")
+	cmd.Flags().BoolVarP(&o.verbose, "verbose", "v", false,
+		"List each entry not re-priced (fallback_price), not just how many there are for each reason")
 	return cmd
 }
 
@@ -249,7 +254,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		}
 		_, _ = fmt.Fprintln(w, string(data))
 	} else {
-		printReconcile(w, rep)
+		printReconcile(w, rep, o.verbose)
 	}
 	if rep.Unreconciled > 0 {
 		var buckets []string
@@ -406,8 +411,10 @@ func shortID(id string) string {
 	return id[:min(len(id), 12)]
 }
 
-// printReconcile writes rep as text.
-func printReconcile(w io.Writer, rep cost.ReconcileReport) {
+// printReconcile writes rep as text. The entries not re-priced are counted
+// by reason, and listed one by one only when verbose: with the Price List
+// down, that is every unchanged entry.
+func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
 	p("Reconcile of the accrual ledger at %s (UTC): every close, re-pricing and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
 	if !rep.Apply {
@@ -441,9 +448,16 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 	}
 	p("\nUnchanged: %d entries agree with the listing\n", rep.Unchanged)
 	if len(rep.NotRepriced) > 0 {
-		p("\nNot re-priced (each keeps its rate: an entry is re-priced only to the AWS Price List's price or a price override's, never to the fallback table's):\n")
-		for _, s := range rep.NotRepriced {
-			p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
+		p("\nNot re-priced: %d entries keep their rate (an entry is re-priced only to the AWS Price List's price or a price override's, never to the fallback table's):\n", len(rep.NotRepriced))
+		if verbose {
+			for _, s := range rep.NotRepriced {
+				p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
+			}
+		} else {
+			for _, r := range reasonCounts(rep.NotRepriced) {
+				p("  %-13s %d entries: %s\n", r.code, r.n, r.reason)
+			}
+			p("  --verbose lists each entry; --json gives them all\n")
 		}
 	}
 
@@ -505,6 +519,34 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 		p("⚠️  The entry opened for %q in %q is priced from CargoShip's fallback table, verified on %s%s, not the AWS Price List, which didn't answer for it.\n",
 			c.UploadID, changeClass(c), c.Rate.VerifiedOn, how)
 	}
+}
+
+// reasonCount is how many skips share a code and a reason.
+type reasonCount struct {
+	code   cost.ReconcileCode
+	reason string
+	n      int
+}
+
+// reasonCounts is skips counted by code and reason, the most first, then
+// by code and reason.
+func reasonCounts(skips []cost.ReconcileSkip) []reasonCount {
+	at := map[[2]string]int{}
+	var out []reasonCount
+	for _, s := range skips {
+		k := [2]string{string(s.Code), s.Reason}
+		i, ok := at[k]
+		if !ok {
+			i = len(out)
+			at[k] = i
+			out = append(out, reasonCount{code: s.Code, reason: s.Reason})
+		}
+		out[i].n++
+	}
+	slices.SortFunc(out, func(a, b reasonCount) int {
+		return cmp.Or(cmp.Compare(b.n, a.n), strings.Compare(string(a.code), string(b.code)), strings.Compare(a.reason, b.reason))
+	})
+	return out
 }
 
 // changeClass is the class c is in, as S3 lists it.

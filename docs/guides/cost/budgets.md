@@ -928,8 +928,10 @@ the contract pricing changed its net price. The dry run lists each one as
 - **Only the AWS Price List or a price override re-prices an entry, never the
   fallback table.** The table is a dated stand-in for a Price List that didn't
   answer, not a price change, so an entry priced from the Price List never
-  moves to it. Such an entry keeps its rate, and is listed under "Not
-  re-priced" with the code `fallback_price` and the reason. The Price List may
+  moves to it. Such an entry keeps its rate, and is counted under "Not
+  re-priced" with the code `fallback_price`, by reason. With the Price List
+  down that is every unchanged entry, so the text gives one line a reason;
+  `--verbose` lists each entry, and `--json` gives them all. The Price List may
   not have answered, or may give no price for the class in that region. The
   entry may record no region, or be in a class CargoShip doesn't model. Where
   a price override applies and the Price List doesn't answer, the override is
