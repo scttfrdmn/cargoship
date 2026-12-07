@@ -244,7 +244,12 @@ resumes check it the same way
   ETag) beside its local state, and the resume compares the version with it.
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
-  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A state saved
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A cycle that
+  couldn't save it says so with its failure: an agent's heartbeat `last_error`
+  ends with "the snapshot of the version this cycle builds on (upload …)
+  couldn't be saved", and names the cycle's upload to resume
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A cycle that
+  completes leaves nothing to resume, so it doesn't say it. A state saved
   before v0.52.0 has no snapshot, and neither has one whose upload or cycle
   couldn't list the version; for a cycle's, the warning names the command. A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
@@ -333,6 +338,21 @@ resumes check it the same way
   uploads anything, and the local state is kept. Start a new upload with the
   key, or a full one, as the message says. Before v0.52.0 only
   `upload --resume` made this check.
+- **Its source root** (since v0.52.0,
+  [#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). The resume
+  checks the directory it uploads against the version it builds on, and that
+  version's chain, as `upload --incremental` checks its `--prev-manifest`
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). It applies the
+  `--allow-mixed-roots` the upload was run with, which its local state records.
+  So a version of another directory, or a chain that already has two roots,
+  exits `2` before the resume uploads anything, and the local state is kept,
+  when the upload was run without the flag. When it was run with it, the
+  resume warns and goes on. A state saved before v0.52.0 records no flag, so
+  that resume warns and goes on too, and so does a resume of a
+  `cargoship sync` or `cargoship ghostship run` cycle, which takes no
+  `--allow-mixed-roots`; the warning says which it is. `upload --resume --incremental` takes
+  `--allow-mixed-roots` itself as well. Before, the resumes didn't check the
+  root, and `upload --resume` checked it under its own flags only.
 
 Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
 version chained to one that was gone, or numbered as another version already
@@ -395,7 +415,11 @@ Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
 its first save. `--older-than` removes one older than its threshold, and
 `--completed` one older than a day. A newer one may be a running upload's, which
-saves its state only once its first chunk is stored.
+saves its state only once its first chunk is stored. A `cargoship ghostship run`
+agent removes them too, since an agent doesn't run `resume clean`: at its first
+cycle and once a day after, every such snapshot more than a day old
+([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). It leaves resume
+states alone: an interrupted cycle's is kept for `cargoship resume`.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

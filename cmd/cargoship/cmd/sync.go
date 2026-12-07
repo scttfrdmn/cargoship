@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -363,32 +364,30 @@ version instead.
 			if err != nil {
 				return fmt.Errorf("failed to scan local files: %w", err)
 			}
+			localFiles := tree.Files
+			// Step 3: Compute delta. #1864: before the scan's warnings, so
+			// they name a file the previous version holds that is now a link
+			// or a special file as upload names it, and with the entries the
+			// scan skipped, so no version records such a file deleted.
+			delta, err := manifest.ComputeDelta(localFiles, previousManifest, &manifest.SyncOptions{
+				UseChecksum:  useChecksum,
+				TrackDeletes: trackDeletes,
+				SkippedPaths: tree.SkippedPaths,
+			})
+			if err != nil {
+				return fmt.Errorf("failed to compute delta: %w", err)
+			}
 			// #1239: name what the scan skipped, and refuse a tree with nothing
 			// else in it; it printed "No changes detected" and exited 0.
-			warnSkipped(os.Stderr, tree)
+			warnSkipped(os.Stderr, tree, delta.NotRegular)
 			if err := tree.NothingToUpload(absPath); err != nil {
 				return err
 			}
-			localFiles := tree.Files
 			jsonRes.Skipped = skippedEntries{Symlinks: tree.Symlinks, Special: tree.NonRegular}
 
 			if !quiet {
 				fmt.Printf("✅ Scanned %d files\n", len(localFiles))
-			}
-
-			// Step 3: Compute delta
-			if !quiet {
 				fmt.Println("\n📊 Computing delta...")
-			}
-
-			opts := &manifest.SyncOptions{
-				UseChecksum:  useChecksum,
-				TrackDeletes: trackDeletes,
-			}
-
-			delta, err := manifest.ComputeDelta(localFiles, previousManifest, opts)
-			if err != nil {
-				return fmt.Errorf("failed to compute delta: %w", err)
 			}
 
 			if !quiet {
@@ -584,7 +583,7 @@ version instead.
 			// the resume state, as `upload --incremental` saves it (#1625): a
 			// `cargoship resume` of an interrupted sync compares the version with
 			// how the sync found it. Kept only while a state to resume is.
-			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)()
+			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent, resume.CycleSync)()
 
 			// Inform user about filtered upload
 			if !quiet {
@@ -1008,6 +1007,10 @@ type syncParent struct {
 	prefix   string
 	uploadID string
 	objects  map[string]string // key -> ETag
+	// modified is when S3 listed each of objects as written, S3's time and
+	// not this machine's (#1847 review round 2), and nil when the snapshot
+	// wasn't listed with times.
+	modified map[string]time.Time
 }
 
 // snapshotSyncParent records the stored state of upload uploadID, the version
@@ -1015,15 +1018,45 @@ type syncParent struct {
 // error verify would return.
 func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (*syncParent, error) {
 	p := &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID}
-	objects, err := p.list(ctx)
+	objects, modified, err := uploadRootListing(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, fmt.Errorf("record the previous version (upload %s) this sync builds on: %w", uploadID, err)
 	}
 	if !hasFinalManifest(objects) {
 		return nil, &parentChangedError{uploadID: uploadID, what: "was deleted"}
 	}
-	p.objects = objects
+	p.objects, p.modified = objects, modified
 	return p, nil
+}
+
+// newest returns the latest time S3 listed an object of the snapshot as
+// written, and zero when it wasn't listed with times (#1847 review round 2).
+func (p *syncParent) newest() time.Time {
+	var newest time.Time
+	for _, at := range p.modified {
+		if at.After(newest) {
+			newest = at
+		}
+	}
+	return newest
+}
+
+// balancedSince reports whether the snapshot holds a chunk named as
+// `cargoship balance --execute` names the chunks it stores (balanceChunk)
+// that named doesn't hold, and that S3 listed as written at since or after
+// (#1847 review round 2). S3 lists times to the second, so a chunk written in
+// since's second counts: a tie is taken for a balance since. A zero since
+// counts every such chunk.
+func (p *syncParent) balancedSince(named map[string]bool, since time.Time) bool {
+	for k, at := range p.modified {
+		if named[k] {
+			continue
+		}
+		if _, _, ok := p.balanceChunk(k); ok && !at.Before(since) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkData returns a *parentDataLostError when m, the dataset as of the
@@ -1100,14 +1133,7 @@ func (p *syncParent) dataObjects() []string {
 // into new chunks, stores a manifest naming them, and then deletes the chunks
 // it vacated. Manifest objects aren't data.
 func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
-	at := manifest.NewObjectKeys(m, p.prefix)
-	named := make(map[string]bool)
-	for _, k := range manifest.OwnObjectKeys(m, p.prefix) {
-		named[k] = true
-		for _, alt := range at.Alternates(k) {
-			named[alt] = true
-		}
-	}
+	named := namedObjects(m, p.prefix)
 	var unnamed []string
 	for k := range p.objects {
 		if !named[k] && !isManifestObjectKey(k) {
@@ -1116,6 +1142,20 @@ func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
 	}
 	sort.Strings(unnamed)
 	return unnamed
+}
+
+// namedObjects returns the data objects m, a manifest of a version under
+// prefix, names, at each of the keys a read of m finds them at.
+func namedObjects(m *manifest.Manifest, prefix string) map[string]bool {
+	at := manifest.NewObjectKeys(m, prefix)
+	named := make(map[string]bool)
+	for _, k := range manifest.OwnObjectKeys(m, prefix) {
+		named[k] = true
+		for _, alt := range at.Alternates(k) {
+			named[alt] = true
+		}
+	}
+	return named
 }
 
 // lostCachedParent is what a write-only writer's cycle finds about parent
@@ -1433,20 +1473,30 @@ func (p *syncParent) list(ctx context.Context) (map[string]string, error) {
 // uploadRootObjects returns every object under upload uploadID's own
 // uploads/<id>/, current and pre-#1012 forms (uploadRoots), with its ETag.
 func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (map[string]string, error) {
-	objects := make(map[string]string)
+	objects, _, err := uploadRootListing(ctx, client, bucket, prefix, uploadID)
+	return objects, err
+}
+
+// uploadRootListing is uploadRootObjects, with when S3 listed each object as
+// written (#1847 review round 2).
+func uploadRootListing(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (
+	objects map[string]string, modified map[string]time.Time, err error) {
+	objects, modified = make(map[string]string), make(map[string]time.Time)
 	for _, root := range uploadRoots(prefix, uploadID) {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
-				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
 			for _, o := range page.Contents {
-				objects[aws.ToString(o.Key)] = aws.ToString(o.ETag)
+				k := aws.ToString(o.Key)
+				objects[k] = aws.ToString(o.ETag)
+				modified[k] = aws.ToTime(o.LastModified)
 			}
 		}
 	}
-	return objects, nil
+	return objects, modified, nil
 }
 
 // hasFinalManifest reports whether objects, listed under one upload, hold a
@@ -1833,15 +1883,73 @@ func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
 
 // warnSkipped names, on w, the entries a delta scan skipped, as the upload
 // scanner does (#1010, #1239): the first manifest.MaxNamedSkipped one by one,
-// then a count.
-func warnSkipped(w io.Writer, tree *manifest.LocalTree) {
+// then a count. #1864: kept are the delta's paths that are now one of those
+// entries where the previous version holds a file, or under which it holds
+// files, as at a directory that is now a link. Each is named once, as
+// `upload --incremental` names a file (#1818), since the copies stand,
+// rather than as a new link: "Skipping …" didn't say that a sync keeps the
+// previous version's files there, and with --track-deletes it recorded each
+// of them deleted.
+func warnSkipped(w io.Writer, tree *manifest.LocalTree, kept []manifest.NotRegularPath) {
+	notes := make(map[string]string, len(kept))
+	for _, p := range kept {
+		at := tree.Abs(p.At)
+		notes[at] = p.Note(at)
+	}
 	for _, e := range tree.Skipped {
+		if note, ok := notes[e.Path]; ok {
+			_, _ = fmt.Fprint(w, note)
+			continue
+		}
 		_, _ = fmt.Fprintf(w, "⚠️  Skipping %q: %s\n", e.Path, e.Reason())
 	}
 	if total := tree.Symlinks + tree.NonRegular; total > int64(len(tree.Skipped)) {
 		_, _ = fmt.Fprintf(w, "⚠️  Skipped %d entries in all: %d symbolic links (not followed) and %d "+
-			"other files that are not regular files (FIFOs, sockets, devices)\n", total, tree.Symlinks, tree.NonRegular)
+			"other files that are not regular files (FIFOs, sockets, devices)", total, tree.Symlinks, tree.NonRegular)
+		if len(kept) > 0 {
+			_, _ = fmt.Fprintf(w, "; at or under %d of them the previous version has files, and its stored copies stand",
+				len(kept))
+		}
+		_, _ = fmt.Fprintln(w)
 	}
+}
+
+// maxNamedKeptPaths caps how many paths notRegularWarning names.
+const maxNamedKeptPaths = 5
+
+// notRegularWarning says, for a ghostship cycle's heartbeat, which paths of
+// tree are now symbolic links or special files where the version it builds
+// on holds files, or under which it holds them, whose copies stand (#1864):
+// the first maxNamedKeptPaths, each once, with how many files are under one
+// that was a directory, then a count. "" for none. The agent names no
+// skipped entry otherwise.
+func notRegularWarning(tree *manifest.LocalTree, kept []manifest.NotRegularPath) string {
+	if len(kept) == 0 {
+		return ""
+	}
+	named := make([]string, 0, min(len(kept), maxNamedKeptPaths))
+	for _, p := range kept[:min(len(kept), maxNamedKeptPaths)] {
+		s := strconv.Quote(tree.Abs(p.At))
+		switch {
+		case p.Dir && p.Unstored > 0:
+			s += fmt.Sprintf(" (%s, %d never stored)", filesCount(p.Files), p.Unstored)
+		case p.Dir:
+			s += fmt.Sprintf(" (%s)", filesCount(p.Files))
+		case p.Unstored > 0:
+			s += " (never stored)"
+		}
+		named = append(named, s)
+	}
+	list := strings.Join(named, ", ")
+	if n := len(kept) - len(named); n > 0 {
+		list += fmt.Sprintf(", and %d more", n)
+	}
+	lead := "1 path where the previous version holds files is now a symbolic link or a special file, which isn't stored"
+	if len(kept) > 1 {
+		lead = fmt.Sprintf("%d paths where the previous version holds files are now symbolic links or special files, "+
+			"which aren't stored", len(kept))
+	}
+	return fmt.Sprintf("%s, so no deletion is recorded and the previous version's stored copies stand: %s", lead, list)
 }
 
 // retargetWarning tells a sync of root that its path resolved to another
