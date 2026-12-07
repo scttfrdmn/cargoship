@@ -117,7 +117,8 @@ func TestDedup_RefusesAFileRenamedOverTheOneScanned(t *testing.T) {
 	assert.Zero(t, idx.GetStats().DuplicateFiles, "the file renamed over b.txt isn't hashed")
 	assert.True(t, sent["a.txt"])
 	assert.True(t, sent["b.txt"], "a file the hash refuses is uploaded, and the archiver refuses it: %s", said)
-	assert.Contains(t, said, "Deduplication hash error for "+filepath.Join(src, "b.txt"))
+	// The scan's path: slash-separated on Windows too.
+	assert.Contains(t, said, "Deduplication hash error for "+filepath.ToSlash(filepath.Join(src, "b.txt")))
 	assert.Contains(t, said, "changed since the scan")
 }
 
