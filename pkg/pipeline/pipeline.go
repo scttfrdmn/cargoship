@@ -1545,6 +1545,14 @@ func (p *Pipeline) haltSavers() {
 // runs on a context the interrupt didn't cancel.
 const interruptSaveTimeout = 30 * time.Second
 
+// interruptSaveBound is p.saveBound, or interruptSaveTimeout when it is unset.
+func (p *Pipeline) interruptSaveBound() time.Duration {
+	if p.saveBound > 0 {
+		return p.saveBound
+	}
+	return interruptSaveTimeout
+}
+
 // saveInterruptedState saves the partial manifest and the local resume state of
 // a run the caller cancelled (#1244), so `--resume` continues from what it
 // stored. ctx is already cancelled; the saves get a bounded one of their own.
@@ -1553,7 +1561,7 @@ const interruptSaveTimeout = 30 * time.Second
 // in flight at the interrupt may have stored its object, and only a resume
 // under the same upload ID replaces it rather than orphaning it (#1359).
 func (p *Pipeline) saveInterruptedState(ctx context.Context) {
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 	defer cancel()
 	saved := false
 	if p.config.EnablePartialManifest && p.manifestBuilder != nil && p.config.UseRealS3 {
@@ -1609,7 +1617,7 @@ func (p *Pipeline) savePartialManifestPeriodically(ctx context.Context) {
 		// interrupt's save, a newer snapshot. The partial manifest then
 		// recorded fewer files than the upload had stored. haltSavers waits
 		// for this save, so the interrupt's is the last one written.
-		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
 		err := p.savePartialManifest(saveCtx)
 		cancel()
 		if err != nil {
