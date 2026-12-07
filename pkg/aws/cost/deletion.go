@@ -13,6 +13,12 @@ package cost
 // Deleting data before its class's minimum storage duration books the rest
 // of the minimum at the deletion, at the entry's frozen rates (timeline).
 //
+// A reconcile's correction of an entry closes what it found missing from
+// the ledger's size, deletions not yet recorded with it. So an entry a
+// reconcile measured at or after the deletion already holds it, and isn't
+// closed again (measured): that would count the deletion twice, booking its
+// early deletion again.
+//
 // Entries are matched by the upload's ID only, and only entries it can tell
 // apart are closed. An entry recorded under another location is another
 // copy's, and is left, and then so is an entry that records no location,
@@ -89,6 +95,12 @@ const (
 	// DeletionBadLocation leaves an entry whose location isn't an
 	// s3://bucket/prefix, which can't be compared.
 	DeletionBadLocation DeletionCode = "bad_location"
+	// DeletionMeasured leaves an entry a reconcile measured at or after the
+	// deletion (a reconcile close of it, or its start as a reconcile
+	// entry): the listing saw what the deletion left, so the entry's size
+	// holds the deletion already, and closing it again would count it
+	// twice (#1892 review).
+	DeletionMeasured DeletionCode = "measured"
 )
 
 // DeletionClose is a close a deletion wrote, or would write, to an entry.
@@ -185,6 +197,22 @@ func deletionID(parts ...string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// measuredSince is when a reconcile last measured e at or after at: the
+// latest reconcile close of it dated then or later, or its start when a
+// reconcile opened it then or later. ok is false when none did.
+func (e *AccrualEntry) measuredSince(at time.Time) (time.Time, bool) {
+	var last time.Time
+	if e.Origin == AccrualReconciled && !e.Start.Before(at) {
+		last = e.Start.UTC()
+	}
+	for _, c := range e.Closes {
+		if c.Reason == CloseReconcile && !c.At.Before(at) && c.At.After(last) {
+			last = c.At.UTC()
+		}
+	}
+	return last, !last.IsZero()
+}
+
 // earlyDeletionBooked is every early-deletion charge e books.
 func (e *AccrualEntry) earlyDeletionBooked() pricelist.Amount {
 	_, charges := e.timeline()
@@ -272,6 +300,10 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		}
 		e := &out.Entries[is[0]]
 		c, deleted := classes[class]
+		if seen, ok := e.measuredSince(at); ok && (d.Whole || deleted) {
+			skip(e, DeletionMeasured, fmt.Sprintf("a reconcile listed it at %s, at or after this deletion, so its size already holds what the deletion left", seen.Format(time.RFC3339)))
+			continue
+		}
 		switch {
 		case d.Whole:
 			bytes, objects, _ := e.openSize()
