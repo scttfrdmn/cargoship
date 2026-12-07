@@ -473,7 +473,7 @@ version instead.
 			writeClient := parent.guard(s3Client)
 			if len(changedFiles) == 0 && previousManifest != nil {
 				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
-				m, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
+				m, _, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,
@@ -545,7 +545,11 @@ version instead.
 				// #1798 review round 1: an incremental keeps its dataset's mode.
 				parentMode: parentTransferMode(previousManifest),
 			})
-			if notice := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); notice != "" && !quiet {
+			switch notice, mixes := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); {
+			case mixes:
+				// #1854: it changes what prune can do, so --quiet doesn't hide it.
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), notice)
+			case notice != "" && !quiet:
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), notice)
 			}
 			// Issue #30: AI file-type detection, if configured.
@@ -930,23 +934,25 @@ func parentTransferMode(m *manifest.Manifest) string {
 	return ""
 }
 
-// syncModeNotice is the line sync (and a ghostship run cycle, with how "")
-// prints about the transfer mode a version takes, or "" for none: a version
-// with chunk-only flags packs into chunks (chunkFlagsNotice), but an
-// incremental of a dataset whose versions are direct objects (parentMode)
-// keeps that, and the flags wait for a full version (#1798 review round 1),
-// unless --encrypt-manifest packs it into chunks anyway, which mixes the
-// dataset (round 2).
-func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) string {
+// syncModeNotice is the line sync (and a ghostship run cycle) prints about the
+// transfer mode a version takes, or "" for none: a version with chunk-only
+// flags packs into chunks (chunkFlagsNotice), but an incremental of a dataset
+// whose versions are direct objects (parentMode) keeps that, and the flags
+// wait for a full version, which how says how to write (#1798 review round
+// 1), unless --encrypt-manifest packs it into chunks anyway, which mixes the
+// dataset (round 2). mixes reports that last case: the line is then a
+// warning, which --quiet doesn't hide, and a cycle logs at WARN and puts in
+// its heartbeat (#1854).
+func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) (line string, mixes bool) {
 	switch {
 	case parentMode == resume.TransferModeDirect && encryptManifest:
-		return encryptManifestModeNotice()
+		return encryptManifestModeNotice(), true
 	case len(chunkFlags) == 0:
-		return ""
+		return "", false
 	case parentMode == resume.TransferModeDirect:
-		return chunkFlagsDeferredNotice(chunkFlags, how)
+		return chunkFlagsDeferredNotice(chunkFlags, how), false
 	}
-	return chunkFlagsNotice(chunkFlags)
+	return chunkFlagsNotice(chunkFlags), false
 }
 
 // completedCost is one finished upload or sync to record against a budget.
@@ -1174,7 +1180,7 @@ func namedObjects(m *manifest.Manifest, prefix string) map[string]bool {
 // between the balance and itself from the balance (#1758 round 4). What it
 // built on is recorded (checkRewrites), so a later loss is seen.
 func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *parentDataLostError) cachedParentCheck {
-	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed) {
+	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed, nil) {
 		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed, cacheBuildsOn), rewritten: true}
 	}
 	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
@@ -1193,10 +1199,18 @@ func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *paren
 // of the version, and puts it in one of the version's shards. So its M must
 // be above the ID of every chunk m names under the parent's roots, and its N
 // one of m's shards, or the shard of one of those chunks.
-func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool {
-	if len(unnamed) == 0 {
-		return false
-	}
+//
+// #1843 review round 3: own, when it isn't nil, says which of the other
+// unnamed objects the version itself stored (supersededChunk). They are no
+// evidence either way: when m is the dataset as of a later version, as an
+// expired entry is, it names only the chunks a file it keeps is in, so a
+// version's own chunks whose files a later version replaced are unnamed,
+// balance or not. Such a chunk numbers and shards the balance chunks as one
+// m names does. There must still be a balance chunk. One is evidence even
+// when a record lists it: m keeps naming the chunks a balance vacated, so
+// each later expiry judges the version again, and the balance's chunks are
+// still what stands in for them.
+func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string, own func(string) bool) bool {
 	at := manifest.NewObjectKeys(m, p.prefix)
 	chunks := make(map[string]bool, len(m.Chunks))
 	shards := make(map[int]bool, len(m.Shards))
@@ -1221,13 +1235,51 @@ func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool
 			return false
 		}
 	}
+	var stored []string
 	for _, k := range unnamed {
-		shard, id, ok := p.balanceChunk(k)
-		if !ok || !shards[shard] || id <= maxID {
+		switch {
+		case p.isBalanceChunk(k):
+			stored = append(stored, k)
+		case own != nil && own(k):
+			if shard, id, ok := p.plainChunk(k); ok {
+				maxID = max(maxID, id)
+				shards[shard] = true
+			}
+		default:
+			return false
+		}
+	}
+	if len(stored) == 0 {
+		return false
+	}
+	for _, k := range stored {
+		shard, id, _ := p.balanceChunk(k)
+		if !shards[shard] || id <= maxID {
 			return false
 		}
 	}
 	return true
+}
+
+// supersededChunk returns what balanced takes for an object the version
+// itself stored (#1843 review round 3). recorded, the objects checkRewrites
+// recorded under the version's roots when it last found the version
+// rewritten, says so when there is a record: the version's own chunks were
+// all stored before it, and a balance stores none but its own since, so any
+// other object stored since is suspect. With none, an object named as the
+// pipeline names the chunks of a version's own upload is (plainChunk).
+func (p *syncParent) supersededChunk(recorded []string) func(string) bool {
+	if len(recorded) > 0 {
+		set := make(map[string]bool, len(recorded))
+		for _, k := range recorded {
+			set[k] = true
+		}
+		return func(k string) bool { return set[k] }
+	}
+	return func(k string) bool {
+		_, _, ok := p.plainChunk(k)
+		return ok
+	}
 }
 
 // balanceChunk returns the shard N and the chunk ID M of k, a key under the
@@ -1235,9 +1287,29 @@ func (p *syncParent) balanced(m *manifest.Manifest, lost, unnamed []string) bool
 // the chunks it stores: pipeline's executeRebalancing writes
 // uploads/<id>/shard-N/chunk-rebalance-M.tar.zst, or .tar uncompressed.
 func (p *syncParent) balanceChunk(k string) (shard, id int, ok bool) {
+	return p.chunkNamed(k, parseBalanceChunkName)
+}
+
+// isBalanceChunk reports whether k is named as balanceChunk finds.
+func (p *syncParent) isBalanceChunk(k string) bool {
+	_, _, ok := p.balanceChunk(k)
+	return ok
+}
+
+// plainChunk returns the shard N and the chunk ID M of k, a key under the
+// parent's roots, when it is named as the pipeline's archiver names the
+// chunks of an upload: uploads/<id>/shard-N/chunk-M.tar.zst, or .tar
+// uncompressed (#1843 review round 3).
+func (p *syncParent) plainChunk(k string) (shard, id int, ok bool) {
+	return p.chunkNamed(k, parsePlainChunkName)
+}
+
+// chunkNamed returns what parse finds of k relative to the parent's root it
+// is under.
+func (p *syncParent) chunkNamed(k string, parse func(rel string) (shard, id int, ok bool)) (shard, id int, ok bool) {
 	for _, root := range uploadRoots(p.prefix, p.uploadID) {
 		if rel, under := strings.CutPrefix(k, root); under {
-			return parseBalanceChunkName(rel)
+			return parse(rel)
 		}
 	}
 	return 0, 0, false
@@ -1247,7 +1319,19 @@ func (p *syncParent) balanceChunk(k string) (shard, id int, ok bool) {
 // version's root, is shard-N/chunk-rebalance-M.tar.zst or
 // shard-N/chunk-rebalance-M.tar.
 func parseBalanceChunkName(rel string) (shard, id int, ok bool) {
-	dir, name, found := strings.Cut(rel, "/")
+	return parseChunkName(rel, "chunk-rebalance-")
+}
+
+// parsePlainChunkName returns N and M when rel, a key relative to a
+// version's root, is shard-N/chunk-M.tar.zst or shard-N/chunk-M.tar.
+func parsePlainChunkName(rel string) (shard, id int, ok bool) {
+	return parseChunkName(rel, "chunk-")
+}
+
+// parseChunkName returns N and M when rel is shard-N/<name>M.tar.zst or
+// shard-N/<name>M.tar, N and M decimal.
+func parseChunkName(rel, name string) (shard, id int, ok bool) {
+	dir, base, found := strings.Cut(rel, "/")
 	if !found {
 		return 0, 0, false
 	}
@@ -1258,11 +1342,11 @@ func parseBalanceChunkName(rel string) (shard, id int, ok bool) {
 	if shard, ok = decimal(n); !ok {
 		return 0, 0, false
 	}
-	if name, found = strings.CutPrefix(name, "chunk-rebalance-"); !found {
+	if base, found = strings.CutPrefix(base, name); !found {
 		return 0, 0, false
 	}
 	for _, ext := range []string{".tar.zst", ".tar"} {
-		if m, cut := strings.CutSuffix(name, ext); cut {
+		if m, cut := strings.CutSuffix(base, ext); cut {
 			if id, ok = decimal(m); ok {
 				return shard, id, true
 			}
