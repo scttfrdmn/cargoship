@@ -614,6 +614,11 @@ type Result struct {
 	FailedJobs     []*Job   // Issue #103: Track failed jobs for detailed error reporting
 	UploadedKeys   []string // Issue #158: Track all uploaded S3 keys for cleanup on failure
 	UploadID       string   // Issue #158: Upload ID for cleanup operations
+	// ManifestStamp is the final manifest object this run stored, as S3
+	// reported it (#1830); nil when it stored none. A write-only writer
+	// records it in its manifest cache, to see in a listing later that the
+	// manifest was replaced in place.
+	ManifestStamp *manifest.ObjectStamp
 	// Interrupted is set when the caller cancelled the run (SIGINT or SIGTERM in
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).
