@@ -321,7 +321,8 @@ One entry per chunk (one `.tar.zst` or `.tar` object).
 ::: warning Identify a chunk by `s3_key`
 Since v0.24.3 chunk IDs are unique within an upload, but not necessarily
 contiguous: a resumed upload numbers new chunks above the stored ones, and
-`balance --execute` adds `chunk-rebalance-{n}` objects. Archives written earlier
+`balance --execute` adds `chunk-rebalance-{n}` objects, numbered since v0.52.0
+from a random offset of up to 2^40 above the upload's IDs. Archives written earlier
 can repeat an `id` across shards
 ([#494](https://github.com/scttfrdmn/cargoship/issues/494)). A chunk's stable,
 unique identity is therefore its **`s3_key`**: join a `FileEntry` to its chunk on

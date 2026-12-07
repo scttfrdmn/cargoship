@@ -497,9 +497,9 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 // incremental upload builds on (#1625), to run now and again just before the
 // manifest is written. It checks the version against the snapshot the upload
 // saved when it started, so a delete or rewrite of it between the
-// interruption and the resume is seen. A state with no snapshot (saved before
-// v0.52.0, by an upload that couldn't list the version, or by a `cargoship
-// sync` cycle, which saves none), or with one the resume can't use (it can't
+// interruption and the resume is seen. A `cargoship sync` or ghostship cycle
+// saves one too (#1773). A state with no snapshot (saved before v0.52.0, or by
+// an upload or cycle that couldn't list the version), or with one the resume can't use (it can't
 // be read, or it is of another version), gets one taken now, and saved for a
 // resume after this one (#1625 review), and a warning that a rewrite made
 // before the resume isn't seen. A role that can't list the destination gets a
@@ -533,9 +533,11 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on is of upload %s, not of upload %s",
 			state.UploadID, saved.UploadID, id)
 	case saved == nil && role.cycle != "":
-		// #1625 review: it blamed a state saved before v0.52.0.
-		why = fmt.Sprintf("upload %s was started by %s, which saves no snapshot of the version it builds on "+
-			"(upload %s) as it was when the cycle started", state.UploadID, cycleName(role.cycle), id)
+		// #1625 review: it blamed a state saved before v0.52.0. #1773: a
+		// cycle saves its snapshot now; it said that one saves none.
+		why = fmt.Sprintf("upload %s, started by %s, records no snapshot of the version it builds on (upload %s) as "+
+			"it was when the cycle started (a cycle of a cargoship before v0.52.0, or one that couldn't list that "+
+			"version or save the snapshot)", state.UploadID, cycleName(role.cycle), id)
 	case saved == nil:
 		why = fmt.Sprintf("upload %s's resume state records no snapshot of the version it builds on (upload %s) as it "+
 			"was when the upload started (a state saved before v0.52.0, or by an upload that couldn't list it)", state.UploadID, id)
