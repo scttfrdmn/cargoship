@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -191,4 +192,32 @@ func TestParentDataLostError_NamesEveryCause(t *testing.T) {
 		require.False(t, strings.Contains(msg, "as a `cargoship delete` interrupted before it removed the manifest leaves it"),
 			"%s still names an interrupted delete as the only cause: %s", name, msg)
 	}
+}
+
+// TestBalanced_OnlyTheParentsChunksNumberIt pins nit 4 of #1758's round-5
+// review. A cached manifest is the whole dataset, so it names an ancestor's
+// chunks beside the parent's. A balance of the parent numbers its chunks
+// above the parent's own and puts them in the parent's shards, so only the
+// parent's chunks (owns) set the ID a balance chunk must be above, and the
+// shards it may be in. Here the ancestor's chunks are numbered above the
+// parent's, in a shard the parent doesn't have.
+func TestBalanced_OnlyTheParentsChunksNumberIt(t *testing.T) {
+	const parent, anc = "20261206-00000000000000b2", "20261206-00000000000000a1"
+	own := "p/uploads/" + parent + "/"
+	m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: parent, Bucket: "b", Prefix: "p",
+		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}}}
+	for i := range 2 {
+		m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, ShardID: i,
+			S3Key: "uploads/" + parent + "/shard-" + strconv.Itoa(i) + "/chunk-" + strconv.Itoa(i) + ".tar.zst"})
+	}
+	for i := range 8 {
+		m.Chunks = append(m.Chunks, manifest.ChunkEntry{ID: i, ShardID: 5,
+			S3Key: "uploads/" + anc + "/shard-5/chunk-" + strconv.Itoa(i) + ".tar.zst"})
+	}
+	p := &syncParent{bucket: "b", prefix: "p", uploadID: parent}
+	lost := []string{own + "shard-0/chunk-0.tar.zst"}
+	assert.True(t, p.balanced(m, lost, []string{own + "shard-1/chunk-rebalance-2.tar.zst"}),
+		"numbered above the parent's chunks: the ancestor's chunk-7 doesn't count")
+	assert.False(t, p.balanced(m, lost, []string{own + "shard-5/chunk-rebalance-9.tar.zst"}),
+		"in a shard only the ancestor's chunks are in")
 }
