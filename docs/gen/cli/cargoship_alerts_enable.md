@@ -21,7 +21,7 @@ Examples:
 
 
 ```
-cargoship alerts enable [channel] [flags]
+cargoship alerts enable <channel> [flags]
 ```
 
 ### Options

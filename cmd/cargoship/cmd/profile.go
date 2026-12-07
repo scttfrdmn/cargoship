@@ -77,6 +77,7 @@ func newProfileCollectCmd() *cobra.Command {
 	var o profileCollectOptions
 	cmd := &cobra.Command{
 		Use:   "collect",
+		Args:  cobra.NoArgs,
 		Short: "Collect performance profiles",
 		Long: `Collect various performance profiles for analysis.
 
@@ -113,6 +114,7 @@ func newProfileListCmd() *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:   "list",
+		Args:  cobra.NoArgs,
 		Short: "List available profile files",
 		Long:  `List all profile files in the default profile directory.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -128,6 +130,7 @@ func newProfileListCmd() *cobra.Command {
 func newProfileStatsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stats",
+		Args:  cobra.NoArgs,
 		Short: "Show current runtime statistics",
 		Long: `Show current runtime statistics including memory usage,
 goroutines, and GC statistics.`,

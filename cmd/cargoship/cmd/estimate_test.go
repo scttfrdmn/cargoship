@@ -23,7 +23,7 @@ func TestNewEstimateCmd(t *testing.T) {
 	cmd := NewEstimateCmd()
 
 	assert.NotNil(t, cmd)
-	assert.Equal(t, "estimate [path]", cmd.Use)
+	assert.Equal(t, "estimate <path>", cmd.Use)
 	assert.Equal(t, "Estimate AWS costs for archiving data", cmd.Short)
 	assert.NotEmpty(t, cmd.Long)
 
