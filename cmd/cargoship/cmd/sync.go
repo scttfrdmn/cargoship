@@ -365,6 +365,7 @@ version instead.
 				}
 				syncType = manifest.SyncTypeFull
 				replaced, stored = forcedPredecessor(ctx, store, root)
+				listed = stored // #1890 review round 4: every manifest, for manifest.OnlyHead
 				var fdErr error
 				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
 					return fdErr
@@ -592,8 +593,19 @@ version instead.
 			// empty and the pipeline starts a new dataset (this upload = root, v1).
 			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 			// #1454: a --force version is full, but stays in the dataset.
+			// #1890 review round 3: it records the HEAD it replaced, so a
+			// prune knows which line of the dataset it continues. Round 4:
+			// only when that is the dataset's only head among every manifest
+			// listed, for --force and for a full version in place of a chain
+			// of two roots (#1870) or of legacy chunks (#1642) alike. In a
+			// fork it may be another writer's tip, so the full version
+			// records none and continues nothing.
+			var replaces string
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
 				datasetID, versionOrdinal = id, ord
+				if listed != nil && manifest.OnlyHead(ctx, replaced, listed) {
+					replaces = replaced.UploadID
+				}
 			}
 
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
@@ -617,6 +629,7 @@ version instead.
 				deletedPaths:     delta.Deleted,  // #555: persist deletions (empty unless --track-deletes)
 				datasetID:        datasetID,      // #521
 				versionOrdinal:   versionOrdinal, // #521
+				replaces:         replaces,       // #1890 review round 3
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
@@ -803,6 +816,7 @@ type syncPipelineParams struct {
 	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
+	replaces       string // #1890 review rounds 3, 4: the version a full version continues (Manifest.ReplacesManifestID); "" for any other version, or when it isn't known
 	s3Client       *s3.Client
 	enc            syncEncryption // #990
 	// sourceLink is the symbolic link the source was given as, when the sync
@@ -958,6 +972,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+	cfg.Replaces = p.replaces // #1890 review round 3
 	// #1625 review: so a resume of the cycle says what it is, and whose
 	// (round 3).
 	cfg.SyncCycle = resume.CycleSync
@@ -2159,10 +2174,193 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
 	}
+	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
+	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849
+		way = unreadableManifestsWay(u, "sync to this prefix")
+	}
 	return fmt.Errorf("cannot read the previous sync state under s3://%s/%s: %w. "+
-		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. "+
-		"Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version",
-		bucket, prefix, err)
+		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. %s",
+		bucket, prefix, err, way)
+}
+
+// unreadableManifestsWay is what a refusal says to do about manifests under
+// a prefix that exist but can't be read (u); every names the runs that list
+// them (#1849). A full version doesn't get past them: `sync --force` goes through once,
+// starting a new dataset, but the next run lists the manifests again and is
+// refused the same way, since an unreadable one may be the newest version.
+// Both sync and a ghostship cycle named that full version.
+//
+// The way is to make each manifest readable. One a newer cargoship wrote
+// (manifest.ErrNeedsNewerCargoship) isn't damaged, so its way is that
+// cargoship, not its removal (#1849 review). One that can't be repaired can
+// be removed by hand. That gives up its version and, as the review found,
+// every later version that builds on it, since none of them restores
+// without it. Those are named from the manifests that could be read, the
+// furthest down the chain first, so none builds on one before it. The next
+// run is then refused on their broken chain and names a full version, which
+// clears it. `cargoship delete` finds the rest of an upload's objects by
+// listing (#1563), and refuses one that a later version builds on, so the
+// versions given up go first, in that order.
+//
+// #1849 review round 3: a version whose chain runs into another manifest
+// that can't be read was left out, as were the versions of the others. While
+// another can't be read, whether a version builds on the one removed is
+// unknown, as `cargoship delete` words it for #919, so those are named as
+// what the removal may also give up. A newer cargoship reads its own
+// manifests, so beside a damaged one it is to be run first: it names every
+// version a removal gives up, or, beside another damaged one, more of them
+// (round 4). And delete refuses the objects that another upload uses (a
+// compacted version, a copy, an interrupted upload), which are to stay.
+//
+// Round 4: each way named every other manifest that can't be read, so the
+// text took O(unreadable²) to build, though it names at most
+// manifest.MaxNamedSkipped uploads a way, and five ways. It builds only
+// what it names now, and counts the rest.
+func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
+	var newer []string
+	var others int
+	var givesUp, mayGiveUp waysNamed
+	for _, m := range u.Manifests {
+		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
+			newer = append(newer, m.UploadID)
+			continue
+		}
+		others++
+		if len(m.Dependents) > 0 {
+			givesUp.add(func() string {
+				return fmt.Sprintf("removing upload %s's gives up %s", m.UploadID, uploadsNamed(m.Dependents))
+			})
+		}
+		if maybeGivenUpCount(u, m) > 0 {
+			mayGiveUp.add(func() string {
+				return fmt.Sprintf("removing upload %s's may also give up %s", m.UploadID,
+					uploadsNamedOf(maybeGivenUp(u, m), maybeGivenUpCount(u, m)))
+			})
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "A full version doesn't get past this: every %s lists the manifests under s3://%s/%s and is "+
+		"refused while one can't be read, since it may be the newest version.", every, u.Bucket, u.ListPrefix)
+	if len(newer) > 0 {
+		it, its, isnt := "it", "manifest", "it isn't"
+		if len(newer) > 1 {
+			it, its, isnt = "them", "manifests", "they aren't"
+		}
+		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s, as the error above says: run that cargoship, or a "+
+			"later one, to read %s. %s damaged, so don't remove %s.", its, uploadsNamed(newer), it,
+			strings.ToUpper(isnt[:1])+isnt[1:], it)
+		switch {
+		case others == 1:
+			b.WriteString(" Run it first, before removing the damaged manifest here: it reads the whole chain, so it " +
+				"names every version the removal gives up.")
+		case others > 1:
+			// Round 4: it can't read the other damaged ones either.
+			b.WriteString(" Run it first, before removing a damaged manifest here: it reads the rest of the chain, so " +
+				"it names more of the versions the removal gives up, and, while another damaged manifest can't be " +
+				"read, those it may also give up.")
+		}
+	}
+	if others == 0 {
+		return strings.TrimSuffix(b.String(), ".")
+	}
+	each := "each one"
+	if len(newer) > 0 {
+		each = "each of the others"
+	}
+	fmt.Fprintf(&b, " Make %s readable: fix what refuses the read, as the error above says, or put back a readable "+
+		"copy of a damaged one, such as an earlier object version if the bucket keeps them. A manifest that can't be "+
+		"repaired can be removed by hand, which gives up its version", each)
+	del := fmt.Sprintf("`cargoship delete s3://%s/%s<upload-id>`", u.Bucket, u.ListPrefix)
+	if givesUp.n == 0 {
+		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
+	} else {
+		fmt.Fprintf(&b, " and every later version that builds on it, since none of them restores without it: %s. "+
+			"The next %s is then refused on the broken chain of those versions, and names a full version, which "+
+			"clears it. %s removes the rest of an upload's objects, found by listing them, and refuses one that a "+
+			"later version builds on: delete the versions given up first, in the order named, or pass "+
+			"--allow-dependents, which makes each upload its refusal names unrestorable", givesUp, every, del)
+	}
+	if mayGiveUp.n > 0 {
+		fmt.Fprintf(&b, ". While another manifest here can't be read, whether it, or a version whose chain runs "+
+			"through it, builds on the one removed is unknown, so the removal may also give those up: %s. Delete "+
+			"refuses on the same grounds; pass --allow-unreadable only once you know none of them builds on the "+
+			"upload", mayGiveUp)
+	}
+	b.WriteString(". If delete names other uploads that use the upload's objects (a compacted version or a copy " +
+		"that names them, or an interrupted upload), leave those objects in place rather than pass --allow-dependents")
+	return b.String()
+}
+
+// maybeGivenUp is what removing unreadable manifest m may also give up,
+// since whether it builds on m can't be told (#1849 review round 3): the
+// other manifests that can't be read, and the versions whose chain runs into
+// one of them (manifest.UnreadableManifest.MaybeDependents). Round 4: at
+// most manifest.MaxNamedSkipped of them, the most a way names;
+// maybeGivenUpCount counts them all.
+func maybeGivenUp(u *manifest.UnreadableManifestsError, m manifest.UnreadableManifest) []string {
+	var ids []string
+	for _, o := range u.Manifests {
+		if len(ids) == manifest.MaxNamedSkipped {
+			return ids
+		}
+		if o.UploadID != m.UploadID {
+			ids = append(ids, o.UploadID)
+		}
+	}
+	for _, id := range m.MaybeDependents {
+		if len(ids) == manifest.MaxNamedSkipped {
+			break
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// maybeGivenUpCount is how many uploads maybeGivenUp(u, m) stands for: m is
+// one of u's manifests.
+func maybeGivenUpCount(u *manifest.UnreadableManifestsError, m manifest.UnreadableManifest) int {
+	return len(u.Manifests) - 1 + max(m.MaybeDependentCount, len(m.MaybeDependents))
+}
+
+// namedWaysShown is how many ways a refusal names before a count of the rest.
+const namedWaysShown = 5
+
+// waysNamed is a list of ways that builds only the first namedWaysShown of
+// them, and counts them all (#1849 review round 4).
+type waysNamed struct {
+	ways []string
+	n    int
+}
+
+// add counts a way, and builds it with way if it is among those named.
+func (w *waysNamed) add(way func() string) {
+	if len(w.ways) < namedWaysShown {
+		w.ways = append(w.ways, way())
+	}
+	w.n++
+}
+
+// String joins the ways named, then a count of the rest.
+func (w waysNamed) String() string {
+	ways := w.ways
+	if w.n > len(ways) {
+		ways = append(ways[:len(ways):len(ways)], fmt.Sprintf("and %d more", w.n-len(ways)))
+	}
+	return strings.Join(ways, "; ")
+}
+
+// uploadsNamed is uploadList that names at most manifest.MaxNamedSkipped of
+// ids, then a count of the rest.
+func uploadsNamed(ids []string) string {
+	return uploadsNamedOf(ids, len(ids))
+}
+
+// uploadsNamedOf is uploadsNamed of the first of total uploads, ids.
+func uploadsNamedOf(ids []string, total int) string {
+	if total == 1 {
+		return "upload " + ids[0]
+	}
+	return "uploads " + namedListOf(ids, total)
 }
 
 // syncResultError turns a pipeline run that returned no error but did not succeed
