@@ -179,6 +179,10 @@ func TestBalanceChunkName(t *testing.T) {
 		"shard-2/chunk-rebalance-3.tar.zst.gz":             false,
 		"shard-2/chunk-rebalance-99999999999999999999.tar": false,
 		"shard-99999999999999999999/chunk-rebalance-3.tar": false,
+		// #1802: strconv.Atoi alone takes a sign.
+		"shard-2/chunk-rebalance-+9.tar.zst": false,
+		"shard-+2/chunk-rebalance-9.tar.zst": false,
+		"shard-2/chunk-rebalance--9.tar.zst": false,
 	} {
 		_, _, ok := parseBalanceChunkName(rel)
 		assert.Equal(t, want, ok, rel)

@@ -115,6 +115,10 @@ func TestRunOneSync_RewrittenAncestorThatLosesDataGivesAFullVersion(t *testing.T
 	require.False(t, res.NoChanges, "a.dat, which v1 held when this writer listed it, is gone")
 	assert.Contains(t, res.ParentWarning, v1)
 	assert.Contains(t, res.ParentWarning, "chunk-rebalance-", "it names an object that is gone")
+	// #1802: v2 builds on v1, so a delete of v1 is refused, and the warning
+	// says so rather than to finish one.
+	assert.Contains(t, res.ParentWarning, "refuses while versions build on upload "+v1+", and names them")
+	assert.NotContains(t, res.ParentWarning, "finish it with")
 	assertFullVersion(t, e, p, 3, want)
 
 	// The full version builds on nothing, so the listing is done with.
@@ -172,13 +176,17 @@ func TestRunOneSync_RewrittenParentThatLosesDataGivesAFullVersion(t *testing.T) 
 	require.False(t, res.NoChanges, "a balance chunk this writer listed is gone")
 	assert.Contains(t, res.ParentWarning, v1)
 	assert.Contains(t, res.ParentWarning, path.Base(lost), "it names the object that is gone")
+	// #1802: no version builds on the parent, so its delete isn't refused.
+	assert.Contains(t, res.ParentWarning, "was interrupted, finish it with `cargoship delete ")
+	assert.NotContains(t, res.ParentWarning, "--allow-dependents")
 	assertFullVersion(t, e, p, 2, want)
 }
 
 // TestRunOneSync_UnusableRewriteRecordGivesAFullVersion: a record of the
 // listings that can't be read can't vouch for the versions this writer
 // found rewritten, so the cycle uploads a full version, and says why
-// (#1758 round 4).
+// (#1758 round 4). #1802: the full version clears the record, so the next
+// cycle is back to normal, not another full version.
 func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -194,6 +202,12 @@ func TestRunOneSync_UnusableRewriteRecordGivesAFullVersion(t *testing.T) {
 	require.False(t, res.NoChanges)
 	assert.Contains(t, res.ParentWarning, "can't be used")
 	assertFullVersion(t, e, p, 2, want)
+
+	assert.Empty(t, recordedRewrites(t, p), "the full version clears the record")
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, res.NoChanges, "the next cycle builds on the full version")
+	assert.Empty(t, res.ParentWarning)
 }
 
 // TestRunOneSync_LostChunkBesideAStrayBalanceNameIsNotARewrite pins the
