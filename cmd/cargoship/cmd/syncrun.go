@@ -349,6 +349,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			return nil, fmt.Errorf("compute delta: %w", err)
 		}
 	}
+	// #1894: a full version of an empty source records nothing.
+	if parentWarning, err = emptyFullVersion(p, prev, expiry, rootWarning != "", previousManifest, localFiles,
+		parentWarning); err != nil {
+		return nil, err
+	}
 	writeClient := parent.guard(p.s3Client)
 	// #1757 round 2: only a cycle that uploads the full version says what it
 	// leaves out, and a dry run says what it would. One with no changes, as
@@ -2057,6 +2062,9 @@ type previousManifestResolution struct {
 	// unreachable legacy chunks, which gets a full version too (#1642). nil
 	// otherwise.
 	identity *manifest.Manifest
+	// legacy reports that identity is the dataset of a chain with unreachable
+	// legacy chunks (#1642), for what a refusal says of it (#1894).
+	legacy bool
 	// expired is an entry refused only for its age, read whole, and the
 	// chain of versions it records (#1757): revalidateExpired lists what it
 	// names before the cycle diffs against it. nil otherwise.
@@ -2115,7 +2123,7 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// (#1012), which continues the chain's dataset (#1454).
 		var legacy *legacyChunksError
 		if errors.As(err, &legacy) {
-			return previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset}
+			return previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset, legacy: true}
 		}
 		return previousManifestResolution{source: deltaSourceNone}
 	case errors.Is(err, manifest.ErrManifestDowngrade):
