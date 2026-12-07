@@ -148,6 +148,16 @@ that version, so it could repeat a number the dataset already had. If the
 destination can't be listed (a write-only role), it is numbered after
 `--prev-manifest`'s version, with a warning.
 
+Since v0.52.0 `--prev-manifest` must be a version of the directory being
+uploaded ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). Files
+are matched by their whole path, so a version of directory B built on a version
+of directory A kept A's files that B replaced, and a restore wrote A's files
+under their whole path. Such an upload now exits `2` without uploading anything.
+A link to the same directory counts as the same directory. Upload without
+`--incremental` to start the directory's own chain, or pass `--allow-mixed-roots`
+to record the chain anyway, with a warning. `restore` then refuses it without
+`--allow-mixed-roots`, and `list` and `info` name its roots.
+
 Since v0.52.0 the version it builds on is checked before anything is uploaded,
 as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check

@@ -3,8 +3,10 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/archivefs"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // NewDVCCmd returns the 'dvc' parent command with subcommands for interacting
@@ -146,7 +149,7 @@ func newDVCStatusCmd() *cobra.Command {
 				if err != nil {
 					return fmt.Errorf("dvc status: %w", err)
 				}
-				status := computeFileStatus(localFile, fe.ContentHash)
+				status := computeFileStatus(cmd.ErrOrStderr(), absLocal, localFile, fe.ContentHash)
 				rel, rerr := filepath.Rel(absLocal, localFile)
 				if rerr != nil {
 					rel = localFile
@@ -290,22 +293,45 @@ func filterByStage(files []manifest.FileEntry, stage string) []manifest.FileEntr
 	return out
 }
 
-// computeFileStatus returns "unchanged", "modified", "missing", or "cannot
-// compare (no checksum)" for the local file at localPath compared to the
-// manifest's ContentHash.
-func computeFileStatus(localPath, contentHash string) string {
-	if _, err := os.Stat(localPath); err != nil {
-		return "missing"
+// Statuses computeFileStatus returns for a file it can't compare (#1821).
+const (
+	statusNotRegular = "cannot compare (not a regular file)"
+	statusUnreadable = "cannot compare (unreadable)"
+)
+
+// computeFileStatus returns "unchanged", "modified", "missing", "cannot
+// compare (no checksum)", statusNotRegular or statusUnreadable for the local
+// file at localPath, below root, compared to the manifest's ContentHash.
+//
+// #1821: the file is opened as an upload opens a source file
+// (pipeline.OpenSourceFile), following no link below root and refusing a
+// FIFO, socket or device without opening it. It was hashed by path, so a
+// FIFO hung the command, and a link to a device such as /dev/zero (which a
+// git checkout can hold) was read without end. A file that can't be read
+// was reported missing; why is said on w.
+func computeFileStatus(w io.Writer, root, localPath, contentHash string) string {
+	f, err := pipeline.OpenSourceFile(root, localPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "missing"
+		}
+		_, _ = fmt.Fprintf(w, "warning: dvc status: %v\n", err)
+		if fi, lerr := os.Lstat(localPath); lerr == nil && !fi.Mode().IsRegular() {
+			return statusNotRegular
+		}
+		return statusUnreadable
 	}
+	defer func() { _ = f.Close() }()
 	if contentHash == "" {
 		// #984: no MD5 in the manifest (--no-file-checksums, or an upload from
 		// before #987), so there is nothing to compare with. Presence alone
 		// isn't "unchanged".
 		return "cannot compare (no checksum)"
 	}
-	h, err := manifest.ComputeContentHash(localPath)
+	h, err := manifest.ContentHashOf(f)
 	if err != nil {
-		return "missing"
+		_, _ = fmt.Fprintf(w, "warning: dvc status: read %s: %v\n", localPath, err)
+		return statusUnreadable
 	}
 	if h == contentHash {
 		return "unchanged"

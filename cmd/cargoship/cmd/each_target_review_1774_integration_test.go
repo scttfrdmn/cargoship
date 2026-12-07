@@ -66,6 +66,17 @@ func TestAccessCheck_JSONIsOneDocument(t *testing.T) {
 		}
 		assert.Equal(t, []string{first, second}, got)
 	})
+	// #1792: the shape follows the URLs given, not the count after a repeat
+	// is dropped, so a script that passes a list gets an array whatever is
+	// in it. The same URL twice was one object.
+	t.Run("one URL given twice, an array of one", func(t *testing.T) {
+		out, errOut, err := runAccessCheck(t, first, first, "--format", "json")
+		require.NoError(t, err, errOut)
+		var reports []access.Report
+		require.NoError(t, json.Unmarshal([]byte(out), &reports), "stdout is one JSON array:\n%s", out)
+		require.Len(t, reports, 1, "a URL given twice is checked once")
+		assert.Equal(t, e.bucket, reports[0].Bucket)
+	})
 	t.Run("one URL, one object", func(t *testing.T) {
 		out, errOut, err := runAccessCheck(t, first, "--format", "json")
 		require.NoError(t, err, errOut)

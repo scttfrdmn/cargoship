@@ -86,7 +86,10 @@ func newInterruptedIncremental(t *testing.T, e *uploadEmulator, prefix string) i
 	return interruptedIncremental{src: v.src, prefix: prefix, root: v.root, parent: v.parent, id: id}
 }
 
-// copySource copies src, a flat directory of files, to a new directory.
+// copySource copies src, a flat directory of files, to a new directory. An
+// upload of the copy finds no resume state of src's. It is of another source
+// root, so an `upload --incremental` of it on a version of src takes
+// --allow-mixed-roots (#1713).
 func copySource(t *testing.T, src string) string {
 	t.Helper()
 	dst := t.TempDir()
@@ -163,7 +166,7 @@ func TestResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) {
 		// Another upload of the source builds on the same version, and is
 		// version 3, the number the interrupted one has.
 		_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental",
-			"--prev-manifest", e.prevManifestFile(t, u.prefix, u.parent), "--direct-upload=false")
+			"--prev-manifest", e.prevManifestFile(t, u.prefix, u.parent), "--direct-upload=false", "--allow-mixed-roots")
 		require.NoError(t, err)
 		taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
 		m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, u.prefix, taken)
