@@ -1160,11 +1160,8 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 		cfg.KMSClient = kmsClient // a nil *kms.Client in the interface would look configured
 	}
 	pipeline.ApplyUploadSettings(cfg, state.Settings)
-	// #1835 review: the access times the first run recorded apply to a file
-	// not modified since it started; a write since is a real access.
-	if cfg.TierSelector != nil {
-		cfg.TierSelector.RecordedSince = state.StartTime
-	}
+	// #1825: the access times the first run tiered its files by.
+	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
 }
 

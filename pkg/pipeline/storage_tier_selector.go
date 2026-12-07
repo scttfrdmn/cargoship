@@ -61,7 +61,8 @@ type StorageTierSelector struct {
 	// recorded access time, before PriorAccessTimes and its own stat, while
 	// it is the file the record was made of (RecordedAccessTime): a read
 	// between the runs can have refreshed its access time. A file replaced,
-	// rewritten or new since is tiered by its own. Nil means none.
+	// rewritten or new since is tiered by its own. Nil means none. A resume
+	// sets it, and RecordedSince, with KeepRecordedAccesses.
 	RecordedAccessTimes map[string]RecordedAccess
 
 	// RecordedSince is when the first run of the upload a resume continues

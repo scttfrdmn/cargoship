@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -123,6 +125,29 @@ func moveOverFiles(t *testing.T, src string, _ time.Time) {
 	})
 }
 
+// renameOverSameStat renames another version of every file under src over
+// it, with the same size and the file's own modification time to the
+// nanosecond, accessed now, as `rsync -a` or `tar x` of another version built
+// with a clamped modification time (SOURCE_DATE_EPOCH, `tar --mtime`) does:
+// only the inode tells it from the file the first run read (#1835 review
+// round 4, N3). It is written beside the file, so it can't take the replaced
+// file's inode.
+func renameOverSameStat(t *testing.T, src string, _ time.Time) {
+	t.Helper()
+	now := time.Now()
+	eachFile(t, src, func(p string, info os.FileInfo) {
+		tmp := filepath.Join(src, "."+filepath.Base(p)+".tmp")
+		require.NoError(t, os.WriteFile(tmp, otherBytes(info.Size()), 0o600))
+		require.NoError(t, os.Chtimes(tmp, now, info.ModTime()))
+		require.NoError(t, os.Rename(tmp, p))
+		after, err := os.Stat(p)
+		require.NoError(t, err)
+		require.Equal(t, info.ModTime().UnixNano(), after.ModTime().UnixNano(), "the probe keeps the modification time: %s", p)
+		require.Equal(t, info.Size(), after.Size(), p)
+		require.False(t, os.SameFile(info, after), "the probe replaces the file: %s", p)
+	})
+}
+
 // touchBackFiles edits every file under src in place, with new bytes of the
 // same size, and then sets its modification time back, as an edit followed by
 // `touch -m -d <old>` does: the same inode and size, and another modification
@@ -192,6 +217,10 @@ func editBehindClock(t *testing.T, src string, start time.Time) {
 // during the first run on a NAS whose clock is 10 minutes behind. The record
 // now applies only to the file it was made of: the same modification time,
 // size and identity.
+//
+// #1835 review round 4: create upload --resume loaded the records with no
+// bound, so it applied none of them (I1). A replace that keeps the file's
+// size and modification time is told by its identity alone (N3).
 func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 	e := newUploadEmulator(t)
 	first := []tierAgedFile{
@@ -210,18 +239,29 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 		{"upload --resume", func(t *testing.T, src, prefix, _ string) (string, error) {
 			return e.upload(t, src, prefix, "--resume", "--auto-tier", "--yes", "--tier-strategy", "tier-aware")
 		}},
+		// #1835 review round 4: it loaded the records, with no bound, so it
+		// applied none of them.
+		{"create upload --resume", func(t *testing.T, src, prefix, id string) (string, error) {
+			return e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		}},
 	}
 	between := []struct {
 		name    string
 		touch   func(t *testing.T, src string, start time.Time)
 		written bool // every file is then tiered by its own stat: now
+		// keepsStored: each file keeps its size and modification time, so the
+		// resume skips the chunk the first run stored as unchanged
+		// (resumeIndex.storedChunkFor), and its files stay in the class that
+		// run stored them in. Only a file the resume uploads is tiered again.
+		keepsStored bool
 	}{
-		{"read between the runs", refreshAccessTimes, false},
-		{"written between the runs", rewriteFiles, true},
-		{"replaced by another version between the runs", replaceFiles, true},
-		{"moved over between the runs", moveOverFiles, true},
-		{"edited and touched back between the runs", touchBackFiles, true},
-		{"edited during the first run under a clock behind", editBehindClock, true},
+		{"read between the runs", refreshAccessTimes, false, true},
+		{"written between the runs", rewriteFiles, true, false},
+		{"replaced by another version between the runs", replaceFiles, true, false},
+		{"moved over between the runs", moveOverFiles, true, false},
+		{"replaced with the same size and modification time between the runs", renameOverSameStat, true, true},
+		{"edited and touched back between the runs", touchBackFiles, true, false},
+		{"edited during the first run under a clock behind", editBehindClock, true, false},
 	}
 	for _, path := range paths {
 		for _, b := range between {
@@ -254,6 +294,24 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 					}
 					cfg.TierChunkingStrategy = "tier-aware"
 				})
+				if b.keepsStored {
+					partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+					require.NoError(t, err)
+					stored := 0
+					for _, sf := range partial.Files {
+						if sf.S3Key == "" {
+							continue
+						}
+						for _, f := range first {
+							if f.name == filepath.Base(filepath.FromSlash(sf.Path)) {
+								want[f.name] = f.class
+								stored++
+							}
+						}
+					}
+					require.True(t, stored > 0 && stored < len(first),
+						"the first run stores some files and holds the rest: %d of %d stored", stored, len(first))
+				}
 				state, err := resume.LoadState(id)
 				require.NoError(t, err)
 				require.NotNil(t, state.Settings)

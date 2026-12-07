@@ -310,9 +310,11 @@ func TestSaveLocalState_RecordsAccessTimes(t *testing.T) {
 			got := &PipelineConfig{}
 			ApplyUploadSettings(got, st.Settings)
 			require.NotNil(t, got.TierSelector)
+			KeepRecordedAccesses(got.TierSelector, st)
 			assert.Equal(t, RecordedAccessesFrom(tc.want), got.TierSelector.RecordedAccessTimes,
 				"the resumed config tiers by the record")
 			assert.Len(t, got.TierSelector.RecordedAccessTimes, 2)
+			assert.True(t, got.TierSelector.RecordedSince.Equal(st.StartTime), "and bounds it by the first run's start")
 
 			// The state holds a copy, so the scan's later records don't write
 			// the map a save is encoding.
@@ -320,4 +322,48 @@ func TestSaveLocalState_RecordsAccessTimes(t *testing.T) {
 			assert.Len(t, p.uploadState.(*resume.UploadState).Settings.Tier.AccessRecords, 2)
 		})
 	}
+}
+
+// TestKeepRecordedAccesses pins the one way a resume loads the records
+// (#1835 review round 4): the records and their bound, the first run's start,
+// together, from the state. create upload --resume loaded the records through
+// ApplyUploadSettings and set no bound, so none applied, and every file read
+// between the runs was tiered as just accessed.
+func TestKeepRecordedAccesses(t *testing.T) {
+	start := time.Unix(1_700_000_000, 0)
+	records := map[string]string{"a.txt": "1600000000 1500000000000000005 10 1:2"}
+	stale := func() *StorageTierSelector {
+		return &StorageTierSelector{Enabled: true, RecordedSince: start.Add(time.Hour),
+			RecordedAccessTimes: RecordedAccessesFrom(map[string]string{"stale.txt": "1 1 1 1:9"})}
+	}
+	for _, tc := range []struct {
+		name      string
+		state     *resume.UploadState
+		want      map[string]RecordedAccess
+		wantSince time.Time
+	}{
+		{"records", &resume.UploadState{StartTime: start,
+			Settings: &resume.UploadSettings{Tier: &resume.TierSettings{AccessRecords: records}}},
+			RecordedAccessesFrom(records), start},
+		{"no records", &resume.UploadState{StartTime: start,
+			Settings: &resume.UploadSettings{Tier: &resume.TierSettings{}}}, nil, start},
+		{"no tier", &resume.UploadState{StartTime: start, Settings: &resume.UploadSettings{}}, nil, time.Time{}},
+		{"no settings", &resume.UploadState{StartTime: start}, nil, time.Time{}},
+		{"no state", nil, nil, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := stale()
+			KeepRecordedAccesses(sel, tc.state)
+			assert.Equal(t, tc.want, sel.RecordedAccessTimes)
+			assert.True(t, sel.RecordedSince.Equal(tc.wantSince), "%v", sel.RecordedSince)
+		})
+	}
+	assert.NotPanics(t, func() { KeepRecordedAccesses(nil, &resume.UploadState{}) }, "no --auto-tier")
+
+	// ApplyUploadSettings restores the thresholds, not the records: a resume
+	// that called it alone tiers no file by a record.
+	cfg := &PipelineConfig{}
+	ApplyUploadSettings(cfg, &resume.UploadSettings{Tier: &resume.TierSettings{HotDays: 30, AccessRecords: records}})
+	require.NotNil(t, cfg.TierSelector)
+	assert.Nil(t, cfg.TierSelector.RecordedAccessTimes)
 }

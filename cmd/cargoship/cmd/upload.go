@@ -719,10 +719,7 @@ Examples:
 				// #1825: a resume tiers the files its upload's first run scanned
 				// by the access times that run tiered them by, which its state
 				// records; a read since can have refreshed them.
-				if resumed != nil && resumed.Settings != nil && resumed.Settings.Tier != nil {
-					tierSelector.RecordedAccessTimes = pipeline.RecordedAccessesFrom(resumed.Settings.Tier.AccessRecords)
-					tierSelector.RecordedSince = resumed.StartTime // #1835 review: not a file written since
-				}
+				pipeline.KeepRecordedAccesses(tierSelector, resumed)
 
 				if !quiet {
 					fmt.Println("📊 Automatic storage tier selection enabled")

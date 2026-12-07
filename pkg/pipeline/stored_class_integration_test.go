@@ -212,11 +212,14 @@ func TestResume_CountsSkippedObjectsInTheirStoredClass(t *testing.T) {
 	}
 	cfg := resumeConfig(t, base, uploadID)
 	// #1825: the state records the access times the first run tiered by, and
-	// the resume tiers its files by them, so they'd all be DEEP_ARCHIVE.
-	// Without them the resume picks STANDARD, another class than the stored
-	// files', which is what this test needs.
-	require.NotEmpty(t, cfg.TierSelector.RecordedAccessTimes)
-	cfg.TierSelector.RecordedAccessTimes = nil
+	// a resume tiers its files by them (KeepRecordedAccesses), so they'd all
+	// be DEEP_ARCHIVE. resumeConfig doesn't load them, so the resume picks
+	// STANDARD, another class than the stored files', which is what this test
+	// needs.
+	st, err := resume.LoadState(uploadID)
+	require.NoError(t, err)
+	require.NotEmpty(t, st.Settings.Tier.AccessRecords)
+	require.Empty(t, cfg.TierSelector.RecordedAccessTimes)
 	cfg.S3Client = f.plain
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
