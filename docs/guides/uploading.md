@@ -270,7 +270,11 @@ first, as described above.
   since S3 lists at most 1,000 a request. A direct upload stores an object
   for each file, so a no-change run on a direct-upload version of 1,000,000
   files costs 1,000 LIST requests; a chunked version has an object for each
-  chunk. Before, it exited 0, every run, on a version no restore can read
+  chunk. A version that builds on others costs more on each run: the run
+  also reads the manifest of each version in its chain, and lists the whole
+  `uploads/<id>/` of each earlier version that holds a file it skips as
+  unchanged, at the same one LIST request per 1,000 objects. Before, it
+  exited 0, every run, on a version no restore can read
   in full ([#1818](https://github.com/scttfrdmn/cargoship/issues/1818)). If a
   delete of the version was interrupted, the message names the
   `cargoship delete` that finishes it.
