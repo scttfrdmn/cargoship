@@ -295,6 +295,10 @@ func TestSync_AFullVersionInPlaceOfAChainOfTwoRootsIsGuarded(t *testing.T) {
 		assert.Contains(t, out, "It leaves out 1 of the dataset's files under "+filepath.ToSlash(b)+", which the scan "+
 			"doesn't find")
 		assertOtherRootNamed(t, out, a, b, filesA3of1870)
+		// #1884 review round 3: the delta against the version it would build
+		// on is named apart from the full version's.
+		assert.Contains(t, out, "✅ Delta against upload "+m2.UploadID+": ")
+		assert.Contains(t, out, "✅ Delta of the full version: ")
 		assert.Equal(t, map[string]string{"x.txt": filesB4of1870["x.txt"], "y.txt": "cargoship-test 1870 y, v3\n",
 			"z.txt": filesB4of1870["z.txt"]}, restoredTree(t, e, prefix, vs[2].UploadID))
 	})
@@ -314,8 +318,11 @@ func TestSync_AFullVersionInPlaceOfAChainOfTwoRootsIsGuarded(t *testing.T) {
 		assert.Equal(t, m2.UploadID, capErr.PreviousUploadID)
 		assert.Equal(t, 3, capErr.Deleted, "B's files only")
 		assert.Equal(t, 4, capErr.PreviousFiles, "B's files only")
-		assert.Contains(t, out, "upload "+m2.UploadID+", the version this sync would build on, is of a version chain "+
-			"that records 2 source roots", "the refusal says why the version was a full one")
+		assert.ErrorContains(t, err, "The sync would upload a full version since upload "+m2.UploadID+", the version it "+
+			"would build on, is of a version chain that records 2 source roots", "the refusal says why the version was a full one")
+		// #1884 review round 3: the warning, printed first, said the sync
+		// uploads the full version it then refused.
+		assert.NotContains(t, out, "This sync uploads every file again")
 		assert.Len(t, deletionTestVersions(t, e, prefix), 2, "no version is written")
 	})
 	t.Run("an empty source", func(t *testing.T) {
@@ -504,6 +511,39 @@ func TestSync_ForceOnAChainOfTwoRootsCountsItsOwnRoot(t *testing.T) {
 	assert.Equal(t, files1870, restoredTree(t, e, prefix, m3.UploadID), "the newest version restores")
 }
 
+// TestSync_ForceOfAnEmptySourceOnAChainOfTwoRootsAdvisesWhatWorks pins
+// #1884's review round 3 (N-2). `sync --force --allow-empty-source
+// --max-delete-percent 100` of an empty source on a chain of two roots is
+// refused, as a full version of no files records nothing, and advised "run
+// sync without --force, with --allow-empty-source --track-deletes", which
+// refuses it too on such a chain. It now says so, and what deleting the
+// dataset's versions deletes.
+func TestSync_ForceOfAnEmptySourceOnAChainOfTwoRootsAdvisesWhatWorks(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "sync-mixed-chain-1870-force-empty"
+	a, b, _, m2 := mixedChain1870(t, e, prefix)
+	for rel := range files1870 {
+		require.NoError(t, os.Remove(filepath.Join(b, rel)))
+	}
+	dest := "s3://" + e.bucket + "/" + prefix
+
+	out, err := runOut(t, NewSyncCmd(), b, dest, "--region", testRegion, "--ignore-budget", "--force",
+		"--allow-empty-source", "--max-delete-percent", "100")
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "refusing to upload a full version of "+b+" in place of upload "+m2.UploadID)
+	assert.ErrorContains(t, err, "is of a version chain that records 2 source roots")
+	assert.ErrorContains(t, err, "so a sync without --force refuses to record the files deleted too")
+	assert.NotContains(t, err.Error(), "run sync without --force", "that is refused too")
+	assert.ErrorContains(t, err, "deleting them with `cargoship delete` deletes the backup of those files too")
+	assert.ErrorContains(t, err, filepath.ToSlash(filepath.Join(a, "x.txt")))
+
+	// What it no longer advises is refused, as it says.
+	_, err = runOut(t, NewSyncCmd(), b, dest, "--region", testRegion, "--ignore-budget",
+		"--allow-empty-source", "--track-deletes", "--max-delete-percent", "100")
+	assert.ErrorContains(t, err, "refusing to record the files of "+b+" deleted on upload "+m2.UploadID)
+	assert.Len(t, deletionTestVersions(t, e, prefix), 2, "no version is written")
+}
+
 // TestSync_AFullVersionInPlaceOfAChainOfTwoRootsIsNumberedAfterEveryVersion
 // pins #1870's review round 2 (I3) for `cargoship sync`. The full version was
 // numbered after the versions of the chain it replaced, so when the dataset
@@ -642,7 +682,69 @@ func TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsIsCheckedAgainstTheCoun
 	assert.True(t, capErr.Full)
 	assert.Equal(t, 4, capErr.PreviousFiles)
 	assert.NotEmpty(t, capErr.LastScanRecord, "checked against the writer's count")
-	assert.ErrorContains(t, err, "The cycle uploads a full version since upload "+m2.UploadID+", the version it would "+
+	assert.ErrorContains(t, err, "The cycle would upload a full version since upload "+m2.UploadID+", the version it would "+
 		"build on, is of a version chain that records 2 source roots")
 	assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "no version is written")
+}
+
+// TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsWithNoCountIsGuarded
+// pins #1884's review round 3 (I-1). A cycle with no count of what this
+// writer's cycles found (no manifest cache, a fresh one, as after a
+// container restart with an ephemeral cache, or a record that can't be
+// used) checked the full version it uploads in place of a chain of two
+// roots only for an empty source. One of B without 3 of its 4 files was
+// written, with a warning, and the dataset lost them, while `cargoship sync`
+// of the same source refused it. The cycle now checks it as sync does,
+// against the dataset's files of its own root: the other root's don't count.
+func TestRunOneSync_AFullVersionInPlaceOfAChainOfTwoRootsWithNoCountIsGuarded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cache bool
+	}{
+		{"no manifest cache", false},
+		{"a fresh manifest cache", true},
+	} {
+		t.Run(tc.name+": a source that lost most of its own files", func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			_, b, _, m2 := mixedChainOf1870(t, e, "writers/w1", filesA3of1870, filesB4of1870)
+			p := fleetCycleParams(t, e, b, e.s3)
+			if !tc.cache {
+				p.manifestCache = nil
+			}
+			for _, rel := range []string{"w.txt", "x.txt", "z.txt"} {
+				require.NoError(t, os.Remove(filepath.Join(b, rel)))
+			}
+			touchFile(t, b, "y.txt", "cargoship-test 1870 y, v3\n", time.Now().Add(-time.Hour))
+
+			_, err := runOneSync(ctx, p)
+			var capErr *manifest.DeletionCapError
+			require.ErrorAs(t, err, &capErr, "a full version without 3 of B's 4 files, as `cargoship sync` refuses")
+			assert.True(t, capErr.Full)
+			assert.Equal(t, m2.UploadID, capErr.PreviousUploadID)
+			assert.Equal(t, 3, capErr.Deleted, "B's files only")
+			assert.Equal(t, 4, capErr.PreviousFiles, "B's files only")
+			assert.Empty(t, capErr.LastScanRecord, "there is no count to check against")
+			assert.ErrorContains(t, err, "The cycle would upload a full version since upload "+m2.UploadID+", the version "+
+				"it would build on, is of a version chain that records 2 source roots")
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "no version is written")
+		})
+	}
+	t.Run("no manifest cache: a source that lost one of its own files", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		ctx := context.Background()
+		a, b, m1, m2 := mixedChainOf1870(t, e, "writers/w1", filesA3of1870, filesB4of1870)
+		p := fleetCycleParams(t, e, b, e.s3)
+		p.manifestCache = nil
+		require.NoError(t, os.Remove(filepath.Join(b, "w.txt")))
+		touchFile(t, b, "y.txt", "cargoship-test 1870 y, v3\n", time.Now().Add(-time.Hour))
+
+		res, err := runOneSync(ctx, p)
+		require.NoError(t, err, "1 of B's 4 files, under the cap; A's 3 aren't B's")
+		m3, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, res.Result.UploadID)
+		require.NoError(t, err)
+		assertFullVersionOf1870(t, a, b, m1, m2, m3, res.ParentWarning)
+		assert.Equal(t, map[string]string{"x.txt": filesB4of1870["x.txt"], "y.txt": "cargoship-test 1870 y, v3\n",
+			"z.txt": filesB4of1870["z.txt"]}, restoredTree(t, e, p.prefix, m3.UploadID))
+	})
 }

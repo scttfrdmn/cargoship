@@ -294,10 +294,19 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			break
 		}
 		// Checked as any full version that continues the dataset is (#1639),
-		// against this writer's count of its own source, and only so (review
-		// round 2).
-		if guardErr = scan.checkFull(guard, p.sourcePath, len(localFiles)); guardErr != nil {
-			guardErr = fmt.Errorf("%w. %s", guardErr, mixedChainFullReason(previousManifest, mixed))
+		// against this writer's count of its own source, and not by the
+		// incremental guard (review round 2). #1884 review round 3: with no
+		// count to check against (no manifest cache, a fresh one, or a record
+		// that can't be used), that checked only for an empty source, while
+		// `cargoship sync` refused the same source. The cycle holds the
+		// dataset, so it is checked as sync checks it too, against the
+		// dataset's files of its own root: a scan never holds the other's.
+		guardErr = scan.checkFull(guard, p.sourcePath, len(localFiles))
+		if guardErr == nil && !scan.ok {
+			guardErr = guard.CheckFull(p.sourcePath, localFiles, split.own)
+		}
+		if guardErr != nil {
+			guardErr = fmt.Errorf("%w. %s", guardErr, mixedChainFullReason("cycle", previousManifest, mixed))
 		}
 	case diffed != nil:
 		guardErr = guard.Check(p.sourcePath, len(localFiles), diffed, delta)
@@ -1936,12 +1945,14 @@ func mixedChainWarning(who string, dryRun bool, prefix string, dataset *manifest
 		otherRootsLeftOut(also, who, dataset, s))
 }
 
-// mixedChainFullReason is why a cycle's version in place of one built on
-// dataset, of a chain of two roots (mixed), is a full one, for a refusal of
-// it (#1870 review round 2): a refused cycle writes no warning.
-func mixedChainFullReason(dataset *manifest.Manifest, mixed mixedRoots) string {
-	return fmt.Sprintf("The cycle uploads a full version since upload %s, the version it would build on, %s, and a "+
-		"restore refuses a version built on it without --allow-mixed-roots (#1713)", dataset.UploadID, mixed.ofChain())
+// mixedChainFullReason is why the version a sync (who: "sync", or "cycle"
+// for an agent cycle) would upload in place of one built on dataset, of a
+// chain of two roots (mixed), is a full one, for a refusal of it (#1870
+// review round 2): a refused run writes no warning, and #1884 review round
+// 3, sync's no longer comes first.
+func mixedChainFullReason(who string, dataset *manifest.Manifest, mixed mixedRoots) string {
+	return fmt.Sprintf("The %s would upload a full version since upload %s, the version it would build on, %s, and a "+
+		"restore refuses a version built on it without --allow-mixed-roots (#1713)", who, dataset.UploadID, mixed.ofChain())
 }
 
 // mixedChainNote says, of a sync with no changes on dataset, whose version

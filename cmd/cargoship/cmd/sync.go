@@ -438,7 +438,11 @@ version instead.
 			}
 
 			if !quiet {
-				fmt.Printf("✅ Delta: %s\n", builtOn.SummaryString())
+				if mixedFull { // #1884 review round 3: apart from the full version's, below
+					fmt.Printf("✅ Delta against upload %s: %s\n", previousManifest.UploadID, builtOn.SummaryString())
+				} else {
+					fmt.Printf("✅ Delta: %s\n", builtOn.SummaryString())
+				}
 			}
 
 			// #1450: an empty source, or one that lost most of its files, is
@@ -448,16 +452,17 @@ version instead.
 			guard := manifest.DeletionGuard{AllowEmptySource: allowEmptySource, MaxDeletePercent: maxDeletePercent}
 			switch {
 			case mixedFull:
-				// The warning comes first, so a refusal says why the version
-				// was a full one (#1870 review round 2). --quiet doesn't hide
-				// it: the dataset's next version leaves out what the other
-				// root's versions hold (#1854's rule).
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n",
-					mixedChainWarning("sync", dryRun, prefix, previousManifest, mixed, localFiles))
+				// A refusal says why the version is a full one (#1870 review
+				// round 2), and the warning, once the guards pass, what it
+				// leaves out. #1884 review round 3: the warning came first,
+				// so a refused sync said "This sync uploads every file
+				// again" before its refusal.
 				if err = refuseEmptyOnMixedRoots(absPath, localFiles, previousManifest, mixed); err == nil {
 					// As a --force version is (#1639), against the files of its
 					// own root only.
-					err = guard.CheckFull(absPath, localFiles, split.own)
+					if err = guard.CheckFull(absPath, localFiles, split.own); err != nil {
+						err = fmt.Errorf("%w. %s", err, mixedChainFullReason("sync", previousManifest, mixed))
+					}
 				}
 			case diffed != nil:
 				err = guard.Check(absPath, len(localFiles), diffed, delta)
@@ -471,10 +476,14 @@ version instead.
 			if err != nil {
 				return err
 			}
-			if err := refuseEmptyForce(force, absPath, localFiles, replaced, replacedDataset); err != nil {
+			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset); err != nil {
 				return err
 			}
 			if mixedFull {
+				// --quiet doesn't hide it: the dataset's next version leaves out
+				// what the other root's versions hold (#1854's rule).
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n",
+					mixedChainWarning("sync", dryRun, prefix, previousManifest, mixed, localFiles))
 				replaced, stored = previousManifest, listed // the full version continues the dataset (#1454)
 				previousManifest, parent, syncType = nil, nil, manifest.SyncTypeFull
 				if !quiet {
@@ -1955,8 +1964,12 @@ func ownRootOfReplaced(w io.Writer, dataset *manifest.Manifest, dryRun bool) *ma
 // the version the full version replaces as HEAD, nil when there is none,
 // and dataset the dataset as of replaced, nil when it couldn't be resolved.
 // --allow-empty-source --track-deletes without --force records the files
-// deleted, except on a legacy chain, which a sync doesn't build on.
-func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replaced, dataset *manifest.Manifest) error {
+// deleted, except on a legacy chain, which a sync doesn't build on, and on a
+// chain of two roots, which it refuses (refuseEmptyOnMixedRoots; #1884
+// review round 3: a --force sync advised it). all is the versions stored,
+// replaced's chain among them.
+func refuseEmptyForce(ctx context.Context, force bool, root string, local []manifest.FileInfo, replaced *manifest.Manifest,
+	all []*manifest.Manifest, dataset *manifest.Manifest) error {
 	if dataset == nil {
 		dataset = replaced
 	}
@@ -1967,6 +1980,12 @@ func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replac
 		"a full version of none records nothing, so the dataset would still hold every file it holds now", root,
 		replaced.UploadID)
 	if force {
+		chain, _ := manifest.ResolveChain(ctx, replaced, inMemoryFetch(all)) // a chain that can't be resolved is one root's
+		if mixed := mixedRootsOf(chain, dataset); mixed.any() {
+			return fmt.Errorf("%s. Upload %s %s, so a sync without --force refuses to record the files deleted too: a "+
+				"restore refuses a version built on it without --allow-mixed-roots. Check that the source is mounted%s",
+				refusal, replaced.UploadID, mixed.ofChain(), deleteVersionsAdvice(dataset))
+		}
 		return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
 			"--track-deletes", refusal)
 	}
@@ -1990,17 +2009,25 @@ func refuseEmptyOnMixedRoots(root string, local []manifest.FileInfo, dataset *ma
 	if len(local) > 0 {
 		return nil
 	}
-	msg := fmt.Sprintf("refusing to record the files of %s deleted on upload %s, which %s. A restore refuses that, "+
+	return fmt.Errorf("refusing to record the files of %s deleted on upload %s, which %s. A restore refuses that, "+
 		"and a version built on it, without --allow-mixed-roots, and the full version a sync uploads in its place "+
 		"records nothing when the source holds no files, so the dataset would still hold every file it holds now. "+
-		"Check that the source is mounted", root, dataset.UploadID, mixed.ofChain())
+		"Check that the source is mounted%s", root, dataset.UploadID, mixed.ofChain(), deleteVersionsAdvice(dataset))
+}
+
+// deleteVersionsAdvice says, after a refusal to record the files of a sync's
+// root deleted on dataset, of a chain of two roots, what deleting the
+// dataset's versions does: it deletes the backup of the other root's files
+// too, when the dataset holds any, so it says that rather than advise it
+// (#1870 review round 2).
+func deleteVersionsAdvice(dataset *manifest.Manifest) string {
 	if other := splitByRoot(dataset).other; len(other) > 0 {
-		return fmt.Errorf("%s. The dataset's versions also hold %s outside %s, such as %s, which uploads of another "+
+		return fmt.Sprintf(". The dataset's versions also hold %s outside %s, such as %s, which uploads of another "+
 			"directory recorded, so deleting them with `cargoship delete` deletes the backup of those files too",
-			msg, filesCount(len(other)), dataset.SourcePath, other[0])
+			filesCount(len(other)), dataset.SourcePath, other[0])
 	}
-	return fmt.Errorf("%s. If the files are really gone and the backup shouldn't hold them, delete the dataset's "+
-		"versions with `cargoship delete`", msg)
+	return ". If the files are really gone and the backup shouldn't hold them, delete the dataset's versions with " +
+		"`cargoship delete`"
 }
 
 // legacyChunksError means a version in the chain stored its chunks at the

@@ -139,12 +139,17 @@ root's files deleted. The full version stays in the dataset, numbered after
 every version of it stored, and is checked as a `--force` one is (see
 [An empty or shrinking source is refused](#an-empty-or-shrinking-source-is-refused)),
 against the files of its own root: a scan of it never holds the other root's.
+The warning prints once that check passes. A refused sync prints no warning,
+and its refusal says why the version was a full one. The sync's delta against
+the version it would build on is labelled `Delta against upload …`, apart
+from the full version's.
 A `sync --force` is checked the same way. A sync with no changes writes
 nothing, and warns that the newest version restores only with
 `--allow-mixed-roots`; the next sync with a change, or a `sync --force`,
 uploads a full version that restores without it.
 `--allow-empty-source --track-deletes` of an empty source is refused, because
-a full version of no files records nothing. A full version keeps no copy of
+a full version of no files records nothing, and so is `--force
+--allow-empty-source` of one. Neither refusal advises the other. A full version keeps no copy of
 the version it doesn't build on, so a file or directory of the root that is
 now a symbolic link has no copies that stand: its files are among those the
 warning says it leaves out. A `ghostship` cycle uploads the same full version,

@@ -459,8 +459,11 @@ directory recorded before v0.52.0
 ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
 either. The one in place of a version of another root is checked as a version built on it would
 have been, and against the count as well. The one in place of a chain of two roots is checked
-against the count only, and the cycle diffs against the files of its own root, so
-`track_deletes` doesn't record the other root's files deleted; the heartbeat names them apart.
+against the count, not as a version built on the chain would have been. With no count to
+check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
+as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
+diffs against the files of its own root, so `track_deletes` doesn't record the other root's
+files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
 With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
 since a full version of no files records nothing.
 A writer that reads its manifests numbers either after every version of the dataset stored. A
@@ -524,7 +527,9 @@ path's `max_delete_percent` (`100` turns the check off) and re-sign the config. 
 count recorded, as for the first full version after upgrading from a release before v0.52.0
 when the entry expires before any cycle records one, or with a record that can't be read
 (which the heartbeat warns about, and the next cycle replaces), the full version is checked
-only for an empty source. A link at the record's path is never followed.
+only for an empty source, unless it replaces a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count). A link at the
+record's path is never followed.
 
 ## Provisioning a writer (`init`)
 
