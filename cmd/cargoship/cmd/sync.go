@@ -542,7 +542,11 @@ version instead.
 				// #1798 review round 1: an incremental keeps its dataset's mode.
 				parentMode: parentTransferMode(previousManifest),
 			})
-			if notice := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); notice != "" && !quiet {
+			switch notice, mixes := syncModeNotice(chunkFlags, parentTransferMode(previousManifest), encryptManifest, " (sync --force)"); {
+			case mixes:
+				// #1854: it changes what prune can do, so --quiet doesn't hide it.
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), notice)
+			case notice != "" && !quiet:
 				_, _ = fmt.Fprint(cmd.OutOrStdout(), notice)
 			}
 			// Issue #30: AI file-type detection, if configured.
@@ -927,23 +931,25 @@ func parentTransferMode(m *manifest.Manifest) string {
 	return ""
 }
 
-// syncModeNotice is the line sync (and a ghostship run cycle, with how "")
-// prints about the transfer mode a version takes, or "" for none: a version
-// with chunk-only flags packs into chunks (chunkFlagsNotice), but an
-// incremental of a dataset whose versions are direct objects (parentMode)
-// keeps that, and the flags wait for a full version (#1798 review round 1),
-// unless --encrypt-manifest packs it into chunks anyway, which mixes the
-// dataset (round 2).
-func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) string {
+// syncModeNotice is the line sync (and a ghostship run cycle) prints about the
+// transfer mode a version takes, or "" for none: a version with chunk-only
+// flags packs into chunks (chunkFlagsNotice), but an incremental of a dataset
+// whose versions are direct objects (parentMode) keeps that, and the flags
+// wait for a full version, which how says how to write (#1798 review round
+// 1), unless --encrypt-manifest packs it into chunks anyway, which mixes the
+// dataset (round 2). mixes reports that last case: the line is then a
+// warning, which --quiet doesn't hide, and a cycle logs at WARN and puts in
+// its heartbeat (#1854).
+func syncModeNotice(chunkFlags []string, parentMode string, encryptManifest bool, how string) (line string, mixes bool) {
 	switch {
 	case parentMode == resume.TransferModeDirect && encryptManifest:
-		return encryptManifestModeNotice()
+		return encryptManifestModeNotice(), true
 	case len(chunkFlags) == 0:
-		return ""
+		return "", false
 	case parentMode == resume.TransferModeDirect:
-		return chunkFlagsDeferredNotice(chunkFlags, how)
+		return chunkFlagsDeferredNotice(chunkFlags, how), false
 	}
-	return chunkFlagsNotice(chunkFlags)
+	return chunkFlagsNotice(chunkFlags), false
 }
 
 // completedCost is one finished upload or sync to record against a budget.

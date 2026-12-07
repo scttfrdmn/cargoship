@@ -29,6 +29,10 @@ func keepDefaultLogger(t *testing.T) {
 // to stderr, and stdout holds the result object alone.
 func TestRunWithJSONResult_StdoutIsTheResultAlone(t *testing.T) {
 	keepDefaultLogger(t)
+	// #1869: the file os.Stdout must be restored to. A check that it isn't
+	// os.Stderr fails under go test -json, where the testing package sets
+	// os.Stderr to os.Stdout before any test runs.
+	realStdout := os.Stdout
 	var stdout bytes.Buffer
 	c := &cobra.Command{}
 	c.SetOut(&stdout)
@@ -55,7 +59,7 @@ func TestRunWithJSONResult_StdoutIsTheResultAlone(t *testing.T) {
 	assert.Contains(t, stderr, "progress via the command")
 	assert.Contains(t, stderr, "a log line", "a log line under --json belongs on stderr")
 	assert.Same(t, &stdout, c.OutOrStdout(), "the command's out writer was not restored")
-	assert.NotEqual(t, os.Stderr, os.Stdout, "os.Stdout was not restored")
+	assert.Same(t, realStdout, os.Stdout, "os.Stdout was not restored")
 }
 
 // TestRunWithJSONResult_FailurePrintsAnErrorObject: a failed run prints an

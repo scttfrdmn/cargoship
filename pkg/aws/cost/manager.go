@@ -416,7 +416,10 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 }
 
 // recordAccrual keeps the accrual entries of the records an upload recorded,
-// for saveRecorded to save after them.
+// for saveRecorded to save after them, each with the location its usage
+// gave (#1472). A location that isn't an s3://bucket/prefix is left out,
+// with a warning, as for an adopted entry: the upload is recorded either
+// way, and reconcile's --location finds its data.
 func (m *Manager) recordAccrual(priced []pricedRecord) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
@@ -424,6 +427,10 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 			m.logger.Warn("budget store: an upload's accrual entry can't be priced from its estimate; a later load adopts its record instead",
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
 			continue
+		}
+		if e.Location, err = canonicalLocation(p.location); err != nil {
+			m.logger.Warn("budget store: an upload's accrual entry is recorded without its location",
+				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
 		}
 		m.accrualBook().record(e)
 	}
