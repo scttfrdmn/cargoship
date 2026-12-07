@@ -125,6 +125,7 @@ JSON output (--json):
 				if es.chained {
 					r.Incremental, r.VersionFiles, r.VersionBytes = true, es.own.TotalFiles, es.own.TotalBytes
 				}
+				r.MixedSourceRoots = es.mixedRoots.asJSON() // #1827
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 			}
 
@@ -235,10 +236,13 @@ type listResult struct {
 	// (#1433). The totals above and Files are then the whole dataset as of
 	// this version; VersionFiles and VersionBytes are what the version's own
 	// manifest stores, its delta.
-	Incremental  bool           `json:"incremental,omitempty"`
-	VersionFiles int64          `json:"version_files,omitempty"`
-	VersionBytes int64          `json:"version_bytes,omitempty"`
-	Files        []listFileJSON `json:"files"`
+	Incremental  bool  `json:"incremental,omitempty"`
+	VersionFiles int64 `json:"version_files,omitempty"`
+	VersionBytes int64 `json:"version_bytes,omitempty"`
+	// MixedSourceRoots is how the dataset's files don't share one source root
+	// (#1713), as the warning on stderr says it (#1827); left out when they do.
+	MixedSourceRoots *mixedRootsJSON `json:"mixed_source_roots,omitempty"`
+	Files            []listFileJSON  `json:"files"`
 }
 
 // incrementalLabel names m, an incremental version, for list and info.

@@ -122,6 +122,14 @@ Examples:
 				if err != nil {
 					return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
 				}
+				// #1827: and the warning's mixed_source_roots, as list --json has
+				// it, after the manifest's own members; left out when its files
+				// share one root.
+				if mr := es.mixedRoots.asJSON(); mr != nil {
+					if jsonData, err = withJSONField(jsonData, "mixed_source_roots", mr); err != nil {
+						return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
+					}
+				}
 				fmt.Println(string(jsonData))
 				return nil
 			}

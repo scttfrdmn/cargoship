@@ -304,6 +304,19 @@ resumes check it the same way
   uploads anything, and the local state is kept. Start a new upload with the
   key, or a full one, as the message says. Before v0.52.0 only
   `upload --resume` made this check.
+- **Its source root** (since v0.52.0,
+  [#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). The resume
+  checks the directory it uploads against the version it builds on, and that
+  version's chain, as `upload --incremental` checks its `--prev-manifest`
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). It applies the
+  `--allow-mixed-roots` the upload was run with, which its local state records.
+  So a version of another directory, or a chain that already has two roots,
+  exits `2` before the resume uploads anything, and the local state is kept,
+  when the upload was run without the flag. When it was run with it, the
+  resume warns and goes on. A state saved before v0.52.0 records no flag, so
+  that resume warns and goes on too. `upload --resume --incremental` takes
+  `--allow-mixed-roots` itself as well. Before, the resumes didn't check the
+  root, and `upload --resume` checked it under its own flags only.
 
 Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
 version chained to one that was gone, or numbered as another version already

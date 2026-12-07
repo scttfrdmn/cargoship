@@ -479,9 +479,6 @@ Examples:
 				if prevLoaded, lerr = loadPrevManifest(prevManifest); lerr != nil {
 					return lerr
 				}
-				if lerr = refuseMixedRoot(cmd.ErrOrStderr(), prevLoaded, absPath, allowMixedRoots); lerr != nil {
-					return lerr
-				}
 			}
 			if !forceRestart {
 				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
@@ -555,6 +552,14 @@ Examples:
 			if resumeUploadID == "" {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
 					return err
+				}
+				// #1713. #1827: a resume checks the root under the
+				// --allow-mixed-roots its upload was run with (resumeGuards).
+				if incrementalMode {
+					if err := refuseMixedRoot(cmd.ErrOrStderr(), prevLoaded, absPath, mixedRootsRuleOf(allowMixedRoots),
+						incrementalWay{}); err != nil {
+						return err
+					}
 				}
 			}
 			// #1625: what the parent check says, and keeps when it can't run, is
@@ -814,7 +819,7 @@ Examples:
 			// be read, as --incremental's does.
 			var numbered *numberCheck
 			if resumed != nil {
-				given := prevFile{m: prevLoaded, trust: trustPlaintext}
+				given := prevFile{m: prevLoaded, trust: trustPlaintext, allowMixed: allowMixedRoots}
 				if parent, numbered, err = resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, role,
 					incrementalWay{resumed: resumeUploadID}, given); err != nil {
 					return err
@@ -895,7 +900,12 @@ Examples:
 					if parent, err = incrementalParent(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, prevUploadID, role); err != nil {
 						return err
 					}
-					if err := judgeIncrementalParent(ctx, guarded, plan.prev, way); err != nil {
+					chain, err := judgeIncrementalParent(ctx, guarded, plan.prev, way)
+					if err != nil {
+						return err
+					}
+					// #1827: nor one whose chain already doesn't share one source root.
+					if err := refuseMixedChain(cmd.ErrOrStderr(), plan.prev, chain, mixedRootsRuleOf(allowMixedRoots), way); err != nil {
 						return err
 					}
 					// #1746: nor one an interrupted delete left without its data, as
@@ -1538,8 +1548,10 @@ Examples:
 	cmd.Flags().StringVar(&prevManifest, "prev-manifest", "", "Path to previous manifest JSON (or .json.gz) for incremental sync")
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext) // #1652: for the version chain --incremental builds on
 	cmd.Flags().BoolVar(&allowMixedRoots, "allow-mixed-roots", false,
-		"With --incremental, record a version of another directory than --prev-manifest's upload: the chain then has two "+
-			"source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it")
+		"With --incremental, record a version of another directory than --prev-manifest's upload, or one on a chain that "+
+			"already has two source roots (#1827): the chain then has two source roots, which restore refuses without "+
+			"--allow-mixed-roots, and a file the new version replaced stays in it. A resume applies the flag the upload "+
+			"was run with")
 
 	// Issue #180: DVC .dvc file generation
 	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
@@ -1686,19 +1698,34 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 // restore wrote A's files under their whole path; the upload exited 0. Its
 // rule is the readers', manifest.MixedSourceRoots, so it refuses the chain
 // they warn about and restore refuses, and a link to the same directory is
-// the same root. allow records the chain anyway, with a warning on w.
-func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, allow bool) error {
+// the same root. Under any rule but mixedRootsRefused it records the chain
+// anyway, with a warning on w. #1827: a resume checks the root too, against
+// the version its state names, under the --allow-mixed-roots its upload was
+// run with (resumedMixedRootsRule); way says which.
+func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule mixedRootsRule, way incrementalWay) error {
 	here := &manifest.Manifest{UploadID: "this upload", SourcePath: filepath.ToSlash(absPath)}
 	roots := manifest.MixedSourceRoots([]*manifest.Manifest{prev, here})
 	if roots == nil {
 		return nil
 	}
-	if !allow {
+	switch {
+	case rule == mixedRootsRefused && way.resumed == "":
 		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
 			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
 			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
 			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
 			roots[1].SourcePath, roots[1].SourcePath)
+	case rule == mixedRootsRefused:
+		return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
+			"--allow-mixed-roots: a version of one directory built on a version of another keeps the files it replaced, "+
+			"and a restore refuses the chain without --allow-mixed-roots (#1713, #1827). %s", ErrUsage, way.resumed,
+			roots[1].SourcePath, prev.UploadID, prev.SourcePath, way.mixedRootsWay())
+	case rule == mixedRootsUnrecorded:
+		_, _ = fmt.Fprintf(w, "⚠️  This upload, of %s, is recorded as a version of upload %s, of %s: its resume state, saved "+
+			"before v0.52.0, doesn't record whether it was run with --allow-mixed-roots. Its chain has two source roots: a "+
+			"file this version replaced under the other root stays in the dataset, and restore refuses the chain without "+
+			"--allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
+		return nil
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  --allow-mixed-roots: this upload, of %s, is recorded as a version of upload %s, of %s. Its chain "+
 		"has two source roots: a file this version replaced under the other root stays in the dataset, and restore "+
@@ -2583,19 +2610,22 @@ func (w incrementalWay) full() string {
 // --trust-plaintext-manifest, which makes a refusal a note. A refusal wraps
 // manifest.ErrManifestDowngrade. A chain that can't be resolved, or checked,
 // is refused too (#1652 review): a version built on it might not restore the
-// files it doesn't change. way says how past a refusal.
-func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest, way incrementalWay) error {
-	_, err := store.guardedChain(ctx, prev, way.chain())
+// files it doesn't change. way says how past a refusal. It returns the chain
+// it judged, newest first, for the check of its source roots (#1827); nil
+// when the role can't read all of it.
+func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
+	way incrementalWay) ([]*manifest.Manifest, error) {
+	chain, err := store.guardedChain(ctx, prev, way.chain())
 	if err == nil {
-		return nil
+		return chain, nil
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
-		return fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
+		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
-		return fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
+		return nil, fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())
 	}
-	return fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
+	return nil, fmt.Errorf("upload refused: %w. Until that is fixed, a version built on it might not restore the files it "+
 		"doesn't change; fix it and retry, or %s", err, way.full())
 }
 

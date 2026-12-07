@@ -136,6 +136,18 @@ that version, as `restore` and `download` do (since v0.51.0; they used to show
 only the files that version uploaded). `info` also prints what the version stored
 itself, and `list --json` adds it as `version_files` and `version_bytes`.
 
+When a dataset's files don't share one source root (a chain uploaded from more
+than one directory, see
+[Restoring](/guides/restoring#restoring-a-dataset-version)), `list` and `info`
+warn, and since v0.52.0 `list --json` and `info --json` say so on stderr and
+in a `mixed_source_roots` field
+([#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). It holds `roots`,
+each root with the `upload_ids` of the versions that record it, newest first;
+or, for a compacted chain, `outside_root`: the root the manifest records, how
+many `files` aren't under it, and the `first` of them. `info --json` adds the
+field after the manifest's own members. The field is left out when the files
+share one root.
+
 To restore a version, see
 [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To
 reclaim space, `dataset prune` deletes old versions while keeping every object a

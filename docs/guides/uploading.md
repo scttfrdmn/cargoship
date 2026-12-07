@@ -176,6 +176,17 @@ A link to the same directory counts as the same directory. Upload without
 to record the chain anyway, with a warning. `restore` then refuses it without
 `--allow-mixed-roots`, and `list` and `info` name its roots.
 
+Since v0.52.0 the same holds for a `--prev-manifest` whose chain already doesn't
+share one root, even when it is a version of the directory being uploaded
+([#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). There are two such
+chains: one whose versions already record two roots (made with
+`--allow-mixed-roots`, or before v0.52.0), and one that `dataset prune`
+compacted into a manifest with files outside the root it records. Building on
+either exits `2` without uploading anything, unless `--allow-mixed-roots`,
+which builds on it with the readers' warning. Before, both were built on without
+a word, and readers then warned about the chain and restore refused it. A run
+that finds no changes uploads nothing, and isn't refused.
+
 Since v0.52.0 the version it builds on is checked before anything is uploaded,
 as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
