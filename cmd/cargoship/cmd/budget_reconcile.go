@@ -265,15 +265,16 @@ func setOf(ss []string) map[string]bool {
 // #1020), and a direct upload's files from v0.31.0 to v0.43.x, which sat at
 // uploads/<id>/<path>. missing is S3 answering that the bucket doesn't
 // exist; any other failure is an error, and so is a page that is truncated
-// with no token to go on, or with the token it was asked for: the listing
-// would end early, or never, and one cut short would close what it didn't
-// reach as gone.
+// with no token to go on, or with a token it was already asked for (the
+// last, or an earlier one), or one not marked truncated with a token to go
+// on: the listing would end early, or never, and one cut short would close
+// what it didn't reach as gone.
 func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (map[string]cost.ListedUpload, bool, error) {
 	uploads := map[string]cost.ListedUpload{}
 	for _, lp := range manifest.UploadsPrefixes(prefix) {
 		where := "s3://" + bucket + "/" + lp
 		pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
-		sent := ""
+		sent := map[string]bool{}
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
@@ -282,15 +283,16 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 				}
 				return nil, false, fmt.Errorf("list %q: %w", where, err)
 			}
-			if aws.ToBool(page.IsTruncated) {
-				next := aws.ToString(page.NextContinuationToken)
-				if next == "" {
-					return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
-				}
-				if next == sent {
-					return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with the token it was asked for, so the listing would never end", where)
-				}
-				sent = next
+			next := aws.ToString(page.NextContinuationToken)
+			switch truncated := aws.ToBool(page.IsTruncated); {
+			case !truncated && next != "":
+				return nil, false, fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
+			case truncated && next == "":
+				return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
+			case truncated && sent[next]:
+				return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
+			case truncated:
+				sent[next] = true
 			}
 			for _, o := range page.Contents {
 				id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))

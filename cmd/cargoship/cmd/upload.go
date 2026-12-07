@@ -1244,7 +1244,7 @@ Examples:
 			// so a resume compares it with that. A resumed run keeps the one
 			// its upload saved when it started.
 			if resumeUploadID == "" {
-				dropSnapshot := saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)
+				dropSnapshot := saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent, "")
 				defer dropSnapshot()
 			}
 
@@ -2257,8 +2257,8 @@ func datasetVersions(ctx context.Context, all []*manifest.Manifest, prev *manife
 type parentRole struct {
 	resumed string
 	// cycle is the command whose cycle the upload resumed is (cycleOf, #1625
-	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown, or ""
-	// for an upload.
+	// review): resume.CycleSync, resume.CycleGhostship, cycleUnknown,
+	// cycleUnrecorded (#1848), or "" for an upload.
 	cycle string
 	// again is what to run to resume the upload again, once a check that
 	// couldn't run can (#1625 review); a resume's only.
@@ -2306,6 +2306,12 @@ func (r parentRole) remedy() string {
 		"upload doesn't"
 	switch r.cycle {
 	case "":
+	case cycleUnrecorded: // #1848 item 1
+		return "Redo it with the command that started it, as a state saved before v0.52.0 doesn't record which command " +
+			"that was: run the same `cargoship sync` again, or let the `cargoship ghostship run` agent run its next cycle, " +
+			"either of which builds on the dataset's current version and records the files the source no longer has; or, " +
+			"for an upload, upload the source again with `cargoship upload --incremental` and the manifest of the " +
+			"dataset's current version as --prev-manifest"
 	case resume.CycleSync:
 		return "Run the same `cargoship sync` again: " + redo
 	case resume.CycleGhostship:
@@ -2353,14 +2359,24 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 // resume` compares the version with how it was when the upload started. It
 // returns the function that removes the snapshot once the run is over,
 // unless the run left a state to resume (which removes the snapshot with
-// it). A nil p saves nothing.
-func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent) (drop func()) {
+// it). A nil p saves nothing. cycle is the command whose cycle the upload
+// is, resume.CycleSync or resume.CycleGhostship, or "" for an upload: a
+// warning names the version and the resume by it (#1848).
+func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle string) (drop func()) {
 	if p == nil {
 		return func() {}
 	}
 	if err := resume.SaveParentSnapshot(uploadID, &resume.ParentSnapshot{UploadID: p.uploadID, Objects: p.objects}); err != nil {
-		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of this upload doesn't see "+
-			"a change to it made before the resume\n", parentRole{}.version(p.uploadID), err)
+		version, run := parentRole{}.version(p.uploadID), "this upload"
+		switch cycle {
+		case resume.CycleSync:
+			version, run = fmt.Sprintf("the version this sync builds on (upload %s)", p.uploadID), "this sync"
+		case resume.CycleGhostship:
+			version = fmt.Sprintf("the version this cycle builds on (upload %s)", p.uploadID)
+			run = fmt.Sprintf("this cycle (upload %s)", uploadID)
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of %s doesn't see "+
+			"a change to it made before the resume\n", version, err, run)
 		return func() {}
 	}
 	return func() {

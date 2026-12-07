@@ -244,9 +244,22 @@ resumes check it the same way
   ETag) beside its local state, and the resume compares the version with it.
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
-  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A state saved
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A cycle that
+  couldn't save it says so with its failure: an agent's heartbeat `last_error`
+  ends with "the snapshot of the version this cycle builds on (upload …)
+  couldn't be saved", and names the cycle's upload to resume
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A cycle that
+  completes leaves nothing to resume, so it doesn't say it. A state saved
   before v0.52.0 has no snapshot, and neither has one whose upload or cycle
-  couldn't list the version; for a cycle's, the warning names the command. A snapshot that can't be read, or
+  couldn't list the version or save the snapshot. The warning says which. For
+  a state saved since v0.52.0, it says the upload, or the cycle it names,
+  couldn't list the version or save the snapshot. A state saved before then
+  doesn't record which command started it. One that recorded
+  deleted files was a cycle's, so the warning names `cargoship sync` and a
+  ghostship cycle. One that recorded none may be an upload's too, so the
+  warning names all three: `upload --incremental`, `cargoship sync` and a
+  ghostship cycle
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
   that it can't see a rewrite made before then. A later resume that compares
@@ -277,9 +290,11 @@ resumes check it the same way
   cycle, run the same sync again instead, and for a `cargoship ghostship run`
   agent's, let the agent run its next cycle: a cycle builds on the dataset's
   current version and records the files the source no longer has, which an
-  upload doesn't, so a restore would bring them back. A cycle's state saved
-  before v0.52.0 doesn't record which command started it, so the message
-  names both; one that recorded no deleted files reads as an upload's.
+  upload doesn't, so a restore would bring them back. A state saved before
+  v0.52.0 doesn't record which command started it. One that recorded deleted
+  files was a cycle's, so the message names both cycles' ways on. One that
+  recorded none may be an upload's too, so the message names all three
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)).
   `upload --resume` refused a deleted version sooner, as a `--prev-manifest`
   missing from the destination, and exited `2`.
 - **Changed while the resume runs.** The new version isn't recorded. What the
@@ -291,7 +306,12 @@ resumes check it the same way
 - **Its version number taken.** Another upload may have become the version
   this one would be, or a later one, since it started. The resume would then
   give the dataset two versions with one number, so it exits `2`. Delete what
-  the upload stored and its local state, and upload again, as above. The check
+  the upload stored and its local state, and upload again, or run the cycle
+  again, as above. A full version of a dataset past its first, saved before
+  v0.52.0, was a cycle's: `sync --force` and a ghostship full re-upload saved
+  one, and no upload does, since an upload numbers a version only on the
+  version it builds on. Its message names both cycles' ways on
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). The check
   runs before the resume uploads anything, which keeps the local state, and
   again just before its manifest is written, which removes it. A version whose
   dataset can't be determined
@@ -410,7 +430,11 @@ Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
 its first save. `--older-than` removes one older than its threshold, and
 `--completed` one older than a day. A newer one may be a running upload's, which
-saves its state only once its first chunk is stored.
+saves its state only once its first chunk is stored. A `cargoship ghostship run`
+agent removes them too, since an agent doesn't run `resume clean`: at its first
+cycle and once a day after, every such snapshot more than a day old
+([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). It leaves resume
+states alone: an interrupted cycle's is kept for `cargoship resume`.
 
 ::: warning `resume clean` can orphan a partial upload
 Without `--completed`, `resume clean` also removes the state of **interrupted**

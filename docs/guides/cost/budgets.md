@@ -814,6 +814,19 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   `class_closed` books the rest of its minimum storage duration, and
   `class_opened` opens a STANDARD entry. Run reconcile against such an
   endpoint only for entries in STANDARD.
+- **An object that isn't CargoShip's, under `uploads/<id>/`, errs high.**
+  Everything there except CargoShip's control objects is counted as the
+  upload's data. That includes an object you stored there yourself, and a
+  directory marker a console or a tool such as rclone created (`shard-0/`).
+  A marker is 0 bytes, but it counts as one of the upload's objects. A class
+  billed per object (a minimum object size, an archive's overhead per
+  object, Intelligent-Tiering's monitoring fee) then prices the entry on one
+  object more, and a raw-basis entry's correction counts it.
+- **A file named like a control object errs low.** A direct upload from
+  v0.31.0 to v0.43.x whose source root held a file named `manifest.json`,
+  `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
+  upload's root. Reconcile takes it for a control object, so that file's
+  size isn't counted.
 - It doesn't see incomplete multipart uploads.
 
 It doesn't re-price an entry whose data didn't change

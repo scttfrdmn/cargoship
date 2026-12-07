@@ -42,22 +42,36 @@ func OutsideSourceRoot(m *Manifest) OutsideRoot {
 // judged a Windows one (windowsRoot) makes `\` a separator in each path, and
 // so does a path judged one itself (windowsPath): a Windows writer's relative
 // root, such as "data", says nothing of its OS, but its files' paths do,
-// "data\x.txt" (#1785). So do they of a root spelled as a UNC path
-// (uncRoot).
+// "data\x.txt" (#1785). Restore judges a path so too (pathReading). So do
+// they of a root spelled as a UNC path (uncRoot). Files are taken for the
+// whole version; SelectionOutsideRoot checks some of a version's files.
 func FilesOutsideRoot(sourcePath string, files []FileEntry) OutsideRoot {
+	return filesOutside(readingOf(sourcePath, files), files)
+}
+
+// SelectionOutsideRoot is FilesOutsideRoot for files, some of m's: each is
+// read as restore reads it, by the whole version (#1886 review round 2).
+func SelectionOutsideRoot(m *Manifest, files []FileEntry) OutsideRoot {
+	return filesOutside(readingOf(m.SourcePath, m.Files), files)
+}
+
+// filesOutside is FilesOutsideRoot for files of a version whose paths are
+// read as rd reads them.
+func filesOutside(rd pathReading, files []FileEntry) OutsideRoot {
+	sourcePath := rd.root
 	if sourcePath == "" {
 		return OutsideRoot{}
 	}
-	win, unc := windowsRoot(sourcePath), uncRoot(sourcePath, files)
-	root, winRoot := cleanUNC(slashed(win, sourcePath), unc), cleanUNC(slashed(true, sourcePath), unc)
+	unc := uncRoot(sourcePath, files)
+	root, winRoot := cleanUNC(slashed(false, sourcePath), unc), cleanUNC(slashed(true, sourcePath), unc)
 	out := OutsideRoot{SourcePath: sourcePath}
 	for _, f := range files {
 		if f.S3Key == "" {
 			continue // never stored, so never restored (#902)
 		}
-		r, w := root, win
-		if !w && windowsPath(f.Path) {
-			r, w = winRoot, true
+		r, w := root, rd.windowsFile(f.Path)
+		if w {
+			r = winRoot
 		}
 		if underRoot(r, cleanSlash(w, f.Path)) {
 			continue
@@ -149,6 +163,64 @@ func rootKey(sourcePath string, unc bool) string {
 // or "data\" (#1785).
 func windowsRoot(p string) bool {
 	return windowsSourcePath(p) || hasDrive(p) || windowsPath(p)
+}
+
+// pathReading is how a reader reads the paths one version records: which
+// are a Windows writer's, whose `\` is a separator on any OS (windowsFile).
+// It is the one judgement the root rule (FilesOutsideRoot), restore's layout
+// and --file matching, ListFiles and dvc export share (#1836): restore asked
+// only whether the root was an absolute Windows path, so on POSIX it wrote a
+// Windows writer's relative root's `data\sub\y.txt` as one flat name.
+type pathReading struct {
+	root string
+	// windows is whether the version is a Windows writer's as a whole
+	// (readingOf), for a root that says nothing of the writer's OS.
+	windows bool
+}
+
+// readingOf is how the paths of a version whose source root is sourcePath,
+// and which records files, are read.
+//
+// #1886 review round 2: a root of "." or none says nothing of the writer's
+// OS. A v0.51.1 ghostship agent with a relative watch path records ".", and
+// a POSIX writer's top-level name may hold a `\`, as `a\b.txt` beside
+// sub/c.txt, so judged alone (windowsPath) that name read as a/b.txt. Under
+// such a root the version is judged as a whole: a Windows writer's only when
+// no path it records holds "/" and one holds `\`, as a Windows writer before
+// v0.45.0 recorded "." with `sub\y.txt`. A named relative root, as "data" or
+// `.\data`, holds every path under a directory, so a POSIX writer's paths
+// under it hold "/", and each is judged alone.
+func readingOf(sourcePath string, files []FileEntry) pathReading {
+	r := pathReading{root: sourcePath}
+	if sourcePath != "" && sourcePath != "." {
+		return r
+	}
+	for i := range files {
+		p := files[i].Path
+		if strings.Contains(p, "/") {
+			return pathReading{root: sourcePath}
+		}
+		if strings.Contains(p, `\`) {
+			r.windows = true
+		}
+	}
+	return r
+}
+
+// windowsFile reports whether entryPath, a path of the version, is a
+// Windows writer's: its root is a Windows one (windowsRoot), or the path is
+// spelled as only a Windows writer spells one (windowsPath), as under a
+// Windows writer's relative root "data" (#1785). Under a root of "." or none
+// the version as a whole says so (readingOf), and with none an absolute
+// Windows path does too (windowsSourcePath).
+func (r pathReading) windowsFile(entryPath string) bool {
+	switch r.root {
+	case "":
+		return r.windows || windowsSourcePath(entryPath)
+	case ".":
+		return r.windows
+	}
+	return windowsRoot(r.root) || windowsPath(entryPath)
 }
 
 // windowsPath reports whether p is spelled as only a Windows writer spells a

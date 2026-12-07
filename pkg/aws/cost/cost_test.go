@@ -876,7 +876,11 @@ func TestGetProjectCostsByPeriod(t *testing.T) {
 	reporter := NewCostReporter(cfg, nil, nil, nil)
 
 	projectID := "test-project-20251206"
+	// The periods are read on the reporter's clock, stopped at the now the
+	// records are placed by: read again, past midnight, today's records
+	// would be yesterday's, last week's or last month's (#1918).
 	now := time.Now()
+	reporter.clock = func() time.Time { return now }
 	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 
 	// Add cost records with different timestamps

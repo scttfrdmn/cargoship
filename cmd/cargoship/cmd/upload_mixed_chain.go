@@ -43,7 +43,9 @@ func resumedMixedRootsRule(state *resume.UploadState, allow bool) mixedRootsRule
 	case s != nil && s.AllowMixedRoots != nil:
 		return mixedRootsRule{allowed: *s.AllowMixedRoots}
 	}
-	if c := cycleOf(state); c != "" {
+	// #1848 item 1: a state saved before v0.52.0 that may be an upload's
+	// gets the wording below.
+	if c := cycleOf(state); c != "" && c != cycleUnrecorded {
 		return mixedRootsRule{allowed: true,
 			unrecorded: fmt.Sprintf("this upload was run by %s, which takes no --allow-mixed-roots", cycleName(c))}
 	}
