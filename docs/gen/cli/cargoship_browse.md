@@ -21,6 +21,7 @@ Glacier/Deep Archive:
   --tier       Retrieval tier if files are archived: expedited, standard (default), bulk
   --wait       Block until Glacier restoration completes before downloading
   --max-restore-cost  Abort restore if estimated retrieval cost exceeds this USD limit
+                      (above 0; leave it out for no cap)
 
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
@@ -48,14 +49,14 @@ cargoship browse S3_URL [OUTPUT_DIR] [flags]
 ```
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
-      --cache-gb int               LRU chunk cache size in GB (default 10)
+      --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
       --dataset-id string          Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
   -h, --help                       help for browse
-      --max-restore-cost float     Abort if estimated retrieval cost exceeds this USD amount
+      --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --overwrite                  Replace files that already exist at the destination (by default the restore is refused)
   -r, --region string              AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --restore-days int32         Days to keep Glacier restored copy available (default 7)
+      --restore-days int32         Days to keep a Glacier restored copy available (1 or more) (default 7)
       --skip-existing              Keep files that already exist at the destination and restore the rest
       --tier string                Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk
       --trust-plaintext-manifest   Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest

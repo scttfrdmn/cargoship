@@ -60,6 +60,7 @@ Glacier/Deep Archive:
   --tier       Retrieval tier if files are archived: expedited, standard (default), bulk
   --wait       Block until Glacier restoration completes before downloading
   --max-restore-cost  Abort restore if estimated retrieval cost exceeds this USD limit
+                      (above 0; leave it out for no cap)
 
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
@@ -98,6 +99,12 @@ Examples:
 			restoreTier, err := s3pkg.ParseRestoreTier(tier)
 			if err != nil {
 				return fmt.Errorf("%w: --tier: %w", ErrUsage, err)
+			}
+			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
+				return err
+			}
+			if err := checkCacheGB(cacheGB); err != nil {
+				return err
 			}
 			asOf, err := parseVersionFlags(datasetID, version, asOfStr) // #1463
 			if err != nil {
@@ -241,12 +248,12 @@ Examples:
 	}
 
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
-	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, "LRU chunk cache size in GB")
+	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
 	existing.add(cmd)
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
-	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, "Abort if estimated retrieval cost exceeds this USD amount")
-	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, "Days to keep Glacier restored copy available")
+	cmd.Flags().Float64Var(&maxRestoreCost, "max-restore-cost", 0, maxRestoreCostUsage)
+	cmd.Flags().Int32Var(&restoreDays, "restore-days", 7, restoreDaysUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'")
 	cmd.Flags().IntVar(&version, "version", 0, "With --dataset-id: the version ordinal to browse (default: latest)")
 	cmd.Flags().StringVar(&asOfStr, "as-of", "", "With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)")
