@@ -1451,10 +1451,11 @@ Examples:
 			if resumeUploadID != "" {
 				uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
 			}
+			location := cost.UploadLocation(bucket, prefix)
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, result, uploadedBytes, uploadTagMap)
+				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadTagMap)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, result, uploadedBytes, nil)
+				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, nil)
 			}
 
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
@@ -3149,8 +3150,10 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // command error — the upload has already succeeded. bytes is the upload's size:
 // result.TotalBytes, or the whole upload's for a resume (#1438). An upload
 // whose objects are in several storage classes (--auto-tier) is recorded per
-// class (#1497; see uploadClassUsage).
-func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region string, result *pipeline.Result, bytes int64, tags map[string]string) {
+// class (#1497; see uploadClassUsage). location is where it is stored,
+// cost.UploadLocation(bucket, prefix), which each class's accrual entry
+// records (#1472).
+func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
@@ -3159,7 +3162,7 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 	if err := mgr.RecordCompletedUploadByClass(
 		ctx,
 		result.UploadID,
-		uploadClassUsage(storageClass, result, bytes),
+		locatedUsage(uploadClassUsage(storageClass, result, bytes), location),
 		region,
 		result.UploadID,
 		projectID,

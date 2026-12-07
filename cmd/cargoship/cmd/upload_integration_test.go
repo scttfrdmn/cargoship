@@ -31,13 +31,15 @@ type uploadEmulator struct {
 	bucket string
 }
 
-// newUploadEmulator points the CLI's AWS config at the emulator for this test
-// and creates a fresh bucket.
+// newUploadEmulator points the CLI's AWS config at the emulator for this test,
+// gives the test a data directory (and so a budget store) of its own unless
+// it has one, and creates a fresh bucket.
 func newUploadEmulator(t *testing.T) *uploadEmulator {
 	t.Helper()
 	if substrateURL == "" {
 		t.Skip("needs the emulator: these tests drive the upload command against an in-process S3/KMS")
 	}
+	isolateDataHome(t)
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
