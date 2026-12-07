@@ -259,6 +259,11 @@ type Pipeline struct {
 	s3Uploader     *S3UploaderStage     // Real AWS S3 uploader (single-prefix)
 	directUploader *DirectUploaderStage // Issue #166: Direct uploader (fast path for small files)
 
+	// scanVisited, when set, is the scanner's visited hook
+	// (ScannerStage.visited) for the run: a hook for tests to change the tree
+	// after the scan has read a file and before it is archived (#1741).
+	scanVisited func(path string)
+
 	// Phase 3: Multi-prefix parallel upload stages
 	router              *PrefixRouter               // Routes jobs to per-prefix channels
 	multiPrefixUploader *S3MultiPrefixUploaderStage // Per-prefix worker pools
