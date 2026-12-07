@@ -419,6 +419,26 @@ func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState,
 		"so resuming it would store the rest unencrypted too; %s", ErrUsage, s.Path, state.UploadID, restart)
 }
 
+// settleResume returns what an `upload --resume` of state keeps (keptOnResume),
+// after security.require_encryption is checked against the key the resume
+// takes (requireStartedEncryption, #1624 review round 3). That check is first,
+// since only a new upload can take a key the upload started without.
+// answered is set when the user answered "yes" at the prompt: either refusal
+// then says that answering no starts a new upload, as resuming.md promises
+// (#1628 review). #1684 review: the encryption refusal didn't say it.
+func settleResume(settings *config.FileSettings, state *resume.UploadState, asked resumeAsked, answered bool) (resumeKept, error) {
+	err := requireStartedEncryption(settings, state, "upload",
+		"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key")
+	var kept resumeKept
+	if err == nil {
+		kept, err = keptOnResume(state, asked)
+	}
+	if err != nil && answered {
+		return resumeKept{}, fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)
+	}
+	return kept, err
+}
+
 // resumeParentRefusal is err, the refusal of a resume whose interrupted
 // incremental upload builds on a version that is gone or was rewritten
 // (#1625): the upload can't be completed, so its local resume state is

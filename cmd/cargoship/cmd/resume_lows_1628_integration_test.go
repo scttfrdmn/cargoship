@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -194,6 +195,49 @@ func TestUploadResume_KeepsTheTierThresholds(t *testing.T) {
 			assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 		})
 	}
+}
+
+// TestUploadResume_PromptsWithTheTiersItStartedWith pins the #1684 review:
+// of the --tier-* settings an `upload --resume --auto-tier` takes from the
+// upload (resumeTierSettings), only --tier-max was pinned end to end, so a
+// resume that tiered by the flags' threshold days or strategy passed. The
+// cost prompt of an upload that can reach the archive classes shows the
+// selector the run tiers by, each threshold and a tier-aware strategy, so
+// each is checked there. A "no" uploads nothing.
+func TestUploadResume_PromptsWithTheTiersItStartedWith(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := interruptedSource(t)
+	const prefix = "resume-tiers-prompt-1684"
+	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.TierSelector = &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
+			HotDays: 7, ColdDays: 60, ArchiveDays: 120, FallbackToMtime: true}
+		cfg.TierChunkingStrategy = "tier-aware"
+	})
+	before := e.keys(t, prefix)
+
+	// The flags' defaults (30, 90 and 180 days, youngest-file), and no --yes:
+	// a reader that isn't a terminal's is taken for one (isInteractive).
+	var out bytes.Buffer
+	c := NewUploadCmd()
+	c.SetArgs([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet", "--ignore-budget",
+		"--resume", "--auto-tier"})
+	c.SetIn(strings.NewReader("n\n"))
+	c.SetOut(&out)
+	c.SetErr(&out)
+	c.SilenceUsage = true
+	err := c.Execute()
+	require.Error(t, err, out.String())
+	assert.ErrorContains(t, err, "cancelled by user")
+	for _, want := range []string{
+		"STANDARD (accessed within 7 days)",
+		"GLACIER (not accessed for 60 days)",
+		"DEEP_ARCHIVE (not accessed for 120 days)",
+		"--tier-strategy tier-aware groups files by tier first",
+	} {
+		assert.Contains(t, out.String(), want, "the resume tiers by what the upload started with")
+	}
+	assert.ElementsMatch(t, before, e.keys(t, prefix), "a no uploads nothing")
 }
 
 // TestUploadResume_AutoTierOnAnOldStateInAnotherClass pins #1628's review: a

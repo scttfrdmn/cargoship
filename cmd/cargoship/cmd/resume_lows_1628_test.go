@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -191,6 +192,47 @@ func TestKeptOnResume(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, ExitUsage, ExitCode(err))
 	assert.ErrorContains(t, err, "in no chunk")
+}
+
+// TestSettleResume_AnsweredYes pins the #1684 review: after a "yes" at the
+// prompt, a resume the flags can't make, or that security.require_encryption
+// refuses, says that answering no starts a new upload, as resuming.md says.
+// The encryption refusal didn't. With --resume there is no prompt, and
+// neither says it.
+func TestSettleResume_AnsweredYes(t *testing.T) {
+	const suffix = "Answering no to the prompt starts a new upload instead"
+	none := func(string) bool { return false }
+	plain := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{TransferMode: resume.TransferModeChunked}}
+	asked := resumeAsked{storageClass: "STANDARD", changed: none}
+	required := &config.FileSettings{Path: "/c.yaml", RequireEncryption: true}
+	for _, tc := range []struct {
+		name     string
+		settings *config.FileSettings
+		asked    resumeAsked
+		want     string
+	}{
+		{"security.require_encryption", required, asked, "security.require_encryption"},
+		{"a flag it can't keep", &config.FileSettings{}, resumeAsked{storageClass: "STANDARD", changed: none, directUpload: true},
+			"stores its files in chunks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, answered := range []bool{true, false} {
+				_, err := settleResume(tc.settings, plain, tc.asked, answered)
+				require.Error(t, err)
+				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+				assert.ErrorContains(t, err, tc.want)
+				if answered {
+					assert.ErrorContains(t, err, suffix, "after a yes at the prompt")
+				} else {
+					assert.NotContains(t, err.Error(), suffix, "with --resume, nothing was asked")
+				}
+			}
+		})
+	}
+
+	kept, err := settleResume(&config.FileSettings{}, plain, asked, true)
+	require.NoError(t, err)
+	assert.Equal(t, resume.TransferModeChunked, kept.mode, "what the resume keeps")
 }
 
 // TestResumeStorageClass_AutoTierOnAnOldState pins #1628's review: a state

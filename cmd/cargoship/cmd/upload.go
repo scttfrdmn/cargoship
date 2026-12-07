@@ -502,18 +502,8 @@ Examples:
 						resumeThis = promptForResume(detectedState)
 					}
 					if resumeThis {
-						// #1624 review round 3: security.require_encryption, against
-						// the key the resume takes. First, since only a new upload
-						// can take a key the upload started without.
-						if aerr := requireStartedEncryption(settings, detectedState, "upload",
-							"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); aerr != nil {
-							return aerr
-						}
-						kept, aerr := keptOnResume(detectedState, asked)
+						kept, aerr := settleResume(settings, detectedState, asked, !resumeFlag)
 						if aerr != nil {
-							if !resumeFlag {
-								return fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", aerr)
-							}
 							return aerr
 						}
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
