@@ -47,12 +47,12 @@ context but S3 policy/ACL/BPA/ownership apply to the whole bucket).
 
 Give several URLs and access-check reports on each in turn, once each: a URL
 given twice is checked once, with a warning. With --format json and several
-URLs it writes one JSON array of the reports, in the order given; a bucket it
-can't reach has no report there, and its error is logged on stderr. With one
-URL it writes the one JSON object. Every URL is parsed before any bucket is
-checked. --bucket, --prefix and --kms-key-id apply to each URL: a --prefix
-gives a URL with no prefix its own, and a flag that disagrees with a URL is a
-usage error.
+URLs, even one URL twice, it writes one JSON array of the reports, in the order
+given; a bucket it can't reach has no report there, and its error is logged on
+stderr. With one URL it writes the one JSON object. Every URL is parsed before
+any bucket is checked. --bucket, --prefix and --kms-key-id apply to each URL: a
+--prefix gives a URL with no prefix its own, and a flag that disagrees with a
+URL is a usage error.
 
 Examples:
   # Report on a bucket/prefix
@@ -84,6 +84,10 @@ Exit Codes:
 			if err != nil {
 				return err
 			}
+			// #1792: the JSON shape follows the URLs given, so a script that
+			// passes a list gets an array however many are left once a repeat
+			// is dropped.
+			several := len(args) > 1
 			targets = onceEach(slog.Default(), targets, bucketKey, func(t bucketTarget) string { return t.url })
 			if format != "table" && format != "json" {
 				return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, format)
@@ -117,7 +121,7 @@ Exit Codes:
 				report.Region = cargoconfig.ClientBucketRegion(s3Client, bucket)
 
 				switch {
-				case format == "json" && len(targets) > 1:
+				case format == "json" && several:
 					reports = append(reports, report) // written once all are checked
 				case format == "json":
 					return writeJSONReport(report)
@@ -139,7 +143,7 @@ Exit Codes:
 			})
 			// #1774 review: several reports are one JSON document, an array,
 			// not one object after another.
-			if format == "json" && len(targets) > 1 {
+			if format == "json" && several {
 				if werr := writeJSONReport(reports); werr != nil {
 					if err == nil {
 						return fmt.Errorf("write the access reports: %w", werr)
