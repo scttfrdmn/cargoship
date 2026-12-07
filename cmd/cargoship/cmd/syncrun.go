@@ -1751,11 +1751,16 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			fleetForceSync(p, "to start a new full version that doesn't build on it"))}
 	case !isAccessDenied(err):
 		// #1784: the full version the refusal names keeps the watch path's
-		// excludes and encryption.
+		// excludes and encryption. #1849: none gets past a manifest under the
+		// prefix that can't be read, since every cycle lists them all, so
+		// that refusal names the way that does.
+		way := "Fix the cause, or " + fleetForceSync(p, "to start a new full version")
+		if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) {
+			way = unreadableManifestsWay(u, "cycle of this writer")
+		}
 		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
-				"(the manifest cache stands in only when S3 denies access). Fix the cause, or %s",
-			p.bucket, p.prefix, err, fleetForceSync(p, "to start a new full version"))}
+				"(the manifest cache stands in only when S3 denies access). %s", p.bucket, p.prefix, err, way)}
 	}
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone}

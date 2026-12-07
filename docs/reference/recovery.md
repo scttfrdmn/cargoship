@@ -389,7 +389,16 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   manifest, or a broken chain. Since v0.44.0, `sync` refuses rather than quietly
   re-uploading everything as a new chain
   ([#992](https://github.com/scttfrdmn/cargoship/issues/992)). Fix the access, or
-  run with `--force` for a deliberate full sync.
+  run with `--force` for a deliberate full sync. When the error says `N manifest(s)
+  under … exist but could not be read`, `--force` doesn't get past it: every sync
+  lists the manifests under the prefix and is refused while one can't be read, so
+  the next sync fails the same way. Make each one readable: fix what refuses the
+  read, or put back a readable copy of a damaged one, such as an earlier object
+  version if the bucket keeps them. A manifest that can't be repaired can be
+  removed by hand, which gives up its version; `cargoship delete
+  s3://…/uploads/<id>` then removes the rest of that upload's objects. Since
+  v0.52.0 the error says so, and names no `--force`
+  ([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 - **"source directory … holds no files"** (since v0.51.0,
   [#1450](https://github.com/scttfrdmn/cargoship/issues/1450)). An unmounted
   share, or a container bind mount whose source is missing, looks empty, and with

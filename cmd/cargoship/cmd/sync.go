@@ -1879,10 +1879,31 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)
 	}
+	way := "Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version"
+	if u := (*manifest.UnreadableManifestsError)(nil); errors.As(err, &u) { // #1849
+		way = unreadableManifestsWay(u, "sync to this prefix")
+	}
 	return fmt.Errorf("cannot read the previous sync state under s3://%s/%s: %w. "+
-		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. "+
-		"Fix the access or the damaged manifest, or rerun with --force to upload everything as a new full version",
-		bucket, prefix, err)
+		"Refusing to treat it as a first sync: that would re-upload everything as a new chain and hide the problem. %s",
+		bucket, prefix, err, way)
+}
+
+// unreadableManifestsWay is what a refusal says to do about manifests under
+// a prefix that exist but can't be read (u); every names the runs that list
+// them (#1849). A full version doesn't get past them: `sync --force` goes through once,
+// starting a new dataset, but the next run lists the manifests again and is
+// refused the same way, since an unreadable one may be the newest version.
+// Both sync and a ghostship cycle named that full version. The way is to make
+// each manifest readable, or to remove one that can't be repaired, which
+// gives up its version; `cargoship delete` then finds the rest of that
+// upload's objects by listing (#1563).
+func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
+	return fmt.Sprintf("A full version doesn't get past this: every %s lists the manifests under s3://%s/%s and is "+
+		"refused while one can't be read, since it may be the newest version. Make each one readable: fix what refuses "+
+		"the read, as the error above says, or put back a readable copy of a damaged one, such as an earlier object "+
+		"version if the bucket keeps them. A manifest that can't be repaired can be removed by hand, which gives up its "+
+		"version; `cargoship delete s3://%s/%s<upload-id>` then removes the rest of that upload's objects, found by "+
+		"listing them", every, u.Bucket, u.ListPrefix, u.Bucket, u.ListPrefix)
 }
 
 // syncResultError turns a pipeline run that returned no error but did not succeed

@@ -334,7 +334,20 @@ way past is a new full version, such as `cannot read the previous backup state`,
 the `docker compose exec ghostship cargoship sync --force …` command to run, with each
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
-which backed up the excluded files.
+which backed up the excluded files. If you ran that bare sync, its full version holds
+the files the patterns keep out, and the command now named leaves them out. When they
+are most of the dataset, the deletion guard refuses that full version (`refusing to
+upload a full version of … over the 50% cap`), and names new excludes as a cause: add
+`--max-delete-percent 100` to the command, once.
+
+A manifest under the writer's prefix that can't be read is the exception: since v0.52.0
+the `cannot read the previous backup state` refusal for it names no full version
+([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)). Every cycle lists the
+manifests there and is refused while one can't be read, since it may be the newest
+version, so the full version went through and the next cycle failed the same way. Make
+the manifest readable, or remove one that can't be repaired, which gives up its
+version; `cargoship delete s3://…/uploads/<id>` then removes the rest of that upload's
+objects.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
