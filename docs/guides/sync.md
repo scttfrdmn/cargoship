@@ -304,12 +304,19 @@ cargoship dataset prune s3://my-bucket/backups/ --dataset-id <id> --keep-last 5
 It doesn't yet handle two kinds of dataset, and refuses them rather than risk
 them:
 
-- **Mixed chains.** Each sync decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
-  and chunks from the size of the whole source tree. A dataset that starts small
-  (direct versions) and later grows past the thresholds (chunked versions), or the
-  reverse, mixes the two. `prune` compacts the oldest version it keeps with the
-  versions it builds on, back to its full version, and refuses when those mix
-  the two. Since v0.52.0 that chain is all it checks
+- **Mixed chains.** A full version decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
+  and chunks from the size of the whole source tree, and since v0.52.0 packs
+  into chunks when `--shard-count`, `--shard-strategy` or a
+  `--compression-level` other than `0` is set. Since v0.52.0 an incremental
+  (`sync`, `ghostship run` or `upload --incremental`) keeps its dataset's
+  mode, so a dataset's mode changes only at a full version, but for two
+  exceptions that pack an incremental of a direct dataset into chunks: a file
+  over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
+  direct mode can't use. Before, each sync decided afresh, so a dataset that
+  started small (direct versions) and later grew past the thresholds (chunked
+  versions), or the reverse, mixed the two. `prune` compacts the oldest
+  version it keeps with the versions it builds on, back to its full version,
+  and refuses when those mix the two. Since v0.52.0 that chain is all it checks
   ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
   that starts at a full version compacts nothing, so `prune` deletes the older
   versions whatever their mode, and the refusal names the `--keep-last` that

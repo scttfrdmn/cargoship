@@ -128,6 +128,18 @@ func DisableAutoDirectUpload(cfg *PipelineConfig) {
 	cfg.DirectUploadMaxFiles = -1
 }
 
+// KeepDirectUpload makes cfg's upload store each file as its own object, as
+// the version it builds on does, whatever the automatic thresholds say of the
+// tree now (#1798 review round 1). An incremental keeps its parent's transfer
+// mode, so a dataset's mode changes only at a full version, and a prune of it
+// doesn't meet a mixed chain. As the automatic choice does, it still packs
+// into chunks when a file is over what one PutObject stores, rather than
+// fail. An --encrypt-manifest upload stays chunked (#1037), and
+// RequireChunkedUpload and DisableAutoDirectUpload still win.
+func KeepDirectUpload(cfg *PipelineConfig) {
+	cfg.directKept = true
+}
+
 // PlanDirectUpload reports whether an upload of rootPath with cfg will store
 // each file as its own object (direct mode) rather than pack files into chunks.
 // It is the choice the pipeline makes when it starts, on the same walk of

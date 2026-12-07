@@ -498,6 +498,13 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 		return false
 	}
 
+	// #1798 review round 1: an incremental keeps the transfer mode of the
+	// version it builds on, whatever the thresholds say of the tree now. A
+	// negative file limit is RequireChunkedUpload's or DisableAutoDirectUpload's.
+	if p.config.directKept && !p.config.EncryptManifest && p.config.DirectUploadMaxFiles >= 0 {
+		return true
+	}
+
 	// Calculate average file size in MB
 	avgFileSizeMB := float64(totalSize) / float64(fileCount) / (1024 * 1024)
 
