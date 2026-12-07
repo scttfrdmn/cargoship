@@ -182,7 +182,10 @@ The manifest is checked too, before anything is written. Since v0.51.0:
     name that root and a file outside it. That covers one compacted before
     v0.52.0. A root recorded relative or unclean (`ghostship run ./my-data`
     records `./my-data`) is compared clean, so it holds the files walked under
-    it.
+    it. A Windows writer's root is compared without case, as NTFS and SMB
+    compare names: `C:\Data` and `c:\data` are one root, and its files restore
+    at their places under it, while the names under it keep their case
+    ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)).
   - **`download`.** It refuses to write a file outside the version's source
     root, whether no selector chose the files or one did (`--pattern '*'`
     selects every file). A selection of files under that root only gets the

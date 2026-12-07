@@ -730,9 +730,12 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 //
 // The root is slashed as the path is: a Windows writer's relative root,
 // "data", says nothing of its OS, but `data\sub\y.txt` under it does (#1836).
+// Its case is folded too (pathReading.folds), as the root rule folds it, so
+// a chain merged from versions that spell the root two ways, `C:\Data` and
+// `c:\data`, restores each file at its place under the root (#1826).
 func (se *SelectiveExtractor) relativeEntryPath(entryPath string) string {
 	win := se.windowsSource(entryPath)
-	return RelativeToSource(slashed(win, se.manifest.SourcePath), slashed(win, entryPath))
+	return relativeTo(slashed(win, se.manifest.SourcePath), slashed(win, entryPath), se.reading.folds(entryPath))
 }
 
 // windowsSourcePath reports whether p is an absolute Windows path: a drive

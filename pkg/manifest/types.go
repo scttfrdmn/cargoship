@@ -530,7 +530,7 @@ func (mq *ManifestQuery) matchesPattern(rd pathReading, pattern, p string) bool 
 	if rd.windowsFile(p) {
 		src, entry = strings.ReplaceAll(src, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
 	}
-	rel := filepath.ToSlash(RelativeToSource(src, entry))
+	rel := filepath.ToSlash(relativeTo(src, entry, rd.folds(p))) // #1826
 	slashPattern := filepath.ToSlash(pattern)
 	if ok, err := path.Match(slashPattern, rel); err == nil && ok {
 		return true

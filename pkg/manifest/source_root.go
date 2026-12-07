@@ -3,6 +3,7 @@ package manifest
 import (
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -45,6 +46,11 @@ func OutsideSourceRoot(m *Manifest) OutsideRoot {
 // "data\x.txt" (#1785). Restore judges a path so too (pathReading). So do
 // they of a root spelled as a UNC path (uncRoot). Files are taken for the
 // whole version; SelectionOutsideRoot checks some of a version's files.
+//
+// #1826: such a path is under its root when it is but for the case of the
+// root: NTFS and SMB compare names without case, and GetFullPathName keeps
+// the case the user typed, so `c:\data\x` is under `C:\Data`. The names
+// under the root aren't compared, and a POSIX writer's root keeps its case.
 func FilesOutsideRoot(sourcePath string, files []FileEntry) OutsideRoot {
 	return filesOutside(readingOf(sourcePath, files), files)
 }
@@ -73,7 +79,7 @@ func filesOutside(rd pathReading, files []FileEntry) OutsideRoot {
 		if w {
 			r = winRoot
 		}
-		if underRoot(r, cleanSlash(w, f.Path)) {
+		if p := cleanSlash(w, f.Path); underRoot(r, p) || (w || unc) && underFoldedRoot(r, p) {
 			continue
 		}
 		out.Files++
@@ -176,6 +182,9 @@ type pathReading struct {
 	// windows is whether the version is a Windows writer's as a whole
 	// (readingOf), for a root that says nothing of the writer's OS.
 	windows bool
+	// unc is whether the root is a UNC one (uncRoot), whose case, like a
+	// Windows root's, names no other directory (#1826).
+	unc bool
 }
 
 // readingOf is how the paths of a version whose source root is sourcePath,
@@ -191,7 +200,7 @@ type pathReading struct {
 // `.\data`, holds every path under a directory, so a POSIX writer's paths
 // under it hold "/", and each is judged alone.
 func readingOf(sourcePath string, files []FileEntry) pathReading {
-	r := pathReading{root: sourcePath}
+	r := pathReading{root: sourcePath, unc: uncRoot(sourcePath, files)}
 	if sourcePath != "" && sourcePath != "." {
 		return r
 	}
@@ -221,6 +230,95 @@ func (r pathReading) windowsFile(entryPath string) bool {
 		return r.windows
 	}
 	return windowsRoot(r.root) || windowsPath(entryPath)
+}
+
+// folds reports whether entryPath, a path of the version, is related to
+// the root without the root's case (#1826): it is a Windows writer's
+// (windowsFile), or the root is a UNC one.
+func (r pathReading) folds(entryPath string) bool {
+	return r.unc || r.windowsFile(entryPath)
+}
+
+// windowsVersion reports whether m is a Windows writer's version, whose
+// root's case names no other directory (#1826): its root is a Windows one
+// (windowsRoot) or a UNC one (uncRoot), or a stored path of it is a Windows
+// writer's (pathReading.windowsFile).
+func windowsVersion(m *Manifest) bool {
+	if windowsRoot(m.SourcePath) || uncRoot(m.SourcePath, m.Files) {
+		return true
+	}
+	rd := readingOf(m.SourcePath, m.Files)
+	for i := range m.Files {
+		if f := &m.Files[i]; f.S3Key != "" && rd.windowsFile(f.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+// rootOf is a version's source root as the root rule compares it.
+type rootOf struct {
+	ok  bool   // the version records a root
+	key string // rootKey
+	// win is whether the root is a Windows writer's (windowsVersion), so
+	// that a root the same but for case is the same root (#1826).
+	win bool
+}
+
+// same reports whether r and o are one root: their keys are equal, or equal
+// but for case when either is a Windows writer's. A POSIX root keeps its
+// case: /data and /Data are two directories.
+func (r rootOf) same(o rootOf) bool {
+	return r.key == o.key || (r.win || o.win) && strings.EqualFold(r.key, o.key)
+}
+
+// chainRootsOf returns the root of each version of chain, as MixedSourceRoots
+// and MergeChain compare them. A version's files say whether its root is a
+// UNC one (uncRoot) and a Windows writer's (windowsVersion), and they say it
+// of each version whose root is spelled the same but for case, so that one
+// that records no file, as a deletion-only version, agrees.
+func chainRootsOf(chain []*Manifest) []rootOf {
+	var unc, win []string // distinct keys
+	for _, m := range chain {
+		if m == nil || m.SourcePath == "" {
+			continue
+		}
+		if k := rootKey(m.SourcePath, true); uncRoot(m.SourcePath, m.Files) && !slices.Contains(unc, k) {
+			unc = append(unc, k)
+		}
+	}
+	fold := func(keys []string, k string) bool {
+		return slices.ContainsFunc(keys, func(o string) bool { return strings.EqualFold(o, k) })
+	}
+	roots := make([]rootOf, len(chain))
+	for i, m := range chain {
+		if m == nil || m.SourcePath == "" {
+			continue
+		}
+		u := fold(unc, rootKey(m.SourcePath, true))
+		roots[i] = rootOf{ok: true, key: rootKey(m.SourcePath, u), win: u || windowsVersion(m)}
+		if roots[i].win && !slices.Contains(win, roots[i].key) {
+			win = append(win, roots[i].key)
+		}
+	}
+	for i := range roots {
+		if roots[i].ok && !roots[i].win {
+			roots[i].win = fold(win, roots[i].key)
+		}
+	}
+	return roots
+}
+
+// underFoldedRoot is underRoot with root's case folded (strings.EqualFold),
+// as a Windows volume compares names (#1826): root and p are in cleanSlash
+// form, and only the part of p that is root is compared without case. A
+// root of "." or "/" has no case to fold.
+func underFoldedRoot(root, p string) bool {
+	if root == "." || root == "/" {
+		return false
+	}
+	n := len(root)
+	return len(p) >= n && strings.EqualFold(p[:n], root) && (len(p) == n || p[n] == '/')
 }
 
 // windowsPath reports whether p is spelled as only a Windows writer spells a
