@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,7 +122,7 @@ func TestRunOneSync_ATrackedFileThatIsNowALink(t *testing.T) {
 			assert.True(t, res.NoChanges, "a link in place of a tracked file is no change")
 			assert.Empty(t, res.Delta.Deleted)
 			assert.Contains(t, res.ParentWarning, `b.txt"`, "the heartbeat names the path")
-			assert.Contains(t, res.ParentWarning, "the previous version's copy of each stands")
+			assert.Contains(t, res.ParentWarning, "the previous version's stored copies stand")
 			assert.Len(t, deletionTestVersions(t, e, p.prefix), 1)
 
 			touchFile(t, src, "a.txt", "cargoship-test 1864 a, v2\n", time.Now().Add(-time.Hour))
@@ -133,6 +134,85 @@ func TestRunOneSync_ATrackedFileThatIsNowALink(t *testing.T) {
 			assert.Empty(t, vs[1].DeletedPaths, "no deletion recorded at the link's path")
 			assert.Equal(t, []string{"a.txt", "b.txt"}, effectivePaths(t, e, p.prefix, vs[1]))
 			assert.Contains(t, res.ParentWarning, `b.txt"`)
+		})
+	}
+}
+
+// dirInPlace1864 moves the directory rel under src out of the tree, and puts
+// a symbolic link to it in its place.
+func dirInPlace1864(t *testing.T, src, rel string) {
+	t.Helper()
+	moved := filepath.Join(t.TempDir(), "moved")
+	require.NoError(t, os.Rename(filepath.Join(src, rel), moved))
+	require.NoError(t, os.Symlink(moved, filepath.Join(src, rel)))
+}
+
+// TestSync_ATrackedDirectoryThatIsNowALink pins the #1864 review's I1. A
+// directory the previous version holds files under that is replaced by a
+// symbolic link (or, on Windows, a junction) isn't walked, so with
+// --track-deletes sync recorded every file under it deleted, and the latest
+// version no longer restored them: the scan records only the directory's
+// path, and the delta matched the files' own. Their copies stand now, and the
+// warning names the directory once, with how many files are under it.
+func TestSync_ATrackedDirectoryThatIsNowALink(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "dir-link-1864"
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1864 a\n", "z.txt": "cargoship-test 1864 z\n",
+		"d/x.txt": "cargoship-test 1864 x\n", "d/y.txt": "cargoship-test 1864 y\n"})
+	stderr, err := syncStreams1864(t, e, src, prefix, "--track-deletes")
+	require.NoError(t, err, stderr)
+
+	dirInPlace1864(t, src, "d")
+	touchFile(t, src, "a.txt", "cargoship-test 1864 a, v2\n", time.Now().Add(-time.Hour))
+	stderr, err = syncStreams1864(t, e, src, prefix, "--track-deletes")
+	require.NoError(t, err, stderr)
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 2)
+	assert.Empty(t, vs[1].DeletedPaths, "nothing under the link is recorded deleted")
+	assert.Equal(t, []string{"a.txt", "d/x.txt", "d/y.txt", "z.txt"}, syncedPaths(t, e, prefix, vs[1]),
+		"the latest version still restores the files under d")
+	assert.Equal(t, 1, strings.Count(stderr, `d" is now a symbolic link: nothing under it is stored; the previous `+
+		`version's copies of the 2 files under it stand`), "the directory is named once: %s", stderr)
+	assert.NotContains(t, stderr, "x.txt", "not once per file")
+}
+
+// TestRunOneSync_ATrackedDirectoryThatIsNowALink is the review's I1 for a
+// ghostship cycle with track_deletes, whether it reads its versions from S3
+// or diffs against its manifest cache. It recorded every file under the
+// directory deleted, and its heartbeat warning was empty. It names the
+// directory once now, with its files.
+func TestRunOneSync_ATrackedDirectoryThatIsNowALink(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, source string
+		client       func(*uploadEmulator) *s3.Client
+	}{
+		{"a cycle that reads S3", deltaSourceS3, func(e *uploadEmulator) *s3.Client { return e.s3 }},
+		{"a cycle on its manifest cache", deltaSourceCache,
+			func(e *uploadEmulator) *s3.Client { return fleetRoleS3(e.s3, "writers/w1", nil) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1864 a\n",
+				"z.txt": "cargoship-test 1864 z\n", "d/x.txt": "cargoship-test 1864 x\n", "d/y.txt": "cargoship-test 1864 y\n"})
+			p := fleetCycleParams(t, e, src, tc.client(e))
+			p.trackDeletes = true
+			_, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+
+			dirInPlace1864(t, src, "d")
+			touchFile(t, src, "a.txt", "cargoship-test 1864 a, v2\n", time.Now().Add(-time.Hour))
+			res, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			assert.Equal(t, tc.source, res.DeltaSource)
+			require.NotNil(t, res.Result)
+			assert.Empty(t, res.Delta.Deleted)
+			vs := deletionTestVersions(t, e, p.prefix)
+			require.Len(t, vs, 2)
+			assert.Empty(t, vs[1].DeletedPaths)
+			assert.Equal(t, []string{"a.txt", "d/x.txt", "d/y.txt", "z.txt"}, syncedPaths(t, e, p.prefix, vs[1]))
+			assert.Contains(t, res.ParentWarning, `d" (2 files)`, "the heartbeat names the directory, with its files")
+			assert.NotContains(t, res.ParentWarning, "x.txt")
 		})
 	}
 }

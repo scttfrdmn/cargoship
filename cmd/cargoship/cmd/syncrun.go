@@ -300,9 +300,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 	}
 	// #1864: the agent names no skipped entry, so the heartbeat says which
-	// files of the version this cycle builds on are now links or special
-	// files, whose copies stand. A full version, above, builds on none.
-	parentWarning = joinWarnings(parentWarning, notRegularWarning(delta.NotRegular))
+	// paths where the version this cycle builds on holds files are now links
+	// or special files, whose copies stand, each once. A full version, above,
+	// builds on none.
+	parentWarning = joinWarnings(parentWarning, notRegularWarning(tree, delta.NotRegular))
 	// #1639 round 4: the anchor rises before the version is written, so an
 	// agent that dies after writing it doesn't lose the rise.
 	if !p.dryRun {

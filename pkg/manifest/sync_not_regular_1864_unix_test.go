@@ -60,17 +60,14 @@ func TestComputeDelta_ATrackedFileThatIsNowNotRegular(t *testing.T) {
 			}
 			assert.Empty(t, delta.New, "a new link is no change")
 			assert.Empty(t, delta.Modified)
-			require.Len(t, delta.NotRegular, 2)
-			b, c := delta.NotRegular[0], delta.NotRegular[1]
-			assert.Equal(t, filepath.Join(root, "b.txt"), b.Path)
-			assert.Equal(t, fs.ModeSymlink, b.Type)
-			assert.Equal(t, "uploads/v1/b.txt", b.Previous.S3Key, "the copy that stands")
-			assert.Equal(t, filepath.Join(root, "c.txt"), c.Path)
-			assert.Equal(t, fs.ModeNamedPipe, c.Type)
+			assert.Equal(t, []NotRegularPath{{At: "b.txt", Type: fs.ModeSymlink, Files: 1},
+				{At: "c.txt", Type: fs.ModeNamedPipe, Files: 1}}, delta.NotRegular)
+			b, c := tree.Abs("b.txt"), tree.Abs("c.txt")
+			assert.Equal(t, filepath.Join(root, "b.txt"), b)
 			assert.Equal(t, fmt.Sprintf("⚠️  %q is now a symbolic link: not stored; the previous version's copy stands\n",
-				b.Path), b.Note(), "as upload --incremental words it (#1818)")
+				b), delta.NotRegular[0].Note(b), "as upload --incremental words it (#1818)")
 			assert.Equal(t, fmt.Sprintf("⚠️  %q is now not a regular file (%s): not stored; the previous version's "+
-				"copy stands\n", c.Path, fs.ModeNamedPipe), c.Note())
+				"copy stands\n", c, fs.ModeNamedPipe), delta.NotRegular[1].Note(c))
 		})
 	}
 
@@ -98,10 +95,11 @@ func TestScanLocalTree_RecordsEverySkippedPath(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, tree.Skipped, MaxNamedSkipped)
 	require.Len(t, tree.SkippedPaths, n)
-	e, ok := tree.SkippedPaths["sub/l24"]
+	mode, ok := tree.SkippedPaths["sub/l24"]
 	require.True(t, ok, "keyed by the slash-separated path under the root")
-	assert.Equal(t, filepath.Join(root, "sub", "l24"), e.Path)
-	assert.Equal(t, fs.ModeSymlink, e.Type)
+	assert.Equal(t, fs.ModeSymlink, mode)
+	assert.Equal(t, filepath.Join(root, "sub", "l24"), tree.Abs("sub/l24"), "as the walk found it")
+	assert.Equal(t, tree.Skipped[0].Path, tree.Abs("sub/l00"))
 
 	link := filepath.Join(t.TempDir(), "root")
 	require.NoError(t, os.Symlink(root, link))

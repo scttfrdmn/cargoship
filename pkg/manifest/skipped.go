@@ -3,6 +3,7 @@ package manifest
 import (
 	"fmt"
 	"io/fs"
+	"path/filepath"
 	"strings"
 )
 
@@ -44,16 +45,25 @@ type LocalTree struct {
 	// NonRegular counts the FIFOs, sockets and device nodes the scan skipped
 	// (#693).
 	NonRegular int64
-	// SkippedPaths holds every entry under the root the scan skipped, past
-	// the MaxNamedSkipped that Skipped names, by its path relative to the
-	// root in slash form (#1864). Pass it to ComputeDelta as
-	// SyncOptions.SkippedPaths, so a file the previous version records that
-	// is now a link or a special file isn't taken for a deleted one.
-	SkippedPaths map[string]SkippedEntry
+	// SkippedPaths holds the type bits of every entry under the root the
+	// scan skipped, past the MaxNamedSkipped that Skipped names, by its path
+	// relative to the root in slash form (#1864). Pass it to ComputeDelta as
+	// SyncOptions.SkippedPaths, so a file the previous version records at or
+	// under a path that is now a link or a special file isn't taken for a
+	// deleted one. Abs gives an entry's absolute path.
+	SkippedPaths map[string]fs.FileMode
+	// Root is the absolute source root the scan walked.
+	Root string
 
 	// rootTarget is where the source root points when it is a symbolic link
 	// the scan skipped (#1359).
 	rootTarget string
+}
+
+// Abs returns the absolute path of rel, a path under the scanned root in
+// slash form, as a SkippedPaths key or a NotRegularPath's At is.
+func (t *LocalTree) Abs(rel string) string {
+	return filepath.Join(t.Root, filepath.FromSlash(rel))
 }
 
 // skip records an entry the scan left out.
@@ -68,40 +78,70 @@ func (t *LocalTree) skip(path string, mode fs.FileMode) {
 	}
 }
 
-// skipUnder records an entry under the root the scan left out, at rel, its
-// path relative to the root.
+// skipUnder records an entry under the root the scan left out, at path, and
+// at rel, its path relative to the root.
 func (t *LocalTree) skipUnder(path, rel string, mode fs.FileMode) {
 	t.skip(path, mode)
 	if t.SkippedPaths == nil {
-		t.SkippedPaths = make(map[string]SkippedEntry)
+		t.SkippedPaths = make(map[string]fs.FileMode)
 	}
-	t.SkippedPaths[deltaKey(rel)] = SkippedEntry{Path: path, Type: mode.Type()}
+	t.SkippedPaths[deltaKey(rel)] = mode.Type()
 }
 
-// NotRegularFile is a file the previous version records at a path the scan
-// now finds as a symbolic link, a FIFO, a socket or a device node (#1864).
-// It isn't stored, since an upload stores regular files only and never
-// follows a link, so a version records nothing at the path, and the
-// previous version's copy stands, as `upload --incremental` keeps it
-// (#1818). It isn't recorded deleted, with delete tracking or without.
-type NotRegularFile struct {
-	// SkippedEntry is what the scan found at the path: its Path, the
-	// absolute path the walk found, and its Type.
-	SkippedEntry
-	// Previous is the previous version's file at the path, whose copy
-	// stands.
-	Previous FileEntry
+// NotRegularPath is a path the scan now finds as a symbolic link, a FIFO, a
+// socket or a device node (a Windows junction is fs.ModeIrregular) where the
+// previous version records a file, or under which it records files, as at a
+// directory that is now a link (#1864). Nothing at or under the path is
+// stored, since an upload stores regular files only and never follows a
+// link, so a version records nothing there, and the previous version's
+// copies stand, as `upload --incremental` keeps them (#1818). None of them is
+// recorded deleted, with delete tracking or without.
+type NotRegularPath struct {
+	// At is the path relative to the source root, in slash form: the entry
+	// the scan skipped. LocalTree.Abs gives its absolute path.
+	At string
+	// Type is the entry's type bits.
+	Type fs.FileMode
+	// Dir is true when the previous version's files are under At, which was
+	// a directory, rather than at it.
+	Dir bool
+	// Files counts the previous version's files at or under At.
+	Files int
+	// Unstored counts those of them the previous version never stored a copy
+	// of (#902), which no copy of stands.
+	Unstored int
 }
 
-// Note is the line a run prints about f. It is the one line for such a
-// path: sync's (#1864), and `upload --incremental`'s, whose
-// pipeline.NotRegularEntry.Note returns it for a tracked entry (#1818).
-func (f NotRegularFile) Note() string {
+// Note is the line a run prints about p, found at path. It is the one line
+// for such a path: sync's and ghostship run's (#1864), and `upload
+// --incremental`'s, whose pipeline.NotRegularEntry.Note returns it for a
+// tracked entry (#1818).
+func (p NotRegularPath) Note(path string) string {
 	kind := "a symbolic link"
-	if f.Type&fs.ModeSymlink == 0 {
-		kind = fmt.Sprintf("not a regular file (%s)", f.Type)
+	if p.Type&fs.ModeSymlink == 0 {
+		kind = fmt.Sprintf("not a regular file (%s)", p.Type)
 	}
-	return fmt.Sprintf("⚠️  %q is now %s: not stored; the previous version's copy stands\n", f.Path, kind)
+	stored := p.Files - p.Unstored
+	var what string
+	switch {
+	case !p.Dir && stored > 0:
+		what = "not stored; the previous version's copy stands"
+	case !p.Dir:
+		what = "not stored, and the previous version never stored a copy of it either"
+	case stored == p.Files && p.Files == 1:
+		what = "nothing under it is stored; the previous version's copy of the file under it stands"
+	case stored == p.Files:
+		what = fmt.Sprintf("nothing under it is stored; the previous version's copies of the %d files under it stand", p.Files)
+	case stored == 0 && p.Files == 1:
+		what = "nothing under it is stored, and the previous version never stored a copy of the file under it either"
+	case stored == 0:
+		what = fmt.Sprintf("nothing under it is stored, and the previous version never stored a copy of the %d files "+
+			"under it either", p.Files)
+	default:
+		what = fmt.Sprintf("nothing under it is stored; the previous version's copies of %d of the %d files under it "+
+			"stand, and it never stored a copy of the rest", stored, p.Files)
+	}
+	return fmt.Sprintf("⚠️  %q is now %s: %s\n", path, kind, what)
 }
 
 // NothingToUpload returns a *NothingToUploadError when the scan found entries

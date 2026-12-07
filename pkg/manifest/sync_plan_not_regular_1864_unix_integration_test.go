@@ -5,6 +5,7 @@ package manifest
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -46,6 +47,6 @@ func TestPrepareSyncPlan_ATrackedFileThatIsNowALink(t *testing.T) {
 	require.NotNil(t, plan.PreviousManifest, "the plan builds on the uploaded version")
 	assert.Empty(t, plan.Delta.Deleted, "a link in place of a tracked file is no deletion")
 	require.Len(t, plan.Delta.NotRegular, 1)
-	assert.Equal(t, filepath.Join(root, "b.txt"), plan.Delta.NotRegular[0].Path)
+	assert.Equal(t, NotRegularPath{At: "b.txt", Type: fs.ModeSymlink, Files: 1}, plan.Delta.NotRegular[0])
 	assert.Nil(t, opts.SkippedPaths, "the caller's options are left as they were")
 }

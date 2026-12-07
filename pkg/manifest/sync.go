@@ -38,14 +38,16 @@ type DeltaResult struct {
 	Modified []FileInfo // Files that changed (size or mtime)
 	Deleted  []string   // Files in manifest but not in local filesystem
 	Same     []FileInfo // Files that haven't changed
-	// NotRegular are the previous manifest's files at a path the scan now
-	// finds as a symbolic link or a special file (SyncOptions.SkippedPaths),
-	// sorted by path (#1864). They are no change: a version records nothing
-	// at the path, so the previous version's copy stands, as `upload
-	// --incremental` keeps it (#1818). `sync --track-deletes` recorded them
+	// NotRegular are the paths the scan now finds as a symbolic link or a
+	// special file (SyncOptions.SkippedPaths) where the previous manifest
+	// records a file, or under which it records files, as at a directory
+	// that is now a link, sorted by path (#1864). One stands for all the
+	// files at or under it. They are no change: a version records nothing
+	// there, so the previous version's copies stand, as `upload
+	// --incremental` keeps them (#1818). `sync --track-deletes` recorded them
 	// deleted, so the dataset no longer restored them, while upload kept
-	// them. A caller warns of each (NotRegularFile.Note).
-	NotRegular []NotRegularFile
+	// them. A caller warns of each path once (NotRegularPath.Note).
+	NotRegular []NotRegularPath
 }
 
 // SyncOptions configures delta detection behavior (Issue #148)
@@ -67,10 +69,10 @@ type SyncOptions struct {
 
 	// SkippedPaths are the entries the scan skipped for not being regular
 	// files, as LocalTree.SkippedPaths holds them (#1864). A previous file at
-	// one of their paths is reported in DeltaResult.NotRegular, and never as
-	// deleted. nil, as from a caller with only a file list, judges no path
-	// that way: such a file is deleted, as before.
-	SkippedPaths map[string]SkippedEntry
+	// one of their paths, or under one, is reported in DeltaResult.NotRegular,
+	// and never as deleted. nil, as from a caller with only a file list,
+	// judges no path that way: such a file is deleted, as before.
+	SkippedPaths map[string]fs.FileMode
 }
 
 // RelativeToSource returns entryPath relative to sourcePath when it sits under it,
@@ -179,15 +181,34 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 
 	// #1864: a previous file whose path is now a link or a special file isn't
 	// stored, and its copy stands, as upload keeps it (#1818), so it is no
-	// deletion. With delete tracking or without, it is reported, so a caller
+	// deletion. Nor is one under such a path, as under a directory that is
+	// now a link or a Windows junction, which the scan doesn't walk into. With
+	// delete tracking or without, each path is reported once, so a caller
 	// warns of it.
-	for key, file := range manifestFiles {
-		if entry, ok := opts.SkippedPaths[key]; ok {
-			result.NotRegular = append(result.NotRegular, NotRegularFile{SkippedEntry: entry, Previous: file})
+	if len(opts.SkippedPaths) > 0 {
+		kept := make(map[string]*NotRegularPath)
+		for key, file := range manifestFiles {
+			at, mode, ok := skippedAtOrAbove(opts.SkippedPaths, key)
+			if !ok {
+				continue
+			}
+			p := kept[at]
+			if p == nil {
+				p = &NotRegularPath{At: at, Type: mode}
+				kept[at] = p
+			}
+			p.Dir = p.Dir || at != key
+			p.Files++
+			if file.S3Key == "" {
+				p.Unstored++
+			}
 			delete(manifestFiles, key)
 		}
+		for _, p := range kept {
+			result.NotRegular = append(result.NotRegular, *p)
+		}
+		sort.Slice(result.NotRegular, func(i, j int) bool { return result.NotRegular[i].At < result.NotRegular[j].At })
 	}
-	sort.Slice(result.NotRegular, func(i, j int) bool { return result.NotRegular[i].Path < result.NotRegular[j].Path })
 
 	// Track deleted files if requested
 	if opts.TrackDeletes {
@@ -209,6 +230,18 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 // which is what the pipeline's include filter compares against.
 func deltaKey(p string) string {
 	return filepath.ToSlash(p)
+}
+
+// skippedAtOrAbove finds key, a previous file's delta key, or the nearest
+// directory above it in skipped, and returns that path and its type bits
+// (#1864).
+func skippedAtOrAbove(skipped map[string]fs.FileMode, key string) (string, fs.FileMode, bool) {
+	for p := key; p != "." && p != "/" && p != ""; p = path.Dir(p) {
+		if mode, ok := skipped[p]; ok {
+			return p, mode, true
+		}
+	}
+	return "", 0, false
 }
 
 // hasChanged determines if a local file has changed compared to manifest entry
@@ -309,6 +342,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute path: %w", err)
 	}
+	tree.Root = absRoot
 
 	// #705: paths the walk could not read. Collected rather than returned immediately so
 	// the error names the full extent of the problem instead of whichever path happened

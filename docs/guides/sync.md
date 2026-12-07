@@ -229,21 +229,30 @@ A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
 only and never follows a link, so the new version records nothing at that path,
 and the previous version's copy stands, as it does for an incremental upload
-(see [Uploading](/guides/uploading#incremental-sync)). Sync names each such file
-on stderr, with or without `--track-deletes`:
+(see [Uploading](/guides/uploading#incremental-sync)). The same goes for the
+files under a directory that is now a symbolic link, or on Windows a junction:
+sync doesn't walk into it, and the previous version's copies of the files under
+it stand. Sync names each such path once on stderr, with or without
+`--track-deletes`:
 
 ```text
 ⚠️  "/data/project/b.txt" is now a symbolic link: not stored; the previous version's copy stands
+⚠️  "/data/project/runs" is now a symbolic link: nothing under it is stored; the previous version's copies of the 412 files under it stand
 ```
 
-With nothing else changed, the run is "No changes". A `ghostship run` cycle puts
-the paths in its heartbeat warning. To drop the file from the dataset, remove
-the link as well: with `--track-deletes`, a path that holds nothing is recorded
-deleted. Before v0.52.0
+A file the previous version records but never stored, as a failed run's
+manifest could before v0.42.0
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)), has no copy that
+stands, and the line says so instead. With nothing else changed, the run is "No
+changes". A `ghostship run`
+cycle puts the paths in its heartbeat warning, with the number of files under
+a directory. To drop the files from the dataset, remove the link as well: with
+`--track-deletes`, a path that holds nothing is recorded deleted. Before v0.52.0
 ([#1864](https://github.com/scttfrdmn/cargoship/issues/1864)), `--track-deletes`
-recorded such a file deleted, so the latest version no longer restored it and a
-later `dataset prune` could delete its data, while an additive sync kept it and
-said only `Skipping "…": symbolic link (not followed)`.
+recorded such a file deleted, and every file under such a directory, so the
+latest version no longer restored them and a later `dataset prune` could delete
+their data, while an additive sync kept them and said only `Skipping "…":
+symbolic link (not followed)`.
 
 Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
