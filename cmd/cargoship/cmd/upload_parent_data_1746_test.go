@@ -119,7 +119,7 @@ func TestCheckIncrementalParentData_JudgesTheStoredManifest(t *testing.T) {
 		ran := strings.Index(msg, "If you ran `cargoship delete` of upload "+parent+" and it was interrupted, finish it "+
 			"with `cargoship delete s3://b/p/uploads/"+parent+"`.")
 		require.GreaterOrEqual(t, ran, 0, "the delete is one the user ran")
-		assert.Greater(t, strings.Index(msg, "cargoship delete s3://"), ran, "no delete before it")
+		assert.Equal(t, 1, strings.Count(msg, "cargoship delete s3://"), "no other delete")
 		assert.Contains(t, msg[ran:], "Don't run it otherwise: the version may be healthy, and only rebalanced since "+
 			"this file was saved")
 		assert.Equal(t, ExitError, ExitCode(err))

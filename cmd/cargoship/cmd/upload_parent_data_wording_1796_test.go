@@ -112,8 +112,9 @@ func TestRewriteLostWarning_AnAncestorsDelete(t *testing.T) {
 			", and names them.",
 		"They chain through its objects that are gone, so they may not fully restore now, and this cycle's full " +
 			"version doesn't build on them.",
-		"Check them (`cargoship verify --deep`, or restore one), then delete those you don't need, in the order the " +
-			"refusal names them, before upload " + x + ".",
+		"Check them (`cargoship verify --deep`, or restore one), then delete those you don't need, the furthest " +
+			"down the chain first (a delete refuses one another version builds on, and names it), and upload " + x +
+			" last.",
 		"Pass " + consequence,
 	} {
 		assert.Contains(t, ancestor, s)

@@ -1123,7 +1123,8 @@ func missingObjects(stored map[string]string, keys []string) []string {
 // version is an ancestor, not the version the cycle built on (ancestor),
 // versions build on it, and a delete of it is refused, naming them, so the
 // warning says what to do about them, and gives --allow-dependents only with
-// what it does.
+// what it does. It says to delete them the furthest down the chain first,
+// not in the refusal's order, which is by upload ID (#1802 review round 2).
 func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string, ancestor bool) string {
 	lost := &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID}
 	then := sentence(lost.ifInterrupted())
@@ -1131,9 +1132,10 @@ func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string,
 		then = fmt.Sprintf("If a delete of upload %[1]s was interrupted, `cargoship delete %[2]s` refuses while "+
 			"versions build on upload %[1]s, and names them. They chain through its objects that are gone, so they "+
 			"may not fully restore now, and this cycle's full version doesn't build on them. Check them (`cargoship "+
-			"verify --deep`, or restore one), then delete those you don't need, in the order the refusal names "+
-			"them, before upload %[1]s. Pass --allow-dependents only once you accept that it makes each upload its "+
-			"refusal names unrestorable", r.UploadID, lost.url())
+			"verify --deep`, or restore one), then delete those you don't need, the furthest down the chain first "+
+			"(a delete refuses one another version builds on, and names it), and upload %[1]s last. Pass "+
+			"--allow-dependents only once you accept that it makes each upload its refusal names unrestorable",
+			r.UploadID, lost.url())
 	}
 	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
 		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+

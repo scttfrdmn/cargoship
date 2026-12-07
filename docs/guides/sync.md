@@ -679,9 +679,10 @@ anything but a regular file of up to 16 MiB is a record that can't be read.
 
 A version stays in the record only while the dataset reads files from under its
 `uploads/<id>/`. Once newer versions replace, or record deleted, every file it
-held, with or without a `cargoship dataset prune` since, the dataset reads nothing from there,
-and the cycle drops it from the record without a warning, and without checking
-its objects, which are no longer the dataset's and which a prune removes.
+held, with or without a `cargoship dataset prune` since, the dataset reads
+nothing from there, and the cycle drops it from the record without a warning,
+and without checking its objects, which are no longer the dataset's and which
+a prune that drops it removes.
 
 When the dataset still reads files from under a version whose manifest is gone,
 as after a prune that compacts the version after it, the record also keeps how
