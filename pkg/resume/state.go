@@ -295,6 +295,103 @@ func ListStates() ([]*UploadState, error) {
 	return states, nil
 }
 
+// StateSummary is what ListStateSummaries decodes of a saved state: where
+// the upload goes, whose cycle it is, and when it was last saved.
+type StateSummary struct {
+	UploadID  string    `json:"upload_id"`
+	StartTime time.Time `json:"start_time"`
+	LastSave  time.Time `json:"last_save_time"`
+	SourceDir string    `json:"source_dir"`
+	Bucket    string    `json:"bucket"`
+	Prefix    string    `json:"prefix"`
+	Completed bool      `json:"completed,omitempty"`
+	// Cycle and WriterID are UploadSettings', empty in a state saved
+	// without them.
+	Cycle    string `json:"-"`
+	WriterID string `json:"-"`
+}
+
+// SkippedState is a state file ListStateSummaries skipped: one it couldn't
+// read (#1906).
+type SkippedState struct {
+	UploadID string
+	Err      error
+}
+
+// String says what was skipped, as a warning line, without the newline.
+func (s SkippedState) String() string {
+	return fmt.Sprintf("the local resume state of upload %s can't be read, so it is skipped: %v", s.UploadID, s.Err)
+}
+
+// ListStateSummaries is ListStates of each state's summary, newest first, and
+// the state files it skipped, which it couldn't read, for the caller to
+// report (#1906). It decodes only the summary's fields, so a state's file
+// list, which may hold millions of names, isn't built (#1924 review round 2):
+// a ghostship agent lists the states every cycle, beside a pile saved before
+// v0.52.0. A state removed while it lists them, as by a resume that finished,
+// is neither listed nor skipped.
+func ListStateSummaries() ([]StateSummary, []SkippedState, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read state directory: %w", err)
+	}
+	var out []StateSummary
+	var skipped []SkippedState
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasSuffix(name, StateTempExtension) || !strings.HasSuffix(name, StateFileExtension) {
+			continue
+		}
+		uploadID := strings.TrimSuffix(name, StateFileExtension)
+		s, err := loadStateSummary(stateDir, uploadID)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			skipped = append(skipped, SkippedState{UploadID: uploadID, Err: err})
+		default:
+			out = append(out, s)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StartTime.After(out[j].StartTime) })
+	return out, skipped, nil
+}
+
+// loadStateSummary is LoadState of uploadID's summary, in stateDir.
+func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
+	path, err := statePath(stateDir, uploadID)
+	if err != nil {
+		return StateSummary{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to read state file: %w", err)
+	}
+	var s struct {
+		StateSummary
+		Settings *struct {
+			Cycle    string `json:"cycle,omitempty"`
+			WriterID string `json:"writer_id,omitempty"`
+		} `json:"settings,omitempty"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return StateSummary{}, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if s.UploadID != uploadID {
+		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
+	}
+	if s.Settings != nil {
+		s.Cycle, s.WriterID = s.Settings.Cycle, s.Settings.WriterID
+	}
+	return s.StateSummary, nil
+}
+
 // DeleteState removes a state file from disk
 func DeleteState(uploadID string) error {
 	if uploadID == "" {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -49,8 +50,9 @@ host (HOST), the start of the instance id its agent draws each time it starts
 (INSTANCE; --json has the whole instance_id), the cargoship version it runs
 (VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
 without a versioned config), how long ago it last checked in (AGE), whether it
-is healthy (HEALTHY), how many sources it backs up (SOURCES), and how many
-unfinished uploads its failed cycles left (UNFINISHED, below). Upgrade an
+is healthy (HEALTHY), how many sources it backs up (SOURCES), how many
+unfinished uploads its failed cycles left (UNFINISHED, below), and how many
+resume states of failed cycles it holds (HELD, below). Upgrade an
 agent whose VERSION is behind before re-signing its config with a newer
 release. An INSTANCE that changes between runs is a restart; one that flips
 between two values is two agents running as one writer (see 'fleet monitor').
@@ -70,14 +72,17 @@ ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
 "stored_at" is when S3 stored the heartbeat.
 
 A cycle that fails keeps what it stored, since a writer can't delete, and its
-local resume state. The agent never resumes it. Once a later cycle of the same
-watch path completes, or once more than 3 have failed in a row, the agent
-removes the older states, and their uploads are UNFINISHED: each has no final
-manifest, and its objects stay billed until 'cargoship delete
-s3://BUCKET/PREFIX/uploads/<id>' removes them. In --json,
-"unfinished_upload_count" counts them, and "unfinished_uploads" names the
-newest 100. The agent stops reporting one once nothing is left under it, at
-its first cycle and daily after (#1907). An agent before v0.52.0 reports 0.
+local resume state, which HELD counts: 'cargoship resume' can finish it. The
+agent never resumes it. Once a later cycle of the same watch path completes,
+or once more than 3 have failed in a row, the agent removes the older states,
+but not one saved in the last 15m, as a resume that is running saves it, and
+their uploads are UNFINISHED: each has no final manifest, and its objects stay
+billed until 'cargoship delete s3://BUCKET/PREFIX/uploads/<id>' removes them.
+In --json, "failed_cycle_states" is HELD, "unfinished_upload_count" counts the
+UNFINISHED, and "unfinished_uploads" names the newest 100. The agent stops
+reporting an upload once nothing is left under it, or it has a final manifest,
+checking 25 at its first cycle and daily after (#1907). An agent before
+v0.52.0 reports neither, shown as "-".
 
 S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
@@ -662,22 +667,32 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tLAST ERROR")
+	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tHELD\tLAST ERROR")
 	for _, st := range statuses {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
 			orDash(st.WriterID), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources),
-			st.Unfinished(), orDash(writerLastError(st)))
+			countLabel(st.Unfinished()), countLabel(st.HeldStates()), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
-	// version, config, age, sources or unfinished uploads.
+	// version, config, age, sources, unfinished uploads or held states.
 	for _, s := range silent {
-		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)
 	}
 	return nil
+}
+
+// countLabel renders a count a heartbeat may not report, for the UNFINISHED
+// and HELD columns: a dash for an agent that doesn't report it, as one
+// before v0.52.0, rather than a 0 it never said (#1924 review round 2).
+func countLabel(n int, reported bool) string {
+	if !reported {
+		return "-"
+	}
+	return strconv.Itoa(n)
 }
 
 // configVersionLabel renders a heartbeat's config_version for the CONFIG

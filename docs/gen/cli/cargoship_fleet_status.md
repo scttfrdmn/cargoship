@@ -9,8 +9,9 @@ host (HOST), the start of the instance id its agent draws each time it starts
 (INSTANCE; --json has the whole instance_id), the cargoship version it runs
 (VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
 without a versioned config), how long ago it last checked in (AGE), whether it
-is healthy (HEALTHY), how many sources it backs up (SOURCES), and how many
-unfinished uploads its failed cycles left (UNFINISHED, below). Upgrade an
+is healthy (HEALTHY), how many sources it backs up (SOURCES), how many
+unfinished uploads its failed cycles left (UNFINISHED, below), and how many
+resume states of failed cycles it holds (HELD, below). Upgrade an
 agent whose VERSION is behind before re-signing its config with a newer
 release. An INSTANCE that changes between runs is a restart; one that flips
 between two values is two agents running as one writer (see 'fleet monitor').
@@ -30,14 +31,17 @@ ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
 "stored_at" is when S3 stored the heartbeat.
 
 A cycle that fails keeps what it stored, since a writer can't delete, and its
-local resume state. The agent never resumes it. Once a later cycle of the same
-watch path completes, or once more than 3 have failed in a row, the agent
-removes the older states, and their uploads are UNFINISHED: each has no final
-manifest, and its objects stay billed until 'cargoship delete
-s3://BUCKET/PREFIX/uploads/&lt;id&gt;' removes them. In --json,
-"unfinished_upload_count" counts them, and "unfinished_uploads" names the
-newest 100. The agent stops reporting one once nothing is left under it, at
-its first cycle and daily after (#1907). An agent before v0.52.0 reports 0.
+local resume state, which HELD counts: 'cargoship resume' can finish it. The
+agent never resumes it. Once a later cycle of the same watch path completes,
+or once more than 3 have failed in a row, the agent removes the older states,
+but not one saved in the last 15m, as a resume that is running saves it, and
+their uploads are UNFINISHED: each has no final manifest, and its objects stay
+billed until 'cargoship delete s3://BUCKET/PREFIX/uploads/&lt;id&gt;' removes them.
+In --json, "failed_cycle_states" is HELD, "unfinished_upload_count" counts the
+UNFINISHED, and "unfinished_uploads" names the newest 100. The agent stops
+reporting an upload once nothing is left under it, or it has a final manifest,
+checking 25 at its first cycle and daily after (#1907). An agent before
+v0.52.0 reports neither, shown as "-".
 
 S3_URL is the prefix the agents' writers/&lt;id&gt;/ prefixes are under, not a
 writers/&lt;id&gt;/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR

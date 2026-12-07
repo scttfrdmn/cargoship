@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -102,45 +102,93 @@ func (a *retireAgent1907) cycle(t *testing.T, endpoint string) error {
 }
 
 // failedCycle runs a cycle that stores its first chunk and fails, and
-// returns its upload.
+// returns its upload. Its state is then aged past retireQuietPeriod, as one
+// a cycle left a while ago (ageStates1924).
 func (a *retireAgent1907) failedCycle(t *testing.T) string {
 	t.Helper()
 	f := &failAfterFirstChunk{next: http.DefaultTransport}
 	require.Error(t, a.cycle(t, proxiedEndpoint(t, f)), "the cycle fails after its first chunk")
 	require.Len(t, f.stored, 1, "the cycle stored a chunk before it failed")
+	ageStates1924(t, f.stored[0])
 	return f.stored[0]
+}
+
+// ageStates1924 backdates the last save of upload ids' states past
+// retireQuietPeriod, as for states that cycles left a while ago: SaveState
+// stamps each save with the time, and the agent leaves a state saved lately
+// alone (#1924 review round 2).
+func ageStates1924(t *testing.T, ids ...string) {
+	t.Helper()
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	old, err := json.Marshal(time.Now().Add(-2 * retireQuietPeriod))
+	require.NoError(t, err)
+	for _, id := range ids {
+		path := filepath.Join(dir, id+resume.StateFileExtension)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var fields map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal(data, &fields))
+		fields["last_save_time"] = old
+		data, err = json.Marshal(fields)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+	}
 }
 
 // states returns the uploads of the failed-cycle states left for the agent's
 // writer.
 func (a *retireAgent1907) states(t *testing.T) []string {
 	t.Helper()
-	all, err := resume.ListStates()
+	all, _, err := resume.ListStateSummaries()
 	require.NoError(t, err)
 	var ids []string
 	for _, s := range all {
-		if s.Settings != nil && s.Settings.Cycle == resume.CycleGhostship && s.Settings.WriterID == a.writer {
+		if s.Cycle == resume.CycleGhostship && s.WriterID == a.writer {
 			ids = append(ids, s.UploadID)
 		}
 	}
 	return ids
 }
 
-// unfinished returns what `fleet status --json` reports of the writer's
-// unfinished uploads.
-func (a *retireAgent1907) unfinished(t *testing.T) (ids []string, count int) {
+// heartbeat1924 is what `fleet status --json` reports of a writer's failed
+// cycles: their unfinished uploads, and the states the agent holds (#1924
+// review round 2), nil when not reported.
+type heartbeat1924 struct {
+	WriterID              string   `json:"writer_id"`
+	UnfinishedUploads     []string `json:"unfinished_uploads"`
+	UnfinishedUploadCount *int     `json:"unfinished_upload_count"`
+	FailedCycleStates     *int     `json:"failed_cycle_states"`
+}
+
+// heartbeat returns what `fleet status --json` reports of the writer.
+func (a *retireAgent1907) heartbeat(t *testing.T) heartbeat1924 {
 	t.Helper()
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 	out, _, err := runFleetStatus(t, a.base, "--json")
 	require.NoError(t, err, out)
-	var rows []struct {
-		WriterID              string   `json:"writer_id"`
-		UnfinishedUploads     []string `json:"unfinished_uploads"`
-		UnfinishedUploadCount int      `json:"unfinished_upload_count"`
-	}
+	var rows []heartbeat1924
 	require.NoError(t, json.Unmarshal([]byte(out), &rows), out)
 	require.Len(t, rows, 1, out)
-	return rows[0].UnfinishedUploads, rows[0].UnfinishedUploadCount
+	return rows[0]
+}
+
+// unfinished returns what `fleet status --json` reports of the writer's
+// unfinished uploads.
+func (a *retireAgent1907) unfinished(t *testing.T) (ids []string, count int) {
+	t.Helper()
+	hb := a.heartbeat(t)
+	require.NotNil(t, hb.UnfinishedUploadCount, "the heartbeat reports the count")
+	return hb.UnfinishedUploads, *hb.UnfinishedUploadCount
+}
+
+// held returns how many failed cycles' states `fleet status --json` reports
+// the writer's agent holds.
+func (a *retireAgent1907) held(t *testing.T) int {
+	t.Helper()
+	hb := a.heartbeat(t)
+	require.NotNil(t, hb.FailedCycleStates, "the heartbeat reports the states it holds")
+	return *hb.FailedCycleStates
 }
 
 // snapshotSaved reports whether upload id's parent snapshot is saved.
@@ -170,9 +218,11 @@ func TestGhostshipRun_RetiresTheStatesOfFailedCycles(t *testing.T) {
 	for _, id := range failed {
 		require.True(t, snapshotSaved(t, id), "and its parent snapshot")
 	}
+	assert.Equal(t, 2, a.held(t), "the heartbeat counts the states it holds (#1924 review round 2)")
 
 	require.NoError(t, a.cycle(t, substrateURL), "the cycle that completes")
 	assert.Empty(t, a.states(t), "no failed cycle's state is left")
+	assert.Zero(t, a.held(t))
 	for _, id := range failed {
 		assert.False(t, snapshotSaved(t, id), "nor its snapshot")
 		assert.NotEmpty(t, a.e.keysUnder(t, a.prefix(), id), "what the failed cycle stored is left")
@@ -215,14 +265,17 @@ func TestGhostshipRun_KeepsTheNewestStatesOfFailingCycles(t *testing.T) {
 	assert.Equal(t, []string{failed[0]}, ids, "the heartbeat names the upload whose state was retired")
 	assert.Equal(t, 1, count)
 	assert.False(t, slices.Contains(ids, failed[3]), "not one whose state is kept")
+	assert.Equal(t, 3, a.held(t), "and counts the states it holds (#1924 review round 2)")
 }
 
 // TestUnfinishedUploads_Recheck pins which unfinished uploads the agent's
 // check drops (#1907): one nothing is left under, since it was deleted, and
 // one with a final manifest, since an operator resumed it and it is a
 // version. One with objects and no final manifest is kept, and so is one
-// whose bucket the agent has no client for, or whose listing fails, which is
-// named. The list is saved when it drops one.
+// whose listing fails, which is named. #1924 review round 2: each is listed
+// with the agent's client, whatever its bucket; one whose bucket no watch
+// path named any longer was never checked. The ones checked go to the end of
+// the list, which is saved.
 func TestUnfinishedUploads_Recheck(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "base-1907/writers/w1"
@@ -239,16 +292,15 @@ func TestUnfinishedUploads_Recheck(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unfinished-uploads.json")
 	u, _, err := loadUnfinishedUploadsAt(path)
 	require.NoError(t, err)
+	u.writer = "w1"
 	require.NoError(t, u.add(entry("left", e.bucket), entry("deleted", e.bucket), entry("resumed", e.bucket),
-		entry("no-client", "cargoship-test-1907-other"), entry("unlisted", "cargoship-test-1907-missing")))
-	clients := map[string]*s3.Client{e.bucket: e.s3, "cargoship-test-1907-missing": e.s3}
+		entry("unlisted", "cargoship-test-1907-missing")))
 
-	dropped, errs := u.recheck(context.Background(), func(bucket string) *s3.Client { return clients[bucket] })
+	dropped, errs := u.recheck(context.Background(), e.s3)
 	assert.Equal(t, 2, dropped, "the deleted one and the resumed one")
 	require.Len(t, errs, 1, "the listing that failed is named")
 	assert.ErrorContains(t, errs[0], "list s3://cargoship-test-1907-missing/"+under("unlisted"))
-	want := []unfinishedUpload{entry("left", e.bucket), entry("no-client", "cargoship-test-1907-other"),
-		entry("unlisted", "cargoship-test-1907-missing")}
+	want := []unfinishedUpload{entry("left", e.bucket), entry("unlisted", "cargoship-test-1907-missing")}
 	assert.Equal(t, want, u.Uploads)
 	saved, _, err := loadUnfinishedUploadsAt(path)
 	require.NoError(t, err)

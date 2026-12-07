@@ -428,7 +428,9 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   uploads are unfinished. `fleet status` counts them under `UNFINISHED`, and
   `--json` names them in `unfinished_uploads`. Delete each one as above, from
   the control machine. The agent stops naming one once nothing is left under it
-  ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)). See
+  ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)). It keeps a
+  state saved in the last 15 minutes, as by a resume that is running, and
+  `fleet status` counts the states it holds under `HELD`. See
   [What a failed cycle leaves](/enterprise/ghost-ship#what-a-failed-cycle-leaves).
 
 `sync` finds its previous version by the source's **absolute** path. Moving or

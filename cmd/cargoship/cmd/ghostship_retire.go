@@ -17,6 +17,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -28,11 +29,34 @@ import (
 // the snapshot of the version it builds on, too (#1860, #1773). The agent
 // never resumes one: each cycle starts afresh from the newest version, so a
 // state is of use only to an operator's `cargoship resume`. On a flaky link
-// they piled up, a full listing of the parent each, until someone ran
-// `cargoship resume clean`. Once a later cycle completes, resuming an older
-// one would fork the dataset from a stale parent, so the agent retires them
-// all then; while cycles keep failing, it keeps the newest few.
+// they piled up until someone ran `cargoship resume clean`. Once a later
+// cycle completes, resuming an older one would fork the dataset from a stale
+// parent, so the agent retires them all then; while cycles keep failing, it
+// keeps the newest few.
 const maxFailedCycleStates = 3
+
+// retireQuietPeriod is how recently a state may have been saved for the
+// agent to leave it alone (#1924 review round 2). A resume in progress saves
+// its state every 30 s (#1729): retired under it, the resume's next save
+// writes the state back without its snapshot, and the agent retires it, and
+// re-adds its upload, again. 15 minutes is 30 of those saves, so a resume
+// that is running is never taken for an abandoned one, and it is the quiet
+// period `cargoship delete` waits for an upload with no manifest. A cycle
+// at the 5-minute default interval leaves a state older than that by about
+// the third cycle after, the one that would retire it anyway while cycles
+// keep failing, so the bound costs at most a cycle or so.
+const retireQuietPeriod = 15 * time.Minute
+
+// unfinishedRecheckBudget is how many unfinished uploads a check lists
+// (#1924 review round 2): a check runs before a cycle, so a large list
+// mustn't stall it. A check takes the next ones in turn, and moves them to
+// the end of the list.
+const unfinishedRecheckBudget = 25
+
+// maxEmptyListPages is how many empty pages, each truncated, leftUnder
+// follows before it gives up. A versioned or Object Lock bucket whose prefix
+// holds delete markers can return such pages (#1924 review round 2).
+const maxEmptyListPages = 100
 
 // unfinishedUpload is the upload of a failed cycle whose resume state the
 // agent retired (#1907), with objects left under it: billed until
@@ -46,32 +70,46 @@ type unfinishedUpload struct {
 	RetiredAt time.Time `json:"retired_at"`
 }
 
-// unfinishedUploads is the agent's list of unfinished uploads, kept in its
-// local state directory, so a restart doesn't lose it.
+// unfinishedUploads is a writer's list of unfinished uploads, kept in the
+// agent's local state directory, so a restart doesn't lose it.
 type unfinishedUploads struct {
-	path    string             // empty when the list is kept in memory only
+	path string // empty when the list is kept in memory only
+	// writer is the writer whose list it is: recheck touches only its
+	// entries. "" for any writer's.
+	writer  string
 	Uploads []unfinishedUpload `json:"uploads"`
 }
 
-// unfinishedUploadsPath is where the agent keeps the list: beside the resume
-// state directory, in the volume a container keeps it in.
-func unfinishedUploadsPath() (string, error) {
+// unfinishedUploadsPath is where the agent keeps writerID's list: beside the
+// resume state directory, in the volume a container keeps it in. #1924
+// review round 2: one file per writer. Every agent on a host shared one, and
+// each saved its own copy without reading the others', so the last to save
+// dropped the uploads of every other writer.
+func unfinishedUploadsPath(writerID string) (string, error) {
+	id, err := pipeline.SanitizeWriterID(writerID)
+	if err != nil {
+		return "", err
+	}
 	dir, err := resume.GetStateDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(filepath.Dir(dir), "ghostship", "unfinished-uploads.json"), nil
+	return filepath.Join(filepath.Dir(dir), "ghostship", id, "unfinished-uploads.json"), nil
 }
 
-// loadUnfinishedUploads reads the agent's list. One that doesn't parse is
+// loadUnfinishedUploads reads writerID's list. One that doesn't parse is
 // moved aside, so the uploads it names aren't lost to the next save, and the
 // list starts empty; note says so.
-func loadUnfinishedUploads() (u *unfinishedUploads, note string, err error) {
-	path, err := unfinishedUploadsPath()
+func loadUnfinishedUploads(writerID string) (u *unfinishedUploads, note string, err error) {
+	path, err := unfinishedUploadsPath(writerID)
 	if err != nil {
 		return nil, "", fmt.Errorf("find the list of unfinished uploads: %w", err)
 	}
-	return loadUnfinishedUploadsAt(path)
+	u, note, err = loadUnfinishedUploadsAt(path)
+	if u != nil {
+		u.writer = writerID
+	}
+	return u, note, err
 }
 
 // loadUnfinishedUploadsAt is loadUnfinishedUploads of the list at path.
@@ -131,14 +169,20 @@ func (u *unfinishedUploads) save() error {
 	return nil
 }
 
-// add records retired uploads, once each, and saves the list.
+// add records retired uploads, once each, and saves the list. On an error
+// the list in memory holds them, but the file doesn't.
 func (u *unfinishedUploads) add(retired ...unfinishedUpload) error {
+	before := len(u.Uploads)
 	for _, r := range retired {
 		if !slices.ContainsFunc(u.Uploads, func(o unfinishedUpload) bool { return o.same(r) }) {
 			u.Uploads = append(u.Uploads, r)
 		}
 	}
-	return u.save()
+	if err := u.save(); err != nil {
+		u.Uploads = u.Uploads[:before]
+		return err
+	}
+	return nil
 }
 
 // same reports whether o and r are one upload.
@@ -166,17 +210,27 @@ func (u *unfinishedUploads) forWriter(writerID string) (ids []string, count int)
 	return ids, len(mine)
 }
 
-// recheck lists each unfinished upload under its bucket, with clientFor's
-// client, and drops one that nothing is left under, or that has a final
-// manifest now, as when an operator resumed it: it is a version, not
-// something left behind. One whose listing fails, or whose bucket has no
-// client, is kept. It saves the list when it dropped any.
-func (u *unfinishedUploads) recheck(ctx context.Context, clientFor func(bucket string) *s3.Client) (dropped int, errs []error) {
-	kept := u.Uploads[:0:0]
+// objectLister is the listing leftUnder makes.
+type objectLister interface {
+	ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, optFns ...func(*s3.Options)) (*s3.ListObjectsV2Output, error)
+}
+
+// recheck lists the next unfinishedRecheckBudget of the writer's unfinished
+// uploads, with client, the agent's, whatever bucket each is in, and drops
+// one that nothing is left under, or that has a final manifest now, as when
+// an operator resumed it: it is a version, not something left behind. One
+// whose listing fails is kept. #1924 review round 2: one whose bucket no
+// watch path names any longer, as after a watch path was removed or moved,
+// was never checked; it is listed the same way. The ones checked move to
+// the end of the list, which is saved.
+func (u *unfinishedUploads) recheck(ctx context.Context, client objectLister) (dropped int, errs []error) {
+	if client == nil || len(u.Uploads) == 0 {
+		return 0, nil
+	}
+	var rest, checked []unfinishedUpload
 	for _, r := range u.Uploads {
-		client := clientFor(r.Bucket)
-		if client == nil {
-			kept = append(kept, r)
+		if (u.writer != "" && r.WriterID != u.writer) || len(checked) == unfinishedRecheckBudget {
+			rest = append(rest, r)
 			continue
 		}
 		left, err := leftUnder(ctx, client, r.Bucket, r.Prefix, r.UploadID)
@@ -184,15 +238,12 @@ func (u *unfinishedUploads) recheck(ctx context.Context, clientFor func(bucket s
 			errs = append(errs, err)
 		}
 		if left || err != nil {
-			kept = append(kept, r)
+			checked = append(checked, r)
 			continue
 		}
 		dropped++
 	}
-	if dropped == 0 {
-		return 0, errs
-	}
-	u.Uploads = kept
+	u.Uploads = append(rest, checked...)
 	if err := u.save(); err != nil {
 		errs = append(errs, err)
 	}
@@ -200,24 +251,22 @@ func (u *unfinishedUploads) recheck(ctx context.Context, clientFor func(bucket s
 }
 
 // leftUnder reports whether upload id under prefix has objects left and no
-// final manifest: what a failed cycle leaves. It takes two listings at most,
-// which the writer's role may make of its own prefix.
-func leftUnder(ctx context.Context, client *s3.Client, bucket, prefix, id string) (bool, error) {
+// final manifest: what a failed cycle leaves. The writer's role may list
+// its own prefix. #1924 review round 2: an empty page that is truncated
+// isn't the end of the listing, as a versioned or Object Lock bucket with
+// delete markers under the prefix can return; it follows the token.
+func leftUnder(ctx context.Context, client objectLister, bucket, prefix, id string) (bool, error) {
 	under := manifest.UploadsPrefix(prefix) + id + "/"
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(under),
-		MaxKeys: aws.Int32(1)})
+	found, err := firstKeys(ctx, client, bucket, under, 1)
+	if err != nil || len(found) == 0 {
+		return false, err
+	}
+	manifests, err := firstKeys(ctx, client, bucket, under+"manifest.", 1000)
 	if err != nil {
-		return false, fmt.Errorf("list s3://%s/%s: %w", bucket, under, err)
+		return false, err
 	}
-	if len(out.Contents) == 0 {
-		return false, nil
-	}
-	out, err = client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(under + "manifest.")})
-	if err != nil {
-		return false, fmt.Errorf("list s3://%s/%smanifest.: %w", bucket, under, err)
-	}
-	for _, o := range out.Contents {
-		switch strings.TrimPrefix(aws.ToString(o.Key), under) {
+	for _, key := range manifests {
+		switch strings.TrimPrefix(key, under) {
 		case manifest.ManifestFileNameGZ, manifest.ManifestFileName,
 			manifest.EncryptedManifestFileNameGZ, manifest.EncryptedManifestFileName:
 			return false, nil
@@ -226,16 +275,42 @@ func leftUnder(ctx context.Context, client *s3.Client, bucket, prefix, id string
 	return true, nil
 }
 
+// firstKeys lists the keys under prefix until it has at least n or the
+// listing ends, following the token past empty pages, at most
+// maxEmptyListPages of them.
+func firstKeys(ctx context.Context, client objectLister, bucket, prefix string, n int32) ([]string, error) {
+	in := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix), MaxKeys: aws.Int32(n)}
+	var keys []string
+	for empty := 0; ; {
+		out, err := client.ListObjectsV2(ctx, in)
+		if err != nil {
+			return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, prefix, err)
+		}
+		for _, o := range out.Contents {
+			keys = append(keys, aws.ToString(o.Key))
+		}
+		if len(keys) >= int(n) || !aws.ToBool(out.IsTruncated) || aws.ToString(out.NextContinuationToken) == "" {
+			return keys, nil
+		}
+		if len(out.Contents) == 0 {
+			if empty++; empty == maxEmptyListPages {
+				return nil, fmt.Errorf("list s3://%s/%s: %d empty pages, each truncated", bucket, prefix, empty)
+			}
+		}
+		in.ContinuationToken = out.NextContinuationToken
+	}
+}
+
 // isFailedCycleStateOf reports whether s is the resume state of a failed
 // ghostship cycle of p's watch path: this writer's, under the same bucket and
 // prefix, of the same source directory, which a dataset belongs to (#1359),
 // and not completed. A state of a cycle before v0.52.0 records no cycle, so
 // it is left alone, as is every state of an upload or a sync.
-func isFailedCycleStateOf(s *resume.UploadState, p syncRunParams) bool {
-	if s == nil || s.Settings == nil || s.Settings.Cycle != resume.CycleGhostship || s.IsComplete() {
+func isFailedCycleStateOf(s resume.StateSummary, p syncRunParams) bool {
+	if s.Cycle != resume.CycleGhostship || s.Completed {
 		return false
 	}
-	return s.Settings.WriterID == p.writerID && s.Bucket == p.bucket &&
+	return s.WriterID == p.writerID && s.Bucket == p.bucket &&
 		manifest.NormalizePrefix(s.Prefix) == manifest.NormalizePrefix(p.prefix) && sameSourceDir(s.SourceDir, p.sourcePath)
 }
 
@@ -247,84 +322,145 @@ func sameSourceDir(a, b string) bool {
 	return errA == nil && errB == nil && absA == absB
 }
 
-// retireCycleStates removes the resume states, with their parent snapshots,
-// of p's failed cycles after a cycle of p (#1907): every one when the cycle
-// completed, else all but the newest maxFailedCycleStates, the one that just
-// failed among them. It returns the uploads of those that stored anything:
-// what is left under them is billed until it is deleted. A state it can't
-// remove is kept, and named in errs.
-func retireCycleStates(ctx context.Context, p syncRunParams, completed bool) (retired []unfinishedUpload, errs []error) {
-	states, err := resume.ListStates() // newest first
+// cycleRun is a watch path's cycle, for retireFailedCycles: its params, as
+// the cycle ran, and whether it completed.
+type cycleRun struct {
+	p         syncRunParams
+	completed bool
+}
+
+// failedCycleStates are the resume states an agent lists once a cycle
+// (#1924 review round 2): it listed and parsed every state, a pile saved
+// before v0.52.0 included, for each watch path, each cycle.
+type failedCycleStates struct {
+	all []resume.StateSummary // newest first
+}
+
+// listFailedCycleStates lists the states for a cycle, and the state files it
+// couldn't read, for the cycle's log (#1906).
+func listFailedCycleStates() (*failedCycleStates, []resume.SkippedState, error) {
+	all, skipped, err := resume.ListStateSummaries()
 	if err != nil {
-		return nil, []error{fmt.Errorf("list the resume states of failed cycles: %w", err)}
+		return nil, nil, fmt.Errorf("list the resume states of failed cycles: %w", err)
 	}
-	var failed []*resume.UploadState
-	for _, s := range states {
+	return &failedCycleStates{all: all}, skipped, nil
+}
+
+// of returns the failed cycles' states of p's watch path, newest first.
+func (f *failedCycleStates) of(p syncRunParams) []resume.StateSummary {
+	var mine []resume.StateSummary
+	for _, s := range f.all {
 		if isFailedCycleStateOf(s, p) {
-			failed = append(failed, s)
+			mine = append(mine, s)
 		}
 	}
+	return mine
+}
+
+// held is how many failed cycles' states of writer writerID are left, for
+// its heartbeat (#1907).
+func (f *failedCycleStates) held(writerID string) int {
+	n := 0
+	for _, s := range f.all {
+		if s.Cycle == resume.CycleGhostship && !s.Completed && s.WriterID == writerID {
+			n++
+		}
+	}
+	return n
+}
+
+// forget drops id, whose state is removed.
+func (f *failedCycleStates) forget(id string) {
+	f.all = slices.DeleteFunc(f.all, func(s resume.StateSummary) bool { return s.UploadID == id })
+}
+
+// retireCycleStates removes the resume states, with their parent snapshots,
+// of r's failed cycles (#1907): every one when the cycle completed, else all
+// but the newest maxFailedCycleStates, the one that just failed among them.
+// A state saved within retireQuietPeriod of now is kept. The upload of each
+// that stored anything is added to unfinished, since what is left under it
+// is billed until it is deleted, and it returns those it retired. A state it can't
+// remove is kept, and named in errs; its upload stays recorded. A dry run
+// retires nothing: it stores nothing, so its completing says nothing of the
+// failed cycles before it.
+//
+// #1924 review round 2: the upload is listed and saved first, and the state
+// removed after. The state went first, so an agent stopped between the two
+// lost the record of the upload, and a list it couldn't save dropped it. An
+// upload whose list can't be saved keeps its state.
+func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleStates, unfinished *unfinishedUploads,
+	now time.Time, deleteState func(string) error) (retired []unfinishedUpload, errs []error) {
+	if r.p.dryRun {
+		return nil, nil
+	}
 	keep := maxFailedCycleStates
-	if completed {
+	if r.completed {
 		keep = 0
 	}
+	failed := states.of(r.p)
 	if len(failed) <= keep {
 		return nil, nil
 	}
-	now := time.Now()
 	for _, s := range failed[keep:] {
-		if err := resume.DeleteState(s.UploadID); err != nil {
+		if now.Sub(s.LastSave) < retireQuietPeriod {
+			continue // a resume of it may be running
+		}
+		// A cycle that stored nothing leaves nothing to delete. One whose
+		// listing fails is recorded, and checked again later (recheck).
+		left, lerr := leftUnder(ctx, r.p.s3Client, s.Bucket, s.Prefix, s.UploadID)
+		recorded := lerr != nil || left
+		up := unfinishedUpload{UploadID: s.UploadID, Bucket: s.Bucket, Prefix: s.Prefix, WriterID: s.WriterID,
+			Source: s.SourceDir, RetiredAt: now}
+		if recorded {
+			if err := unfinished.add(up); err != nil {
+				errs = append(errs, fmt.Errorf("keep the resume state of failed cycle %s, whose upload can't be recorded: %w",
+					s.UploadID, err))
+				continue
+			}
+		}
+		if err := deleteState(s.UploadID); err != nil {
 			errs = append(errs, fmt.Errorf("retire the resume state of failed cycle %s: %w", s.UploadID, err))
 			continue
 		}
-		// A cycle that stored nothing leaves nothing to delete. One whose
-		// listing fails is counted, and checked again later (recheck).
-		left, lerr := leftUnder(ctx, p.s3Client, s.Bucket, s.Prefix, s.UploadID)
-		if lerr == nil && !left {
-			continue
+		states.forget(s.UploadID)
+		if recorded {
+			retired = append(retired, up)
 		}
-		retired = append(retired, unfinishedUpload{UploadID: s.UploadID, Bucket: s.Bucket, Prefix: s.Prefix,
-			WriterID: s.Settings.WriterID, Source: s.SourceDir, RetiredAt: now})
 	}
 	return retired, errs
 }
 
-// retireFailedCycles runs retireCycleStates after a cycle of p, logs what it
-// retired with the delete that removes what those cycles stored, and adds
-// their uploads to unfinished, for the heartbeat (#1907).
-func retireFailedCycles(ctx context.Context, logger *slog.Logger, p syncRunParams, completed bool,
+// retireFailedCycles runs retireCycleStates for each of a cycle's runs, logs
+// what it retired with the delete that removes what those cycles stored,
+// and adds their uploads to unfinished, for the heartbeat (#1907).
+func retireFailedCycles(ctx context.Context, logger *slog.Logger, runs []cycleRun, states *failedCycleStates,
 	unfinished *unfinishedUploads) {
-	retired, errs := retireCycleStates(ctx, p, completed)
-	for _, err := range errs {
-		logger.Warn("failed cycle state", "err", err)
-	}
-	if len(retired) == 0 {
-		return
-	}
-	ids := make([]string, 0, len(retired))
-	for _, r := range retired {
-		ids = append(ids, r.UploadID)
-	}
-	logger.Warn("retired the resume states of failed cycles; what they stored stays billed until it is deleted",
-		"uploads", ids, "delete", fmt.Sprintf("cargoship delete s3://%s/%s<upload-id>", p.bucket, manifest.UploadsPrefix(p.prefix)))
-	if err := unfinished.add(retired...); err != nil {
-		logger.Warn("unfinished uploads", "err", err)
+	for _, r := range runs {
+		retired, errs := retireCycleStates(ctx, r, states, unfinished, time.Now(), resume.DeleteState)
+		srcLog := logger.With("source", r.p.sourcePath, "dest", fmt.Sprintf("s3://%s/%s", r.p.bucket, r.p.prefix))
+		for _, err := range errs {
+			srcLog.Warn("failed cycle state", "err", err)
+		}
+		if len(retired) == 0 {
+			continue
+		}
+		ids := make([]string, 0, len(retired))
+		for _, up := range retired {
+			ids = append(ids, up.UploadID)
+		}
+		srcLog.Warn("retired the resume states of failed cycles; what they stored stays billed until it is deleted",
+			"uploads", ids, "delete", fmt.Sprintf("cargoship delete s3://%s/%s<upload-id>", r.p.bucket,
+				manifest.UploadsPrefix(r.p.prefix)))
 	}
 }
 
 // recheckUnfinished drops the unfinished uploads nothing is left under, with
-// the clients of the agent's sources, and logs what it couldn't check.
-func recheckUnfinished(ctx context.Context, logger *slog.Logger, unfinished *unfinishedUploads, sources []syncRunParams) {
+// client, the agent's, and logs what it couldn't check.
+func recheckUnfinished(ctx context.Context, logger *slog.Logger, unfinished *unfinishedUploads, client objectLister) {
 	if len(unfinished.Uploads) == 0 {
 		return
 	}
-	clients := make(map[string]*s3.Client, len(sources))
-	for _, p := range sources {
-		if _, ok := clients[p.bucket]; !ok && p.s3Client != nil {
-			clients[p.bucket] = p.s3Client
-		}
-	}
-	dropped, errs := unfinished.recheck(ctx, func(bucket string) *s3.Client { return clients[bucket] })
+	dropped, errs := unfinished.recheck(ctx, client)
 	for _, err := range errs {
 		logger.Warn("unfinished uploads", "err", err)
 	}

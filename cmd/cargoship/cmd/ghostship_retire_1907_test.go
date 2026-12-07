@@ -22,31 +22,29 @@ import (
 func TestIsFailedCycleStateOf(t *testing.T) {
 	src := t.TempDir()
 	p := syncRunParams{writerID: "w1", bucket: "b", prefix: "base/writers/w1", sourcePath: src}
-	state := func(edit func(*resume.UploadState)) *resume.UploadState {
-		s := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "base/writers/w1", SourceDir: src,
-			Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship, WriterID: "w1"}}
+	state := func(edit func(*resume.StateSummary)) resume.StateSummary {
+		s := resume.StateSummary{UploadID: "u", Bucket: "b", Prefix: "base/writers/w1", SourceDir: src,
+			Cycle: resume.CycleGhostship, WriterID: "w1"}
 		if edit != nil {
-			edit(s)
+			edit(&s)
 		}
 		return s
 	}
 	for _, c := range []struct {
 		name string
-		s    *resume.UploadState
+		s    resume.StateSummary
 		want bool
 	}{
 		{"a failed cycle of the watch path", state(nil), true},
-		{"its prefix spelled with slashes", state(func(s *resume.UploadState) { s.Prefix = "/base/writers/w1/" }), true},
-		{"its source spelled uncleaned", state(func(s *resume.UploadState) { s.SourceDir = src + string(filepath.Separator) + "." }), true},
-		{"completed", state(func(s *resume.UploadState) { s.Completed = true }), false},
-		{"a sync's", state(func(s *resume.UploadState) { s.Settings.Cycle = resume.CycleSync }), false},
-		{"a cycle's before v0.52.0, or an upload's", state(func(s *resume.UploadState) { s.Settings.Cycle = "" }), false},
-		{"no settings", state(func(s *resume.UploadState) { s.Settings = nil }), false},
-		{"another writer's", state(func(s *resume.UploadState) { s.Settings.WriterID = "w2" }), false},
-		{"another bucket's", state(func(s *resume.UploadState) { s.Bucket = "b2" }), false},
-		{"another prefix's", state(func(s *resume.UploadState) { s.Prefix = "base/writers/w2" }), false},
-		{"another watch path's", state(func(s *resume.UploadState) { s.SourceDir = t.TempDir() }), false},
-		{"nil", nil, false},
+		{"its prefix spelled with slashes", state(func(s *resume.StateSummary) { s.Prefix = "/base/writers/w1/" }), true},
+		{"its source spelled uncleaned", state(func(s *resume.StateSummary) { s.SourceDir = src + string(filepath.Separator) + "." }), true},
+		{"completed", state(func(s *resume.StateSummary) { s.Completed = true }), false},
+		{"a sync's", state(func(s *resume.StateSummary) { s.Cycle = resume.CycleSync }), false},
+		{"a cycle's before v0.52.0, an upload's, or one with no settings", state(func(s *resume.StateSummary) { s.Cycle = "" }), false},
+		{"another writer's", state(func(s *resume.StateSummary) { s.WriterID = "w2" }), false},
+		{"another bucket's", state(func(s *resume.StateSummary) { s.Bucket = "b2" }), false},
+		{"another prefix's", state(func(s *resume.StateSummary) { s.Prefix = "base/writers/w2" }), false},
+		{"another watch path's", state(func(s *resume.StateSummary) { s.SourceDir = t.TempDir() }), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			assert.Equal(t, c.want, isFailedCycleStateOf(c.s, p))

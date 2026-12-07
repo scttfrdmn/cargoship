@@ -201,8 +201,18 @@ type WriterStatus struct {
 	// agent before v0.52.0 doesn't write it.
 	UnfinishedUploads []string `json:"unfinished_uploads,omitempty"`
 	// UnfinishedUploadCount is how many such uploads the agent holds, which
-	// may be more than UnfinishedUploads names.
-	UnfinishedUploadCount int `json:"unfinished_upload_count,omitempty"`
+	// may be more than UnfinishedUploads names. nil, and omitted, from an
+	// agent that doesn't report it, as one before v0.52.0, so that agent
+	// isn't shown as having none (#1924 review round 2).
+	UnfinishedUploadCount *int `json:"unfinished_upload_count,omitempty"`
+	// FailedCycleStates is how many resume states of this writer's failed
+	// cycles the agent holds (#1924 review round 2): the newest few of each
+	// watch path whose cycles keep failing, each with its upload's snapshot
+	// of the version it builds on. They are what `cargoship resume` can finish, and
+	// once a later cycle completes the agent retires them, and their uploads
+	// are unfinished. nil, and omitted, from an agent that doesn't report it,
+	// as one before v0.52.0 or one whose listing of the states failed.
+	FailedCycleStates *int `json:"failed_cycle_states,omitempty"`
 
 	// StoredAt is when S3 stored the heartbeat, its LastModified, on the
 	// server's clock (#1418). ListWriterStatuses sets it. It isn't part of the
@@ -215,9 +225,26 @@ type WriterStatus struct {
 const MaxUnfinishedUploads = 100
 
 // Unfinished is how many unfinished uploads the heartbeat reports: its
-// count, or, when that is missing, how many it names.
-func (s WriterStatus) Unfinished() int {
-	return max(s.UnfinishedUploadCount, len(s.UnfinishedUploads))
+// count, or, when that is missing, how many it names. reported is false for
+// a heartbeat that does neither, as an agent's before v0.52.0.
+func (s WriterStatus) Unfinished() (n int, reported bool) {
+	if s.UnfinishedUploadCount == nil && len(s.UnfinishedUploads) == 0 {
+		return 0, false
+	}
+	if s.UnfinishedUploadCount != nil {
+		n = *s.UnfinishedUploadCount
+	}
+	return max(n, len(s.UnfinishedUploads)), true
+}
+
+// HeldStates is how many failed cycles' resume states the heartbeat reports
+// the agent holds (FailedCycleStates). reported is false for a heartbeat
+// that doesn't say.
+func (s WriterStatus) HeldStates() (n int, reported bool) {
+	if s.FailedCycleStates == nil {
+		return 0, false
+	}
+	return *s.FailedCycleStates, true
 }
 
 // DefaultStaleThreshold is how long since a writer last checked in before
