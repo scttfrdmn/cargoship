@@ -1,8 +1,9 @@
 package cost
 
-// A delete's closes (#1473, #1444 §1.3): `delete`, `dataset prune` and
-// `ghostship scuttle` record what S3 confirmed they deleted of an upload as
-// closes of the upload's accrual entries, dated at the store's clock:
+// A delete's closes (#1473, #1444 §1.3): `delete`, `dataset prune`,
+// `scuttle` and `ghostship scuttle --purge-data` record what S3 confirmed
+// they deleted of an upload as closes of the upload's accrual entries, dated
+// at the store's clock (cmd/cargoship/cmd/deletion_accrual.go):
 //   - a deletion S3 confirmed of every object of the upload under its
 //     location closes each of the upload's open entries there whole, in any
 //     class or project, whatever a reconcile measured of them: nothing of

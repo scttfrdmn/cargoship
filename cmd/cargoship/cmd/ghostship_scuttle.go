@@ -12,6 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
@@ -43,7 +44,10 @@ prefix keeps its data and configs there. The refusal names them; the identity
 can still be revoked alone, without --purge-data. The base is required, so one
 fleet's purge can't reach another's data. Data an agent wrote from a signed
 config, at writers/<id>/ in the bucket root, is shared by every fleet with that
-writer name; it is reported, not deleted.
+writer name; it is reported, not deleted. When a budget store exists, what
+S3 confirms the purge deleted closes the accrual ledger's entries of the
+writer's uploads, booking the rest of a storage class's minimum storage
+duration for data deleted before it ends.
 
 This is the fleet-writer counterpart to 'cargoship scuttle' (which wipes bucket data).
 
@@ -129,7 +133,13 @@ Examples:
 					return fmt.Errorf("purge %s: %w", prefix, err)
 				}
 				if len(keys) > 0 {
-					n, derr := deleteS3Objects(cmd.Context(), s3Client, purgeBucket, keys)
+					// #1473: what S3 confirms deleted closes the accrual
+					// entries of the writer's uploads, from listings of its
+					// data prefix made just before and after the deletion.
+					errW := cmd.ErrOrStderr()
+					rec := listBeforeSweep(cmd.Context(), errW, s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", cost.CloseScuttle, nil)
+					n, confirmed, derr := deleteS3ObjectsConfirmed(cmd.Context(), s3Client, purgeBucket, keys)
+					rec.record(cmd.Context(), errW, errW, confirmed)
 					total += n
 					if derr != nil {
 						return failed(dataPrefix, derr)

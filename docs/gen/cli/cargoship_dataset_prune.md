@@ -18,6 +18,12 @@ version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
 partial manifest can't be read; the refusal names the delete that removes it.
 
+When a budget store exists, what S3 confirms it deleted closes the pruned
+versions' entries in the accrual ledger, booking the rest of a storage class's
+minimum storage duration for data deleted before it ends. A pruned version
+whose objects a kept version still names stays open on what is left, by a
+listing made after the prune.
+
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. A dataset that
 holds any version with an encrypted manifest (--encrypt-manifest) isn't
 supported, whatever --keep-last would keep. Nor is compacting a mixed chain: one

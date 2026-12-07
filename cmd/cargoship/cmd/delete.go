@@ -21,6 +21,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -59,6 +60,11 @@ The delete command removes an entire upload from S3:
    except one another upload's manifest names: that is kept, and reported
 6. Deletes the manifest file
 7. Shows summary of deleted objects and the space freed
+
+When a budget store exists, what S3 confirms it deleted closes the upload's
+entries in the accrual ledger, booking the rest of a storage class's minimum
+storage duration for data deleted before it ends. What is still stored after
+the delete, by a listing made then, stays open.
 
 A multipart upload there that received a part in the last 15 minutes is a
 run still storing a chunk, so delete refuses until none has. If S3 refuses to
@@ -510,9 +516,17 @@ Examples:
 			// left.
 			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
 
+			// #1473: what S3 confirms deleted closes the upload's accrual
+			// entries, from listings of its roots made just before and after
+			// the deletion, on every way out once it has begun.
+			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}})
+			var confirmed []string
+			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
+
 			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
 			deletedCount, failed, err := deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
+			confirmed = confirmedKeys(first, deletedCount, failed)
 			if err != nil {
 				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(objectKeys), err)
 			}
@@ -521,6 +535,7 @@ Examples:
 			if !manifestKept {
 				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
 				deletedCount += n
+				confirmed = append(confirmed, confirmedKeys(manifestKeys, n, mfailed)...)
 				if err != nil {
 					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(objectKeys), err)
 				}
@@ -1166,18 +1181,27 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 // DeleteObjects limit), returning the count successfully deleted. Per-key S3
 // errors are collected into the returned error but do not stop later batches.
 func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, error) {
+	deleted, _, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, keys)
+	return deleted, err
+}
+
+// deleteS3ObjectsConfirmed is deleteS3Objects, with the keys S3 confirmed
+// deleted (confirmedKeys), for the budget store's record of the deletion
+// (#1473).
+func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []string, error) {
 	deleted, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
+	confirmed := confirmedKeys(keys, deleted, failed)
 	if err != nil {
-		return deleted, err
+		return deleted, confirmed, err
 	}
 	if len(failed) > 0 {
 		errs := make([]string, 0, len(failed))
 		for _, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
 		}
-		return deleted, fmt.Errorf("%d object(s) failed to delete: %s", len(errs), strings.Join(errs, "; "))
+		return deleted, confirmed, fmt.Errorf("%d object(s) failed to delete: %s", len(errs), strings.Join(errs, "; "))
 	}
-	return deleted, nil
+	return deleted, confirmed, nil
 }
 
 // unreadableManifest is an upload whose manifest exists but couldn't be read.

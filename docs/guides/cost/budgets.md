@@ -698,6 +698,35 @@ commands will refuse in these three cases instead of warning, as they refuse a
 store they can't load. Grant the `accrual/*` permissions now.
 :::
 
+### Deleting data closes its entries
+
+`delete`, `dataset prune`, `scuttle` and `ghostship scuttle --purge-data`
+record what they delete in the ledger
+([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), so deleted data
+stops accruing there:
+
+- Each lists the upload's objects just before it deletes them, and again
+  after. What S3 confirmed deleted closes the upload's entries. What the
+  listing after still finds stays open, at the size listed. An upload none of
+  whose data is left is closed in full.
+- Data deleted before its storage class's minimum storage duration ends books
+  the rest of the minimum at the deletion, as S3 charges it. For example,
+  STANDARD_IA has 30 days and GLACIER_IR 90.
+- An entry is matched by its upload ID and its location. One recorded under
+  another location stands for another copy, and is left. Entries the deletion
+  can't tell apart stay open, which errs high, and the command says so. A
+  later `budget reconcile --apply` closes them once none of the upload's data
+  is listed.
+- `scuttle` and the purge close the uploads that the ledger has entries of
+  under the prefix they delete. An entry with no location can't be placed
+  there, and is left for `budget reconcile`.
+
+It is recorded only when a budget store exists, and it needs the store's
+`accrual/*` permissions, and `s3:ListBucket`, which these commands already
+use. It never stops a deletion. If a listing or the store fails, the objects
+are deleted anyway, the command warns, and the data accrues in the ledger
+until `budget reconcile --apply` finds it gone.
+
 ### Reconciling the ledger with S3
 
 The ledger knows what cargoship recorded. Data deleted outside cargoship, moved
@@ -830,13 +859,11 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
   upload's root. Reconcile takes it for a control object, so that file's
   size isn't counted.
-- **Deleting a copy CargoShip didn't record errs low.** Once `delete`,
-  `dataset prune` and `ghostship scuttle` record their deletions in the
-  ledger ([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), a
-  deletion matches an entry with no location by its upload ID alone. Say you
-  copied an upload elsewhere outside CargoShip, with `aws s3 sync`, and then
-  deleted the copy. The deletion closes the entry, which stood for the
-  original, still stored. Once `--min-age` has passed, `budget reconcile
+- **Deleting a copy CargoShip didn't record errs low.** A deletion
+  ([above](#deleting-data-closes-its-entries)) matches an entry with no
+  location by its upload ID alone. Say you copied an upload elsewhere outside
+  CargoShip, with `aws s3 sync`, and then deleted the copy. The deletion
+  closes the entry, which stood for the original, still stored. Once `--min-age` has passed, `budget reconcile
   <project> --location <original> --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 

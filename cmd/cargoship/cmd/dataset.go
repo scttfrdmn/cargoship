@@ -20,6 +20,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -61,6 +62,12 @@ An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
 partial manifest can't be read; the refusal names the delete that removes it.
+
+When a budget store exists, what S3 confirms it deleted closes the pruned
+versions' entries in the accrual ledger, booking the rest of a storage class's
+minimum storage duration for data deleted before it ends. A pruned version
+whose objects a kept version still names stays open on what is left, by a
+listing made after the prune.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. A dataset that
 holds any version with an encrypted manifest (--encrypt-manifest) isn't
@@ -271,8 +278,18 @@ records neither, so it only warns.`,
 				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
 			}
 			printKeptPriors(out, keptNow)
-			deleted, err := deleteS3Objects(ctx, s3Client, bucket, deletionKeys)
+			// #1473: what S3 confirms deleted closes the pruned versions'
+			// accrual entries, from listings of their roots made just before
+			// and after the deletion. A version some of whose data a kept
+			// one names keeps its entry open on what is left.
+			pruned := make([]uploadAt, 0, len(plan.Prune))
+			for _, m := range plan.Prune {
+				pruned = append(pruned, uploadAt{prefix: prefix, id: m.UploadID})
+			}
+			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned)
+			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
+			rec.record(ctx, out, cmd.ErrOrStderr(), confirmed)
 			return err
 		},
 	}

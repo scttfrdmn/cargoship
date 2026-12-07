@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 )
 
 // NewScuttleCmd creates the 'scuttle' command for nuclear deletion
@@ -56,6 +57,12 @@ Safety features:
 - Requires typing "SCUTTLE" to confirm deletion
 - Shows detailed preview of what will be deleted
 - --dry-run to preview without deleting
+
+When a budget store exists, what S3 confirms it deleted closes the accrual
+ledger's entries of the uploads recorded under the prefix, booking the rest of
+a storage class's minimum storage duration for data deleted before it ends.
+An entry recorded with no location can't be placed under the prefix, and is
+left for 'cargoship budget reconcile'.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)
@@ -216,6 +223,20 @@ Examples:
 			fmt.Println("   This may take a while...")
 			startTime := time.Now()
 
+			// #1473: what S3 confirms deleted closes the accrual entries of
+			// the uploads the budget store has under the prefix, from this
+			// listing and one made after the deletion.
+			var rec *deletionRecord
+			if budgetStoreExists() {
+				before := make(map[string]listedObject, len(allObjects))
+				for _, o := range allObjects {
+					before[aws.ToString(o.Key)] = listedObjectOf(o)
+				}
+				rec = listBeforeSweep(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, cost.CloseScuttle, before)
+			}
+			var confirmed []string
+			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
+
 			// S3 DeleteObjects has a limit of 1000 keys per request
 			const batchSize = 1000
 			deletedCount := 0
@@ -262,6 +283,17 @@ Examples:
 				}
 
 				deletedCount += len(batch) - len(deleteResult.Errors)
+				if rec != nil {
+					refused := make(map[string]bool, len(deleteResult.Errors))
+					for _, e := range deleteResult.Errors {
+						refused[aws.ToString(e.Key)] = true
+					}
+					for _, o := range batch {
+						if k := aws.ToString(o.Key); !refused[k] {
+							confirmed = append(confirmed, k)
+						}
+					}
+				}
 
 				// Progress update every 5000 objects
 				if deletedCount%5000 == 0 || end == len(allObjects) {
