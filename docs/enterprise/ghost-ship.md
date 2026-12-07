@@ -378,16 +378,28 @@ as before it expired, when both of these hold:
   compacted builds on nothing, so the versions it pruned aren't needed. When it can't
   read them (a write-only role can't decrypt an encrypted manifest, and a role without
   `s3:GetObject` on them can't read a plaintext one), it judges the chain the entry
-  records from the listing: it needs a manifest for each version, up to the first whose
-  root holds the `.pre-compact.bak` a prune leaves when it compacts a version. The log
-  line says when it stopped there. An entry that records no chain, as one written before
-  v0.52.0 doesn't, can't be judged that way, so it gets a full version, which records
-  one.
+  records from the listing: it needs a manifest for each version, up to the first a prune
+  compacted. The log line says when it stopped there. An entry that records no chain, as
+  one written before v0.52.0 doesn't, can't be judged that way, so it gets a full version,
+  which records one.
+- **Each manifest is the one the writer stored**, when the cycle can't read the manifests
+  ([#1830](https://github.com/scttfrdmn/cargoship/issues/1830)). The entry records the
+  key, size and ETag S3 reported for each manifest of its chain when the writer stored it,
+  and the listing must show the same object. A manifest written over, or replaced by a
+  copy of another version's, gets a full version. A version a prune compacted is judged
+  by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
+  manifest is no longer the one recorded and the backup is its size, so a prune stopped
+  between the two leaves the version's chain as it was. A manifest a balance rewrote is
+  judged by its chunks, as above. A refresh records what it listed.
 
-Only keys are compared, not sizes. Before v0.52.0, the full version at every expiry
-uploaded every file still in the source again, so it also replaced an object that had
-been overwritten in place with different bytes. A refresh doesn't upload them, so it
-doesn't repair such an object: run `cargoship verify --deep` to find one.
+Data objects are compared by key only, not by size. Before v0.52.0, the full version at
+every expiry uploaded every file still in the source again, so it also replaced a data
+object that had been overwritten in place with different bytes. A refresh doesn't upload
+them, so it doesn't repair such an object: run `cargoship verify --deep` to find one. A
+manifest's size and ETag show that its bytes changed, not that the new bytes are wrong.
+So a manifest replaced after a compaction or a balance rewrote it, before the writer
+listed it, passes as that rewrite. A writer that can read its manifests reads each one
+instead.
 
 When something is missing, the role may not list the prefix, or the chain can't be
 judged, the cycle uploads a full version as before. A dry run uploads nothing and says it

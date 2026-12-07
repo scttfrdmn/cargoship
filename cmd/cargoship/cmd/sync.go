@@ -455,7 +455,7 @@ version instead.
 			writeClient := parent.guard(s3Client)
 			if len(changedFiles) == 0 && previousManifest != nil {
 				datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
-				m, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
+				m, _, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
 					bucket: bucket, prefix: prefix, region: cargoconfig.ClientBucketRegion(s3Client, bucket), sourcePath: absPath, sourceLink: root.Link(), writerID: resolvedWriterID,
 					previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 					datasetID: datasetID, versionOrdinal: versionOrdinal, enc: enc,

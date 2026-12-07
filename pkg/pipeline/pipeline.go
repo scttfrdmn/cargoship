@@ -1141,6 +1141,8 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		var sent manifest.SentObject
 		if err := p.uploadManifest(ctx, &sent); err != nil {
 			p.manifestWriteFailed(ctx, result, &sent, err)
+		} else if stamp, ok := sent.Stamp(); ok {
+			result.ManifestStamp = &stamp // #1830
 		}
 	}
 

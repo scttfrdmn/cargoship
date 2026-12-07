@@ -288,7 +288,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// can't, because an empty include list uploads everything.
 	if len(delta.GetChangedFiles()) == 0 && previousManifest != nil {
 		datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, datasetFetch)
-		m, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
+		m, stamp, err := writeDeletionOnlyVersion(ctx, writeClient, deletionOnlyVersion{
 			bucket: p.bucket, prefix: p.prefix, region: p.region, sourcePath: p.sourcePath, sourceLink: p.sourceLink, writerID: p.writerID,
 			previousUploadID: previousManifest.UploadID, deleted: delta.Deleted,
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
@@ -302,7 +302,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: true, UploadID: m.UploadID},
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
 			ParentWarning: parentWarning}
-		cacheEffective(p, res, m, previousManifest)
+		cacheEffective(p, res, m, previousManifest, stamp)
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
@@ -383,7 +383,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// not fail a cycle whose bytes are already safely in S3.
 	if p.manifestCache != nil {
 		if m := pipe.GetManifest(); m != nil {
-			cacheEffective(p, res, m, previousManifest)
+			cacheEffective(p, res, m, previousManifest, result.ManifestStamp)
 		} else {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
@@ -566,7 +566,11 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 // manifest over the previous effective one is the same newest-wins operation
 // MergeChain performs, done here with what is already in memory so a write-only
 // agent never needs a read it does not have.
-func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest) {
+//
+// stamp is m's manifest object as S3 reported it when this cycle stored it,
+// which the entry records so that the next expiry can see in a listing that
+// it was replaced (#1830); nil when the write didn't say.
+func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest, stamp *manifest.ObjectStamp) {
 	if p.manifestCache == nil {
 		return
 	}
@@ -574,7 +578,11 @@ func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.M
 	if previous != nil {
 		effective = manifest.MergeChain([]*manifest.Manifest{m, previous})
 	}
-	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version); sErr != nil {
+	var opts []manifestcache.SaveOption
+	if stamp != nil {
+		opts = append(opts, manifestcache.WithStamp(*stamp))
+	}
+	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version, opts...); sErr != nil {
 		res.CacheNote = sErr.Error()
 	}
 	// #1758 round 4: a full version builds on no earlier one, so the
@@ -909,6 +917,14 @@ type expiredCheck struct {
 	// unread is the read S3 or KMS denied of the manifests of an entry that
 	// records no chain, which can't then be judged (#1757 round 2).
 	unread error
+	// replaced are the versions a restore of it reads whose manifest isn't
+	// the object the entry records, by key, size and ETag, sorted (#1830).
+	replaced []string
+	// unstamped are those whose manifest object it records none of, sorted.
+	unstamped []string
+	// unjudged are the versions whose missing data objects can't be judged a
+	// balance's rewrite, because their manifest is gone too, sorted (#1830).
+	unjudged []string
 }
 
 // revalidateExpired checks prev.expired, the manifest cache entry Load
@@ -933,8 +949,11 @@ type expiredCheck struct {
 //     (walkExpiredChain), so a version a prune compacted ends it, and the
 //     versions it pruned aren't needed. When they can't, the chain the entry
 //     records is judged from the listing, up to its first compacted version
-//     (expiredListing.throughCompaction). An entry that records none can't be
-//     judged, and gets a full version.
+//     (expiredListing.throughCompaction), and each version's manifest must be
+//     listed as the object the entry records of it, by key, size and ETag
+//     (#1830), unless a compaction or a balance rewrote it. An entry that
+//     records no chain can't be judged, nor can one with no record of a
+//     manifest it can't read, and gets a full version.
 //
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
@@ -978,7 +997,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		chk.unread = walk.denied
 		return prev, chk, nil
 	default:
-		chain, compacted = listed.throughCompaction(prev.expiredChain)
+		chain, compacted = listed.throughCompaction(prev.expiredChain, prev.expiredStamps)
 	}
 	chk.named = listed.named
 	chk.gone = listed.goneManifests(chain)
@@ -987,10 +1006,23 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		sort.Strings(chk.gone)
 	}
 	var found []*syncParent
-	if chk.missing, found, err = rewrittenOrLost(ctx, p, entry, listed.missing); err != nil {
+	if chk.missing, chk.unjudged, found, err = rewrittenOrLost(ctx, p, entry, listed.missing); err != nil {
 		return fail(err)
 	}
-	if len(chk.missing) > 0 || len(chk.gone) > 0 {
+	if walk.denied != nil {
+		// #1830: what the walk didn't read is judged from the listing, so a
+		// manifest replaced in place must show. One a compaction or a balance
+		// rewrote is as it stands now.
+		rewrote := map[string]bool{compacted: true}
+		for _, id := range walk.chain {
+			rewrote[id] = true
+		}
+		for _, v := range found {
+			rewrote[v.uploadID] = true
+		}
+		chk.replaced, chk.unstamped = listed.unrecorded(chain, prev.expiredStamps, rewrote)
+	}
+	if len(chk.missing) > 0 || len(chk.gone) > 0 || len(chk.replaced) > 0 || len(chk.unstamped) > 0 {
 		return prev, chk, nil
 	}
 	note := fmt.Sprintf("the manifest cache entry for upload %s had expired; every data object it names, and the "+
@@ -1005,8 +1037,9 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 			"from the listing, up to upload %s, whose root holds the %s backup `dataset prune` leaves of a version it "+
 			"compacts: a restore reads none of the versions before it", walk.denied, compacted, preCompactBackupSuffix)
 	}
+	stamps := listed.stamps(chain, prev.expiredStamps)
 	if !p.dryRun {
-		if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain); err != nil {
+		if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain, stamps); err != nil {
 			note += fmt.Sprintf("; it couldn't be saved refreshed (%v), so the next cycle lists it again", err)
 		}
 	}
@@ -1074,6 +1107,11 @@ type expiredListing struct {
 	// manifests are the versions of the chain listed with a final manifest,
 	// and compacted those whose root also holds a compaction's backup of it.
 	manifests, compacted map[string]bool
+	// objects are the final manifests of the chain's versions, and the
+	// backups of them, as listed, by key (#1830); finals are the keys of
+	// each version's final manifests, sorted.
+	objects map[string]manifest.ObjectStamp
+	finals  map[string][]string
 }
 
 // listExpired lists every object under the writer's uploads/ roots, with no
@@ -1108,7 +1146,8 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 	for _, id := range chain {
 		inChain[id] = true
 	}
-	l := &expiredListing{named: len(keys), manifests: make(map[string]bool, len(chain)), compacted: make(map[string]bool)}
+	l := &expiredListing{named: len(keys), manifests: make(map[string]bool, len(chain)), compacted: make(map[string]bool),
+		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain))}
 	stored := make(map[string]bool, len(want))
 	for _, lp := range lps {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
@@ -1126,10 +1165,14 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 				if !ok || !inChain[id] {
 					continue
 				}
+				stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
 				if isFinalManifestName(name) {
 					l.manifests[id] = true
+					l.objects[k] = stamp
+					l.finals[id] = append(l.finals[id], k)
 				} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
 					l.compacted[id] = true
+					l.objects[k] = stamp
 				}
 			}
 		}
@@ -1148,6 +1191,9 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		}
 	}
 	sort.Strings(l.missing)
+	for _, keys := range l.finals {
+		sort.Strings(keys)
+	}
 	return l, nil
 }
 
@@ -1165,20 +1211,83 @@ func (l *expiredListing) goneManifests(chain []string) []string {
 }
 
 // throughCompaction returns chain, the chain an expired entry records,
-// newest first, up to and including its first version whose root holds the
-// backup of its manifest `dataset prune` leaves when it compacts a version
-// (preCompactBackupSuffix), and that version, or chain and "" when none does
-// (#1757 round 2). A compacted version builds on nothing, so a restore reads
-// none of the versions before it: their manifests are what the prune
-// removed. A writer that can't read its manifests can't see the compaction
-// itself, only its backup, and takes the backup's word for it.
-func (l *expiredListing) throughCompaction(chain []string) ([]string, string) {
+// newest first, up to and including its first version `dataset prune`
+// compacted, and that version, or chain and "" when none was (#1757 round
+// 2). A compacted version builds on nothing, so a restore reads none of the
+// versions before it: their manifests are what the prune removed. A writer
+// that can't read its manifests can't see the compaction itself. It sees
+// the backup of the manifest a prune leaves when it compacts a version
+// (preCompactBackupSuffix), and, since #1830, judges the compaction by it
+// only when the version's manifest is no longer the object the entry
+// records, stamps, and the backup is that object's size: a prune interrupted
+// between the backup and the rewrite leaves the version chained to the ones
+// before it.
+func (l *expiredListing) throughCompaction(chain []string, stamps map[string]manifest.ObjectStamp) ([]string, string) {
 	for i, id := range chain {
-		if l.compacted[id] {
+		if l.compacted[id] && l.rewrittenByCompaction(id, stamps) {
 			return chain[:i+1], id
 		}
 	}
 	return chain, ""
+}
+
+// rewrittenByCompaction reports whether version id's manifest was rewritten
+// by a compaction (#1830): the object at the key stamps records of it is
+// another, and the backup a compaction leaves beside it is the size of the
+// one recorded. A copy keeps an object's size, but not always its ETag (an
+// SSE-KMS object's isn't its MD5).
+func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]manifest.ObjectStamp) bool {
+	st, ok := stamps[id]
+	if !ok {
+		return false
+	}
+	cur, listed := l.objects[st.Key]
+	bak, backed := l.objects[st.Key+preCompactBackupSuffix]
+	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size
+}
+
+// unrecorded returns, sorted, the versions of chain, but those in rewrote,
+// whose manifest is listed but isn't the object stamps records of it,
+// replaced, and those it records none of, unstamped (#1830). A version with
+// no manifest listed is goneManifests'.
+func (l *expiredListing) unrecorded(chain []string, stamps map[string]manifest.ObjectStamp,
+	rewrote map[string]bool) (replaced, unstamped []string) {
+	for _, id := range chain {
+		if rewrote[id] || !l.manifests[id] {
+			continue
+		}
+		st, ok := stamps[id]
+		switch cur, listed := l.objects[st.Key]; {
+		case !ok:
+			unstamped = append(unstamped, id)
+		case !listed || !cur.SameObject(st):
+			replaced = append(replaced, id)
+		}
+	}
+	sort.Strings(replaced)
+	sort.Strings(unstamped)
+	return replaced, unstamped
+}
+
+// stamps returns the manifest object of each version of chain as listed, for
+// a refresh to record (#1830): the one at the key recorded, which a version
+// judged against the record matches, or else its first final manifest
+// listed, as of a version the walk read, or a compaction or a balance
+// rewrote.
+func (l *expiredListing) stamps(chain []string, recorded map[string]manifest.ObjectStamp) map[string]manifest.ObjectStamp {
+	out := make(map[string]manifest.ObjectStamp, len(chain))
+	for _, id := range chain {
+		if st, ok := recorded[id]; ok {
+			if cur, listed := l.objects[st.Key]; listed {
+				out[id] = cur
+				continue
+			}
+		}
+		if keys := l.finals[id]; len(keys) > 0 {
+			out[id] = l.objects[keys[0]]
+		}
+	}
+	return out
 }
 
 // rewrittenOrLost sorts missing, the data objects entry names that
@@ -1193,7 +1302,7 @@ func (l *expiredListing) throughCompaction(chain []string) ([]string, string) {
 // nothing then says what stands in for them. One outside the uploads/ roots
 // is lost.
 func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
-	missing []string) (lost []string, found []*syncParent, err error) {
+	missing []string) (lost, unjudged []string, found []*syncParent, err error) {
 	byUpload := make(map[string][]string)
 	lps := manifest.UploadsPrefixes(p.prefix)
 	for _, k := range missing {
@@ -1216,9 +1325,10 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 		switch {
 		case errors.As(err, &changed):
 			lost = append(lost, byUpload[id]...)
+			unjudged = append(unjudged, id)
 			continue
 		case err != nil:
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		var dl *parentDataLostError
 		switch {
@@ -1231,7 +1341,8 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 		}
 	}
 	sort.Strings(lost)
-	return lost, found, nil
+	sort.Strings(unjudged)
+	return lost, unjudged, found, nil
 }
 
 // warning is the heartbeat warning of the full version a cycle uploads when
@@ -1257,12 +1368,31 @@ func (c expiredCheck) warning(p syncRunParams, local []manifest.FileInfo) string
 	default:
 		var lost []string
 		if len(c.missing) > 0 {
-			lost = append(lost, fmt.Sprintf("%d of the %d data objects it names %s no longer in s3://%s/%s (%s)",
-				len(c.missing), c.named, isAre(len(c.missing)), p.bucket, p.prefix, namedList(c.missing)))
+			gone := fmt.Sprintf("%d of the %d data objects it names %s no longer in s3://%s/%s (%s)",
+				len(c.missing), c.named, isAre(len(c.missing)), p.bucket, p.prefix, namedList(c.missing))
+			if len(c.unjudged) > 0 {
+				// #1830: a balance replaces the chunks it moves, and a prune
+				// then removes the manifest that says so.
+				gone += fmt.Sprintf("; the manifest of %s, which held them, %s gone too, as when a `dataset prune` "+
+					"removed it, so this writer can't tell whether a `cargoship balance --execute` replaced them "+
+					"before then, or they are lost", uploadList(c.unjudged), isAre(len(c.unjudged)))
+			}
+			lost = append(lost, gone)
 		}
 		if len(c.gone) > 0 {
 			lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s gone",
 				uploadList(c.gone), isAre(len(c.gone))))
+		}
+		if len(c.replaced) > 0 {
+			lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s been replaced since "+
+				"this writer recorded it: another object, by size or ETag, is at its key, such as one written over it "+
+				"or a copy of another version's manifest", uploadList(c.replaced), hasHave(len(c.replaced))))
+		}
+		if len(c.unstamped) > 0 {
+			lost = append(lost, fmt.Sprintf("the entry records no size and ETag of the manifest of %s, which a "+
+				"restore of it reads and this writer can't read, so a listing can't show that one was replaced "+
+				"(the write that stored it didn't report them, or a build that doesn't record them wrote the entry). "+
+				"The full version records them, so the next expiry can be checked", uploadList(c.unstamped)))
 		}
 		why = strings.Join(lost, ", and ")
 	}
@@ -1354,6 +1484,14 @@ func isAre(n int) string {
 	return "are"
 }
 
+// hasHave is "has" for one, "have" otherwise.
+func hasHave(n int) string {
+	if n == 1 {
+		return "has"
+	}
+	return "have"
+}
+
 // Delta sources reported in syncRunResult.DeltaSource and fleet.SourceStatus.
 const (
 	deltaSourceS3    = "s3"
@@ -1379,6 +1517,9 @@ type previousManifestResolution struct {
 	// names before the cycle diffs against it. nil otherwise.
 	expired      *manifest.Manifest
 	expiredChain []string
+	// expiredStamps are the manifest objects the expired entry records of
+	// the versions of expiredChain (#1830).
+	expiredStamps map[string]manifest.ObjectStamp
 	// refreshed is set when expired was listed as stored and is the manifest
 	// diffed against (#1757).
 	refreshed bool
@@ -1465,8 +1606,8 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		}
 		// #1757: an entry refused only for its age is re-validated.
 		if errors.Is(err, manifestcache.ErrExpired) {
-			if m, chain, xErr := p.manifestCache.LoadExpired(cacheKeyFor(p)); xErr == nil {
-				res.expired, res.expiredChain = m, chain
+			if m, rec, xErr := p.manifestCache.LoadExpired(cacheKeyFor(p)); xErr == nil {
+				res.expired, res.expiredChain, res.expiredStamps = m, rec.Chain, rec.Stamps
 			}
 		}
 		// #1582: so does an entry a newer cargoship wrote, but this build can't
