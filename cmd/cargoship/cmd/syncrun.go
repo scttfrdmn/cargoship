@@ -142,7 +142,7 @@ type syncRunResult struct {
 // performs, factored for reuse by the ghostship daemon. Unlike the sync command it
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
-func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
+func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr error) {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
@@ -238,6 +238,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		recordBuiltOn(ctx, &note, p.costMgr, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
 			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
 		builtOnNote = noteText(note.String())
+	}
+	if builtOnNote != "" {
+		// #1951 review: a failed cycle returns no result to carry the note on,
+		// and the agent logs only its error, so the error carries it.
+		defer func() {
+			if rerr != nil {
+				rerr = withNote(rerr, builtOnNote)
+			}
+		}()
 	}
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are

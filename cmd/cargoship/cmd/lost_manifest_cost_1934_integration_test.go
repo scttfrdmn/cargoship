@@ -5,6 +5,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -114,9 +116,26 @@ func TestResumes_RecordAnUploadWhoseManifestResponseWasLost(t *testing.T) {
 		// marked marks the upload's local state completed first, as a run
 		// that found the upload stored, and couldn't record it, leaves it.
 		marked bool
+		// chunked is an upload packed into chunks, recorded in one object
+		// per chunk; the others are direct, in one per file.
+		chunked bool
 	}{
 		{name: "upload --resume", first: uploadFirst, resume: uploadResume},
 		{name: "upload --resume of a state marked completed", first: uploadFirst, resume: uploadResume, marked: true},
+		{name: "upload --resume of a chunked upload",
+			first: func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+				return e.upload(t, src, prefix, "--project", "p", "--direct-upload=false")
+			},
+			resume: func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
+				return e.upload(t, src, prefix, "--project", "p", "--resume", "--direct-upload=false")
+			}, chunked: true},
+		// The design call on #1951 and #1957: under the project the upload
+		// was started under, which its state records, not the resume's.
+		{name: "upload --resume without --project",
+			first: uploadFirst,
+			resume: func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
+				return e.upload(t, src, prefix, "--resume")
+			}},
 		{name: "cargoship resume", first: uploadFirst,
 			resume: func(t *testing.T, _ *uploadEmulator, _, _, id string) (string, error) {
 				return runResumeCmd(t, id)
@@ -144,6 +163,9 @@ func TestResumes_RecordAnUploadWhoseManifestResponseWasLost(t *testing.T) {
 			require.NoError(t, err, out)
 			require.Contains(t, out, "already completed", "the resume must have found the upload stored")
 			e.assertRecordedOnce(t, prefix, id, "p", cargoconfig.StorageClassStandard, lostCostBytes(lostCostFiles))
+			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+			require.NoError(t, err)
+			require.Equal(t, !tc.chunked, m.IsDirectUpload())
 
 			out, err = tc.resume(t, e, src, prefix, id)
 			require.NoError(t, err, out)
@@ -298,4 +320,103 @@ func TestCycles_DontRecordAVersionThisMachineHasNoStateOf(t *testing.T) {
 			assert.Empty(t, ledgerEntriesOf(t, ids[0]), "no state of the version is on this machine")
 		})
 	}
+}
+
+// agentCycles is a ghostship agent's cycles of src to prefix: one cost
+// manager for all of them, as the agent builds it once (ghostship_run.go)
+// and keeps it. lostCycles' cycle loads one each time.
+func agentCycles(t *testing.T, e *uploadEmulator, src, prefix string) func(client *s3.Client) error {
+	t.Helper()
+	ctx := context.Background()
+	mgr, err := loadCostManager(ctx)
+	require.NoError(t, err)
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	return func(client *s3.Client) error {
+		_, err := runOneSync(ctx, syncRunParams{s3Client: client, bucket: e.bucket, prefix: prefix, sourcePath: abs,
+			region: testRegion, writerID: "w-lost", projectID: "p", storageClass: "STANDARD", shardCount: 2,
+			shardStrategy: "round-robin", costMgr: mgr})
+		return err
+	}
+}
+
+// loseAVersionsManifestResponse runs cycle until it stored a first version,
+// then runs it again over a changed a.txt through a proxy that stores the
+// new version's manifest and loses the response, and the response to every
+// retry. It returns the new version's ID, which nothing recorded, and points
+// the commands at the emulator again.
+func (e *uploadEmulator) loseAVersionsManifestResponse(t *testing.T, src, prefix string, cycle func(*s3.Client) error) string {
+	t.Helper()
+	require.NoError(t, cycle(e.s3))
+	ids := syncUploadIDs(t, e, prefix)
+	require.Len(t, ids, 1)
+	lp := newLostManifestProxy(t, e, prefix, true, ids[0])
+	t.Setenv("AWS_ENDPOINT_URL", lp.url)
+	touchFile(t, src, "a.txt", "cargoship-test a, version two, longer\n", time.Now().Add(-time.Hour))
+	err := cycle(s3.New(e.s3.Options(), func(o *s3.Options) { o.BaseEndpoint = aws.String(lp.url) }))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "may or may not be stored")
+	key, _, stored, _ := lp.counts()
+	require.True(t, stored, "the proxy must have stored the new version's manifest")
+	v2 := newUploadIn(prefix, key, ids[0])
+	require.NotEmpty(t, v2)
+	require.Empty(t, ledgerEntriesOf(t, v2), "the cycle that lost the response records nothing")
+	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	cargoconfig.ClearGlobalCache()
+	return v2
+}
+
+// TestAgentCycles_DontRecordAVersionRecordedElsewhere pins #1951's review:
+// an agent keeps one cost manager for all its cycles, and its ledger is as
+// fresh as its last save or budget gate, which a cycle with nothing to
+// upload makes neither of. A version recorded since by another process, as
+// `cargoship resume` or `budget reconcile --adopt --apply` records it (here
+// with a manager of its own), was recorded again by the agent's next cycle.
+func TestAgentCycles_DontRecordAVersionRecordedElsewhere(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "p", "--volume", "1")
+	src := writeSourceTree(t, lostCostFiles)
+	prefix := fmt.Sprintf("lost-agent-1934-%d", time.Now().UnixNano())
+	cycle := agentCycles(t, e, src, prefix)
+	v2 := e.loseAVersionsManifestResponse(t, src, prefix, cycle)
+
+	location := cost.UploadLocation(e.bucket, prefix)
+	recordBuiltOn(context.Background(), io.Discard, nil, syncManifestStore{s3: e.s3, bucket: e.bucket, prefix: prefix}, v2,
+		completedCost{projectID: "p", storageClass: "STANDARD", region: testRegion, location: location})
+	require.Len(t, ledgerEntriesOf(t, v2), 1, "another process records the version")
+
+	for range 2 {
+		require.NoError(t, cycle(e.s3))
+		assert.Len(t, ledgerEntriesOf(t, v2), 1, "the agent's cycles find it recorded")
+	}
+}
+
+// TestAgentCycles_AFailedCycleSaysWhyItDidntRecordTheVersion pins two of
+// #1951's review nits. The version a cycle builds on, which nothing
+// recorded, has a local resume state that can't be read: it returned with no
+// word, as for no state. And a cycle that then fails returns no result for
+// the warning to ride on, while the agent logs only its error, so the error
+// carries it.
+func TestAgentCycles_AFailedCycleSaysWhyItDidntRecordTheVersion(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "p", "--volume", "1")
+	src := writeSourceTree(t, lostCostFiles)
+	prefix := fmt.Sprintf("lost-agent-note-1934-%d", time.Now().UnixNano())
+	cycle := agentCycles(t, e, src, prefix)
+	v2 := e.loseAVersionsManifestResponse(t, src, prefix, cycle)
+
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, v2+resume.StateFileExtension), []byte("{not json"), 0o600))
+	require.NoError(t, os.RemoveAll(src)) // the cycle's scan fails, after it built on v2
+
+	err = cycle(e.s3)
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "scan local files")
+	assert.ErrorContains(t, err, "cost tracking skipped: upload "+v2+" is stored, and may be recorded nowhere, but its "+
+		"local resume state, which records the class and project it was stored with, can't be read")
+	assert.ErrorContains(t, err, "cargoship budget reconcile p --location "+cost.UploadLocation(e.bucket, prefix)+" --adopt --apply")
+	assert.Empty(t, ledgerEntriesOf(t, v2))
 }

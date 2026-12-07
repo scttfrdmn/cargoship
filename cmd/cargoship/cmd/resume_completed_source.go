@@ -171,27 +171,56 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 // is called only then.
 //
 // The record is c, as the run would make it for an upload it stored
-// (recordCompletedCost): its project, region, tags and location. The upload's
-// storage class is its state's, and its size what its files hold, as a
-// resume records it (resumedUploadBytes), in the objects its manifest names
-// (manifestObjects). The manifest doesn't record which class each object is
-// in, so an --auto-tier upload is recorded in the class it was started with.
-// mgr is the run's manager, nil to load one. Best-effort, as every record is:
-// a failure is a warning on warn.
+// (recordCompletedCost): its region, tags and location. Its project is the
+// one the upload's state records, as every resume records it (#1896's
+// resumeProject), or else c's. The upload's storage class is its state's,
+// and its size what its files hold, as a resume records it
+// (resumedUploadBytes), in the objects its manifest names (manifestObjects).
+// The manifest doesn't record which class each object is in, so an
+// --auto-tier upload is recorded in the class it was started with. mgr is the
+// run's manager, nil to load one; a run's is read again first (#1951
+// review). Best-effort, as every record is: a failure is a warning on warn,
+// and so is a state that can't be read.
 func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager, id string,
 	stored func() (*manifest.Manifest, error), c completedCost) {
-	if c.projectID == "" && !budgetStoreExists() {
+	state, err := resume.LoadState(id)
+	switch {
+	case err == nil:
+		// The design call on #1951 and #1957: under the project the upload
+		// was started under. A `upload --resume --project Q` recorded it
+		// under Q.
+		if s := state.Settings; s != nil && s.ProjectID != "" {
+			c.projectID = s.ProjectID
+		}
+	case !resume.StateExists(id):
+		return // none on this machine: another host's to record
+	case c.projectID != "" || budgetStoreExists():
+		// #1951 review: it returned with no word, as for no state.
+		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but its "+
+			"local resume state, which records the class and project it was stored with, can't be read: %v. If nothing "+
+			"recorded it, `cargoship budget reconcile %s --location %s --adopt --apply` records it\n",
+			id, err, reconcileProject(c.projectID), c.location)
+		return
+	default:
 		return
 	}
-	state, err := resume.LoadState(id)
-	if err != nil {
-		return // none on this machine; what reads an unreadable one says so
+	if c.projectID == "" && !budgetStoreExists() {
+		return
 	}
 	if mgr == nil {
 		if mgr, err = loadCostManager(ctx); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
 			return
 		}
+	} else if err := mgr.Reload(); err != nil {
+		// #1951 review: a ghostship agent keeps one manager for every cycle
+		// (ghostship_run.go), and its ledger is as fresh as its last save or
+		// gate, which a cycle with no changes makes neither of. A resume or a
+		// `budget reconcile --adopt` can have recorded the upload since, and
+		// the next cycle recorded it again.
+		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: upload %s is stored, and may be recorded nowhere, but the "+
+			"budget store can't be read again to tell: %v\n", id, err)
+		return
 	}
 	for _, en := range mgr.AccrualLedger().Entries {
 		if en.UploadID == id {
@@ -200,13 +229,9 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	}
 	m, err := stored()
 	if err != nil {
-		project := c.projectID
-		if project == "" {
-			project = "PROJECT"
-		}
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: nothing recorded the cost of upload %s, which is stored, and "+
 			"its final manifest can't be read to record it: %v. `cargoship budget reconcile %s --location %s --adopt "+
-			"--apply` records it\n", id, err, project, c.location)
+			"--apply` records it\n", id, err, reconcileProject(c.projectID), c.location)
 		return
 	}
 	c.uploadID, c.usage = id, nil
@@ -215,6 +240,15 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	}
 	c.bytes, c.objects = resumedUploadBytes(m, state.TotalBytes), manifestObjects(m)
 	recordCompletedCost(ctx, warn, mgr, c)
+}
+
+// reconcileProject is project as the reconcile command a warning names takes
+// it: PROJECT when there is none to name.
+func reconcileProject(project string) string {
+	if project == "" {
+		return "PROJECT"
+	}
+	return project
 }
 
 // manifestObjects is how many data objects m's upload stores: one per file
