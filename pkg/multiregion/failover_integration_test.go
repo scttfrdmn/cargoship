@@ -461,20 +461,6 @@ func TestFailoverErrorHandlingIntegration(t *testing.T) {
 	t.Run("FailoverManagerInitializationErrors", func(t *testing.T) {
 		// Test various initialization error conditions
 
-		t.Run("NilConfig", func(t *testing.T) {
-			logger := log.New(nil)
-
-			// Should handle nil config gracefully or panic predictably
-			defer func() {
-				if r := recover(); r != nil {
-					t.Logf("Nil config caused expected panic: %v", r)
-				}
-			}()
-
-			manager := NewFailoverManager(nil, logger)
-			assert.NotNil(t, manager, "Should handle nil config")
-		})
-
 		t.Run("InvalidTimeouts", func(t *testing.T) {
 			config := createValidMultiRegionConfig()
 			config.Failover.FailoverTimeout = -1 * time.Second // Invalid

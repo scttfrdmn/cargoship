@@ -57,6 +57,8 @@ exposed in two places.
 
 <!-- @include: ../../gen/cli/cargoship_budget_remove.md -->
 
+<!-- @include: ../../gen/cli/cargoship_budget_reconcile.md -->
+
 <!-- @include: ../../gen/cli/cargoship_alerts.md -->
 
 <!-- @include: ../../gen/cli/cargoship_alerts_config.md -->

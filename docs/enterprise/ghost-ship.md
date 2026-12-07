@@ -334,7 +334,39 @@ way past is a new full version, such as `cannot read the previous backup state`,
 the `docker compose exec ghostship cargoship sync --force …` command to run, with each
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
-which backed up the excluded files.
+which backed up the excluded files. If you ran that bare sync, its full version holds
+the files the patterns keep out, and the command now named leaves them out. When they
+are most of the dataset, the deletion guard refuses that full version (`refusing to
+upload a full version of … without N of the M files … (upload …; P%, over the 50%
+cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
+little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
+refuses a run whose source is missing more than that, which `--max-delete-percent 100`
+would let through, since 100 turns the check off.
+
+A manifest under the writer's prefix that can't be read is the exception: since v0.52.0
+the `cannot read the previous backup state` refusal for it names no full version
+([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)). Every cycle lists the
+manifests there and is refused while one can't be read, since it may be the newest
+version, so the full version went through and the next cycle failed the same way. Make
+the manifest readable. A manifest a newer cargoship wrote (`this archive needs a newer
+cargoship`) isn't damaged: run that cargoship, or a later one, and don't remove it. A
+damaged one that can't be repaired can be removed by hand, which gives up its version
+and every later version that builds on it, since none of them restores without it; the
+refusal names those versions. The next cycle is then refused on their broken chain, and
+names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+the rest of an upload's objects, and refuses one that a later version builds on, so
+delete the versions given up first, in the order the refusal names them (the furthest
+down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
+While another manifest under the prefix can't be read, whether it, or a version whose
+chain runs through it, builds on the one removed is unknown, so the refusal names those
+as what the removal may also give up, and delete refuses on the same grounds. Pass
+`--allow-unreadable` only once you know none of them builds on the upload. A newer
+cargoship reads its own manifests, so when one of them sits beside a damaged one, run it
+first: it names every version the removal gives up, or, beside a second damaged one,
+more of them, and those it may also give up. If delete names other uploads that use the upload's objects (a compacted version or
+a copy that names them, or an interrupted upload), leave those objects in place rather
+than pass `--allow-dependents`.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
@@ -389,23 +421,54 @@ as before it expired, when both of these hold:
   whose objects are gone because `cargoship balance --execute` rewrote it, with only the
   chunks a balance stores in their place, counts as stored. The cycle builds on it as
   stored, and records what it listed of it, as it does for the version it builds on
-  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
+  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)). The entry is the dataset
+  as of its version, so it doesn't name an older version's own `chunk-N` chunks once a
+  later version replaced their files. Those count neither way: what the cycle recorded of
+  the version says which are its own, or, with no record, their names do. A
+  `chunk-rebalance-*` chunk must still be there.
 - **The chain a restore of the entry's version reads is stored.** When the cycle can read
   the manifests, it reads them as a restore does, from the entry's version along each
   version's previous one, and needs exactly those. A version that `dataset prune`
   compacted builds on nothing, so the versions it pruned aren't needed. When it can't
   read them (a write-only role can't decrypt an encrypted manifest, and a role without
   `s3:GetObject` on them can't read a plaintext one), it judges the chain the entry
-  records from the listing: it needs a manifest for each version, up to the first whose
-  root holds the `.pre-compact.bak` a prune leaves when it compacts a version. The log
-  line says when it stopped there. An entry that records no chain, as one written before
-  v0.52.0 doesn't, can't be judged that way, so it gets a full version, which records
-  one.
+  records from the listing: it needs a manifest for each version, up to the first a prune
+  compacted. The log line says when it stopped there. An entry that records no chain, as
+  one written before v0.52.0 doesn't, can't be judged that way, so it gets a full version,
+  which records one.
+- **Each manifest is the one the writer stored**, when the cycle can't read the manifests
+  ([#1830](https://github.com/scttfrdmn/cargoship/issues/1830)). The entry records the
+  key, size and ETag S3 reported for each manifest of its chain when the writer stored it,
+  and the listing must show the same object. A manifest written over, or replaced by a
+  copy of another version's, gets a full version. A version a prune compacted is judged
+  by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
+  manifest is no longer the one recorded and the backup is its size, so a prune stopped
+  between the two leaves the version's chain as it was. A manifest a balance rewrote is
+  judged by its chunks, as above, whether or not the balance left a chunk the entry names
+  gone: one that moves files out of a chunk it keeps, or whose delete of a vacated chunk
+  failed, leaves them all, with its own `chunk-rebalance-*` chunks beside them. A refresh
+  records what it listed. An entry that records no stamp of a manifest gets a full
+  version, which records them: one written before v0.52.0, or written by an older
+  release after a downgrade, which drops the stamps it doesn't know. So a downgrade
+  costs one more full version, at the first expiry after the upgrade back.
 
-Only keys are compared, not sizes. Before v0.52.0, the full version at every expiry
-uploaded every file still in the source again, so it also replaced an object that had
-been overwritten in place with different bytes. A refresh doesn't upload them, so it
-doesn't repair such an object: run `cargoship verify --deep` to find one.
+Data objects are compared by key only, not by size. Before v0.52.0, the full version at
+every expiry uploaded every file still in the source again, so it also replaced a data
+object that had been overwritten in place with different bytes. A refresh doesn't upload
+them, so it doesn't repair such an object: run `cargoship verify --deep` to find one. A
+manifest's size and ETag show that its bytes changed, not that the new bytes are wrong.
+Some copies give the same bytes a new ETag, so the manifest gets a full version, which
+records the new one: a copy of an SSE-KMS object onto its own key, as S3 Batch Operations
+re-encryption or `aws s3 cp` of an object onto itself makes, and any multipart copy. A
+lifecycle transition keeps the ETag. Replication does too, except of an SSE-KMS object:
+S3 gives its replica another ETag, so a manifest that replication writes over the
+writer's from another bucket, as two-way replication can, gets a full version too.
+So a manifest replaced after a compaction or a balance rewrote it, before the writer
+listed it, passes as that rewrite. So does a manifest written over beside the
+`chunk-rebalance-*` chunks of a balance killed before it wrote the manifest: nothing in
+a listing tells them from a finished balance's
+([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). A writer that can read
+its manifests reads each one instead.
 
 When something is missing, the role may not list the prefix, or the chain can't be
 judged, the cycle uploads a full version as before. A dry run uploads nothing and says it
@@ -422,8 +485,21 @@ A writer that diffs against its manifest cache uploads a full version when the v
 entry names was deleted, and when an expired entry can't be
 [re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 any writer uploads
 one, at its next change, when the version it would build on records another root than its own
-([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). That one is checked as a version
-built on the old one would have been, and against the count as well. A full version builds on
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)), or is of a chain whose older
+versions already record another root, as an `upload --incremental --prev-manifest` of another
+directory recorded before v0.52.0
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
+either. The one in place of a version of another root is checked as a version built on it would
+have been, and against the count as well. The one in place of a chain of two roots is checked
+against the count, not as a version built on the chain would have been. With no count to
+check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
+as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
+diffs against the files of its own root, so `track_deletes` doesn't record the other root's
+files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
+With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
+since a full version of no files records nothing.
+A writer that reads its manifests numbers either after every version of the dataset stored. A
+full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
@@ -483,7 +559,9 @@ path's `max_delete_percent` (`100` turns the check off) and re-sign the config. 
 count recorded, as for the first full version after upgrading from a release before v0.52.0
 when the entry expires before any cycle records one, or with a record that can't be read
 (which the heartbeat warns about, and the next cycle replaces), the full version is checked
-only for an empty source. A link at the record's path is never followed.
+only for an empty source, unless it replaces a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count). A link at the
+record's path is never followed.
 
 ## Provisioning a writer (`init`)
 
@@ -920,7 +998,12 @@ s3_config:
   without a key is refused, and the agent keeps its last-good config.
 - `encrypt_manifest: true` also envelope-encrypts each manifest (like
   `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
-  readable without the key names a file.
+  readable without the key names a file. Turned on for a dataset whose versions store
+  each file as its own object, it packs the next cycle's version into chunks, so the
+  dataset mixes the two modes, and from then on `dataset prune` refuses the dataset.
+  Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
+  cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
+  `warning`, as does a failed cycle whose manifest may still be stored.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with

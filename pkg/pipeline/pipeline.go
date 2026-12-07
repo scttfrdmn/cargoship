@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -592,10 +593,56 @@ func (p *Pipeline) directForWorkload(rootPath string, fileCount, totalSize int64
 	return true, nil
 }
 
-// startStages initializes and starts all pipeline stages
-// refuseCompletedResume returns an error if uploadID already has a final manifest
-// (#904). An error other than not-found also stops the resume, since it means the
-// check could not rule out overwriting a completed upload.
+// ErrUploadCompleted is what a resume of an upload that already completed,
+// its final manifest stored, returns as a *CompletedUploadError: NewPipeline,
+// and the CLI's own check before it. A resumed run would overwrite its chunks
+// and manifest (#904), and there is nothing to resume, so a command reports it
+// and succeeds (#1786 review round 2). It was a refusal, exit 1.
+var ErrUploadCompleted = errors.New("already completed — nothing to resume")
+
+// CompletedUploadError is ErrUploadCompleted for one upload.
+type CompletedUploadError struct {
+	UploadID string
+	// Bucket and Key are where the upload's final manifest is stored.
+	Bucket, Key string
+	// Note is what to say of the upload's local resume state (#1756): it is
+	// marked completed now, or "" with none on this machine. MarkErr is set
+	// instead when the state couldn't be marked, and names the files to
+	// delete.
+	Note    string
+	MarkErr error
+}
+
+// Error says the upload is complete, and what was found of its state.
+func (e *CompletedUploadError) Error() string {
+	msg := fmt.Sprintf("upload %s %s (s3://%s/%s exists)", e.UploadID, ErrUploadCompleted, e.Bucket, e.Key)
+	if e.MarkErr != nil {
+		msg += "; " + e.MarkErr.Error()
+	}
+	return msg
+}
+
+// Unwrap returns ErrUploadCompleted.
+func (e *CompletedUploadError) Unwrap() error { return ErrUploadCompleted }
+
+// FoundCompleted is the CompletedUploadError of uploadID, whose final manifest
+// is stored at s3://bucket/key, after marking the upload's local resume state
+// completed (resume.MarkFoundCompleted, #1756): a run killed before it removed
+// the state left it. A state already marked is said to be.
+func FoundCompleted(uploadID, bucket, key string, marked bool) *CompletedUploadError {
+	done := &CompletedUploadError{UploadID: uploadID, Bucket: bucket, Key: key}
+	if marked {
+		done.Note = "Its local resume state is marked completed, and `cargoship resume clean --completed` removes it"
+		return done
+	}
+	done.Note, done.MarkErr = resume.MarkFoundCompleted(uploadID)
+	return done
+}
+
+// refuseCompletedResume returns a *CompletedUploadError if uploadID already has
+// a final manifest (#904). An error other than not-found also stops the resume,
+// since it means the check could not rule out overwriting a completed upload,
+// and marks nothing.
 func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, prefix, uploadID string) error {
 	// #1012: every location a final manifest may have, current and legacy. The
 	// keys were built from the prefix as given, so at a bucket root this checked
@@ -603,8 +650,7 @@ func refuseCompletedResume(ctx context.Context, client headObjectAPI, bucket, pr
 	for _, key := range manifest.ManifestObjectKeys(prefix, uploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 		if err == nil {
-			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, "+
-				"since a resumed run would overwrite its chunks and manifest", uploadID, bucket, key)
+			return FoundCompleted(uploadID, bucket, key, false)
 		}
 		if !isNoSuchKeyErr(err) {
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
@@ -1150,12 +1196,14 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	// shadowed the previous version's good one. With no final manifest the next run
 	// treats the whole dataset as not yet stored, and resume keeps its state.
 	if p.manifestBuilder != nil && p.config.UseRealS3 && !result.Success {
-		p.keepResumeState(ctx)
+		p.keepResumeState(ctx, false)
 	}
 	if p.manifestBuilder != nil && p.config.UseRealS3 && result.Success {
 		var sent manifest.SentObject
 		if err := p.uploadManifest(ctx, &sent); err != nil {
 			p.manifestWriteFailed(ctx, result, &sent, err)
+		} else if stamp, ok := sent.Stamp(); ok {
+			result.ManifestStamp = &stamp // #1830
 		}
 	}
 
@@ -1429,6 +1477,9 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	switch {
 	case stored == storedOurs:
 		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
+		if stamp, ok := sent.Stamp(); ok {
+			result.ManifestStamp = &stamp // #1843 review round 2: as a write whose response arrived reports it
+		}
 		p.finishManifestWrite(ctx)
 		return
 	case ctx.Err() != nil:
@@ -1453,6 +1504,13 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	// On stderr, as an error is: it used to go to stdout. Not every caller
 	// prints result.Errors, so the line stays.
 	fmt.Fprintf(os.Stderr, "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
+	// #1899: every file was stored, and nothing is at the manifest's key, so
+	// the run keeps what a resume needs to write it, as a failed chunk's run
+	// does. Not under another upload's ID (storedOther): its partial manifest
+	// and local state are that upload's.
+	if stored == storedNone {
+		p.keepResumeState(ctx, true)
+	}
 }
 
 // manifestUnconfirmed ends a run whose final manifest, at key, may or may not
@@ -1500,18 +1558,54 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 // keepResumeState runs instead of uploadManifest when a chunk or the scan failed
 // (#902, #999). It writes
 // one last partial-manifest snapshot so resume starts from the latest state rather than
-// the last periodic save, and it leaves the local state file alone. With
+// the last periodic save, and saves the local state too (#1860). With
 // CleanupOnFailure the uploaded chunks and the partial manifest are deleted next
 // anyway, so the snapshot is skipped. A resumed run is the exception: its cleanup
 // keeps the recorded chunks and the partial manifest (#1009), so the snapshot is
 // what records this run's chunks alongside the earlier runs'.
-func (p *Pipeline) keepResumeState(ctx context.Context) {
-	fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
-	if !p.config.EnablePartialManifest || (p.config.CleanupOnFailure && !p.resumeKeepsRecorded()) {
+//
+// #1860: the local state, which `cargoship resume` reads, was the savers' to
+// save, once the first chunk was stored. haltSavers stops them before that
+// save when the store lands just before it (#1827), and a run that stored
+// nothing never had one, so a failed run with cleanup off kept its chunks and
+// its partial manifest and no local state, and `cargoship resume <id>` said
+// "state file not found". It is saved here as the interrupted run's is
+// (saveInterruptedState). A resumed run keeps none of its own (ResumeMode).
+//
+// #1899: it runs too when every file was stored (allStored) and the final
+// manifest's write failed with nothing stored at its key, as when S3 refuses
+// it. Such a run kept only its chunks, named by nothing, as the savers' first
+// save loses to haltSavers in a one-chunk run, and its line said the next run
+// uploads the failed files again, though none failed.
+//
+// #1917 review: a run that keeps nothing, as cleanup deletes what it stored,
+// says the next run uploads this run's files again, not the failed ones only.
+// The save runs on a context a cancel doesn't end, as saveInterruptedState's
+// does: a cancel after the caller's check for one failed it.
+func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
+	keep := p.config.EnablePartialManifest && (!p.config.CleanupOnFailure || p.resumeKeepsRecorded())
+	switch {
+	case !allStored && keep:
+		fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
+	case !allStored:
+		fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads this run's files again")
+	case keep:
+		fmt.Println("Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it")
+	default:
+		fmt.Println("Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again")
+	}
+	if !keep {
 		return
 	}
-	if err := p.savePartialManifest(ctx); err != nil {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
+	defer cancel()
+	if err := p.savePartialManifest(saveCtx); err != nil {
 		fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+	}
+	if p.config.EnableLocalState && p.uploadState != nil {
+		if err := p.saveLocalState(); err != nil {
+			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+		}
 	}
 }
 
@@ -1795,8 +1889,10 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 		case <-ticker.C:
 		}
 		// #1827: as savePartialManifestPeriodically checks after its select. The
-		// interrupted run saves its own state, and haltSavers waits for this
-		// one, so a save here then was only a wasted write; but none starts.
+		// interrupted run saves its own state, and so does a failed one that
+		// keeps what it stored (keepResumeState, #1860), and haltSavers waits
+		// for this one, so a save here then was only a wasted write; but none
+		// starts.
 		if ctx.Err() != nil || p.saversHalting() {
 			return
 		}
@@ -1825,6 +1921,14 @@ func (p *Pipeline) saveLocalState() error {
 	state.CompletedFiles = p.progress.progress.StoredFiles
 	state.CompletedBytes = p.progress.progress.StoredBytes
 	p.progress.mu.RUnlock()
+	// #1825: and the access times the scan has tiered the files by so far.
+	if s := state.Settings; s != nil && s.Tier != nil {
+		p.accessRecordsMu.Lock()
+		if len(p.accessRecords) > 0 {
+			s.Tier.AccessRecords = maps.Clone(p.accessRecords)
+		}
+		p.accessRecordsMu.Unlock()
+	}
 
 	// Save to disk with atomic write
 	err := resume.SaveState(state)
@@ -1835,6 +1939,27 @@ func (p *Pipeline) saveLocalState() error {
 	}
 
 	return nil
+}
+
+// recordAccessTime records atime, the access time the scan tiered the file
+// at rel (its slash-separated path relative to the source) by, with the
+// modification time, size and identity st, the scan's stat, gives of the file,
+// for the local resume state. A resume tiers the file by it while it is the
+// same file (#1825, #1835 review). Only a tier-aware run that keeps a state
+// records them: a resumed run keeps none of its own, so its upload's first
+// run's stay. p may be nil.
+func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
+	if p == nil || p.uploadState == nil || rel == "" || atime.IsZero() ||
+		p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
+		return
+	}
+	r := RecordedAccess{AccessTime: atime, ModTime: st.mtime, Size: st.size, ID: st.id}.String()
+	p.accessRecordsMu.Lock()
+	if p.accessRecords == nil {
+		p.accessRecords = map[string]string{}
+	}
+	p.accessRecords[rel] = r
+	p.accessRecordsMu.Unlock()
 }
 
 // deleteLocalState removes the local state file after successful completion (Issue #119)

@@ -1,0 +1,529 @@
+package cmd
+
+// `budget reconcile` (#1477): the accrual ledger checked against an S3
+// listing of where its uploads are stored. The plan and its write are the
+// cost package's (cost.Manager.Reconcile); this file lists the locations and
+// says what was found.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	"github.com/spf13/cobra"
+
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// reconcileOptions is what `budget reconcile` was asked.
+type reconcileOptions struct {
+	project     string
+	locations   []string
+	bucketsGone []string
+	apply       bool
+	adopt       bool
+	jsonOutput  bool
+	minAge      time.Duration
+	region      string
+}
+
+// reconcileLister makes the client bucket is listed with, and says the
+// bucket's region once it has been listed.
+type reconcileLister func(ctx context.Context, bucket string) (s3.ListObjectsV2APIClient, func() string, error)
+
+// newBudgetReconcileCmd builds `budget reconcile`; store is the parent's
+// --store value.
+func newBudgetReconcileCmd(store *string) *cobra.Command {
+	var o reconcileOptions
+	cmd := &cobra.Command{
+		Use:   "reconcile [project-id]",
+		Short: "Check the accrual ledger against what S3 stores",
+		Long: `Check the accrual ledger against an S3 listing of where its uploads are
+stored, so deletions, lifecycle transitions and sizes that changed outside
+CargoShip show up in the budget's figures.
+
+It is a dry run unless --apply is given: it says what it would change and
+writes nothing. With --apply it writes those changes, and says exactly what
+it wrote. Nothing is ever rewritten: what it finds is written as closes and
+new entries dated at the snapshot, the store's time when the listing began.
+
+For each upload it finds one of these, each with a code that --json gives:
+  gone           none of the upload's objects is stored: its entry is closed
+                 at the snapshot. The data left at some time between when the
+                 ledger last saw it (its upload, or the last correction of
+                 its size) and the snapshot, so its storage is counted to the
+                 snapshot, which errs high. Before the class's minimum
+                 storage duration it makes no difference: the rest of the
+                 minimum is charged either way.
+  class_closed   none of it is in its entry's class now (a lifecycle rule
+                 moved it): that entry is closed, which charges the rest of
+                 the class's minimum, as S3 bills a transition, and
+  class_opened   an entry is opened for it in the class it is in now, from
+                 the snapshot, at today's price (the AWS Price List's, else
+                 the dated fallback table's), with no requests. Its minimum
+                 counts from the snapshot, later than S3 counts it, which
+                 errs high.
+  resized        its stored size in its class differs: its entry is corrected
+                 to the size listed from the snapshot on. A measured entry
+                 that shrank is charged as deleted, early deletion with it.
+                 An entry priced on its raw size is measured from then on;
+                 its past stays as recorded.
+  located        an entry with no location (one adopted from a release before
+                 v0.52.0) was found under a --location by its upload ID, and
+                 is given that location, so later runs check it unasked.
+  adopted        with --adopt, data no open entry stands for is opened in the
+                 project named, from the snapshot.
+
+It leaves an entry as it is, and says why, when it can't tell:
+  bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
+                 endpoint answers that too, so nothing in it is closed unless
+                 --bucket-gone names the bucket. The command then exits 1,
+                 since those entries are unreconciled.
+  recent         the upload was recorded, or an entry of it closed, within
+                 --min-age of the snapshot: the listing may have missed what
+                 it stored. A later run judges it.
+  manifest_only  its manifest is stored with nothing else under
+                 uploads/<id>/. A direct upload before v0.31.0 stored its
+                 files at <prefix>/<path>, outside it, so its data may be
+                 there still.
+  not_found      it has no location, and its upload isn't under any
+                 --location given. It is never closed: it may be stored
+                 anywhere.
+  ambiguous, mixed_projects, shared_class, empty_objects, bad_location
+                 its upload can't be matched to one entry, or listed.
+Data that no open entry stands for is reported as untracked
+(untracked, no_final_manifest, recent).
+
+It lists the locations of the open entries, and each --location: under each
+it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
+#1012 put some), paginated, which needs only s3:ListBucket on each bucket.
+Every object under uploads/<id>/ but its manifests, partial manifests and
+compaction backups is the upload's data. It writes only the budget store's
+accrual ledger (accrual/*), and only with --apply.
+
+Noncurrent versions and incomplete multipart uploads aren't listed: in a
+versioned bucket a deleted upload is closed as gone though its noncurrent
+versions are still billed, which errs low. An S3-compatible endpoint that
+lists every object as STANDARD, or with no class, makes an entry in another
+class look moved (class_closed books its minimum), which errs high.
+Re-pricing an entry whose data didn't change is not done yet (#1883).
+
+Examples:
+  # What would change, for every project
+  cargoship budget reconcile
+
+  # Give the entries adopted from a release before v0.52.0 a location
+  cargoship budget reconcile project1 --location s3://my-bucket/backups --apply
+
+  # Write what a project's listing found
+  cargoship budget reconcile project1 --apply
+
+  # Open entries for data under a location that nothing recorded
+  cargoship budget reconcile project1 --location s3://my-bucket/backups --adopt --apply
+
+  # Close the entries in a bucket you deleted
+  cargoship budget reconcile --bucket-gone old-bucket --apply
+
+  # The plan as JSON, with a code for each change
+  cargoship budget reconcile --json
+`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 1 {
+				o.project = args[0]
+			}
+			return runBudgetReconcile(cmd.Context(), cmd.OutOrStdout(), *store, o, s3ReconcileLister(o.region))
+		},
+	}
+	cmd.Flags().StringArrayVar(&o.locations, "location", nil,
+		"An s3://bucket/prefix to list, besides the entries' own; an entry with no location is matched to one by its upload ID (repeatable)")
+	cmd.Flags().BoolVar(&o.apply, "apply", false, "Write the changes to the accrual ledger (default: a dry run that writes nothing)")
+	cmd.Flags().BoolVar(&o.adopt, "adopt", false, "Open entries in the project named for data no open entry stands for")
+	cmd.Flags().StringArrayVar(&o.bucketsGone, "bucket-gone", nil,
+		"A bucket you confirm is gone: close its entries though S3's NoSuchBucket alone doesn't (repeatable)")
+	cmd.Flags().DurationVar(&o.minAge, "min-age", cost.DefaultReconcileMinAge,
+		"Leave uploads recorded, or closed, this recently before the snapshot for a later run")
+	cmd.Flags().StringVar(&o.region, "region", "", regionFlagUsage)
+	cmd.Flags().BoolVar(&o.jsonOutput, "json", false, "Output as JSON")
+	return cmd
+}
+
+// s3ReconcileLister lists each bucket with a client of its own, which
+// follows S3's wrong-region answers to the bucket's region.
+func s3ReconcileLister(region string) reconcileLister {
+	clients := map[string]*s3.Client{}
+	return func(ctx context.Context, bucket string) (s3.ListObjectsV2APIClient, func() string, error) {
+		c, ok := clients[bucket]
+		if !ok {
+			cfg, err := loadAWSConfig(ctx, region, bucket)
+			if err != nil {
+				return nil, nil, fmt.Errorf("load the AWS config for bucket %q: %w", bucket, err)
+			}
+			c = newS3Client(cfg)
+			clients[bucket] = c
+		}
+		return c, func() string { return cargoconfig.ClientBucketRegion(c, bucket) }, nil
+	}
+}
+
+// runBudgetReconcile runs `budget reconcile` on the budget store store,
+// listing with list, and writes what it found to w.
+func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconcileOptions, list reconcileLister) error {
+	switch {
+	case o.adopt && o.project == "":
+		return fmt.Errorf("%w: --adopt opens the data it finds in a project; name it (budget reconcile PROJECT --adopt)", ErrUsage)
+	case o.minAge < 0:
+		return fmt.Errorf("%w: --min-age %s is negative", ErrUsage, o.minAge)
+	}
+	given := make([]string, 0, len(o.locations))
+	for _, loc := range o.locations {
+		bucket, prefix, err := cost.ParseLocation(loc)
+		if err != nil {
+			return fmt.Errorf("%w: --location: %w", ErrUsage, err)
+		}
+		given = append(given, cost.UploadLocation(bucket, prefix))
+	}
+	for _, b := range o.bucketsGone {
+		if b == "" || strings.ContainsAny(b, "/:") {
+			return fmt.Errorf("%w: --bucket-gone %q isn't a bucket name", ErrUsage, b)
+		}
+	}
+
+	mgr, err := loadCostManagerAt(ctx, store)
+	if err != nil {
+		return fmt.Errorf("failed to load cost manager: %w", err)
+	}
+	locations := slices.Sorted(maps.Keys(setOf(append(mgr.ReconcileLocations(o.project), given...))))
+	at := mgr.ReconcileSnapshot()
+	listings := make([]cost.ReconcileListing, 0, len(locations))
+	for _, loc := range locations {
+		bucket, prefix, _ := cost.ParseLocation(loc) // each is one ParseLocation made
+		c, region, err := list(ctx, bucket)
+		if err != nil {
+			return fmt.Errorf("list %q, so nothing was changed: %w", loc, err)
+		}
+		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix)
+		if err != nil {
+			return fmt.Errorf("%w; nothing was changed", err)
+		}
+		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
+	}
+	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
+		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
+		BucketsGone: o.bucketsGone, Adopt: o.adopt,
+	}, o.apply)
+	if err != nil {
+		return err
+	}
+	if o.jsonOutput {
+		data, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			return fmt.Errorf("failed to marshal JSON: %w", err)
+		}
+		_, _ = fmt.Fprintln(w, string(data))
+	} else {
+		printReconcile(w, rep)
+	}
+	if rep.Unreconciled > 0 {
+		var buckets []string
+		for _, b := range missingBuckets(rep) {
+			buckets = append(buckets, strconv.Quote(b))
+		}
+		return fmt.Errorf("%d entries in buckets S3 says don't exist (%s) were left open, unreconciled; once you've confirmed a bucket is gone, run again with --bucket-gone BUCKET",
+			rep.Unreconciled, strings.Join(buckets, ", "))
+	}
+	return nil
+}
+
+// setOf is ss as a set.
+func setOf(ss []string) map[string]bool {
+	out := make(map[string]bool, len(ss))
+	for _, s := range ss {
+		out[s] = true
+	}
+	return out
+}
+
+// listReconcileLocation lists every object under prefix's uploads roots
+// (manifest.UploadsPrefixes) in bucket, paginated, and sums each upload's
+// data objects by storage class. Every object under uploads/<id>/ is data
+// except CargoShip's control objects there (isUploadControlObject): a
+// chunked upload's shard-N/ chunks, a direct upload's files/ (v0.44.0 on,
+// #1020), and a direct upload's files from v0.31.0 to v0.43.x, which sat at
+// uploads/<id>/<path>. missing is S3 answering that the bucket doesn't
+// exist; any other failure is an error, and so is a page that is truncated
+// with no token to go on, or with a token it was already asked for (the
+// last, or an earlier one), or one not marked truncated with a token to go
+// on: the listing would end early, or never, and one cut short would close
+// what it didn't reach as gone.
+func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (map[string]cost.ListedUpload, bool, error) {
+	uploads := map[string]cost.ListedUpload{}
+	for _, lp := range manifest.UploadsPrefixes(prefix) {
+		where := "s3://" + bucket + "/" + lp
+		pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+		sent := map[string]bool{}
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				if isNoSuchBucket(err) {
+					return nil, true, nil
+				}
+				return nil, false, fmt.Errorf("list %q: %w", where, err)
+			}
+			next := aws.ToString(page.NextContinuationToken)
+			switch truncated := aws.ToBool(page.IsTruncated); {
+			case !truncated && next != "":
+				return nil, false, fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
+			case truncated && next == "":
+				return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
+			case truncated && sent[next]:
+				return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
+			case truncated:
+				sent[next] = true
+			}
+			for _, o := range page.Contents {
+				id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
+				if !ok {
+					continue
+				}
+				u := uploads[id]
+				switch {
+				case isFinalManifestName(name):
+					u.Manifest = true
+				case isUploadControlObject(name):
+					u.Other++
+				default:
+					class := string(o.StorageClass)
+					if class == "" {
+						class = string(s3types.ObjectStorageClassStandard)
+					}
+					if u.Data == nil {
+						u.Data = map[string]cost.ListedClass{}
+					}
+					d := u.Data[class]
+					d.Bytes += aws.ToInt64(o.Size)
+					d.Objects++
+					u.Data[class] = d
+				}
+				if t := aws.ToTime(o.LastModified); t.After(u.Newest) {
+					u.Newest = t.UTC()
+				}
+				uploads[id] = u
+			}
+		}
+	}
+	return uploads, false, nil
+}
+
+// isUploadControlObject reports whether name, an object's key under
+// uploads/<id>/, is one of CargoShip's control objects there other than a
+// final manifest: a partial manifest (manifest.partial*), or the copy a
+// compaction keeps of a final manifest (*.pre-compact.bak). Each sits at
+// the upload's root, so a name below it (docs/manifest.partial.json.gz) is
+// a stored file's.
+func isUploadControlObject(name string) bool {
+	if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
+		return true
+	}
+	return strings.HasPrefix(name, "manifest.partial")
+}
+
+// isNoSuchBucket reports whether err is S3 answering that the bucket
+// doesn't exist.
+func isNoSuchBucket(err error) bool {
+	var nsb *s3types.NoSuchBucket
+	if errors.As(err, &nsb) {
+		return true
+	}
+	var ae smithy.APIError
+	return errors.As(err, &ae) && ae.ErrorCode() == "NoSuchBucket"
+}
+
+// missingBuckets is the buckets of rep's entries left open as not found,
+// sorted.
+func missingBuckets(rep cost.ReconcileReport) []string {
+	set := map[string]bool{}
+	for _, s := range rep.Skipped {
+		if s.Code == cost.ReconcileBucketNotFound {
+			if b, _, err := cost.ParseLocation(s.Location); err == nil {
+				set[b] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// shortID is the first 12 characters of an entry's id, as the text output
+// names it.
+func shortID(id string) string {
+	return id[:min(len(id), 12)]
+}
+
+// printReconcile writes rep as text.
+func printReconcile(w io.Writer, rep cost.ReconcileReport) {
+	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
+	p("Reconcile of the accrual ledger at %s (UTC): every close and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
+	if !rep.Apply {
+		p("Dry run: nothing is written. --apply writes these changes.\n")
+	}
+	p("\nListed:\n")
+	if len(rep.Listed) == 0 {
+		p("  nothing: no open entry has a location; give --location s3://bucket/prefix\n")
+	}
+	for _, l := range rep.Listed {
+		if l.BucketMissing {
+			p("  %q: bucket not found\n", l.Location)
+			continue
+		}
+		p("  %q: %d uploads\n", l.Location, l.Uploads)
+	}
+
+	verb := "Would change"
+	if rep.Written {
+		verb = "Changed"
+	}
+	if len(rep.Changes) > 0 {
+		p("\n%s:\n", verb)
+	}
+	var tabled []cost.ReconcileChange
+	for _, c := range rep.Changes {
+		p("  %-13s %q (project %q, %q, entry %s): %s\n", c.Code, c.UploadID, c.Project, changeClass(c), shortID(c.EntryID), describeChange(c))
+		if c.Rate != nil && c.Rate.Source != cost.RateLive && c.Rate.Source != cost.RateCustom {
+			tabled = append(tabled, c)
+		}
+	}
+	p("\nUnchanged: %d entries agree with the listing\n", rep.Unchanged)
+
+	byBucket := map[string][]cost.ReconcileSkip{}
+	var others []cost.ReconcileSkip
+	for _, s := range rep.Skipped {
+		if s.Code == cost.ReconcileBucketNotFound {
+			b, _, _ := cost.ParseLocation(s.Location)
+			byBucket[b] = append(byBucket[b], s)
+			continue
+		}
+		others = append(others, s)
+	}
+	if len(byBucket) > 0 {
+		p("\nBucket not found (S3 answered NoSuchBucket, which a wrong endpoint also answers, so nothing in it is closed without --bucket-gone BUCKET):\n")
+		for _, b := range slices.Sorted(maps.Keys(byBucket)) {
+			p("  bucket %q: %d entries left open\n", b, len(byBucket[b]))
+			for _, s := range byBucket[b] {
+				p("    %q (project %q, %q, entry %s)\n", s.UploadID, s.Project, s.Class, shortID(s.EntryID))
+			}
+		}
+	}
+	if len(others) > 0 {
+		p("\nLeft as they are:\n")
+		for _, s := range others {
+			p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
+		}
+	}
+	if len(rep.Untracked) > 0 {
+		p("\nUntracked (no open entry stands for it):\n")
+		for _, u := range rep.Untracked {
+			p("  %-13s %q under %q: %s in %d objects: %s\n", u.Code, u.UploadID, u.Location, formatBytes(u.Bytes), u.Objects, u.Reason)
+		}
+	}
+	if rep.Unlocated > 0 {
+		p("\n%d open entries record no location, so they weren't checked; give --location s3://bucket/prefix to find them by upload ID\n", rep.Unlocated)
+	}
+
+	p("\n")
+	switch {
+	case len(rep.Changes) == 0 && rep.Apply:
+		p("Nothing to change, so nothing was written.\n")
+	case len(rep.Changes) == 0:
+		p("Nothing to change.\n")
+	case !rep.Apply:
+		p("Nothing written (dry run). --apply writes %s.\n", tally(rep))
+	case rep.Written:
+		p("Written to the accrual ledger: %s", tally(rep))
+		if rep.AdoptionsSaved > 0 {
+			p(", with the adoption of %d legacy records, as every save of the ledger saves it", rep.AdoptionsSaved)
+		}
+		p(".\n")
+	}
+	for _, c := range tabled {
+		how := ""
+		if c.Rate.Source != cost.RateTable {
+			how = " (" + c.Rate.Source + ")"
+		}
+		p("⚠️  The entry opened for %q in %q is priced from CargoShip's fallback table, verified on %s%s, not the AWS Price List, which didn't answer for it.\n",
+			c.UploadID, changeClass(c), c.Rate.VerifiedOn, how)
+	}
+}
+
+// changeClass is the class c is in, as S3 lists it.
+func changeClass(c cost.ReconcileChange) string {
+	if c.RecordedClass != "" {
+		return c.RecordedClass
+	}
+	return string(c.Class)
+}
+
+// describeChange says what c did, in words.
+func describeChange(c cost.ReconcileChange) string {
+	var b strings.Builder
+	switch c.Code {
+	case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed:
+		fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s). It left at some time between %s and the snapshot, so its storage is counted to the snapshot, which errs high",
+			formatBytes(c.FromBytes), c.FromObjects, c.Detail, c.SeenAt.UTC().Format(time.RFC3339))
+	case cost.ReconcileResized:
+		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes), c.ToObjects, c.Detail)
+		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
+			fmt.Fprintf(&b, "; %s in %d objects deleted", formatBytes(c.DeletedBytes), c.DeletedObjects)
+		}
+	case cost.ReconcileLocated:
+		fmt.Fprintf(&b, "given location %q (%s)", c.Location, c.Detail)
+	case cost.ReconcileClassOpened, cost.ReconcileAdopted:
+		fmt.Fprintf(&b, "%s in %d objects opened from the snapshot (%s)", formatBytes(c.ToBytes), c.ToObjects, c.Detail)
+		if c.Rate != nil {
+			fmt.Fprintf(&b, ", at $%.6g list / $%.6g net per GB-month (%s)", c.Rate.List, c.Rate.Net, c.Rate.Source)
+		}
+	}
+	if c.EarlyDeletion.ListCost > 0 || c.EarlyDeletion.NetCost > 0 {
+		fmt.Fprintf(&b, "; early deletion %s list / %s net", dollars(c.EarlyDeletion.ListCost), dollars(c.EarlyDeletion.NetCost))
+	}
+	return b.String()
+}
+
+// tally counts rep's changes: closes, corrections, entries opened, and
+// locations given.
+func tally(rep cost.ReconcileReport) string {
+	var closes, resized, opened, located int
+	for _, c := range rep.Changes {
+		switch c.Code {
+		case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed:
+			closes++
+		case cost.ReconcileResized:
+			resized++
+		case cost.ReconcileClassOpened, cost.ReconcileAdopted:
+			opened++
+		case cost.ReconcileLocated:
+			located++
+		}
+	}
+	return fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d", closes, resized, opened, located)
+}
+
+// dollars is v in dollars, to the cent, or to six places below a cent.
+func dollars(v float64) string {
+	if v < 0.01 {
+		return fmt.Sprintf("$%.6f", v)
+	}
+	return fmt.Sprintf("$%.2f", v)
+}

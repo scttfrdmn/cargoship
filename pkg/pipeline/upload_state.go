@@ -63,7 +63,8 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		SyncType:             config.SyncType,
 		PreviousUploadID:     config.PreviousUploadID,
 		DeletedPaths:         slices.Clone(config.DeletedPaths),
-		TrackDeletes:         cloneBool(config.TrackDeletes), // #1757
+		TrackDeletes:         cloneBool(config.TrackDeletes),    // #1757
+		AllowMixedRoots:      cloneBool(config.AllowMixedRoots), // #1827
 		DatasetID:            config.DatasetID,
 		VersionOrdinal:       config.VersionOrdinal,
 		Cycle:                config.SyncCycle,
@@ -107,7 +108,8 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	config.SyncType = s.SyncType
 	config.PreviousUploadID = s.PreviousUploadID
 	config.DeletedPaths = slices.Clone(s.DeletedPaths)
-	config.TrackDeletes = cloneBool(s.TrackDeletes) // #1757
+	config.TrackDeletes = cloneBool(s.TrackDeletes)       // #1757
+	config.AllowMixedRoots = cloneBool(s.AllowMixedRoots) // #1827
 	config.DatasetID = s.DatasetID
 	config.VersionOrdinal = s.VersionOrdinal
 	config.SyncCycle = s.Cycle
@@ -131,6 +133,26 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 			FallbackToMtime: t.FallbackToMtime,
 		}
 	}
+}
+
+// KeepRecordedAccesses makes sel, the tier selector of a resume of state's
+// upload, tier each file the upload's first run tiered by the access time that
+// run recorded for it (#1825), while the file is the one the record was made
+// of and wasn't modified after that run started (#1835 review). It sets the
+// records and their bound together, from state, so that no resume path loads
+// one without the other: create upload --resume loaded the records with no
+// bound, and a record with no bound applies to no file (#1835 review round 4).
+// A state that records none leaves sel with none. sel and state may be nil.
+func KeepRecordedAccesses(sel *StorageTierSelector, state *resume.UploadState) {
+	if sel == nil {
+		return
+	}
+	sel.RecordedAccessTimes, sel.RecordedSince = nil, time.Time{}
+	if state == nil || state.Settings == nil || state.Settings.Tier == nil {
+		return
+	}
+	sel.RecordedAccessTimes = RecordedAccessesFrom(state.Settings.Tier.AccessRecords)
+	sel.RecordedSince = state.StartTime
 }
 
 // keepStoredTransferMode makes a resumed upload store its files the way the

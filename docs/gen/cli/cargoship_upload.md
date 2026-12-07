@@ -61,8 +61,10 @@ JSON output (--json):
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
   --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. A sync --dry-run sets dry_run, with files and bytes the
-  changes it would upload. On failure the object is {"error", "exit_code",
+  unchanged is true. When the upload --resume would resume already completed,
+  already_completed is true, upload_id and manifest_key are that upload's, and
+  files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
+  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
   "upload_id" once the run has one}, and the exit code is the same as without
   --json.
 
@@ -74,7 +76,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ### Options
 
 ```
-      --allow-mixed-roots                With --incremental, record a version of another directory than --prev-manifest's upload: the chain then has two source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it
+      --allow-mixed-roots                With --incremental, record a version of another directory than --prev-manifest's upload, or one on a chain that already has two source roots (#1827): the chain then has two source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it. A resume applies the flag the upload was run with
       --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
       --compression-level int            Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware

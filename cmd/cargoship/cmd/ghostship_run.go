@@ -25,6 +25,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 func newGhostshipRunCmd() *cobra.Command {
@@ -629,6 +630,7 @@ Examples:
 			}
 			statusBySource := make(map[string]*fleet.SourceStatus, len(sources))
 			firstCycle := true
+			var sweep orphanSnapshotSweep // #1848 item 4
 
 			// #1359: what a cycle backs up for watch path p. A symbolic link is
 			// refused unless the config sets follow_root_symlink on it; then the
@@ -705,6 +707,9 @@ Examples:
 					refreshConfig(ctx)
 				}
 				firstCycle = false
+				if sweep.due(time.Now()) {
+					sweepOrphanedSnapshots(logger)
+				}
 
 				// Rebuild the per-source status accumulator for the current sources,
 				// preserving prior state (LastSuccess) for paths that carried over and
@@ -738,6 +743,12 @@ Examples:
 						srcLog.Error("sync cycle failed", "err", rerr)
 						ss.OK = false
 						ss.LastError = rerr.Error()
+						if res != nil && res.ModeWarning != "" {
+							// #1854: the cycle's manifest may be stored (#1622),
+							// and with it a version that mixes the dataset.
+							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
+							ss.Warning = res.ModeWarning
+						}
 						if firstErr == nil {
 							firstErr = rerr
 						}
@@ -761,6 +772,11 @@ Examples:
 					if res.ModeNote != "" {
 						// #1798 review round 1: the chunk flags wait for a full version.
 						srcLog.Info("chunk flags", "note", res.ModeNote)
+					}
+					if res.ModeWarning != "" {
+						// #1854: the version mixes its dataset's transfer modes, so
+						// prune refuses the dataset; the heartbeat carries it too.
+						srcLog.Warn("transfer mode", "warning", res.ModeWarning)
 					}
 					if res.CostNote != "" {
 						// #991: the writer's quota won't count this cycle.
@@ -1192,6 +1208,7 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 		}
 		ss.Warning += res.ScanWarning
 	}
+	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles
@@ -1204,6 +1221,48 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 		ss.HeadUploadID = res.Result.UploadID
 	case res.NoChanges:
 		ss.HeadUploadID = res.PrevUploadID
+	}
+}
+
+// orphanSnapshotSweepEvery is how often an agent removes the parent
+// snapshots no resume state is left for (#1848 item 4).
+const orphanSnapshotSweepEvery = 24 * time.Hour
+
+// orphanSnapshotAge is how old such a snapshot is before an agent removes
+// it, as `cargoship resume clean` does: a running upload's snapshot is saved
+// before its state, which waits for its first stored chunk (#1625).
+const orphanSnapshotAge = 24 * time.Hour
+
+// orphanSnapshotSweep is when an agent last removed the parent snapshots no
+// resume state is left for (#1848 item 4). Each cycle saves one, the listing
+// of the version it builds on (#1773), which stays while the cycle's state
+// does and outlives it when the cycle stopped before its first save. Only
+// `resume clean` removed such orphans, which an agent doesn't run.
+type orphanSnapshotSweep struct{ last time.Time }
+
+// due reports whether a sweep is due at now: at the agent's first cycle,
+// then at the first one orphanSnapshotSweepEvery after the last sweep. It
+// records a due sweep as done.
+func (s *orphanSnapshotSweep) due(now time.Time) bool {
+	if !s.last.IsZero() && now.Sub(s.last) < orphanSnapshotSweepEvery {
+		return false
+	}
+	s.last = now
+	return true
+}
+
+// sweepOrphanedSnapshots removes the parent snapshots no resume state is
+// left for, orphanSnapshotAge old, and logs what it did. Resume states are
+// left alone: one is an interrupted cycle's, which `cargoship resume`
+// continues.
+func sweepOrphanedSnapshots(logger *slog.Logger) {
+	n, err := resume.CleanupOrphanedParentSnapshots(orphanSnapshotAge)
+	switch {
+	case err != nil:
+		logger.Warn("parent snapshots: couldn't remove those no resume state is left for", "err", err)
+	case n > 0:
+		logger.Info("removed the parent snapshots no resume state is left for", "removed", n,
+			"older_than", orphanSnapshotAge.String())
 	}
 }
 
