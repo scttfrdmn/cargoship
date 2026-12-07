@@ -1181,7 +1181,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	// shadowed the previous version's good one. With no final manifest the next run
 	// treats the whole dataset as not yet stored, and resume keeps its state.
 	if p.manifestBuilder != nil && p.config.UseRealS3 && !result.Success {
-		p.keepResumeState(ctx)
+		p.keepResumeState(ctx, false)
 	}
 	if p.manifestBuilder != nil && p.config.UseRealS3 && result.Success {
 		var sent manifest.SentObject
@@ -1489,6 +1489,13 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	// On stderr, as an error is: it used to go to stdout. Not every caller
 	// prints result.Errors, so the line stays.
 	fmt.Fprintf(os.Stderr, "Error: the final manifest wasn't written, so the uploaded chunks can't be restored: %v\n", err)
+	// #1899: every file was stored, and nothing is at the manifest's key, so
+	// the run keeps what a resume needs to write it, as a failed chunk's run
+	// does. Not under another upload's ID (storedOther): its partial manifest
+	// and local state are that upload's.
+	if stored == storedNone {
+		p.keepResumeState(ctx, true)
+	}
 }
 
 // manifestUnconfirmed ends a run whose final manifest, at key, may or may not
@@ -1549,12 +1556,35 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 // its partial manifest and no local state, and `cargoship resume <id>` said
 // "state file not found". It is saved here as the interrupted run's is
 // (saveInterruptedState). A resumed run saves the state it continues (#1722).
-func (p *Pipeline) keepResumeState(ctx context.Context) {
-	fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
-	if !p.config.EnablePartialManifest || (p.config.CleanupOnFailure && !p.resumeKeepsRecorded()) {
+//
+// #1899: it runs too when every file was stored (allStored) and the final
+// manifest's write failed with nothing stored at its key, as when S3 refuses
+// it. Such a run kept only its chunks, named by nothing, as the savers' first
+// save loses to haltSavers in a one-chunk run, and its line said the next run
+// uploads the failed files again, though none failed.
+//
+// #1917 review: a run that keeps nothing, as cleanup deletes what it stored,
+// says the next run uploads this run's files again, not the failed ones only.
+// The save runs on a context a cancel doesn't end, as saveInterruptedState's
+// does: a cancel after the caller's check for one failed it.
+func (p *Pipeline) keepResumeState(ctx context.Context, allStored bool) {
+	keep := p.config.EnablePartialManifest && (!p.config.CleanupOnFailure || p.resumeKeepsRecorded())
+	switch {
+	case !allStored && keep:
+		fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
+	case !allStored:
+		fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads this run's files again")
+	case keep:
+		fmt.Println("Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it")
+	default:
+		fmt.Println("Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again")
+	}
+	if !keep {
 		return
 	}
-	if err := p.savePartialManifest(ctx); err != nil {
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.interruptSaveBound())
+	defer cancel()
+	if err := p.savePartialManifest(saveCtx); err != nil {
 		fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
 	}
 	if p.config.EnableLocalState && p.uploadState != nil {
