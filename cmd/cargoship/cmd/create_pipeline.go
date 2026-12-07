@@ -131,15 +131,18 @@ const (
 
 func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 	// #1017: each directory is its own upload, and --resume / --upload-id name
-	// one upload, so they can't apply to several directories.
-	if len(args) > 1 && (cmd.Flags().Changed("resume") || cmd.Flags().Changed("upload-id")) {
+	// one upload, so they can't apply to several directories. #1834: set to a
+	// value that asks for nothing (--resume=false, --upload-id ""), they don't.
+	if len(args) > 1 && len(askingFlags(cmd, "resume", "upload-id")) > 0 {
 		return fmt.Errorf("%w: --resume and --upload-id resume one upload, so they take exactly one SOURCE_DIR (got %d)",
 			ErrUsage, len(args))
 	}
 	// #1648: --upload-id and --skip-existing are read only when the upload
 	// resumes, so without --resume the run was a new upload under a new ID.
+	// #1834: only a value that asks for something counts: --skip-existing=false
+	// and --upload-id "" ask for nothing, as a new upload does.
 	if resuming, _ := cmd.Flags().GetBool("resume"); !resuming {
-		if err := flagsApplyOnly(cmd, "with --resume", "upload-id", "skip-existing"); err != nil {
+		if err := flagsApplyOnly(cmd, "with --resume", askingFlags(cmd, "upload-id", "skip-existing")...); err != nil {
 			return err
 		}
 	}

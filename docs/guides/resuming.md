@@ -127,7 +127,9 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
   before any request: they apply only to a resume, and the run was a new
   upload under a new ID
-  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)).
+  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
+  `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
+  is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is

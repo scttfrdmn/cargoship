@@ -54,4 +54,11 @@ func TestUpload_DedupABatchOfDuplicates(t *testing.T) {
 			assert.Equal(t, body, string(got), name)
 		}
 	}
+
+	// #1834: `verify --deep` checks every file at the location its entry
+	// records, the duplicates' included, which PatchDuplicateLocations fills
+	// in from the first file's. A restore by S3 key doesn't need their chunk
+	// IDs; the verify does.
+	out, err = runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--deep")
+	require.NoError(t, err, out)
 }
