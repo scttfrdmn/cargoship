@@ -511,8 +511,11 @@ version instead.
 			// empty and the pipeline starts a new dataset (this upload = root, v1).
 			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 			// #1454: a --force version is full, but stays in the dataset.
+			// #1890 review round 3: it records the HEAD it replaced, so a
+			// prune knows which line of the dataset it continues.
+			var replaces string
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
-				datasetID, versionOrdinal = id, ord
+				datasetID, versionOrdinal, replaces = id, ord, replaced.UploadID
 			}
 
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
@@ -536,6 +539,7 @@ version instead.
 				deletedPaths:     delta.Deleted,  // #555: persist deletions (empty unless --track-deletes)
 				datasetID:        datasetID,      // #521
 				versionOrdinal:   versionOrdinal, // #521
+				replaces:         replaces,       // #1890 review round 3
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
@@ -722,6 +726,7 @@ type syncPipelineParams struct {
 	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
+	replaces       string // #1890 review round 3: the HEAD a full version in place of an incremental one replaced; "" for any other version
 	s3Client       *s3.Client
 	enc            syncEncryption // #990
 	// sourceLink is the symbolic link the source was given as, when the sync
@@ -877,6 +882,7 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID
 	cfg.VersionOrdinal = p.versionOrdinal
+	cfg.Replaces = p.replaces // #1890 review round 3
 	// #1625 review: so a resume of the cycle says what it is, and whose
 	// (round 3).
 	cfg.SyncCycle = resume.CycleSync

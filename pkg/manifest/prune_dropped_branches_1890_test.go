@@ -65,34 +65,46 @@ func TestUnrecordedDrops_EachPrunedCopyIsJudged(t *testing.T) {
 	assert.Equal(t, []string{"b"}, plan.UnrecordedDrops(dropped), "v1's b, read on u2's fork")
 }
 
-// TestUnrecordedDrops_AFullVersionOrAMissingLinkContinuesTheDataset pins
-// #1890's review round 2 (I3). v1 holds b, and the versions after it record
-// b deleted with their syncs tracking deletes, but the version after v1
-// doesn't build on it: it is a full version (`sync --force`), or the version
-// v3 builds on was deleted with `delete --allow-dependents`. v1's copy had no
-// version building on it, so the drop counted as unrecorded and the prune
-// was refused, where main excused it. A version that builds on nothing the
-// dataset holds continues the versions numbered just below it.
-func TestUnrecordedDrops_AFullVersionOrAMissingLinkContinuesTheDataset(t *testing.T) {
+// TestUnrecordedDrops_AFullVersionContinuesTheLineItReplaced pins #1890's
+// review round 2 (I3) as round 3 decided it. v1 holds b, and the versions
+// after it record b deleted with their syncs tracking deletes, but the
+// version after v1 doesn't build on it: it is a full version (`sync
+// --force`). v1's copy had no version building on it, so the drop counted
+// as unrecorded and the prune was refused, where main excused it. A full
+// version continues the version it records it replaced, or, when it records
+// none, the line of versions below it when there is one line. A version
+// whose parent was deleted with `delete --allow-dependents` continues
+// nothing (round 3): it is no longer known which line it continues, so the
+// prune is refused, failing closed, and `--allow-dropping-files` prunes it.
+func TestUnrecordedDrops_AFullVersionContinuesTheLineItReplaced(t *testing.T) {
 	ab := func(n int) []FileEntry {
 		d := "d" + strconv.Itoa(n)
 		return []FileEntry{fileEntry("a", d+"a", int64(n)), fileEntry("b", d+"b", int64(n))}
 	}
-	t.Run("a full version", func(t *testing.T) {
-		v1 := datasetVersion(1, "", tracked(false), ab(1))
-		v2 := datasetVersion(2, "", tracked(true), ab(2))
-		v3 := datasetVersion(3, "u2", tracked(true), nil, "b")
-		v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
-		plan, dropped := planOf(t, []*Manifest{v1, v2, v3, v4}, 1)
-		require.Equal(t, []string{"b"}, dropped)
-		assert.Empty(t, plan.UnrecordedDrops(dropped), "v1's b and v2's, under v3's tombstone")
-	})
+	for _, c := range []struct {
+		name     string
+		replaces string // what the full version records it replaced
+	}{
+		{"a full version written before v0.52.0, above one line", ""},
+		{"a full version that records the version it replaced", "u1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			v1 := datasetVersion(1, "", tracked(false), ab(1))
+			v2 := datasetVersion(2, "", tracked(true), ab(2))
+			v2.ReplacesManifestID = c.replaces
+			v3 := datasetVersion(3, "u2", tracked(true), nil, "b")
+			v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
+			plan, dropped := planOf(t, []*Manifest{v1, v2, v3, v4}, 1)
+			require.Equal(t, []string{"b"}, dropped)
+			assert.Empty(t, plan.UnrecordedDrops(dropped), "v1's b and v2's, under v3's tombstone")
+		})
+	}
 	t.Run("a missing link", func(t *testing.T) {
 		v1 := datasetVersion(1, "", tracked(false), ab(1))
 		v3 := datasetVersion(3, "u2", tracked(true), nil, "b") // u2 was deleted
 		v4 := datasetVersion(4, "u3", tracked(false), []FileEntry{fileEntry("c", "d4c", 4)})
 		plan := &PrunePlan{Keep: []*Manifest{v4}, Prune: []*Manifest{v3, v1}}
-		assert.Empty(t, plan.UnrecordedDrops([]string{"b"}), "v1's b, under v3's tombstone")
+		assert.Equal(t, []string{"b"}, plan.UnrecordedDrops([]string{"b"}), "v1's b: v3 continues nothing")
 	})
 	t.Run("a full version that leaves the file out", func(t *testing.T) {
 		v1 := datasetVersion(1, "", tracked(false), ab(1))

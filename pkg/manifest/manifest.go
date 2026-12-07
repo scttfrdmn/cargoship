@@ -186,6 +186,7 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		SourceLink:         existing.SourceLink, // #1359
 		DeletedPaths:       append([]string(nil), existing.DeletedPaths...),
 		TrackDeletes:       cloneBool(existing.TrackDeletes), // #1757
+		ReplacesManifestID: existing.ReplacesManifestID,      // #1890 review round 3
 		Encryption:         cloneEncryption(existing.Encryption),
 		Deduplication:      existing.Deduplication,
 	}
@@ -526,6 +527,16 @@ func (b *Builder) SetTrackDeletes(on bool) {
 	defer b.mu.Unlock()
 
 	b.manifest.TrackDeletes = &on
+}
+
+// SetReplaces records the upload a full version written in place of an
+// incremental one replaced as HEAD (#1890 review round 3,
+// Manifest.ReplacesManifestID). "" records none. Thread-safe.
+func (b *Builder) SetReplaces(uploadID string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.manifest.ReplacesManifestID = uploadID
 }
 
 // SetDatasetInfo records the dataset-versioning identity (Issue #521): the

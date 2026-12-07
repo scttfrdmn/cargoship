@@ -22,6 +22,11 @@ type PrunePlan struct {
 	// versions sharing a parent) can have several (#1019).
 	CompactIDs     []string
 	KeepObjectKeys map[string]bool // object keys (resolved, #906) a kept version's effective view references — MUST NOT be deleted
+	// keptAt are the places (restoredAt) where a kept version's effective
+	// view holds a stored file, as DroppedPaths last found them, so that
+	// UnrecordedDrops judges only the copies the prune drops (#1890 review
+	// round 3). Nil until DroppedPaths runs.
+	keptAt map[string]bool
 }
 
 // mixedChainIssue tracks pruning a dataset that mixes direct and chunked

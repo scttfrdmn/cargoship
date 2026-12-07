@@ -32,7 +32,8 @@ import (
 // root it was given relative ("./src", with its files under "src/"), and the
 // full version its first changed cycle since uploads of "/abs/src" holds the
 // same files under "/abs/src/". A file outside its version's root compares
-// whole, as before.
+// whole, as before. The places the kept versions hold are recorded in p, for
+// UnrecordedDrops.
 func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]string, error) {
 	if len(p.Prune) == 0 {
 		return nil, nil
@@ -49,6 +50,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 			}
 		}
 	}
+	p.keptAt = kept
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range p.Prune {
@@ -63,7 +65,9 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 		}
 	}
 	sort.Strings(out)
-	return out, nil
+	// #1890 review round 3: one spelling dropped at two places, as under two
+	// roots, is one path to name.
+	return slices.Compact(out), nil
 }
 
 // restoredAt is path, a file of m, in slash form, as a restore of m writes it:
@@ -94,65 +98,104 @@ func restoredAt(m *Manifest, path string) string {
 // (I2). A copy is excused only when, on every line of versions from it to a
 // version nothing builds on, the newest mention after it is a tombstone that
 // counts: at a fork, one branch's tombstone said nothing of the other's, which
-// still reads the copy. A version that builds on nothing the dataset holds, a
-// full version or one whose parent was deleted with --allow-dependents,
-// continues the dataset from the versions numbered just below it (I3), so a
-// tombstone after it still excuses an older copy, as it did before #1842, and
-// a full version that leaves the path out still breaks the promise. The walk
-// visits each version once per path, over an index of the versions that build
-// on each (I1): a set of each version's whole chain took memory quadratic in
-// the versions, 2.68 GB at 8,000.
+// still reads the copy. A full version continues only a line it is known to
+// replace (descendantIndex), so a tombstone after it still excuses an older
+// copy on that line, and a full version that leaves the path out still breaks
+// the promise. The walk visits each version once per path, over an index of
+// the versions that build on each (I1): a set of each version's whole chain
+// took memory quadratic in the versions, 2.68 GB at 8,000.
+//
+// #1890 review round 3 (P1): a mention is keyed by where a restore of its
+// version writes the path (restoredAt), as DroppedPaths compares files, so a
+// copy or a tombstone under another spelling of the root ("./src" and
+// "/abs/src", #1803) is judged with the path DroppedPaths returns. A dropped
+// path is judged at the place of each pruned version that stores it so, other
+// than one a kept version holds (as DroppedPaths found them), since the prune
+// drops no copy there, and is returned when any of them is unrecorded.
 func (p *PrunePlan) UnrecordedDrops(dropped []string) []string {
 	if len(dropped) == 0 {
 		return nil
 	}
 	order := slices.Concat(p.Keep, p.Prune)
-	paths := make(map[string]int, len(dropped))
+	spelled := make(map[string]bool, len(dropped))
 	for _, d := range dropped {
-		if k := filepath.ToSlash(d); paths[k] == 0 {
-			paths[k] = len(paths) + 1
+		spelled[filepath.ToSlash(d)] = true
+	}
+	// places[d] are the places of dropped path d: where a restore of each
+	// pruned version that stores it so writes it, other than a kept one.
+	keys := make(map[string]int)
+	places := make(map[string][]int, len(dropped))
+	place := func(k string) int {
+		if j, ok := keys[k]; ok {
+			return j
+		}
+		keys[k] = len(keys)
+		return keys[k]
+	}
+	for _, m := range p.Prune {
+		for j := range m.Files {
+			f := &m.Files[j]
+			d, at := filepath.ToSlash(f.Path), restoredAt(m, f.Path)
+			if f.S3Key == "" || !spelled[d] || p.keptAt[at] {
+				continue
+			}
+			if k := place(at); !slices.Contains(places[d], k) {
+				places[d] = append(places[d], k)
+			}
 		}
 	}
-	// mentions[j-1] are the versions that mention path j, with how.
-	mentions := make([][]pathMention, len(paths))
+	// mentions[k] are the versions that mention place k, with how.
+	mentions := make([][]pathMention, len(keys))
 	note := func(i int, k string, how uint8) {
-		if j := paths[k]; j > 0 {
-			ms := mentions[j-1]
+		if j, ok := keys[k]; ok {
+			ms := mentions[j]
 			if n := len(ms); n > 0 && ms[n-1].version == i {
 				ms[n-1].how |= how
 				return
 			}
-			mentions[j-1] = append(ms, pathMention{version: i, how: how})
+			mentions[j] = append(ms, pathMention{version: i, how: how})
 		}
 	}
 	for i, m := range order {
 		for j := range m.Files {
-			if m.Files[j].S3Key != "" {
-				note(i, filepath.ToSlash(m.Files[j].Path), mentionStores)
+			if f := &m.Files[j]; f.S3Key != "" {
+				note(i, restoredAt(m, f.Path), mentionStores)
 			}
 		}
 		for _, d := range m.DeletedPaths {
-			note(i, filepath.ToSlash(d), mentionDeletes)
+			note(i, restoredAt(m, d), mentionDeletes)
 		}
 	}
 	children, topo := descendantIndex(order)
 	how := make([]uint8, len(order))
 	state := make([]uint8, len(order))
-	var out []string
-	for _, d := range dropped {
-		ms := mentions[paths[filepath.ToSlash(d)]-1]
+	judged := make(map[int]bool, len(keys)) // place k: unrecorded
+	unrecorded := func(k int) bool {
+		if u, ok := judged[k]; ok {
+			return u
+		}
+		ms := mentions[k]
 		for _, mn := range ms {
 			how[mn.version] = mn.how
 		}
 		branchStates(order, children, topo, how, state)
+		u := false
 		for _, mn := range ms {
 			if mn.version >= len(p.Keep) && mn.how&mentionStores != 0 && state[mn.version] != 0 {
-				out = append(out, d)
+				u = true
 				break
 			}
 		}
 		for _, mn := range ms {
 			how[mn.version] = 0
+		}
+		judged[k] = u
+		return u
+	}
+	var out []string
+	for _, d := range dropped {
+		if slices.ContainsFunc(places[filepath.ToSlash(d)], unrecorded) {
+			out = append(out, d)
 		}
 	}
 	return out
@@ -178,42 +221,51 @@ const (
 // descendantIndex returns, for each of versions, the versions that build on
 // it (children), and an order of the versions in which each comes before
 // those that build on it (topo). A version builds on its parent when versions
-// hold it; one that builds on nothing versions hold, a full version or one
-// whose parent is gone, builds on each version numbered just below it, the
-// greatest VersionOrdinal below its own (#1890 review round 2). A version on
-// a cycle of parents is left out of topo.
+// hold it. A version on a cycle of parents, one that names itself included,
+// is left out of topo.
+//
+// #1890 review round 3: a version that builds on nothing continues a line of
+// the dataset only when it is known which, so a tombstone after it excuses
+// only the copies on that line:
+//   - a full version that records the version it replaced as HEAD
+//     (ReplacesManifestID, since v0.52.0) continues that one, when versions
+//     hold it;
+//   - one that records none, written before v0.52.0, continues the versions
+//     numbered below it only when they form a single line (lineBelow), and
+//     then its tip;
+//   - one whose parent versions don't hold, deleted with `delete
+//     --allow-dependents`, continues nothing: a version numbered below it may
+//     be a sibling of its parent, and is never known to be an ancestor.
+//
+// Otherwise it starts a line of its own, and the tips of the versions below
+// it are judged by their own branches, as #1842 judged them. Round 2 took
+// the versions numbered just below it for its parents, so a full version an
+// agent uploaded continued another agent's fork, and its tombstone excused
+// that fork's only copy of a file.
 func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 	byID := make(map[string]int, len(versions))
 	for i, m := range versions {
 		byID[m.UploadID] = i
 	}
-	byOrdinal := make([]int, len(versions))
-	for i := range byOrdinal {
-		byOrdinal[i] = i
-	}
-	sort.SliceStable(byOrdinal, func(a, b int) bool {
-		return versions[byOrdinal[a]].VersionOrdinal < versions[byOrdinal[b]].VersionOrdinal
-	})
 	children = make([][]int, len(versions))
 	parents := make([]int, len(versions))
+	link := func(p, c int) {
+		children[p] = append(children[p], c)
+		parents[c]++
+	}
+	tip := lineBelow(versions)
 	for i, m := range versions {
-		if p, ok := byID[m.PreviousManifestID]; ok && m.PreviousManifestID != "" && p != i {
-			children[p] = append(children[p], i)
-			parents[i]++
-			continue
-		}
-		// The versions numbered just below m: the run of the greatest
-		// ordinal below m's.
-		end := sort.Search(len(byOrdinal), func(a int) bool {
-			return versions[byOrdinal[a]].VersionOrdinal >= m.VersionOrdinal
-		})
-		for a := end - 1; a >= 0; a-- {
-			c := byOrdinal[a]
-			if versions[c].VersionOrdinal != versions[byOrdinal[end-1]].VersionOrdinal {
-				break
+		switch {
+		case m.PreviousManifestID != "":
+			if p, ok := byID[m.PreviousManifestID]; ok {
+				link(p, i)
 			}
-			children[c] = append(children[c], i)
-			parents[i]++
+		case m.ReplacesManifestID != "":
+			if p, ok := byID[m.ReplacesManifestID]; ok {
+				link(p, i)
+			}
+		case tip[i] >= 0:
+			link(tip[i], i)
 		}
 	}
 	topo = make([]int, 0, len(versions))
@@ -230,6 +282,48 @@ func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 		}
 	}
 	return children, topo
+}
+
+// lineBelow returns, for each of versions, the tip of the versions numbered
+// below it when they form a single line, and -1 otherwise (#1890 review
+// round 3). They form one when their VersionOrdinals are distinct and each
+// but the lowest builds on the one numbered just below it: its parent, the
+// version it records it replaced, or, for a full version that records
+// neither, the tip of the line below it, which is that one. A fork, a tie of
+// ordinals (two agents' versions, or a version written before #521 with
+// none) or a missing link anywhere below a version leaves it no line.
+func lineBelow(versions []*Manifest) []int {
+	byOrdinal := make([]int, len(versions))
+	for i := range byOrdinal {
+		byOrdinal[i] = i
+	}
+	sort.SliceStable(byOrdinal, func(a, b int) bool {
+		return versions[byOrdinal[a]].VersionOrdinal < versions[byOrdinal[b]].VersionOrdinal
+	})
+	// line[a]: byOrdinal[:a+1] form a single line.
+	line := make([]bool, len(byOrdinal))
+	for a, i := range byOrdinal {
+		if a == 0 {
+			line[a] = true
+			continue
+		}
+		prev, m := versions[byOrdinal[a-1]], versions[i]
+		line[a] = line[a-1] && m.VersionOrdinal > prev.VersionOrdinal &&
+			(m.PreviousManifestID == prev.UploadID ||
+				m.PreviousManifestID == "" && (m.ReplacesManifestID == prev.UploadID || m.ReplacesManifestID == ""))
+	}
+	tip := make([]int, len(versions))
+	for a, i := range byOrdinal {
+		// below is the number of versions numbered below byOrdinal[a].
+		below := sort.Search(a, func(b int) bool {
+			return versions[byOrdinal[b]].VersionOrdinal >= versions[i].VersionOrdinal
+		})
+		tip[i] = -1
+		if below > 0 && line[below-1] {
+			tip[i] = byOrdinal[below-1]
+		}
+	}
+	return tip
 }
 
 // branchStates sets state[i], for each version, to what the branches from

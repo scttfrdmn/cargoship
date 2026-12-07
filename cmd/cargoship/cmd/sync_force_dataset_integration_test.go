@@ -37,6 +37,8 @@ func TestSync_ForceKeepsTheDataset(t *testing.T) {
 	require.Len(t, vs, 2)
 	ds := vs[0].DatasetID
 	require.NotEmpty(t, ds)
+	assert.Empty(t, vs[1].ReplacesManifestID, "an incremental version replaces nothing")
+	head := vs[1].UploadID
 
 	require.NoError(t, e.sync(t, src, prefix, "--force"))
 	vs = deletionTestVersions(t, e, prefix)
@@ -45,6 +47,7 @@ func TestSync_ForceKeepsTheDataset(t *testing.T) {
 	assert.Equal(t, ds, full.DatasetID, "a forced full version stays in the dataset")
 	assert.Equal(t, 3, full.VersionOrdinal)
 	assert.Empty(t, full.PreviousManifestID, "it builds on nothing")
+	assert.Equal(t, head, full.ReplacesManifestID, "#1890 review round 3: it records the HEAD it replaced")
 	assert.Equal(t, manifest.SyncTypeFull, full.SyncType)
 	assert.Len(t, full.Files, 2, "every file is uploaded again")
 
@@ -55,6 +58,7 @@ func TestSync_ForceKeepsTheDataset(t *testing.T) {
 	require.Len(t, vs, 4)
 	assert.Equal(t, full.UploadID, vs[3].PreviousManifestID)
 	assert.Equal(t, 4, vs[3].VersionOrdinal)
+	assert.Empty(t, vs[3].ReplacesManifestID, "a version that builds on one replaces nothing")
 
 	// Pruning to the newest two drops the versions before the full one and
 	// leaves HEAD restorable.
@@ -109,6 +113,8 @@ func TestSync_ForceIsHeadOfAForkedDataset(t *testing.T) {
 	require.NotNil(t, full)
 	assert.Equal(t, ds, full.DatasetID)
 	assert.Equal(t, 6, full.VersionOrdinal, "numbered after the dataset's highest version, so it is HEAD")
+	assert.Equal(t, branch.UploadID, full.ReplacesManifestID,
+		"#1890 review round 3: it records the HEAD it replaced, the dataset's highest version")
 }
 
 // TestRunOneSync_ExpiredCacheKeepsTheDataset pins #1454 for a fleet agent: a
@@ -153,6 +159,7 @@ func TestRunOneSync_ExpiredCacheKeepsTheDataset(t *testing.T) {
 	assert.Equal(t, ds, full.DatasetID, "the full version stays in the dataset")
 	assert.Equal(t, 3, full.VersionOrdinal)
 	assert.Empty(t, full.PreviousManifestID)
+	assert.Equal(t, vs[1].UploadID, full.ReplacesManifestID, "#1890 review round 3: it records the version the entry named")
 	assert.Len(t, full.Files, 2, "every file is uploaded again")
 }
 

@@ -366,11 +366,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// #1454: a full re-upload after the cache expired stays in the dataset. A
 	// write-only writer can't list the dataset, so the entry, the effective
 	// manifest of its last version, is all it has to number this one by.
+	// #1890 review round 3: it records the version it replaced, the entry's,
+	// so a prune knows which line of the dataset it continues. An entry at an
+	// older schema gives only the dataset's identity, and records none.
+	var replaces string
 	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, nil); previousManifest == nil && ok {
-		datasetID, versionOrdinal = id, ord
+		datasetID, versionOrdinal, replaces = id, ord, prev.identity.UploadID
 	}
 
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
+	pp.replaces = replaces
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
 	// The run said what the chunk-only flags do before any cycle; a cycle on a
 	// direct dataset says how its version differs (#1798 review rounds 1, 2):
