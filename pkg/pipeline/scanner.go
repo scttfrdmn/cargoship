@@ -713,8 +713,13 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		}
 		// #1239: entries were found and every one was skipped, so the upload would
 		// store nothing. A failed scan writes no final manifest (#999). An empty
-		// tree is not an error.
-		if err == nil && emitted == 0 && symlinks+nonRegular > 0 {
+		// tree is not an error. #1818 review round 3: a full walk only. A walk
+		// of IncludeOnlyFiles sees only the change set, so a skipped entry
+		// there says nothing of the tree's other, regular files, and the
+		// refusal said the tree "holds no regular files" when it did. The
+		// incremental scan leaves entries that aren't regular files out of the
+		// set (IncrementalScanner.NotRegular).
+		if err == nil && emitted == 0 && symlinks+nonRegular > 0 && s.includeSet == nil {
 			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular, RootTarget: rootTarget}
 		}
 

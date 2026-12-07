@@ -113,7 +113,12 @@ func TestIncremental_HashReadsTheFileTheScanFound(t *testing.T) {
 	require.NoError(t, err)
 	files, err := sc.FilterFiles(src)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"b.txt"}, files, "the link's target isn't read to compare it")
+	// #1818 review round 3: a link isn't stored, so it's kept out of the
+	// change set, as not a regular file: its target isn't read and judged
+	// unchanged.
+	assert.Empty(t, files)
+	assert.Zero(t, sc.Stats().FilesSkipped, "the link's target isn't read to compare it")
+	assert.Equal(t, []NotRegularEntry{{Path: b, Mode: os.ModeSymlink, Tracked: true}}, sc.NotRegular())
 }
 
 // TestEnrichWithMagika_SkipsAFileTheArchiverRefuses pins #1755 for magika,
@@ -177,20 +182,24 @@ func unblockFIFO1818(t *testing.T, path string) {
 	})
 }
 
-// TestIncremental_ALinkOrAFIFOIsAChange pins #1818 review round 1 (N1). With
-// no hash recorded, the size and modification time were Stat's, which
-// followed a link swapped in for the file: one whose target had the entry's
-// size and modification time was judged unchanged and skipped, as was a FIFO
-// with them. The archiver follows no link and reads no FIFO, so either is a
-// change, and the file is uploaded (where the scan skips or refuses it).
-func TestIncremental_ALinkOrAFIFOIsAChange(t *testing.T) {
+// TestIncremental_ALinkOrAFIFOIsNotStored pins #1818 review round 1 (N1)
+// and round 3 (I1). With no hash recorded, the size and modification time
+// were Stat's, which followed a link swapped in for the file: one whose
+// target had the entry's size and modification time was judged unchanged
+// and skipped, as was a FIFO with them. The archiver follows no link and
+// reads no FIFO, so round 1 put either in the change set, where the scan
+// skipped it, and a run with no other change failed "nothing to upload".
+// Round 3 keeps it out of the set, and names it: the previous version's copy
+// stands.
+func TestIncremental_ALinkOrAFIFOIsNotStored(t *testing.T) {
 	mtime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name string
 		size int64
+		mode os.FileMode
 		swap func(t *testing.T, path string)
 	}{
-		{"a link whose target has the entry's size and modification time", int64(len(content1755)),
+		{"a link whose target has the entry's size and modification time", int64(len(content1755)), os.ModeSymlink,
 			func(t *testing.T, path string) {
 				outside := filepath.Join(t.TempDir(), "secret")
 				write1732(t, outside, content1755)
@@ -198,7 +207,7 @@ func TestIncremental_ALinkOrAFIFOIsAChange(t *testing.T) {
 				require.NoError(t, os.Remove(path))
 				require.NoError(t, os.Symlink(outside, path))
 			}},
-		{"a FIFO with the entry's size and modification time", 0, func(t *testing.T, path string) {
+		{"a FIFO with the entry's size and modification time", 0, os.ModeNamedPipe, func(t *testing.T, path string) {
 			require.NoError(t, os.Remove(path))
 			require.NoError(t, unix.Mkfifo(path, 0o600))
 			unblockFIFO1818(t, path)
@@ -216,7 +225,13 @@ func TestIncremental_ALinkOrAFIFOIsAChange(t *testing.T) {
 			require.NoError(t, err)
 			files, err := sc.FilterFiles(src)
 			require.NoError(t, err)
-			assert.Equal(t, []string{"b.txt"}, files, "what is at b.txt now isn't the file recorded")
+			assert.Empty(t, files, "what is at b.txt now isn't stored")
+			assert.Zero(t, sc.Stats().FilesSkipped, "nor judged unchanged")
+			got := sc.NotRegular()
+			assert.Equal(t, []NotRegularEntry{{Path: b, Mode: tc.mode, Tracked: true}}, got)
+			if len(got) == 1 {
+				assert.Contains(t, got[0].Note(), "not stored; the previous version's copy stands")
+			}
 		})
 	}
 }
@@ -225,7 +240,7 @@ func TestIncremental_ALinkOrAFIFOIsAChange(t *testing.T) {
 // (Q1): an empty file recorded with a hash passes the size check when a FIFO
 // (size 0) is at its path, and the hash's open by path blocked on the FIFO,
 // holding `upload --incremental` until a writer came. It returns at once now,
-// with the file to upload.
+// with the FIFO kept out of the change set (round 3).
 func TestIncremental_AFIFOAtAnEmptyFilesPathIsntRead(t *testing.T) {
 	src := t.TempDir()
 	b := filepath.Join(src, "b.txt")
@@ -252,7 +267,8 @@ func TestIncremental_AFIFOAtAnEmptyFilesPathIsntRead(t *testing.T) {
 	select {
 	case r := <-done:
 		require.NoError(t, r.err)
-		assert.Equal(t, []string{"b.txt"}, r.files)
+		assert.Empty(t, r.files)
+		assert.Equal(t, []NotRegularEntry{{Path: b, Mode: os.ModeNamedPipe, Tracked: true}}, sc.NotRegular())
 	case <-time.After(10 * time.Second):
 		t.Fatal("FilterFiles didn't return: the hash read blocked on the FIFO")
 	}

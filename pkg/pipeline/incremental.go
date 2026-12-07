@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,6 +29,10 @@ type IncrementalStats struct {
 
 	// BytesUploaded is the total uncompressed size of files that will be uploaded.
 	BytesUploaded int64
+
+	// NotRegular is the number of entries left out of the change set for not
+	// being regular files (see IncrementalScanner.NotRegular).
+	NotRegular int64
 
 	// EstimatedTimeSaved is a rough estimate of time saved by skipping unchanged files,
 	// computed assuming a 100 MB/s upload rate.
@@ -57,6 +62,50 @@ type IncrementalScanner struct {
 
 	mu    sync.Mutex
 	stats IncrementalStats
+	// notRegular are the entries kept out of the change set for not being
+	// regular files, once each, and seen the paths among them.
+	notRegular []NotRegularEntry
+	seen       map[string]bool
+}
+
+// NotRegularEntry is an entry of the tree that the incremental scan kept out
+// of the change set because it isn't a regular file (#1818 review round 3): a
+// symbolic link, which an upload doesn't follow, or a FIFO, socket or device
+// node, which it can't store. The scan of the change set would skip it, so
+// with it in the set, a run whose only change was a link failed: the #1239
+// check took the skipped entry for a tree with no regular file.
+type NotRegularEntry struct {
+	// Path is the entry's path as the walk found it.
+	Path string
+	// Mode is its type.
+	Mode os.FileMode
+	// Tracked is true when the previous manifest records a file at the
+	// path. That copy stands: the new version records nothing there, so the
+	// dataset's file at the path is the previous version's.
+	Tracked bool
+}
+
+// Note is the line a run prints about e, as the scan names a skipped entry.
+func (e NotRegularEntry) Note() string {
+	kind := "a symbolic link"
+	if e.Mode&os.ModeSymlink == 0 {
+		kind = fmt.Sprintf("not a regular file (%s)", e.Mode.Type())
+	}
+	if e.Tracked {
+		return fmt.Sprintf("⚠️  %q is now %s: not stored; the previous version's copy stands\n", e.Path, kind)
+	}
+	if e.Mode&os.ModeSymlink != 0 {
+		return fmt.Sprintf("⚠️  Skipping %q: symbolic link (not followed)\n", e.Path)
+	}
+	return fmt.Sprintf("⚠️  Skipping %q: %s\n", e.Path, kind)
+}
+
+// NotRegular returns the entries ShouldUpload kept out of the change set for
+// not being regular files, once each, in the order it saw them.
+func (s *IncrementalScanner) NotRegular() []NotRegularEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.notRegular)
 }
 
 // NewIncrementalScanner creates an IncrementalScanner backed by prev.
@@ -116,8 +165,9 @@ func NewChainIncrementalScanner(ctx context.Context, prev *manifest.Manifest, fe
 // inside the source root) needs to be included in the upload.
 //
 // Returns false only when the file is conclusively unchanged compared to the
-// previous manifest.  On stat or hash errors the file is conservatively treated
-// as needing upload (true is returned) so that no data is silently skipped.
+// previous manifest, or isn't a regular file (NotRegular).  On stat or hash
+// errors the file is conservatively treated as needing upload (true is
+// returned) so that no data is silently skipped.
 //
 // ShouldUpload is safe to call concurrently from multiple goroutines.
 func (s *IncrementalScanner) ShouldUpload(absPath, relPath string) bool {
@@ -132,16 +182,15 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 	// slash-separated paths; the walk gives the OS separator, so on Windows every
 	// file in a subdirectory missed and looked new.
 	prev, found := s.fileIndex[filepath.ToSlash(relPath)]
-	if !found {
-		s.recordUpload(0)
-		return true
-	}
 
-	// Tier 2: size comparison (single cheap syscall). #1818 review round 1:
-	// Lstat, as the archiver follows no link. Stat followed a link swapped in
-	// for the file, so when no hash was recorded, one whose target had the
-	// entry's size and modification time was judged unchanged and skipped.
-	// A link, a FIFO or any other non-regular file is a change.
+	// #1818 review round 1: Lstat, as the archiver follows no link. Stat
+	// followed a link swapped in for the file, so when no hash was recorded,
+	// one whose target had the entry's size and modification time was judged
+	// unchanged and skipped. Round 3: an entry that isn't a regular file, new
+	// or at a path the previous manifest tracks, is kept out of the change
+	// set, since the scan of the set would skip it. In the set, a run whose
+	// only change was a link failed "nothing to upload", and a new link alone
+	// would make a version of no files.
 	fi, err := os.Lstat(absPath)
 	if err != nil {
 		// Cannot stat → conservatively upload.
@@ -149,9 +198,15 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 		return true
 	}
 	if !fi.Mode().IsRegular() {
+		s.recordNotRegular(NotRegularEntry{Path: absPath, Mode: fi.Mode().Type(), Tracked: found})
+		return false
+	}
+	if !found {
 		s.recordUpload(0)
 		return true
 	}
+
+	// Tier 2: size comparison (single cheap syscall).
 	if fi.Size() != prev.Size {
 		s.recordUpload(fi.Size())
 		return true
@@ -246,6 +301,23 @@ func (s *IncrementalScanner) Stats() IncrementalStats {
 // This is a no-op when the cache is in-memory-only (cacheFile was "").
 func (s *IncrementalScanner) SaveCache() error {
 	return s.cache.Save()
+}
+
+// recordNotRegular records e, an entry kept out of the change set for not
+// being a regular file, once for its path.
+func (s *IncrementalScanner) recordNotRegular(e NotRegularEntry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen[e.Path] {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
+	s.seen[e.Path] = true
+	s.notRegular = append(s.notRegular, e)
+	s.stats.FilesScanned++
+	s.stats.NotRegular++
 }
 
 // recordSkip updates statistics for a file determined to be unchanged.

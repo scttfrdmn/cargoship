@@ -785,6 +785,10 @@ Examples:
 
 			// Issue #179: Incremental sync — determine which files need uploading.
 			var includeOnlyFiles []string
+			// planSkipped counts the entries the plan kept out of the change set
+			// for not being regular files (#1818 review round 3), which the scan
+			// of the set doesn't see.
+			var planSkipped skippedEntries
 			var prevUploadID, datasetID string
 			var versionOrdinal int
 			// parent is the stored state of the version --incremental builds on,
@@ -823,6 +827,7 @@ Examples:
 				}
 				includeOnlyFiles = plan.files
 				prevUploadID, prevLocal = plan.prevUploadID, plan.prev
+				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
 
 				if !quiet {
 					stats := plan.stats
@@ -830,6 +835,9 @@ Examples:
 					fmt.Printf("   Files scanned:     %d\n", stats.FilesScanned)
 					fmt.Printf("   Unchanged (skip):  %d (%.2f GB saved)\n",
 						stats.FilesSkipped, float64(stats.BytesSaved)/(1024*1024*1024))
+					if stats.NotRegular > 0 {
+						fmt.Printf("   Not regular files: %d (not stored)\n", stats.NotRegular)
+					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
@@ -844,6 +852,7 @@ Examples:
 						fmt.Printf("✅ No changes since upload %s: nothing to upload.\n", prevUploadID)
 					}
 					jsonRes.Unchanged, jsonRes.PreviousUploadID = true, prevUploadID
+					jsonRes.Skipped = planSkipped
 					return nil
 				}
 				// #1562, #1652 review: its stored state is recorded before it's
@@ -1378,6 +1387,8 @@ Examples:
 			}
 
 			jsonRes.setFromPipeline(pipe, result, encryptManifest)
+			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
+			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
 			return nil
 		},
@@ -1605,6 +1616,34 @@ type incrementalPlan struct {
 	datasetID      string
 	versionOrdinal int // after prev's; versionFromHead numbers it after HEAD
 	stats          pipeline.IncrementalStats
+	// notRegular are the entries kept out of files for not being regular
+	// files (#1818 review round 3).
+	notRegular []pipeline.NotRegularEntry
+}
+
+// noteNotRegular names on w the entries an incremental plan kept out of its
+// change set for not being regular files (#1818 review round 3), as the scan
+// names the entries it skips: one line each for the first
+// manifest.MaxNamedSkipped, then a count. A link at a path the previous
+// version tracks isn't stored, and that version's copy stands. It returns
+// them counted as the JSON result's skipped entries.
+func noteNotRegular(w io.Writer, entries []pipeline.NotRegularEntry) skippedEntries {
+	var skipped skippedEntries
+	for i, e := range entries {
+		if e.Mode&os.ModeSymlink != 0 {
+			skipped.Symlinks++
+		} else {
+			skipped.Special++
+		}
+		if i < manifest.MaxNamedSkipped {
+			_, _ = fmt.Fprint(w, e.Note())
+		}
+	}
+	if len(entries) > manifest.MaxNamedSkipped {
+		_, _ = fmt.Fprintf(w, "⚠️  %d entries in all are not regular files (symbolic links, FIFOs, sockets or devices): "+
+			"none is stored, and where the previous version has a file, its copy stands\n", len(entries))
+	}
+	return skipped
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -1681,6 +1720,7 @@ func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath s
 		datasetID:      datasetID,
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
+		notRegular:     sc.NotRegular(),
 	}, nil
 }
 
