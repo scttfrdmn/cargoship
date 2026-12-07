@@ -125,7 +125,9 @@ type syncRunResult struct {
 	// ModeWarning says that the cycle's version mixes its dataset's transfer
 	// modes: --encrypt-manifest packed an incremental of a dataset whose
 	// versions are direct objects into chunks, and from then on `dataset
-	// prune` refuses the dataset (#1854). The agent logs it at WARN and puts
+	// prune` refuses the dataset (#1854), or that its version gives a dataset
+	// whose versions have plaintext manifests an encrypted one, which prune
+	// refuses too (#1888). The agent logs it at WARN and puts
 	// it in the heartbeat. A failed cycle records no version, so it has one
 	// only when its manifest may be stored (#1622). Empty otherwise.
 	ModeWarning string
@@ -389,6 +391,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		return &syncRunResult{Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
 			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}, nil
 	}
+	// #1888: a version that gives its dataset an encrypted manifest warns, as
+	// one that mixes its modes does (#1854): prune refuses the dataset from
+	// then on. A full version continues the dataset of prev.identity (#1454).
+	encWarning := strings.TrimSpace(strings.TrimPrefix(syncEncryptionNotice(previousManifest, prev.identity,
+		p.enc.encryptManifest, len(delta.GetChangedFiles()) == 0 && previousManifest != nil), modeMixWarningPrefix))
 
 	// #1018: only deletions. Record them as a version of their own; the pipeline
 	// can't, because an empty include list uploads everything.
@@ -407,7 +414,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		}
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: true, UploadID: m.UploadID},
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
-			ParentWarning: parentWarning}
+			ParentWarning: parentWarning, ModeWarning: encWarning}
 		cacheEffective(p, res, m, previousManifest, stamp)
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
@@ -437,7 +444,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// direct dataset says how its version differs (#1798 review rounds 1, 2):
 	// a note that its chunk-only flags wait for a full version, or a warning
 	// that --encrypt-manifest mixes the dataset (#1854).
-	var modeNote, modeWarning string
+	modeNote, modeWarning := "", encWarning
 	if pp.parentMode == resume.TransferModeDirect {
 		switch line, mixes := syncModeNotice(p.chunkFlags, pp.parentMode, p.enc.encryptManifest, fleetChunkFlagsWay(p, deltaSource)); {
 		case mixes:

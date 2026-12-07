@@ -781,7 +781,12 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   true` refuses the sync.
 - `--encrypt-manifest` (needs `--kms-key-id`) also envelope-encrypts each manifest and
   packs every file into chunks. The next sync decrypts the previous manifest to compute
-  its delta, so the caller needs `kms:Decrypt` on the key.
+  its delta, so the caller needs `kms:Decrypt` on the key. `dataset prune` refuses a
+  dataset that holds a version with an encrypted manifest, whatever it would keep.
+  Since v0.52.0 the sync that gives a dataset whose versions have plaintext manifests
+  an encrypted one warns of it on stderr, even under `--quiet`, a sync that records
+  only deletions and a `--force` full version too
+  ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)).
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
   the next version under weaker encryption. `--force` starts a new full version instead.
   A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0

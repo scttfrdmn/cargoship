@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -144,6 +145,45 @@ func encryptManifestModeNotice() string {
 		"would be named by its path, but this dataset's versions store each file as its own object, so from this " +
 		"version it mixes the two. `dataset prune` refuses a dataset that holds a version with an encrypted manifest, whatever it " +
 		"would keep, so from this version on this dataset can't be pruned\n"
+}
+
+// encryptManifestPruneNotice is the warning a writer prints when
+// --encrypt-manifest gives a dataset whose versions have plaintext manifests
+// a version with an encrypted one in any other way (#1888): an incremental of
+// a chunked dataset, a version that records only deletions, or a full version
+// that stays in the dataset (#1454). `dataset prune` refuses the dataset from
+// then on, so it is a warning, as encryptManifestModeNotice is (#1854).
+func encryptManifestPruneNotice() string {
+	return modeMixWarningPrefix + "--encrypt-manifest gives this dataset a version with an encrypted manifest, and " +
+		"`dataset prune` refuses a dataset that holds one, whatever it would keep, so from this version on this " +
+		"dataset can't be pruned\n"
+}
+
+// addedEncryptionNotice is encryptManifestPruneNotice for a version with an
+// encrypted manifest (encryptManifest) written after prior, the version of
+// its dataset it follows, when prior's manifest is plaintext, and "" when it
+// isn't, or the version starts a dataset (prior is nil). modeNotice reports
+// that the writer prints encryptManifestModeNotice for the version, which
+// says as much.
+func addedEncryptionNotice(prior *manifest.Manifest, encryptManifest, modeNotice bool) string {
+	if !encryptManifest || modeNotice || prior == nil || (prior.Encryption != nil && prior.Encryption.ManifestEncrypted) {
+		return ""
+	}
+	return encryptManifestPruneNotice()
+}
+
+// syncEncryptionNotice is addedEncryptionNotice for a sync or a ghostship run
+// cycle. Its version follows previous, or, as a full version that continues
+// the dataset (#1454), replaced, the version it replaces. syncModeNotice
+// warns of an incremental of a direct dataset, unless the version records
+// only deletions (deletionOnly), and so packs no file into chunks.
+func syncEncryptionNotice(previous, replaced *manifest.Manifest, encryptManifest, deletionOnly bool) string {
+	prior := previous
+	if prior == nil {
+		prior = replaced
+	}
+	return addedEncryptionNotice(prior, encryptManifest,
+		!deletionOnly && parentTransferMode(previous) == resume.TransferModeDirect)
 }
 
 // uploadFullVersionHow is how an `upload --incremental` notice says to write a

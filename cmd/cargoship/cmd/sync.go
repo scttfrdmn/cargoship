@@ -543,6 +543,12 @@ version instead.
 				jsonRes.Files, jsonRes.Bytes, jsonRes.Deleted = int64(len(changedFiles)), totalSize, len(delta.Deleted)
 				return nil
 			}
+			// #1888: a version that gives its dataset an encrypted manifest says
+			// prune refuses the dataset from then on, under --quiet too.
+			if line := syncEncryptionNotice(previousManifest, replaced, encryptManifest,
+				len(changedFiles) == 0 && previousManifest != nil); line != "" {
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), line)
+			}
 
 			// #1018: only deletions. Record them as a version of their own; the
 			// pipeline can't, because an empty include list uploads everything.
