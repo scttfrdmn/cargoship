@@ -1182,7 +1182,7 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 	}
 	m.applyManifestSSE(input)
 
-	if err := putManifestObject(ctx, s3Client, input, data, opts); err != nil {
+	if err := putManifestObject(ctx, s3Client, input, data, manifestReadOrder(m.Prefix, m.UploadID), opts); err != nil {
 		return fmt.Errorf("failed to upload manifest to S3: %w", err)
 	}
 
@@ -1283,7 +1283,7 @@ func (m *Manifest) UploadToS3WithEncryption(ctx context.Context, s3Client *s3.Cl
 	}
 	m.applyManifestSSE(input)
 
-	if err := putManifestObject(ctx, s3Client, input, encryptedJSON, opts); err != nil {
+	if err := putManifestObject(ctx, s3Client, input, encryptedJSON, manifestReadOrder(m.Prefix, m.UploadID), opts); err != nil {
 		return fmt.Errorf("failed to upload encrypted manifest to S3: %w", err)
 	}
 
@@ -1317,14 +1317,21 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 
 // downloadPlaintextManifest is DownloadFromS3, also returning the key it read.
 func downloadPlaintextManifest(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, string, error) {
+	m, key, _, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
+	return m, key, err
+}
+
+// downloadPlaintextManifestETag is downloadPlaintextManifest, also returning
+// the ETag of the object it read (#1791).
+func downloadPlaintextManifestETag(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, string, string, error) {
 	var notFound error
 	for _, base := range UploadsPrefixes(prefix) {
 		for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
 			key := base + uploadID + "/" + name
-			data, err := downloadS3Object(ctx, s3Client, bucket, key)
+			data, etag, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
 			if err != nil {
 				if !isNotFound(err) {
-					return nil, "", fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
+					return nil, "", "", fmt.Errorf("download manifest s3://%s/%s: %w", bucket, key, err)
 				}
 				if notFound == nil {
 					notFound = fmt.Errorf("failed to download manifest from S3: %w", err)
@@ -1333,16 +1340,16 @@ func downloadPlaintextManifest(ctx context.Context, s3Client *s3.Client, bucket,
 			}
 			if name == ManifestFileName {
 				manifest, err := FromJSON(data)
-				return manifest, key, err
+				return manifest, key, etag, err
 			}
 			manifest, err := FromJSONCompressed(data)
 			if err != nil {
-				return nil, "", fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
+				return nil, "", "", fmt.Errorf("manifest s3://%s/%s exists but could not be parsed: %w", bucket, key, err)
 			}
-			return manifest, key, nil
+			return manifest, key, etag, nil
 		}
 	}
-	return nil, "", notFound
+	return nil, "", "", notFound
 }
 
 // DownloadFromS3WithDecryption downloads a manifest from S3 with optional KMS decryption (Issue #163)
@@ -1379,12 +1386,16 @@ func DownloadFromS3WithSource(ctx context.Context, s3Client *s3.Client, kmsClien
 // records another is a copy or a move of that upload, and its keys name that
 // upload's objects, so it is refused with an *UploadIDMismatchError. With
 // opts.AllowRelocated it is re-rooted at uploadID instead (RelocateUploadID),
-// and ManifestSource.RelocatedFrom names the upload ID it records.
+// and ManifestSource.RelocatedFrom names the upload ID it records. With
+// opts.ETag, ManifestSource.ETag is the ETag of the object read (#1791).
 func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
 	opts DownloadOptions) (*Manifest, ManifestSource, error) {
 	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, src, err
+	}
+	if !opts.ETag {
+		src.ETag = ""
 	}
 	if err := checkUploadID(m, uploadID, "s3://"+src.Bucket+"/"+src.Key); err != nil {
 		if !opts.AllowRelocated {
@@ -1408,7 +1419,7 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 	for _, base := range UploadsPrefixes(prefix) {
 		for _, name := range []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
 			key := base + uploadID + "/" + name
-			data, err := downloadS3Object(ctx, s3Client, bucket, key)
+			data, etag, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
 			if err != nil {
 				if isNotFound(err) {
 					continue
@@ -1420,12 +1431,12 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read "+
 					"(the archive is not missing; check the KMS key and your access to it): %w", bucket, key, err)
 			}
-			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true}, nil
+			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true, ETag: etag}, nil
 		}
 	}
 
 	// No encrypted manifest: fall back to the regular (non-encrypted) one.
-	m, key, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	m, key, etag, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
@@ -1434,7 +1445,7 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 			"cargoship never writes that, so the encrypted manifest may have been deleted and this one planted; it is not trusted",
 			ErrManifestDowngrade, bucket, key, claim, uploadID)
 	}
-	return m, ManifestSource{Bucket: bucket, Key: key}, nil
+	return m, ManifestSource{Bucket: bucket, Key: key, ETag: etag}, nil
 }
 
 // openEncryptedManifest decodes and decrypts an encrypted manifest object.
@@ -1492,12 +1503,19 @@ func downloadUploadObject(ctx context.Context, s3Client *s3.Client, bucket, pref
 
 // downloadS3Object downloads an object from S3
 func downloadS3Object(ctx context.Context, s3Client *s3.Client, bucket, key string) ([]byte, error) {
+	data, _, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
+	return data, err
+}
+
+// downloadS3ObjectETag is downloadS3Object, also returning the object's ETag
+// (#1791).
+func downloadS3ObjectETag(ctx context.Context, s3Client *s3.Client, bucket, key string) ([]byte, string, error) {
 	result, err := s3Client.GetObject(ctx, &s3.GetObjectInput{
 		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() {
 		if closeErr := result.Body.Close(); closeErr != nil {
@@ -1509,9 +1527,10 @@ func downloadS3Object(ctx context.Context, s3Client *s3.Client, bucket, key stri
 	// CSH-SEC-003: bound the manifest object read; validate S3's reported size
 	// up front, then cap the read itself in case ContentLength is unset or lies.
 	if err := checkContentLength(result.ContentLength, MaxManifestObjectBytes, "manifest object "+key); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return readAllLimited(result.Body, MaxManifestObjectBytes, "manifest object "+key)
+	data, err := readAllLimited(result.Body, MaxManifestObjectBytes, "manifest object "+key)
+	return data, aws.ToString(result.ETag), err
 }
 
 // ParseS3URL parses an S3 URL into bucket and prefix
