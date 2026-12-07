@@ -68,6 +68,12 @@ func TestDependentsOfUnreadable(t *testing.T) {
 			readable: []*Manifest{m("p", "q", 1), m("q", "p", 2)},
 			want:     map[string]want{"v1": {}},
 		},
+		{
+			// Round 4: a version's stop is its parent's, walked once.
+			name: "a chain into a cycle runs through none, walked from either end", unreadable: []string{"v1"},
+			readable: []*Manifest{m("x", "p", 3), m("p", "q", 1), m("q", "p", 2), m("y", "x", 4), m("v2", "v1", 5)},
+			want:     map[string]want{"v1": {deps: []string{"v2"}}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := unreadable(tc.unreadable...)
@@ -76,6 +82,7 @@ func TestDependentsOfUnreadable(t *testing.T) {
 				w := tc.want[got.UploadID]
 				assert.Equal(t, w.deps, got.Dependents, "the dependents of %s", got.UploadID)
 				assert.Equal(t, w.maybe, got.MaybeDependents, "the possible dependents of %s", got.UploadID)
+				assert.Equal(t, len(w.maybe), got.MaybeDependentCount, "round 4: how many of them")
 				// The definite ones are DependentUploads', in another order.
 				assert.ElementsMatch(t, DependentUploads(got.UploadID, tc.readable), got.Dependents)
 			}

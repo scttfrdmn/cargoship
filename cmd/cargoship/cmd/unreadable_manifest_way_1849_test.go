@@ -90,7 +90,9 @@ func TestUnreadableManifestsWay_SaysWhatARemovalGivesUp(t *testing.T) {
 		later    = " and every later version that builds on it, since none of them restores without it: "
 		chain    = ". The next sync to this prefix is then refused on the broken chain of those versions, and names a full version, which clears it. `cargoship delete s3://b/p/uploads/<upload-id>` removes the rest of an upload's objects, found by listing them, and refuses one that a later version builds on: delete the versions given up first, in the order named, or pass --allow-dependents, which makes each upload its refusal names unrestorable"
 		upgrade1 = " A newer cargoship wrote the manifest of upload n1, as the error above says: run that cargoship, or a later one, to read it. It isn't damaged, so don't remove it."
-		first    = " Run it first, before removing a damaged manifest here: it reads the whole chain, so it names every version the removal gives up."
+		first    = " Run it first, before removing the damaged manifest here: it reads the whole chain, so it names every version the removal gives up."
+		// Round 4 (N4): beside two damaged ones, it can't name every one.
+		firstOf2 = " Run it first, before removing a damaged manifest here: it reads the rest of the chain, so it names more of the versions the removal gives up, and, while another damaged manifest can't be read, those it may also give up."
 		unknown  = ". While another manifest here can't be read, whether it, or a version whose chain runs through it, builds on the one removed is unknown, so the removal may also give those up: "
 		refused  = ". Delete refuses on the same grounds; pass --allow-unreadable only once you know none of them builds on the upload"
 		keep     = ". If delete names other uploads that use the upload's objects (a compacted version or a copy that names them, or an interrupted upload), leave those objects in place rather than pass --allow-dependents"
@@ -140,6 +142,10 @@ func TestUnreadableManifestsWay_SaysWhatARemovalGivesUp(t *testing.T) {
 		{"one a newer cargoship wrote beside a damaged one",
 			[]manifest.UnreadableManifest{{UploadID: "n1", Err: newer}, {UploadID: "v1", Err: damaged}},
 			lead + upgrade1 + first + others + alone + unknown + "removing upload v1's may also give up upload n1" + refused + keep},
+		{"one a newer cargoship wrote beside two damaged ones",
+			[]manifest.UnreadableManifest{{UploadID: "n1", Err: newer}, {UploadID: "v1", Err: damaged}, {UploadID: "w1", Err: damaged}},
+			lead + upgrade1 + firstOf2 + others + alone + unknown + "removing upload v1's may also give up uploads n1, w1; " +
+				"removing upload w1's may also give up uploads n1, v1" + refused + keep},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u := &manifest.UnreadableManifestsError{Bucket: "b", ListPrefix: "p/uploads/", Manifests: c.ms}

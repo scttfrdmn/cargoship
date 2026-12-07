@@ -2006,11 +2006,19 @@ func ofThem(n int, one, many string) string {
 // namedList names the first manifest.MaxNamedSkipped of items, then a
 // count of the rest.
 func namedList(items []string) string {
-	if len(items) <= manifest.MaxNamedSkipped {
+	return namedListOf(items, len(items))
+}
+
+// namedListOf is namedList of total items, of which items are the first
+// (#1849 review round 4).
+func namedListOf(items []string, total int) string {
+	if len(items) > manifest.MaxNamedSkipped {
+		items = items[:manifest.MaxNamedSkipped]
+	}
+	if total <= len(items) {
 		return strings.Join(items, ", ")
 	}
-	return fmt.Sprintf("%s and %d more", strings.Join(items[:manifest.MaxNamedSkipped], ", "),
-		len(items)-manifest.MaxNamedSkipped)
+	return fmt.Sprintf("%s and %d more", strings.Join(items, ", "), total-len(items))
 }
 
 // uploadList names ids, "upload X" or "uploads X, Y".

@@ -70,7 +70,7 @@ func TestSync_ADamagedManifestAndANewerCargoshipsThatBuildsOnIt(t *testing.T) {
 	assert.ErrorIs(t, err, manifest.ErrNeedsNewerCargoship, "a newer format isn't damaged")
 	assert.Contains(t, msg, "A newer cargoship wrote the manifest of upload "+v[1]+", as the error above says: run "+
 		"that cargoship, or a later one, to read it. It isn't damaged, so don't remove it. Run it first, before "+
-		"removing a damaged manifest here: it reads the whole chain, so it names every version the removal gives up.")
+		"removing the damaged manifest here: it reads the whole chain, so it names every version the removal gives up.")
 	assert.Contains(t, msg, "removing upload "+v[0]+"'s may also give up uploads "+v[1]+", "+v[2]+".")
 	assert.NotContains(t, msg, "removing upload "+v[1]+"'s", "the newer cargoship's manifest isn't to be removed")
 }

@@ -2180,11 +2180,12 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // cargoship, not its removal (#1849 review). One that can't be repaired can
 // be removed by hand. That gives up its version and, as the review found,
 // every later version that builds on it, since none of them restores
-// without it. Those are named, newest first, from the manifests that could
-// be read. The next run is then refused on their broken chain and names a
-// full version, which clears it. `cargoship delete` finds the rest of an
-// upload's objects by listing (#1563), and refuses one that a later version
-// builds on, so the versions given up go first, newest first.
+// without it. Those are named from the manifests that could be read, the
+// furthest down the chain first, so none builds on one before it. The next
+// run is then refused on their broken chain and names a full version, which
+// clears it. `cargoship delete` finds the rest of an upload's objects by
+// listing (#1563), and refuses one that a later version builds on, so the
+// versions given up go first, in that order.
 //
 // #1849 review round 3: a version whose chain runs into another manifest
 // that can't be read was left out, as were the versions of the others. While
@@ -2192,24 +2193,34 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // unknown, as `cargoship delete` words it for #919, so those are named as
 // what the removal may also give up. A newer cargoship reads its own
 // manifests, so beside a damaged one it is to be run first: it names every
-// version a removal gives up. And delete refuses the objects that another
-// upload uses (a compacted version, a copy, an interrupted upload), which
-// are to stay.
+// version a removal gives up, or, beside another damaged one, more of them
+// (round 4). And delete refuses the objects that another upload uses (a
+// compacted version, a copy, an interrupted upload), which are to stay.
+//
+// Round 4: each way named every other manifest that can't be read, so the
+// text took O(unreadable²) to build, though it names at most
+// manifest.MaxNamedSkipped uploads a way, and five ways. It builds only
+// what it names now, and counts the rest.
 func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
-	var newer, other, givesUp, mayGiveUp []string
+	var newer []string
+	var others int
+	var givesUp, mayGiveUp waysNamed
 	for _, m := range u.Manifests {
 		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
 			newer = append(newer, m.UploadID)
 			continue
 		}
-		other = append(other, m.UploadID)
+		others++
 		if len(m.Dependents) > 0 {
-			givesUp = append(givesUp, fmt.Sprintf("removing upload %s's gives up %s", m.UploadID,
-				uploadsNamed(m.Dependents)))
+			givesUp.add(func() string {
+				return fmt.Sprintf("removing upload %s's gives up %s", m.UploadID, uploadsNamed(m.Dependents))
+			})
 		}
-		if maybe := maybeGivenUp(u, m); len(maybe) > 0 {
-			mayGiveUp = append(mayGiveUp, fmt.Sprintf("removing upload %s's may also give up %s", m.UploadID,
-				uploadsNamed(maybe)))
+		if maybeGivenUpCount(u, m) > 0 {
+			mayGiveUp.add(func() string {
+				return fmt.Sprintf("removing upload %s's may also give up %s", m.UploadID,
+					uploadsNamedOf(maybeGivenUp(u, m), maybeGivenUpCount(u, m)))
+			})
 		}
 	}
 	var b strings.Builder
@@ -2223,12 +2234,18 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s, as the error above says: run that cargoship, or a "+
 			"later one, to read %s. %s damaged, so don't remove %s.", its, uploadsNamed(newer), it,
 			strings.ToUpper(isnt[:1])+isnt[1:], it)
-		if len(other) > 0 {
-			b.WriteString(" Run it first, before removing a damaged manifest here: it reads the whole chain, so it " +
+		switch {
+		case others == 1:
+			b.WriteString(" Run it first, before removing the damaged manifest here: it reads the whole chain, so it " +
 				"names every version the removal gives up.")
+		case others > 1:
+			// Round 4: it can't read the other damaged ones either.
+			b.WriteString(" Run it first, before removing a damaged manifest here: it reads the rest of the chain, so " +
+				"it names more of the versions the removal gives up, and, while another damaged manifest can't be " +
+				"read, those it may also give up.")
 		}
 	}
-	if len(other) == 0 {
+	if others == 0 {
 		return strings.TrimSuffix(b.String(), ".")
 	}
 	each := "each one"
@@ -2239,20 +2256,20 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 		"copy of a damaged one, such as an earlier object version if the bucket keeps them. A manifest that can't be "+
 		"repaired can be removed by hand, which gives up its version", each)
 	del := fmt.Sprintf("`cargoship delete s3://%s/%s<upload-id>`", u.Bucket, u.ListPrefix)
-	if len(givesUp) == 0 {
+	if givesUp.n == 0 {
 		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
 	} else {
 		fmt.Fprintf(&b, " and every later version that builds on it, since none of them restores without it: %s. "+
 			"The next %s is then refused on the broken chain of those versions, and names a full version, which "+
 			"clears it. %s removes the rest of an upload's objects, found by listing them, and refuses one that a "+
 			"later version builds on: delete the versions given up first, in the order named, or pass "+
-			"--allow-dependents, which makes each upload its refusal names unrestorable", namedWays(givesUp), every, del)
+			"--allow-dependents, which makes each upload its refusal names unrestorable", givesUp, every, del)
 	}
-	if len(mayGiveUp) > 0 {
+	if mayGiveUp.n > 0 {
 		fmt.Fprintf(&b, ". While another manifest here can't be read, whether it, or a version whose chain runs "+
 			"through it, builds on the one removed is unknown, so the removal may also give those up: %s. Delete "+
 			"refuses on the same grounds; pass --allow-unreadable only once you know none of them builds on the "+
-			"upload", namedWays(mayGiveUp))
+			"upload", mayGiveUp)
 	}
 	b.WriteString(". If delete names other uploads that use the upload's objects (a compacted version or a copy " +
 		"that names them, or an interrupted upload), leave those objects in place rather than pass --allow-dependents")
@@ -2262,22 +2279,57 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 // maybeGivenUp is what removing unreadable manifest m may also give up,
 // since whether it builds on m can't be told (#1849 review round 3): the
 // other manifests that can't be read, and the versions whose chain runs into
-// one of them (manifest.UnreadableManifest.MaybeDependents).
+// one of them (manifest.UnreadableManifest.MaybeDependents). Round 4: at
+// most manifest.MaxNamedSkipped of them, the most a way names;
+// maybeGivenUpCount counts them all.
 func maybeGivenUp(u *manifest.UnreadableManifestsError, m manifest.UnreadableManifest) []string {
 	var ids []string
 	for _, o := range u.Manifests {
+		if len(ids) == manifest.MaxNamedSkipped {
+			return ids
+		}
 		if o.UploadID != m.UploadID {
 			ids = append(ids, o.UploadID)
 		}
 	}
-	return append(ids, m.MaybeDependents...)
+	for _, id := range m.MaybeDependents {
+		if len(ids) == manifest.MaxNamedSkipped {
+			break
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
-// namedWays joins ways, at most five of them, then a count of the rest.
-func namedWays(ways []string) string {
-	const show = 5
-	if len(ways) > show {
-		ways = append(ways[:show:show], fmt.Sprintf("and %d more", len(ways)-show))
+// maybeGivenUpCount is how many uploads maybeGivenUp(u, m) stands for: m is
+// one of u's manifests.
+func maybeGivenUpCount(u *manifest.UnreadableManifestsError, m manifest.UnreadableManifest) int {
+	return len(u.Manifests) - 1 + max(m.MaybeDependentCount, len(m.MaybeDependents))
+}
+
+// namedWaysShown is how many ways a refusal names before a count of the rest.
+const namedWaysShown = 5
+
+// waysNamed is a list of ways that builds only the first namedWaysShown of
+// them, and counts them all (#1849 review round 4).
+type waysNamed struct {
+	ways []string
+	n    int
+}
+
+// add counts a way, and builds it with way if it is among those named.
+func (w *waysNamed) add(way func() string) {
+	if len(w.ways) < namedWaysShown {
+		w.ways = append(w.ways, way())
+	}
+	w.n++
+}
+
+// String joins the ways named, then a count of the rest.
+func (w waysNamed) String() string {
+	ways := w.ways
+	if w.n > len(ways) {
+		ways = append(ways[:len(ways):len(ways)], fmt.Sprintf("and %d more", w.n-len(ways)))
 	}
 	return strings.Join(ways, "; ")
 }
@@ -2285,10 +2337,15 @@ func namedWays(ways []string) string {
 // uploadsNamed is uploadList that names at most manifest.MaxNamedSkipped of
 // ids, then a count of the rest.
 func uploadsNamed(ids []string) string {
-	if len(ids) == 1 {
+	return uploadsNamedOf(ids, len(ids))
+}
+
+// uploadsNamedOf is uploadsNamed of the first of total uploads, ids.
+func uploadsNamedOf(ids []string, total int) string {
+	if total == 1 {
 		return "upload " + ids[0]
 	}
-	return "uploads " + namedList(ids)
+	return "uploads " + namedListOf(ids, total)
 }
 
 // syncResultError turns a pipeline run that returned no error but did not succeed

@@ -356,14 +356,15 @@ and every later version that builds on it, since none of them restores without i
 refusal names those versions. The next cycle is then refused on their broken chain, and
 names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
 the rest of an upload's objects, and refuses one that a later version builds on, so
-delete the versions given up first, in the order the refusal names them, newest first,
-or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
+delete the versions given up first, in the order the refusal names them (the furthest
+down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
 While another manifest under the prefix can't be read, whether it, or a version whose
 chain runs through it, builds on the one removed is unknown, so the refusal names those
-as what the removal may also give up, and delete refuses on the same grounds unless
-`--allow-unreadable` is passed. A newer cargoship reads its own manifests, so when one of
-them sits beside a damaged one, run it first: it names every version the removal gives
-up. If delete names other uploads that use the upload's objects (a compacted version or
+as what the removal may also give up, and delete refuses on the same grounds. Pass
+`--allow-unreadable` only once you know none of them builds on the upload. A newer
+cargoship reads its own manifests, so when one of them sits beside a damaged one, run it
+first: it names every version the removal gives up, or, beside a second damaged one,
+more of them, and those it may also give up. If delete names other uploads that use the upload's objects (a compacted version or
 a copy that names them, or an interrupted upload), leave those objects in place rather
 than pass `--allow-dependents`.
 
