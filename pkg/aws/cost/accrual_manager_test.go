@@ -24,6 +24,7 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // twoClassUsage is a multi-class upload: one record, and one entry, a class.
@@ -696,9 +697,9 @@ func TestManager_ABudgetSaveAdoptsWhatItWrote(t *testing.T) {
 	assert.Contains(t, entriesByID(t, a.AccrualLedger()), AccrualID(fresh.Records[0]), "b's record, in a's view")
 }
 
-// TestManager_AdoptsOnTheStoresTime: a load adopts the store's records at
-// the store's time (S3's Date header), as a save settles at it, not this
-// host's.
+// TestManager_AdoptsOnTheStoresTime: a load, and a save, adopt the store's
+// records at the store's time (S3's Date header), as a save settles at it,
+// not this host's.
 func TestManager_AdoptsOnTheStoresTime(t *testing.T) {
 	isolateBudgetStore(t)
 	ctx := context.Background()
@@ -711,7 +712,45 @@ func TestManager_AdoptsOnTheStoresTime(t *testing.T) {
 
 	m := testManager(t, newS3Store(ctx, client, "accrual-test", "team/", nil), nil)
 	e := entriesByID(t, m.AccrualLedger())[AccrualID(old)]
-	assert.Equal(t, storeTime, e.Rate.PricedAt.UTC())
+	assert.Equal(t, storeTime, e.Rate.PricedAt.UTC(), "the load's")
+
+	require.NoError(t, m.RecordCompletedUploadByClass(ctx, "up", twoClassUsage[:1], "us-east-1", "up", "p", nil))
+	r, err := newS3Store(ctx, client, "accrual-test", "team/", nil).accrualStore().loadAccrual()
+	require.NoError(t, err)
+	stored, ok := entriesByID(t, r.ledger)[AccrualID(old)]
+	require.True(t, ok, "the save stored the adoption")
+	assert.Equal(t, storeTime, stored.Rate.PricedAt.UTC(), "the save's")
+}
+
+// TestManager_AdoptsAtThePriceListsRate: a Manager adopts a legacy record at
+// the Price List's rate for its region and class when the Price List is on
+// and answers, and from the table when it is off.
+func TestManager_AdoptsAtThePriceListsRate(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
+	old.Region, old.Cost, old.OriginalCost = "sa-east-1", 0.5, 0.5
+	for _, tt := range []struct {
+		name   string
+		client pricingAPIClient
+		source string
+	}{
+		{"it answers", regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}, RateLive},
+		{"it fails", &fakePricingClient{err: errors.New("dial tcp: no route to host")}, RateRegional},
+		{"it is off", nil, RateRegional},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store, _ := localTestStore(t)
+			writeLegacyStore(t, store, LedgerState{Records: []CostRecord{old}})
+			m := testManager(t, store, nil) // the Price List off, so its load asks nothing
+			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = tt.client != nil, tt.client
+			require.NoError(t, m.Reload())
+			e := entriesByID(t, m.AccrualLedger())[AccrualID(old)]
+			assert.Equal(t, tt.source, e.Rate.Source)
+			if tt.source == RateLive {
+				assert.InDelta(t, 0.0405, e.Rate.List, 1e-12)
+			}
+		})
+	}
 }
 
 // TestManager_BoundsItsUnsavedEntries: a long-running process whose accrual

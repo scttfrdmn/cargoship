@@ -417,41 +417,56 @@ can enforce on accrued cost with the history in place.
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
 yet keeps working on a shared store. A record written by such a machine, or
-before the update, gets its entry when an updated machine next saves the
-ledger, once, priced from cargoship's built-in table for its storage class,
-erring high where the table can't price it exactly. The table holds
-`us-east-1`'s prices. A record can cost more than the table's price for a
-month of its storage and its upload requests, because its region's prices are
-higher or because its upload made more objects than the table assumes (a
-small `--chunk-size-mb` makes many). An entry is then raised so that its first
-calendar month costs what the record cost, at list prices:
+before the update, gets its entry once, when an updated machine next saves
+the ledger. Its monthly prices are the storage rate and, where the class has
+them, the archive classes' per-object overhead and Intelligent-Tiering's
+monitoring fee. The entry books them every month for as long as it is
+stored, and they are priced in the first of these ways that applies:
 
-- **Its monthly prices**, which it books every month for as long as it is
-  stored, are raised by as much as the record was dearer, but no further
-  than the record's region is dearer than the table. That is, at most as far
-  above the table as the ledger's own entries, priced from the AWS Price List
-  in that region and class, show. These prices are the storage rate and, where
-  the class has them, the archive classes' per-object overhead and
-  Intelligent-Tiering's monitoring fee. With no such entry, they stay the
-  table's.
-- **The rest** is booked once, at the upload, as requests, so no later month
-  books it again.
+- **The AWS Price List prices the record's region and class.** The monthly
+  prices are the Price List's, as an upload's own entry is priced
+  (`use_aws_pricing_api`, and `pricing:GetProducts` for the credentials), so
+  they are exact. The monitoring fee is cargoship's built-in table's, as it is
+  for an upload.
+- **It doesn't, and the record is outside `us-east-1`** (or names no region).
+  The built-in table holds only `us-east-1`'s prices. So when the record cost
+  more than the table prices a month of its storage and its upload
+  requests, every price is raised by as much as the record was dearer. This
+  errs high: nothing tells how much of the difference was the region's
+  prices and how much was requests for more objects than the table assumes.
+  At the default chunk size that is about the region's premium; a small
+  `--chunk-size-mb` makes many objects, and raises it further.
+- **It doesn't, and the record is in `us-east-1`.** The monthly prices are
+  the table's, erring high where the table can't price the class exactly.
+
+The ledger's own entries, priced from the Price List in the record's region
+and class, can raise the monthly prices to theirs, never lower them. In every
+case the entry's first calendar month costs at least what the record cost, at
+list prices: what the monthly prices and the requests don't reach is booked
+once, at the upload, as requests, so no later month books it again.
 
 Records already folded into a carried-forward total become one entry for their
-project, priced as `STANDARD`. It is raised in the same way to what the
-records cost, if that was more, its monthly prices at most as far as the
-dearest `STANDARD` price the ledger shows in any region.
+project, priced as `STANDARD`. The totals keep no region, so, as for a record
+outside `us-east-1`, every price is raised to what the records cost, if that
+was more.
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release
 before v0.47.0 dropped (those releases keep no total) still counts. Records
 can come back, when a v0.14.0 machine saves a copy of the store it read
 before another machine trimmed it, or when a backup of the store is restored.
-They still have their one entry, and leaving again doesn't count them again.
-Carried-forward totals can shrink while their oldest record stays the same
-(the same causes). That is taken as a rollback, not a new start: the most
-they held stays counted, once. Only totals that start again, from nothing or
-from a later record, are counted afresh.
+A record that comes back keeps its one entry, and once an updated machine has
+seen it back, leaving again doesn't count it again. Two cases can count such
+a record twice, erring high: a record that had no entry of its own (a
+carried-forward entry stood for it) is given one when it comes back, and a
+record that comes back and leaves again with no updated machine seeing it in
+between can be counted again by a carried-forward entry. Carried-forward
+totals can shrink while their oldest record stays the same (the same
+causes). That is taken as a rollback, not a new start: the records they
+carried stay counted, once, and each record trimmed into them since is
+counted once, by its own entry or, with none, by a carried-forward entry.
+Only totals that start again, from nothing or from a later record, are
+counted afresh.
 
 Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
 on the ledger's objects as well as on the store's. A policy scoped to

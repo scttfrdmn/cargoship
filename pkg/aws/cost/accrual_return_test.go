@@ -3,14 +3,18 @@ package cost
 import (
 	"context"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // gibRecords is a record of 1 GiB in project p for each name, a day apart
@@ -149,45 +153,98 @@ func TestAdoptLegacy_ABackupRestored(t *testing.T) {
 	}
 }
 
-// TestAdoptLegacy_KeepsTheRecurringRate: a record this build recorded in
-// us-west-2, adopted as if a release had written it, against the entry
-// recorded with it. What the record cost beyond what the table prices it at
-// is requests for objects beyond the count adoption assumes, which a small
-// chunk size makes many: its first month books it, and it isn't charged
-// again in every later month at a scaled-up storage rate (the #1768 review,
-// round 2: ×1.19 to ×5.88 over a year).
+// regionalPricingClient is a Price List that lists storage prices (USD a
+// GB-month) by region and volume type, and no other product.
+type regionalPricingClient map[string]map[string]string
+
+func (c regionalPricingClient) GetProducts(_ context.Context, in *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+	var region, volume string
+	for _, f := range in.Filters {
+		switch aws.ToString(f.Field) {
+		case "regionCode":
+			region = aws.ToString(f.Value)
+		case "volumeType":
+			volume = aws.ToString(f.Value)
+		}
+	}
+	out := &pricing.GetProductsOutput{}
+	if usd, ok := c[region][volume]; ok {
+		out.PriceList = []string{storageProduct(volume, usd)}
+	}
+	return out, nil
+}
+
+// TestAdoptLegacy_KeepsTheRecurringRate: a record this build recorded, its
+// storage priced from the Price List, adopted as if a release had written
+// it, against the entry recorded with it: in us-west-2, priced as the table
+// is, and in sa-east-1, dearer, with that entry in the ledger as evidence.
+//   - Where the Price List prices the record's region and class at adoption,
+//     the entry accrues at its rate. What the record cost beyond what that
+//     prices its first month is requests for objects beyond the count
+//     adoption assumes, which a small chunk size makes many: its first month
+//     books it, and it isn't charged again in every later month at a
+//     scaled-up storage rate (the #1768 review, round 2: ×1.19 to ×5.88 over
+//     a year).
+//   - Where it doesn't, every price is scaled up to the record's cost, which
+//     errs high, and never below the evidence (round 3).
 func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
-	for _, tt := range []struct {
-		class   config.StorageClass
-		objects int64
-	}{
-		{config.StorageClassStandard, 1000},
-		{config.StorageClassGlacier, 1000},
-		{config.StorageClassDeepArchive, 100},
-		{config.StorageClassDeepArchive, 1000},
-	} {
-		t.Run(fmt.Sprintf("%s/%d", tt.class, tt.objects), func(t *testing.T) {
-			store, sibling := localTestStore(t)
-			m := testManager(t, store, nil)
-			usage := []ClassUsage{{StorageClass: tt.class, SizeBytes: gib, Objects: tt.objects}}
-			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", usage, "us-west-2", "up", "p", nil))
-			records := m.reporter.SnapshotRecords()
-			require.Len(t, records, 1)
-			own := entriesByID(t, AccrualLedger{Entries: readAccrualDoc(t, sibling).Entries})[AccrualID(records[0])]
-			require.Equal(t, AccrualFromRecord, own.Origin)
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	listed := regionalPricingClient{
+		"us-west-2": {"Standard": "0.023", "Amazon Glacier": "0.0036", "Glacier Deep Archive": "0.00099"},
+		"sa-east-1": {"Standard": "0.0405", "Amazon Glacier": "0.0063", "Glacier Deep Archive": "0.0018"},
+	}
+	for _, region := range []string{"us-west-2", "sa-east-1"} {
+		for _, tt := range []struct {
+			class   config.StorageClass
+			objects int64
+		}{
+			{config.StorageClassStandard, 1000},
+			{config.StorageClassGlacier, 1000},
+			{config.StorageClassDeepArchive, 100},
+			{config.StorageClassDeepArchive, 1000},
+		} {
+			t.Run(fmt.Sprintf("%s/%s/%d", region, tt.class, tt.objects), func(t *testing.T) {
+				store, sibling := localTestStore(t)
+				m := testManager(t, store, nil)
+				m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, listed
+				usage := []ClassUsage{{StorageClass: tt.class, SizeBytes: gib, Objects: tt.objects}}
+				require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", usage, region, "up", "p", nil))
+				records := m.reporter.SnapshotRecords()
+				require.Len(t, records, 1)
+				own := entriesByID(t, AccrualLedger{Entries: readAccrualDoc(t, sibling).Entries})[AccrualID(records[0])]
+				require.Equal(t, AccrualFromRecord, own.Origin)
+				require.Equal(t, RateLive, own.Rate.Source, "the upload's storage priced from the Price List, or the test tests nothing")
+				evidence := own
+				evidence.ID, evidence.UploadID = "evidence", "evidence"
+				year := func(e AccrualEntry) float64 { return e.Cost(e.Start, e.Start.AddDate(1, 0, 0)).Total().ListCost }
+				adopt := func(p accrualPricer) AccrualEntry {
+					got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{evidence}}, LedgerState{Records: records}, p, adoptNow)
+					e := entriesByID(t, got)[AccrualID(records[0])]
+					require.Equal(t, AccrualAdopted, e.Origin)
+					assert.InDelta(t, records[0].Amount().ListCost, firstMonthList(e), 1e-12, "its first month books what the record cost")
+					return e
+				}
 
-			got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: records}, accrualPricer{contract: pricelist.NewContract(nil)}, adoptNow)
-			require.Len(t, got.Entries, 1)
-			adopted := got.Entries[0]
-			year := func(e AccrualEntry) float64 { return e.Cost(e.Start, e.Start.AddDate(1, 0, 0)).Total().ListCost }
-			ratio := year(adopted) / year(own)
-			t.Logf("a year: adopted %.6f, from the record %.6f (×%.3f)", year(adopted), year(own), ratio)
-
-			assert.InDelta(t, records[0].Amount().ListCost, firstMonthList(adopted), 1e-12, "its first month books what the record cost")
-			assert.InDelta(t, own.Rate.List, adopted.Rate.List, 1e-15, "the storage rate the record was priced at, not scaled up")
-			assert.LessOrEqual(t, ratio, 1+1e-9, "no more than the entry recorded with it")
-			assert.GreaterOrEqual(t, ratio, 0.95, "the archive overhead of the objects beyond the assumed count is booked in the first month only")
-		})
+				t.Run("the Price List answers", func(t *testing.T) {
+					adopted := adopt(m.accrual.pricer)
+					ratio := year(adopted) / year(own)
+					t.Logf("a year: adopted %.6f, from the record %.6f (×%.3f)", year(adopted), year(own), ratio)
+					assert.Equal(t, RateLive, adopted.Rate.Source)
+					assert.InDelta(t, own.Rate.List, adopted.Rate.List, 1e-15, "the storage rate the record was priced at, not scaled up")
+					assert.InDelta(t, own.Rate.StandardList, adopted.Rate.StandardList, 1e-15, "and the overhead's")
+					assert.LessOrEqual(t, ratio, 1+1e-9, "no more than the entry recorded with it")
+					assert.GreaterOrEqual(t, ratio, 0.94, "the archive overhead of the objects beyond the assumed count is booked in the first month only")
+				})
+				t.Run("it doesn't", func(t *testing.T) {
+					adopted := adopt(accrualPricer{contract: m.pricingMgr.contract})
+					ratio := year(adopted) / year(own)
+					t.Logf("a year: adopted %.6f, from the record %.6f (×%.3f)", year(adopted), year(own), ratio)
+					assert.Equal(t, RateRegional, adopted.Rate.Source)
+					assert.GreaterOrEqual(t, adopted.Rate.List, own.Rate.List, "never below the evidence")
+					assert.GreaterOrEqual(t, ratio, 1.0, "errs high")
+				})
+			})
+		}
 	}
 }
 
@@ -252,7 +309,7 @@ func TestCarriedEntry_ID(t *testing.T) {
 	prev := AccrualSeen{Records: 1, Bytes: gib, First: day(2026, 1, 1), Last: day(2026, 1, 1)}
 	r := recordCount{records: 1, bytes: gib}
 	id := func(project string, prev, peak, seen AccrualSeen) string {
-		return p.carriedEntry(project, c, prev, peak, seen, r, 1, adoptNow).ID
+		return p.carriedEntry(project, c, prev, peak, seen, r, adoptNow).ID
 	}
 	base := id("p", prev, prev, seen)
 	assert.Equal(t, base, id("p", prev, prev, seen), "the same totals, the same entry")
@@ -272,4 +329,198 @@ func TestCarriedEntry_ID(t *testing.T) {
 	} {
 		assert.NotEqual(t, base, got, name)
 	}
+}
+
+// TestAdoptLegacy_GrowthAfterARollback: a backup restored over the store
+// rolls the carried totals back, and adoption sees it. Records trimmed after
+// the backup was taken, and before it was restored, are in the most the
+// totals held, and neither back nor carried. Old binaries then trim records
+// they recorded (no entry stands for them), with no save of this build
+// between, into totals no larger than the most they held. Every one of those
+// is counted: a slot of the most the totals held whose record isn't back is
+// one carried since, not one counted already (the #1768 review, round 3: 8
+// GiB against 9, and 7 against 9 with two slots vacated).
+func TestAdoptLegacy_GrowthAfterARollback(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "b", "c", "d", "e", "f", "g", "h", "n1", "n2", "n3")
+	backup := legacyOf(pick(rs, "b", "c", "d"), rs["a"])
+	for _, tt := range []struct {
+		name  string
+		steps []LedgerState
+		want  int64
+	}{
+		{"one slot vacated", []LedgerState{
+			legacyOf(pick(rs, "a", "b", "c")),
+			backup,
+			legacyOf(pick(rs, "b", "c", "d", "e"), rs["a"]),
+			legacyOf(pick(rs, "f", "g", "h"), pick(rs, "a", "b", "c", "d", "e")...),
+			backup,
+			legacyOf(pick(rs, "n2", "n3"), pick(rs, "a", "b", "c", "d", "n1")...),
+		}, 11 * gib},
+		{"two slots vacated", []LedgerState{
+			legacyOf(pick(rs, "a", "b", "c")),
+			backup,
+			legacyOf(pick(rs, "b", "c", "d", "e", "f"), rs["a"]),
+			legacyOf(pick(rs, "g", "h"), pick(rs, "a", "b", "c", "d", "e", "f")...),
+			backup,
+			legacyOf(pick(rs, "n3"), pick(rs, "a", "b", "c", "d", "n1", "n2")...),
+		}, 11 * gib},
+		// n1 has an entry, which fills the slot: no carried entry counts it
+		// again.
+		{"a slot filled by a record with an entry", []LedgerState{
+			legacyOf(pick(rs, "a", "b", "c")),
+			backup,
+			legacyOf(pick(rs, "b", "c", "d", "e"), rs["a"]),
+			legacyOf(pick(rs, "f", "g", "h"), pick(rs, "a", "b", "c", "d", "e")...),
+			backup,
+			legacyOf(pick(rs, "b", "c", "d", "n1"), rs["a"]),
+			legacyOf(pick(rs, "n2", "n3"), pick(rs, "a", "b", "c", "d", "n1")...),
+		}, 11 * gib},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := adoptSteps(AccrualLedger{}, p, tt.steps...)
+			require.NoError(t, got.Validate())
+			assert.Equal(t, tt.want, representedBytes(got, "p"), "each record once")
+			last := tt.steps[len(tt.steps)-1]
+			assert.Equal(t, got, adoptSteps(got, p, last), "adopting again adopts nothing")
+		})
+	}
+}
+
+// TestAdoptLegacy_AnUnsavedEntryAfterARollback: this process recorded b,
+// and its entry's save failed. Before any adoption saw b, it was trimmed, so
+// another writer's adoption counted it with a carried entry. A backup restored
+// since rolled the totals back to before b. This process's next save leaves
+// its entry for b out: b's record isn't back, and the most the totals held
+// carried it, so the carried entry stands for it.
+func TestAdoptLegacy_AnUnsavedEntryAfterARollback(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "x", "b", "c")
+	backup := legacyOf(pick(rs, "x"), rs["a"])
+	fresh := adoptSteps(AccrualLedger{}, p,
+		legacyOf(pick(rs, "a", "x")),
+		backup,
+		legacyOf(pick(rs, "c"), rs["a"], rs["x"], rs["b"]),
+		backup,
+	)
+	require.Equal(t, 4*gib, representedBytes(fresh, "p"), "b by a carried entry")
+	own := testEntry(AccrualID(rs["b"]), "p", config.StorageClassStandard, gib, 1, rs["b"].Timestamp)
+	l, err := applyOwnEntries(fresh, []AccrualEntry{own}, backup)
+	require.NoError(t, err)
+	l, _ = adoptLegacy(l, backup, p, adoptNow)
+	assert.Equal(t, 4*gib, representedBytes(l, "p"), "b once")
+}
+
+// TestAdoptLegacy_RecordsOfOneTime: two records of one time, one trimmed
+// into the totals and the other not yet. When the other is trimmed, it is
+// beyond the most the totals held, though the totals' span (one instant)
+// could have carried it before: its entry stands for it, and no carried entry
+// counts it again (the #1768 review, round 3: 4 GiB against 3).
+func TestAdoptLegacy_RecordsOfOneTime(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	at := day(2026, 1, 1)
+	x, y := legacyRecord("x", "p", "STANDARD", gib, at), legacyRecord("y", "p", "STANDARD", gib, at)
+	z := legacyRecord("z", "p", "STANDARD", gib, at.AddDate(0, 0, 1))
+	got := adoptSteps(AccrualLedger{}, p,
+		legacyOf([]CostRecord{x, y, z}),
+		legacyOf([]CostRecord{y, z}, x),
+		legacyOf([]CostRecord{z}, x, y),
+	)
+	require.NoError(t, got.Validate())
+	assert.Equal(t, 3*gib, representedBytes(got, "p"), "each record once")
+	assert.Equal(t, AccrualLeftCarried, entriesByID(t, got)[AccrualID(y)].Left)
+}
+
+// TestAdoptLegacy_ABackupOfAnotherLineage: a backup of the store from
+// before the carried totals started again (a release before v0.47.0 wiped
+// them), restored and seen. Its totals' first record is earlier than the
+// totals it replaces: a rollback, not a new start. The records brought back
+// are trimmed again into totals that hold more than the most they held, and
+// the one trimmed is counted once, by its entry (the #1768 review, round 3:
+// 7 GiB against 6).
+func TestAdoptLegacy_ABackupOfAnotherLineage(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "b", "c", "d", "e", "f")
+	backup := legacyOf(pick(rs, "b", "c"), rs["a"])
+	got := adoptSteps(AccrualLedger{}, p,
+		legacyOf(pick(rs, "a", "b", "c")),
+		backup,
+		legacyOf(pick(rs, "c", "d")),          // v0.44.0: the totals wiped, b dropped
+		legacyOf(pick(rs, "d", "e"), rs["c"]), // v0.51.1: c trimmed, the totals started again
+		backup,                                // restored
+		legacyOf(pick(rs, "c", "f"), rs["a"], rs["b"]), // b trimmed again
+	)
+	require.NoError(t, got.Validate())
+	assert.Equal(t, 6*gib, representedBytes(got, "p"), "each record once")
+	assert.Equal(t, AccrualLeftCarried, entriesByID(t, got)[AccrualID(rs["b"])].Left)
+}
+
+// TestAdoptLegacy_ARecordBackIsALeaverAgain: a record that left uncarried
+// (v0.44.0 dropped it) and came back is a leaver again when it next leaves:
+// trimmed into totals, its entry stands for it, and no carried entry counts
+// it again.
+func TestAdoptLegacy_ARecordBackIsALeaverAgain(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "b", "c")
+	got := adoptSteps(AccrualLedger{}, p,
+		legacyOf(pick(rs, "a", "b", "c")),
+		legacyOf(pick(rs, "b", "c")), // v0.44.0 dropped a
+		legacyOf(pick(rs, "a", "b", "c")),
+		legacyOf(pick(rs, "b", "c"), rs["a"]),
+	)
+	require.NoError(t, got.Validate())
+	assert.Equal(t, 3*gib, representedBytes(got, "p"), "each record once")
+	assert.Equal(t, AccrualLeftCarried, entriesByID(t, got)[AccrualID(rs["a"])].Left)
+}
+
+// TestAdoptLegacy_CarriedAgainAfterARollback: after a rollback, the records
+// carried again, up to the most the totals held, are the records carried
+// since less those carried beyond it. Oldest first, as many leavers as were
+// carried again are marked as carried, and the rest as gone; one carried
+// beyond is counted by its entry, and no carried entry counts a leaver again.
+func TestAdoptLegacy_CarriedAgainAfterARollback(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "b", "c", "d", "x", "y")
+	rolledBack := adoptSteps(AccrualLedger{}, p,
+		legacyOf(pick(rs, "a", "b", "c", "d")),
+		legacyOf(pick(rs, "x"), pick(rs, "a", "b", "c", "d")...),
+		legacyOf(pick(rs, "b", "c", "d"), rs["a"]), // a backup restored
+	)
+	require.Equal(t, 5*gib, representedBytes(rolledBack, "p"))
+
+	t.Run("more leavers than carried again", func(t *testing.T) {
+		// Two carried since, all within the most the totals held, and three
+		// leavers they span: b and c are carried again, d left uncarried.
+		got := adoptSteps(rolledBack, p, legacyOf(pick(rs, "y"), rs["a"], rs["b"], rs["x"]))
+		require.NoError(t, got.Validate())
+		byID := entriesByID(t, got)
+		assert.Equal(t, AccrualLeftCarried, byID[AccrualID(rs["b"])].Left)
+		assert.Equal(t, AccrualLeftCarried, byID[AccrualID(rs["c"])].Left)
+		assert.Equal(t, AccrualLeftGone, byID[AccrualID(rs["d"])].Left)
+		assert.Equal(t, 6*gib, representedBytes(got, "p"), "each record once")
+	})
+	t.Run("and beyond the most they held", func(t *testing.T) {
+		// b, c and d carried again, and y beyond: four carried since, one of
+		// them beyond the four the totals held.
+		got := adoptSteps(rolledBack, p,
+			legacyOf(pick(rs, "b", "c", "d", "y"), rs["a"]),
+			legacyOf(nil, pick(rs, "a", "b", "c", "d", "y")...))
+		require.NoError(t, got.Validate())
+		assert.Equal(t, 6*gib, representedBytes(got, "p"), "each record once")
+		for _, n := range []string{"b", "c", "d", "y"} {
+			assert.Equal(t, AccrualLeftCarried, entriesByID(t, got)[AccrualID(rs[n])].Left, n)
+		}
+	})
+}
+
+// TestAdoptLegacy_ALeaverOfAProjectWithNoTotals: a project with no carried
+// totals and no digest whose record leaves (a release before v0.47.0 drops
+// it) has the record's entry marked as gone.
+func TestAdoptLegacy_ALeaverOfAProjectWithNoTotals(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "b")
+	got := adoptSteps(AccrualLedger{}, p, legacyOf(pick(rs, "a", "b")), legacyOf(pick(rs, "b")))
+	require.NoError(t, got.Validate())
+	assert.Empty(t, got.Digests, "no totals, no digest")
+	assert.Equal(t, AccrualLeftGone, entriesByID(t, got)[AccrualID(rs["a"])].Left)
 }

@@ -1,7 +1,6 @@
 package cost
 
 import (
-	"cmp"
 	"testing"
 	"time"
 
@@ -369,17 +368,21 @@ func liveEntry(id, region string, class config.StorageClass, k float64) AccrualE
 	return e
 }
 
-// TestAdoptLegacy_FloorsTheFirstMonth: a record's own list cost floors what
-// its entry books in its first month, so adoption never counts less for a
-// record than the legacy ledger did (the #1768 review). What made it dearer
-// than the table isn't recorded: its region's prices (the table is
-// us-east-1's) or requests for objects beyond the count adoption assumes. So
-// its prices are scaled up as far as it was dearer, but no further than the
-// ledger's live-priced entries show its region's class priced above the
-// table: storage, STANDARD's for the archive overhead, and the monitoring
-// fee, which every month books, and requests. The rest is requests, booked
-// once (the #1768 review, round 2). A record that cost less, or in another
-// currency, is priced from the table.
+// TestAdoptLegacy_FloorsTheFirstMonth: with no Price List, a record's own
+// list cost floors what its entry books in its first month, so adoption
+// never counts less for a record than the legacy ledger did (the #1768
+// review). What made it dearer than the table isn't recorded: its region's
+// prices (the table is us-east-1's) or requests for objects beyond the count
+// adoption assumes.
+//   - Outside us-east-1, every price is scaled up as far as the record was
+//     dearer: storage, STANDARD's for the archive overhead, the monitoring
+//     fee, and requests. That errs high (the #1768 review, round 3).
+//   - In us-east-1, the prices are the table's, and the rest is requests,
+//     booked once.
+//
+// The ledger's live-priced entries in the record's region and class raise
+// its prices as far as they show them dearer, and never lower them. A record
+// that cost less, or in another currency, is priced from the table.
 func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
 	record := func(region, class string, cost float64) CostRecord {
@@ -387,10 +390,11 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 		r.Region, r.Cost, r.OriginalCost = region, cost, cost
 		return r
 	}
+	// table is r's entry at the table's prices: what adoption scales.
 	table := func(r CostRecord) AccrualEntry {
-		got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{r}}, p, adoptNow)
-		require.Len(t, got.Entries, 1)
-		return got.Entries[0]
+		e := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
+		p.price(&e, even(1), adoptNow)
+		return e
 	}
 	month := firstMonthList(table(record("us-east-1", "STANDARD", 0)))
 	require.Greater(t, 0.5/month, 2.0, "the records below are dearer than the table, or the test tests nothing")
@@ -404,85 +408,109 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 	notLive.Rate.Source = RateTable
 	recordedAs := liveEntry("rrs", "sa-east-1", config.StorageClassStandard, 1.5)
 	recordedAs.RecordedClass = "reduced-redundancy"
+	atTable := record("sa-east-1", "STANDARD", month) // priced as the table prices it
 
+	// dearer is a k that scales r's table prices to its own cost.
+	const dearer = -1
 	for _, tt := range []struct {
 		name     string
 		r        CostRecord
 		evidence []AccrualEntry
-		k        float64 // the recurring prices' scale
-		first    float64 // the first month's list cost; 0 is the record's
+		k        float64 // the prices' scale, or dearer
 		source   string
 	}{
-		{"us-east-1, its requests", record("us-east-1", "STANDARD", 0.5), nil, 1, 0, RateTable},
-		{"another region, no evidence", record("sa-east-1", "STANDARD", 0.5), nil, 1, 0, RateTable},
-		{"another region, priced above the table", record("sa-east-1", "STANDARD", 0.5),
-			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 1.5)}, 1.5, 0, RateRegional},
-		{"the dearest evidence", record("sa-east-1", "STANDARD", 0.5), []AccrualEntry{
-			liveEntry("e1", "sa-east-1", config.StorageClassStandard, 1.3),
-			liveEntry("e2", "sa-east-1", config.StorageClassStandard, 1.6),
-		}, 1.6, 0, RateRegional},
-		{"no further than the record's cost", record("sa-east-1", "STANDARD", 0.5),
-			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 5)}, 0.5 / month, 0, RateRegional},
-		{"evidence of another region", record("sa-east-1", "STANDARD", 0.5),
-			[]AccrualEntry{liveEntry("e", "us-west-1", config.StorageClassStandard, 1.5)}, 1, 0, RateTable},
-		{"evidence of another class", record("sa-east-1", "STANDARD", 0.5),
-			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassGlacier, 1.5)}, 1, 0, RateTable},
-		{"evidence not from the Price List", record("sa-east-1", "STANDARD", 0.5), []AccrualEntry{notLive}, 1, 0, RateTable},
-		{"evidence of an adoption", record("sa-east-1", "STANDARD", 0.5), []AccrualEntry{adopted}, 1, 0, RateTable},
-		{"evidence of a class the table doesn't model", record("sa-east-1", "STANDARD", 0.5), []AccrualEntry{recordedAs}, 1, 0, RateTable},
-		{"evidence below the table", record("sa-east-1", "STANDARD", 0.5),
-			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 0.8)}, 1, 0, RateTable},
-		{"cheaper than the table", record("sa-east-1", "STANDARD", month/2), nil, 1, month, RateTable},
-		{"another currency", euro, nil, 1, month, RateTable},
-		{"discounted: its list cost", discounted, nil, 1, 0.5, RateTable},
-		{"DEEP_ARCHIVE: the overhead's STANDARD too", record("sa-east-1", "DEEP_ARCHIVE", 0.5),
-			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassDeepArchive, 2)}, 2, 0, RateRegional},
-		{"INTELLIGENT_TIERING: the monitoring fee too", record("sa-east-1", "INTELLIGENT_TIERING", 0.5),
-			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassIntelligentTiering, 2)}, 2, 0, RateRegional},
+		{"us-east-1, its requests", record("us-east-1", "STANDARD", 0.5), nil, 1, RateTable},
+		{"another region", record("sa-east-1", "STANDARD", 0.5), nil, dearer, RateRegional},
+		{"no region", record("", "STANDARD", 0.5), nil, dearer, RateRegional},
+		{"evidence never lowers it", record("sa-east-1", "STANDARD", 0.5),
+			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 1.5)}, dearer, RateRegional},
+		{"evidence raises it", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 1.5)}, 1.5, RateRegional},
+		{"the dearest evidence", atTable, []AccrualEntry{
+			liveEntry("e1", "sa-east-1", config.StorageClassStandard, 1.6),
+			liveEntry("e2", "sa-east-1", config.StorageClassStandard, 1.3),
+		}, 1.6, RateRegional},
+		{"evidence in us-east-1", record("us-east-1", "STANDARD", month),
+			[]AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 1.1)}, 1.1, RateRegional},
+		{"evidence of another region", atTable, []AccrualEntry{liveEntry("e", "us-west-1", config.StorageClassStandard, 1.5)}, 1, RateTable},
+		{"evidence of another class", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassGlacier, 1.5)}, 1, RateTable},
+		{"evidence not from the Price List", atTable, []AccrualEntry{notLive}, 1, RateTable},
+		{"evidence of an adoption", atTable, []AccrualEntry{adopted}, 1, RateTable},
+		{"evidence of a class the table doesn't model", atTable, []AccrualEntry{recordedAs}, 1, RateTable},
+		{"evidence below the table", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 0.8)}, 1, RateTable},
+		{"cheaper than the table", record("sa-east-1", "STANDARD", month/2), nil, 1, RateTable},
+		{"another currency", euro, nil, 1, RateTable},
+		{"discounted: its list cost", discounted, nil, dearer, RateRegional},
+		{"DEEP_ARCHIVE: the overhead's STANDARD too", record("sa-east-1", "DEEP_ARCHIVE", 0.5), nil, dearer, RateRegional},
+		{"INTELLIGENT_TIERING: the monitoring fee too", record("sa-east-1", "INTELLIGENT_TIERING", 0.5), nil, dearer, RateRegional},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, _ := adoptLegacy(AccrualLedger{Entries: tt.evidence}, LedgerState{Records: []CostRecord{tt.r}}, p, adoptNow)
 			require.NoError(t, got.Validate())
 			e := entriesByID(t, got)[AccrualID(tt.r)]
 			plain := table(tt.r)
-			first := cmp.Or(tt.first, tt.r.Amount().ListCost)
-			assert.InDelta(t, first, firstMonthList(e), 1e-9, "its first month")
-			assert.InDelta(t, tt.k*plain.Rate.List, e.Rate.List, 1e-12, "its storage rate")
-			assert.InDelta(t, tt.k*plain.Rate.StandardList, e.Rate.StandardList, 1e-12, "the archive overhead's")
-			assert.InDelta(t, tt.k*plain.Rate.MonitoringList, e.Rate.MonitoringList, 1e-12, "the monitoring fee")
+			recorded := recordedList(tt.r)
+			k := tt.k
+			if k == dearer {
+				k = recorded / firstMonthList(plain)
+				require.Greater(t, k, 1.0)
+			}
+			assert.InDelta(t, k*plain.Rate.List, e.Rate.List, 1e-12, "its storage rate")
+			assert.InDelta(t, k*plain.Rate.StandardList, e.Rate.StandardList, 1e-12, "the archive overhead's")
+			assert.InDelta(t, k*plain.Rate.MonitoringList, e.Rate.MonitoringList, 1e-12, "the monitoring fee")
 			assert.Equal(t, tt.source, e.Rate.Source)
-			if tt.k == 1 && first > firstMonthList(plain) {
-				assert.InDelta(t, plain.OneTime.ListCost+first-firstMonthList(plain), e.OneTime.ListCost, 1e-9, "the rest is requests")
+			assert.GreaterOrEqual(t, firstMonthList(e), recorded-1e-9, "its first month is the record's at least")
+			if tt.k == dearer || tt.k == 1 {
+				assert.InDelta(t, max(recorded, firstMonthList(plain)), firstMonthList(e), 1e-9, "its first month")
+			}
+			if tt.k == 1 && recorded > firstMonthList(plain) {
+				assert.InDelta(t, plain.OneTime.ListCost+recorded-firstMonthList(plain), e.OneTime.ListCost, 1e-9, "the rest is requests")
 			}
 			later := e.Start.AddDate(0, 1, 0)
-			assert.InDelta(t, tt.k*plain.Cost(later, later.AddDate(0, 1, 0)).Total().ListCost,
+			assert.InDelta(t, k*plain.Cost(later, later.AddDate(0, 1, 0)).Total().ListCost,
 				e.Cost(later, later.AddDate(0, 1, 0)).Total().ListCost, 1e-12, "a later month books the recurring prices alone")
 		})
 	}
 	t.Run("under a contract", func(t *testing.T) {
 		c := accrualPricer{contract: pricelist.NewContract(&config.PricingConfig{Discounts: []config.Discount{{Name: "EDP", Percent: 10}}})}
-		got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{record("sa-east-1", "STANDARD", 0.5)}}, c, adoptNow)
+		for _, region := range []string{"sa-east-1", "us-east-1"} {
+			got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{record(region, "STANDARD", 0.5)}}, c, adoptNow)
+			require.Len(t, got.Entries, 1)
+			e := got.Entries[0]
+			total := e.Cost(e.Start, e.Start.AddDate(0, 1, 0)).Total()
+			assert.InDelta(t, 0.5, total.ListCost, 1e-9, "%s: floored at list", region)
+			assert.InDelta(t, 0.45, total.NetCost, 1e-9, "%s: and the contract applies to all of it", region)
+		}
+	})
+	t.Run("under a request price override", func(t *testing.T) {
+		// The user's price is for the requests adoption counts; the rest of
+		// the record's cost is booked at list, net as well.
+		put := 0.001
+		c := accrualPricer{contract: pricelist.NewContract(&config.PricingConfig{PriceOverrides: map[config.StorageClass]config.PriceOverride{
+			config.StorageClassStandard: {PutPer1000: &put},
+		}})}
+		r := record("us-east-1", "STANDARD", 0.5)
+		plain := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
+		c.price(&plain, even(1), adoptNow)
+		require.Less(t, plain.OneTime.NetCost, plain.OneTime.ListCost, "the override prices its requests, or the case tests nothing")
+		got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{r}}, c, adoptNow)
 		require.Len(t, got.Entries, 1)
 		e := got.Entries[0]
-		total := e.Cost(e.Start, e.Start.AddDate(0, 1, 0)).Total()
-		assert.InDelta(t, 0.5, total.ListCost, 1e-9, "floored at list")
-		assert.InDelta(t, 0.45, total.NetCost, 1e-9, "and the contract applies to all of it")
+		rest := 0.5 - firstMonthList(plain)
+		assert.InDelta(t, 0.5, firstMonthList(e), 1e-9, "floored at list")
+		assertAmount(t, plain.OneTime.ListCost+rest, plain.OneTime.NetCost+rest, e.OneTime, "the rest, at list")
 	})
 
 	t.Run("carried totals", func(t *testing.T) {
+		// The totals keep no region: every price is scaled to what the
+		// records cost, whatever the evidence.
 		carried := CarriedTotals{Records: 2, SizeBytes: 10 * gib, Cost: 1, DiscountApplied: 0.2, First: day(2026, 3, 1), Last: day(2026, 3, 2)}
 		legacy := LedgerState{Carried: map[string]CarriedTotals{"q": carried}}
-		for _, tt := range []struct {
-			name     string
-			evidence []AccrualEntry
-			k        float64
-		}{
-			{"no evidence", nil, 1},
-			{"STANDARD priced above the table, in any region", []AccrualEntry{liveEntry("e", "eu-west-2", config.StorageClassStandard, 1.5)}, 1.5},
-			{"another class isn't STANDARD", []AccrualEntry{liveEntry("e", "eu-west-2", config.StorageClassGlacier, 1.5)}, 1},
+		for name, evidence := range map[string][]AccrualEntry{
+			"no evidence":   nil,
+			"some evidence": {liveEntry("e", "eu-west-2", config.StorageClassStandard, 1.5)},
 		} {
-			t.Run(tt.name, func(t *testing.T) {
-				got, _ := adoptLegacy(AccrualLedger{Entries: tt.evidence}, legacy, p, adoptNow)
+			t.Run(name, func(t *testing.T) {
+				got, _ := adoptLegacy(AccrualLedger{Entries: evidence}, legacy, p, adoptNow)
 				var c []AccrualEntry
 				for _, e := range got.Entries {
 					if e.Origin == AccrualCarried {
@@ -491,10 +519,93 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 				}
 				require.Len(t, c, 1)
 				assert.InDelta(t, 1.2, firstMonthList(c[0]), 1e-9, "the carried records' list cost, for the whole of them")
-				assert.InDelta(t, tt.k*pricingfallback.StoragePrice(config.StorageClassStandard), c[0].Rate.List, 1e-12)
+				assert.InDelta(t, p.carriedFloor(carried, adoptNow)*pricingfallback.StoragePrice(config.StorageClassStandard), c[0].Rate.List, 1e-12)
+				assert.Equal(t, RateRegional, c[0].Rate.Source)
 			})
 		}
 	})
+}
+
+// TestAdoptLegacy_PricesFromThePriceList: a legacy record is adopted at the
+// Price List's prices for its region and class where the Price List gives
+// them, as an upload's own entry is priced, so its rate is exact (the #1768
+// review, round 3: at the table's, sa-east-1 STANDARD accrued ×0.604 over a
+// year). Its first month is still the record's at least. Where the Price
+// List doesn't give them, a record outside us-east-1 is priced up to its own
+// cost, every price scaled, and one in us-east-1 at the table's prices.
+func TestAdoptLegacy_PricesFromThePriceList(t *testing.T) {
+	listed := map[regionClass]float64{
+		{region: "sa-east-1", class: config.StorageClassStandard}:           0.0405,
+		{region: "sa-east-1", class: config.StorageClassDeepArchive}:        0.0018,
+		{region: "sa-east-1", class: config.StorageClassIntelligentTiering}: 0.0405,
+		{region: "us-east-1", class: config.StorageClassStandard}:           0.023,
+		{region: "eu-west-3", class: config.StorageClassDeepArchive}:        0.0018, // and not its STANDARD
+	}
+	live := func(class config.StorageClass, region string) (float64, bool) {
+		v, ok := listed[regionClass{region: region, class: class}]
+		return v, ok
+	}
+	withLive := accrualPricer{contract: pricelist.NewContract(nil), live: live}
+	tableOnly := accrualPricer{contract: pricelist.NewContract(nil)}
+	record := func(region, class string, cost float64) CostRecord {
+		r := legacyRecord("r", "p", class, 10*gib, day(2027, 2, 1))
+		r.Region, r.Cost, r.OriginalCost = region, cost, cost
+		return r
+	}
+	plain := func(r CostRecord) AccrualEntry {
+		e := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
+		tableOnly.price(&e, even(1), adoptNow)
+		return e
+	}
+	stdTable := pricingfallback.StoragePrice(config.StorageClassStandard)
+	fee := pricingfallback.IntelligentTieringMonitoringFee
+	for _, tt := range []struct {
+		name          string
+		p             accrualPricer
+		r             CostRecord
+		list, std     float64 // the storage rate and the overhead's; 0 is the record's over the table's
+		monitoring    float64
+		source        string
+		firstIsRecord bool
+	}{
+		{"sa-east-1 STANDARD", withLive, record("sa-east-1", "STANDARD", 0.5), 0.0405, 0, 0, RateLive, true},
+		{"sa-east-1 DEEP_ARCHIVE, its overhead too", withLive, record("sa-east-1", "DEEP_ARCHIVE", 0.5), 0.0018, 0.0405, 0, RateLive, true},
+		{"sa-east-1 INTELLIGENT_TIERING, the fee the table's", withLive, record("sa-east-1", "INTELLIGENT_TIERING", 0.5), 0.0405, 0, fee, RateLive, true},
+		{"us-east-1", withLive, record("us-east-1", "STANDARD", 0.5), 0.023, 0, 0, RateLive, true},
+		{"dearer than the record", withLive, record("sa-east-1", "STANDARD", 0.0001), 0.0405, 0, 0, RateLive, false},
+		{"no Price List: the record's over the table's", tableOnly, record("sa-east-1", "STANDARD", 0.5), 0, 0, 0, RateRegional, true},
+		{"its overhead not listed", withLive, record("eu-west-3", "DEEP_ARCHIVE", 0.5), 0, 0, 0, RateRegional, true},
+		{"a region not listed", withLive, record("ap-south-2", "STANDARD", 0.5), 0, 0, 0, RateRegional, true},
+		{"a class the table doesn't model", withLive, record("sa-east-1", "reduced-redundancy", 0.5), 0, 0, 0, RateRegional, true},
+		{"us-east-1, no Price List: the table's", tableOnly, record("us-east-1", "STANDARD", 0.5), stdTable, 0, 0, RateTable, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{tt.r}}, tt.p, adoptNow)
+			require.NoError(t, got.Validate())
+			e := entriesByID(t, got)[AccrualID(tt.r)]
+			base := plain(tt.r)
+			k := recordedList(tt.r) / firstMonthList(base)
+			want := func(v, scaled float64) float64 {
+				if v == 0 {
+					return k * scaled
+				}
+				return v
+			}
+			assert.InDelta(t, want(tt.list, base.Rate.List), e.Rate.List, 1e-12, "its storage rate")
+			if hasStandardOverhead(e.Class) {
+				assert.InDelta(t, want(tt.std, base.Rate.StandardList), e.Rate.StandardList, 1e-12, "the archive overhead's")
+			}
+			if base.Rate.MonitoringList > 0 {
+				assert.InDelta(t, want(tt.monitoring, base.Rate.MonitoringList), e.Rate.MonitoringList, 1e-12, "the monitoring fee")
+			}
+			assert.Equal(t, tt.source, e.Rate.Source)
+			if tt.firstIsRecord {
+				assert.InDelta(t, recordedList(tt.r), firstMonthList(e), 1e-9, "its first month is the record's")
+			} else {
+				assert.Greater(t, firstMonthList(e), recordedList(tt.r), "the Price List's rate, though the record cost less")
+			}
+		})
+	}
 }
 
 // TestApplyOwnEntries: a writer's own entries applied to a fresh read: one
@@ -554,6 +665,22 @@ func TestApplyOwnEntries_ARecordThatLeft(t *testing.T) {
 	kept, err := applyOwnEntries(fresh, []AccrualEntry{inside}, LedgerState{Records: []CostRecord{rec}})
 	require.NoError(t, err)
 	assert.Len(t, kept.Entries, 1, "a record still in the legacy ledger: its entry is added")
+}
+
+// TestApplyOwnEntries_InsideTheMostCarried: an entry this process holds
+// whose record left into totals since rolled back (a backup restored), which
+// held it at most, is left out as well: a carried entry stands for it, made
+// when the totals held it.
+func TestApplyOwnEntries_InsideTheMostCarried(t *testing.T) {
+	rec := legacyRecord("inside", "p", "STANDARD", gib, day(2027, 1, 20))
+	inside := testEntry(AccrualID(rec), "p", config.StorageClassStandard, gib, 1, rec.Timestamp)
+	fresh := AccrualLedger{Digests: map[string]AccrualDigest{"p": {
+		Carried:     AccrualSeen{Records: 1, Bytes: gib, First: day(2027, 1, 1), Last: day(2027, 1, 1)},
+		CarriedPeak: AccrualSeen{Records: 3, Bytes: 3 * gib, First: day(2027, 1, 1), Last: day(2027, 1, 31)},
+	}}}
+	got, err := applyOwnEntries(fresh, []AccrualEntry{inside}, LedgerState{})
+	require.NoError(t, err)
+	assert.Empty(t, got.Entries)
 }
 
 // TestAccrualMerge_Commutes: two writers' saves, applied to the store in

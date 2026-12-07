@@ -89,11 +89,12 @@ const (
 	// it has no price for (pricingfallback.StoragePriceErringHigh), which
 	// errs high.
 	RateHighest = "highest"
-	// RateRegional is the fallback table's price scaled up toward the record's
-	// region's, for an adopted record that cost more than the table prices it
-	// at: the table is us-east-1's. It is scaled as far as the record was
-	// dearer, and no further than the ledger's entries priced from the AWS
-	// Price List show the region's price above the table's (observedPremiums).
+	// RateRegional is the fallback table's price scaled up, for an adopted
+	// record the AWS Price List didn't price: the table is us-east-1's. A
+	// record outside us-east-1 that cost more than the table prices it at is
+	// scaled as far as it was dearer, erring high, and any record as far as
+	// the ledger's entries priced from the Price List show its region's
+	// price above the table's (observedPremiums), when that is further.
 	RateRegional = "regional"
 )
 
@@ -379,6 +380,11 @@ type recordCount struct {
 // plus is c with a record of bytes added.
 func (c recordCount) plus(bytes int64) recordCount {
 	return recordCount{records: c.records + 1, bytes: c.bytes + bytes}
+}
+
+// minus is c with a record of bytes taken away.
+func (c recordCount) minus(bytes int64) recordCount {
+	return recordCount{records: c.records - 1, bytes: c.bytes - bytes}
 }
 
 // dropped reports whether d dropped the entry id.
