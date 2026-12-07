@@ -2864,26 +2864,34 @@ func (e *incrementalParentDataError) refusal() string {
 	switch {
 	case e.unread != nil:
 		// #1761 review round 2: the file may predate a rebalance, so this
-		// can't say the version was deleted, nor to delete it.
+		// can't say the version was deleted. #1802: it names a delete of the
+		// version only to finish one the user ran, and says not to run it
+		// otherwise (ranDelete), and the causes follow a sentence about the
+		// copy, so they name the version.
 		why := fmt.Sprintf("doesn't hold %d of the %d data objects the --prev-manifest file names under its own "+
 			"uploads/%s/ (%s among them), and its manifest in the destination can't be read (%v) to tell why: "+
 			"`cargoship balance --execute` moves an upload's chunks and rewrites its manifest, so a copy saved "+
-			"before it names chunks that are gone. %s A version built on it might record files as stored "+
-			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread, lostDataCauses)
+			"before it names chunks that are gone. A `cargoship delete` interrupted before it removed the manifest "+
+			"leaves the version itself without them, as does removing its objects outside CargoShip. A version "+
+			"built on it might record files as stored that wouldn't restore", len(l.lost), l.named, l.uploadID,
+			l.lost[0], e.unread)
 		if e.role.resumed != "" {
 			// Round 3: `upload --resume` judges the file too, when the
 			// stored manifest can't be read. Which it is isn't known, so
-			// nothing is deleted.
+			// nothing is deleted. #1802: then the way on, as the other
+			// form says it.
 			return fmt.Sprintf("upload %s, the version upload %s builds on, %s, so the resume uploaded nothing. "+
 				"Nothing was deleted, and upload %s's local resume state is kept. If the version was rebalanced, "+
 				"download its manifest again with a role that can read it, and run the same command with --resume "+
 				"and that file as --prev-manifest. Otherwise delete what upload %s stored with `cargoship delete "+
-				"%s`, then, %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(),
-				l.ifInterrupted())
+				"%s`. Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
+				"delete is refused. %s. %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed,
+				e.resumedURL(), ranDelete(l), e.role.resumed, ranDeleteOnly, e.role.remedy())
 		}
 		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s, so nothing was "+
 			"uploaded. If it was rebalanced, download its manifest again with a role that can read it and pass "+
-			"that as --prev-manifest; otherwise upload without --incremental to store every file", l.uploadID, why)
+			"that as --prev-manifest; otherwise upload without --incremental to store every file. %s. %s",
+			l.uploadID, why, sentence(ranDelete(l)), ranDeleteOnly)
 	case e.role.resumed != "":
 		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. %s A version built on it would record "+
 			"its files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
@@ -2904,6 +2912,20 @@ func (e *incrementalParentDataError) then() string {
 	return fmt.Sprintf("Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
 		"delete is refused. %s", l.ifInterrupted(), e.role.resumed, e.role.remedy())
 }
+
+// ranDelete is the delete of the version a refusal judged by the
+// --prev-manifest file names (#1802): only to finish a delete the user ran,
+// since the file may predate a rebalance of a healthy version, and always
+// followed by ranDeleteOnly. A delete still refuses a version others build on.
+// It is a clause; sentence starts a sentence with it.
+func ranDelete(l *parentDataLostError) string {
+	return fmt.Sprintf("if you ran `cargoship delete` of upload %s and it was interrupted, finish it with "+
+		"`cargoship delete %s`", l.uploadID, l.url())
+}
+
+// ranDeleteOnly follows ranDelete.
+const ranDeleteOnly = "Don't run it otherwise: the version may be healthy, and only rebalanced since this file " +
+	"was saved"
 
 // resumedURL is the S3 URL of the resumed upload, as `cargoship delete`
 // takes it.

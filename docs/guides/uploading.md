@@ -285,9 +285,10 @@ first, as described above.
   saved before a rebalance names chunks that are gone, and the version is
   still healthy. If S3 or KMS refuses to read that manifest, the
   `--prev-manifest` file is checked instead, with a warning. In that case a
-  refusal can't tell a rebalance from a delete, so it doesn't say to delete
-  the version. Download its manifest again with a role that can read it, or
-  upload without `--incremental`. A role that can't list the destination
+  refusal can't tell a rebalance from a delete, so it names the version's
+  delete only to finish one you ran, and says not to run it otherwise.
+  Download its manifest again with a role that can read it, or upload
+  without `--incremental`. A role that can't list the destination
   skips this check.
 
 The version it builds on is checked again just before the new manifest is
