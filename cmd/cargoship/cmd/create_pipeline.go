@@ -848,7 +848,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
-			usage: uploadClassUsage(storageClass, result, uploadedBytes),
+			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
+			location: cost.UploadLocation(bucket, prefix),
 		})
 
 		// Print newline after progress display (if TUI mode was active)

@@ -219,6 +219,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
 				usage: uploadClassUsage(state.StorageClass, result, bytes), tags: tags,
+				location: cost.UploadLocation(state.Bucket, state.Prefix),
 			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil

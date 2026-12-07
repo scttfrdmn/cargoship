@@ -535,10 +535,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// #991: record what this cycle stored against the writer, so its quota
 	// fills. The gate above used to be the only budget call, so a per-writer
 	// quota never filled. Only into an existing budget store: an agent with no
-	// budget doesn't start writing one.
+	// budget doesn't start writing one. Its accrual entry records where the
+	// cycle is stored (#1472).
 	if p.costMgr != nil && budgetStoreExists() {
-		if err := p.costMgr.RecordCompletedUpload(ctx, result.UploadID, result.TotalBytes, result.StoredObjects(),
-			cargoconfig.StorageClass(p.storageClass), p.region, result.UploadID, p.projectID, nil); err != nil {
+		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
+			Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
+		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = err.Error()
 		}
 	}
