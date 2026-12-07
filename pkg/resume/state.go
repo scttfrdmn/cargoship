@@ -238,8 +238,8 @@ func LoadState(uploadID string) (*UploadState, error) {
 	return &state, nil
 }
 
-// SkippedState is a state file ListStates skipped: one it couldn't load
-// (#1906).
+// SkippedState is a state file ListStates or ListStateSummaries skipped:
+// one it couldn't load (#1906).
 type SkippedState struct {
 	UploadID string
 	Err      error
@@ -328,18 +328,6 @@ type StateSummary struct {
 	WriterID string `json:"-"`
 }
 
-// SkippedState is a state file ListStateSummaries skipped: one it couldn't
-// read (#1906).
-type SkippedState struct {
-	UploadID string
-	Err      error
-}
-
-// String says what was skipped, as a warning line, without the newline.
-func (s SkippedState) String() string {
-	return fmt.Sprintf("the local resume state of upload %s can't be read, so it is skipped: %v", s.UploadID, s.Err)
-}
-
 // ListStateSummaries is ListStates of each state's summary, newest first, and
 // the state files it skipped, which it couldn't read, for the caller to
 // report (#1906). It decodes only the summary's fields, so a state's file
@@ -378,6 +366,16 @@ func ListStateSummaries() ([]StateSummary, []SkippedState, error) {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].StartTime.After(out[j].StartTime) })
 	return out, skipped, nil
+}
+
+// LoadStateSummary is ListStateSummaries of uploadID's state alone: its
+// summary, as saved now. An error wraps os.ErrNotExist when there is none.
+func LoadStateSummary(uploadID string) (StateSummary, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	return loadStateSummary(stateDir, uploadID)
 }
 
 // loadStateSummary is LoadState of uploadID's summary, in stateDir.

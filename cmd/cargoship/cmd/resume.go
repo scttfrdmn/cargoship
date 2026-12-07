@@ -75,7 +75,9 @@ Each state file contains upload progress, configuration, and file hashes.
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
-			keepResumedState(cmd.ErrOrStderr(), state)
+			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
+				return err
+			}
 
 			// #1459: security.require_encryption, which upload and sync enforce
 			// (#989), was ignored here, so an upload started without a key was
@@ -1273,11 +1275,23 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 // the download of its partial manifest, so an agent cycle that completed in
 // between removed the state, and its parent snapshot, under the resume. A
 // save that fails is a warning on w, as the pipeline's are.
-func keepResumedState(w io.Writer, st *resume.UploadState) {
+//
+// #1924 review round 4 (L2): a state that is gone by now is refused, not
+// saved back. `upload`'s "Resume?" prompt is open before this, and an agent
+// that retired the state meanwhile removed its snapshot with it, so a yes
+// saved the state back without its snapshot.
+func keepResumedState(w io.Writer, st *resume.UploadState) error {
+	if !resume.StateExists(st.UploadID) {
+		return fmt.Errorf("the local resume state of upload %s was removed after this run read it, as a ghostship agent "+
+			"removes a failed cycle's state, with the snapshot of the version it builds on, once a later cycle of its "+
+			"watch path completes (#1907). Resuming it would save the state again without that snapshot. Stop the "+
+			"agent, and start the upload again", st.UploadID)
+	}
 	if err := resume.SaveState(st); err != nil {
 		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
 			st.UploadID, err)
 	}
+	return nil
 }
 
 func displayUploadInfo(state *resume.UploadState) {

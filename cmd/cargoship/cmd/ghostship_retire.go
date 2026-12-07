@@ -185,6 +185,18 @@ func (u *unfinishedUploads) add(retired ...unfinishedUpload) error {
 	return nil
 }
 
+// has reports whether r is recorded.
+func (u *unfinishedUploads) has(r unfinishedUpload) bool {
+	return slices.ContainsFunc(u.Uploads, func(o unfinishedUpload) bool { return o.same(r) })
+}
+
+// drop removes r and saves the list (#1924 review round 4). On an error the
+// list in memory has dropped it, but the file still holds it.
+func (u *unfinishedUploads) drop(r unfinishedUpload) error {
+	u.Uploads = slices.DeleteFunc(u.Uploads, func(o unfinishedUpload) bool { return o.same(r) })
+	return u.save()
+}
+
 // same reports whether o and r are one upload.
 func (o unfinishedUpload) same(r unfinishedUpload) bool {
 	return o.UploadID == r.UploadID && o.Bucket == r.Bucket && manifest.NormalizePrefix(o.Prefix) == manifest.NormalizePrefix(r.Prefix)
@@ -411,12 +423,26 @@ func retireCycleStates(ctx context.Context, r cycleRun, states *failedCycleState
 		recorded := lerr != nil || left
 		up := unfinishedUpload{UploadID: s.UploadID, Bucket: s.Bucket, Prefix: s.Prefix, WriterID: s.WriterID,
 			Source: s.SourceDir, RetiredAt: now}
+		added := recorded && !unfinished.has(up)
 		if recorded {
 			if err := unfinished.add(up); err != nil {
 				errs = append(errs, fmt.Errorf("keep the resume state of failed cycle %s, whose upload can't be recorded: %w",
 					s.UploadID, err))
 				continue
 			}
+		}
+		// #1924 review round 4 (L1): a resume may have saved the state while
+		// its upload was listed and recorded, so its last save is read again
+		// just before the removal. One saved since within retireQuietPeriod is
+		// kept, and its upload isn't recorded.
+		if fresh, ferr := resume.LoadStateSummary(s.UploadID); ferr == nil && now.Sub(fresh.LastSave) < retireQuietPeriod {
+			if added {
+				if err := unfinished.drop(up); err != nil {
+					errs = append(errs, fmt.Errorf("the upload of failed cycle %s, whose state a resume saved since, stays "+
+						"recorded as unfinished: %w", s.UploadID, err))
+				}
+			}
+			continue
 		}
 		if err := deleteState(s.UploadID); err != nil {
 			errs = append(errs, fmt.Errorf("retire the resume state of failed cycle %s: %w", s.UploadID, err))

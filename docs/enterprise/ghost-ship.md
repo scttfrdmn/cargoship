@@ -1193,11 +1193,18 @@ states itself ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)):
   older ones. At the default 5-minute interval, a failed cycle's state goes about 15
   minutes later, after 3 newer failures, or at the next cycle that completes.
 - **A state saved in the last 15 minutes is kept** either way. A resume saves the state as
-  soon as it loads it, then again as its upload goes, at least every 30 seconds, so an
-  agent that keeps running leaves it alone. That is no lock. The save time is the host's
-  wall clock, so a clock that steps forward by more than 15 minutes (an NTP correction, or
-  a NAS that boots with a stale clock and then sets it) makes a fresh save look old. Stop
-  the agent while you list or resume its states, as below.
+  it starts, then again as its upload goes, at least every 30 seconds, so an agent that
+  keeps running leaves it alone. The agent reads the save time again just before it
+  removes a state. A resume whose state was removed before it started is refused:
+  `upload` asks "Resume?" before it saves, and the agent may remove the state while the
+  question is open. That is no lock. Two windows remain:
+  - `create upload --resume` without `--upload-id` first lists the destination to find the
+    upload, and only then saves its state.
+  - The save time is the host's wall clock, so a clock that steps forward by more than 15
+    minutes (an NTP correction, or a NAS that boots with a stale clock and then sets it)
+    makes a fresh save look old.
+
+  Stop the agent while you list or resume its states, as below.
 - **A watch path whose cycles no longer run keeps its states.** The agent retires a watch
   path's states only after that path's own cycles. A state stays held until you remove it
   with `cargoship resume clean <upload-id>` when its watch path:

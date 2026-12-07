@@ -1038,7 +1038,9 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 		return nil, err
 	}
 	if local != nil && !local.IsComplete() {
-		keepResumedState(warn, local) // #1924 review round 3
+		if err := keepResumedState(warn, local); err != nil { // #1924 review rounds 3 and 4
+			return nil, err
+		}
 	}
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {
