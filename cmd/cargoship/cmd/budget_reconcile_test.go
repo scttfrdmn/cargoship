@@ -31,6 +31,9 @@ type fakeBuckets struct {
 	fail     error
 	pageSize int
 	listed   []string // "bucket/prefix" of each request
+	// pages is how a truncated page ends: "" with the next token,
+	// "no-token" with none, "same-token" with the token it was asked for.
+	pages string
 }
 
 func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
@@ -53,6 +56,15 @@ func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 	if n := max(f.pageSize, 1); len(keys) > n {
 		keys = keys[:n]
 		out.IsTruncated, out.NextContinuationToken = aws.Bool(true), keys[n-1].Key
+		switch f.pages {
+		case "no-token":
+			out.NextContinuationToken = nil
+		case "same-token":
+			if in.ContinuationToken != nil {
+				out.NextContinuationToken, out.Contents = in.ContinuationToken, nil
+				return out, nil
+			}
+		}
 	}
 	out.Contents = keys
 	return out, nil
@@ -377,6 +389,59 @@ func TestBudgetReconcile_QuotesWhatItNames(t *testing.T) {
 	}
 }
 
+// TestBudgetReconcile_DirectUploadWithoutFiles: a direct upload from
+// v0.31.0 to v0.43.x stored its files at uploads/<id>/<path>, and only some
+// of them under a directory named files/. All of them are its data, so it
+// is measured as stored, not resized to the part under files/ (#1892 review,
+// I2).
+func TestBudgetReconcile_DirectUploadWithoutFiles(t *testing.T) {
+	reconcileStore(t)
+	recordUpload(t, "p", "up-d", cargoconfig.StorageClassStandard, 1000, 3)
+	f := &fakeBuckets{pageSize: 1000}
+	at := time.Now().Add(-time.Hour)
+	f.put("b", "p/uploads/up-d/files/x.txt", 100, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/up-d/docs/y.txt", 400, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/up-d/z.txt", 500, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/up-d/manifest.json.gz", 300, s3types.ObjectStorageClassStandard, at)
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Unchanged: 1 entries agree with the listing")
+	assert.NotContains(t, out, "resized")
+	entries := accrualEntryOf(t, "up-d")
+	require.Len(t, entries, 1)
+	assert.Empty(t, entries[0].Closes, "nothing deleted, nothing corrected")
+}
+
+// TestListReconcileLocation_RefusesABrokenPagination: a truncated page with
+// no token to go on, or with the token it was asked for, would end the
+// listing early or never, and a listing cut short would close what it
+// didn't reach as gone. It is a listing error, and nothing is changed.
+func TestListReconcileLocation_RefusesABrokenPagination(t *testing.T) {
+	for pages, says := range map[string]string{"no-token": "no token to go on", "same-token": "the token it was asked for"} {
+		t.Run(pages, func(t *testing.T) {
+			sibling := reconcileStore(t)
+			recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+			recordUpload(t, "p", "up-2", cargoconfig.StorageClassStandard, 1000, 2)
+			f := &fakeBuckets{pageSize: 1}
+			storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
+			storeUpload(f, "up-2", 1000, s3types.ObjectStorageClassStandard)
+			_, _, err := listReconcileLocation(context.Background(), f, "b", "p")
+			require.NoError(t, err, "paginated as S3 does, it lists everything")
+
+			before := fileBytes(t, sibling)
+			f.pages = pages
+			_, _, err = listReconcileLocation(context.Background(), f, "b", "p")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "truncated page with "+says)
+			out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "nothing was changed")
+			assert.Empty(t, out)
+			assert.Equal(t, before, fileBytes(t, sibling))
+		})
+	}
+}
+
 // TestBudgetReconcile_Usage: what the command refuses before it reads the
 // store.
 func TestBudgetReconcile_Usage(t *testing.T) {
@@ -408,6 +473,16 @@ func TestListReconcileLocation(t *testing.T) {
 	f.put("b", "p/uploads/u2/manifest.partial.json.gz", 1, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/stray", 1, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "q/uploads/u3/shard-0/chunk-0.tar.zst", 1, s3types.ObjectStorageClassStandard, at)
+	// A direct upload from v0.31.0 to v0.43.x stored its files at
+	// uploads/<id>/<path>, without files/ (#1020 came in v0.44.0).
+	f.put("b", "p/uploads/u4/files/x.txt", 100, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/docs/y.txt", 400, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/z.txt", 500, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/docs/manifest.json.gz", 7, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/docs/manifest.partial.json.gz", 3, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/manifest.json.gz.pre-compact.bak", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/manifest.partial.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at)
 
 	got, missing, err := listReconcileLocation(context.Background(), f, "b", "p")
 	require.NoError(t, err)
@@ -416,7 +491,8 @@ func TestListReconcileLocation(t *testing.T) {
 		"u1": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 10, Objects: 1}, "GLACIER": {Bytes: 50, Objects: 2}},
 			Manifest: true, Newest: at.Add(time.Hour)},
 		"u2": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 5, Objects: 1}}, Other: 1, Newest: at},
-	}, got)
+		"u4": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 1010, Objects: 5}}, Manifest: true, Other: 2, Newest: at},
+	}, got, "a control object is one only at the upload's root")
 
 	f.missing = map[string]bool{"b": true}
 	got, missing, err = listReconcileLocation(context.Background(), f, "b", "p")

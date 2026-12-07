@@ -48,9 +48,10 @@ It leaves an entry as it is, and says why, when it can't tell:
   recent         the upload was recorded, or an entry of it closed, within
                  --min-age of the snapshot: the listing may have missed what
                  it stored. A later run judges it.
-  manifest_only  its manifest is stored with no data object under
+  manifest_only  its manifest is stored with nothing else under
                  uploads/&lt;id&gt;/. A direct upload before v0.31.0 stored its
-                 files outside it, so its data may be there still.
+                 files at &lt;prefix&gt;/&lt;path&gt;, outside it, so its data may be
+                 there still.
   not_found      it has no location, and its upload isn't under any
                  --location given. It is never closed: it may be stored
                  anywhere.
@@ -61,10 +62,17 @@ Data that no open entry stands for is reported as untracked
 
 It lists the locations of the open entries, and each --location: under each
 it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release before
-#1012 put some), paginated, which needs only s3:ListBucket on each bucket. It writes only the
-budget store's accrual ledger (accrual/*), and only with --apply. Noncurrent
-versions and incomplete multipart uploads aren't listed. Re-pricing an entry
-whose data didn't change is not done yet (#1883).
+#1012 put some), paginated, which needs only s3:ListBucket on each bucket.
+Every object under uploads/&lt;id&gt;/ but its manifests, partial manifests and
+compaction backups is the upload's data. It writes only the budget store's
+accrual ledger (accrual/*), and only with --apply.
+
+Noncurrent versions and incomplete multipart uploads aren't listed: in a
+versioned bucket a deleted upload is closed as gone though its noncurrent
+versions are still billed, which errs low. An S3-compatible endpoint that
+lists every object as STANDARD, or with no class, makes an entry in another
+class look moved (class_closed books its minimum), which errs high.
+Re-pricing an entry whose data didn't change is not done yet (#1883).
 
 Examples:
   # What would change, for every project

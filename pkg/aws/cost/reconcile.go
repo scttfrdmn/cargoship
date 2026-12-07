@@ -62,9 +62,9 @@ type ListedClass struct {
 // ListedUpload is what a listing of a location found under one upload's
 // roots (<prefix>/uploads/<id>/, and the form a writer before #1012 used).
 type ListedUpload struct {
-	// Data is its data objects (shard-N/ chunks and files/ direct files), by
-	// the storage class S3 lists them in, STANDARD for an object it lists
-	// with none.
+	// Data is its data objects, every object under its roots but its
+	// manifests, partial manifests and compaction backups, by the storage
+	// class S3 lists them in, STANDARD for an object it lists with none.
 	Data map[string]ListedClass `json:"data,omitempty"`
 	// Manifest is whether a final manifest of it is stored.
 	Manifest bool `json:"manifest,omitempty"`
@@ -150,9 +150,12 @@ const (
 	// ReconcileRecent is an upload recorded, or an entry of it closed, within
 	// MinAge of the snapshot.
 	ReconcileRecent ReconcileCode = "recent"
-	// ReconcileManifestOnly is an upload whose manifest is stored with no
-	// data objects under its roots: a direct upload before v0.31.0 stored
-	// its files outside them, so its data may be there still.
+	// ReconcileManifestOnly is an upload whose manifest is stored with
+	// nothing but CargoShip's manifests under its roots: a direct upload
+	// before v0.31.0 stored its files at <prefix>/<path>, outside them, so
+	// its data may be there still. (From v0.31.0 to v0.43.x a direct upload
+	// stored them at uploads/<id>/<path>, and from v0.44.0 under
+	// uploads/<id>/files/: both are listed as data.)
 	ReconcileManifestOnly ReconcileCode = "manifest_only"
 	// ReconcileNotFound is an entry with no location whose upload isn't under
 	// any location given.
@@ -331,6 +334,16 @@ func (r ReconcileRequest) validate() error {
 	return nil
 }
 
+// quoted is each of ss quoted (%q), as reconcile names what a listing or a
+// ledger gave it.
+func quoted(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = strconv.Quote(s)
+	}
+	return out
+}
+
 // reconcileID is the id of a close or an entry reconcile writes: a hash of
 // what it is of and the snapshot, so a re-plan of the same snapshot writes
 // the same ids.
@@ -429,6 +442,10 @@ type reconcilePlan struct {
 	tracked map[[2]string]bool
 	// named is the uploads an open entry with no location names.
 	named map[string]bool
+	// closedRecent is the uploads under each listing none of whose entries is
+	// open, one of which was recorded or closed within MinAge of the
+	// snapshot: its data isn't adopted (untracked).
+	closedRecent map[[2]string]bool
 }
 
 // planReconcile returns l with req's listings reconciled into it at req.At,
@@ -443,9 +460,10 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open,
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
 			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}},
-		gone:    map[string]bool{},
-		tracked: map[[2]string]bool{},
-		named:   map[string]bool{},
+		gone:         map[string]bool{},
+		tracked:      map[[2]string]bool{},
+		named:        map[string]bool{},
+		closedRecent: map[[2]string]bool{},
 	}
 	for _, b := range req.BucketsGone {
 		p.gone[b] = true
@@ -518,9 +536,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		default:
 			var where []string
 			for _, li := range found {
-				where = append(where, strconv.Quote(p.keys[li]))
+				where = append(where, p.keys[li])
 			}
-			p.skip(e, "", ReconcileAmbiguous, "it has no location, and its upload is under each of "+strings.Join(where, ", ")+"; it stays open")
+			p.skip(e, "", ReconcileAmbiguous, "it has no location, and its upload is under each of "+strings.Join(quoted(where), ", ")+"; it stays open")
 		}
 	}
 	keys := slices.SortedFunc(maps.Keys(groups), func(a, b [2]string) int {
@@ -567,7 +585,13 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		}
 	}
 	if len(open) == 0 {
-		return nil // what is listed is untracked
+		// What is listed is untracked, unless an entry of it was recorded or
+		// closed within MinAge: the listing may predate the delete that closed
+		// it, and adopting it would book its minimum again (#1892 review).
+		if recent {
+			p.closedRecent[[2]string{key, g.upload}] = true
+		}
+		return nil
 	}
 	p.tracked[[2]string{key, g.upload}] = true
 	if p.req.Project != "" && !projects[p.req.Project] {
@@ -583,7 +607,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	if len(projects) > 1 {
 		names := slices.Sorted(maps.Keys(projects))
 		for _, i := range open {
-			p.skip(&p.out.Entries[i], key, ReconcileMixedProjects, "its upload's open entries are in more than one project ("+strings.Join(names, ", ")+")")
+			p.skip(&p.out.Entries[i], key, ReconcileMixedProjects, "its upload's open entries are in more than one project ("+strings.Join(quoted(names), ", ")+")")
 		}
 		return nil
 	}
@@ -613,7 +637,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		if listed && (u.Manifest || u.Other > 0) {
 			for _, i := range open {
 				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly,
-					fmt.Sprintf("its manifest is stored but no data object is under %q: a direct upload before v0.31.0 stored its files outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/"))
+					fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/"))
 			}
 			return nil
 		}
@@ -631,12 +655,12 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		e := &p.out.Entries[i]
 		class := e.listedClass()
 		if len(byClass[class]) > 1 {
-			p.skip(e, key, ReconcileSharedClass, "another open entry of its upload is in "+class+", so which of the data listed there is whose can't be told")
+			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", class))
 			continue
 		}
 		m, ok := u.Data[class]
 		if !ok {
-			p.closeWhole(i, ReconcileClassClosed, "none of its upload is in "+class+" now; it is in "+strings.Join(slices.Sorted(maps.Keys(u.Data)), ", "))
+			p.closeWhole(i, ReconcileClassClosed, fmt.Sprintf("none of its upload is in %q now; it is in %s", class, strings.Join(quoted(slices.Sorted(maps.Keys(u.Data))), ", ")))
 			continue
 		}
 		p.resize(i, m)
@@ -647,7 +671,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			continue
 		}
 		if err := p.openEntry(project, g.upload, key, region, class, u.Data[class], ReconcileClassOpened,
-			"its upload's data in "+class+", which none of its entries is in"); err != nil {
+			fmt.Sprintf("its upload's data in %q, which none of its entries is in", class)); err != nil {
 			return err
 		}
 	}
@@ -690,7 +714,7 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 		dBytes = int64(math.Round(float64(m.Bytes) * float64(dObjects) / float64(m.Objects)))
 	}
 	if dBytes+m.Bytes <= 0 && bytes > 0 {
-		p.skip(e, "", ReconcileEmptyObjects, "its upload's objects in "+e.listedClass()+" are all empty, and it is priced on its raw size, which a correction can't say")
+		p.skip(e, "", ReconcileEmptyObjects, fmt.Sprintf("its upload's objects in %q are all empty, and it is priced on its raw size, which a correction can't say", e.listedClass()))
 		return
 	}
 	c := AccrualClose{
@@ -765,6 +789,8 @@ func (p *reconcilePlan) untracked() error {
 			}
 			x := ReconcileUntrackedData{Location: key, UploadID: upload, Data: u.Data, Bytes: bytes, Objects: objects}
 			switch {
+			case p.closedRecent[[2]string{key, upload}]:
+				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
 			case !p.req.Adopt:
 				x.Code, x.Reason = ReconcileUntracked, "no open entry stands for it; --adopt with a project opens it there"
 			case !u.Manifest:

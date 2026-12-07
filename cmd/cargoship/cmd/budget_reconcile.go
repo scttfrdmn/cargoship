@@ -95,9 +95,10 @@ It leaves an entry as it is, and says why, when it can't tell:
   recent         the upload was recorded, or an entry of it closed, within
                  --min-age of the snapshot: the listing may have missed what
                  it stored. A later run judges it.
-  manifest_only  its manifest is stored with no data object under
+  manifest_only  its manifest is stored with nothing else under
                  uploads/<id>/. A direct upload before v0.31.0 stored its
-                 files outside it, so its data may be there still.
+                 files at <prefix>/<path>, outside it, so its data may be
+                 there still.
   not_found      it has no location, and its upload isn't under any
                  --location given. It is never closed: it may be stored
                  anywhere.
@@ -108,10 +109,17 @@ Data that no open entry stands for is reported as untracked
 
 It lists the locations of the open entries, and each --location: under each
 it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
-#1012 put some), paginated, which needs only s3:ListBucket on each bucket. It writes only the
-budget store's accrual ledger (accrual/*), and only with --apply. Noncurrent
-versions and incomplete multipart uploads aren't listed. Re-pricing an entry
-whose data didn't change is not done yet (#1883).
+#1012 put some), paginated, which needs only s3:ListBucket on each bucket.
+Every object under uploads/<id>/ but its manifests, partial manifests and
+compaction backups is the upload's data. It writes only the budget store's
+accrual ledger (accrual/*), and only with --apply.
+
+Noncurrent versions and incomplete multipart uploads aren't listed: in a
+versioned bucket a deleted upload is closed as gone though its noncurrent
+versions are still billed, which errs low. An S3-compatible endpoint that
+lists every object as STANDARD, or with no class, makes an entry in another
+class look moved (class_closed books its minimum), which errs high.
+Re-pricing an entry whose data didn't change is not done yet (#1883).
 
 Examples:
   # What would change, for every project
@@ -251,20 +259,38 @@ func setOf(ss []string) map[string]bool {
 
 // listReconcileLocation lists every object under prefix's uploads roots
 // (manifest.UploadsPrefixes) in bucket, paginated, and sums each upload's
-// data objects (shard-N/ chunks, files/ direct files) by storage class.
-// missing is S3 answering that the bucket doesn't exist; any other failure
-// is an error.
+// data objects by storage class. Every object under uploads/<id>/ is data
+// except CargoShip's control objects there (isUploadControlObject): a
+// chunked upload's shard-N/ chunks, a direct upload's files/ (v0.44.0 on,
+// #1020), and a direct upload's files from v0.31.0 to v0.43.x, which sat at
+// uploads/<id>/<path>. missing is S3 answering that the bucket doesn't
+// exist; any other failure is an error, and so is a page that is truncated
+// with no token to go on, or with the token it was asked for: the listing
+// would end early, or never, and one cut short would close what it didn't
+// reach as gone.
 func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (map[string]cost.ListedUpload, bool, error) {
 	uploads := map[string]cost.ListedUpload{}
 	for _, lp := range manifest.UploadsPrefixes(prefix) {
+		where := "s3://" + bucket + "/" + lp
 		pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
+		sent := ""
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
 				if isNoSuchBucket(err) {
 					return nil, true, nil
 				}
-				return nil, false, fmt.Errorf("list %q: %w", "s3://"+bucket+"/"+lp, err)
+				return nil, false, fmt.Errorf("list %q: %w", where, err)
+			}
+			if aws.ToBool(page.IsTruncated) {
+				next := aws.ToString(page.NextContinuationToken)
+				if next == "" {
+					return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
+				}
+				if next == sent {
+					return nil, false, fmt.Errorf("list %q: S3 answered a truncated page with the token it was asked for, so the listing would never end", where)
+				}
+				sent = next
 			}
 			for _, o := range page.Contents {
 				id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
@@ -273,7 +299,11 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 				}
 				u := uploads[id]
 				switch {
-				case strings.HasPrefix(name, "shard-") || strings.HasPrefix(name, "files/"):
+				case isFinalManifestName(name):
+					u.Manifest = true
+				case isUploadControlObject(name):
+					u.Other++
+				default:
 					class := string(o.StorageClass)
 					if class == "" {
 						class = string(s3types.ObjectStorageClassStandard)
@@ -285,10 +315,6 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 					d.Bytes += aws.ToInt64(o.Size)
 					d.Objects++
 					u.Data[class] = d
-				case isFinalManifestName(name):
-					u.Manifest = true
-				default:
-					u.Other++
 				}
 				if t := aws.ToTime(o.LastModified); t.After(u.Newest) {
 					u.Newest = t.UTC()
@@ -298,6 +324,19 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 		}
 	}
 	return uploads, false, nil
+}
+
+// isUploadControlObject reports whether name, an object's key under
+// uploads/<id>/, is one of CargoShip's control objects there other than a
+// final manifest: a partial manifest (manifest.partial*), or the copy a
+// compaction keeps of a final manifest (*.pre-compact.bak). Each sits at
+// the upload's root, so a name below it (docs/manifest.partial.json.gz) is
+// a stored file's.
+func isUploadControlObject(name string) bool {
+	if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
+		return true
+	}
+	return strings.HasPrefix(name, "manifest.partial")
 }
 
 // isNoSuchBucket reports whether err is S3 answering that the bucket
@@ -359,7 +398,7 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 	}
 	var tabled []cost.ReconcileChange
 	for _, c := range rep.Changes {
-		p("  %-13s %q (project %q, %s, entry %s): %s\n", c.Code, c.UploadID, c.Project, changeClass(c), shortID(c.EntryID), describeChange(c))
+		p("  %-13s %q (project %q, %q, entry %s): %s\n", c.Code, c.UploadID, c.Project, changeClass(c), shortID(c.EntryID), describeChange(c))
 		if c.Rate != nil && c.Rate.Source != cost.RateLive && c.Rate.Source != cost.RateCustom {
 			tabled = append(tabled, c)
 		}
@@ -381,14 +420,14 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 		for _, b := range slices.Sorted(maps.Keys(byBucket)) {
 			p("  bucket %q: %d entries left open\n", b, len(byBucket[b]))
 			for _, s := range byBucket[b] {
-				p("    %q (project %q, %s, entry %s)\n", s.UploadID, s.Project, s.Class, shortID(s.EntryID))
+				p("    %q (project %q, %q, entry %s)\n", s.UploadID, s.Project, s.Class, shortID(s.EntryID))
 			}
 		}
 	}
 	if len(others) > 0 {
 		p("\nLeft as they are:\n")
 		for _, s := range others {
-			p("  %-13s %q (project %q, %s, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
+			p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
 		}
 	}
 	if len(rep.Untracked) > 0 {
@@ -421,7 +460,7 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 		if c.Rate.Source != cost.RateTable {
 			how = " (" + c.Rate.Source + ")"
 		}
-		p("⚠️  The entry opened for %q in %s is priced from CargoShip's fallback table, verified on %s%s, not the AWS Price List, which didn't answer for it.\n",
+		p("⚠️  The entry opened for %q in %q is priced from CargoShip's fallback table, verified on %s%s, not the AWS Price List, which didn't answer for it.\n",
 			c.UploadID, changeClass(c), c.Rate.VerifiedOn, how)
 	}
 }
