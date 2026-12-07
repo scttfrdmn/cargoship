@@ -74,11 +74,18 @@ recorded after each upload. That is the size of the files before compression,
 for a chunked upload and a direct upload alike; a chunked upload adds any
 archive padding to it. The check before an upload counts the source's size, the
 same measure. That check, like `cargoship estimate`, can only count each file
-at the size the scan found; the volume recorded, and the stored bytes the
-upload reports, are the bytes read, so a file that changed size between the
-scan and its read is recorded at the size it was read (since v0.52.0,
-[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). Alerts by default
-at 75% of the limit.
+at the size the scan found; the volume recorded, and the `Total Size` line of
+the upload's summary, are the bytes read, so a file that changed size between
+the scan and its read is recorded at the size it was read (since v0.52.0,
+[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). `cargoship resume
+list` still shows the scan's sizes. With `--enable-dedup`, a file whose content
+another file has is stored once and recorded once. The `--json` result's
+`bytes` is the manifest's total, which counts every file, duplicates included.
+Since v0.52.0 a resumed upload records what the same upload, uninterrupted,
+records; before, it recorded the manifest's total, so a resumed
+`--enable-dedup` upload counted its duplicates
+([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)). Alerts by
+default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`

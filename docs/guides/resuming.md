@@ -133,9 +133,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
   left to upload (`--ignore-budget` skips that). An interrupted upload records no
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
-  `create upload --resume`) records the whole upload, at the size its final
-  manifest gives. Before v0.51.0 it left out the chunks the resumed run skipped
-  as already stored. `cargoship resume` finishes an upload started with
+  `create upload --resume`) records the whole upload: the bytes of the files
+  its objects hold, each once. Before v0.51.0 it left out the chunks the
+  resumed run skipped as already stored. Before v0.52.0 it was the manifest's
+  total, which counts each file `--enable-dedup` stored once as a duplicate of
+  another; it is now what the same upload, uninterrupted, records
+  ([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)).
+  `cargoship resume` finishes an upload started with
   `--auto-tier` tiered, with the thresholds its saved state records. Since
   v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can
   reach, and records the cost per class, as `upload --auto-tier` does
