@@ -3,20 +3,15 @@ package cost
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/retry"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/pricing"
-	"github.com/aws/smithy-go"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
@@ -60,42 +55,23 @@ type priceListFailure struct {
 	answer liveAnswer
 }
 
-// failureAnswer is what a lookup that failed with err, for why, answers a
-// save's adoption, and whether every other lookup would fail so too, which
-// stops them (pm.failure):
-//   - no answer from the Price List (unanswered): liveLater, as a later save
-//     may get one, and shared;
+// failureAnswer is what a lookup that failed with err answers a save's
+// adoption, by what the Price List said (pricelist.ClassifyFailure), and
+// whether every other lookup would fail so too, which stops them
+// (pm.failure):
+//   - no answer: liveLater, as a later save may get one, and shared;
 //   - a refusal (pricing:GetProducts denied): liveNone, for good, and shared;
-//   - any other answer (a region or price it doesn't list, a query it
+//   - any other answer (a region or price it doesn't list, a request it
 //     rejects): liveNone, for good, and that lookup's alone.
-func failureAnswer(why pricingfallback.Reason, err error) (liveAnswer, bool) {
-	switch {
-	case why == pricingfallback.ReasonNoPermission:
-		return liveNone, true
-	case why == pricingfallback.ReasonUnreachable && unanswered(err):
+func failureAnswer(err error) (liveAnswer, bool) {
+	switch pricelist.ClassifyFailure(err) {
+	case pricelist.FailureNoAnswer:
 		return liveLater, true
+	case pricelist.FailureRefused:
+		return liveNone, true
 	default:
 		return liveNone, false
 	}
-}
-
-// unanswered reports whether err, a failed Price List lookup's, is one the
-// Price List didn't answer: no response (no network, a timeout, a cancel, no
-// credentials to sign with), or one that throttles or fails the request (a
-// 5xx), which a later lookup may not meet. Any other error the API returned
-// is its answer to the request, and a later lookup gets it too.
-func unanswered(err error) bool {
-	var apiErr smithy.APIError
-	if !errors.As(err, &apiErr) {
-		return true
-	}
-	var resp *awshttp.ResponseError
-	if errors.As(err, &resp) && (resp.HTTPStatusCode() >= http.StatusInternalServerError || resp.HTTPStatusCode() == http.StatusTooManyRequests) {
-		return true
-	}
-	_, throttled := retry.DefaultThrottleErrorCodes[apiErr.ErrorCode()]
-	_, transient := retry.DefaultRetryableErrorCodes[apiErr.ErrorCode()]
-	return throttled || transient
 }
 
 // note records a lookup that failed at, its failure's time, answering
@@ -132,7 +108,7 @@ func (f *priceListFailure) recent(now time.Time) (liveAnswer, bool) {
 func (pm *PricingManager) fallBack(ctx context.Context, cacheKey string, price float64, f pricingfallback.Fallback) {
 	pm.logger.Debug("price from the fallback table", "class", f.Class, "component", f.Component, "reason", f.Reason, "error", f.Err)
 	if f.Err != nil && ctx.Err() == nil {
-		if answer, shared := failureAnswer(f.Reason, f.Err); shared {
+		if answer, shared := failureAnswer(f.Err); shared {
 			pm.failure.note(answer, time.Now())
 		}
 	}
@@ -573,7 +549,7 @@ func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.Sto
 		return 0, liveNone
 	}
 	if f := pm.cachedFallback(storageCacheKey(class, region)); f != nil && f.Err != nil {
-		answer, _ := failureAnswer(f.Reason, f.Err)
+		answer, _ := failureAnswer(f.Err)
 		return 0, answer
 	}
 	return 0, liveNone

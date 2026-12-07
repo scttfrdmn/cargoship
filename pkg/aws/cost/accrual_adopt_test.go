@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -443,7 +444,7 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 		{"evidence no dearer than the record", dear, []AccrualEntry{liveEntry("e", "us-east-1", config.StorageClassStandard, 50)}, dearer, RateRegional},
 		{"elsewhere, evidence below the record's cost", record("sa-east-1", "STANDARD", 0.5),
 			[]AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, dearer, RateRegional},
-		{"elsewhere, evidence past the ceiling", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, maxRegionalPremium, RateRegional},
+		{"elsewhere, evidence past the ceiling", atTable, []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, 50)}, maxRegionalPremium(config.StorageClassStandard), RateRegional},
 		// A record priced as the table prices it (k = 1: its machine had no
 		// pricing:GetProducts) is raised to its region's price where the
 		// ledger shows it (the #1768 review, round 5), and with no evidence
@@ -527,7 +528,7 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 			want     float64
 		}{
 			{"raises it", 1.76, 1.76},
-			{"as far as the ceiling", 50, maxRegionalPremium},
+			{"as far as the ceiling", 50, maxRegionalPremium(config.StorageClassStandard)},
 			{"never lowers it", 0.8, 1},
 		} {
 			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", "sa-east-1", config.StorageClassStandard, tt.evidence)}},
@@ -626,7 +627,7 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 func TestAdoptLegacy_PricesFromThePriceList(t *testing.T) {
 	listed := map[regionClass]float64{
 		{region: "sa-east-1", class: config.StorageClassStandard}:           0.0405,
-		{region: "sa-east-1", class: config.StorageClassDeepArchive}:        0.0018,
+		{region: "sa-east-1", class: config.StorageClassDeepArchive}:        0.0032,
 		{region: "sa-east-1", class: config.StorageClassIntelligentTiering}: 0.0405,
 		{region: "us-east-1", class: config.StorageClassStandard}:           0.023,
 		{region: "eu-west-3", class: config.StorageClassDeepArchive}:        0.0018, // and not its STANDARD
@@ -670,7 +671,7 @@ func TestAdoptLegacy_PricesFromThePriceList(t *testing.T) {
 		firstIsRecord bool
 	}{
 		{"sa-east-1 STANDARD", withLive, record("sa-east-1", "STANDARD", 0.5), 0.0405, 0, 0, RateLive, true},
-		{"sa-east-1 DEEP_ARCHIVE, its overhead too", withLive, record("sa-east-1", "DEEP_ARCHIVE", 0.5), 0.0018, 0.0405, 0, RateLive, true},
+		{"sa-east-1 DEEP_ARCHIVE, its overhead too", withLive, record("sa-east-1", "DEEP_ARCHIVE", 0.5), 0.0032, 0.0405, 0, RateLive, true},
 		{"sa-east-1 INTELLIGENT_TIERING, the fee the table's", withLive, record("sa-east-1", "INTELLIGENT_TIERING", 0.5), 0.0405, 0, fee, RateLive, true},
 		{"us-east-1", withLive, record("us-east-1", "STANDARD", 0.5), 0.023, 0, 0, RateLive, true},
 		{"dearer than the record", withLive, record("sa-east-1", "STANDARD", 0.0001), 0.0405, 0, 0, RateLive, false},
@@ -744,16 +745,21 @@ func TestAdoptLegacy_PricesFromThePriceList(t *testing.T) {
 	})
 
 	t.Run("not reached yet", func(t *testing.T) {
-		// A record the Price List can't price yet (liveLater) is left for a
-		// later adoption; the others are adopted (the #1768 review, round 5:
-		// one unreachable lookup priced every record of the save by the
-		// table's rules, for good).
+		// A record the Price List can't price yet (liveLater) is adopted
+		// provisionally, as the table prices it, with its record's cost, for a
+		// later save to re-price (the #1768 review, round 6: left for a later
+		// adoption, it had no entry); the others are priced from the Price
+		// List (round 5: one unreachable lookup priced every record of the
+		// save by the table's rules, for good).
 		later, now := record("eu-south-2", "STANDARD", 0.5), record("sa-east-1", "STANDARD", 0.5)
 		later.JobID = "later"
 		got, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{later, now}}, withLive, adoptNow)
 		byID := entriesByID(t, got)
-		assert.NotContains(t, byID, AccrualID(later), "left for a later save")
+		require.Contains(t, byID, AccrualID(later), "adopted")
+		assert.Equal(t, RateRegional, byID[AccrualID(later)].Rate.Source, "as the table prices it")
+		assert.Equal(t, &AccrualProvisional{RecordedList: recordedList(later)}, byID[AccrualID(later)].Provisional)
 		assert.Equal(t, RateLive, byID[AccrualID(now)].Rate.Source)
+		assert.Nil(t, byID[AccrualID(now)].Provisional)
 		view, _ := adoptLegacy(AccrualLedger{}, LedgerState{Records: []CostRecord{later}}, tableOnly, adoptNow)
 		assert.Equal(t, RateRegional, entriesByID(t, view)[AccrualID(later)].Rate.Source, "a load's view prices it by the table's rules meanwhile")
 	})
@@ -776,7 +782,7 @@ func TestApplyOwnEntries(t *testing.T) {
 	p := accrualPricer{contract: pricelist.NewContract(nil)}
 	r := legacyRecord("j1", "p", "DEEP_ARCHIVE", 4*gib, day(2027, 1, 3))
 	r.StoredBytes = 3 * gib
-	adopted, _ := p.adoptedEntry(r, nil, adoptNow)
+	adopted := p.adoptedEntry(r, nil, adoptNow)
 	adopted.StoredBytes = 0 // an old binary's rewrite dropped it (R5)
 	adopted.AccrueFrom = day(2027, 3, 1)
 	own := NewAccrualEntry(r, 30, tableRate(config.StorageClassDeepArchive, 1), pricelist.NewAmount(0.01, 0.01), AccrualFromRecord)
@@ -875,5 +881,47 @@ func TestAccrualMerge_Commutes(t *testing.T) {
 	assert.Equal(t, ab, save(ab, eb), "idempotent")
 	for _, w := range [][2]time.Time{{day(2026, 11, 1), day(2027, 1, 1)}, {day(2027, 1, 1), day(2027, 7, 1)}} {
 		assertSameCost(t, ab.TotalCost(w[0], w[1]), ba.TotalCost(w[0], w[1]), w[0].Format(time.DateOnly))
+	}
+}
+
+// TestAdoptLegacy_RaisesToEachClassesCeiling: outside us-east-1, with no
+// Price List answer, a class's evidence raises its storage price as far as
+// its own ceiling (maxRegionalPremium), the highest premium any region
+// charges for it, with headroom (the #1768 review, round 6: one ceiling of
+// ×2 for every class held sa-east-1's DEEP_ARCHIVE, ×3.232 us-east-1's, at
+// ×2, and its records accrued ×0.75 to ×0.80 their price). A record that
+// cost what the table prices it at (k = 1) shows the ceiling alone.
+func TestAdoptLegacy_RaisesToEachClassesCeiling(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	for _, tt := range []struct {
+		class    config.StorageClass
+		evidence float64
+		want     float64
+	}{
+		{config.StorageClassDeepArchive, 3.232, 3.232},
+		{config.StorageClassDeepArchive, 50, 3.56},
+		{config.StorageClassGlacier, 2.125, 2.125},
+		{config.StorageClassGlacier, 50, 2.34},
+		{config.StorageClassGlacierIR, 2.075, 2.075},
+		{config.StorageClassGlacierIR, 50, 2.29},
+		{config.StorageClassStandardIA, 50, 1.95},
+		{config.StorageClassOneZoneIA, 50, 1.95},
+		{config.StorageClassIntelligentTiering, 50, 1.94},
+		{config.StorageClassStandard, 1.761, 1.761},
+		{config.StorageClassStandard, 50, 1.94},
+	} {
+		t.Run(fmt.Sprintf("%s/×%g", tt.class, tt.evidence), func(t *testing.T) {
+			r := legacyRecord("r", "p", string(tt.class), 10*gib, day(2027, 2, 1))
+			r.Region = "sa-east-1"
+			plain := NewAccrualEntry(r, 0, AccrualRate{}, pricelist.Amount{}, AccrualAdopted)
+			p.price(&plain, even(1), adoptNow)
+			r.Cost = firstMonthList(plain) // priced as the table prices it: k = 1
+			r.OriginalCost = r.Cost
+			got, _ := adoptLegacy(AccrualLedger{Entries: []AccrualEntry{liveEntry("e", "sa-east-1", tt.class, tt.evidence)}},
+				LedgerState{Records: []CostRecord{r}}, p, adoptNow)
+			e := entriesByID(t, got)[AccrualID(r)]
+			assert.InDelta(t, tt.want*plain.Rate.List, e.Rate.List, 1e-15, "its storage price")
+			assert.Equal(t, RateRegional, e.Rate.Source)
+		})
 	}
 }

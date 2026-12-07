@@ -72,6 +72,13 @@ const (
 	// ReasonUnreachable: the Price List API couldn't be reached or signed for
 	// (no credentials, no network, a timeout).
 	ReasonUnreachable Reason = "unreachable"
+	// ReasonThrottled: the Price List API throttled the request, or failed
+	// it (a 5xx).
+	ReasonThrottled Reason = "throttled"
+	// ReasonRejected: the Price List API rejected the request with an error
+	// other than a refusal or throttling (a query it doesn't know, a bad
+	// parameter, expired credentials).
+	ReasonRejected Reason = "rejected"
 	// ReasonUnsupportedRegion: the Price List has no prices for the region.
 	ReasonUnsupportedRegion Reason = "unsupported-region"
 	// ReasonNotListed: the Price List doesn't list this price.
@@ -92,6 +99,10 @@ func (r Reason) text(region string) string {
 		return "the AWS Price List API refused the request (pricing:GetProducts isn't allowed)"
 	case ReasonUnreachable:
 		return "the AWS Price List API couldn't be reached"
+	case ReasonThrottled:
+		return "the AWS Price List API throttled or failed the request"
+	case ReasonRejected:
+		return "the AWS Price List API rejected the request"
 	case ReasonUnsupportedRegion:
 		return fmt.Sprintf("the AWS Price List has no S3 prices for %s", region)
 	case ReasonNotListed:

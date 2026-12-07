@@ -204,7 +204,7 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
 	listed := regionalPricingClient{
 		"us-west-2": {"Standard": "0.023", "Amazon Glacier": "0.0036", "Glacier Deep Archive": "0.00099"},
-		"sa-east-1": {"Standard": "0.0405", "Amazon Glacier": "0.0063", "Glacier Deep Archive": "0.0018"},
+		"sa-east-1": {"Standard": "0.0405", "Amazon Glacier": "0.00765", "Glacier Deep Archive": "0.0032"},
 	}
 	for _, region := range []string{"us-west-2", "sa-east-1"} {
 		for _, tt := range []struct {

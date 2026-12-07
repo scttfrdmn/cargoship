@@ -563,8 +563,13 @@ func headerDate(h http.Header) time.Time {
 }
 
 // accrualContext is the context store's requests are made under: an S3
-// store's, the command's, which Ctrl-C cancels, or context.Background() for
-// a store that keeps none.
+// store's, the context it was opened under, or context.Background() for a
+// store that keeps none. In the CLI that is the command's context
+// (cmd.Context()), which no signal handler cancels: upload's covers only its
+// run, and ghostship run and fleet monitor open the store before theirs. A
+// Ctrl-C during a save ends the process instead, leaving no stale lock. A
+// library caller's context is its own, and ends the store's requests when it
+// ends.
 func accrualContext(store accrualStore) context.Context {
 	if s, ok := store.(*s3AccrualStore); ok && s.ctx != nil {
 		return s.ctx
@@ -580,9 +585,8 @@ func accrualContext(store accrualStore) context.Context {
 // never overwritten. It returns what it wrote.
 //
 // wait backs off before each attempt after the first; nil is
-// mergeSaveDelay's backoff, cut short when the store's context ends (an S3
-// store's: the command's, which Ctrl-C cancels). Once it has ended, no
-// further attempt is made.
+// mergeSaveDelay's backoff, cut short when the store's context ends
+// (accrualContext). Once it has ended, no further attempt is made.
 func saveAccrualMerged(store accrualStore, first *accrualRead, apply func(r accrualRead, attempt int) (AccrualLedger, error), wait func(attempt int)) (AccrualLedger, error) {
 	ctx := accrualContext(store)
 	if wait == nil {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -394,49 +395,85 @@ func (s *budgetStore) assertEachOfOnce(t *testing.T, every map[string]cost.CostR
 // every record once: the dropped one by its entry, the one carried last by a
 // carried entry (the #1768 review, case b, on released binaries). Its own
 // upload trims once more and saves, and the ledger it stores still does.
+//
+// So it does with the AWS Price List answering this build (the emulator
+// prices STANDARD and STANDARD_IA, and answers DEEP_ARCHIVE's query with a
+// NotFoundException: priced for good), and with it not answering at all (its
+// endpoint refuses the connection): every adoption is then provisional, and
+// stored all the same, so the records a release then trims or wipes keep
+// their entries (the #1768 review, round 6: left for a later save, they had
+// none, and this build's save stored 2/3 of the records' bytes).
 func TestOldBinariesTrimWipeAndTrimAgain(t *testing.T) {
 	newer, older := releasedBinary(t, "v0.51.1"), releasedBinary(t, "v0.44.0")
+	refused := closedEndpoint(t)
 	for _, kind := range []string{"local", "s3"} {
-		t.Run(kind, func(t *testing.T) {
-			s := newBudgetStore(t, kind)
-			s.run(t, currentBin, "budget", "set", "p", "--cost", "100000", "--volume", "100000")
-			start := bulkStart()
-			m := s.manager(t)
-			craftBulk(m, start, 0, 2)
-			persist(t, m)
-			ledger := s.accrualObjects(t)
-			require.NotEmpty(t, ledger)
-
-			unreadable := map[string][]byte{}
-			for k := range ledger {
-				if !strings.HasSuffix(k, ".lock") {
-					unreadable[k] = []byte(`{"format": 1, "entries": [`)
+		for _, priceList := range []string{"answering", "not answering"} {
+			t.Run(kind+"/"+priceList, func(t *testing.T) {
+				s := newBudgetStore(t, kind)
+				if priceList == "not answering" {
+					s.extraEnv = map[string]string{"AWS_ENDPOINT_URL_PRICING": refused}
 				}
-			}
-			s.setObjects(t, unreadable)
-			m = s.manager(t)
-			craftBulk(m, start, 2, capRecords-4)
-			persist(t, m)
-			s.setObjects(t, ledger)
+				s.run(t, currentBin, "budget", "set", "p", "--cost", "100000", "--volume", "100000")
+				start := bulkStart()
+				m := s.manager(t)
+				craftBulk(m, start, 0, 2)
+				persist(t, m)
+				ledger := s.accrualObjects(t)
+				require.NotEmpty(t, ledger)
 
-			every := s.records(t)
-			require.Len(t, every, capRecords, "at the cap, none trimmed yet")
-			for _, bin := range []string{newer, older, newer} {
-				s.upload(t, bin, "p")
+				unreadable := map[string][]byte{}
+				for k := range ledger {
+					if !strings.HasSuffix(k, ".lock") {
+						unreadable[k] = []byte(`{"format": 1, "entries": [`)
+					}
+				}
+				s.setObjects(t, unreadable)
+				m = s.manager(t)
+				craftBulk(m, start, 2, capRecords-4)
+				persist(t, m)
+				s.setObjects(t, ledger)
+
+				every := s.records(t)
+				require.Len(t, every, capRecords, "at the cap, none trimmed yet")
+				for _, bin := range []string{newer, older, newer} {
+					s.upload(t, bin, "p")
+					maps.Copy(every, s.records(t))
+				}
+				require.Len(t, s.records(t), capRecords, "each upload trimmed one")
+				require.Len(t, every, capRecords+3)
+				assert.Equal(t, sizeOf(every, "p"), rawOf(entriesByID(t, s.manager(t).AccrualLedger()), "p"),
+					"every record of p once, the trimmed and the dropped")
+
+				s.upload(t, currentBin, "p")
 				maps.Copy(every, s.records(t))
-			}
-			require.Len(t, s.records(t), capRecords, "each upload trimmed one")
-			require.Len(t, every, capRecords+3)
-			assert.Equal(t, sizeOf(every, "p"), rawOf(entriesByID(t, s.manager(t).AccrualLedger()), "p"),
-				"every record of p once, the trimmed and the dropped")
-
-			s.upload(t, currentBin, "p")
-			maps.Copy(every, s.records(t))
-			require.Len(t, every, capRecords+4)
-			require.Len(t, s.records(t), capRecords, "this build's upload trimmed one")
-			s.assertEachOfOnce(t, every, "p", "this build's trim and save")
-		})
+				require.Len(t, every, capRecords+4)
+				require.Len(t, s.records(t), capRecords, "this build's upload trimmed one")
+				s.assertEachOfOnce(t, every, "p", "this build's trim and save")
+				provisional := 0
+				for _, e := range s.storedAccrual(t) {
+					if e.Provisional != nil {
+						provisional++
+					}
+				}
+				if priceList == "answering" {
+					assert.Zero(t, provisional, "every adoption priced for good")
+				} else {
+					assert.Greater(t, provisional, capRecords/2, "the adoptions the Price List didn't answer, provisional")
+				}
+			})
+		}
 	}
+}
+
+// closedEndpoint is a local URL nothing listens on, which refuses every
+// connection: an AWS Price List that doesn't answer.
+func closedEndpoint(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	url := "http://" + ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return url
 }
 
 // TestOldBinaryBringsBackWhatWasTrimmed: a store at the record cap, each

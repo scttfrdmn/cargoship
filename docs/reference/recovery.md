@@ -483,6 +483,10 @@ Error: cost_control.require_live_pricing is set, and the budget check would take
   have it; add it there if the agent must price live.
 - **`couldn't be reached`:** the machine can't reach the Price List endpoint in
   us-east-1 (no network, or a VPC with only an S3 endpoint). Allow that traffic.
+- **`throttled or failed the request`:** the Price List throttled the request,
+  or failed it (a 5xx). Run the command again later.
+- **`rejected the request`:** the Price List answered with an error, which the
+  warning gives (expired credentials, for instance). Fix what it names.
 - **`has no S3 prices for` the region:** the Price List doesn't cover it; this
   setting can't be met there, so turn it off for that machine.
 - **For one run,** `--ignore-budget` skips the check entirely.

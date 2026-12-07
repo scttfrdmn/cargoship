@@ -443,12 +443,27 @@ stored, and they are priced in the first of these ways that applies:
   small `--chunk-size-mb` makes many objects, and raises it further.
   Where the ledger holds entries of the same region and class that an
   upload priced from the Price List, the storage prices are raised to
-  theirs if that is more, up to twice the table's: no region charges more
-  than that. So a record that cost little more than the table prices it
-  (large objects, or a machine that priced it from the table because it
-  couldn't reach the Price List either) still gets its region's price. With
-  no such entry, it keeps the table's prices, which can be below the
-  region's.
+  theirs if that is more, up to a ceiling for the class: the highest
+  premium over `us-east-1` that any region charged for it on 2026-12-07,
+  with 10% headroom.
+
+  | Class | Ceiling (× the table's) |
+  |---|---|
+  | `STANDARD`, `INTELLIGENT_TIERING` | 1.94 |
+  | `STANDARD_IA`, `ONEZONE_IA` | 1.95 |
+  | `GLACIER_IR` | 2.29 |
+  | `GLACIER` | 2.34 |
+  | `DEEP_ARCHIVE` | 3.56 |
+  | `REDUCED_REDUNDANCY` | 1.50 |
+  | any other class | 3.56 |
+
+  So a record that cost little more than the table prices it (large
+  objects, or a machine that priced it from the table because it couldn't
+  reach the Price List either) still gets its region's price. With no such
+  entry, it keeps the table's prices, which can be below the region's. A
+  region added later, or a price raised later, can exceed its class's
+  ceiling, and its records are then priced below their region's price by
+  the difference.
 - **It doesn't, and the record is in `us-east-1`.** The monthly prices are
   the table's, erring high where the table can't price the class exactly.
   The ledger's own entries can raise them, no further than what the record
@@ -460,14 +475,20 @@ reach is booked once, at the upload, as requests, so no later month books it
 again.
 
 When the save can't get an answer from the Price List, what happens depends
-on why. The save warns once either way. After a failure that every other
-lookup would meet too (no answer, or refused credentials) it asks nothing
-more for 15 minutes; a query the Price List rejects stops only that lookup.
+on why. Either way the entry is stored, so the ledger counts the record even
+if an older release later trims or wipes it, and the save warns once. After
+a failure that every other lookup would meet too (no answer, or refused
+credentials) it asks nothing more for 15 minutes; a query the Price List
+rejects stops only that lookup.
 
 | The Price List | The record's entry |
 |---|---|
-| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), or the command was cancelled | Not stored yet: a later save stores it, when the Price List answers. Until then, every load counts the record as if it were priced from the table, as above. |
-| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Made now, priced from the table as above, since a later save would get the same answer. |
+| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. |
+| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
+
+The warning says which: "couldn't be reached" (no response), "throttled or
+failed the request", "refused the request", "has no S3 prices for" the
+region, "doesn't list this price", or "rejected the request".
 
 Records already folded into a carried-forward total become one entry for their
 project, priced as `STANDARD`. The totals keep no region, so, as for a record

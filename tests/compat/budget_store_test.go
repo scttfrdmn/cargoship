@@ -50,6 +50,8 @@ type budgetStore struct {
 	home, work string
 	// uploads counts the uploads, for a distinct destination each.
 	uploads int
+	// extraEnv is set in the binaries' environment beside env's own.
+	extraEnv map[string]string
 }
 
 // bucketSeq names each test's buckets apart.
@@ -98,6 +100,7 @@ func (s *budgetStore) env() []string {
 		"XDG_CACHE_HOME":         filepath.Join(s.home, ".cache"),
 		"XDG_STATE_HOME":         filepath.Join(s.home, ".local", "state"),
 	}
+	maps.Copy(set, s.extraEnv)
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		_, ok := set[k]

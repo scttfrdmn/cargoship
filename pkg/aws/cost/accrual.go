@@ -95,9 +95,11 @@ const (
 	// that cost more than the table prices it at is scaled as far as it was
 	// dearer, erring high, and its storage price raised as far as the
 	// ledger's entries priced from the Price List show its region's dearer
-	// (observedPremiums), up to maxRegionalPremium. A record in us-east-1 is
-	// raised by them no further than its record's cost scales the table's.
-	// A price the Price List gives is RateLive, whatever the evidence.
+	// (observedPremiums), up to its class's maxRegionalPremium. A record in
+	// us-east-1 is raised by them no further than its record's cost scales
+	// the table's. A price the Price List gives is RateLive, whatever the
+	// evidence. A provisional adoption (AccrualEntry.Provisional) is priced
+	// so until the Price List answers a save for it.
 	RateRegional = "regional"
 )
 
@@ -225,6 +227,21 @@ type AccrualEntry struct {
 	// restored, brings back records trimmed since). The entry stands for its
 	// record either way.
 	Left AccrualLeft `json:"left,omitempty"`
+	// Provisional marks an adoption the AWS Price List didn't answer the
+	// save for: stored all the same, so the ledger stands for its record
+	// whatever becomes of the record, at the prices of an adoption the Price
+	// List won't answer (regional). The first save the Price List prices its
+	// region and class for re-prices it once, from Start, and clears it
+	// (reprice). nil on every other entry.
+	Provisional *AccrualProvisional `json:"provisional,omitempty"`
+}
+
+// AccrualProvisional is what a provisional adoption is re-priced with: its
+// record's list cost in USD (0 for another currency), which floors its
+// first month, as adoption's does (accrualPricer.floor). The record may have
+// left the legacy ledger by then.
+type AccrualProvisional struct {
+	RecordedList float64 `json:"recorded_list"`
 }
 
 // AccrualLeft is what became of an entry's legacy record when it left the
@@ -803,6 +820,14 @@ func (e *AccrualEntry) validate() error {
 		}
 	default:
 		return fmt.Errorf("unknown left %q", e.Left)
+	}
+	if p := e.Provisional; p != nil {
+		switch {
+		case e.Origin != AccrualAdopted:
+			return fmt.Errorf("it is marked provisional, but only an adoption is (it is %s)", e.Origin)
+		case math.IsNaN(p.RecordedList) || math.IsInf(p.RecordedList, 0) || p.RecordedList < 0:
+			return fmt.Errorf("its provisional record cost %v isn't a cost", p.RecordedList)
+		}
 	}
 	if err := e.validateRate(); err != nil {
 		return err
