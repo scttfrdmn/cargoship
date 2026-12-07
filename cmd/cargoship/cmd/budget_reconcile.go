@@ -186,7 +186,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		if err != nil {
 			return fmt.Errorf("%w: --location: %w", ErrUsage, err)
 		}
-		given = append(given, locationKey(bucket, prefix))
+		given = append(given, cost.UploadLocation(bucket, prefix))
 	}
 	for _, b := range o.bucketsGone {
 		if b == "" || strings.ContainsAny(b, "/:") {
@@ -238,14 +238,6 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			rep.Unreconciled, strings.Join(buckets, ", "))
 	}
 	return nil
-}
-
-// locationKey is bucket and prefix as s3://bucket[/prefix].
-func locationKey(bucket, prefix string) string {
-	if prefix != "" {
-		return "s3://" + bucket + "/" + prefix
-	}
-	return "s3://" + bucket
 }
 
 // setOf is ss as a set.

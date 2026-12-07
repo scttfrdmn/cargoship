@@ -39,7 +39,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -52,42 +51,6 @@ import (
 // listing began may have been stored while it ran, so the listing can miss
 // some or all of it.
 const DefaultReconcileMinAge = 15 * time.Minute
-
-// ParseLocation splits loc, an s3://bucket[/prefix] location, into its bucket
-// and its prefix, with no slash at either end of the prefix.
-func ParseLocation(loc string) (bucket, prefix string, err error) {
-	if strings.ContainsFunc(loc, unicode.IsControl) {
-		return "", "", fmt.Errorf("location %q holds a control character", loc)
-	}
-	rest, ok := strings.CutPrefix(loc, "s3://")
-	if !ok {
-		return "", "", fmt.Errorf("location %q isn't an s3://bucket/prefix location", loc)
-	}
-	bucket, prefix, _ = strings.Cut(rest, "/")
-	if bucket == "" {
-		return "", "", fmt.Errorf("location %q names no bucket", loc)
-	}
-	return bucket, strings.Trim(prefix, "/"), nil
-}
-
-// locationOf is bucket and prefix's one form: s3://bucket/prefix, or
-// s3://bucket at the bucket's root.
-func locationOf(bucket, prefix string) string {
-	if p := strings.Trim(prefix, "/"); p != "" {
-		return "s3://" + bucket + "/" + p
-	}
-	return "s3://" + bucket
-}
-
-// canonicalKey is loc in locationOf's form, so two spellings of a location
-// (a trailing slash) are one.
-func canonicalKey(loc string) (string, error) {
-	bucket, prefix, err := ParseLocation(loc)
-	if err != nil {
-		return "", err
-	}
-	return locationOf(bucket, prefix), nil
-}
 
 // ListedClass is what a listing found of an upload in one storage class: the
 // bytes and the number of its data objects.
@@ -327,9 +290,12 @@ func (r ReconcileRequest) validate() error {
 	}
 	listed := make(map[string]ReconcileListing, len(r.Listings))
 	for _, l := range r.Listings {
-		key, err := canonicalKey(l.Location)
-		if err != nil {
+		key, err := canonicalLocation(l.Location)
+		switch {
+		case err != nil:
 			return fmt.Errorf("reconcile: %w", err)
+		case key == "":
+			return errors.New("reconcile: a listing names no location")
 		}
 		if _, dup := listed[key]; dup {
 			return fmt.Errorf("reconcile: location %q is listed twice", key)
@@ -337,9 +303,12 @@ func (r ReconcileRequest) validate() error {
 		listed[key] = l
 	}
 	for _, g := range r.Given {
-		key, err := canonicalKey(g)
-		if err != nil {
+		key, err := canonicalLocation(g)
+		switch {
+		case err != nil:
 			return fmt.Errorf("reconcile: %w", err)
+		case key == "":
+			return errors.New("reconcile: a location given is empty")
 		}
 		if _, ok := listed[key]; !ok {
 			return fmt.Errorf("reconcile: location %q was given but not listed", key)
@@ -483,14 +452,14 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 	}
 	byKey := make(map[string]int, len(req.Listings))
 	for i, ls := range req.Listings {
-		key, _ := canonicalKey(ls.Location) // validate parsed it
+		key, _ := canonicalLocation(ls.Location) // validate parsed it
 		p.keys = append(p.keys, key)
 		byKey[key] = i
 		p.rep.Listed = append(p.rep.Listed, ReconcileListed{Location: key, Uploads: len(ls.Uploads), BucketMissing: ls.BucketMissing})
 	}
 	var given []int
 	for _, g := range req.Given {
-		key, _ := canonicalKey(g)
+		key, _ := canonicalLocation(g)
 		given = append(given, byKey[key])
 	}
 	slices.Sort(given)
@@ -514,7 +483,7 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		_, _, isOpen := e.openSize()
 		inScope := req.Project == "" || e.Project == req.Project
 		if e.Location != "" {
-			key, err := canonicalKey(e.Location)
+			key, err := canonicalLocation(e.Location)
 			if err != nil {
 				if isOpen && inScope {
 					p.skip(e, "", ReconcileBadLocation, err.Error())
@@ -958,7 +927,7 @@ func (m *Manager) ReconcileLocations(project string) []string {
 		if _, _, open := e.openSize(); !open {
 			continue
 		}
-		if key, err := canonicalKey(e.Location); err == nil {
+		if key, err := canonicalLocation(e.Location); err == nil {
 			set[key] = true
 		}
 	}

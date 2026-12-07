@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,7 +143,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 		e.deleteKeys(t, e.keys(t, "rec")...)
 		out, err := reconcileCLI(t, "p", "--apply")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, loc+": 0 uploads")
+		assert.Contains(t, out, strconv.Quote(loc)+": 0 uploads")
 		assert.Empty(t, openEntriesOf(t, kept))
 
 		out, err = reconcileCLI(t, "p", "--apply")

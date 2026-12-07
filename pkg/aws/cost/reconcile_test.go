@@ -119,6 +119,27 @@ func TestPlanReconcile_Gone(t *testing.T) {
 	assert.Equal(t, AccrualClose{ID: c.CloseID, At: reconcileAt, Whole: true, Reason: CloseReconcile}, got.Closes[0])
 }
 
+// TestPlanReconcile_MatchesALocationInOneForm: an entry's location and a
+// listing's are compared in UploadLocation's form, never as spelled. An
+// entry whose location is spelled another way (a hand-edited ledger) is
+// still its upload's: it isn't closed as gone, and its data isn't reported
+// untracked (#1477, the #1867 review).
+func TestPlanReconcile_MatchesALocationInOneForm(t *testing.T) {
+	for _, spelled := range []string{testLocation, "s3://b/p/", "s3://b//p", "s3://b///p///"} {
+		for _, listed := range []string{testLocation, "s3://b/p/", "s3://b//p"} {
+			e := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 2)
+			e.Location = spelled
+			_, rep := planOf(t, ReconcileRequest{Listings: []ReconcileListing{listingAt(listed, map[string]ListedUpload{
+				e.UploadID: storedUpload(dataIn("STANDARD", gib, 2)),
+			})}}, e)
+			assert.Empty(t, rep.Changes, "%q listed as %q", spelled, listed)
+			assert.Empty(t, rep.Untracked, "%q listed as %q", spelled, listed)
+			assert.Equal(t, 1, rep.Unchanged, "%q listed as %q", spelled, listed)
+			assert.Equal(t, []ReconcileListed{{Location: testLocation, Uploads: 1}}, rep.Listed, "named in one form")
+		}
+	}
+}
+
 // TestPlanReconcile_LastSeenIsTheLastListing: a whole close's change dates the
 // data's last sighting at the latest correction's listing, not its record.
 func TestPlanReconcile_LastSeenIsTheLastListing(t *testing.T) {
@@ -493,24 +514,4 @@ func TestReconcileCodes_AreStable(t *testing.T) {
 		ReconcileMixedProjects: string(ReconcileMixedProjects), ReconcileSharedClass: string(ReconcileSharedClass), ReconcileEmptyObjects: string(ReconcileEmptyObjects),
 		ReconcileBadLocation: string(ReconcileBadLocation), ReconcileUntracked: string(ReconcileUntracked), ReconcileNoFinalManifest: string(ReconcileNoFinalManifest),
 	})
-}
-
-// TestParseLocation: a location is s3://bucket[/prefix], its prefix without
-// slashes at either end.
-func TestParseLocation(t *testing.T) {
-	for loc, want := range map[string][2]string{
-		"s3://b":       {"b", ""},
-		"s3://b/":      {"b", ""},
-		"s3://b/p/q/":  {"b", "p/q"},
-		"s3://b//p":    {"b", "p"},
-		"s3://b/p/q/r": {"b", "p/q/r"},
-	} {
-		bucket, prefix, err := ParseLocation(loc)
-		require.NoError(t, err, loc)
-		assert.Equal(t, want, [2]string{bucket, prefix}, loc)
-	}
-	for _, loc := range []string{"", "b/p", "s3://", "s3:///p", "s3://b/p\n", "https://b/p"} {
-		_, _, err := ParseLocation(loc)
-		assert.Error(t, err, "%q", loc)
-	}
 }

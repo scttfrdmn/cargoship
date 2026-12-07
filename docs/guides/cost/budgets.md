@@ -723,6 +723,12 @@ time when the listing began. Nothing already in the ledger is rewritten.
 Without `--apply` it only says what it would write; with it, it says exactly
 what it wrote.
 
+Locations are compared in one form, `s3://bucket/prefix` with no slash at
+either end of the prefix, so `s3://b/p/` and `s3://b/p` are the same location.
+The output quotes every location, bucket, upload ID and project it names, so a
+character that changes how a line reads, such as a bidi override or a
+zero-width space, shows as an escape.
+
 | Code | What it found | What it writes |
 |---|---|---|
 | `gone` | none of the upload's objects is stored | a close of its entry at the snapshot |
