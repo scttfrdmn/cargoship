@@ -381,7 +381,9 @@ the version its cache entry names was deleted, or when the entry expires: every 
 before v0.52.0, and since then only when the entry
 [can't be re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 a cycle
 with a change also uploads one when the version it would build on records a relative root, as
-an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
+an agent before then recorded one (see the [`path` row](#watch-paths-reference)), and in place of
+a chain of two source roots ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)) or of a
+chain with legacy chunks ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). A file a cycle recorded
 deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
 goes ahead. Since v0.52.0 such a full version records the version it continues
 ([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)): the one its cache entry
@@ -390,7 +392,11 @@ version it replaces when that is the dataset's only head. So where two agents sh
 writer id, a delete one agent recorded after it doesn't excuse a copy on the other agent's
 fork. An entry an older CargoShip wrote names no version, and a forked dataset has more
 than one head: the full version then records none, and continues nothing, so a delete
-recorded after it excuses no copy before it. See
+recorded after it excuses no copy before it. So does a cycle in place of a legacy-chunk
+chain, which lists no versions: its full version records no `replaces_manifest_id`,
+continuing its dataset but no version of it. A prune may then refuse to drop a file only
+that chain's versions hold, until you remove those versions with `cargoship delete` or
+pass `--allow-dropping-files`. See
 [Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since

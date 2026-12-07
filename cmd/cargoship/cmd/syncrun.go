@@ -458,11 +458,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, "", []error{err}); refused != nil {
 				return nil, refused
 			}
-			return nil, err
+			if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
+				return nil, err
+			}
 		}
-		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: true, UploadID: m.UploadID},
+		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: err == nil, UploadID: m.UploadID},
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
 			ParentWarning: parentWarning, ModeWarning: encWarning}
+		if err != nil {
+			// #1933: its manifest may be stored (#1622), so it returns the
+			// result a pipeline cycle's does then: the version failed, with
+			// what the cycle says of it, its ModeWarning too (#1888), uncached.
+			// The next cycle is the rerun.
+			res.Result.Errors = []error{err}
+			return res, err
+		}
 		cacheEffective(p, res, m, previousManifest, stamp)
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
