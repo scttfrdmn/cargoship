@@ -394,6 +394,16 @@ its final manifest is written. One that stored every file but was interrupted
 before that shows `Every file stored; resume writes the final manifest`: resume it
 to write the manifest.
 
+A run that stored every file but whose final manifest's write failed with
+nothing stored, as when S3 answers `AccessDenied`, keeps its state too since
+v0.52.0, when its cleanup is off (`create upload --cleanup-on-failure=false`,
+or a [`ghostship`](/enterprise/ghost-ship) cycle) or it is itself a resumed
+run ([#1899](https://github.com/scttfrdmn/cargoship/issues/1899)). It says
+`Upload incomplete: every file was stored, but the final manifest was not written; resuming the upload writes it`.
+Fix the cause, for example grant `s3:PutObject` on
+`uploads/<upload-id>/manifest.json.gz`, then run `cargoship resume <upload-id>`.
+See [the final manifest's write failed](/reference/recovery#may-or-may-not-be-stored-the-final-manifest-s-write-failed).
+
 ## Cleaning up
 
 State files are small, but they accumulate. `cargoship resume clean` removes them:
