@@ -196,12 +196,17 @@ jobs:
       - name: Run tests with race detector
         run: go test ./... -short -race -timeout=15m
 
+  # #1299: the race job above has no integration tag and the integration job
+  # has no -race, so the emulator suites, the only tests that push concurrent
+  # multipart uploads through the BBR pacer, never ran under the detector, and
+  # a prober race sat on main. These two jobs run them, scoped to the upload
+  # path: pkg/aws/s3 and pkg/pipeline here, and cmd/cargoship/cmd, the package
+  # whose upload tests caught #1299, in integration-race-cmd below.
   integration-race:
     name: Integration with Race Detector (emulator)
     runs-on: ubuntu-latest
-    # #1804: cmd/cargoship/cmd alone ran 670-890s under -race on the hosted
-    # runner against the old 15m go test limit.
-    timeout-minutes: 30
+    # About 4 minutes; the two packages' tests take 25 s and 115 s.
+    timeout-minutes: 20
 
     steps:
       - name: Checkout code
@@ -216,15 +221,60 @@ jobs:
       - name: Download dependencies
         run: go mod download
 
-      # #1299: the race job above has no integration tag and the integration job
-      # has no -race, so the emulator suites, the only tests that push concurrent
-      # multipart uploads through the BBR pacer, never ran under the detector,
-      # and a prober race sat on main. Scoped to the upload path to stay short
-      # (about 2 minutes of tests locally). cmd/cargoship/cmd is the package
-      # whose upload tests caught #1299; pkg/aws/s3 and pkg/pipeline alone did
-      # not.
       - name: Run upload-path integration tests with race detector
-        run: go test -tags integration -short -race -timeout 25m ./pkg/aws/s3/ ./pkg/pipeline/ ./cmd/cargoship/cmd/
+        run: go test -tags integration -short -race -timeout 15m ./pkg/aws/s3/ ./pkg/pipeline/
+
+  # #1862: under -race, cmd/cargoship/cmd outgrew go test's 25m limit (1501 s
+  # at 82408a7a; #1804 had already raised the job from 15m), and at c583c206
+  # the runner killed it 23 minutes in. Its in-process emulator kept every
+  # test's objects to the end, past the runner's memory: 18 GB peak RSS for the
+  # package locally. Its tests now drop their buckets (dropBucketAtCleanup), and
+  # it runs in shards, one runner each, split by scripts/ci/race-shards.sh. A
+  # test's shard is a hash of its name, so a new test lands in one without being
+  # listed. The shard count is the number of matrix entries
+  # (strategy.job-total), and each job runs shard job-index + 1, so the shards
+  # always cover 1 to N. Before it runs, each shard checks that the N shards'
+  # -run patterns, as go test matches them, select every test of the package
+  # exactly once. When a shard grows past about 15 minutes, add an entry.
+  integration-race-cmd:
+    name: Integration with Race Detector (emulator, cmd ${{ matrix.shard }} of ${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false # a race in one shard doesn't hide the others' results
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check that the shards run every test
+        env:
+          LABEL: ${{ matrix.shard }}
+          INDEX: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          if [ "$LABEL" != "$((INDEX + 1))" ]; then
+            echo "::error::matrix entry $((INDEX + 1)) is labelled shard $LABEL: list the shards as 1 to $SHARDS, in order"
+            exit 1
+          fi
+          bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -race
+
+      - name: Run cmd/cargoship/cmd's integration tests with race detector (one shard)
+        env:
+          INDEX: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+        run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -race -timeout 20m
 
   fuzz:
     name: Fuzz (short burst)

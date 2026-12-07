@@ -91,6 +91,7 @@ func TestAccessCheck_ChecksEveryURL(t *testing.T) {
 	other := e.bucket + "-other"
 	_, err := e.s3.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String(other)})
 	require.NoError(t, err)
+	dropBucketAtCleanup(t, e.s3, other)
 	first, second := "s3://"+e.bucket+"/p", "s3://"+other+"/q"
 
 	// run returns stdout alone, so the JSON can be decoded.

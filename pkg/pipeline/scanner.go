@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -154,7 +155,7 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 		}
 	}
 
-	return &ScannerStage{
+	s := &ScannerStage{
 		config:            config,
 		output:            output,
 		strategy:          strategy,
@@ -165,7 +166,24 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 			Name: "scanner",
 		},
 		pipeline: pipeline, // Store reference for manifest tracking
-	}, nil
+	}
+	if compressedChunker != nil {
+		compressedChunker.SetOpener(s.openSample) // #1755
+	}
+	return s, nil
+}
+
+// openSample opens file for the compressed-aware chunker's estimate (#1755),
+// as the archiver opens it: below the source root, following no link,
+// refusing a FIFO, and only if it is the file the scan found. The estimator
+// opened the path by name, so a link swapped in since the scan had its
+// target sampled, and a FIFO held the scan.
+func (s *ScannerStage) openSample(file chunking.File) (io.ReadCloser, error) {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // Name returns the stage name
@@ -695,8 +713,13 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 		}
 		// #1239: entries were found and every one was skipped, so the upload would
 		// store nothing. A failed scan writes no final manifest (#999). An empty
-		// tree is not an error.
-		if err == nil && emitted == 0 && symlinks+nonRegular > 0 {
+		// tree is not an error. #1818 review round 3: a full walk only. A walk
+		// of IncludeOnlyFiles sees only the change set, so a skipped entry
+		// there says nothing of the tree's other, regular files, and the
+		// refusal said the tree "holds no regular files" when it did. The
+		// incremental scan leaves entries that aren't regular files out of the
+		// set (IncrementalScanner.NotRegular).
+		if err == nil && emitted == 0 && symlinks+nonRegular > 0 && s.includeSet == nil {
 			err = &manifest.NothingToUploadError{Root: rootPath, Symlinks: symlinks, NonRegular: nonRegular, RootTarget: rootTarget}
 		}
 
@@ -926,6 +949,15 @@ func (s *ScannerStage) enrichWithMagika(ctx context.Context, files []chunking.Fi
 			// Skip Magika for obvious types (60-70% of files typically)
 			continue
 		}
+		// #1755: magika opens each path it is given itself, by path. A file
+		// the archiver's open refuses (a link or a FIFO swapped in since the
+		// scan, or another file renamed over it) isn't handed to it: a FIFO
+		// held the run until magika's timeout, and magika said the other
+		// file's type. A swap after this check and before magika's own open
+		// isn't caught; magika reports only a content type, never the bytes.
+		if !s.stillScanned(file) {
+			continue
+		}
 		needsDetection = append(needsDetection, file)
 	}
 
@@ -977,6 +1009,59 @@ func (s *ScannerStage) enrichWithMagika(ctx context.Context, files []chunking.Fi
 	return files
 }
 
+// sourceRoot is the directory the archiver confines its reads to
+// (openContainedSourceFile): the upload's source path.
+func (s *ScannerStage) sourceRoot() string {
+	switch {
+	case s.pipeline != nil && s.pipeline.config != nil:
+		return s.pipeline.config.SourcePath
+	case s.config != nil:
+		return s.config.RootPath
+	}
+	return ""
+}
+
+// sourceMounts is the run's record of its SMB mounts, which a source file's
+// identity is read on (openSource).
+func (s *ScannerStage) sourceMounts() *smbMounts {
+	if s.config == nil {
+		return nil
+	}
+	return s.config.mounts
+}
+
+// stillScanned reports whether file opens as the archiver would open it now
+// (#1755): below the source root, following no link, a regular file, and the
+// file the scan found.
+func (s *ScannerStage) stillScanned(file chunking.File) bool {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
+}
+
+// addToDedupIndex adds file to idx (#1755), read as the archiver reads it:
+// below the source root, following no link and refusing a FIFO, and only if it
+// is the file the scan found. By path, a link swapped in since the scan had its
+// target hashed, so a file outside the tree, or an excluded one, could be
+// recorded as a duplicate of a file in it: an oracle for its content. And a
+// FIFO hung the scan. info is the opened file's, for the duplicate's mode.
+func (s *ScannerStage) addToDedupIndex(idx *manifest.FileDeduplicationIndex, file chunking.File) (
+	isDuplicate bool, location *manifest.FileLocation, info os.FileInfo, err error) {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return false, nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if info, err = f.Stat(); err != nil {
+		return false, nil, nil, fmt.Errorf("stat %s: %w", file.Path, err)
+	}
+	isDuplicate, location, err = idx.AddOpenedFile(f, file.Path, -1, -1, "")
+	return isDuplicate, location, info, err
+}
+
 // Error returns any error that occurred during scanning
 func (s *ScannerStage) Error() error {
 	s.mu.RLock()
@@ -1005,7 +1090,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 	for _, file := range files {
 		// Check if file with this content hash already exists
 		// Use placeholder location since we don't know actual location yet
-		isDuplicate, location, err := dedupIndex.AddFile(file.Path, -1, -1, "")
+		isDuplicate, location, info, err := s.addToDedupIndex(dedupIndex, file)
 
 		if err != nil {
 			// Error computing hash - treat as unique and upload anyway
@@ -1034,13 +1119,10 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 				}
 				// #1431: the duplicate's own mode. It has no tar member, so
 				// restore gave it the original's: a 0600 duplicate of a 0644
-				// file restored 0644. Without one, restore still does (#1510).
-				if fi, serr := os.Stat(file.Path); serr == nil {
-					mode := manifest.UnixModeBits(fi.Mode())
-					entry.Mode = &mode
-				} else {
-					fmt.Fprintf(os.Stderr, "⚠️  Can't read the mode of duplicate %s: %v (it restores with its original's mode)\n", file.Path, serr)
-				}
+				// file restored 0644. #1755: from the file hashed, not a stat
+				// by path.
+				mode := manifest.UnixModeBits(info.Mode())
+				entry.Mode = &mode
 				manifestBuilder.AddFile(entry)
 			}
 

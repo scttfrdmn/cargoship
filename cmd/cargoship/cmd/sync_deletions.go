@@ -28,23 +28,25 @@ type deletionOnlyVersion struct {
 // only change was deletions used to record nothing, so restoring "latest"
 // brought the deleted files back until something else changed. The pipeline
 // can't write this version: to its scanner an empty include list means "upload
-// everything", so the manifest is written directly.
-func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletionOnlyVersion) (*manifest.Manifest, error) {
+// everything", so the manifest is written directly. It returns the manifest
+// object stored, as S3 reported it, too (#1830).
+func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletionOnlyVersion) (*manifest.Manifest,
+	*manifest.ObjectStamp, error) {
 	if v.previousUploadID == "" {
-		return nil, fmt.Errorf("record deletions: there is no previous version to delete from")
+		return nil, nil, fmt.Errorf("record deletions: there is no previous version to delete from")
 	}
 	id, err := manifest.NewUploadID(time.Now())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// #1436: an ID already in use is refused, before and as the manifest is written.
 	if err := manifest.RefuseUsedUploadID(ctx, client, v.bucket, v.prefix, id); err != nil {
-		return nil, fmt.Errorf("record deletions: %w", err)
+		return nil, nil, fmt.Errorf("record deletions: %w", err)
 	}
 	// #1803 review round 2: the root recorded as the pipeline records it.
 	b, err := manifest.NewBuilder(id, recordedRoot(v.sourcePath), v.bucket, v.prefix, v.region)
 	if err != nil {
-		return nil, fmt.Errorf("record deletions: %w", err)
+		return nil, nil, fmt.Errorf("record deletions: %w", err)
 	}
 	b.SetSyncInfo(manifest.SyncTypeIncremental, v.previousUploadID)
 	b.SetDeletedPaths(v.deleted)
@@ -59,8 +61,13 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	if v.enc.encryptManifest {
 		m.Encryption.ManifestKMSKeyID = v.enc.kmsKeyID
 	}
-	if err := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true, manifest.CreateOnly()); err != nil {
-		return nil, fmt.Errorf("record deletions: %w", err)
+	var sent manifest.SentObject
+	if err := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true, manifest.CreateOnly(),
+		manifest.RecordSent(&sent)); err != nil {
+		return nil, nil, fmt.Errorf("record deletions: %w", err)
 	}
-	return m, nil
+	if stamp, ok := sent.Stamp(); ok {
+		return m, &stamp, nil
+	}
+	return m, nil, nil
 }

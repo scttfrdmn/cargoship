@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -51,7 +52,57 @@ func newUploadEmulator(t *testing.T) *uploadEmulator {
 	}
 	_, err := e.s3.CreateBucket(context.Background(), &s3.CreateBucketInput{Bucket: aws.String(e.bucket)})
 	require.NoError(t, err)
+	dropBucketAtCleanup(t, e.s3, e.bucket)
 	return e
+}
+
+// dropBucketAtCleanup deletes an emulator bucket and everything in it when the
+// test that made it ends (#1862). The package's tests share one in-process
+// emulator, which keeps every object it stores in memory until the package's
+// run ends. Under -race, the buckets of the package's tests outgrew the CI
+// runner's memory, and the runner killed the run. It is best-effort: what it
+// can't delete, such as an object under a compliance-mode lock, stays, and is
+// logged.
+func dropBucketAtCleanup(t *testing.T, client *s3.Client, bucket string) {
+	t.Helper()
+	t.Cleanup(func() { dropBucket(t, client, bucket) })
+}
+
+// dropBucket deletes bucket, after every version and delete marker in it.
+func dropBucket(t *testing.T, client *s3.Client, bucket string) {
+	ctx := context.Background()
+	b := aws.String(bucket)
+	pages := s3.NewListObjectVersionsPaginator(client, &s3.ListObjectVersionsInput{Bucket: b})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			t.Logf("drop bucket %s: list its objects: %v", bucket, err)
+			return
+		}
+		ids := make([]s3types.ObjectIdentifier, 0, len(page.Versions)+len(page.DeleteMarkers))
+		for _, v := range page.Versions {
+			ids = append(ids, s3types.ObjectIdentifier{Key: v.Key, VersionId: v.VersionId})
+		}
+		for _, m := range page.DeleteMarkers {
+			ids = append(ids, s3types.ObjectIdentifier{Key: m.Key, VersionId: m.VersionId})
+		}
+		for len(ids) > 0 {
+			n := min(len(ids), 1000) // DeleteObjects takes at most 1,000 keys
+			out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: b, BypassGovernanceRetention: aws.Bool(true),
+				Delete: &s3types.Delete{Objects: ids[:n], Quiet: aws.Bool(true)}})
+			if err != nil {
+				t.Logf("drop bucket %s: delete its objects: %v", bucket, err)
+				return
+			}
+			for _, f := range out.Errors {
+				t.Logf("drop bucket %s: delete %s: %s", bucket, aws.ToString(f.Key), aws.ToString(f.Message))
+			}
+			ids = ids[n:]
+		}
+	}
+	if _, err := client.DeleteBucket(ctx, &s3.DeleteBucketInput{Bucket: b}); err != nil {
+		t.Logf("drop bucket %s: %v", bucket, err)
+	}
 }
 
 // newKey creates an emulator KMS key and returns its ARN.
