@@ -294,6 +294,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if len(config.DeletedPaths) > 0 {
 				builder.SetDeletedPaths(config.DeletedPaths)
 			}
+			// #1757: so prune knows whether the dataset drops deleted files.
+			if config.TrackDeletes != nil {
+				builder.SetTrackDeletes(*config.TrackDeletes)
+			}
 
 			// #521: dataset-versioning identity. An explicit DatasetID (threaded
 			// from sync, inherited from the predecessor) is used as-is; otherwise
@@ -492,6 +496,13 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 	// Don't use direct upload if no files
 	if fileCount == 0 {
 		return false
+	}
+
+	// #1798 review round 1: an incremental keeps the transfer mode of the
+	// version it builds on, whatever the thresholds say of the tree now. A
+	// negative file limit is RequireChunkedUpload's or DisableAutoDirectUpload's.
+	if p.config.directKept && !p.config.EncryptManifest && p.config.DirectUploadMaxFiles >= 0 {
+		return true
 	}
 
 	// Calculate average file size in MB
@@ -1054,6 +1065,10 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount)
 		if job.Error == nil {
 			// #1438: the resume state's completed counts, of stored chunks only.
+			// #1820: in the scan's bytes, as the state's TotalBytes is, not the
+			// bytes archived: a resume budgets TotalBytes - CompletedBytes as
+			// what is left to upload, and a file that grew after the scan would
+			// take that below what the chunks not stored hold.
 			p.progress.progress.StoredFiles += int64(job.Chunk.FileCount)
 			p.progress.progress.StoredBytes += job.Chunk.TotalSize
 		}

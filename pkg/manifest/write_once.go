@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -18,13 +19,41 @@ import (
 // (#1436).
 var ErrManifestExists = errors.New("an object already exists at the manifest's key")
 
+// ErrManifestChanged is the error UploadToS3 and UploadToS3WithEncryption
+// return, wrapped, when an IfUnchanged write finds the manifest changed since
+// it was read: another writer stored a manifest at its key, or deleted it
+// (#1791). Nothing this write sent is stored.
+var ErrManifestChanged = errors.New("the manifest changed since it was read")
+
 // WriteOption changes how UploadToS3 and UploadToS3WithEncryption store a
 // manifest.
 type WriteOption func(*writeOptions)
 
 type writeOptions struct {
 	createOnly bool
+	unchanged  *ManifestSource
 	sent       *SentObject
+}
+
+// IfUnchanged stores the manifest only if the object at its key is the one
+// src, a read with DownloadOptions.ETag, found, with an S3 conditional write,
+// so a rewrite can't replace a manifest another writer stored since the read
+// (#1791). Two balances of one upload each stored their manifest, and the
+// last one's left the other's new chunks named by nothing.
+//
+//   - When src read the key the write stores, it sends If-Match: src.ETag.
+//   - When the read tried that key first and found nothing there (a manifest
+//     an earlier release stored at another key), it sends If-None-Match: *.
+//   - Otherwise there's nothing to match, and the write is a plain one: src
+//     read another bucket, or has no ETag.
+//
+// A write that finds the object changed, or gone, fails with
+// ErrManifestChanged, unless the object there is byte for byte the one this
+// write sent: an attempt whose response was lost stored it (#1515). As with
+// CreateOnly, a store that doesn't implement conditional writes
+// (NotImplemented) gets a plain write.
+func IfUnchanged(src ManifestSource) WriteOption {
+	return func(o *writeOptions) { o.unchanged = &src }
 }
 
 // CreateOnly stores the manifest only if no object exists at its key, with an
@@ -105,10 +134,35 @@ func (s *SentObject) Stored(ctx context.Context, client ObjectGetter) (bool, err
 	return ours, err
 }
 
+// unchangedCondition sets cond's precondition for an IfUnchanged(src) write
+// (see IfUnchanged). order is the keys a read of the manifest tries, in turn
+// (manifestReadOrder). It reports false when there's no condition to set. An
+// order that differs from the reader's can only make it send If-None-Match to
+// a key that holds an object, which fails the write: nothing is lost.
+func unchangedCondition(cond *s3.PutObjectInput, src ManifestSource, order []string) bool {
+	key := aws.ToString(cond.Key)
+	if src.Bucket != aws.ToString(cond.Bucket) {
+		return false
+	}
+	if src.Key == key {
+		if src.ETag == "" {
+			return false
+		}
+		cond.IfMatch = aws.String(src.ETag)
+		return true
+	}
+	if i, j := slices.Index(order, key), slices.Index(order, src.Key); i >= 0 && j > i {
+		cond.IfNoneMatch = aws.String("*")
+		return true
+	}
+	return false
+}
+
 // putManifestObject stores a manifest object, body, as opts say. in.Body reads
-// body. A write recorded with RecordSent records the stored object's ETag
-// once it succeeds (#1830).
-func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, opts []WriteOption) error {
+// body. order is the keys a read of the manifest tries, in turn
+// (manifestReadOrder), for IfUnchanged. A write recorded with RecordSent
+// records the stored object's ETag once it succeeds (#1830).
+func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, order []string, opts []WriteOption) error {
 	var o writeOptions
 	for _, opt := range opts {
 		opt(&o)
@@ -116,7 +170,7 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 	if o.sent != nil {
 		*o.sent = SentObject{Bucket: aws.ToString(in.Bucket), Key: aws.ToString(in.Key), Body: body}
 	}
-	etag, err := putManifestBody(ctx, client, in, body, o)
+	etag, err := putManifestBody(ctx, client, in, body, order, o)
 	if err == nil && o.sent != nil {
 		o.sent.ETag = etag
 	}
@@ -125,16 +179,20 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 
 // putManifestBody is putManifestObject's write. It returns the ETag of the
 // object stored.
-func putManifestBody(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, o writeOptions) (string, error) {
-	if !o.createOnly {
+func putManifestBody(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, order []string,
+	o writeOptions) (string, error) {
+	cond := *in
+	switch {
+	case o.createOnly:
+		cond.IfNoneMatch = aws.String("*")
+	case o.unchanged != nil && unchangedCondition(&cond, *o.unchanged, order):
+	default:
 		out, err := client.PutObject(ctx, in)
 		if err != nil {
 			return "", err
 		}
 		return aws.ToString(out.ETag), nil
 	}
-	cond := *in
-	cond.IfNoneMatch = aws.String("*")
 	out, err := client.PutObject(ctx, &cond)
 	if err == nil {
 		return aws.ToString(out.ETag), nil
@@ -142,6 +200,9 @@ func putManifestBody(ctx context.Context, client *s3.Client, in *s3.PutObjectInp
 	var apiErr smithy.APIError
 	if !errors.As(err, &apiErr) {
 		return "", err
+	}
+	if !o.createOnly {
+		return unchangedWriteFailed(ctx, client, in, body, err, apiErr.ErrorCode())
 	}
 	switch apiErr.ErrorCode() {
 	case "PreconditionFailed", "ConditionalRequestConflict":
@@ -173,6 +234,55 @@ func putManifestBody(ctx context.Context, client *s3.Client, in *s3.PutObjectInp
 		out, err := client.PutObject(ctx, in)
 		if err != nil {
 			return "", err
+		}
+		return aws.ToString(out.ETag), nil
+	}
+	return "", err
+}
+
+// unchangedWriteFailed is the error of an IfUnchanged write of body, in, that
+// S3 answered with err, whose code is code (#1791).
+//
+//   - 412 PreconditionFailed: the object at the key isn't the one read, so
+//     it is read back. If it is body, an earlier attempt of this write stored
+//     it, and the write succeeded. Otherwise another writer stored it, and
+//     the write fails with ErrManifestChanged. An attempt still in flight
+//     can't be stored after this: its precondition fails too.
+//   - 404 NoSuchKey, to If-Match: the manifest was deleted. That fails with
+//     ErrManifestChanged too.
+//   - NotImplemented: a plain write, as CreateOnly's.
+//
+// Anything else is err, as is a 412 whose read-back fails: whether an earlier
+// attempt stored body isn't known. So is 409 ConditionalRequestConflict,
+// another conditional write in progress, which may be this write's own. It
+// returns the ETag of the object stored when the write succeeded (#1830).
+func unchangedWriteFailed(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, err error,
+	code string) (string, error) {
+	where := "s3://" + aws.ToString(in.Bucket) + "/" + aws.ToString(in.Key)
+	switch code {
+	case "PreconditionFailed":
+		ours, etag, rerr := storedBody(ctx, client, in, body)
+		if rerr != nil {
+			return "", fmt.Errorf("%s changed since it was read, or this write stored it (couldn't read it back to tell: %v): %w",
+				where, rerr, err)
+		}
+		if ours {
+			return etag, nil
+		}
+		return "", fmt.Errorf("%w: %s: %w", ErrManifestChanged, where, err)
+	case "NoSuchKey":
+		return "", fmt.Errorf("%w: %s was deleted: %w", ErrManifestChanged, where, err)
+	case "NotImplemented":
+		s, ok := in.Body.(io.Seeker)
+		if !ok {
+			return "", err // the first attempt read the body; a retry would store it empty
+		}
+		if _, serr := s.Seek(0, io.SeekStart); serr != nil {
+			return "", fmt.Errorf("rewind manifest body: %w", serr)
+		}
+		out, perr := client.PutObject(ctx, in)
+		if perr != nil {
+			return "", perr
 		}
 		return aws.ToString(out.ETag), nil
 	}

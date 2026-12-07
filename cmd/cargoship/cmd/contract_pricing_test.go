@@ -26,6 +26,11 @@ import (
 // edpConfig is a config file with a 10% EDP.
 const edpConfig = "cost_control:\n  pricing:\n    discounts:\n      - name: EDP\n        percent: 10\n"
 
+// offlineConfig is a config file in us-east-1 with the AWS Price List off:
+// a command that reads a store of records no accrual entry stands for asks
+// it nothing, even with credentials a real-AWS run would give it.
+const offlineConfig = "aws:\n  region: us-east-1\ncost_control:\n  pricing:\n    use_aws_pricing_api: false\n"
+
 // TestContractPricing_ReachesEveryCostManager: the budget gate's manager, the
 // spend readers' and `cost estimate`'s all price net of the file's discount.
 // Each was built from DefaultAWSConfig alone, so the discount reached none.
@@ -153,7 +158,7 @@ func seedDiscountedStore(t *testing.T) {
 // and savings, and no longer takes the savings off the net a second time
 // ("Effective Cost: $6" for an $8 net, $10 list record).
 func TestCostProject_ListNet(t *testing.T) {
-	unparseableConfigHome(t, "aws:\n  region: us-east-1\n")
+	unparseableConfigHome(t, offlineConfig)
 	seedDiscountedStore(t)
 
 	text, err := runRootOut(t, "cost", "project", "p1")
@@ -184,7 +189,7 @@ func TestCostProject_ListNet(t *testing.T) {
 // TestCostProjects_ListNet: `cost projects` gives each project's list, net and
 // savings, and the total across them.
 func TestCostProjects_ListNet(t *testing.T) {
-	unparseableConfigHome(t, "aws:\n  region: us-east-1\n")
+	unparseableConfigHome(t, offlineConfig)
 	seedDiscountedStore(t)
 
 	out, err := runRootOut(t, "cost", "projects", "--json")
@@ -210,7 +215,7 @@ func TestCostProjects_ListNet(t *testing.T) {
 // TestCostReport_ListNet: `cost report` gives the period's list, net and
 // savings, in total and per line.
 func TestCostReport_ListNet(t *testing.T) {
-	unparseableConfigHome(t, "aws:\n  region: us-east-1\n")
+	unparseableConfigHome(t, offlineConfig)
 	seedDiscountedStore(t)
 
 	out, err := runRootOut(t, "cost", "report", "--period", "month", "--json")
@@ -237,7 +242,7 @@ func TestCostReport_ListNet(t *testing.T) {
 // TestBudgetStatus_ListNet: `budget status` gives the spend it enforces, net,
 // with the list and savings.
 func TestBudgetStatus_ListNet(t *testing.T) {
-	unparseableConfigHome(t, "aws:\n  region: us-east-1\n")
+	unparseableConfigHome(t, offlineConfig)
 	seedDiscountedStore(t)
 
 	text, err := runRootOut(t, "budget", "status", "p1")

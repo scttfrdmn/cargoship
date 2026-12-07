@@ -23,6 +23,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // syncRunParams carries the inputs for one headless incremental sync cycle (#604).
@@ -76,6 +77,10 @@ type syncRunParams struct {
 	// version records it as source_link, as sync does (#1359).
 	sourceLink string
 
+	// chunkFlags are the chunk-only flags set on ghostship run's command line;
+	// any packs each cycle into chunks (#1647, syncPipelineParams.chunkFlags).
+	chunkFlags []string
+
 	// P1: local manifest cache. A write-only identity cannot GET its own previous
 	// manifest, so without this the delta is always computed against nil and every
 	// cycle re-uploads the whole source. nil disables the cache entirely.
@@ -111,6 +116,11 @@ type syncRunResult struct {
 	// or that the record of that count couldn't be used (#1639 review). Empty
 	// otherwise.
 	ScanWarning string
+	// ModeNote says that the cycle's chunk-only flags don't apply to it: it
+	// is an incremental of a dataset whose versions are direct objects, and
+	// keeps that until the dataset's next full version (#1798 review round
+	// 1). Empty otherwise.
+	ModeNote string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -321,8 +331,15 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		datasetID, versionOrdinal = id, ord
 	}
 
-	pc := newSyncPipelineConfig(ghostshipPipelineParams(p, includeFiles, syncType,
-		previousUploadID, delta.Deleted, datasetID, versionOrdinal))
+	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
+	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
+	// The run said what the chunk-only flags do before any cycle; a cycle on a
+	// direct dataset says how its version differs (#1798 review rounds 1, 2).
+	var modeNote string
+	if pp.parentMode == resume.TransferModeDirect {
+		modeNote = strings.TrimSpace(strings.TrimPrefix(syncModeNotice(p.chunkFlags, pp.parentMode, p.enc.encryptManifest, ""), "📦 "))
+	}
+	pc := newSyncPipelineConfig(pp)
 	pc.S3Client = writeClient // #1506
 	pc.MagikaConfig = magikaConfigFromViper()
 
@@ -345,12 +362,19 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)
 	}
+	// #1773: as `cargoship sync` saves it, so a `cargoship resume` of an
+	// interrupted cycle compares the version it builds on with how the cycle
+	// found it. What couldn't be saved or removed goes to the heartbeat.
+	var snapNote strings.Builder
+	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent)
 	result, err := pipe.Run(ctx, p.sourcePath)
+	dropSnapshot()
+	parentWarning = joinWarnings(parentWarning, strings.TrimSpace(strings.TrimPrefix(snapNote.String(), "⚠️  ")))
 	if err != nil {
 		return nil, fmt.Errorf("sync run: %w", err)
 	}
 	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
-		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
+		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote}
 	if !result.Success {
 		// Do NOT cache a partial upload. Its manifest would list files as stored that
 		// never landed, and the next delta would skip them forever — the one failure mode
@@ -1993,6 +2017,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		shardCount:       p.shardCount,
 		shardStrategy:    p.shardStrategy,
 		compressionLevel: p.compressionLevel,
+		chunkFlags:       p.chunkFlags, // #1647
 		sourcePath:       p.sourcePath,
 		sourceLink:       p.sourceLink, // #1359: the followed watch path
 		includeFiles:     includeFiles,
@@ -2014,5 +2039,6 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		s3Client:         p.s3Client,
 		enc:              p.enc, // #990
 		ghostship:        true,  // #1625 review round 3
+		trackDeletes:     p.trackDeletes,
 	}
 }

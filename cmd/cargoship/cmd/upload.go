@@ -340,7 +340,9 @@ Examples:
 			// #1461: these shape chunks, and direct mode makes none, so automatic
 			// direct mode dropped them without a word. Setting one now packs the
 			// tree into chunks; forcing direct mode as well is a contradiction.
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			// #1798 review round 1: --compression-level 0 is the default, so it
+			// isn't one.
+			chunkFlags := chunkFlagsSet(cmd)
 			if len(chunkFlags) > 0 && (directUpload || forceDirectUpload) {
 				return fmt.Errorf("%w: %s %s chunks, and --direct-upload and --force-direct-upload store each file as its own object, in no chunk",
 					ErrUsage, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
@@ -467,6 +469,7 @@ Examples:
 			// #1439: before the shard count is chosen, which a resume keeps.
 			var resumeUploadID string
 			var resumeMode string           // #1282: the interrupted upload's transfer mode
+			var parentMode string           // #1798 review round 2: --incremental's dataset's transfer mode
 			var resumed *resume.UploadState // #1625: the state of the upload this run resumes
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
@@ -810,9 +813,8 @@ Examples:
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
-				plan, err := planIncrementalFrom(ctx, prevLoaded, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
-					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				}, func(lctx context.Context, prev *manifest.Manifest) error {
+				fetch := guarded.fetcherFor(prevLoaded)
+				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, func(lctx context.Context, prev *manifest.Manifest) error {
 					if err := located(lctx, prev); err != nil {
 						return err
 					}
@@ -821,8 +823,27 @@ Examples:
 				if err != nil {
 					return err
 				}
+				// #1805 review round 2: files skipped on the word of the versions
+				// before --prev-manifest's are skipped only once that chain is
+				// judged and their data objects are found, before any "No
+				// changes" exit too. Otherwise the plan compares with its own
+				// files, and the judgment below refuses a chain a read refuses.
+				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
+					func(cctx context.Context, p *incrementalPlan) error {
+						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
+							return err
+						}
+						return chainSkipsStored(cctx, s3Client, bucket, prefix, p)
+					}); err != nil {
+					return err
+				}
 				includeOnlyFiles = plan.files
 				prevUploadID, prevLocal = plan.prevUploadID, plan.prev
+				// #1798 review round 2: the new version keeps the transfer mode
+				// of the dataset it builds on, as sync's incrementals do.
+				parentMode = incrementalParentMode(ctx, plan.prev, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
+				})
 
 				if !quiet {
 					stats := plan.stats
@@ -1013,7 +1034,26 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-			case len(chunkFlags) > 0 && !forceDirectUpload && !directUpload:
+			case forceDirectUpload || directUpload:
+			case parentMode == resume.TransferModeChunked:
+				// #1798 review round 2: an incremental keeps the transfer mode of
+				// the dataset it builds on, so a dataset's mode changes only at a
+				// full version, as sync's do. It chose afresh from the tree, so a
+				// version of a direct dataset with a chunk-only flag, or after the
+				// tree crossed a direct-mode threshold, mixed the dataset, and
+				// prune refuses to compact a mixed chain.
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			case parentMode == resume.TransferModeDirect:
+				pipeline.KeepDirectUpload(pipelineConfig)
+				if !quiet {
+					switch {
+					case encryptManifest:
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), encryptManifestModeNotice(" (upload without --incremental)"))
+					case len(chunkFlags) > 0:
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, " (upload without --incremental)"))
+					}
+				}
+			case len(chunkFlags) > 0:
 				// #1461: a chunk-only flag was set, so pack the tree into chunks
 				// rather than drop the flag in automatic direct mode.
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
@@ -1605,6 +1645,13 @@ type incrementalPlan struct {
 	datasetID      string
 	versionOrdinal int // after prev's; versionFromHead numbers it after HEAD
 	stats          pipeline.IncrementalStats
+	// effective is the merged chain the tree was compared with (#1723), nil
+	// when it was compared with prev's own files, and fromChain the entries
+	// of the files it found unchanged that prev's own files don't hold: the
+	// files skipped on the word of the versions before prev (#1805 review
+	// round 2).
+	effective *manifest.Manifest
+	fromChain []manifest.FileEntry
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -1619,7 +1666,7 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 	if err != nil {
 		return nil, err
 	}
-	return planIncrementalFrom(ctx, prev, absPath, fetch, located)
+	return planIncrementalFrom(ctx, io.Discard, prev, absPath, fetch, located)
 }
 
 // refuseMixedRoot refuses `upload --incremental` of the directory absPath
@@ -1658,30 +1705,120 @@ func loadPrevManifest(path string) (*manifest.Manifest, error) {
 	return prev, nil
 }
 
+// incrementalParentMode is the transfer mode of the dataset an `upload
+// --incremental` builds on (#1798 review round 2): prev's (parentTransferMode),
+// or, when prev stores neither, as a version of deletions only, that of its
+// chain merged, which fetch reads. It is "" when that can't be read either,
+// and the upload then chooses from the tree, as before.
+func incrementalParentMode(ctx context.Context, prev *manifest.Manifest, fetch manifest.ChainFetcher) string {
+	if mode := parentTransferMode(prev); mode != "" || prev == nil {
+		return mode
+	}
+	effective, err := manifest.ResolveEffective(ctx, prev, fetch)
+	if err != nil {
+		return ""
+	}
+	return parentTransferMode(effective)
+}
+
 // planIncrementalFrom is planIncremental with --prev-manifest already read,
 // so a resume checks the same manifest the plan diffs against (#1623 review).
-func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher,
-	located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
+//
+// #1723: the tree is compared with the files of prev's whole chain, merged as
+// restore merges them (pipeline.NewChainIncrementalScanner), with fetch
+// reading the versions before prev. An incremental version records only what
+// changed in it, so against prev's own files a file unchanged since an earlier
+// version was taken for a new one and uploaded again. When fetch can't read
+// the chain, the tree is compared with prev's own files, with a warning on w:
+// that uploads more than the change set, and loses nothing. The version
+// judgment after the plan refuses a chain that can't be read, once the scan
+// finds changes. A file skipped on the word of a version before prev is
+// skipped only once trustChainPlan checks that version (#1805 review round
+// 2).
+func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
+	fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
 		return nil, err
 	}
+	sc, err := pipeline.NewChainIncrementalScanner(ctx, prev, fetch, "")
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("read the versions upload %s builds on: %w", prev.UploadID, cerr)
+		}
+		_, _ = fmt.Fprintf(w, "⚠️  %v. Comparing with the files upload %s itself records instead, so a file unchanged since "+
+			"an earlier version is uploaded again\n", err, prev.UploadID)
+		return planOwnFiles(ctx, prev, absPath, fetch)
+	}
+	return planWith(ctx, sc, prev, absPath, fetch, true)
+}
+
+// planOwnFiles is planIncrementalFrom comparing the tree with prev's own
+// files, as before #1723.
+func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
 	sc, err := pipeline.NewIncrementalScanner(prev, "")
 	if err != nil {
 		return nil, fmt.Errorf("create incremental scanner: %w", err)
 	}
+	return planWith(ctx, sc, prev, absPath, fetch, false)
+}
+
+// planWith is the plan of an upload built on prev, with sc comparing the tree
+// at absPath; chained says sc compares with prev's merged chain.
+func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manifest.Manifest, absPath string,
+	fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
 	files, err := sc.FilterFiles(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("incremental scan of %s failed, so the change set is incomplete; nothing was uploaded: %w", absPath, err)
 	}
 	datasetID, ordinal := manifest.NextVersion(ctx, prev, fetch)
-	return &incrementalPlan{
+	plan := &incrementalPlan{
 		files:          files,
 		prev:           prev,
 		prevUploadID:   prev.UploadID,
 		datasetID:      datasetID,
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
-	}, nil
+	}
+	if chained {
+		plan.effective = sc.Previous()
+		own := make(map[string]bool, len(prev.Files))
+		for _, f := range prev.Files {
+			own[f.Path+"\x00"+f.S3Key] = true
+		}
+		for _, f := range sc.Skipped() {
+			if !own[f.Path+"\x00"+f.S3Key] {
+				plan.fromChain = append(plan.fromChain, f)
+			}
+		}
+	}
+	return plan, nil
+}
+
+// trustChainPlan returns plan when it skipped no file on the word of the
+// versions before prev, or when confirm finds those versions as a read needs
+// them (#1805 review round 2). Otherwise it returns the plan against prev's
+// own files, with a warning on w: it uploads those files again, as before
+// #1723, and loses nothing. #1746's check covers prev's own data objects
+// only, and the chain was judged only once the scan found changes, so a file
+// whose object an interrupted delete removed was recorded as unchanged, and a
+// run with no changes exited 0 on a chain a restore refuses. A cancelled ctx
+// is returned, not taken for a failed check.
+func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, absPath string, fetch manifest.ChainFetcher,
+	confirm func(context.Context, *incrementalPlan) error) (*incrementalPlan, error) {
+	if len(plan.fromChain) == 0 {
+		return plan, nil
+	}
+	err := confirm(ctx, plan)
+	if err == nil {
+		return plan, nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, fmt.Errorf("check the versions upload %s builds on: %w", plan.prevUploadID, cerr)
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) are unchanged since a version before upload %s, and %v. Comparing with the "+
+		"files upload %s itself records instead, so they are uploaded again\n", len(plan.fromChain), plan.prevUploadID, err,
+		plan.prevUploadID)
+	return planOwnFiles(ctx, plan.prev, absPath, fetch)
 }
 
 // versionFromHead returns the dataset and version number of the version plan

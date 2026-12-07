@@ -151,7 +151,7 @@ func TestDirectStoreFile_SkippedFileReportsItsStoredClass(t *testing.T) {
 			return types.StorageClassDeepArchive
 		},
 	}}
-	got, err := stage.storeFile(context.Background(), chunking.File{Path: "/src/a", Size: 3}, types.StorageClassStandard)
+	got, _, err := stage.storeFile(context.Background(), chunking.File{Path: "/src/a", Size: 3}, types.StorageClassStandard)
 	require.NoError(t, err)
 	assert.Equal(t, types.StorageClassDeepArchive, got)
 }
