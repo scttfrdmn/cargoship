@@ -218,7 +218,7 @@ Examples:
 			// don't share one root, by the files selected (#1735 review), not
 			// by whether a selector was given: --pattern '*' selects them all.
 			// A selection under the version's root gets the warning above.
-			if sel := manifest.FilesOutsideRoot(m.SourcePath, filesToDownload); sel.Files > 0 && !allowMixed {
+			if sel := manifest.SelectionOutsideRoot(m, filesToDownload); sel.Files > 0 && !allowMixed {
 				return es.mixedRoots.outsideRefusal("download", uploadID, "the files selected", sel,
 					"re-run with --allow-mixed-roots to download them anyway, or select only files under "+sel.SourcePath)
 			}

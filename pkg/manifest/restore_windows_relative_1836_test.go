@@ -21,6 +21,9 @@ var windowsWriterCases = []struct {
 }{
 	{name: `relative .\data`, root: `.\data`, files: []string{`data\top.txt`, `data\sub\y.txt`}},
 	{name: "relative data", root: "data", files: []string{`data\top.txt`, `data\sub\y.txt`}},
+	// #1886 review round 2: a "." root is judged by the whole version, and
+	// one whose paths hold no "/" is a Windows writer's.
+	{name: "relative ., before v0.45.0", root: ".", files: []string{"top.txt", `sub\y.txt`}},
 	{name: `relative data\`, root: `data\`, files: []string{`data\top.txt`, `data\sub\y.txt`}},
 	{name: "absolute, before v0.45.0", root: `C:\data`, files: []string{`C:\data\top.txt`, `C:\data\sub\y.txt`}},
 	{name: "UNC, before v0.45.0", root: `\\srv\share\data`,
@@ -113,15 +116,15 @@ func TestRestorePath_APOSIXWritersBackslashStaysInItsName(t *testing.T) {
 // absolute root's paths were one name on POSIX too.
 func TestDVCRelPath_AWindowsWritersPaths(t *testing.T) {
 	for _, tc := range windowsWriterCases {
-		got, err := dvcRelPath(tc.root, tc.files[1])
+		got, err := dvcRelPath(readingOf(tc.root, entriesOf(tc.files)), tc.files[1])
 		require.NoError(t, err, tc.name)
 		assert.Equal(t, "sub/y.txt", got, tc.name)
 	}
-	got, err := dvcRelPath("", `D:\data\x.txt`)
+	got, err := dvcRelPath(oneFile("", `D:\data\x.txt`), `D:\data\x.txt`)
 	require.NoError(t, err)
 	assert.Equal(t, "data/x.txt", got, "with no root, the path's drive is dropped as restore drops it")
 	if filepath.Separator == '/' {
-		got, err := dvcRelPath("/home/u/data", `/home/u/data/sub/odd\name.txt`)
+		got, err := dvcRelPath(oneFile("/home/u/data", `/home/u/data/sub/odd\name.txt`), `/home/u/data/sub/odd\name.txt`)
 		require.NoError(t, err)
 		assert.Equal(t, `sub/odd\name.txt`, got, "a POSIX writer's name keeps its \\")
 	}
@@ -147,6 +150,6 @@ func TestWindowsFile(t *testing.T) {
 		{"", "/home/u/x.txt", false},
 	}
 	for _, tt := range tests {
-		assert.Equal(t, tt.want, windowsFile(tt.root, tt.p), "%q under %q", tt.p, tt.root)
+		assert.Equal(t, tt.want, oneFile(tt.root, tt.p).windowsFile(tt.p), "%q under %q", tt.p, tt.root)
 	}
 }
