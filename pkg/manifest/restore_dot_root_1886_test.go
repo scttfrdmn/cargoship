@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 
@@ -71,8 +72,10 @@ func TestRestore_ADotRootIsJudgedByTheWholeVersion(t *testing.T) {
 // TestFilesOutsideRoot_ADotRootIsJudgedByTheWholeVersion (#1886 review round
 // 2): the root rule reads a "." version's paths as restore reads them. A
 // POSIX writer's top-level name `..\x` is a name under the root, as restore
-// writes it; a Windows writer's version, whose paths hold no "/", names a
-// file above it.
+// writes it on POSIX; a Windows writer's version, whose paths hold no "/",
+// names a file above it. On Windows `\` is a separator in any path, so
+// there restore reads the POSIX name as above the root too, and so does the
+// rule.
 func TestFilesOutsideRoot_ADotRootIsJudgedByTheWholeVersion(t *testing.T) {
 	stored := func(paths ...string) []FileEntry {
 		var fs []FileEntry
@@ -81,7 +84,11 @@ func TestFilesOutsideRoot_ADotRootIsJudgedByTheWholeVersion(t *testing.T) {
 		}
 		return fs
 	}
-	assert.Zero(t, FilesOutsideRoot(".", stored(`..\x`, "sub/c.txt")).Files, "a POSIX writer's name")
+	posixName := 0 // under the root
+	if runtime.GOOS == "windows" {
+		posixName = 1
+	}
+	assert.Equal(t, posixName, FilesOutsideRoot(".", stored(`..\x`, "sub/c.txt")).Files, "a POSIX writer's name")
 	out := FilesOutsideRoot(".", stored(`..\x`, `sub\c.txt`))
 	assert.Equal(t, 1, out.Files, "a Windows writer's path above the root")
 	assert.Equal(t, `..\x`, out.First)
@@ -89,7 +96,7 @@ func TestFilesOutsideRoot_ADotRootIsJudgedByTheWholeVersion(t *testing.T) {
 	// A selection of the version's files, as download checks, is read by
 	// the whole version, as restore reads it.
 	m := &Manifest{SourcePath: ".", Files: stored(`..\x`, "sub/c.txt")}
-	assert.Zero(t, SelectionOutsideRoot(m, m.Files[:1]).Files, "selected alone, still a POSIX writer's name")
+	assert.Equal(t, posixName, SelectionOutsideRoot(m, m.Files[:1]).Files, "selected alone, still a POSIX writer's name")
 	assert.Equal(t, 1, FilesOutsideRoot(".", m.Files[:1]).Files, "taken alone for a version, a Windows writer's")
 }
 
