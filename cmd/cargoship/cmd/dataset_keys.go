@@ -22,9 +22,9 @@ func normalizedObjectKey(key string) string {
 // compactionSourceKey returns the key of uploadID's compressed manifest, which
 // compaction backs up before rewriting it: the normalized location if it is
 // there, else where a writer before #1012 put it ("/uploads/…" at a bucket root,
-// "<p>//uploads/…" for a prefix typed with a trailing slash). The rewrite of the
-// manifest read there is stored there too, beside the backup (manifest.AtKey,
-// #1858 review round 4).
+// "<p>//uploads/…" for a prefix typed with a trailing slash). The rewrite itself
+// goes to the normalized location (UploadToS3), where readers look first, and
+// the legacy copy is removed (#1858 review round 5).
 func compactionSourceKey(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (string, error) {
 	for _, base := range manifest.UploadsPrefixes(prefix) {
 		key := base + uploadID + "/" + manifest.ManifestFileNameGZ

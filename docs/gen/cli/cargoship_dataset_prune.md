@@ -25,8 +25,10 @@ names what that version stored. When the check fails, the compaction and its
 backup are kept, and the error names the backup to store again if one was
 rewritten. Each way prune deletes nothing and exits 1, saying to run it again.
 
-The compaction is stored where the version's manifest was, with its backup
-beside it. Once its check finds the compaction good, it records that on the
+The compaction is stored at the version's normalized key, with its backup
+beside it, and a manifest of the version that a release before v0.44.0 stored
+under the prefix given with a trailing slash is removed, as balance removes
+it. Once its check finds the compaction good, it records that on the
 backup. Until then the prune that made it may still undo the compaction, and
 when the check or the undo fails the backup may be the version as it was. So
 a version whose backup doesn't record its check builds on the backup's

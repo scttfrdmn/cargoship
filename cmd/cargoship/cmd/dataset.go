@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // NewDatasetCmd creates the 'dataset' command group for inspecting the version
@@ -71,8 +72,10 @@ names what that version stored. When the check fails, the compaction and its
 backup are kept, and the error names the backup to store again if one was
 rewritten. Each way prune deletes nothing and exits 1, saying to run it again.
 
-The compaction is stored where the version's manifest was, with its backup
-beside it. Once its check finds the compaction good, it records that on the
+The compaction is stored at the version's normalized key, with its backup
+beside it, and a manifest of the version that a release before v0.44.0 stored
+under the prefix given with a trailing slash is removed, as balance removes
+it. Once its check finds the compaction good, it records that on the
 backup. Until then the prune that made it may still undo the compaction, and
 when the check or the undo fails the backup may be the version as it was. So
 a version whose backup doesn't record its check builds on the backup's
@@ -216,10 +219,10 @@ records neither, so it only warns.`,
 			printPins := func() {
 				for _, m := range pinned {
 					pin := pins[m.UploadID]
-					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Keep: version %s too, which this prune would remove: the backup %s, "+
-						"which a prune leaves beside the version it compacts until it has checked the compaction, builds "+
-						"on it, so the compaction of version %s may still be undone onto it. %s\n", m.UploadID,
-						pin.String(bucket), pin.of, interruptedCompactionAdvice(bucket, pin))
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Keep: version %s too, which this prune would remove, so prune "+
+						"exits 1: the backup %s, which a prune leaves beside the version it compacts until it has checked "+
+						"the compaction, builds on it, so the compaction of version %s may still be undone onto it. %s\n",
+						m.UploadID, pin.String(bucket), pin.of, interruptedCompactionAdvice(bucket, pin))
 				}
 			}
 			// keptByBackup is the result of a prune that went as planned once
@@ -577,8 +580,13 @@ const preCompactBackupSuffix = ".pre-compact.bak"
 // finds the compaction good, or standing, the backup records it
 // (markCompactionChecked).
 //
-// #1858 review round 4: the compaction is stored where the version's
-// manifest was read, beside its backup (manifest.AtKey).
+// #1858 review round 5: the compaction, its backup and its undo are stored
+// at the normalized key, and a manifest of the version at the legacy key is
+// removed (pipeline.RemoveLegacyManifests): every rewriter of a manifest
+// serializes on that key. Round 4 stored the compaction in place at the
+// legacy key, conditional on that key, while a balance of the version
+// stored its manifest at the normalized key and then removed the legacy
+// one, the compaction: neither write saw the other.
 func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID, datasetID string) (compacted bool, err error) {
 	reads := make(map[string]manifest.ManifestSource)
 	fetch := func(ctx context.Context, id string) (*manifest.Manifest, error) {
@@ -622,23 +630,10 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 	merged.DatasetID = datasetID
 	src := reads[uploadID]
-	origKey, err := compactionSourceKey(ctx, s3Client, bucket, prefix, uploadID)
-	if err != nil {
-		return false, err
-	}
-	// #1858 review round 4: in place, beside its backup, so the version has
-	// one manifest. One a release before #1012 stored at the legacy location
-	// was compacted at the normalized one, where readers look first, and the
-	// original stayed, with its backup beside it, where no reader of the
-	// version's manifest looked for one.
-	var at []manifest.WriteOption
-	if origKey == src.Key {
-		at = append(at, manifest.AtKey(origKey))
-	}
 	// #1852: a store that gave no ETag leaves nothing to check against: the
 	// write is a plain one, and the ancestor isn't checked again.
 	var unchecked []string
-	if !src.GuardsWriteOf(merged, false, at...) {
+	if !src.GuardsWriteOf(merged, false) {
 		unchecked = append(unchecked, uploadID)
 	}
 	for _, a := range chain[1:] {
@@ -651,7 +646,16 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 			"that no other command, such as balance, changed it meanwhile\n", strings.Join(unchecked, ", "), uploadID)
 	}
 
-	bakKey := origKey + preCompactBackupSuffix
+	origKey, err := compactionSourceKey(ctx, s3Client, bucket, prefix, uploadID)
+	if err != nil {
+		return false, err
+	}
+	// #1858 review round 5: the compaction is stored at the normalized key,
+	// with If-None-Match when the version was read at the legacy one, as a
+	// balance stores its rebalanced manifest (#1791): so of the two, the one
+	// that lands second fails, whichever it is. The backup is beside it.
+	current := manifest.UploadKey(prefix, uploadID, manifest.ManifestFileNameGZ)
+	bakKey := current + preCompactBackupSuffix
 	backup := &s3.CopyObjectInput{
 		Bucket:     aws.String(bucket),
 		CopySource: aws.String(bucket + "/" + origKey),
@@ -678,7 +682,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	}
 	checked := func() { markCompactionChecked(ctx, warn, s3Client, bucket, bakKey, bakETag, target) }
 	var sent manifest.SentObject
-	if err := merged.UploadToS3(ctx, s3Client, true, append(at, manifest.IfUnchanged(src), manifest.RecordSent(&sent))...); err != nil {
+	if err := merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent)); err != nil {
 		if errors.Is(err, manifest.ErrManifestChanged) {
 			// Nothing of this compaction is stored, so its backup goes too:
 			// a writer that can't read its manifests takes a backup's word
@@ -687,6 +691,19 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 			return false, compactionChanged(uploadID, err)
 		}
 		return false, fmt.Errorf("write compacted manifest: %w", err)
+	}
+	// #1858 review round 5: and the version's manifest a release before
+	// #1012 stored at the legacy key goes, as balance removes it (#1171), so
+	// the version has one manifest. RemoveLegacyManifests stores the
+	// compaction again on a store that keeps both keys' bodies in one file,
+	// where deleting the legacy key deletes it too. Until it is gone the
+	// compaction isn't checked, so a failure keeps the backup pending.
+	if origKey != current {
+		if _, err := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, prefix, uploadID, current,
+			func(ctx context.Context) error { return merged.UploadToS3(ctx, s3Client, true) }); err != nil {
+			return false, compactionUnchecked(uploadID, bucket, bakKey, fmt.Errorf("remove the manifest of %s a release "+
+				"before v0.44.0 stored at s3://%s/%s: %w", uploadID, bucket, origKey, err))
+		}
 	}
 	// Verify: the rewrite must re-read and be self-contained. #1858 review
 	// round 2: a re-read that fails leaves the versions it merges unchecked,
@@ -763,7 +780,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		if src.ETag == "" {
 			continue // nothing to check against; compactVersion warned
 		}
-		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
+		head, err := headManifestAgain(ctx, s3Client, bucket, src.Key)
 		switch {
 		case manifest.IsNotFound(err):
 			if removed == "" {
@@ -804,7 +821,7 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		if err != nil {
 			return err
 		}
-		return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours), manifest.AtKey(ours.Key))
+		return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours))
 	}()
 	if undoErr != nil {
 		return fmt.Errorf("upload %s is compacted, but version %s, which the compaction merged, changed meanwhile "+
@@ -841,7 +858,7 @@ func ancestorsGone(ctx context.Context, s3Client *s3.Client, bucket string, ance
 	reads map[string]manifest.ManifestSource) (gone string, unsure error) {
 	for _, a := range ancestors {
 		key := reads[a.UploadID].Key
-		_, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+		_, err := headManifestAgain(ctx, s3Client, bucket, key)
 		switch {
 		case manifest.IsNotFound(err):
 			return a.UploadID, nil
@@ -850,6 +867,30 @@ func ancestorsGone(ctx context.Context, s3Client *s3.Client, bucket string, ance
 		}
 	}
 	return "", unsure
+}
+
+// headManifestAgain HEADs the manifest a read found at key again. One read
+// at the legacy key ("<p>//uploads/…", #1012) that is gone from there and
+// stored at the normalized key was moved there by a rewrite: balance stores
+// its manifest at the normalized key and removes the legacy one (#1171), as
+// a compaction does (#1858 review round 5). It returns that object's HEAD,
+// whose ETag isn't the one read, so the version counts as rewritten, not
+// removed: a balance of a legacy version a compaction merges deleted the
+// chunks it vacated, and the compaction stood, naming them.
+func headManifestAgain(ctx context.Context, s3Client *s3.Client, bucket, key string) (*s3.HeadObjectOutput, error) {
+	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	normalized := normalizedObjectKey(key)
+	if !manifest.IsNotFound(err) || normalized == key {
+		return head, err
+	}
+	moved, merr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(normalized)})
+	switch {
+	case merr == nil:
+		return moved, nil
+	case manifest.IsNotFound(merr):
+		return nil, err
+	}
+	return nil, fmt.Errorf("check s3://%s/%s, where a rewrite of it is stored: %w", bucket, normalized, merr)
 }
 
 // compactionStands is the error of a compaction of upload id that stands

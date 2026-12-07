@@ -85,12 +85,14 @@ func raceProxy(t *testing.T, steps ...*raceStep) {
 	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
 }
 
-// isManifestWrite picks a conditional write (If-Match) of upload id's
-// manifest: the compaction's, then its undo's.
+// isManifestWrite picks a conditional write of upload id's manifest: the
+// compaction's, then its undo's. Each is If-Match, but the compaction of a
+// version read at the legacy key (#1012), which is If-None-Match at the
+// normalized one (#1858 review round 5).
 func isManifestWrite(id string) func(*http.Request) bool {
 	return func(r *http.Request) bool {
-		return r.Method == http.MethodPut && r.Header.Get("If-Match") != "" && r.Header.Get("X-Amz-Copy-Source") == "" &&
-			strings.HasSuffix(r.URL.Path, "/uploads/"+id+"/"+manifest.ManifestFileNameGZ)
+		return r.Method == http.MethodPut && (r.Header.Get("If-Match") != "" || r.Header.Get("If-None-Match") != "") &&
+			r.Header.Get("X-Amz-Copy-Source") == "" && strings.HasSuffix(r.URL.Path, "/uploads/"+id+"/"+manifest.ManifestFileNameGZ)
 	}
 }
 

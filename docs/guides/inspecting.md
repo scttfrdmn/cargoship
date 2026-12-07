@@ -183,13 +183,16 @@ prune deletes nothing and exits `1`, saying to run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
 
-The compaction is stored where the version's manifest was, at
-`<prefix>/uploads/<id>/` or at the legacy `<prefix>//uploads/<id>/` a release
-before v0.44.0 used for a prefix given with a trailing slash, so the version
-keeps one manifest, with its `.pre-compact.bak` beside it. Before v0.52.0 the
-compaction of a legacy version was stored at `<prefix>/uploads/<id>/`, and the
-original stayed at the legacy key with its backup beside it. Readers read the
-compacted one, which they look for first.
+The compaction is stored at `<prefix>/uploads/<id>/`, with its
+`.pre-compact.bak` beside it. A version that a release before v0.44.0 stored
+at the legacy `<prefix>//uploads/<id>/`, for a prefix given with a trailing
+slash, has its manifest there removed once the compaction is stored, as
+`balance --execute` removes it, so the version keeps one manifest. Both
+commands store a version's manifest at the normalized key, so of a prune and
+a balance of one version, the one whose write lands second fails, and stores
+nothing. Before v0.52.0 the legacy original stayed, with the backup beside it.
+Readers read the compacted manifest, which they look for first, and prune reads
+a backup beside either key.
 
 Once its check finds the compaction good, or standing, the compaction records
 that on its `.pre-compact.bak`, as the user metadata

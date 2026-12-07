@@ -134,9 +134,14 @@ func pendingBackupsOf(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 
 // readPendingBackup reads the manifest the backup at key, whose HEAD is
 // head, is a copy of, or nil when the backup records by then that its
-// compaction is checked.
+// compaction is checked, or is gone (#1858 review round 5): an undo removes
+// it once it is stored, and the check that a kept version's manifest is the
+// one listed, before any delete, finds the undo.
 func readPendingBackup(ctx context.Context, s3Client *s3.Client, bucket, key string, head *s3.HeadObjectOutput) (*manifest.Manifest, error) {
 	got, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if manifest.IsNotFound(err) {
+		return nil, nil
+	}
 	if err != nil {
 		if class, ok := archivedBackup(head, err); ok {
 			return nil, fmt.Errorf("read s3://%s/%s: %w. The backup is in %s, which S3 serves no GET of until it is "+

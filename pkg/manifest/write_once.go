@@ -33,43 +33,6 @@ type writeOptions struct {
 	createOnly bool
 	unchanged  *ManifestSource
 	sent       *SentObject
-	at         string
-}
-
-func applyWriteOptions(opts []WriteOption) writeOptions {
-	var o writeOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	return o
-}
-
-// AtKey stores the manifest at key instead of at its current location
-// (UploadKey): key is one of the keys a read of it tries for the name the
-// write stores, at the current location or where a writer before #1012 put
-// it ("<p>//uploads/…" for a prefix typed with a trailing slash, "/uploads/…"
-// at a bucket root). A write given any other key fails, and stores nothing.
-//
-// A rewrite of a manifest read from the legacy location goes back there, so
-// the version has one manifest (#1858 review round 4): prune's compaction
-// stored its rewrite at the current location, which readers try first, and
-// left the original at the legacy one with its backup beside it, which no
-// reader of the version's manifest looked beside.
-func AtKey(key string) WriteOption {
-	return func(o *writeOptions) { o.at = key }
-}
-
-// writeKey is the key a write of upload id's object name under prefix
-// stores, as opts say (AtKey).
-func writeKey(prefix, id, name string, opts []WriteOption) (string, error) {
-	at := applyWriteOptions(opts).at
-	if at == "" {
-		return UploadKey(prefix, id, name), nil
-	}
-	if !slices.Contains(uploadKeyCandidates(prefix, id, name), at) {
-		return "", fmt.Errorf("refusing to write manifest %s at %q: it is not where a read of its %s looks", id, at, name)
-	}
-	return at, nil
 }
 
 // IfUnchanged stores the manifest only if the object at its key is the one
@@ -190,21 +153,16 @@ func (s *SentObject) Source(ctx context.Context, client ObjectGetter) (src Manif
 }
 
 // GuardsWriteOf reports whether IfUnchanged(src) makes a write of m's
-// compressed manifest, encrypted or not, stored as opts say (AtKey),
-// conditional: false when src read the key the write stores and the store
-// gave no ETag, or src read another bucket (#1852). Such a write is a plain
-// one, and replaces a manifest another writer stored since the read, so a
-// caller says so. A write opts make fail stores nothing, and is guarded.
-func (src ManifestSource) GuardsWriteOf(m *Manifest, encrypted bool, opts ...WriteOption) bool {
+// compressed manifest, encrypted or not, conditional: false when src read
+// the key the write stores and the store gave no ETag, or src read another
+// bucket (#1852). Such a write is a plain one, and replaces a manifest
+// another writer stored since the read, so a caller says so.
+func (src ManifestSource) GuardsWriteOf(m *Manifest, encrypted bool) bool {
 	name := ManifestFileNameGZ
 	if encrypted {
 		name = EncryptedManifestFileNameGZ
 	}
-	key, err := writeKey(m.Prefix, m.UploadID, name, opts)
-	if err != nil {
-		return true
-	}
-	cond := &s3.PutObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(key)}
+	cond := &s3.PutObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(UploadKey(m.Prefix, m.UploadID, name))}
 	return unchangedCondition(cond, src, manifestReadOrder(m.Prefix, m.UploadID))
 }
 
@@ -237,7 +195,10 @@ func unchangedCondition(cond *s3.PutObjectInput, src ManifestSource, order []str
 // (manifestReadOrder), for IfUnchanged. A write recorded with RecordSent
 // records the stored object's ETag once it succeeds (#1830).
 func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, order []string, opts []WriteOption) error {
-	o := applyWriteOptions(opts)
+	var o writeOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if o.sent != nil {
 		*o.sent = SentObject{Bucket: aws.ToString(in.Bucket), Key: aws.ToString(in.Key), Body: body}
 	}

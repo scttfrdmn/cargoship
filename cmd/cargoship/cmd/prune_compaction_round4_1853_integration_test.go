@@ -174,31 +174,37 @@ func (e *uploadEmulator) putBackup(t *testing.T, prefix, id string, body []byte,
 	return key
 }
 
-// TestPrune_ALegacyDatasetPrunesInPlace pins the #1858 review round 4's I1
-// and its constraint on the manifests. A compaction of a version a release
-// before v0.44.0 stored under "<prefix>//uploads/" wrote the compacted
-// manifest at "<prefix>/uploads/", beside none of the version's objects,
-// with the prefix normalized; the check of the kept versions' objects then
-// listed the legacy root only for a version that records the prefix with its
-// trailing slash, found the version's own chunks missing, and refused every
-// prune, saying a restore couldn't bring them back. The version also had two
-// manifests, the original beside its backup and the compacted one apart.
-// The compaction is stored in place, beside its backup, and the check lists
-// an upload's legacy root when an object isn't found under the other.
-func TestPrune_ALegacyDatasetPrunesInPlace(t *testing.T) {
+// TestPrune_ALegacyDatasetPrunes pins the #1858 review round 4's I1 and,
+// as round 5 decided, its constraint on the manifests. A compaction of a
+// version a release before v0.44.0 stored under "<prefix>//uploads/" wrote
+// the compacted manifest at "<prefix>/uploads/", beside none of the
+// version's objects, with the prefix normalized; the check of the kept
+// versions' objects then listed the legacy root only for a version that
+// records the prefix with its trailing slash, found the version's own chunks
+// missing, and refused every prune, saying a restore couldn't bring them
+// back. The version also had two manifests, the original beside its backup
+// and the compacted one apart. The check lists an upload's legacy root when
+// an object isn't found under the other, and the compaction is stored at
+// the normalized key, beside its backup, with the legacy original removed,
+// as a balance stores its manifest (#1171): every rewriter of the manifest
+// writes the one key.
+func TestPrune_ALegacyDatasetPrunes(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "legacy-prune"
 	want, ids, dataset := legacyChain(t, e, prefix, 3)
 	legacy := func(id string) string { return prefix + "//uploads/" + id + "/" + manifest.ManifestFileNameGZ }
+	normalized := func(id string) string { return manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) }
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 2)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Pruned 1 version(s)")
 	require.ElementsMatch(t, ids[1:], anyVersionsUnder(t, e, prefix))
-	assert.Equal(t, []string{legacy(ids[1]), legacy(ids[1]) + preCompactBackupSuffix}, e.manifestObjectsOf(t, prefix, ids[1]),
-		"the compacted version has one manifest, where it was, with its backup beside it")
+	assert.Equal(t, []string{normalized(ids[1]), normalized(ids[1]) + preCompactBackupSuffix},
+		e.manifestObjectsOf(t, prefix, ids[1]),
+		"the compacted version has one manifest, at the normalized key, with its backup beside it")
+	assert.Equal(t, []string{legacy(ids[2])}, e.manifestObjectsOf(t, prefix, ids[2]), "v3 isn't rewritten")
 	assert.Empty(t, e.manifestOf(t, prefix, ids[1]).PreviousManifestID, "it is compacted")
-	assert.Equal(t, compactionChecked, e.backupHead(t, legacy(ids[1])+preCompactBackupSuffix).Metadata[compactionMetaKey])
+	assert.Equal(t, compactionChecked, e.backupHead(t, normalized(ids[1])+preCompactBackupSuffix).Metadata[compactionMetaKey])
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+ids[2], want)
 
 	out, err = e.pruneKeeping(t, prefix, dataset, 2)
@@ -209,7 +215,8 @@ func TestPrune_ALegacyDatasetPrunesInPlace(t *testing.T) {
 	require.NoError(t, err, "a compacted legacy version is pruned like any other:\n%s", out)
 	assert.Contains(t, out, "Pruned 1 version(s)")
 	require.ElementsMatch(t, ids[2:], anyVersionsUnder(t, e, prefix))
-	assert.Equal(t, []string{legacy(ids[2]), legacy(ids[2]) + preCompactBackupSuffix}, e.manifestObjectsOf(t, prefix, ids[2]))
+	assert.Equal(t, []string{normalized(ids[2]), normalized(ids[2]) + preCompactBackupSuffix},
+		e.manifestObjectsOf(t, prefix, ids[2]))
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+ids[2], want)
 }
 
@@ -255,10 +262,10 @@ func TestPrune_TheGuardListsALegacyRootForAMissOnly(t *testing.T) {
 }
 
 // TestPrune_KeepsWhatAnInterruptedLegacyCompactionsBackupBuildsOn pins the
-// #1858 review round 4's I2 for a compaction this release makes: the backup
-// of a legacy version's manifest is beside it, at "<prefix>//uploads/", and
-// a prune read only the backup beside the normalized key, so an interrupted
-// compaction there kept nothing.
+// #1858 review round 4's I2 for a compaction this release makes of a legacy
+// version: it is interrupted once the compaction is stored at the normalized
+// key, and the legacy original removed, before its check, so the backup
+// beside it keeps v1, and the store-again key it names is the normalized one.
 func TestPrune_KeepsWhatAnInterruptedLegacyCompactionsBackupBuildsOn(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "legacy-interrupted"
@@ -269,8 +276,10 @@ func TestPrune_KeepsWhatAnInterruptedLegacyCompactionsBackupBuildsOn(t *testing.
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	interrupt.off.Store(true)
 	require.Error(t, err, out)
-	bak := prefix + "//uploads/" + kept + "/" + manifest.ManifestFileNameGZ + preCompactBackupSuffix
+	bak := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ) + preCompactBackupSuffix
 	require.Equal(t, []string{bak}, e.backups(t, prefix))
+	require.Equal(t, []string{strings.TrimSuffix(bak, preCompactBackupSuffix), bak}, e.manifestObjectsOf(t, prefix, kept),
+		"the legacy original is removed")
 
 	out, err = e.pruneKeeping(t, prefix, dataset, 1)
 	require.Error(t, err, out)
@@ -346,6 +355,8 @@ func TestPrune_AVersionABackupKeepsSaysSoOnStderrAndExits1(t *testing.T) {
 		assert.NotContains(t, stdout, "Keep: version", "%v", args)
 		assert.Contains(t, stderr, "⚠️", "%v", args)
 		assert.Contains(t, stderr, "Keep: version "+pruned, "%v", args)
+		assert.Contains(t, stderr, "so prune exits 1", "%v: the line says why, for a job that logs stdout alone (#1858 "+
+			"review round 5's N2)", args)
 		assert.Contains(t, stderr, "s3://"+e.bucket+"/"+bak, "%v", args)
 		assert.Contains(t, stderr, stored, "%v: the backup's LastModified", args)
 		require.Contains(t, versionsUnder(t, e, prefix), pruned, "v1 is kept")
@@ -571,11 +582,12 @@ func TestPrune_TheUndoKeepsTheBackupWhenItCantTellAVersionIsStored(t *testing.T)
 	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "v2 builds on v1 again")
 }
 
-// TestPrune_TheUndoOfALegacyCompactionIsInPlace pins the undo of I2's
-// constraint: the compaction of a legacy version that another command's
-// rewrite of v1 undoes stores v2's manifest from before it back where it
-// was, so v2 still has one manifest, and the backup goes.
-func TestPrune_TheUndoOfALegacyCompactionIsInPlace(t *testing.T) {
+// TestPrune_TheUndoOfALegacyCompaction pins the undo of a compaction of a
+// legacy version that another command's rewrite of v1 undoes: it stores v2's
+// manifest from before it at the normalized key, where the compaction is, on
+// condition that the compaction is still there (#1858 review round 5), so v2
+// still has one manifest, and the backup goes.
+func TestPrune_TheUndoOfALegacyCompaction(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	const prefix = "legacy-undo"
@@ -594,8 +606,8 @@ func TestPrune_TheUndoOfALegacyCompactionIsInPlace(t *testing.T) {
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "so the compaction is undone")
-	assert.Equal(t, []string{prefix + "//uploads/" + kept + "/" + manifest.ManifestFileNameGZ}, e.manifestObjectsOf(t, prefix, kept),
-		"v2 has one manifest, where it was, and the undo removes the backup")
+	assert.Equal(t, []string{manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)}, e.manifestObjectsOf(t, prefix, kept),
+		"v2 has one manifest, at the normalized key, and the undo removes the backup")
 	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "v2 builds on v1 again")
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
