@@ -232,9 +232,13 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	localFiles := tree.Files
 
+	// #1864: with the entries the scan skipped, so a file the previous
+	// version holds that is now a link or a special file isn't recorded
+	// deleted: its copy stands, as upload keeps it (#1818).
 	delta, err := manifest.ComputeDelta(localFiles, previousManifest, &manifest.SyncOptions{
 		UseChecksum:  p.useChecksum,
 		TrackDeletes: p.trackDeletes,
+		SkippedPaths: tree.SkippedPaths,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute delta: %w", err)
@@ -295,6 +299,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if delta.HasChanges() {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 	}
+	// #1864: the agent names no skipped entry, so the heartbeat says which
+	// paths where the version this cycle builds on holds files are now links
+	// or special files, whose copies stand, each once. A full version, above,
+	// builds on none.
+	parentWarning = joinWarnings(parentWarning, notRegularWarning(tree, delta.NotRegular))
 	// #1639 round 4: the anchor rises before the version is written, so an
 	// agent that dies after writing it doesn't lose the rise.
 	if !p.dryRun {
