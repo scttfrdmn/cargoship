@@ -393,7 +393,7 @@ func TestUndoIfAncestorChanged_SaysWhenItCantUndo(t *testing.T) {
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 	bakKey := sent.Key + preCompactBackupSuffix
 	var warn strings.Builder
-	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original, &compacted)
+	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undoing the compaction failed")
 	assert.Contains(t, err.Error(), "may name objects that command deleted")

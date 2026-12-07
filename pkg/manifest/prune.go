@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -112,7 +113,11 @@ func mixedModes(chain []*Manifest) (a, b *Manifest) {
 // deleting a whole version merges nothing, and a kept version that isn't
 // compacted keeps its chain as it is. When n >= len(members) nothing is
 // pruned.
-func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFetcher) (*PrunePlan, error) {
+//
+// The versions alsoKeep names, by upload ID, are kept too, wherever they
+// rank (#1858 review round 3): prune keeps those that the backup of a
+// compaction that may still be undone builds on.
+func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFetcher, alsoKeep ...string) (*PrunePlan, error) {
 	if n < 1 {
 		return nil, fmt.Errorf("keep-last must be >= 1")
 	}
@@ -133,8 +138,13 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		plan.Keep = sorted
 		return plan, nil // nothing to prune
 	}
-	plan.Keep = sorted[:n]
-	plan.Prune = sorted[n:]
+	for i, m := range sorted {
+		if i < n || slices.Contains(alsoKeep, m.UploadID) {
+			plan.Keep = append(plan.Keep, m)
+		} else {
+			plan.Prune = append(plan.Prune, m)
+		}
+	}
 
 	// A kept version whose parent is pruned chains through pruned ancestors →
 	// compact it so it no longer depends on a pruned manifest. A kept version

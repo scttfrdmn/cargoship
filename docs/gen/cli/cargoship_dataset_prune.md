@@ -17,18 +17,30 @@ The compaction reads the version and the versions it builds on again, and
 stores the rewrite only if the version's manifest is still the one it read (an
 S3 conditional write). Once it is stored, it checks the versions it builds on
 again. When another command, such as balance, rewrote one of them meanwhile,
-the compaction isn't stored, or is undone, and its backup removed. When
-another command, such as a second prune, removed one, the compaction stands:
-it is then the only manifest that names what that version stored. When the
-check fails, the compaction and its backup are kept, and the error names the
-backup to store again if one was rewritten. Each way prune deletes nothing
-and exits 1, saying to run it again.
+the compaction isn't stored, or is undone, and its backup removed; when a
+version the undone one builds on again was removed meanwhile, the error names
+it, and the backup is kept. When another command, such as delete, removed one
+before the check, the compaction stands: it is then the only manifest that
+names what that version stored. When the check fails, the compaction and its
+backup are kept, and the error names the backup to store again if one was
+rewritten. Each way prune deletes nothing and exits 1, saying to run it again.
 
-Before it deletes anything, prune checks that every object the kept versions
-name is stored, with one LIST request per 1,000 objects under each upload they
-are in. When one isn't (another command deleted it while prune ran, or an
-interrupted delete did), prune deletes nothing, exits 1, and names the version
-and the objects.
+Once its check is done, the compaction records that on its backup. Until then
+the prune that made it may still undo the compaction, so a version whose
+backup doesn't record it builds on the backup's versions too: another prune
+keeps them, and names the backup. A backup a release before v0.52.0 made
+records nothing. A version another prune compacted meanwhile isn't compacted
+again.
+
+Before it deletes anything, prune lists the versions again, and deletes
+nothing and exits 1 when a kept version builds on one it removes, through its
+manifest as stored then or through such a backup. It also checks that every
+object the kept versions name is stored, with one LIST request per 1,000
+objects under each upload they are in (and one more under the upload's legacy
+location when a release before v0.44.0 stored it under the prefix given with
+a trailing slash). When one isn't (another command deleted it while prune
+ran, or an interrupted delete did), prune deletes nothing, exits 1, and names
+the version and the objects.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the

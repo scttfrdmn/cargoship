@@ -31,12 +31,14 @@ import (
 // raceStep is one thing raceProxy does, at the first request match picks
 // (every one, with every): run calls a command before the emulator gets the
 // request, or, with after, once it answers and before the answer goes back;
-// status answers the request itself instead, with that status.
+// status answers the request itself instead, with that status; serve answers
+// it however it likes, next being the emulator.
 type raceStep struct {
 	match  func(*http.Request) bool
 	run    func(*http.Request)
 	after  bool
 	status int
+	serve  func(w http.ResponseWriter, r *http.Request, next http.Handler)
 	every  bool
 	fired  atomic.Bool
 	off    atomic.Bool // set once the test is done with it
@@ -55,6 +57,8 @@ func raceProxy(t *testing.T, steps ...*raceStep) {
 				continue
 			}
 			switch {
+			case s.serve != nil:
+				s.serve(w, r, rp)
 			case s.status != 0:
 				w.Header().Set("Content-Type", "application/xml")
 				w.WriteHeader(s.status)
@@ -172,8 +176,9 @@ func (e *uploadEmulator) backups(t *testing.T, prefix string) []string {
 // compaction: v2 built on v1 again, which no longer existed, no manifest
 // named v1's chunk, and the backup was removed. v2's files no longer
 // restored, and the first prune said a command such as balance had rewritten
-// v1. A version removed meanwhile now keeps the compaction, which is the
-// only manifest naming what that version stored.
+// v1. Since round 3 the second prune keeps v1, as the first's backup, which
+// doesn't yet record that its compaction is checked, builds on it; the first
+// checks its compaction, records that, and prunes v1.
 func TestPrune_APruneDuringTheCompactionLeavesItsVersionRestorable(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "prune-prune"
@@ -186,23 +191,22 @@ func TestPrune_APruneDuringTheCompactionLeavesItsVersionRestorable(t *testing.T)
 	}})
 
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, secondErr, "the second prune prunes v1:\n%s", secondOut)
-	require.Contains(t, secondOut, "Pruned 1 version(s)")
-	require.NotContains(t, versionsUnder(t, e, prefix), pruned, "the second prune removed v1's manifest")
-	t.Logf("first prune: %v", err)
+	require.NoError(t, secondErr, "the second prune keeps v1:\n%s", secondOut)
+	assert.Contains(t, secondOut, "Keep: version "+pruned)
+	assert.Contains(t, secondOut, "Nothing to prune")
+	require.NoError(t, err, "the first prune prunes v1:\n%s", out)
+	assert.Contains(t, out, "Pruned 1 version(s)")
+	require.NotContains(t, versionsUnder(t, e, prefix), pruned)
 
 	e.requireChunksStored(t, prefix, kept)
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 	assert.Empty(t, e.manifestOf(t, prefix, kept).PreviousManifestID, "the compaction stands")
-	assert.NotEmpty(t, e.backups(t, prefix), "and its backup, as a compaction that stands keeps it")
-
-	require.Error(t, err, "the first prune says what happened:\n%s", out)
-	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.Contains(t, err.Error(), "was removed while prune compacted")
-	assert.Contains(t, err.Error(), "so the compaction stands")
-	assert.Contains(t, err.Error(), "every object it names is stored")
-	assert.Contains(t, err.Error(), "nothing is deleted")
-	assert.NotContains(t, err.Error(), "undone")
+	bak := e.backups(t, prefix)
+	require.Len(t, bak, 1, "and its backup, as a compaction that stands keeps it")
+	head, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(bak[0])})
+	require.NoError(t, err)
+	assert.Equal(t, compactionChecked, head.Metadata[compactionMetaKey], "which records that its compaction is checked")
+	assert.Equal(t, "gzip", aws.ToString(head.ContentEncoding), "and is still the manifest's copy")
 
 	out, err = e.pruneKeeping(t, prefix, dataset, 1)
 	require.NoError(t, err, out)
@@ -364,10 +368,9 @@ func TestPrune_ABalanceOfAGrandparentUndoesTheCompaction(t *testing.T) {
 // and deleted v1's chunk, which the compacted v2 names. A second prune ran
 // once the first had stored the compaction, trusted it, and removed v1's
 // manifest and the chunks the balance wrote. The first then undid its
-// compaction, and v2 built on a v1 that was gone: every file was lost. Prune
-// now checks, before any delete, that every object the kept versions name is
-// stored, so the second prune deletes nothing, and the first's undo leaves v2
-// on v1 as the balance stored it.
+// compaction, and v2 built on a v1 that was gone: every file was lost.
+// Since round 3 the second prune keeps v1, which the first's backup builds
+// on, and the first's undo leaves v2 on v1 as the balance stored it.
 func TestPrune_ABalanceAndAnotherPruneDuringTheCompaction(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "balance-prune-prune"
@@ -386,13 +389,10 @@ func TestPrune_ABalanceAndAnotherPruneDuringTheCompaction(t *testing.T) {
 	out, err := e.pruneKeeping(t, prefix, dataset, 1)
 	require.NoError(t, balanceErr, balanceOut)
 	require.Contains(t, balanceOut, "Deleted 1 of 1 vacated chunk(s)")
-	t.Logf("first prune: %v", err)
 
-	require.Error(t, secondErr, "the second prune finds a kept version naming an object that isn't stored:\n%s", secondOut)
-	assert.Equal(t, ExitError, ExitCode(secondErr), "%v", secondErr)
-	assert.Contains(t, secondErr.Error(), "refusing to delete anything")
-	assert.Contains(t, secondErr.Error(), "version "+kept+" names 1 data object(s) that aren't stored")
-	assert.Contains(t, secondErr.Error(), "/uploads/"+pruned+"/")
+	require.NoError(t, secondErr, "the second prune keeps v1:\n%s", secondOut)
+	assert.Contains(t, secondOut, "Keep: version "+pruned)
+	assert.Contains(t, secondOut, "Nothing to prune")
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "so the compaction is undone")
 
@@ -489,7 +489,7 @@ func TestUndoIfAncestorChanged_KeepsAManifestRewrittenBeforeItsWrite(t *testing.
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 	bakKey := sent.Key + preCompactBackupSuffix
 	var warn strings.Builder
-	err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original, &compacted)
+	err = undoIfAncestorChanged(ctx, &warn, client, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil)
 	require.True(t, hook.done.Load(), "the undo writes")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undoing the compaction failed")
