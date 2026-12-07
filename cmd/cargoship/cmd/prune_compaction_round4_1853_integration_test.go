@@ -152,15 +152,6 @@ func (e *uploadEmulator) compactAndStopKeeping(t *testing.T, prefix, dataset, ke
 	e.removeBackups(t, prefix)
 }
 
-// isBackupHead picks a HEAD of upload id's .pre-compact.bak, at either
-// location.
-func isBackupHead(id string) func(*http.Request) bool {
-	return func(r *http.Request) bool {
-		return r.Method == http.MethodHead &&
-			strings.HasSuffix(r.URL.Path, "/uploads/"+id+"/"+manifest.ManifestFileNameGZ+preCompactBackupSuffix)
-	}
-}
-
 // isBackupRead picks a HEAD or a GET of upload id's .pre-compact.bak, at
 // either location.
 func isBackupRead(id string) func(*http.Request) bool {
