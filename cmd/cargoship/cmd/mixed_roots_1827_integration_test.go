@@ -120,6 +120,31 @@ func TestInfoJSON_WarnsOfMixedSourceRoots(t *testing.T) {
 		assert.Equal(t, m2.UploadID, manifestOf(t, stdout).UploadID)
 		assert.Contains(t, stderr, "isn't checked", "and says it couldn't check the roots")
 		assert.Nil(t, mixedField(t, stdout))
+		// #1863 review round 2: and so does the document, rather than leave
+		// the field out as for one root.
+		var d struct {
+			Unknown *bool `json:"mixed_source_roots_unknown"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(stdout), &d))
+		require.NotNil(t, d.Unknown, "the document says the roots aren't known:\n%s", stdout)
+		assert.True(t, *d.Unknown)
+	})
+
+	t.Run("one root says nothing of unknown roots", func(t *testing.T) {
+		stdout, _, err := infoJSON(t, url(m1.UploadID))
+		require.NoError(t, err)
+		assert.NotContains(t, stdout, "mixed_source_roots_unknown")
+	})
+
+	// #1863 review round 2: a version that can't be read fails --json with
+	// the text it had before it resolved the chain.
+	t.Run("a version that can't be read", func(t *testing.T) {
+		const missing = "20261207-0000000000000000"
+		_, _, err := infoJSON(t, url(missing))
+		require.Error(t, err)
+		_, _, derr := downloadUploadManifest(ctx, e.s3, e.kms, e.bucket, prefix, missing, false)
+		require.Error(t, derr)
+		assert.EqualError(t, err, "failed to download manifest from S3: "+derr.Error())
 	})
 }
 
@@ -301,4 +326,116 @@ func TestUploadResume_TakesAllowMixedRoots(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "⚠️  --allow-mixed-roots: this upload")
 	assert.Contains(t, versionsUnder(t, e, u.prefix), u.id, "the version is recorded")
+}
+
+// newInterruptedOnAChainOfTwoRoots stores version 1 of directory A under
+// prefix and version 2 of directory B on it, a chain of two source roots,
+// and interrupts an `upload --incremental` of B on version 2 numbered 3,
+// recording allow as the --allow-mixed-roots it was run with (nil: none, as
+// a state saved before v0.52.0 records). Version 2 is of B, so the root check
+// (refuseMixedRoot) finds one root, and only the chain's (refuseMixedChain)
+// finds two. u.parent is version 2, and u.root version 1.
+func newInterruptedOnAChainOfTwoRoots(t *testing.T, e *uploadEmulator, prefix string, allow *bool) interruptedIncremental {
+	t.Helper()
+	ctx := context.Background()
+	r, err := manifest.ResolveSourceRoot(interruptedSource(t))
+	require.NoError(t, err)
+	b := r.Resolved
+	_, err = e.upload(t, copySource(t, b), prefix, "--direct-upload=false")
+	require.NoError(t, err)
+	v1 := e.newUploadID(t, prefix)
+	first, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	rewriteVersion(t, b, "v2")
+	out, err := e.upload(t, b, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1),
+		"--allow-mixed-roots", "--direct-upload=false")
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+	changed := rewriteVersion(t, b, "v3")
+	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, b, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, v2
+		cfg.IncludeOnlyFiles = changed
+		cfg.DatasetID, cfg.VersionOrdinal = first.DatasetID, 3
+		cfg.AllowMixedRoots = allow
+	})
+	return interruptedIncremental{src: b, prefix: prefix, root: v1, parent: v2, id: id}
+}
+
+// TestResumes_CheckTheChainsSourceRoots pins #1863 review round 2's N2: no
+// test reached the chain's check in the resumes' (refuseMixedChain in
+// judgeResumedVersion), so dropping it passed. Each resume of an upload of B
+// on version 2 of a chain of A then B now warns, for a state that records no
+// --allow-mixed-roots, and exits 2, keeping the state, for one run without
+// it. The root check alone finds one root: version 2 is of B too.
+func TestResumes_CheckTheChainsSourceRoots(t *testing.T) {
+	no := false
+	for i, p := range resumePaths {
+		t.Run(p.name, func(t *testing.T) {
+			t.Run("a state saved before v0.52.0", func(t *testing.T) {
+				e := newUploadEmulator(t)
+				u := newInterruptedOnAChainOfTwoRoots(t, e, fmt.Sprintf("resume-chain-1863-nil-%d", i), nil)
+				out, err := p.resume(t, e, u)
+				require.NoError(t, err, out)
+				assert.Contains(t, out, "records 2 source roots", "the resume warns as the readers do:\n%s", out)
+				assert.Contains(t, out, "built on it anyway (this upload's resume state, saved before v0.52.0")
+				assert.Contains(t, versionsUnder(t, e, u.prefix), u.id, "the version is recorded")
+			})
+			t.Run("run without --allow-mixed-roots", func(t *testing.T) {
+				e := newUploadEmulator(t)
+				u := newInterruptedOnAChainOfTwoRoots(t, e, fmt.Sprintf("resume-chain-1863-no-%d", i), &no)
+				before := e.keys(t, u.prefix+"/uploads/"+u.id)
+				out, err := p.resume(t, e, u)
+				require.Error(t, err, "a version on a chain that already has two roots: %s", out)
+				assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+				assert.ErrorContains(t, err, u.parent)
+				assert.ErrorContains(t, err, "records 2 source roots")
+				assert.ErrorContains(t, err, "--allow-mixed-roots")
+				assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
+				assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
+				_, serr := resume.LoadState(u.id)
+				assert.NoError(t, serr, "a refusal before anything is written keeps the local state")
+			})
+		})
+	}
+}
+
+// TestJudgeIncrementalParent_ChecksTheRootsOfThePartItRead pins #1863 review
+// round 2's N3. For a role that can't read the oldest version of a chain,
+// guardedChain judged the versions after it, as its note says, and then
+// returned no chain, so the source-root check looked at --prev-manifest
+// alone: B on a chain of A, after a version it couldn't read, wasn't refused.
+// It now returns the part it read, and the check refuses it.
+func TestJudgeIncrementalParent_ChecksTheRootsOfThePartItRead(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "mixed-chain-1863-unread"
+	a := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1863 a\n", "b.txt": "cargoship-test 1863 b\n"})
+	ids := e.incrementalChainOf(t, a, prefix, 2) // v0 and v1, of A
+	b := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1863 a, of B\n", "b.txt": "cargoship-test 1863 b\n"})
+	out, err := e.upload(t, b, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, ids[1]),
+		"--allow-mixed-roots")
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, ids...)
+	prev, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v2)
+	require.NoError(t, err)
+	oldest := manifest.UploadsPrefix(prefix) + ids[0] + "/"
+	role := fleetRoleS3(e.s3, prefix, func(key string) bool { return !strings.HasPrefix(key, oldest) })
+
+	var notes bytes.Buffer
+	chain, err := judgeIncrementalParent(ctx, syncManifestStore{s3: role, kms: e.kms, bucket: e.bucket, prefix: prefix,
+		parent: parentCheck{notes: &notes}}, prev, incrementalWay{})
+	require.NoError(t, err, notes.String())
+	assert.Contains(t, notes.String(), ids[0], "the version it can't read is named")
+	assert.Contains(t, notes.String(), "the 2 after it are")
+	require.Len(t, chain, 2, "the part it read, v2 and v1: %v", notes.String())
+	assert.Equal(t, v2, chain[0].UploadID)
+	assert.Equal(t, ids[1], chain[1].UploadID)
+
+	var w bytes.Buffer
+	err = refuseMixedChain(&w, prev, chain, mixedRootsRuleOf(false), incrementalWay{})
+	require.Error(t, err, "v1 of A and v2 of B already have two roots")
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "records 2 source roots")
+	assert.ErrorContains(t, err, ids[1])
 }

@@ -58,27 +58,49 @@ func TestChainMixedRoots(t *testing.T) {
 	}
 }
 
+// TestResumedMixedRootsRule pins the rule a resume applies (#1827), and, for
+// a state that records no --allow-mixed-roots, what it says of why (#1863
+// review round 2): a cycle of `cargoship sync` or a ghostship agent, which
+// takes no --allow-mixed-roots, records none whichever version saved it, so
+// "saved before v0.52.0" was false for it, and named a flag sync doesn't take.
 func TestResumedMixedRootsRule(t *testing.T) {
 	yes, no := true, false
+	state := func(s *resume.UploadSettings) *resume.UploadState {
+		return &resume.UploadState{UploadID: "u", Settings: s}
+	}
+	upload := "this upload's resume state, saved before v0.52.0, doesn't record whether it was run with --allow-mixed-roots"
 	for _, c := range []struct {
 		name  string
-		s     *resume.UploadSettings
+		state *resume.UploadState
 		allow bool
 		want  mixedRootsRule
 	}{
-		{"no settings", nil, false, mixedRootsUnrecorded},
-		{"a state saved before v0.52.0", &resume.UploadSettings{}, false, mixedRootsUnrecorded},
-		{"started with --allow-mixed-roots", &resume.UploadSettings{AllowMixedRoots: &yes}, false, mixedRootsAllowed},
-		{"started without it", &resume.UploadSettings{AllowMixedRoots: &no}, false, mixedRootsRefused},
-		{"started without it, resumed with it", &resume.UploadSettings{AllowMixedRoots: &no}, true, mixedRootsAllowed},
-		{"a state saved before v0.52.0, resumed with it", &resume.UploadSettings{}, true, mixedRootsAllowed},
+		{"no settings", state(nil), false, mixedRootsRule{allowed: true, unrecorded: upload}},
+		{"an upload's state saved before v0.52.0", state(&resume.UploadSettings{}), false,
+			mixedRootsRule{allowed: true, unrecorded: upload}},
+		{"started with --allow-mixed-roots", state(&resume.UploadSettings{AllowMixedRoots: &yes}), false,
+			mixedRootsRule{allowed: true}},
+		{"started without it", state(&resume.UploadSettings{AllowMixedRoots: &no}), false, mixedRootsRule{}},
+		{"started without it, resumed with it", state(&resume.UploadSettings{AllowMixedRoots: &no}), true,
+			mixedRootsRule{allowed: true}},
+		{"a state saved before v0.52.0, resumed with it", state(&resume.UploadSettings{}), true, mixedRootsRule{allowed: true}},
+		{"a sync cycle", state(&resume.UploadSettings{Cycle: resume.CycleSync}), false,
+			mixedRootsRule{allowed: true, unrecorded: "this upload was run by `cargoship sync`, which takes no --allow-mixed-roots"}},
+		{"a ghostship cycle", state(&resume.UploadSettings{Cycle: resume.CycleGhostship}), false,
+			mixedRootsRule{allowed: true,
+				unrecorded: "this upload was run by a `cargoship ghostship run` cycle, which takes no --allow-mixed-roots"}},
+		{"a cycle saved before cycles were recorded", state(&resume.UploadSettings{DeletedPaths: []string{"/data/gone"}}), false,
+			mixedRootsRule{allowed: true, unrecorded: "this upload was run by `cargoship sync` or a `cargoship ghostship run` " +
+				"cycle, which takes no --allow-mixed-roots"}},
+		{"a sync cycle, resumed with it", state(&resume.UploadSettings{Cycle: resume.CycleSync}), true,
+			mixedRootsRule{allowed: true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			assert.Equal(t, c.want, resumedMixedRootsRule(c.s, c.allow))
+			assert.Equal(t, c.want, resumedMixedRootsRule(c.state, c.allow))
 		})
 	}
-	assert.Equal(t, mixedRootsAllowed, mixedRootsRuleOf(true))
-	assert.Equal(t, mixedRootsRefused, mixedRootsRuleOf(false))
+	assert.Equal(t, mixedRootsRule{allowed: true}, mixedRootsRuleOf(true))
+	assert.Equal(t, mixedRootsRule{}, mixedRootsRuleOf(false))
 }
 
 func TestRefuseMixedChain(t *testing.T) {
@@ -97,7 +119,7 @@ func TestRefuseMixedChain(t *testing.T) {
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				var w bytes.Buffer
-				err := refuseMixedChain(&w, c.prev, c.chain, mixedRootsRefused, incrementalWay{})
+				err := refuseMixedChain(&w, c.prev, c.chain, mixedRootsRuleOf(false), incrementalWay{})
 				require.Error(t, err)
 				assert.True(t, errors.Is(err, ErrUsage), "a usage error, exit 2: %v", err)
 				assert.ErrorContains(t, err, c.prev.UploadID)
@@ -121,7 +143,7 @@ func TestRefuseMixedChain(t *testing.T) {
 		{"refused, create upload --resume", incrementalWay{resumed: "20261207-r", by: resumeByCreate}, "without --resume"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := refuseMixedChain(&bytes.Buffer{}, v2, chain, mixedRootsRefused, c.way)
+			err := refuseMixedChain(&bytes.Buffer{}, v2, chain, mixedRootsRuleOf(false), c.way)
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, ErrUsage), "%v", err)
 			assert.ErrorContains(t, err, c.own)
@@ -129,25 +151,30 @@ func TestRefuseMixedChain(t *testing.T) {
 		})
 	}
 
+	sync := resumedMixedRootsRule(&resume.UploadState{Settings: &resume.UploadSettings{Cycle: resume.CycleSync}}, false)
 	for _, c := range []struct {
 		name string
 		rule mixedRootsRule
 		why  string
+		not  string // what it mustn't say
 	}{
-		{"allowed", mixedRootsAllowed, "anyway (--allow-mixed-roots)"},
-		{"unrecorded", mixedRootsUnrecorded, "saved before v0.52.0"},
+		{"allowed", mixedRootsRuleOf(true), "anyway (--allow-mixed-roots)", "saved before"},
+		{"unrecorded", resumedMixedRootsRule(&resume.UploadState{}, false), "saved before v0.52.0", "cargoship sync"},
+		{"a sync cycle", sync, "anyway (this upload was run by `cargoship sync`, which takes no --allow-mixed-roots)",
+			"saved before"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var w bytes.Buffer
 			require.NoError(t, refuseMixedChain(&w, v2, chain, c.rule, incrementalWay{}))
 			assert.Contains(t, w.String(), "records 2 source roots", "the readers' warning")
 			assert.Contains(t, w.String(), c.why)
+			assert.NotContains(t, w.String(), c.not)
 		})
 	}
 
 	t.Run("one root", func(t *testing.T) {
 		var w bytes.Buffer
-		require.NoError(t, refuseMixedChain(&w, same, []*manifest.Manifest{same, v1}, mixedRootsRefused, incrementalWay{}))
+		require.NoError(t, refuseMixedChain(&w, same, []*manifest.Manifest{same, v1}, mixedRootsRuleOf(false), incrementalWay{}))
 		assert.Empty(t, w.String())
 	})
 }
@@ -155,6 +182,7 @@ func TestRefuseMixedChain(t *testing.T) {
 func TestRefuseMixedRoot_Rules(t *testing.T) {
 	v1, _, _, _ := mixedChainManifests()
 	byCommand := incrementalWay{resumed: "20261207-r", by: resumeByCommand}
+	ghostship := &resume.UploadState{Settings: &resume.UploadSettings{Cycle: resume.CycleGhostship}}
 	for _, c := range []struct {
 		name    string
 		rule    mixedRootsRule
@@ -162,11 +190,14 @@ func TestRefuseMixedRoot_Rules(t *testing.T) {
 		refused bool
 		says    string
 	}{
-		{"a new upload", mixedRootsRefused, incrementalWay{}, true, "--prev-manifest is upload"},
-		{"a resume of an upload run without the flag", mixedRootsRefused, byCommand, true,
+		{"a new upload", mixedRootsRuleOf(false), incrementalWay{}, true, "--prev-manifest is upload"},
+		{"a resume of an upload run without the flag", mixedRootsRuleOf(false), byCommand, true,
 			"started without --allow-mixed-roots"},
-		{"a resume of an upload run with the flag", mixedRootsAllowed, byCommand, false, "⚠️  --allow-mixed-roots:"},
-		{"a resume of a state saved before v0.52.0", mixedRootsUnrecorded, byCommand, false, "saved before v0.52.0"},
+		{"a resume of an upload run with the flag", mixedRootsRuleOf(true), byCommand, false, "⚠️  --allow-mixed-roots:"},
+		{"a resume of a state saved before v0.52.0", resumedMixedRootsRule(&resume.UploadState{}, false), byCommand, false,
+			"of /data/A: this upload's resume state, saved before v0.52.0, doesn't record"},
+		{"a resume of a ghostship cycle", resumedMixedRootsRule(ghostship, false), byCommand, false,
+			"of /data/A: this upload was run by a `cargoship ghostship run` cycle, which takes no --allow-mixed-roots."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			var w bytes.Buffer
@@ -186,6 +217,6 @@ func TestRefuseMixedRoot_Rules(t *testing.T) {
 		})
 	}
 	var w bytes.Buffer
-	require.NoError(t, refuseMixedRoot(&w, v1, "/data/A", mixedRootsRefused, incrementalWay{}))
+	require.NoError(t, refuseMixedRoot(&w, v1, "/data/A", mixedRootsRuleOf(false), incrementalWay{}))
 	assert.Empty(t, w.String(), "one root")
 }

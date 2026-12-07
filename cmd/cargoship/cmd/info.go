@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -95,7 +96,17 @@ Examples:
 			// the chain too, for the warning about its source roots.
 			eff, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
 			if es.own == nil {
-				return err // the version's own manifest couldn't be read
+				// The version's own manifest couldn't be read. #1863 review
+				// round 2: --json says so as it did before it resolved the
+				// chain; err is resolveEffectiveManifest's "failed to load
+				// manifest" around the download's error.
+				if json {
+					if inner := errors.Unwrap(err); inner != nil {
+						err = inner
+					}
+					return fmt.Errorf("failed to download manifest from S3: %w", err)
+				}
+				return err
 			}
 			// The version was read; a chain that failed to resolve is
 			// reported below, and info then exits non-zero.
@@ -127,6 +138,14 @@ Examples:
 				// share one root.
 				if mr := es.mixedRoots.asJSON(); mr != nil {
 					if jsonData, err = withJSONField(jsonData, "mixed_source_roots", mr); err != nil {
+						return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
+					}
+				}
+				// #1863 review round 2: a chain that couldn't be resolved isn't
+				// one root, so the document says the roots aren't known rather
+				// than leave the field out.
+				if chainErr != nil {
+					if jsonData, err = withJSONField(jsonData, "mixed_source_roots_unknown", true); err != nil {
 						return fmt.Errorf("failed to serialize manifest as JSON: %w", err)
 					}
 				}

@@ -1727,7 +1727,11 @@ var syncBuildsOn = chainRole{name: "the version this sync builds on"}
 // (manifest.LocateManifest). A refusal wraps manifest.ErrManifestDowngrade.
 // role names latest in its errors (#1652: `upload --incremental` judges its
 // --prev-manifest's chain here too); with role.skipUnread, a chain the role
-// can't read all of returns a nil chain once the part it read is judged.
+// can't read all of returns the part it read, newest first, once that is
+// judged. The source-root check then checks that part (#1863 review round
+// 2): a nil chain left it prev alone, so a chain of A then B after a version
+// the role couldn't read wasn't refused, while the note said the versions
+// after that one are checked.
 func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest, role chainRole) ([]*manifest.Manifest, error) {
 	notes := s.parent.notes
 	if notes == nil {
@@ -1738,7 +1742,6 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	}
 	srcs := map[string]manifest.ManifestSource{}
 	chain := []*manifest.Manifest{latest}
-	partial := false
 	if latest.PreviousManifestID != "" {
 		// #1652 review: the ancestors read, in chain order, so a role that
 		// can't read one still judges the versions after it. One it couldn't
@@ -1763,7 +1766,7 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 			_, _ = fmt.Fprintf(notes, "⚠️  upload %s, which upload %s, %s, chains to, can't be read (%v), so it and the "+
 				"versions before it aren't checked as a restore would check them; the %d after it are\n",
 				oldest.PreviousManifestID, latest.UploadID, role.name, err, len(read)+1)
-			chain, partial = append(chain, read...), true
+			chain = append(chain, read...)
 		default:
 			return nil, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
@@ -1785,9 +1788,6 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	}
 	for _, n := range guard.Notes() {
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
-	}
-	if partial {
-		return nil, nil
 	}
 	return chain, nil
 }

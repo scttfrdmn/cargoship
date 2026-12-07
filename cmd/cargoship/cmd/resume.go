@@ -696,7 +696,7 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	// #1827: and its source roots, as `upload --incremental` checks them,
 	// under the --allow-mixed-roots the upload was run with, which its state
 	// records, or this run's.
-	rule := resumedMixedRootsRule(state.Settings, given.allowMixed)
+	rule := resumedMixedRootsRule(state, given.allowMixed)
 	if err := refuseMixedRoot(warn, prev, state.SourceDir, rule, way); err != nil {
 		return err
 	}

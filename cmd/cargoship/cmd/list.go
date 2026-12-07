@@ -69,6 +69,12 @@ JSON output (--json):
   files it reads from earlier versions. Its JSON adds incremental (true),
   version_files and version_bytes (what the version itself stored); shards
   is the version's own.
+
+  mixed_source_roots says how the dataset's files don't share one source
+  root, as the warning on stderr does: roots, each with source_path and the
+  upload_ids of the versions that record it, newest first; or, for a
+  compacted chain, outside_root, with source_path, files and first. It is
+  left out when the files share one root.
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()

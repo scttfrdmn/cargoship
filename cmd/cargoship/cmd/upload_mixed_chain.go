@@ -9,52 +9,55 @@ import (
 )
 
 // mixedRootsRule is how an upload that builds on a version treats a chain
-// whose files don't share one source root (#1713, #1827).
-type mixedRootsRule int
-
-const (
-	// mixedRootsRefused refuses it, as a usage error that names
-	// --allow-mixed-roots.
-	mixedRootsRefused mixedRootsRule = iota
-	// mixedRootsAllowed builds on it, with a warning: --allow-mixed-roots.
-	mixedRootsAllowed
-	// mixedRootsUnrecorded builds on it, with a warning: a resume of a state
-	// saved before v0.52.0, which records no --allow-mixed-roots. Its upload
-	// couldn't have been run with a flag that didn't exist yet.
-	mixedRootsUnrecorded
-)
+// whose files don't share one source root (#1713, #1827). Its zero value
+// refuses it.
+type mixedRootsRule struct {
+	// allowed builds on it, with a warning. Otherwise it is refused, as a
+	// usage error that names --allow-mixed-roots.
+	allowed bool
+	// unrecorded is why a resume that builds on it has no --allow-mixed-roots
+	// to apply, for the warning (resumedMixedRootsRule); "" for
+	// --allow-mixed-roots itself.
+	unrecorded string
+}
 
 // mixedRootsRuleOf is the rule of an upload run with --allow-mixed-roots
 // (allow) or without it.
 func mixedRootsRuleOf(allow bool) mixedRootsRule {
-	if allow {
-		return mixedRootsAllowed
-	}
-	return mixedRootsRefused
+	return mixedRootsRule{allowed: allow}
 }
 
-// resumedMixedRootsRule is the rule a resume of an upload with settings s
-// applies (#1827): the --allow-mixed-roots the upload was run with, which its
-// state records, or this run's, allow. A state that records none was saved
-// before v0.52.0.
-func resumedMixedRootsRule(s *resume.UploadSettings, allow bool) mixedRootsRule {
+// resumedMixedRootsRule is the rule a resume of state's upload applies
+// (#1827): this run's --allow-mixed-roots, allow, or the one the upload was
+// run with, which its state records. A state that records none builds on the
+// chain with a warning that says why it records none (#1863 review round 2):
+// a cycle of `cargoship sync` or a ghostship agent, which takes no
+// --allow-mixed-roots, whichever version saved it, or an upload whose state
+// was saved before v0.52.0, which couldn't have been run with a flag that
+// didn't exist yet. `upload --incremental` records it since.
+func resumedMixedRootsRule(state *resume.UploadState, allow bool) mixedRootsRule {
+	s := state.Settings
 	switch {
 	case allow:
-		return mixedRootsAllowed
-	case s == nil || s.AllowMixedRoots == nil:
-		return mixedRootsUnrecorded
-	case *s.AllowMixedRoots:
-		return mixedRootsAllowed
+		return mixedRootsRule{allowed: true}
+	case s != nil && s.AllowMixedRoots != nil:
+		return mixedRootsRule{allowed: *s.AllowMixedRoots}
 	}
-	return mixedRootsRefused
+	if c := cycleOf(state); c != "" {
+		return mixedRootsRule{allowed: true,
+			unrecorded: fmt.Sprintf("this upload was run by %s, which takes no --allow-mixed-roots", cycleName(c))}
+	}
+	return mixedRootsRule{allowed: true, unrecorded: "this upload's resume state, saved before v0.52.0, doesn't record " +
+		"whether it was run with --allow-mixed-roots"}
 }
 
 // chainMixedRoots is how the files of the dataset prev's version chain holds
 // don't share one source root (#1827): the roots its versions record, when
 // they differ, or, when they agree, its files outside the root it records,
 // as a compacted chain of two roots holds them. chain is prev's chain, newest
-// first (chain[0] is prev); nil or empty when it couldn't all be read, and
-// then prev alone is looked at. Its zero value when they do share one.
+// first (chain[0] is prev): the part of it that was read, when not all of it
+// could be (#1863 review round 2). When it is nil or empty, prev alone is
+// looked at. Its zero value when they do share one.
 func chainMixedRoots(prev *manifest.Manifest, chain []*manifest.Manifest) mixedRoots {
 	if len(chain) == 0 {
 		chain = []*manifest.Manifest{prev}
@@ -63,8 +66,8 @@ func chainMixedRoots(prev *manifest.Manifest, chain []*manifest.Manifest) mixedR
 }
 
 // refuseMixedChain refuses an upload built on prev, whose version chain
-// (chainMixedRoots) already doesn't share one source root, under rule
-// mixedRootsRefused, and otherwise warns on w (#1827). Readers warn about
+// (chainMixedRoots) already doesn't share one source root, unless rule
+// allows it, and otherwise warns on w (#1827). Readers warn about
 // such a chain and restore refuses it, and a version built on it keeps a file
 // a newer version replaced under another root, yet `upload --incremental`
 // built on one without a word: refuseMixedRoot compares only prev's root with
@@ -77,15 +80,15 @@ func refuseMixedChain(w io.Writer, prev *manifest.Manifest, chain []*manifest.Ma
 	if !mr.any() {
 		return nil
 	}
-	if rule == mixedRootsRefused {
+	if !rule.allowed {
 		return fmt.Errorf("%w: %s, so a version built on it keeps a file a newer version replaced under another root, "+
 			"and a restore refuses its chain without --allow-mixed-roots (#1827). %s", ErrUsage, mr.buildsOn(prev.UploadID),
 			way.mixedRootsWay())
 	}
 	_, _ = fmt.Fprint(w, mr.warning(prev.UploadID))
 	why := "--allow-mixed-roots"
-	if rule == mixedRootsUnrecorded {
-		why = "its resume state, saved before v0.52.0, doesn't record whether it was run with --allow-mixed-roots"
+	if rule.unrecorded != "" {
+		why = rule.unrecorded
 	}
 	_, _ = fmt.Fprintf(w, "   This upload is recorded as a version built on it anyway (%s); restore refuses the chain without "+
 		"--allow-mixed-roots\n", why)

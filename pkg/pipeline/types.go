@@ -456,7 +456,7 @@ type PipelineConfig struct {
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)
-	AllowMixedRoots  *bool    // Whether `upload --incremental` was run with --allow-mixed-roots (#1827), recorded in its resume state so a resume applies it; nil for an upload that builds on no version
+	AllowMixedRoots  *bool    // Whether `upload --incremental` was run with --allow-mixed-roots (#1827), recorded in its resume state so a resume applies it; nil for an upload that builds on no version, and for a sync or ghostship cycle, which takes no --allow-mixed-roots
 
 	// Progress tracking
 	EnableProgress   bool

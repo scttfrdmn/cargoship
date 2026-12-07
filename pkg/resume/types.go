@@ -93,9 +93,10 @@ type UploadSettings struct {
 	// AllowMixedRoots: whether `upload --incremental` was run with
 	// --allow-mixed-roots (#1827), so a resume builds on a version of another
 	// source root, or on a chain that already has two, only when the upload
-	// was allowed to. Nil for an upload that builds on no version, and in a
-	// state saved before v0.52.0, which a resume of such a chain warns about
-	// rather than refuses.
+	// was allowed to. Nil for an upload that builds on no version, for a
+	// cycle (Cycle), which takes no --allow-mixed-roots, and in a state saved
+	// before v0.52.0. A resume of such a chain then warns rather than refuses,
+	// and says which of these it is (#1863 review round 2).
 	AllowMixedRoots *bool `json:"allow_mixed_roots,omitempty"`
 	// Cycle is the command whose cycle the upload is (#1625 review):
 	// CycleSync for `cargoship sync`, CycleGhostship for a `cargoship

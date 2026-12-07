@@ -1865,8 +1865,8 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 // restore wrote A's files under their whole path; the upload exited 0. Its
 // rule is the readers', manifest.MixedSourceRoots, so it refuses the chain
 // they warn about and restore refuses, and a link to the same directory is
-// the same root. Under any rule but mixedRootsRefused it records the chain
-// anyway, with a warning on w. #1827: a resume checks the root too, against
+// the same root. Under a rule that allows it, it records the chain anyway,
+// with a warning on w. #1827: a resume checks the root too, against
 // the version its state names, under the --allow-mixed-roots its upload was
 // run with (resumedMixedRootsRule); way says which.
 func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule mixedRootsRule, way incrementalWay) error {
@@ -1876,22 +1876,21 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 		return nil
 	}
 	switch {
-	case rule == mixedRootsRefused && way.resumed == "":
+	case !rule.allowed && way.resumed == "":
 		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
 			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
 			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
 			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
 			roots[1].SourcePath, roots[1].SourcePath)
-	case rule == mixedRootsRefused:
+	case !rule.allowed:
 		return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
 			"--allow-mixed-roots: a version of one directory built on a version of another keeps the files it replaced, "+
 			"and a restore refuses the chain without --allow-mixed-roots (#1713, #1827). %s", ErrUsage, way.resumed,
 			roots[1].SourcePath, prev.UploadID, prev.SourcePath, way.mixedRootsWay())
-	case rule == mixedRootsUnrecorded:
-		_, _ = fmt.Fprintf(w, "⚠️  This upload, of %s, is recorded as a version of upload %s, of %s: its resume state, saved "+
-			"before v0.52.0, doesn't record whether it was run with --allow-mixed-roots. Its chain has two source roots: a "+
-			"file this version replaced under the other root stays in the dataset, and restore refuses the chain without "+
-			"--allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
+	case rule.unrecorded != "":
+		_, _ = fmt.Fprintf(w, "⚠️  This upload, of %s, is recorded as a version of upload %s, of %s: %s. Its chain has two "+
+			"source roots: a file this version replaced under the other root stays in the dataset, and restore refuses "+
+			"the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath, rule.unrecorded)
 		return nil
 	}
 	_, _ = fmt.Fprintf(w, "⚠️  --allow-mixed-roots: this upload, of %s, is recorded as a version of upload %s, of %s. Its chain "+
@@ -2784,8 +2783,9 @@ func (w incrementalWay) full() string {
 // manifest.ErrManifestDowngrade. A chain that can't be resolved, or checked,
 // is refused too (#1652 review): a version built on it might not restore the
 // files it doesn't change. way says how past a refusal. It returns the chain
-// it judged, newest first, for the check of its source roots (#1827); nil
-// when the role can't read all of it.
+// it judged, newest first, for the check of its source roots (#1827): the
+// part the role read when it can't read all of it (#1863 review round 2), and
+// nil when it can't read prev's own manifest object.
 func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest,
 	way incrementalWay) ([]*manifest.Manifest, error) {
 	chain, err := store.guardedChain(ctx, prev, way.chain())

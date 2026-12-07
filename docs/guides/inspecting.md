@@ -146,7 +146,9 @@ each root with the `upload_ids` of the versions that record it, newest first;
 or, for a compacted chain, `outside_root`: the root the manifest records, how
 many `files` aren't under it, and the `first` of them. `info --json` adds the
 field after the manifest's own members. The field is left out when the files
-share one root.
+share one root. When `info --json` can't resolve the version's chain, it still
+prints the version's manifest, says why on stderr, and adds
+`"mixed_source_roots_unknown": true` in place of the field.
 
 To restore a version, see
 [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To

@@ -343,7 +343,9 @@ resumes check it the same way
   exits `2` before the resume uploads anything, and the local state is kept,
   when the upload was run without the flag. When it was run with it, the
   resume warns and goes on. A state saved before v0.52.0 records no flag, so
-  that resume warns and goes on too. `upload --resume --incremental` takes
+  that resume warns and goes on too, and so does a resume of a
+  `cargoship sync` or `cargoship ghostship run` cycle, which takes no
+  `--allow-mixed-roots`; the warning says which it is. `upload --resume --incremental` takes
   `--allow-mixed-roots` itself as well. Before, the resumes didn't check the
   root, and `upload --resume` checked it under its own flags only.
 
