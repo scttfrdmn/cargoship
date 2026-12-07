@@ -25,6 +25,14 @@ import (
 // its unstored entry of a path hid that the prune deleted the path's only
 // copy (#1757 review). A path is returned as the newest pruned version that
 // holds it spells it.
+//
+// A file is compared by the path a restore writes it at, under its version's
+// root (RelativeToSource), so one recorded under two spellings of a root is
+// one (#1803 review round 2): a ghostship agent before v0.52.0 recorded a
+// root it was given relative ("./src", with its files under "src/"), and the
+// full version its first changed cycle since uploads of "/abs/src" holds the
+// same files under "/abs/src/". A file outside its version's root compares
+// whole, as before.
 func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]string, error) {
 	if len(p.Prune) == 0 {
 		return nil, nil
@@ -37,7 +45,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 		}
 		for i := range eff.Files {
 			if f := &eff.Files[i]; f.S3Key != "" {
-				kept[filepath.ToSlash(f.Path)] = true
+				kept[restoredAt(eff, f.Path)] = true
 			}
 		}
 	}
@@ -46,7 +54,7 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 	for _, m := range p.Prune {
 		for i := range m.Files {
 			f := &m.Files[i]
-			k := filepath.ToSlash(f.Path)
+			k := restoredAt(m, f.Path)
 			if f.S3Key == "" || kept[k] || seen[k] {
 				continue
 			}
@@ -56,6 +64,12 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// restoredAt is path, a file of m, in slash form, as a restore of m writes it:
+// relative to m's root when it is under it, and whole otherwise.
+func restoredAt(m *Manifest, path string) string {
+	return filepath.ToSlash(RelativeToSource(m.SourcePath, path))
 }
 
 // UnrecordedDrops returns, in order, those of dropped (from DroppedPaths) that

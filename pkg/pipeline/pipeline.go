@@ -269,7 +269,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			// Normal mode (or resume with no saved progress) - create new builder
 			builder, err = manifest.NewBuilder(
 				config.UploadID,
-				filepath.ToSlash(config.SourcePath), // #1047: the form the file paths take
+				recordedSourcePath(config.SourcePath), // #1047, #1782: the form the file paths take
 				config.S3Bucket,
 				config.S3Prefix,
 				config.S3Region,
@@ -2344,4 +2344,17 @@ func (r *Result) CleanupError() *CleanupIncompleteError {
 		}
 	}
 	return nil
+}
+
+// recordedSourcePath is the scan root as the manifest records it: in slash form
+// (#1047), and cleaned (#1782), the form the files under it take, since the walk
+// joins each name to the root, which cleans it. A root of "./src" was recorded as
+// written, with its files under "src/". Only the record is cleaned: the pipeline
+// reads the root as given, so a ".." after a link in it names the directory the
+// OS takes (#1614).
+func recordedSourcePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	return filepath.ToSlash(filepath.Clean(p))
 }
