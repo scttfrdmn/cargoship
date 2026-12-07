@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -62,19 +63,41 @@ type SyncOptions struct {
 // — incremental delta detection (ComputeDelta) and restore layout — normalize
 // through this. Comparison is in slash form and requires a path-segment boundary so
 // "/a/bc" is not treated as under "/a/b" (Issue #624).
+//
+// #1782: a path that isn't under the root as recorded is compared again with
+// both cleaned. The walk joins each name to the root, which cleans it, so a root
+// recorded relative or unclean holds its files under its cleaned form: a
+// ghostship cycle of "./src" recorded "./src" with "src/a.txt", and one of
+// "/srv/./data" recorded it with "/srv/data/a.txt". Neither matched, so the next
+// cycle's delta saw every file as new, and restore wrote each under its whole
+// path. A path that was under the root as recorded relates exactly as before.
 func RelativeToSource(sourcePath, entryPath string) string {
 	if sourcePath == "" {
 		return entryPath
 	}
 	e := filepath.ToSlash(entryPath)
-	r := strings.TrimRight(filepath.ToSlash(sourcePath), "/")
-	if e == r {
-		return filepath.Base(e)
+	s := filepath.ToSlash(sourcePath)
+	// As recorded first, so a path that was under the root relates exactly as
+	// it did; then both cleaned.
+	if rel, ok := underSourceRoot(strings.TrimRight(s, "/"), e); ok {
+		return rel
 	}
-	if strings.HasPrefix(e, r+"/") {
-		return strings.TrimPrefix(e, r+"/")
+	if rel, ok := underSourceRoot(strings.TrimRight(path.Clean(s), "/"), path.Clean(e)); ok {
+		return rel
 	}
 	return entryPath
+}
+
+// underSourceRoot returns e relative to r, both in slash form, when e is r or
+// under it at a segment boundary. e that is r is its base name.
+func underSourceRoot(r, e string) (string, bool) {
+	if e == r {
+		return path.Base(e), true
+	}
+	if strings.HasPrefix(e, r+"/") {
+		return strings.TrimPrefix(e, r+"/"), true
+	}
+	return "", false
 }
 
 // ComputeDelta compares local filesystem state against a previous manifest (Issue #148)

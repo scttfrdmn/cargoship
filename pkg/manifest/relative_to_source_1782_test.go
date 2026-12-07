@@ -1,0 +1,63 @@
+package manifest
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestRelativeToSource_ComparesCleanPaths pins #1782: a root recorded relative
+// or unclean holds the files the walk gave under its cleaned form, and a root
+// that is already clean relates its paths as before.
+func TestRelativeToSource_ComparesCleanPaths(t *testing.T) {
+	for _, tc := range []struct {
+		root, entry, want string
+	}{
+		// Recorded relative or unclean, as a ghostship cycle wrote it.
+		{"./src", "src/a.txt", "a.txt"},
+		{"./src", "src/sub/b.txt", "sub/b.txt"},
+		{"/srv/./data", "/srv/data/a.txt", "a.txt"},
+		{"/srv//data/", "/srv/data/sub/b.txt", "sub/b.txt"},
+		{"/srv/x/../data", "/srv/data/a.txt", "a.txt"},
+		{"./a.txt", "./a.txt", "a.txt"}, // a root that is the file, as the walk passes it
+		// Clean, as before.
+		{"src/", "src/a.txt", "a.txt"},
+		{"/abs/src", "/abs/src/a.txt", "a.txt"},
+		{"/abs/src", "/abs/src", "src"},
+		{"../src", "../src/a.txt", "a.txt"},
+		{"/", "/a.txt", "a.txt"},
+		{".", "a.txt", "a.txt"},
+		{"", "/abs/src/a.txt", "/abs/src/a.txt"},
+		// A path under the root as recorded relates exactly as it did, dot
+		// segments and all (restore's sanitizer handles those).
+		{"/s", "/s/./x/../y.txt", "./x/../y.txt"},
+		// Not under the root: unchanged, and "/a/bc" isn't under "/a/b" (#624).
+		{"/a/b", "/a/bc/x", "/a/bc/x"},
+		{"./src", "other/a.txt", "other/a.txt"},
+		{"/srv/./data", "/srv/database/a.txt", "/srv/database/a.txt"},
+	} {
+		assert.Equal(t, tc.want, RelativeToSource(tc.root, tc.entry), "%q under %q", tc.entry, tc.root)
+	}
+}
+
+// TestComputeDelta_AVersionThatRecordedARelativeRoot pins #1782 for a version
+// already stored: a ghostship cycle of "./src" recorded the root so, with its
+// files under "src/". The scan keys them "a.txt" and "sub/b.txt", which the
+// version's files now match, so nothing is new, and with --track-deletes
+// nothing is deleted.
+func TestComputeDelta_AVersionThatRecordedARelativeRoot(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	prev := &Manifest{SourcePath: "./src", Files: []FileEntry{
+		{Path: "src/a.txt", Size: 3, ModTime: at, S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"},
+		{Path: "src/sub/b.txt", Size: 4, ModTime: at, S3Key: "uploads/u1/shard-0/chunk-0.tar.zst"},
+	}}
+	local := []FileInfo{{Path: "a.txt", Size: 3, ModTime: at}, {Path: "sub/b.txt", Size: 4, ModTime: at}}
+	d, err := ComputeDelta(local, prev, &SyncOptions{TrackDeletes: true})
+	require.NoError(t, err)
+	assert.Empty(t, d.New)
+	assert.Empty(t, d.Modified)
+	assert.Empty(t, d.Deleted)
+	assert.Len(t, d.Same, 2)
+}

@@ -19,7 +19,7 @@ import (
 )
 
 // TestReaders_ARelativeOrUncleanRootIsOneRoot pins #1735's review, item 1.
-// A ghostship cycle records its source path as it was given: `ghostship run
+// A ghostship cycle before #1782 recorded its source path as it was given: `ghostship run
 // ./my-data`, which docs/start/keep-it-current.md shows, records "./my-data",
 // with files "my-data/a.txt", as the scanner walks it; "." records "." with
 // files "a.txt"; and an unclean absolute path, "/srv/./data", has files under
@@ -59,7 +59,11 @@ func TestReaders_ARelativeOrUncleanRootIsOneRoot(t *testing.T) {
 			id := res.Result.UploadID
 			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, id)
 			require.NoError(t, err)
-			require.Equal(t, p.sourcePath, m.SourcePath, "the cycle records its root as given")
+			// #1782: a cycle records its root cleaned now. The released
+			// versions recorded it as given, and their manifests are what
+			// this reads.
+			m.SourcePath = filepath.ToSlash(p.sourcePath)
+			require.NoError(t, m.UploadToS3(ctx, e.s3, true))
 			require.Len(t, m.Files, 2)
 			t.Logf("SourcePath=%q, files %q and %q", m.SourcePath, m.Files[0].Path, m.Files[1].Path)
 

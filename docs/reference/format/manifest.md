@@ -174,6 +174,13 @@ link as given (`/data/latest`). `sync` matches earlier versions of a dataset on
 is optional: a reader that doesn't know it loses nothing, and a manifest without
 it (every one written before v0.48.0, and any whose source was a directory) reads
 exactly as before.
+
+Since v0.52.0 `source_path` is recorded cleaned, the form the `path`s under it
+take ([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). A reader
+relates a `path` to `source_path` as recorded and, when it isn't under it, with
+both cleaned. A `ghostship run` agent before v0.52.0 recorded a relative or unclean
+root as written (`./data`, with its files under `data/`), and that manifest reads
+as one of the clean root.
 :::
 
 ::: tip `previous_manifest_id` and `dataset_id` (since v0.52.0)
