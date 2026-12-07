@@ -275,13 +275,17 @@ drops is judged along the versions that build on the one holding it, branch by
 branch: where the dataset forks, as when two agents shared one writer id, a
 delete one branch recorded says nothing of a copy the other still reads
 ([#1842](https://github.com/scttfrdmn/cargoship/issues/1842)). A full version
-builds on nothing, so since v0.52.0 it records the version it replaced
-([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)), and continues
-that branch only, so a delete after it says nothing of another agent's fork. A
-full version written before v0.52.0 records none, and continues the versions
-below it only when they form one line, with no fork. A version whose parent was
-deleted with `delete --allow-dependents` continues nothing. In either case a
-copy whose branch isn't known is taken for unrecorded, and the prune is refused.
+builds on nothing, so since v0.52.0 it records the version it continues when
+that is known ([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)):
+the HEAD it replaced, when that is the dataset's only head, or, for a
+ghostship cycle that builds on its manifest cache, the writer's own last
+version. A delete recorded after it excuses only a copy on that line, so it
+says nothing of another agent's fork. A full version that records none, as in
+a forked dataset, continues nothing, and nor does a version whose parent was
+deleted with `delete --allow-dependents`. A full version written before
+v0.52.0 records none, and continues the versions below it only when they form
+one line, with no fork. In each case a copy whose branch isn't known is taken
+for unrecorded, and the prune is refused.
 
 ### An empty or shrinking source is refused
 
@@ -421,9 +425,13 @@ cargoship sync ./my-data s3://my-bucket/backups/ --force
 The full version reuses nothing stored before, but it stays in the source's
 dataset. It is numbered after the dataset's highest version, and it has no
 previous version of its own. Since v0.52.0 it records the version it replaced
-as HEAD (`replaces_manifest_id`,
+as HEAD when that is the dataset's only head (`replaces_manifest_id`,
 [#1890](https://github.com/scttfrdmn/cargoship/issues/1890)), so `dataset
-prune` knows which branch of the dataset it continues. `restore --dataset-id` reaches it as HEAD, the
+prune` knows which line of the dataset it continues. In a forked dataset, as
+when two agents shared one writer id, HEAD may be the other agent's version,
+so the full version records none and continues no line: a delete recorded
+after it excuses no copy in the versions before it (see
+[Tracking deletions](#tracking-deletions)). `restore --dataset-id` reaches it as HEAD, the
 next sync builds on it, and the earlier versions are kept until you
 [prune](#tracking-deletions) them (`--keep-last 1` keeps only the full
 version). Before v0.51.0, `--force`

@@ -40,7 +40,7 @@
     "writer_id": { "type": "string", "description": "Writer/agent identity for fleet isolation (#520); objects live under writers/<writer_id>/. Advisory attribution; omitted for single-writer uploads." },
     "deleted_paths": { "type": "array", "items": { "type": "string" } },
     "track_deletes": { "type": "boolean", "description": "Whether the sync that wrote this version records deletions (#1757); dataset prune reads it. Omitted on uploads that are not syncs and before v0.52.0." },
-    "replaces_manifest_id": { "type": "string", "description": "The upload a full version written in place of an incremental one replaced as the dataset's HEAD (sync --force, or a fleet writer whose manifest cache expired; #1890), so dataset prune knows which line of the dataset it continues. Omitted on any other version and before v0.52.0." },
+    "replaces_manifest_id": { "type": "string", "description": "The version a full version written in place of an incremental one continues (#1890): for sync --force, the HEAD it replaced, only when that is the dataset's only head; for a fleet cycle, the writer's own last version, as its manifest cache entry names it. dataset prune reads it. Omitted on any other version, when the version isn't known, and before v0.52.0." },
     "bucket": { "type": "string" },
     "prefix": { "type": "string" },
     "region": { "type": "string" },

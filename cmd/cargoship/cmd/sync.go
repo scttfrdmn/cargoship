@@ -512,10 +512,17 @@ version instead.
 			datasetID, versionOrdinal := manifest.NextVersion(ctx, previousManifest, store.fetcherFor(previousManifest))
 			// #1454: a --force version is full, but stays in the dataset.
 			// #1890 review round 3: it records the HEAD it replaced, so a
-			// prune knows which line of the dataset it continues.
+			// prune knows which line of the dataset it continues. Round 4:
+			// only when that is the dataset's only head among every manifest
+			// listed. In a fork it may be another writer's tip, so the full
+			// version records none and continues nothing. A sync of a legacy
+			// chain (#1642) holds only that chain, and records none either.
 			var replaces string
 			if id, ord, ok := manifest.NextFullVersion(ctx, replaced, stored); ok {
-				datasetID, versionOrdinal, replaces = id, ord, replaced.UploadID
+				datasetID, versionOrdinal = id, ord
+				if force && manifest.OnlyHead(ctx, replaced, stored) {
+					replaces = replaced.UploadID
+				}
 			}
 
 			pipelineConfig := newSyncPipelineConfig(syncPipelineParams{
@@ -726,7 +733,7 @@ type syncPipelineParams struct {
 	trackDeletes   bool
 	datasetID      string // #521: inherited dataset chain identity ("" = new dataset)
 	versionOrdinal int    // #521: this version's position in the chain
-	replaces       string // #1890 review round 3: the HEAD a full version in place of an incremental one replaced; "" for any other version
+	replaces       string // #1890 review rounds 3, 4: the version a full version continues (Manifest.ReplacesManifestID); "" for any other version, or when it isn't known
 	s3Client       *s3.Client
 	enc            syncEncryption // #990
 	// sourceLink is the symbolic link the source was given as, when the sync

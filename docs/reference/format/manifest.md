@@ -105,13 +105,16 @@ type Manifest struct {
 	// doesn't know it ignores it.
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
 
-	// ReplacesManifestID is the upload a full version written in place of
-	// an incremental one replaced as the dataset's HEAD: `sync --force`, or
-	// a fleet writer whose manifest cache expired (#1890). Such a version
-	// builds on nothing, so this says which line of the dataset it
-	// continues, for `dataset prune`. Empty on any other version and on
-	// every manifest written before v0.52.0. Omitempty and inert; a reader
-	// that doesn't know it ignores it.
+	// ReplacesManifestID is the version a full version written in place of
+	// an incremental one continues (#1890). Such a version builds on
+	// nothing, so this says which line of the dataset it continues, for
+	// `dataset prune`. `sync --force` records the HEAD it replaced only when
+	// that is the dataset's only head; a fleet cycle's full version records
+	// the writer's own last version, as its manifest cache entry names it.
+	// Empty on any other version, when the version isn't known (a forked
+	// dataset, a cache entry at an older schema), and on every manifest
+	// written before v0.52.0. Omitempty and inert; a reader that doesn't
+	// know it ignores it.
 	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
 
 	// S3 location

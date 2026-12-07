@@ -367,8 +367,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// write-only writer can't list the dataset, so the entry, the effective
 	// manifest of its last version, is all it has to number this one by.
 	// #1890 review round 3: it records the version it replaced, the entry's,
-	// so a prune knows which line of the dataset it continues. An entry at an
-	// older schema gives only the dataset's identity, and records none.
+	// so a prune knows which line of the dataset it continues: this writer's
+	// own last version. An entry at an older schema gives only the dataset's
+	// identity, and records none, so the full version continues nothing
+	// (round 4).
 	var replaces string
 	if id, ord, ok := manifest.NextFullVersion(ctx, prev.identity, nil); previousManifest == nil && ok {
 		datasetID, versionOrdinal, replaces = id, ord, prev.identity.UploadID

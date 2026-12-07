@@ -227,12 +227,17 @@ const (
 // #1890 review round 3: a version that builds on nothing continues a line of
 // the dataset only when it is known which, so a tombstone after it excuses
 // only the copies on that line:
-//   - a full version that records the version it replaced as HEAD
+//   - a full version that records the version it continues
 //     (ReplacesManifestID, since v0.52.0) continues that one, when versions
 //     hold it;
 //   - one that records none, written before v0.52.0, continues the versions
 //     numbered below it only when they form a single line (lineBelow), and
 //     then its tip;
+//   - one that records none but was written by a sync since v0.52.0, which
+//     records whether it tracks deletes (TrackDeletes), continues nothing
+//     (round 4): such a sync records the version it continues whenever that
+//     is known, so none was, as for `sync --force` in a forked dataset or a
+//     fleet cycle whose cache entry, at an older schema, named no version;
 //   - one whose parent versions don't hold, deleted with `delete
 //     --allow-dependents`, continues nothing: a version numbered below it may
 //     be a sibling of its parent, and is never known to be an ancestor.
@@ -264,7 +269,7 @@ func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 			if p, ok := byID[m.ReplacesManifestID]; ok {
 				link(p, i)
 			}
-		case tip[i] >= 0:
+		case tip[i] >= 0 && m.TrackDeletes == nil:
 			link(tip[i], i)
 		}
 	}
@@ -288,10 +293,11 @@ func descendantIndex(versions []*Manifest) (children [][]int, topo []int) {
 // below it when they form a single line, and -1 otherwise (#1890 review
 // round 3). They form one when their VersionOrdinals are distinct and each
 // but the lowest builds on the one numbered just below it: its parent, the
-// version it records it replaced, or, for a full version that records
-// neither, the tip of the line below it, which is that one. A fork, a tie of
-// ordinals (two agents' versions, or a version written before #521 with
-// none) or a missing link anywhere below a version leaves it no line.
+// version it records it continues, or, for a full version written before
+// v0.52.0 that records neither, the tip of the line below it, which is that
+// one. A fork, a tie of ordinals (two agents' versions, or a version written
+// before #521 with none), a missing link, or a full version since v0.52.0
+// that records none (round 4) anywhere below a version leaves it no line.
 func lineBelow(versions []*Manifest) []int {
 	byOrdinal := make([]int, len(versions))
 	for i := range byOrdinal {
@@ -310,7 +316,8 @@ func lineBelow(versions []*Manifest) []int {
 		prev, m := versions[byOrdinal[a-1]], versions[i]
 		line[a] = line[a-1] && m.VersionOrdinal > prev.VersionOrdinal &&
 			(m.PreviousManifestID == prev.UploadID ||
-				m.PreviousManifestID == "" && (m.ReplacesManifestID == prev.UploadID || m.ReplacesManifestID == ""))
+				m.PreviousManifestID == "" && (m.ReplacesManifestID == prev.UploadID ||
+					m.ReplacesManifestID == "" && m.TrackDeletes == nil))
 	}
 	tip := make([]int, len(versions))
 	for a, i := range byOrdinal {
