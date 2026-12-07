@@ -391,14 +391,15 @@ func MarkFoundCompleted(uploadID string) (string, error) {
 // CleanupOldStates removes state files older than the specified duration,
 // and writes a warning line on warn for each state file it skipped, couldn't
 // load or couldn't remove, and for parent snapshots it couldn't remove
-// (#1906: they were printed on os.Stderr).
+// (#1906: they were printed on os.Stderr). Each starts "⚠️  Warning: ", as
+// the CLI's own warnings do (#1936 review round 3).
 func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 	states, skipped, err := ListStates()
 	if err != nil {
 		return 0, fmt.Errorf("failed to list states: %w", err)
 	}
 	for _, s := range skipped {
-		_, _ = fmt.Fprintf(warn, "Warning: %s\n", s)
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %s\n", s)
 	}
 
 	cutoffTime := time.Now().Add(-maxAge)
@@ -408,7 +409,7 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 		// Delete if older than cutoff OR already complete
 		if state.StartTime.Before(cutoffTime) || state.IsComplete() {
 			if err := DeleteState(state.UploadID); err != nil {
-				_, _ = fmt.Fprintf(warn, "Warning: failed to delete old state %s: %v\n", state.UploadID, err)
+				_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", state.UploadID, err)
 				continue
 			}
 			deletedCount++
@@ -422,7 +423,7 @@ func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
 			errs = j.Unwrap()
 		}
 		for _, e := range errs {
-			_, _ = fmt.Fprintf(warn, "Warning: %v\n", e)
+			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
 		}
 	}
 

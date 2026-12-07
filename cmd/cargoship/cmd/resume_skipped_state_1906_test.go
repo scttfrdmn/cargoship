@@ -62,6 +62,9 @@ func TestResumeCommands_ACorruptStateWarnsOnceOnTheCommandsStderr(t *testing.T) 
 			require.NoError(t, err)
 			assert.Equal(t, 1, strings.Count(errOut.String(), "upload "+bad+" can't be read, so it is skipped"),
 				"once, on the command's stderr:\n%s", errOut.String())
+			// #1936 review round 3, N2: in the same words for each command.
+			// `resume clean`'s had no "⚠️  ".
+			assert.Contains(t, errOut.String(), "⚠️  Warning: the local resume state of upload "+bad+" can't be read")
 			assert.NotContains(t, raw, bad, "nothing raw on the process's stderr")
 		})
 	}
