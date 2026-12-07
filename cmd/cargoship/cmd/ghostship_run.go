@@ -685,19 +685,12 @@ Examples:
 				// names the parent the OS takes. One that can't be read is left
 				// as written for the scan to name, since cleaning a ".." after
 				// a link could name a directory that exists (#1614).
-				//
-				// #1833 round 3: an absolute one is cleaned the same way, as
-				// filepath.Abs cleans it. `ghostship run SOURCE_DIR` takes the
-				// path as given, so on POSIX "//Volumes/src", which the OS reads
-				// as /Volumes/src, went into the manifest as given, with the
-				// files under it cleaned, and a reader that takes two leading
-				// slashes for a UNC path found them all outside the root.
-				if _, lErr := os.Lstat(dir); lErr == nil {
-					if abs, aErr := filepath.Abs(dir); aErr == nil {
-						dir = abs
+				if !filepath.IsAbs(dir) {
+					abs, aErr := absAsWritten(dir)
+					if _, lErr := os.Lstat(dir); lErr == nil {
+						abs, aErr = filepath.Abs(dir)
 					}
-				} else if !filepath.IsAbs(dir) {
-					if abs, aErr := absAsWritten(dir); aErr == nil {
+					if aErr == nil {
 						dir = abs
 					}
 				}
