@@ -24,10 +24,20 @@ import (
 // returns warning. otherRoot reports that prev.identity records another root
 // than this cycle's (otherRootWarning). A chain of two roots never gets here
 // with an empty source: refuseEmptyOnMixedRoots refuses it first.
+//
+// #1929 review: a full version that starts a new dataset, as drop_encryption
+// asks (prev.dropped), records nothing of an empty source either, while the
+// heartbeat said the cycle started one. It is checked the same way.
 func emptyFullVersion(p syncRunParams, prev previousManifestResolution, expiry expiredCheck, otherRoot bool,
 	previous *manifest.Manifest, local []manifest.FileInfo, warning string) (string, error) {
+	if previous != nil || len(local) > 0 {
+		return warning, nil
+	}
+	if m := prev.dropped; m != nil {
+		return emptyDroppedVersion(p, m)
+	}
 	dataset := prev.identity
-	if previous != nil || dataset == nil || len(dataset.Files) == 0 || len(local) > 0 {
+	if dataset == nil || len(dataset.Files) == 0 {
 		return warning, nil
 	}
 	why := emptyFullCause(p, prev, expiry, otherRoot)
@@ -43,6 +53,26 @@ func emptyFullVersion(p syncRunParams, prev previousManifestResolution, expiry e
 		"every file it holds now", why), nil
 }
 
+// emptyDroppedVersion is emptyFullVersion of a cycle whose full version would
+// start a new dataset, as drop_encryption asks, with weaker encryption than
+// m, the newest version of the dataset it leaves as it is
+// (droppedEncryptionWarning, #1641).
+func emptyDroppedVersion(p syncRunParams, m *manifest.Manifest) (string, error) {
+	if p.trackDeletes {
+		return "", fmt.Errorf("refusing to start a new dataset of %s with a full version, as drop_encryption on this "+
+			"watch path asks, with weaker encryption than upload %s, the newest version of %s: the source holds no "+
+			"files, and a full version of none records nothing, so track_deletes can't record the files deleted, and "+
+			"%s, which drop_encryption leaves as it is, would still hold every file it holds now. Check that the "+
+			"source is mounted. If the files are really gone and the backup shouldn't hold them, delete the "+
+			"dataset's versions with `cargoship delete`", p.sourcePath, m.UploadID, datasetOf(m), datasetOf(m))
+	}
+	return fmt.Sprintf("drop_encryption is set on this watch path, so this cycle would start a new dataset with a "+
+		"full version, with weaker encryption than upload %s, the newest version of %s, but the source holds no "+
+		"files, and a full version of none records nothing, so the cycle writes nothing, and %s, which "+
+		"drop_encryption leaves as it is, still holds every file it holds now", m.UploadID, datasetOf(m),
+		datasetOf(m)), nil
+}
+
 // emptyFullCause says why a cycle's version is a full version that continues
 // its dataset, prev.identity, for emptyFullVersion.
 func emptyFullCause(p syncRunParams, prev previousManifestResolution, expiry expiredCheck, otherRoot bool) string {
@@ -55,10 +85,11 @@ func emptyFullCause(p syncRunParams, prev previousManifestResolution, expiry exp
 	case prev.legacy:
 		return fmt.Sprintf("the version chain of upload %s has chunks at the \"//\" keys cargoship wrote before #1012, "+
 			"which a cycle doesn't build on (#1642)", dataset.UploadID)
-	case prev.source == deltaSourceCache:
-		return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, or a version it reads "+
-			"files from, was deleted from s3://%s/%s or lost data, so the dataset as cached doesn't restore (#1561)",
-			dataset.UploadID, p.bucket, p.prefix)
+	case prev.gone != "":
+		// #1929 review: checkCachedParent's own cause, which names the
+		// versions deleted or the objects lost, or says that the record it
+		// checks them against can't be used.
+		return prev.gone
 	case expiry.entry != nil:
 		return fmt.Sprintf("the manifest cache entry for this source, as of upload %s, had expired, and couldn't be "+
 			"re-validated (#1757)", dataset.UploadID)

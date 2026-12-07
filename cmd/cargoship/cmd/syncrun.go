@@ -181,7 +181,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			return nil, err
 		}
 		dropWarning = droppedEncryptionWarning(prev)
-		prev = previousManifestResolution{source: deltaSourceNone, note: prev.note}
+		dropped := prev.manifest
+		if dropped == nil {
+			dropped = prev.identity
+		}
+		prev = previousManifestResolution{source: deltaSourceNone, note: prev.note, dropped: dropped}
 		expiry = expiredCheck{} // a new dataset: it leaves nothing of the old one out
 	}
 	previousManifest := prev.manifest
@@ -219,7 +223,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			// it: diffed against, it would leave out what only that version
 			// stored. It names the dataset and the version, so the full
 			// version continues it (manifest.NextFullVersion, #1454).
-			prev.identity, prev.own = previousManifest, true
+			prev.identity, prev.own, prev.gone = previousManifest, true, cp.cause
 			previousManifest = nil
 			syncType = manifest.SyncTypeFull
 			deltaSource = deltaSourceNone
@@ -781,6 +785,9 @@ type cachedParentCheck struct {
 	// gone is set when it is no longer stored: a delete removed it, or
 	// removed its data and was interrupted before its manifest (#1638).
 	gone bool
+	// cause is why, when gone is set, as a clause: what warning says of it
+	// before it says the cycle uploads a full version (#1929 review).
+	cause string
 	// warning is for the heartbeat when it is gone, couldn't be listed, or
 	// was rewritten since it was cached (#1751).
 	warning string
@@ -843,11 +850,12 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		case err != nil:
 			return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, err)
 		case len(gone) > 0:
-			return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest "+
-				"cache builds on, reads files from %s, which %s no longer in s3://%s/%s (deleted, as `cargoship delete "+
-				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore. This "+
-				"cycle uploads every file again as a full version of the dataset instead of chaining to it",
-				cached.UploadID, uploadList(gone), isAre(len(gone)), p.bucket, p.prefix)}, nil
+			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, reads files from %s, "+
+				"which %s no longer in s3://%s/%s (deleted, as `cargoship delete --allow-dependents` deletes a version "+
+				"others build on), so the dataset as cached doesn't restore", cached.UploadID, uploadList(gone),
+				isAre(len(gone)), p.bucket, p.prefix)
+			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
+				"again as a full version of the dataset instead of chaining to it"}, nil
 		}
 		// #1638: a version an interrupted delete left without its data is
 		// gone as far as the dataset goes. The writer can't read the version
@@ -868,9 +876,10 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		}
 		return checkRewrites(ctx, p, cached, cp, found)
 	case errors.As(err, &changed):
-		return cachedParentCheck{gone: true, warning: fmt.Sprintf("upload %s, the version this source's manifest cache "+
-			"builds on, is no longer in s3://%s/%s (it was deleted), so this cycle uploads every file again as a full "+
-			"version of the dataset instead of chaining to it", cached.UploadID, p.bucket, p.prefix)}, nil
+		cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, is no longer in "+
+			"s3://%s/%s (it was deleted)", cached.UploadID, p.bucket, p.prefix)
+		return cachedParentCheck{gone: true, cause: cause, warning: cause + ", so this cycle uploads every file " +
+			"again as a full version of the dataset instead of chaining to it"}, nil
 	case isAccessDenied(err):
 		return cachedParentCheck{warning: fmt.Sprintf("can't confirm that upload %s, the version this cycle builds on, "+
 			"is still in s3://%s/%s: listing it was denied (%v). A delete of it isn't seen, and the next version would "+
@@ -934,10 +943,10 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 	k := cacheKeyFor(p)
 	rewrites, err := p.manifestCache.LoadRewrites(k)
 	if err != nil {
-		return cachedParentCheck{gone: true, warning: fmt.Sprintf("the record of the versions this writer found "+
-			"rewritten since it cached them, and built on, can't be used (%v), so this cycle can't check that their "+
-			"data is still stored, and uploads every file again as a full version of the dataset instead of chaining "+
-			"to them", err)}, nil
+		cause := fmt.Sprintf("the record of the versions this writer found rewritten since it cached them, and "+
+			"built on, can't be used (%v), so this cycle can't check that their data is still stored", err)
+		return cachedParentCheck{gone: true, cause: cause, warning: cause + ", and uploads every file again as a " +
+			"full version of the dataset instead of chaining to them"}, nil
 	}
 	// listed is each version this cycle found rewritten, as it listed it:
 	// the parent, when it is one, and those re-validation found. The parent
@@ -996,9 +1005,11 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 				if since {
 					continue // goneUploads judged its data
 				}
-				return cachedParentCheck{gone: true, warning: prunedRewriteLostWarning(p, r, gone)}, nil
+				return cachedParentCheck{gone: true, warning: prunedRewriteLostWarning(p, r, gone),
+					cause: rewriteLostCause(r, gone)}, nil
 			}
-			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone)}, nil
+			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone),
+				cause: rewriteLostCause(r, gone)}, nil
 		}
 		if listed[r.UploadID] != nil {
 			continue // listed again below
@@ -1118,6 +1129,14 @@ func missingObjects(stored map[string]string, keys []string) []string {
 		}
 	}
 	return gone
+}
+
+// rewriteLostCause is what rewriteLostWarning and prunedRewriteLostWarning
+// say of r's version before why it was lost, for cachedParentCheck.cause.
+func rewriteLostCause(r manifestcache.Rewrite, gone []string) string {
+	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
+		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them)", r.UploadID,
+		r.At.UTC().Format(time.RFC3339), len(gone), len(r.Objects), r.UploadID, gone[0])
 }
 
 // rewriteLostWarning is the heartbeat warning of a cycle that uploads a full
@@ -2087,6 +2106,12 @@ type previousManifestResolution struct {
 	// legacy reports that identity is the dataset of a chain with unreachable
 	// legacy chunks (#1642), for what a refusal says of it (#1894).
 	legacy bool
+	// gone is why identity, the version the manifest cache builds on, can't
+	// be built on (cachedParentCheck.cause), and dropped the newest version
+	// of the dataset drop_encryption leaves (#1641), for what a refusal says
+	// of them (#1929 review).
+	gone    string
+	dropped *manifest.Manifest
 	// own is set when identity is this writer's own last version, as its
 	// manifest cache names it (#1890 review round 4): the full version
 	// continues it. One read from S3 may be another writer's, where two

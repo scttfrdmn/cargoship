@@ -22,6 +22,10 @@ type emptyFull1894 struct {
 	root     string // the source, as the refusal names it
 	replaced string // the version the full version would replace
 	cause    string // part of what the cycle says made it a full version
+	// refusal is how the refusal starts, when it isn't "refusing to upload a
+	// full version of <root> in place of upload <replaced>" (#1929 review).
+	refusal string
+	wrong   string // what the cycle mustn't say made it one
 }
 
 // emptySource1894 removes every file under root.
@@ -86,7 +90,68 @@ func gone1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+head, "--yes", "--region", testRegion)
 	require.NoError(t, err, out)
 	emptySource1894(t, src)
-	return emptyFull1894{p: p, root: p.sourcePath, replaced: head, cause: "the version this source's manifest cache builds on"}
+	return emptyFull1894{p: p, root: p.sourcePath, replaced: head, cause: "upload " + head + ", the version this " +
+		"source's manifest cache builds on, is no longer in s3://" + e.bucket + "/" + p.prefix + " (it was deleted)"}
+}
+
+// readsFromGone1894: a write-only writer whose cached version reads files
+// from a version deleted with --allow-dependents (#1643). #1929 review: the
+// cause names that version.
+func readsFromGone1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
+	t.Helper()
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1894 a\n", "b.txt": "cargoship-test 1894 b\n"})
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+	first, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	touchFile(t, src, "a.txt", "cargoship-test 1894 a, v2\n", time.Now().Add(-time.Hour))
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, deltaSourceCache, res.DeltaSource, "the write-only writer diffs against its cache")
+	v1, head := first.Result.UploadID, res.Result.UploadID
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v1, "--yes", "--allow-dependents",
+		"--region", testRegion)
+	require.NoError(t, err, out)
+	emptySource1894(t, src)
+	return emptyFull1894{p: p, root: p.sourcePath, replaced: head, cause: "upload " + head + ", the version this " +
+		"source's manifest cache builds on, reads files from upload " + v1 + ", which is no longer in s3://" +
+		e.bucket + "/" + p.prefix}
+}
+
+// rewrites1894: a write-only writer whose record of the versions it found
+// rewritten since it cached them can't be used, as a corrupt one can't
+// (#1758): the cycle can't check their data, so it uploads a full version
+// (checkRewrites). #1929 review: that was said to be a deletion.
+func rewrites1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
+	t.Helper()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1894 a\n", "b.txt": "cargoship-test 1894 b\n"})
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+	res, err := runOneSync(context.Background(), p)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(rewritesRecordPath(t, p), []byte("not json"), 0o600))
+	emptySource1894(t, src)
+	return emptyFull1894{p: p, root: p.sourcePath, replaced: res.Result.UploadID, cause: "the record of the " +
+		"versions this writer found rewritten since it cached them, and built on, can't be used (", wrong: "was deleted"}
+}
+
+// drop1894: a writer of a dataset with an encrypted manifest whose config
+// drops the encryption with drop_encryption (#1641), so the cycle starts a
+// new dataset with a full version. #1929 review: of an empty source that
+// writes nothing, while the heartbeat said the cycle started one.
+func drop1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
+	t.Helper()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1894 a\n", "b.txt": "cargoship-test 1894 b\n"})
+	p := fleetCycleParams(t, e, src, fleetRoleS3(e.s3, "writers/w1", nil))
+	p.enc = syncEncryption{kmsKeyID: e.newKey(t), encryptManifest: true, kmsClient: e.kms}
+	res, err := runOneSync(context.Background(), p)
+	require.NoError(t, err)
+	p.enc, p.dropEncryption = syncEncryption{kmsClient: e.kms}, true
+	emptySource1894(t, src)
+	return emptyFull1894{p: p, root: p.sourcePath, replaced: res.Result.UploadID,
+		refusal: "refusing to start a new dataset of " + src + " with a full version, as drop_encryption on this " +
+			"watch path asks",
+		cause: "with weaker encryption than upload " + res.Result.UploadID + ", the newest version of ",
+		wrong: "started a new dataset"}
 }
 
 // expired1894: a write-only writer whose manifest cache entry expired and
@@ -123,7 +188,7 @@ func expired1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 // stays so.
 func TestRunOneSync_AnEmptySourceOnAFullVersionPath(t *testing.T) {
 	ctx := context.Background()
-	const stillHolds = "the dataset still holds every file it holds now"
+	const stillHolds = "still holds every file it holds now"
 	for _, tc := range []struct {
 		name         string
 		setup        func(*testing.T, *uploadEmulator) emptyFull1894
@@ -136,6 +201,13 @@ func TestRunOneSync_AnEmptySourceOnAFullVersionPath(t *testing.T) {
 		{name: "a legacy chain", setup: legacy1894},
 		{name: "a gone cached version, track_deletes", setup: gone1894, trackDeletes: true},
 		{name: "a gone cached version", setup: gone1894},
+		{name: "a version it reads files from gone, track_deletes", setup: readsFromGone1894, trackDeletes: true},
+		{name: "a version it reads files from gone", setup: readsFromGone1894},
+		{name: "a rewrites record that can't be used, track_deletes", setup: rewrites1894, trackDeletes: true},
+		{name: "a rewrites record that can't be used", setup: rewrites1894},
+		{name: "drop_encryption, track_deletes", setup: drop1894, trackDeletes: true},
+		{name: "drop_encryption, track_deletes, dry run", setup: drop1894, trackDeletes: true, dryRun: true},
+		{name: "drop_encryption", setup: drop1894},
 		{name: "an expired entry, track_deletes", setup: expired1894, trackDeletes: true},
 		{name: "an expired entry, track_deletes, dry run", setup: expired1894, trackDeletes: true, dryRun: true},
 		{name: "an expired entry", setup: expired1894},
@@ -152,10 +224,17 @@ func TestRunOneSync_AnEmptySourceOnAFullVersionPath(t *testing.T) {
 			if tc.trackDeletes {
 				require.Error(t, err, "the files can't be recorded deleted: %+v", res)
 				t.Log(err)
-				assert.ErrorContains(t, err, "refusing to upload a full version of "+c.root+" in place of upload "+
-					c.replaced+": the source holds no files")
+				refusal := "refusing to upload a full version of " + c.root + " in place of upload " + c.replaced
+				if c.refusal != "" {
+					refusal = c.refusal
+				}
+				assert.ErrorContains(t, err, refusal)
+				assert.ErrorContains(t, err, "the source holds no files, and a full version of none records nothing")
 				assert.ErrorContains(t, err, c.cause, "the refusal names the cause")
 				assert.NotContains(t, err.Error(), "uploads every file again")
+				if c.wrong != "" {
+					assert.NotContains(t, err.Error(), c.wrong, "it names the cause it has")
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -166,6 +245,9 @@ func TestRunOneSync_AnEmptySourceOnAFullVersionPath(t *testing.T) {
 			assert.Contains(t, w, stillHolds)
 			assert.NotContains(t, w, "uploads every file again", "it uploads nothing")
 			assert.NotContains(t, w, "This cycle uploads", "it uploads nothing")
+			if c.wrong != "" {
+				assert.NotContains(t, w, c.wrong, "it names the cause it has")
+			}
 		})
 	}
 
