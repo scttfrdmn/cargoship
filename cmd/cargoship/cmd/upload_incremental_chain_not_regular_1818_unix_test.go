@@ -56,15 +56,22 @@ func TestTrustChainPlan_ALinkOnTheChainsCopy(t *testing.T) {
 		want    []string
 		notWant []string
 	}{
+		// Round 4, N3: the lead counts and names regular files only, and
+		// leaves the link to the clause that names it. It counted the link's
+		// object as one more file's.
 		{"both objects gone", func(ctx context.Context, p *incrementalPlan) error {
 			return chainSkipsStored(ctx, &listedRoots{}, "b", "p", p)
-		}, []string{"1 file(s) are unchanged since a version before upload u-v2", "s3://b/" + olderKey,
-			"and neither are the data objects of 1 more file(s)",
-			"so they are uploaded again. " + lost + strconv.Quote(link)}, nil},
+		}, []string{"1 file(s) are unchanged since a version before upload u-v2, and s3://b/" + olderKey +
+			", the data object of " + filepath.Join(src, "older.txt") + ", isn't stored",
+			"so they are uploaded again. " + lost + strconv.Quote(link)}, []string{"more file(s)", "s3://b/" + linkKey}},
+		// Round 4, N3: the regular file's object is stored, so the lead
+		// doesn't blame it with the link's object.
 		{"the link's object gone", func(ctx context.Context, p *incrementalPlan) error {
 			return chainSkipsStored(ctx, &listedRoots{objects: []string{olderKey}}, "b", "p", p)
-		}, []string{"1 file(s) are unchanged since a version before upload u-v2", "s3://b/" + linkKey,
-			lost + strconv.Quote(link)}, []string{"more file(s)"}},
+		}, []string{"1 file(s) are unchanged since a version before upload u-v2, and their data objects are stored, but " +
+			"a copy the chain records of a path kept out for not being a regular file isn't. Comparing with the files " +
+			"upload u-v2 itself records instead, so they are uploaded again. " + lost + strconv.Quote(link)},
+			[]string{"more file(s)", "s3://b/" + linkKey}},
 		{"only the regular file's object gone", func(ctx context.Context, p *incrementalPlan) error {
 			return chainSkipsStored(ctx, &listedRoots{objects: []string{linkKey}}, "b", "p", p)
 		}, []string{"1 file(s) are unchanged since a version before upload u-v2", "s3://b/" + olderKey,
@@ -88,4 +95,37 @@ func TestTrustChainPlan_ALinkOnTheChainsCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTrustChainPlan_ANewLinkInAChainedPlan pins #1818 review round 4's N1:
+// only a link at a path the chain records has a copy to check (the
+// e.Tracked guard in planWith). A new one has none, so a plan whose prev has
+// a parent must not check it with the files skipped on the chain's word.
+// Checked, its empty entry names no data object, the check fails, and the
+// plan compares with prev's own files, so it uploads every file the chain
+// holds again.
+func TestTrustChainPlan_ANewLinkInAChainedPlan(t *testing.T) {
+	src, v1, v2, fetch := chainOf1805(t)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	require.NoError(t, os.WriteFile(outside, []byte("cargoship-test 1818 r4 new link"), 0o600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(src, "new-link.txt")))
+
+	ctx := context.Background()
+	plan, err := planIncrementalFrom(ctx, &bytes.Buffer{}, v2, src, fetch, anyLocation)
+	require.NoError(t, err)
+	require.Empty(t, plan.files)
+	require.Len(t, plan.notRegular, 1, "the new link is kept out")
+	require.False(t, plan.notRegular[0].Tracked)
+	require.Len(t, plan.fromChain, 1, "only older.txt is skipped on v1's word")
+	assert.Equal(t, filepath.Join(src, "older.txt"), plan.fromChain[0].Path)
+	assert.Empty(t, plan.fromChainNotRegular, "a new link has no copy on the chain")
+
+	olderKey := manifest.NewObjectKeys(plan.effective, "p").Key(v1.Files[0].S3Key)
+	var warn bytes.Buffer
+	got, err := trustChainPlan(ctx, &warn, plan, src, fetch, func(ctx context.Context, p *incrementalPlan) error {
+		return chainSkipsStored(ctx, &listedRoots{objects: []string{olderKey}}, "b", "p", p)
+	})
+	require.NoError(t, err)
+	assert.Same(t, plan, got, "v1's object of older.txt is stored, so the plan stands")
+	assert.Empty(t, warn.String())
 }

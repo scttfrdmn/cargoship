@@ -3,9 +3,7 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -17,26 +15,6 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
-
-// incrementalJSON1818 runs `upload --incremental --prev-manifest` of src on
-// version prevID under prefix, with --json, and returns the result it printed
-// on stdout and what it said on stderr.
-func (e *uploadEmulator) incrementalJSON1818(t *testing.T, src, prefix, prevID string) (uploadResult, string, error) {
-	t.Helper()
-	var stdout, stderr bytes.Buffer
-	c := NewUploadCmd()
-	c.SetArgs([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet", "--ignore-budget",
-		"--json", "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, prevID)})
-	c.SetOut(&stdout)
-	c.SetErr(&stderr)
-	c.SilenceUsage, c.SilenceErrors = true, true
-	err := c.Execute()
-	var res uploadResult
-	if err == nil {
-		require.NoError(t, json.Unmarshal(stdout.Bytes(), &res), "stdout: %s", stdout.String())
-	}
-	return res, stderr.String(), err
-}
 
 // TestUpload_IncrementalLeavesANonRegularFileOut pins #1818 review round 3's
 // I1. An incremental run whose only change was a link or a FIFO at a path the

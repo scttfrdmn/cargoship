@@ -78,3 +78,19 @@ func (e *chainObjectsMissingError) Error() string {
 func (e *chainObjectsMissingError) lacks(path string) bool {
 	return slices.Contains(e.files, path)
 }
+
+// without returns e without the objects of the files paths holds, or nil
+// when none is left (#1818 review round 4).
+func (e *chainObjectsMissingError) without(paths map[string]bool) *chainObjectsMissingError {
+	rest := &chainObjectsMissingError{bucket: e.bucket}
+	for i, f := range e.files {
+		if !paths[f] {
+			rest.keys = append(rest.keys, e.keys[i])
+			rest.files = append(rest.files, f)
+		}
+	}
+	if len(rest.files) == 0 {
+		return nil
+	}
+	return rest
+}

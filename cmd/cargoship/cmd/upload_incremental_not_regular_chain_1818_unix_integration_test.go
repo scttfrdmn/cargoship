@@ -84,3 +84,54 @@ func TestUpload_IncrementalChecksTheCopyALinkLeavesStanding(t *testing.T) {
 		})
 	}
 }
+
+// TestUpload_ANoChangeIncrementalChecksALinksOwnCopy pins #1818 review round
+// 4's I1. A path --prev-manifest's own files record that is now a link or a
+// FIFO is kept out of the change set, with a note that the version's copy
+// stands. #1746's check of the version's own data objects ran only once the
+// scan found changes, so with that copy's object gone and nothing else
+// changed, the run said the copy stood, and "No changes", and exited 0, every
+// run, while no stored copy of the path remained. The check runs before that
+// exit now, refuses, and names the path, which can't be uploaded again.
+func TestUpload_ANoChangeIncrementalChecksALinksOwnCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		swap func(t *testing.T, b string)
+	}{
+		{"a link", func(t *testing.T, b string) {
+			t.Helper()
+			outside := filepath.Join(t.TempDir(), "outside.txt")
+			require.NoError(t, os.WriteFile(outside, []byte("cargoship-test 1818 r4 b\n"), 0o600))
+			require.NoError(t, os.Remove(b))
+			require.NoError(t, os.Symlink(outside, b))
+		}},
+		{"a FIFO", func(t *testing.T, b string) {
+			t.Helper()
+			require.NoError(t, os.Remove(b))
+			require.NoError(t, unix.Mkfifo(b, 0o600))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := "no-change-own-copy-1818-" + strings.ReplaceAll(tc.name, " ", "-")
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1818 r4 a\n", "b.txt": "cargoship-test 1818 r4 b\n"})
+			b := filepath.Join(src, "b.txt")
+			_, err := e.upload(t, src, prefix)
+			require.NoError(t, err)
+			v1 := e.newUploadID(t, prefix)
+			bKey := e.ownObjectOf1818(t, prefix, v1, "b.txt")
+			e.deleteKeys(t, bKey)
+			tc.swap(t, b)
+
+			_, stderr, err := e.incrementalJSON1818(t, src, prefix, v1)
+			require.Error(t, err, "no stored copy of b.txt remains. stderr: %s", stderr)
+			assert.Equal(t, ExitError, ExitCode(err))
+			assert.Contains(t, err.Error(), "upload "+v1+", the version this upload builds on (--prev-manifest), is missing 1 "+
+				"of the 2 data objects its manifest names under its own uploads/"+v1+"/ ("+bKey+" among them)")
+			assert.Contains(t, err.Error(), "1 path(s) are no longer regular files and can't be uploaded again; the copy upload "+
+				v1+" recorded for each isn't stored, so no stored copy of them remains: "+strconv.Quote(b))
+			assert.NotContains(t, stderr, "the previous version's copy stands", "it isn't stored")
+			assert.Equal(t, []string{v1}, versionsUnder(t, e, prefix), "no version is written")
+		})
+	}
+}
