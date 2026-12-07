@@ -543,30 +543,25 @@ func refuseFleetEncryptionDowngrade(p syncRunParams, prev previousManifestResolu
 	if m == nil {
 		return nil
 	}
-	return refuseWeakerEncryption(m, version, fleetEncryptionWay(p, m, prev.manifest != nil && prev.source == deltaSourceS3),
-		p.enc.kmsKeyID, p.enc.encryptManifest)
+	return refuseWeakerEncryption(m, version, fleetEncryptionWay(m), p.enc.kmsKeyID, p.enc.encryptManifest)
 }
 
 // fleetEncryptionWay is refuseWeakerEncryption's way past for an agent cycle
 // on m: put the setting back, or say in the signed config that dropping it is
-// meant (drop_encryption). readable is a writer that read m from S3, for
-// which `cargoship sync --force` also works. A write-only writer can't read
-// the encrypted manifests, so it stays on its cache, and that remedy doesn't
-// end the refusals (#1641 review).
-func fleetEncryptionWay(p syncRunParams, m *manifest.Manifest, readable bool) func(pass, keep string) string {
+// meant (drop_encryption). That is the one remedy (#1762 round 4). `cargoship
+// sync --force` doesn't end the refusals of a write-only writer, which can't
+// read the encrypted manifests it leaves and stays on its cache, and for a
+// writer that can read them it extends the encrypted dataset with a
+// plaintext full version, which drop_encryption never does.
+func fleetEncryptionWay(m *manifest.Manifest) func(pass, keep string) string {
 	return func(pass, keep string) string {
 		setting := "s3_config.kms_key_id"
 		if pass == "--encrypt-manifest" {
 			setting = "encrypt_manifest: true"
 		}
-		way := fmt.Sprintf("set %s in the signed config again (%s in flag mode) %s. To drop it on purpose, set "+
+		return fmt.Sprintf("set %s in the signed config again (%s in flag mode) %s. To drop it on purpose, set "+
 			"drop_encryption: true on this watch path and re-sign the config (--drop-encryption in flag mode): the next "+
 			"cycle starts a new dataset with a full version, and %s stays as it is", setting, pass, keep, datasetOf(m))
-		if readable {
-			way += fmt.Sprintf(". As this writer can read its manifests, `%s` once also works: it uploads a full "+
-				"version of the dataset without it", forceSyncCommand(p))
-		}
-		return way
 	}
 }
 

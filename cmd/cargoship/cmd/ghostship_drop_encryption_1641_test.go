@@ -23,29 +23,3 @@ func TestGhostshipRun_DropEncryptionFlagNeedsASingleSource(t *testing.T) {
 	assert.Contains(t, err.Error(), "--drop-encryption applies only with SOURCE_DIR S3_URL")
 	assert.Contains(t, err.Error(), "drop_encryption: true on each watch path")
 }
-
-// TestForceSyncCommand: the command a refusal names writes the next version
-// of the same source as the same writer, quoted for a shell.
-func TestForceSyncCommand(t *testing.T) {
-	tests := []struct {
-		name string
-		p    syncRunParams
-		want string
-	}{
-		{name: "a --config-url writer, at the bucket root",
-			p:    syncRunParams{bucket: "b", prefix: "writers/w1", writerID: "w1", sourcePath: "/data"},
-			want: "cargoship sync --force --writer-id w1 /data s3://b/"},
-		{name: "a writer under a base",
-			p:    syncRunParams{bucket: "b", prefix: "fleet/base/writers/w1", writerID: "w1", sourcePath: "/data"},
-			want: "cargoship sync --force --writer-id w1 /data s3://b/fleet/base"},
-		{name: "a path a shell splits",
-			p:    syncRunParams{bucket: "b", prefix: "writers/w1", writerID: "w1", sourcePath: "/Volumes/My Share/it's"},
-			want: `cargoship sync --force --writer-id w1 '/Volumes/My Share/it'\''s' s3://b/`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, forceSyncCommand(tt.p))
-		})
-	}
-	assert.Equal(t, "''", shellWord(""))
-}

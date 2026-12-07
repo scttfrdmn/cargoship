@@ -63,9 +63,9 @@ func TestRunOneSync_EncryptionDowngradeIsRefused(t *testing.T) {
 				assert.Contains(t, err.Error(), "the version this cycle builds on (upload "+first.Result.UploadID+")")
 				assert.Contains(t, err.Error(), drop.configKey)
 				assert.Contains(t, err.Error(), "drop_encryption: true", "the way to drop it on purpose (#1641 review)")
-				if tc.source == deltaSourceS3 {
-					assert.Contains(t, err.Error(), "cargoship sync --force", "this writer reads its manifests")
-				}
+				// #1762 round 4: drop_encryption is the one remedy, for a
+				// writer that reads its manifests too.
+				assert.NotContains(t, err.Error(), "--force")
 				assert.Equal(t, before, e.keys(t, p.prefix), "nothing is written")
 			}
 

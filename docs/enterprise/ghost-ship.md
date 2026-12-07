@@ -715,11 +715,11 @@ s3_config:
   dataset with a full version. It doesn't build on the encrypted dataset, which stays as
   it is, and the heartbeat warns once, naming it. The key acts only on a cycle that would
   weaken a dataset's encryption, so you can remove it once the new dataset exists. A pulled config that drops `kms_key_id` or `encrypt_manifest`
-  still needs `allow_scope_expansion: true` to be adopted. A writer that can read its
-  own manifests can instead run the `cargoship sync --force --writer-id <id> <path>
-  s3://<bucket>/<base>` the error names, once. A write-only writer can't: it can't read
-  the encrypted manifests that command leaves, so it stays on its cache and is refused
-  again.
+  still needs `allow_scope_expansion: true` to be adopted. `drop_encryption` is the one
+  way past the refusal. `cargoship sync --force` isn't: a write-only writer can't read
+  the encrypted manifests it leaves, so it stays on its cache and is refused again, and
+  for a writer that can read them it adds a plaintext full version to the encrypted
+  dataset.
 - The heartbeat (`writers/<id>/status.json`) is stored SSE-KMS under the same key. The
   writer policy's `kms:GenerateDataKey` on that key covers it. Reading heartbeats
   (`fleet status`, `fleet monitor`, the dashboard) needs `kms:Decrypt` on the key; a
