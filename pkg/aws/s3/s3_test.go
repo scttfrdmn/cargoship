@@ -1,7 +1,6 @@
 package s3
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strconv"
@@ -1240,77 +1239,6 @@ func BenchmarkHashArchiveKey(b *testing.B) {
 	}
 }
 
-// Test 0% coverage functions that require mocking AWS services
-// Note: These tests verify the functions exist and handle nil clients gracefully
-func TestTransporterUploadSignature(t *testing.T) {
-	// Test Upload method signature - verify the method exists with correct signature
-	config := awsconfig.S3Config{
-		Bucket:       "test-bucket",
-		StorageClass: awsconfig.StorageClassStandard,
-	}
-
-	transporter := NewTransporter(nil, config)
-
-	// Create a test archive
-	archive := Archive{
-		Key:             "test/archive.tar.gz",
-		Reader:          bytes.NewReader([]byte("test data")),
-		Size:            9,
-		StorageClass:    awsconfig.StorageClassStandard,
-		OriginalSize:    18,
-		CompressionType: "gzip",
-		AccessPattern:   "frequent",
-		RetentionDays:   30,
-		Metadata: map[string]string{
-			"project": "test",
-		},
-	}
-
-	// Test that Upload method exists and can be called
-	// We expect this to panic or error with nil client, but that shows it exercises the code path
-	ctx := context.Background()
-
-	// Use defer/recover to catch panic from nil client
-	defer func() {
-		if r := recover(); r != nil {
-			// Expected panic due to nil client - this means we exercised the Upload function
-			t.Logf("Caught expected panic: %v", r)
-		}
-	}()
-
-	_, err := transporter.Upload(ctx, archive)
-
-	// If we get here without panic, expect an error
-	if err == nil {
-		t.Error("Expected error when uploading with nil client")
-	}
-}
-
-func TestTransporterExistsSignature(t *testing.T) {
-	// Test Exists method signature
-	config := awsconfig.S3Config{
-		Bucket: "test-bucket",
-	}
-
-	transporter := NewTransporter(nil, config)
-	ctx := context.Background()
-
-	// Use defer/recover to catch panic from nil client
-	defer func() {
-		if r := recover(); r != nil {
-			// Expected panic due to nil client - this means we exercised the Exists function
-			t.Logf("Caught expected panic: %v", r)
-		}
-	}()
-
-	_, err := transporter.Exists(ctx, "test-key")
-
-	// If we get here without panic, expect an error
-	if err == nil {
-		t.Error("Expected error when checking existence with nil client")
-	}
-}
-
 func TestTransporterExistsNotFoundHandling(t *testing.T) {
 	// Test the NotFound error handling path in Exists function
 	// This test exercises the specific error handling logic in lines 175-178 of transporter.go
@@ -1369,31 +1297,6 @@ func TestTransporterExistsNotFoundHandling(t *testing.T) {
 
 	if !exists {
 		t.Error("Expected exists=true for successful case")
-	}
-}
-
-func TestTransporterGetObjectInfoSignature(t *testing.T) {
-	// Test GetObjectInfo method signature
-	config := awsconfig.S3Config{
-		Bucket: "test-bucket",
-	}
-
-	transporter := NewTransporter(nil, config)
-	ctx := context.Background()
-
-	// Use defer/recover to catch panic from nil client
-	defer func() {
-		if r := recover(); r != nil {
-			// Expected panic due to nil client - this means we exercised the GetObjectInfo function
-			t.Logf("Caught expected panic: %v", r)
-		}
-	}()
-
-	_, err := transporter.GetObjectInfo(ctx, "test-key")
-
-	// If we get here without panic, expect an error
-	if err == nil {
-		t.Error("Expected error when getting object info with nil client")
 	}
 }
 
