@@ -1794,6 +1794,12 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 			first = nil // once
 		case <-ticker.C:
 		}
+		// #1827: as savePartialManifestPeriodically checks after its select. The
+		// interrupted run saves its own state, and haltSavers waits for this
+		// one, so a save here then was only a wasted write; but none starts.
+		if ctx.Err() != nil || p.saversHalting() {
+			return
+		}
 		if err := p.saveLocalState(); err != nil {
 			// Log warning but don't fail the upload
 			fmt.Printf("Warning: Failed to save local state: %v\n", err)
