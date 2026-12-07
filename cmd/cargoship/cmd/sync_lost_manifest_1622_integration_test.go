@@ -25,7 +25,8 @@ import (
 )
 
 // lostManifestProxy is a proxy in front of the emulator that loses the
-// response to a new version's final manifest PUT (#1622). It forwards the
+// response to a new version's final manifest PUT (#1622), an encrypted one's
+// too (#1854). It forwards the
 // first such PUT, so S3 stores the manifest, then closes the connection
 // before the response; each retry's connection it closes without forwarding.
 // With readsFail, it closes the connection of every GET and HEAD of that key
@@ -52,8 +53,9 @@ func newLostManifestProxy(t *testing.T, e *uploadEmulator, prefix string, readsF
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/"+e.bucket), "/")
 		lp.mu.Lock()
-		if r.Method == http.MethodPut && lp.key == "" && newUploadIn(prefix, key, known...) != "" &&
-			key[strings.LastIndex(key, "/")+1:] == manifest.ManifestFileNameGZ {
+		if name := key[strings.LastIndex(key, "/")+1:]; r.Method == http.MethodPut && lp.key == "" &&
+			newUploadIn(prefix, key, known...) != "" &&
+			(name == manifest.ManifestFileNameGZ || name == manifest.EncryptedManifestFileNameGZ) {
 			lp.key = key
 		}
 		broken := lp.key != "" && key == lp.key

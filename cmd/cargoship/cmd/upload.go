@@ -857,7 +857,7 @@ Examples:
 				prevUploadID = plan.prevUploadID
 				// #1798 review round 2: the new version keeps the transfer mode
 				// of the dataset it builds on, as sync's incrementals do.
-				parentMode = incrementalParentMode(ctx, plan.prev, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+				parentMode = incrementalParentMode(ctx, plan, func(fctx context.Context, id string) (*manifest.Manifest, error) {
 					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
 				})
 				noChanges := len(includeOnlyFiles) == 0
@@ -1054,29 +1054,31 @@ Examples:
 			// threshold 0 turns only the automatic choice off. #1845 review: on
 			// an incremental, these and --direct-upload or --force-direct-upload
 			// choose the mode outright, so one that differs from the dataset's
-			// mixes it, and says so.
+			// mixes it, and says so. #1854: a warning that a version mixes its
+			// dataset changes what prune can do, so it goes to stderr even
+			// under --quiet.
+			warn := cmd.ErrOrStderr()
 			switch {
 			case noDirectUpload:
 				pipeline.RequireChunkedUpload(pipelineConfig)
 				switch {
-				case quiet:
 				case parentMode == resume.TransferModeDirect:
-					_, _ = fmt.Fprint(cmd.OutOrStdout(), incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
-				default:
+					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload=false", parentMode, uploadFullVersionHow))
+				case !quiet:
 					fmt.Println("📦 --direct-upload=false: packing every file into chunks")
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-				if !quiet && parentMode == resume.TransferModeDirect {
-					_, _ = fmt.Fprint(cmd.OutOrStdout(), incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
+				if parentMode == resume.TransferModeDirect {
+					_, _ = fmt.Fprint(warn, incrementalModeMixNotice("--direct-upload-threshold-mb 0", parentMode, uploadFullVersionHow))
 				}
 			case forceDirectUpload || directUpload:
-				if !quiet && parentMode == resume.TransferModeChunked {
+				if parentMode == resume.TransferModeChunked {
 					flag := "--direct-upload"
 					if forceDirectUpload {
 						flag = "--force-direct-upload"
 					}
-					_, _ = fmt.Fprint(cmd.OutOrStdout(), incrementalModeMixNotice(flag, parentMode, uploadFullVersionHow))
+					_, _ = fmt.Fprint(warn, incrementalModeMixNotice(flag, parentMode, uploadFullVersionHow))
 				}
 			case parentMode == resume.TransferModeChunked:
 				// #1798 review round 2: an incremental keeps the transfer mode of
@@ -1088,13 +1090,11 @@ Examples:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
 			case parentMode == resume.TransferModeDirect:
 				pipeline.KeepDirectUpload(pipelineConfig)
-				if !quiet {
-					switch {
-					case encryptManifest:
-						_, _ = fmt.Fprint(cmd.OutOrStdout(), encryptManifestModeNotice())
-					case len(chunkFlags) > 0:
-						_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, uploadFullVersionHow))
-					}
+				switch {
+				case encryptManifest:
+					_, _ = fmt.Fprint(warn, encryptManifestModeNotice())
+				case len(chunkFlags) > 0 && !quiet:
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, uploadFullVersionHow))
 				}
 			case len(chunkFlags) > 0:
 				// #1461: a chunk-only flag was set, so pack the tree into chunks
@@ -1940,17 +1940,26 @@ func loadPrevManifest(path string) (*manifest.Manifest, error) {
 }
 
 // incrementalParentMode is the transfer mode of the dataset an `upload
-// --incremental` builds on (#1798 review round 2): prev's (parentTransferMode),
-// or, when prev stores neither, as a version of deletions only, that of its
-// chain merged, which fetch reads. It is "" when that can't be read either,
-// and the upload then chooses from the tree, as before.
-func incrementalParentMode(ctx context.Context, prev *manifest.Manifest, fetch manifest.ChainFetcher) string {
-	if mode := parentTransferMode(prev); mode != "" || prev == nil {
+// --incremental` with plan builds on (#1798 review round 2): its prev's
+// (parentTransferMode), or, when prev stores neither, as a version of
+// deletions only, that of its chain merged. That is plan.effective, when the
+// tree was compared with it (#1723); otherwise fetch reads the chain (#1854:
+// it read the chain again when the plan had already merged it). It is ""
+// when the chain can't be read either, and the upload then chooses from the
+// tree, as before.
+func incrementalParentMode(ctx context.Context, plan *incrementalPlan, fetch manifest.ChainFetcher) string {
+	if plan == nil || plan.prev == nil {
+		return ""
+	}
+	if mode := parentTransferMode(plan.prev); mode != "" {
 		return mode
 	}
-	effective, err := manifest.ResolveEffective(ctx, prev, fetch)
-	if err != nil {
-		return ""
+	effective := plan.effective
+	if effective == nil {
+		var err error
+		if effective, err = manifest.ResolveEffective(ctx, plan.prev, fetch); err != nil {
+			return ""
+		}
 	}
 	return parentTransferMode(effective)
 }
