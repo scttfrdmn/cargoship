@@ -81,6 +81,12 @@ func mergeFanIn(n, k int) string {
 // it. So 30 mappings, each merging the next twice, with no cycle, were 2^29
 // searches: every command but config reads the file first, and hung on it.
 // The file is refused, exit 2, as yaml.v3 refuses it.
+//
+// #1945: the limit only catches a check that doesn't return, so it is 5 s,
+// as the other does-not-hang checks allow. The check takes about 1 ms, but
+// it took 138 ms at a load average of 182, and the 100 ms it allowed failed in
+// the short suite at 154. The search the bug made doubles with each level: 24
+// levels of it took 0.33 s at that load, so 30 take some 20 s.
 func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
 	chain := mergeChain(30)
 	for _, tc := range []struct{ name, use string }{
@@ -89,7 +95,9 @@ func TestCheckConfigFile_MergeChainDoesNotHang(t *testing.T) {
 		{"merged into cost_control.pricing", "cost_control:\n  pricing:\n    <<: *m1\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkConfigWithin(t, chain+tc.use, 100*time.Millisecond)
+			start := time.Now()
+			err := checkConfigWithin(t, chain+tc.use, 5*time.Second)
+			t.Logf("refused in %s", time.Since(start))
 			if !errors.Is(err, ErrUnreadableConfig) || !strings.Contains(err.Error(), "excessive aliasing") {
 				t.Errorf("CheckConfigFile = %v, want ErrUnreadableConfig (exit 2) for excessive aliasing", err)
 			}

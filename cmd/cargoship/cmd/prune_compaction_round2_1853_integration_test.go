@@ -109,7 +109,8 @@ func isManifestHead(id string) func(*http.Request) bool {
 // version's chunk, which every later version names, and a balance of the
 // first version vacates and deletes. It returns the files as the last version
 // holds them, the versions' upload IDs, oldest first, and the dataset's ID.
-func compactionRaceChain(t *testing.T, e *uploadEmulator, prefix string, n int) (want map[string]string, ids []string, dataset string) {
+// Each sync is also given args.
+func compactionRaceChain(t *testing.T, e *uploadEmulator, prefix string, n int, args ...string) (want map[string]string, ids []string, dataset string) {
 	t.Helper()
 	body := func(tag string) string {
 		b := make([]byte, 16*1024)
@@ -119,14 +120,14 @@ func compactionRaceChain(t *testing.T, e *uploadEmulator, prefix string, n int) 
 	}
 	want = map[string]string{"f000.dat": body("v1"), "f001.dat": body("v1")}
 	src := writeSourceTree(t, want)
-	require.NoError(t, e.sync(t, src, prefix, "--shard-count", "4"))
+	require.NoError(t, e.sync(t, src, prefix, append([]string{"--shard-count", "4"}, args...)...))
 	for v := 2; v <= n; v++ {
 		want["f000.dat"] = body(fmt.Sprintf("v%d", v))
 		p := filepath.Join(src, "f000.dat")
 		require.NoError(t, os.WriteFile(p, []byte(want["f000.dat"]), 0o600))
 		mt := time.Now().Add(time.Duration(v) * 5 * time.Minute)
 		require.NoError(t, os.Chtimes(p, mt, mt))
-		require.NoError(t, e.sync(t, src, prefix, "--shard-count", "4"))
+		require.NoError(t, e.sync(t, src, prefix, append([]string{"--shard-count", "4"}, args...)...))
 	}
 	vs := deletionTestVersions(t, e, prefix)
 	require.Len(t, vs, n)

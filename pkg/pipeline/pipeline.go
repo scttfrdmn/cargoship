@@ -1458,13 +1458,14 @@ func (p *Pipeline) finalManifestStored(ctx context.Context, sent *manifest.SentO
 	return storedUnknown, err
 }
 
-// writeRefused reports whether S3 answered the final manifest's write with a
-// 4xx error, which says it stored nothing: AccessDenied, a disabled KMS key,
+// WriteRefused reports whether S3 answered a manifest's write with a 4xx
+// error, which says it stored nothing: AccessDenied, a disabled KMS key,
 // EntityTooLarge. The conditional write's 412 PreconditionFailed and 409
 // ConditionalRequestConflict are the exception, since they say an object is
 // at the key. A transport error, a lost response or a 5xx says neither, so
-// only those are read back (#1622).
-func writeRefused(err error) bool {
+// only those are read back (#1622). A deletion-only sync version, whose
+// manifest the pipeline doesn't write, settles its write by it too (#1933).
+func WriteRefused(err error) bool {
 	var re *awshttp.ResponseError
 	if !errors.As(err, &re) {
 		return false
@@ -1492,7 +1493,7 @@ func writeRefused(err error) bool {
 //     resume state is kept (manifestUnconfirmed).
 //
 // The key isn't read when the write already settled it: S3 refused the write
-// (writeRefused), so nothing is stored, or the write's own check found
+// (WriteRefused), so nothing is stored, or the write's own check found
 // another upload's manifest there (sent.Taken). A read could only fail or say
 // so again, and a failed one made such a run "may or may not be stored".
 //
@@ -1505,7 +1506,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	switch {
 	case sent != nil && sent.Taken:
 		stored = storedOther
-	case writeRefused(err):
+	case WriteRefused(err):
 		stored = storedNone
 	default:
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)

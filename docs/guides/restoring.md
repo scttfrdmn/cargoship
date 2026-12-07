@@ -173,7 +173,11 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   files would be written under their whole path. Since v0.52.0 restore refuses it
   (exit `1`), and restore, `list` and `verify` name each directory and the
   versions that record it. `--allow-mixed-roots` restores it anyway
-  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The same holds
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). A Windows
+  writer's root is compared without case, as NTFS and SMB compare names:
+  `C:\Data` and `c:\data` are one root, so a chain of both restores, each file
+  at its place under it, while the names under it keep their case
+  ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)). The same holds
   for:
   - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
     dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest
