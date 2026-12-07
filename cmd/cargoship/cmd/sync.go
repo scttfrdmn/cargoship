@@ -88,7 +88,9 @@ or a missing container bind mount looks exactly like one: a first sync of it
 would store nothing, and a later one would record every file deleted (with
 --track-deletes) or report no changes. Pass --allow-empty-source when an empty
 directory is expected. A sync that would record more than --max-delete-percent
-(default 50) of the previous version's files deleted is refused too.
+(default 50) of the previous version's files deleted is refused too, and so is
+a --force version that would leave out more than that share of the dataset's
+files: they drop out of the dataset whether or not deletes are tracked.
 
 Examples:
   # First sync: uploads all files
@@ -254,6 +256,9 @@ version instead.
 			// (#1454); nil without --force or when there's none.
 			var replaced *manifest.Manifest
 			var stored []*manifest.Manifest
+			// replacedDataset is the dataset as of replaced, its chain merged,
+			// for the deletion guard (#1639).
+			var replacedDataset *manifest.Manifest
 			// parent is the stored state of the version this sync builds on,
 			// looked at again just before the new version is written (#1506);
 			// nil without one.
@@ -321,6 +326,10 @@ version instead.
 				}
 				syncType = manifest.SyncTypeFull
 				replaced, stored = forcedPredecessor(ctx, store, root)
+				var fdErr error
+				if replacedDataset, fdErr = forcedDataset(ctx, replaced, stored, maxDeletePercent >= 100); fdErr != nil { // #1639
+					return fdErr
+				}
 			}
 
 			// Step 2: Scan local filesystem
@@ -369,7 +378,14 @@ version instead.
 			// --track-deletes it used to record every file deleted, and a later
 			// prune then deleted all of the data.
 			guard := manifest.DeletionGuard{AllowEmptySource: allowEmptySource, MaxDeletePercent: maxDeletePercent}
-			if err := guard.Check(absPath, len(localFiles), previousManifest, delta); err != nil {
+			if previousManifest != nil {
+				err = guard.Check(absPath, len(localFiles), previousManifest, delta)
+			} else {
+				// #1639: a --force version leaves out what the scan doesn't find
+				// of the dataset it replaces, with or without --track-deletes.
+				err = guard.CheckFull(absPath, localFiles, replacedDataset)
+			}
+			if err != nil {
 				return err
 			}
 
@@ -621,7 +637,8 @@ version instead.
 	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
 		"Sync a source directory that holds no files (refused by default: an unmounted share looks empty)")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
-		"Refuse a sync that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off")
+		"Refuse a sync that records more than this share (1-100) of the previous version's files deleted, or a --force "+
+			"version that leaves out more than this share of the dataset's files; 100 turns the cap off")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be synced without uploading")
 	cmd.Flags().BoolVar(&force, "force", false, "Upload every file again as a full version of the same dataset (reuses nothing stored before)")
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,
@@ -1206,6 +1223,80 @@ func forcedPredecessor(ctx context.Context, s syncManifestStore, root manifest.S
 		return nil, nil
 	}
 	return manifest.LatestForRoot(all, root).Latest, all
+}
+
+// forcedDataset returns the dataset as of latest, the HEAD a --force sync
+// replaces, its chain resolved among all (forcedPredecessor), for the
+// deletion guard (#1639). HEAD's own manifest lists only what it changed, so
+// the guard counts the files the full version leaves out of the whole
+// dataset. nil when there is no HEAD.
+//
+// --force is also how a sync gets past a chain it can't resolve (#992), such
+// as one with a version deleted with --allow-dependents, and the full version
+// still continues the dataset. The dataset is then what the versions of it
+// that all holds record (datasetOfReadable), which it says on stderr. When
+// latest's dataset can't be told either, the sync is refused, unless guardOff
+// (--max-delete-percent 100) says not to count (#1639 review).
+func forcedDataset(ctx context.Context, latest *manifest.Manifest, all []*manifest.Manifest, guardOff bool) (*manifest.Manifest, error) {
+	if latest == nil {
+		return nil, nil
+	}
+	eff, err := manifest.ResolveEffective(ctx, latest, inMemoryFetch(all))
+	if err == nil {
+		return eff, nil
+	}
+	if guardOff {
+		return nil, nil
+	}
+	if eff, n := datasetOfReadable(ctx, latest, all); eff != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "⚠️  --force: the dataset as of upload %s can't be resolved through its version chain "+
+			"(%v), so the files this full version leaves out are counted against the %d stored version(s) of it, "+
+			"back to the newest full one\n", latest.UploadID, err, n)
+		return eff, nil
+	}
+	return nil, fmt.Errorf("refusing to upload a full version in place of upload %s: its version chain can't be resolved "+
+		"(%v), and the versions of its dataset can't be told among those stored, so the files the full version would "+
+		"leave out of the dataset can't be counted against --max-delete-percent. A full version builds on no earlier "+
+		"version, so those files drop out of the dataset from it on, and a later dataset prune deletes their data. "+
+		"Check the source; to upload it anyway, pass --max-delete-percent 100", latest.UploadID, err)
+}
+
+// datasetOfReadable merges, newest-wins, the versions among all of latest's
+// dataset numbered no later than latest, from latest back to the newest full
+// version among them, and returns the merge and how many it merged (#1639
+// review). It stands in for the dataset when latest's chain can't be
+// resolved: a version that is gone takes what only it recorded with it. nil
+// when latest's dataset can't be told (a legacy manifest whose chain is
+// broken).
+func datasetOfReadable(ctx context.Context, latest *manifest.Manifest, all []*manifest.Manifest) (*manifest.Manifest, int) {
+	fetch := inMemoryFetch(all)
+	id, err := manifest.DatasetIDOf(ctx, latest, fetch)
+	if err != nil {
+		return nil, 0
+	}
+	members := []*manifest.Manifest{latest}
+	for _, m := range all {
+		if m.UploadID == latest.UploadID || m.VersionOrdinal > latest.VersionOrdinal {
+			continue
+		}
+		if mid, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && mid == id {
+			members = append(members, m)
+		}
+	}
+	sort.SliceStable(members[1:], func(i, j int) bool {
+		a, b := members[1+i], members[1+j]
+		if a.VersionOrdinal != b.VersionOrdinal {
+			return a.VersionOrdinal > b.VersionOrdinal
+		}
+		return a.CreatedAt.After(b.CreatedAt)
+	})
+	for i, m := range members {
+		if m.PreviousManifestID == "" {
+			members = members[:i+1]
+			break
+		}
+	}
+	return manifest.MergeChain(members), len(members)
 }
 
 // resolveSyncPredecessor returns the dataset a sync diffs against: the newest

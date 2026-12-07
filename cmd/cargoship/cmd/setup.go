@@ -34,6 +34,7 @@ var (
 func NewSetupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup",
+		Args:  cobra.NoArgs,
 		Short: "Interactive setup wizard for CargoShip configuration",
 		Long: `Interactive setup wizard that guides you through CargoShip configuration.
 

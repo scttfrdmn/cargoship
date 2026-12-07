@@ -86,6 +86,7 @@ Examples:
 	// Estimate subcommand
 	estimateCmd := &cobra.Command{
 		Use:   "estimate",
+		Args:  cobra.NoArgs,
 		Short: "Estimate cost for a planned upload",
 		Long: `Estimate storage costs before uploading.
 
@@ -193,6 +194,7 @@ Examples:
 	// Pricing subcommand
 	pricingCmd := &cobra.Command{
 		Use:   "pricing",
+		Args:  cobra.NoArgs,
 		Short: "Show current AWS pricing",
 		Long: `Display current AWS S3 pricing for your region.
 
@@ -219,6 +221,7 @@ Examples:
 	// Report subcommand
 	reportCmd := &cobra.Command{
 		Use:   "report",
+		Args:  cobra.NoArgs,
 		Short: "Generate cost report",
 		Long: `Generate detailed cost report for a time period or compliance report.
 
@@ -293,6 +296,7 @@ Examples:
 	// Projects subcommand (Issue #147 Phase 2)
 	projectsCmd := &cobra.Command{
 		Use:   "projects",
+		Args:  cobra.NoArgs,
 		Short: "List all projects with cost records",
 		Long: `List all projects (manifest upload IDs) that have associated cost records.
 
@@ -491,6 +495,7 @@ Examples:
 	// Benchmark Compare subcommand (Issue #165)
 	benchmarkCmd := &cobra.Command{
 		Use:   "benchmark-compare",
+		Args:  cobra.NoArgs,
 		Short: "Compare CargoShip costs vs competitors for benchmarking",
 		Long: `Calculate and compare costs for benchmark scenarios.
 
@@ -570,6 +575,7 @@ Examples:
 	// Summary subcommand — DVC stage / git-commit cost aggregation (Issue #186)
 	summaryCmd := &cobra.Command{
 		Use:   "summary",
+		Args:  cobra.NoArgs,
 		Short: "Summarize costs by DVC stage or git commit",
 		Long: `Aggregate recorded costs by DVC pipeline stage or git commit.
 

@@ -53,7 +53,7 @@ Examples:
   cargoship estimate ./data --offline-pricing
 
 ```
-cargoship estimate [path] [flags]
+cargoship estimate <path> [flags]
 ```
 
 ### Options

@@ -80,6 +80,14 @@ a CRLF text file in a sidecar written before v0.47.0 can look modified. Run
 `cargoship dvc export --force` to rewrite those sidecars. The sidecars target
 DVC 3, which dvc-cargoship requires.
 
+A version whose files aren't all under the source root it records (a chain
+uploaded from different directories, or one a prune compacted) is refused, as
+`download` refuses it: a file a newer version replaced would get a sidecar
+too, at its whole path. `--allow-mixed-roots` writes them anyway. `dvc stages`
+and `dvc status` read such a version and warn on stderr, so their `--json`
+output is unchanged ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713),
+[restoring](/guides/restoring)).
+
 ## Restoring by stage
 
 Once stages are recorded, you can restore everything a stage produced with

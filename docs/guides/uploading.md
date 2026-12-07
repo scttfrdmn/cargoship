@@ -187,6 +187,25 @@ upload writes no version, so it skips them.
   exits `1` without uploading anything: a version built on it wouldn't
   restore the files it doesn't change. Fix the chain, or upload without
   `--incremental` to store a full version.
+- **A version a delete left without its data.** A `cargoship delete` removes
+  an upload's data objects before its manifest, so a delete interrupted
+  between them leaves a manifest whose files are gone. If any data object
+  `--prev-manifest`'s version names under its own `uploads/<id>/` isn't
+  stored, the upload exits `1` without uploading anything
+  ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`
+  does. If a delete of the version was interrupted, the message names the
+  `cargoship delete` that finishes it.
+  Then upload again on another version of the dataset, or without
+  `--incremental` to store every file. The check reads the version's manifest
+  in the destination, not your `--prev-manifest` file. `cargoship balance
+  --execute` moves an upload's chunks and rewrites its manifest, so a file
+  saved before a rebalance names chunks that are gone, and the version is
+  still healthy. If S3 or KMS refuses to read that manifest, the
+  `--prev-manifest` file is checked instead, with a warning. In that case a
+  refusal can't tell a rebalance from a delete, so it doesn't say to delete
+  the version. Download its manifest again with a role that can read it, or
+  upload without `--incremental`. A role that can't list the destination
+  skips this check.
 
 The version it builds on is checked again just before the new manifest is
 written. If that version was deleted, or rewritten by `dataset prune`, while the

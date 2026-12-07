@@ -18,8 +18,8 @@ func TestNewVerifyCmd_Structure(t *testing.T) {
 	assert.NotEmpty(t, cmd.Long)
 	assert.NotNil(t, cmd.RunE)
 
-	// Verify command use includes S3 URL argument
-	assert.Contains(t, cmd.Use, "[s3://bucket/prefix/uploads/upload-id]")
+	// Verify command use includes S3 URL arguments, several since #1646
+	assert.Contains(t, cmd.Use, "[s3://bucket/prefix/uploads/upload-id ...]")
 
 	// Verify flags exist
 	flags := []string{"bucket", "prefix", "upload-id", "region", "quick", "verbose"}

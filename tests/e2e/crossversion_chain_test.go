@@ -48,12 +48,22 @@ func TestCrossVersionChain_OldRootPlusNewDeltaRestores(t *testing.T) {
 
 	headURL := fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, fm.Prefix, deltaID)
 	restoreDir := t.TempDir()
-	args := []string{"restore", headURL, restoreDir, "--region", "us-east-1", "--file", filepath.Join(newSrc, "added.txt")}
+	// #1713: the root was uploaded from the directory the fixture was made
+	// in, and the delta from newSrc, so the chain records two source roots and
+	// restore refuses it without --allow-mixed-roots (the root's files are
+	// written under their whole path, which findFileByBase finds). This test
+	// is about the format versions, not the layout.
+	args := []string{"restore", headURL, restoreDir, "--region", "us-east-1", "--allow-mixed-roots",
+		"--file", filepath.Join(newSrc, "added.txt")}
 	for _, f := range fm.Files {
 		args = append(args, "--file", f.ManifestPath)
 	}
-	if out, err := runCargoshipAllowErr(t, args...); err != nil {
+	out, err := runCargoshipAllowErr(t, args...)
+	if err != nil {
 		t.Fatalf("restoring an old root plus a new delta failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "records 2 source roots") {
+		t.Errorf("restore didn't say the chain records two source roots:\n%s", out)
 	}
 
 	for _, f := range fm.Files {

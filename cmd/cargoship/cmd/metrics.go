@@ -21,6 +21,7 @@ var (
 func NewMetricsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "metrics",
+		Args:  cobra.NoArgs,
 		Short: "Test CloudWatch metrics integration",
 		Long: `Test CloudWatch metrics integration for CargoShip observability.
 

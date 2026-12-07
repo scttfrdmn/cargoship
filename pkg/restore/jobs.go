@@ -67,6 +67,11 @@ type Job struct {
 	// AllowRelocated repeats the restore's --allow-relocated (#1619): the
 	// upload is a copy or a move of another, read from its own objects.
 	AllowRelocated bool `json:"allow_relocated,omitempty"`
+	// AllowMixedRoots repeats the restore's --allow-mixed-roots (#1713): the
+	// version's files don't share one source root, and it is restored anyway.
+	// A job saved before v0.52.0 doesn't record it, so its download of such a
+	// version is refused unless that download passes the flag.
+	AllowMixedRoots bool `json:"allow_mixed_roots,omitempty"`
 	// Region is the AWS region of the bucket.
 	Region string `json:"region"`
 	// Selection records what was targeted in the manifest.
