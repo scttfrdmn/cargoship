@@ -74,6 +74,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
 ### Options
 
 ```
+      --allow-mixed-roots                With --incremental, record a version of another directory than --prev-manifest's upload: the chain then has two source roots, which restore refuses without --allow-mixed-roots, and a file the new version replaced stays in it
       --auto-tier                        Store each chunk (each file, in direct mode) in a class chosen from its files' last access: STANDARD, STANDARD_IA, GLACIER or DEEP_ARCHIVE. Asks for confirmation unless --yes or --tier-max STANDARD_IA; with neither and no terminal to ask on, it refuses (exit 2)
       --check-access                     Report the target bucket's access-control posture before uploading (see the 'access-check' command)
       --compression-level int            Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware

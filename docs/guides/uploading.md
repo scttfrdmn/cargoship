@@ -148,6 +148,16 @@ that version, so it could repeat a number the dataset already had. If the
 destination can't be listed (a write-only role), it is numbered after
 `--prev-manifest`'s version, with a warning.
 
+Since v0.52.0 `--prev-manifest` must be a version of the directory being
+uploaded ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). Files
+are matched by their whole path, so a version of directory B built on a version
+of directory A kept A's files that B replaced, and a restore wrote A's files
+under their whole path. Such an upload now exits `2` without uploading anything.
+A link to the same directory counts as the same directory. Upload without
+`--incremental` to start the directory's own chain, or pass `--allow-mixed-roots`
+to record the chain anyway, with a warning. `restore` then refuses it without
+`--allow-mixed-roots`, and `list` and `info` name its roots.
+
 Since v0.52.0 the version it builds on is checked before anything is uploaded,
 as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
@@ -189,7 +199,8 @@ upload writes no version, so it skips them.
   `--incremental` to store a full version.
 - **A version a delete left without its data.** A `cargoship delete` removes
   an upload's data objects before its manifest, so a delete interrupted
-  between them leaves a manifest whose files are gone. If any data object
+  between them leaves a manifest whose files are gone. So does removing an
+  upload's objects outside CargoShip. If any data object
   `--prev-manifest`'s version names under its own `uploads/<id>/` isn't
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`

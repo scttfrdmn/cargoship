@@ -28,7 +28,10 @@ chunk is stored and then **every 30 seconds**:
 **Ctrl-C (`SIGINT`) or `SIGTERM`** stops the upload cleanly: it saves both
 checkpoints as they are at that moment, keeps the chunks already stored, and exits
 `130` (`SIGINT`) or `143` (`SIGTERM`) with a message naming `--resume`. A second
-Ctrl-C ends it at once. Before v0.47.0 the first checkpoint waited for the first
+Ctrl-C ends it at once. Saving can take up to 60 seconds: a save of the partial
+manifest in flight at the signal finishes first, then the upload saves its own,
+each bounded at 30 seconds. Under a supervisor that kills after a grace period,
+allow at least that ([Docker](/start/install#docker)). Before v0.47.0 the first checkpoint waited for the first
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
 
@@ -120,7 +123,11 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
   for the state, remove the file under `~/.cargoship/state/`, or run without
   `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
-  it) exits `2` before any request.
+  it) exits `2` before any request. Since v0.52.0, `create upload` with
+  `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
+  before any request: they apply only to a resume, and the run was a new
+  upload under a new ID
+  ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)).
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
