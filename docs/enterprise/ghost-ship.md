@@ -362,22 +362,41 @@ removed the versions before it, the backup no longer held those files, though th
 was configured not to record deletes.
 
 Since v0.52.0 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)) the cycle
-lists the writer's `uploads/` prefix instead, in its current and pre-v0.44.0 forms, with no
-delimiter. That is one request per 1,000 objects, once every 30 days. The entry is
-refreshed, and the cycle chains on as before it expired, when both of these are still
-stored:
+checks the entry against what is stored instead, and refreshes it, so the cycle chains on
+as before it expired, when both of these hold:
 
-- every data object the entry names, at its key or at one a read finds it at;
-- the manifest of every version the entry chains through.
+- **Every data object the entry names is listed,** at its key or at one a read finds it
+  at. The cycle lists the writer's `uploads/` prefix, in its current and pre-v0.44.0
+  forms, with no delimiter: one request per 1,000 objects, once every 30 days. A version
+  whose objects are gone because `cargoship balance --execute` rewrote it, with only the
+  chunks a balance stores in their place, counts as stored. The cycle builds on it as
+  stored, and records what it listed of it, as it does for the version it builds on
+  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
+- **The chain a restore of the entry's version reads is stored.** When the cycle can read
+  the manifests, it reads them as a restore does, from the entry's version along each
+  version's previous one, and needs exactly those. A version that `dataset prune`
+  compacted builds on nothing, so the versions it pruned aren't needed. When it can't
+  read them (a write-only role can't decrypt an encrypted manifest, and a role without
+  `s3:GetObject` on them can't read a plaintext one), it judges the chain the entry
+  records from the listing: it needs a manifest for each version, up to the first whose
+  root holds the `.pre-compact.bak` a prune leaves when it compacts a version. The log
+  line says when it stopped there. An entry that records no chain, as one written before
+  v0.52.0 doesn't, can't be judged that way, so it gets a full version, which records
+  one.
 
-Only keys are compared, not sizes. When something is missing, or the role may not list the
-prefix, the cycle uploads a full version as before. Its heartbeat warning says why, and
-names each file of the dataset that version leaves out: the first 20, then a count. Those
-files stay only in the older versions, until they are pruned.
+Only keys are compared, not sizes. Before v0.52.0, the full version at every expiry
+uploaded every file still in the source again, so it also replaced an object that had
+been overwritten in place with different bytes. A refresh doesn't upload them, so it
+doesn't repair such an object: run `cargoship verify --deep` to find one.
 
-The entry records the chain of versions since v0.52.0, starting at the writer's next full
-version. Until then, an entry written before v0.52.0 checks only the manifests of its own
-version and the version before it, and the refresh's log line says so.
+When something is missing, the role may not list the prefix, or the chain can't be
+judged, the cycle uploads a full version as before. A dry run uploads nothing and says it
+would. The heartbeat warning of that full version says why, and names each file of the
+dataset that version leaves out: the first 20, then a count. A file whose data object is
+still stored stays only in the older versions, until they are pruned. One whose data
+object is gone is lost. The warning is in the heartbeat for that one cycle's interval
+only, and `fleet monitor` doesn't alert on it, so check the agent's log, or the heartbeat
+just after an expiry, for it.
 
 ### A full version is checked against the writer's last count
 

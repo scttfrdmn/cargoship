@@ -18,8 +18,8 @@
 // back to a full sync. A full re-upload is expensive; a wrongly skipped file is data
 // loss, so the asymmetry is deliberate. An entry refused only for its age (ErrExpired)
 // may be read again with LoadExpired, and trusted again with Refresh, only by a caller
-// that has just listed every object it names, and the manifest of every version in its
-// Chain, as stored (#1757).
+// that has just listed every data object it names as stored, and the manifest of every
+// version a restore of its version reads (#1757).
 //
 // The cache is never authoritative. Callers must prefer the manifest in S3 whenever
 // they can read it, and use the cache only as a fallback.
@@ -33,6 +33,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -60,8 +62,11 @@ const SchemaVersion = 2
 // or with a full sync.
 const DefaultMaxAge = 30 * 24 * time.Hour
 
-// ErrExpired is returned, wrapped, by Load for an entry it refuses only because it is
-// older than maxAge (#1757).
+// ErrExpired is returned, wrapped, by Load for an entry that passed every other check
+// and is refused only because it is older than maxAge (#1757). It is no reason for a
+// full sync by itself: the caller may read the entry with LoadExpired, check it against
+// what is stored, and trust it again with Refresh. A caller that doesn't check it treats
+// it as any other refusal.
 var ErrExpired = errors.New("manifestcache: the entry has expired")
 
 // ErrNotFound reports that no cache entry exists for a key. It is an ordinary
@@ -147,7 +152,9 @@ func NewStore(dir string) (*Store, error) {
 // Dir reports the directory the store writes to.
 func (s *Store) Dir() string { return s.dir }
 
-// Save writes m to the cache under k, replacing any existing entry.
+// Save writes m to the cache under k, replacing any existing entry. It holds k's entry
+// lock across its read of the entry it replaces and its write, as Refresh does, so two
+// agents sharing the cache directory can't write over each other's entry (#1757).
 //
 // m must be the EFFECTIVE manifest — the full dataset as of this cycle, not the
 // increment this cycle uploaded. Storing the raw per-cycle manifest is what caused
@@ -166,7 +173,7 @@ func (s *Store) Dir() string { return s.dir }
 // followed by the Chain of the entry it replaces when that entry is m's previous
 // version and recorded one (#1757). Otherwise the chain isn't known, and none is
 // recorded.
-func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error {
+func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
 	}
@@ -174,6 +181,11 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) error
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal manifest: %w", err)
 	}
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
 	e := Entry{
 		SchemaVersion:    SchemaVersion,
 		Key:              k,
@@ -239,7 +251,8 @@ func (s *Store) write(k Key, e Entry) error {
 // its age is an error that wraps ErrExpired.
 //
 // Callers must treat any error as "no previous manifest" and fall back to a full sync,
-// except ErrWrittenByNewerCargoship (#1582): see there. Load never returns a partially validated manifest: the entry must parse, declare the
+// except ErrWrittenByNewerCargoship (#1582) and ErrExpired (#1757): see there. Load
+// never returns a partially validated manifest: the entry must parse, declare the
 // current schema, carry the requested key, be within maxAge, and have a manifest whose
 // SHA-256 matches the digest recorded when it was written.
 func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
@@ -253,10 +266,10 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 // LoadExpired returns the cached manifest for k, and the Chain its entry records,
 // with every check Load makes except its age (#1757). It is for a caller whose entry
 // Load refused with ErrExpired, and the manifest must not be diffed against until the
-// caller has listed every object it names, and the manifest of every version in the
-// chain, as still stored: that is what the age limit exists to make it do. A caller
-// that has then calls Refresh. An entry at an older schema is refused, as Load
-// refuses it.
+// caller has listed every data object it names, and the manifest of every version a
+// restore of its version reads, as still stored: that is what the age limit exists to
+// make it do. A caller that has then calls Refresh. An entry at an older schema is
+// refused, as Load refuses it.
 func (s *Store) LoadExpired(k Key) (*manifest.Manifest, []string, error) {
 	m, e, err := s.load(k, 0, loadAnyAge)
 	if err != nil {
@@ -266,12 +279,25 @@ func (s *Store) LoadExpired(k Key) (*manifest.Manifest, []string, error) {
 }
 
 // Refresh records the entry for k as cached now (#1757): its caller has listed every
-// object the entry names, and the manifest of every version in its Chain, as still
-// stored, so the entry is trusted again for another maxAge. Nothing else in it
-// changes. uploadID is the version the caller listed for: an entry that describes
-// another version now, as one a second cycle saved since does, isn't refreshed, nor
-// is one Load would refuse for anything but its age.
-func (s *Store) Refresh(k Key, uploadID string) error {
+// data object the entry names, and the manifest of every version in chain, as still
+// stored, so the entry is trusted again for another maxAge. chain is the versions a
+// restore of the entry's version reads, newest (uploadID) first, as the caller found
+// them, and becomes the entry's Chain (#1757 round 2): a `dataset prune` that compacts
+// a version removes the manifests of the versions before it, so the chain the entry
+// recorded may name versions a restore no longer reads. Nothing else in it changes.
+// uploadID is the version the caller listed for: an entry that describes another
+// version now, as one a second cycle saved since does, isn't refreshed, nor is one
+// Load would refuse for anything but its age. Refresh holds k's entry lock, as Save
+// does, so a Save by another agent sharing the cache directory isn't written over.
+func (s *Store) Refresh(k Key, uploadID string, chain []string) (err error) {
+	if len(chain) == 0 || chain[0] != uploadID {
+		return fmt.Errorf("manifestcache: refresh: the chain %v doesn't start at upload %s", chain, uploadID)
+	}
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
 	e, err := s.entry(k)
 	if err != nil {
 		return err
@@ -280,7 +306,37 @@ func (s *Store) Refresh(k Key, uploadID string) error {
 		return fmt.Errorf("manifestcache: refresh: the entry now describes upload %s, not %s", e.UploadID, uploadID)
 	}
 	e.CachedAt = time.Now().UTC()
+	e.Chain = slices.Clone(chain)
 	return s.write(k, e)
+}
+
+// entryLockSuffix names the file an entry's writes lock (lockEntry). It
+// isn't ".json", so it is never taken for an entry, and it stays behind, as
+// the LastScan's lock does (lastScanLockSuffix).
+const entryLockSuffix = ".entry.lock"
+
+func (s *Store) entryLockPath(k Key) string {
+	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+entryLockSuffix)
+}
+
+// lockEntry takes an exclusive lock on k's entry, as UpdateLastScan takes one
+// on its LastScan, and returns its release. Save and Refresh each read the
+// entry before they write it (its Chain, its upload ID), and hold the lock
+// across both.
+func (s *Store) lockEntry(k Key) (func() error, error) {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return nil, fmt.Errorf("manifestcache: create cache dir: %w", err)
+	}
+	lock, err := lockRecord(s.entryLockPath(k))
+	if err != nil {
+		return nil, fmt.Errorf("manifestcache: lock entry: %w", err)
+	}
+	return func() error {
+		if err := unlockRecord(lock); err != nil {
+			return fmt.Errorf("manifestcache: unlock entry: %w", err)
+		}
+		return nil
+	}, nil
 }
 
 // entry reads the entry for k with every check load makes but its age and its
@@ -439,13 +495,14 @@ func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
 	return &manifest.Manifest{DatasetID: id.DatasetID, VersionOrdinal: id.VersionOrdinal}, true
 }
 
-// Delete removes everything the store keeps for k: its entry, its LastScan
-// and that record's lock file, and its Rewrites (#1758 round 5). A missing
-// one is not an error. It is for a source no cycle runs for: the lock
-// stays behind while cycles run (lastScanLockSuffix).
+// Delete removes everything the store keeps for k: its entry and that
+// entry's lock file, its LastScan and that record's lock file, and its
+// Rewrites (#1758 round 5). A missing one is not an error. It is for a
+// source no cycle runs for: the locks stay behind while cycles run
+// (lastScanLockSuffix, entryLockSuffix).
 func (s *Store) Delete(k Key) error {
-	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.LastScanPath(k), s.lastScanLockPath(k),
-		s.RewritesPath(k)} {
+	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.entryLockPath(k), s.LastScanPath(k),
+		s.lastScanLockPath(k), s.RewritesPath(k)} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("manifestcache: delete entry: %w", err)
 		}

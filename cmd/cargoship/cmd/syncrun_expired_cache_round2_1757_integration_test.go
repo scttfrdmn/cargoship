@@ -26,7 +26,9 @@ import (
 // as the policy lets it since #1561, but not HEAD them. A cycle can't read
 // its chain as a sync reads it (guardedChain finds each manifest object with
 // HEAD), so it diffs against its manifest cache, but it can read the chain
-// as a restore reads it (#1757 round 2).
+// as a restore reads it (#1757 round 2). A read of a manifest that isn't
+// stored tries its pre-#1012 location, writerPrefix + "//uploads/", too,
+// which the policy's grant doesn't match, so S3 refuses it.
 func manifestReadRole(base *s3.Client, writerPrefix string) *s3.Client {
 	c := fleetRoleS3(base, writerPrefix, manifestObjectsOnly(writerPrefix))
 	noHead := middleware.InitializeMiddlewareFunc("noHead", func(ctx context.Context, in middleware.InitializeInput,
@@ -184,6 +186,10 @@ func chainOfThree(t *testing.T, e *uploadEmulator) (p syncRunParams, vs []*manif
 // the one before it only. v1's manifest is gone, so the dataset doesn't
 // restore, yet the entry was refreshed and the writer kept chaining. Before
 // #1757, the full version at expiry healed it.
+//
+// A read of the lost manifest tries its pre-#1012 "//" location too, which
+// a write-only role may not read, so S3 refuses it. The listing shows it
+// isn't stored, so the walk ends there.
 func TestRunOneSync_AChainlessExpiredEntryOverALostAncestorGivesAFullVersion(t *testing.T) {
 	for _, lost := range []struct {
 		name string
@@ -207,8 +213,44 @@ func TestRunOneSync_AChainlessExpiredEntryOverALostAncestorGivesAFullVersion(t *
 			assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "the dataset as cached doesn't restore")
 			assert.False(t, res.NoChanges)
 			assert.Contains(t, w, gone, "the warning names the version whose manifest is gone")
+			assert.Contains(t, w, "the manifest of upload "+gone+", which a restore of it reads, is gone")
 		})
 	}
+}
+
+// TestWalkExpiredChain_EndsAtAManifestThatIsntStored: the walk of an
+// expired entry's chain ends at a version whose manifest a read finds
+// nowhere, as gone, and at one S3 refuses the read of, as denied there
+// (#1757 round 2). A cycle reaches the walk only when S3 refused it a read,
+// so its role's refusal of the pre-#1012 location ends a walk of a lost
+// manifest (the test above); one that may read every name is told
+// NoSuchKey, as this store is.
+func TestWalkExpiredChain_EndsAtAManifestThatIsntStored(t *testing.T) {
+	e := newUploadEmulator(t)
+	p, vs := chainOfThree(t, e)
+	entry, _, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
+	require.NoError(t, err)
+	store := syncManifestStore{s3: e.s3, bucket: e.bucket, prefix: p.prefix}
+	ctx := context.Background()
+
+	w, err := walkExpiredChain(ctx, store, entry)
+	require.NoError(t, err)
+	assert.Equal(t, []string{vs[2].UploadID, vs[1].UploadID, vs[0].UploadID}, w.chain)
+	assert.Empty(t, w.gone)
+	assert.NoError(t, w.denied)
+
+	e.deleteKeys(t, p.prefix+"/uploads/"+vs[0].UploadID+"/"+manifest.ManifestFileNameGZ)
+	w, err = walkExpiredChain(ctx, store, entry)
+	require.NoError(t, err)
+	assert.Equal(t, vs[0].UploadID, w.gone, "NoSuchKey ends the walk as gone")
+	assert.NoError(t, w.denied)
+
+	store.s3 = fleetRoleS3(e.s3, p.prefix, nil)
+	w, err = walkExpiredChain(ctx, store, entry)
+	require.NoError(t, err)
+	assert.Error(t, w.denied)
+	assert.Equal(t, vs[2].UploadID, w.deniedAt, "the first read refused")
+	assert.Empty(t, w.gone)
 }
 
 // TestRunOneSync_AChainlessExpiredEntryIsWalkedAndRecordsItsChain: an entry
@@ -354,9 +396,11 @@ func TestRunOneSync_AnExpiredEntryOverABalancedVersionIsRefreshed(t *testing.T) 
 			}
 			require.NotEmpty(t, chunks)
 			e.deleteKeys(t, chunks...)
-			res = requireCacheCycle(t, p)
+			res, err = runOneSync(context.Background(), p)
+			require.NoError(t, err)
 			t.Logf("warning: %s", heartbeatWarning(res))
 			assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "the rewritten version lost data the record lists")
+			assert.Contains(t, heartbeatWarning(res), v1)
 		})
 	}
 }

@@ -332,16 +332,20 @@ entry was written by an earlier CargoShip in an older cache format uploads a
 full version the same way, and since v0.51.0 that version also stays in the
 dataset. So does one whose entry expired (it is trusted for 30 days) when the
 entry can't be re-validated. Since v0.52.0 the cycle lists what an expired
-entry names, and refreshes it when all of it is still stored
-([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)). The full
-version's heartbeat warning names each file it leaves out.
+entry names, and refreshes it when all of it, and the chain a restore of it
+reads, is still stored
+([#1757](https://github.com/scttfrdmn/cargoship/issues/1757),
+[An expired cache entry is re-validated](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)).
+The full version's heartbeat warning names each file it leaves out.
 
 A `--force` sync of an empty source with `--allow-empty-source` is refused
 when the dataset holds files (since v0.52.0,
 [#1642](https://github.com/scttfrdmn/cargoship/issues/1642)): a full version
 of no files records nothing, so the dataset kept every file while the sync
 said it was unchanged. To record the files deleted, sync without `--force`,
-with `--allow-empty-source --track-deletes`.
+with `--allow-empty-source --track-deletes`. So is a sync of an empty source
+whose dataset's chain has chunks at the `//` keys cargoship wrote before
+v0.44.0, which gets a full version too, and can't record the deletes.
 
 Such a writer can't read S3, so its cache entry is its only record of the
 dataset. If a newer CargoShip wrote that entry, so that it has a newer schema

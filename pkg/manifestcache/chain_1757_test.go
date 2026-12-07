@@ -50,7 +50,8 @@ func TestSave_RecordsTheChain(t *testing.T) {
 
 // TestLoadExpired_AndRefresh: Load refuses an entry older than maxAge with
 // ErrExpired. LoadExpired reads it, with its chain, and Refresh trusts it
-// again, only for the version the caller listed (#1757).
+// again, only for the version the caller listed, recording the chain the
+// caller found (#1757, round 2).
 func TestLoadExpired_AndRefresh(t *testing.T) {
 	s := newTestStore(t)
 	k := testKey()
@@ -67,19 +68,50 @@ func TestLoadExpired_AndRefresh(t *testing.T) {
 	assert.Equal(t, "v1", m.UploadID)
 	assert.Equal(t, []string{"v1"}, chain)
 
-	err = s.Refresh(k, "v2")
+	err = s.Refresh(k, "v2", []string{"v2"})
 	require.Error(t, err, "the entry describes v1, not the version the caller listed")
 	assert.Contains(t, err.Error(), "v1")
 	_, err = s.Load(k, 0)
 	require.ErrorIs(t, err, ErrExpired, "a refused refresh leaves it expired")
 
-	require.NoError(t, s.Refresh(k, "v1"))
+	require.Error(t, s.Refresh(k, "v1", nil), "a refresh records the chain it found")
+	require.Error(t, s.Refresh(k, "v1", []string{"v0"}), "which starts at the entry's version")
+	_, err = s.Load(k, 0)
+	require.ErrorIs(t, err, ErrExpired)
+
+	require.NoError(t, s.Refresh(k, "v1", []string{"v1"}))
 	m, err = s.Load(k, 0)
 	require.NoError(t, err, "a refreshed entry is trusted again")
 	assert.Equal(t, "v1", m.UploadID)
 	_, chain, err = s.LoadExpired(k)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"v1"}, chain, "a refresh keeps the chain")
+	assert.Equal(t, []string{"v1"}, chain)
+}
+
+// TestRefresh_RecordsTheChainFound: a refresh replaces the chain the entry
+// recorded with the one its caller found, as after a `dataset prune`
+// compacted a version and removed the manifests before it (#1757 round 2).
+func TestRefresh_RecordsTheChainFound(t *testing.T) {
+	s := newTestStore(t)
+	k := testKey()
+	require.NoError(t, s.Save(k, version("v1", ""), "0.52.0"))
+	require.NoError(t, s.Save(k, version("v2", "v1"), "0.52.0"))
+	require.NoError(t, s.Save(k, version("v3", "v2"), "0.52.0"))
+	_, chain, err := s.LoadExpired(k)
+	require.NoError(t, err)
+	require.Equal(t, []string{"v3", "v2", "v1"}, chain)
+
+	found := []string{"v3", "v2"}
+	require.NoError(t, s.Refresh(k, "v3", found))
+	found[1] = "changed" // the entry keeps its own copy
+	_, chain, err = s.LoadExpired(k)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v3", "v2"}, chain)
+
+	require.NoError(t, s.Save(k, version("v4", "v3"), "0.52.0"))
+	_, chain, err = s.LoadExpired(k)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"v4", "v3", "v2"}, chain, "the next version extends the chain found")
 }
 
 // TestLoadExpired_RefusesWhatLoadRefusesForAnythingButAge: an entry Load
@@ -106,7 +138,7 @@ func TestLoadExpired_RefusesWhatLoadRefusesForAnythingButAge(t *testing.T) {
 			assert.NotErrorIs(t, err, ErrExpired)
 			_, _, err = s.LoadExpired(k)
 			require.Error(t, err)
-			require.Error(t, s.Refresh(k, "20261001-120000-abcd1234"))
+			require.Error(t, s.Refresh(k, "20261001-120000-abcd1234", []string{"20261001-120000-abcd1234"}))
 		})
 	}
 }
