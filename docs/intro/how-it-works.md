@@ -66,8 +66,8 @@ chunks, not direct objects`. `upload` has done this since v0.51.0, as has
 `ghostship run` and `create upload --shards` have done it since v0.52.0.
 Before then they dropped those flags on a small tree, without a word.
 `--compression-level 0` is the default, content-aware selection, so since
-v0.52.0 it doesn't count; in `upload` it used to. `migrate` takes
-`--shard-count` and `--compression-level`, and always packs.
+v0.52.0 it doesn't count; in `upload` it used to. `migrate` packs whatever
+its flags (above).
 
 Since v0.52.0, an incremental of `sync`, `ghostship run` or
 `upload --incremental` keeps the mode of the dataset it builds on, whatever

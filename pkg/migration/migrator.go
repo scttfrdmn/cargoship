@@ -38,8 +38,9 @@ type MigratorConfig struct {
 	// bytes of the regular files it holds, before anything is written to the
 	// destination. An error refuses the migration: nothing is uploaded, and
 	// Migrate returns the error wrapped. The CLI's budget gate uses it (#1249).
-	// objects is the data objects the upload will store: one per file when the
-	// pipeline will store them directly, else 0, not known (#1294).
+	// objects is the data objects the upload will store, 0 when not known
+	// (#1294). Migrate always packs into chunks (#1811), whose number isn't
+	// known before the upload, so it is 0.
 	BeforeUpload func(ctx context.Context, extractedBytes, objects int64) error
 
 	// Pricer prices EstimateMigration's costs (#1443). nil is the fallback
@@ -163,11 +164,9 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	// #1249: the caller's pre-write check (the budget gate), now that the
 	// size to store is known and before any of it is written.
 	if m.config != nil && m.config.BeforeUpload != nil {
-		var objects int64
-		if direct, perr := pipeline.PlanDirectUpload(ctx, m.pipelineConfig(req, dest, tempDir), tempDir); perr == nil && direct {
-			objects = extractStats.FilesExtracted
-		}
-		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, objects); err != nil {
+		// #1811: no object count. #1294 counted a direct upload's, one a
+		// file, and migrate no longer uploads direct.
+		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, 0); err != nil {
 			return nil, fmt.Errorf("refused before upload: %w", err)
 		}
 	}
