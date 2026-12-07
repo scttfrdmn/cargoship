@@ -75,7 +75,9 @@ read (an S3 conditional write), so of two overlapping runs on one upload only
 the first to store its manifest succeeds. The other finds the manifest
 changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
 manifest as the first run stored it, and exits 1, saying another balance
-changed the manifest and to run balance again.
+changed the manifest and to run balance again. When the store gave no ETag for
+the manifest, there is nothing to condition the write on: it is a plain one, and
+balance warns that it can't check for another run.
 
 Examples:
   # Analyze shard balance only (read-only)
@@ -256,6 +258,13 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+	// #1852: a store that gave no ETag leaves the manifest's write nothing to
+	// condition on, so it is a plain one.
+	if !dryRun && !src.GuardsWriteOf(m, false) {
+		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this balance can't check "+
+			"that no other command, such as another balance or a prune, changed it before the rebalanced one is stored\n",
+			bucket, src.Key)
+	}
 
 	// Configure rebalancing. #1531: the new chunks get the class of the chunks
 	// they come from, which RebalanceShards finds; they were all STANDARD.
@@ -358,7 +367,9 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// the manifest records) is the one it was read from (#1209).
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
-		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
+		// #1853: only where nothing is stored, so it can't replace a manifest
+		// another command stored since.
+		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.CreateOnly()) })
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}

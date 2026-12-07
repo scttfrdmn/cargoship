@@ -148,6 +148,17 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b
 
 `prune` refuses to compact a chain that mixes direct and chunked versions, and
 datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+
+Since v0.52.0, the compaction reads the version and the versions it builds on
+again, and stores the self-contained manifest only if the version's manifest is
+still the one it read (`If-Match` on the ETag it read). Once that is stored, it
+checks the versions it builds on again. When another command changed one of
+them meanwhile, such as a `balance` that stored its rebalanced manifest and
+deleted the chunks it vacated, the compaction isn't stored, or is undone, and
+its `.pre-compact.bak` is removed. Prune then deletes nothing and exits `1`,
+saying to run it again. Before, it stored a manifest that named the chunks the
+balance had deleted, so the version's files no longer restored, and it said the
+version was compacted.
 A kept range that starts at a full version compacts nothing, so it prunes
 whatever mode the older versions were stored in.
 
@@ -244,7 +255,10 @@ Run `balance` again to rebalance the upload as the other run left it. Before,
 both runs stored their manifest, and the one stored last named none of the
 other run's new chunks, which were left in place, billed, with nothing naming
 them, and neither run said so. An S3-compatible store that doesn't implement
-conditional writes gets a plain write, as before.
+conditional writes gets a plain write, as before. Since v0.52.0, a manifest read with no
+ETag, which a store or proxy may drop, leaves nothing to condition the write on,
+so it is a plain one, and `balance` and `dataset prune` print a warning that
+says so.
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that

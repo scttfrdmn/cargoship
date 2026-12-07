@@ -13,6 +13,13 @@ the pruned versions' manifests can be removed without breaking it; the original
 is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
 before anything is deleted.
 
+The compaction reads the version and the versions it builds on again, and
+stores the rewrite only if the version's manifest is still the one it read (an
+S3 conditional write). Once it is stored, it checks the versions it builds on
+again. When another command, such as balance, changed one of them meanwhile,
+the compaction isn't stored, or is undone, and its backup removed: prune then
+deletes nothing and exits 1, saying to run it again.
+
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose

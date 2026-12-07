@@ -1320,6 +1320,7 @@ Examples:
 			// cargoship dvc stages / restore --dvc-stage work correctly.
 			if dvcAuto && result.Success {
 				if m := pipe.GetManifest(); m != nil {
+					stored, _ := pipe.StoredManifest()
 					manifest.AnnotateFilesWithDVCStages(m.Files, absPath)
 					// #1001: rewrite through the same encrypt-or-fail rule as the
 					// pipeline's own manifest upload; this used the plaintext
@@ -1329,7 +1330,7 @@ Examples:
 					if kmsClient != nil {
 						mk = kmsClient
 					}
-					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest); rerr != nil {
+					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
@@ -2649,17 +2650,57 @@ func formatDuration(d time.Duration) string {
 // (--dvc-auto) with the rule the pipeline's own manifest upload follows (#913):
 // an --encrypt-manifest upload's manifest is written encrypted, or the rewrite
 // fails; it is never written in plaintext (#1001).
-func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, m *manifest.Manifest, encryptManifest bool) error {
-	if !encryptManifest {
-		return m.UploadToS3(ctx, s3Client, true)
+//
+// #1853: stored is the manifest object the upload stored (the pipeline's
+// StoredManifest), and the rewrite is stored only if that object is still
+// there. It was written whatever was stored by then, so a balance of the
+// upload in between, which stores its rebalanced manifest and deletes the
+// chunks it vacated, was overwritten by a manifest that named them. When
+// another command changed it, the manifest is left as that command stored
+// it, and the error says so.
+func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, m *manifest.Manifest,
+	encryptManifest bool, stored manifest.SentObject) error {
+	if encryptManifest {
+		if kmsClient == nil {
+			return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+		}
+		if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
+			return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+		}
 	}
-	if kmsClient == nil {
-		return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+	if stored.Key == "" {
+		return fmt.Errorf("the object this upload stored as manifest %s isn't known, so it was not rewritten", m.UploadID)
 	}
-	if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
-		return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+	src, ours, err := stored.Source(ctx, s3Client)
+	if err != nil {
+		return fmt.Errorf("read manifest %s back before rewriting it, so it was not rewritten: %w", m.UploadID, err)
 	}
-	return m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true)
+	if !ours {
+		return manifestRewrittenSince(m.UploadID, nil)
+	}
+	var write error
+	if encryptManifest {
+		write = m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.IfUnchanged(src))
+	} else {
+		write = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src))
+	}
+	if errors.Is(write, manifest.ErrManifestChanged) {
+		return manifestRewrittenSince(m.UploadID, write)
+	}
+	return write
+}
+
+// manifestRewrittenSince is the error of a --dvc-auto rewrite of upload id's
+// manifest that another command changed after the upload stored it (#1853),
+// cause saying how the rewrite found it.
+func manifestRewrittenSince(id string, cause error) error {
+	err := fmt.Errorf("the manifest of upload %s changed after this upload stored it (another command, such as balance, "+
+		"rewrote it), so it was not rewritten with the DVC stage annotations and is as that command left it; "+
+		"run the upload again with --dvc-auto to store an annotated version", id)
+	if cause != nil {
+		err = fmt.Errorf("%w: %w", err, cause)
+	}
+	return err
 }
 
 // encryptionFlags are the encryption settings a resuming `upload` was given.
