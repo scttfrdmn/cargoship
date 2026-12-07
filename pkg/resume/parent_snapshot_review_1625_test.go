@@ -1,6 +1,7 @@
 package resume
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,7 +54,7 @@ func TestCleanupOldStates_RemovesOrphanedSnapshots(t *testing.T) {
 		require.NoError(t, os.Chtimes(path, old, old))
 	}
 
-	_, err = CleanupOldStates(24 * time.Hour)
+	_, err = CleanupOldStates(24*time.Hour, io.Discard)
 	require.NoError(t, err)
 	for id, want := range map[string]bool{orphan: false, recent: true, owned: true} {
 		got, err := LoadParentSnapshot(id)

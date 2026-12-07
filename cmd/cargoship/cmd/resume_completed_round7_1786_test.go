@@ -87,29 +87,38 @@ func TestSupersedeEncryption_RefusesEveryDowngrade(t *testing.T) {
 	const noKey, plainManifest = "without a KMS key", "with its manifest, which lists every file's path, in plaintext"
 	keyed := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p", KMSKeyID: k}
 	sealed := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p", KMSKeyID: k, EncryptManifest: true}
+	// names is what the refusal says the run does, the cause of what it drops
+	// (#1895 review round 2: 10 said only "passes --encrypt-manifest=false",
+	// which isn't why there is no key).
+	const none, emptyKey, noEM = "names no encryption for it", `passes --kms-key-id ""`, "passes --encrypt-manifest=false"
 	for _, tc := range []struct {
 		name  string
 		was   *resume.UploadState
 		f     encryptionFlags
 		drops string
+		names string
 	}{
 		// A KMS key, and a plaintext manifest.
-		{"1 key: no flags", keyed, encryptionFlags{}, noKey},
-		{"2 key: --kms-key-id \"\"", keyed, encryptionFlags{keySet: true}, noKey},
-		{"3 key: --encrypt-manifest=false", keyed, encryptionFlags{manifestSet: true}, noKey},
-		{"4 key: storage.kms_key_id empty", keyed, encryptionFlags{configKeyID: ""}, noKey},
-		{"5 key: --kms-key-id K2", keyed, encryptionFlags{kmsKeyID: k2, keySet: true}, ""},
-		{"6 key: storage.kms_key_id K2", keyed, encryptionFlags{kmsKeyID: k2, configKeyID: k2}, ""},
+		{"1 key: no flags", keyed, encryptionFlags{}, noKey, none},
+		{"2 key: --kms-key-id \"\"", keyed, encryptionFlags{keySet: true}, noKey, emptyKey},
+		{"3 key: --encrypt-manifest=false", keyed, encryptionFlags{manifestSet: true}, noKey, none},
+		{"4 key: storage.kms_key_id empty", keyed, encryptionFlags{configKeyID: ""}, noKey, none},
+		{"5 key: --kms-key-id K2", keyed, encryptionFlags{kmsKeyID: k2, keySet: true}, "", ""},
+		{"6 key: storage.kms_key_id K2", keyed, encryptionFlags{kmsKeyID: k2, configKeyID: k2}, "", ""},
 		// A KMS key, and --encrypt-manifest.
-		{"7 sealed: no flags", sealed, encryptionFlags{}, noKey + " and " + plainManifest},
-		{"8 sealed: --kms-key-id K2", sealed, encryptionFlags{kmsKeyID: k2, keySet: true}, plainManifest},
+		{"7 sealed: no flags", sealed, encryptionFlags{}, noKey + " and " + plainManifest, none},
+		{"8 sealed: --kms-key-id K2", sealed, encryptionFlags{kmsKeyID: k2, keySet: true}, plainManifest,
+			"names no --encrypt-manifest"},
 		{"9 sealed: --kms-key-id K2 --encrypt-manifest=false", sealed,
-			encryptionFlags{kmsKeyID: k2, keySet: true, manifestSet: true}, plainManifest},
-		{"10 sealed: --encrypt-manifest=false", sealed, encryptionFlags{manifestSet: true}, noKey + " and " + plainManifest},
+			encryptionFlags{kmsKeyID: k2, keySet: true, manifestSet: true}, plainManifest, noEM},
+		{"10 sealed: --encrypt-manifest=false", sealed, encryptionFlags{manifestSet: true}, noKey + " and " + plainManifest,
+			"names no KMS key and " + noEM},
 		{"11 sealed: --kms-key-id K2 --encrypt-manifest", sealed,
-			encryptionFlags{kmsKeyID: k2, keySet: true, encryptManifest: true, manifestSet: true}, ""},
+			encryptionFlags{kmsKeyID: k2, keySet: true, encryptManifest: true, manifestSet: true}, "", ""},
 		{"12 sealed: --kms-key-id \"\" --encrypt-manifest", sealed,
-			encryptionFlags{keySet: true, encryptManifest: true, manifestSet: true}, noKey},
+			encryptionFlags{keySet: true, encryptManifest: true, manifestSet: true}, noKey, emptyKey},
+		{"13 sealed: --kms-key-id \"\" --encrypt-manifest=false", sealed,
+			encryptionFlags{keySet: true, manifestSet: true}, noKey + " and " + plainManifest, emptyKey + " and " + noEM},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := supersedeEncryption(tc.was, tc.f, "", "/src", false)
@@ -119,7 +128,7 @@ func TestSupersedeEncryption_RefusesEveryDowngrade(t *testing.T) {
 			}
 			require.Error(t, err, "a run that would store less encryption than the completed upload is refused")
 			assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
-			assert.ErrorContains(t, err, "so it would be stored "+tc.drops+". Pass ")
+			assert.ErrorContains(t, err, "and this run "+tc.names+", so it would be stored "+tc.drops+". Pass ")
 			assert.ErrorContains(t, err, "or run the command without --resume to start")
 		})
 	}
