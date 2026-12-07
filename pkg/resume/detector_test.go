@@ -69,7 +69,7 @@ func TestDetectInterruptedUpload(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state, err := DetectInterruptedUpload(tt.sourceDir, tt.bucket, tt.prefix)
+			state, _, err := DetectInterruptedUpload(tt.sourceDir, tt.bucket, tt.prefix)
 
 			if tt.wantErr {
 				require.Error(t, err)

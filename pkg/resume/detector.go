@@ -5,25 +5,19 @@ import (
 	"path/filepath"
 )
 
-// DetectInterruptedUpload checks if there's a resumable upload for the given parameters
-// Returns the state if found, nil if not found
-func DetectInterruptedUpload(sourceDir, bucket, prefix string) (*UploadState, error) {
+// DetectInterruptedUpload checks if there's a resumable upload for the given
+// parameters. Returns the state if found, nil if not found, and the state
+// files it skipped, which couldn't be read, for the caller to report (#1906).
+func DetectInterruptedUpload(sourceDir, bucket, prefix string) (*UploadState, []SkippedState, error) {
 	// Normalize source directory path
 	sourceDir = filepath.Clean(sourceDir)
 
 	// Search for matching state
-	state, err := FindStateBySource(sourceDir, bucket, prefix)
+	state, skipped, err := FindStateBySource(sourceDir, bucket, prefix)
 	if err != nil {
-		return nil, fmt.Errorf("failed to search for interrupted upload: %w", err)
+		return nil, nil, fmt.Errorf("failed to search for interrupted upload: %w", err)
 	}
-
-	// No match found
-	if state == nil {
-		return nil, nil
-	}
-
-	// Found a match - return it
-	return state, nil
+	return state, skipped, nil
 }
 
 // ShouldPromptForResume determines if we should prompt the user to resume
