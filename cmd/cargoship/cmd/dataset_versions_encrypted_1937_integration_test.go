@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -300,9 +301,10 @@ func withoutDecrypt1937(t *testing.T, versions func(*testing.T, ...string) (stri
 	assert.Contains(t, stderr, "without kms:Decrypt on its key this command can't tell which dataset an encrypted "+
 		"manifest belongs to")
 	assert.NotContains(t, stderr, "upload "+v1+" (", "listed, so not in the warning")
-	// #1937 review: what it couldn't read of a version it lists is said.
-	assert.Contains(t, stderr, "version "+v1+" is listed as encrypted, unreadable: ")
-	assert.Contains(t, stderr, "kms:Decrypt (cargoship-test 1937)")
+	// #1937 review: what it couldn't read of a version it lists is said, on
+	// its own line, with its own error.
+	assert.Regexp(t, regexp.QuoteMeta("version "+v1+" is listed as encrypted, unreadable: ")+"[^\n]*"+
+		regexp.QuoteMeta("/uploads/"+v1+"/")+"[^\n]*"+regexp.QuoteMeta("kms:Decrypt (cargoship-test 1937)"), stderr)
 	assert.NotContains(t, stderr, "could not be read, so", "no other manifest is unreadable")
 
 	out, _ := versions(t, "--json")

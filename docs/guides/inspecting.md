@@ -149,7 +149,11 @@ manifest's GET, or KMS denying the Decrypt of its data key. An encrypted
 manifest that can't be read for any other reason (a throttle, a KMS error, or
 an `InvalidCiphertextException` from its binding to its upload, which a
 manifest copied from another upload fails) isn't listed, and the warning for
-manifests that couldn't be read names it with its error.
+manifests that couldn't be read names it with its error. A key policy that
+allows `kms:Decrypt` only for a given encryption context also denies a
+manifest that isn't this upload's, so there a substitution reads as a denial,
+and the version is listed as `encrypted, unreadable`. The warning that names
+it still gives KMS's error.
 
 `list` and `info` on an incremental version's upload show the whole dataset as of
 that version, as `restore` and `download` do (since v0.51.0; they used to show
