@@ -62,7 +62,7 @@ func TestResume_AnEncryptedVersionHoldsTheNumber(t *testing.T) {
 			// Another upload of the source on the same version, encrypted, is
 			// version 3, the number the interrupted one has.
 			_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental", "--prev-manifest", prev,
-				"--direct-upload=false", "--kms-key-id", e.newKey(t), "--encrypt-manifest")
+				"--direct-upload=false", "--kms-key-id", e.newKey(t), "--encrypt-manifest", "--allow-mixed-roots")
 			require.NoError(t, err)
 			taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
 			m, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, u.prefix, taken)
@@ -119,15 +119,15 @@ var cycleKinds1759 = []struct {
 }{
 	{"cargoship sync", func(cfg *pipeline.PipelineConfig) {
 		cfg.SyncCycle, cfg.DeletedPaths = newSyncPipelineConfig(syncPipelineParams{}).SyncCycle, nil
-	}, "was started by `cargoship sync`, which saves no snapshot of the version it builds on",
+	}, "started by `cargoship sync`, records no snapshot of the version it builds on",
 		"Run the same `cargoship sync` again", "ghostship"},
 	{"a ghostship agent", func(cfg *pipeline.PipelineConfig) {
 		g := newSyncPipelineConfig(ghostshipPipelineParams(syncRunParams{}, nil, "", "", nil, "", 0))
 		cfg.SyncCycle, cfg.DeletedPaths = g.SyncCycle, nil
-	}, "was started by a `cargoship ghostship run` cycle, which saves no snapshot of the version it builds on",
+	}, "started by a `cargoship ghostship run` cycle, records no snapshot of the version it builds on",
 		"`cargoship ghostship run`", "Run the same `cargoship sync` again"},
 	{"saved before the cycle was recorded", nil,
-		"was started by `cargoship sync` or a `cargoship ghostship run` cycle, which saves no snapshot of the version it builds on",
+		"started by `cargoship sync` or a `cargoship ghostship run` cycle, records no snapshot of the version it builds on",
 		"`cargoship ghostship run`", ""},
 }
 
@@ -213,7 +213,8 @@ func TestResumedParent_SavesTheSnapshotItTakes(t *testing.T) {
 func TestUploadResume_RefusesATakenVersionNumber(t *testing.T) {
 	e := newUploadEmulator(t)
 	u, prev := interruptedIncrementalCmd(t, e, "resume-1759-taken")
-	_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+	_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false",
+		"--allow-mixed-roots")
 	require.NoError(t, err)
 	taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
 	before := e.keys(t, u.prefix+"/uploads/"+u.id)

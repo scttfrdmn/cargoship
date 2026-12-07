@@ -305,6 +305,10 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		job.EndTime = time.Now()
 		job.Skipped = true // #447: so waitForCompletion counts it as skipped, not uploaded
 		// #1497: still stored, and billed, in the class the interrupted run chose.
+		// The scan's size is what the interrupted run archived: the chunk is
+		// skipped only when each file's scan matches the size its entry records
+		// (storedChunkFor), and the entry records the size archived (#910), so a
+		// file that changed in that run doesn't reach here (#1820).
 		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, 1)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
@@ -444,13 +448,15 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 
 			// Add chunk entry (#271/#522: whole-object SHA-256 for unframed chunks;
 			// empty for framed chunks, where FrameEntry.Checksum provides integrity).
+			// #1820: the file bytes archived, as the file entries record (#910).
+			uncompressed := job.uncompressedSize()
 			builder.AddChunk(manifest.ChunkEntry{
 				ID:               job.Chunk.ID,
 				ShardID:          shardID,
 				S3Key:            job.S3Key,
 				FileCount:        len(job.Chunk.Files),
 				FilePaths:        filePaths,
-				UncompressedSize: job.Chunk.TotalSize,
+				UncompressedSize: uncompressed,
 				CompressedSize:   compressedSize,
 				CreatedAt:        job.StartTime,
 				UploadedAt:       job.EndTime,
@@ -464,7 +470,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 				shardID,
 				job.S3Key,
 				int64(len(job.Chunk.Files)),
-				job.Chunk.TotalSize,
+				uncompressed,
 				compressedSize,
 			)
 
@@ -528,7 +534,12 @@ func (s *S3MultiPrefixUploaderStage) uploadToS3(ctx context.Context, job *Job) e
 		job.paced = true
 	}
 
-	// Prepare metadata
+	// Prepare metadata. #1822 review round 1: cargoship-chunk-size stays the
+	// scan's sum. It is sent with the request that starts the upload, before
+	// the archiver has written the chunk it streams, so the bytes archived
+	// (job.uncompressedSize, which the manifest records) aren't known yet, and
+	// S3 can't change an object's metadata after it is stored but by copying
+	// it. Nothing reads it; the manifest is the record.
 	metadata := map[string]string{
 		"cargoship-chunk-id":    fmt.Sprintf("%d", job.ID),
 		"cargoship-file-count":  fmt.Sprintf("%d", len(job.Chunk.Files)),

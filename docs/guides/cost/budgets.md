@@ -73,7 +73,19 @@ each upload's cost (see above), **net** of your
 recorded after each upload. That is the size of the files before compression,
 for a chunked upload and a direct upload alike; a chunked upload adds any
 archive padding to it. The check before an upload counts the source's size, the
-same measure. Alerts by default at 75% of the limit.
+same measure. That check, like `cargoship estimate`, can only count each file
+at the size the scan found; the volume recorded, and the `Total Size` line of
+the upload's summary, are the bytes read, so a file that changed size between
+the scan and its read is recorded at the size it was read (since v0.52.0,
+[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). `cargoship resume
+list` still shows the scan's sizes. With `--enable-dedup`, a file whose content
+another file has is stored once and recorded once. The `--json` result's
+`bytes` is the manifest's total, which counts every file, duplicates included.
+Since v0.52.0 a resumed upload records what the same upload, uninterrupted,
+records; before, it recorded the manifest's total, so a resumed
+`--enable-dedup` upload counted its duplicates
+([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)). Alerts by
+default at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`
@@ -366,7 +378,9 @@ S3 store.
 If the store exists but can't be parsed, for example after a hand edit or a disk
 error, cargoship stops using it. `budget`, `cost` and `alerts` commands fail with
 an error that names the file, and no cargoship command overwrites it. Repair the
-JSON, or move the file aside to start over with no budgets.
+JSON, or move the file aside to start over with no budgets. Move its
+[accrual ledger](#the-accrual-ledger) (`budgets.accrual.json` beside it) aside
+with it, or the ledger keeps the spend the old file recorded.
 
 An S3 store keeps each budgeted project in an object of its own,
 `projects/<project-id>.json`. An object whose budget names another project
@@ -396,6 +410,174 @@ What each one checks, and records once it has stored its data:
 
 Without `--project`, only the global ceiling applies. Each of these takes
 `--ignore-budget` to skip the check.
+
+### The accrual ledger
+
+Since v0.52.0, cargoship also keeps an accrual ledger beside the store's
+records ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). It holds
+one entry for each recorded upload in each storage class, with the size stored
+and the rate it was priced at, so that storage can be costed by the day it
+accrues rather than once when the upload is recorded. Budgets are still
+enforced on the records, as before. The ledger is kept so that a later release
+can enforce on accrued cost with the history in place.
+
+| Store | The accrual ledger |
+|---|---|
+| a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json` and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+
+No cargoship before v0.52.0 reads or writes these, and the store's own files
+keep the format they have always had, so a machine that hasn't been updated
+yet keeps working on a shared store. A record written by such a machine, or
+before the update, gets its entry once, when an updated machine next saves
+the ledger: with an upload, or another recorded operation. That save may ask
+the AWS Price List for the record's prices, as the upload already does for
+its own. A command that only reads the store, such as `budget status` or
+`cost project`, asks it nothing for the ledger.
+
+The entry's monthly prices are the storage rate and, where the class has
+them, the archive classes' per-object overhead and Intelligent-Tiering's
+monitoring fee. The entry books them every month for as long as it is
+stored, and they are priced in the first of these ways that applies:
+
+- **The AWS Price List prices the record's region and class.** The monthly
+  prices are the Price List's, as an upload's own entry is priced
+  (`use_aws_pricing_api`, and `pricing:GetProducts` for the credentials), so
+  they are exact. Nothing else changes them. The monitoring fee is
+  cargoship's built-in table's, as it is for an upload.
+- **It doesn't, and the record is outside `us-east-1`** (or names no region).
+  The built-in table holds only `us-east-1`'s prices. So when the record cost
+  more than the table prices a month of its storage and its upload
+  requests, every price is raised by as much as the record was dearer. This
+  usually errs high: nothing tells how much of the difference was the
+  region's prices and how much was requests for more objects than the table
+  assumes. At the default chunk size that is about the region's premium; a
+  small `--chunk-size-mb` makes many objects, and raises it further.
+  Where the ledger holds entries of the same region and class that an
+  upload priced from the Price List, the storage prices are raised to
+  theirs if that is more, up to a ceiling for the class: the highest
+  premium over `us-east-1` that any region charged for it on 2026-12-07 (UTC),
+  ×1.1 for headroom, then rounded up to two decimals.
+
+  | Class | Ceiling (× the table's) |
+  |---|---|
+  | `STANDARD`, `INTELLIGENT_TIERING` | 1.94 |
+  | `STANDARD_IA`, `ONEZONE_IA` | 1.95 |
+  | `GLACIER_IR` | 2.29 |
+  | `GLACIER` | 2.34 |
+  | `DEEP_ARCHIVE` | 3.56 |
+  | `REDUCED_REDUNDANCY` | 1.50 |
+  | `EXPRESS_ONEZONE` | 1.94 (19 regions; `sa-east-1`, 0.194 against 0.11: ×1.7636, ×1.1 = 1.94) |
+
+  A record of a class cargoship doesn't upload to (`REDUCED_REDUNDANCY`,
+  `EXPRESS_ONEZONE`, or one it doesn't know) is priced as its own class
+  where the table has that class's price, and otherwise at the table's
+  highest. Its evidence is `STANDARD`'s, so its ceiling is the lower of its
+  class's and `STANDARD`'s.
+
+  So a record that cost little more than the table prices it (large
+  objects, or a machine that priced it from the table because it couldn't
+  reach the Price List either) still gets its region's price. With no such
+  entry, it keeps the table's prices, which can be below the region's. A
+  region added later, or a price raised later, can exceed its class's
+  ceiling, and its records are then priced below their region's price by
+  the difference.
+- **It doesn't, and the record is in `us-east-1`.** The monthly prices are
+  the table's, erring high where the table can't price the class exactly.
+  The ledger's own entries can raise them, no further than 1.10 times the
+  table's, since the table holds `us-east-1`'s prices: evidence above that
+  is a price raised since the table was verified, or an entry priced wrongly.
+  Nor further than the record's own cost over the table's, so a record that
+  cost what the table prices it keeps the table's prices.
+
+In every case the entry's first calendar month costs at least what the
+record cost, at list prices: what the monthly prices and the requests don't
+reach is booked once, at the upload, as requests, so no later month books it
+again.
+
+When the save can't get an answer from the Price List, what happens depends
+on why. Either way the entry is stored, so the ledger counts the record even
+if an older release later trims or wipes it, and the save warns once. After
+a failure that every other lookup would meet too (no answer, or refused
+credentials) it asks nothing more for 15 minutes; a query the Price List
+rejects stops only that lookup.
+
+| The Price List | The record's entry |
+|---|---|
+| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. One exception: an entry deleted in full, and settled into its project's history, before then is no longer in the ledger, and keeps its provisional prices. A cancelled command still takes a price the Price List gave earlier in the same run. |
+| refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
+
+When the upload's own entry, which failed to save, later takes over
+another machine's adoption of its record, whichever row priced the
+adoption, the upload's prices replace the adoption's from the record's
+time, the months already settled included, unless the adoption was deleted
+in full and settled first.
+
+The warning says which: "couldn't be reached" (no response), "throttled or
+failed the request", "credentials were expired or not recognized", "refused
+the request", "has no S3 prices for" the region, "doesn't list this price",
+or "rejected the request".
+
+Records already folded into a carried-forward total become one entry for their
+project, priced as `STANDARD`. The totals keep no region, so, as for a record
+outside `us-east-1`, every price is raised to what the records cost, if that
+was more.
+
+A record that leaves the store keeps its entry. One folded into a
+carried-forward total isn't counted a second time, and one that a release
+before v0.47.0 dropped (those releases keep no total) still counts. Records
+can come back, when a v0.14.0 machine saves a copy of the store it read
+before another machine trimmed it, or when a backup of the store is restored.
+A record that comes back keeps its one entry, and once an updated machine has
+seen it back, leaving again doesn't count it again. Two cases can count such
+a record twice, erring high: a record that had no entry of its own (a
+carried-forward entry stood for it) is given one when it comes back, and a
+record that comes back and leaves again with no updated machine seeing it in
+between can be counted again by a carried-forward entry. Carried-forward
+totals can shrink while their oldest record stays the same (the same
+causes). That is taken as a rollback, not a new start: the records they
+carried stay counted, once, and each record trimmed into them since is
+counted once, by its own entry or, with none, by a carried-forward entry.
+That needs an updated machine to save once between the restore and the
+trims that follow it. With no such save, a record with no entry of its own
+that is trimmed in that time can be lost, erring low. Only totals that start
+again, from nothing or from a later record, are counted afresh.
+
+Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
+on the ledger's objects as well as on the store's. A policy scoped to
+`global.json` and `projects/*` is not enough:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject"],
+  "Resource": [
+    "arn:aws:s3:::research-data/budgets/global.json",
+    "arn:aws:s3:::research-data/budgets/projects/*",
+    "arn:aws:s3:::research-data/budgets/accrual/*"
+  ]
+}
+```
+
+While budgets are enforced on the records, a ledger cargoship can't use stops
+nothing. Every command that loads the store warns, naming the object, and goes
+on with the records:
+
+- **Access denied.** The warning names the object, the permission, and the
+  `accrual/*` resource the policy needs. The ledger isn't written, and its
+  entries are made once the policy allows it.
+- **A newer cargoship wrote it.** This one doesn't read it and never writes it,
+  and keeps budgets on its own records.
+- **It doesn't parse, or holds a value no cargoship writes**, such as a negative
+  size. It is never overwritten, so it is kept for diagnosis. Repair it, or move
+  it aside (the local file, or the S3 objects under `accrual/`) to start the
+  ledger again: the next save makes an entry for each of the store's records.
+
+::: warning Fix these before budgets move to the ledger
+Once a release enforces budgets on the accrual ledger, the budget-checked
+commands will refuse in these three cases instead of warning, as they refuse a
+store they can't load. Grant the `accrual/*` permissions now.
+:::
 
 ## Common patterns
 

@@ -25,6 +25,10 @@ type ManifestSource struct {
 	// another upload with DownloadOptions.AllowRelocated, and re-rooted there
 	// (#1426); "" when it records the upload it was read as.
 	RelocatedFrom string
+	// ETag is the ETag S3 gave the object read. It is set only by a read with
+	// DownloadOptions.ETag, for a caller that rewrites the manifest on
+	// condition that it is unchanged since (IfUnchanged, #1791).
+	ETag string
 }
 
 // Form describes the manifest's form.
@@ -112,6 +116,10 @@ type DownloadOptions struct {
 	// own objects, never the original's (see RelocateUploadID). Without it such
 	// a manifest is refused with an *UploadIDMismatchError.
 	AllowRelocated bool
+	// ETag records the ETag of the object read in ManifestSource.ETag, so a
+	// rewrite of the manifest can be stored only if it is unchanged since this
+	// read (IfUnchanged, #1791).
+	ETag bool
 }
 
 // RelocateUploadID makes m, a manifest that records another upload ID, describe
