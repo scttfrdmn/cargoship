@@ -35,6 +35,12 @@ type Rewrite struct {
 	// many, no object of Objects holds only files it no longer reads, so a
 	// prune that removes the version's manifest keeps every one of them.
 	Files int `json:"files,omitempty"`
+	// Listed is the newest time S3 listed an object under the version's
+	// roots as written when the cycle listed Objects, and zero when that
+	// isn't known (#1847 review round 2). It is S3's time, not this
+	// machine's: a balance since stores chunks S3 lists as written then or
+	// after.
+	Listed time.Time `json:"listed,omitzero"`
 }
 
 // rewritesFile is a source's Rewrites as stored.
@@ -118,7 +124,7 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 	}
 	out := make([]Rewrite, len(rs))
 	for i, r := range rs {
-		r.At = r.At.UTC()
+		r.At, r.Listed = r.At.UTC(), r.Listed.UTC()
 		r.Objects = slices.Sorted(slices.Values(r.Objects))
 		out[i] = r
 	}

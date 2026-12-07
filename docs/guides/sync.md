@@ -544,12 +544,33 @@ as after a prune that compacts the version after it, the record also keeps how
 many files it read from under the version when the cycle that built on it
 recorded it. That cycle's dataset read every file the version stores, so each
 object listed held one of them. While the dataset still reads as many, every
-cycle checks each object as before, and since v0.52.0 one that is gone is lost
-data: a prune keeps every object holding a file the dataset reads, so only a
-removal outside CargoShip, or a lifecycle rule, takes it
-([#1801](https://github.com/scttfrdmn/cargoship/issues/1801)). The cycle uploads
-a full version, and its heartbeat warning says the manifest is gone. Before, the
-cycle reported no changes, with no warning, on a dataset that didn't restore.
+cycle checks each object as before, since a prune keeps every object holding a
+file the dataset reads
+([#1801](https://github.com/scttfrdmn/cargoship/issues/1801)).
+
+A `cargoship balance --execute` of a version the dataset reads can still take
+such an object, as one of the version the prune compacted does: it moves the
+files it chooses, the pruned version's among them, into chunks under its own
+`uploads/<id>/`, and deletes the chunks it vacated. The writer can't read the new
+manifest, but it can list the balance's chunks. So when an object is gone, the
+cycle looks under each `uploads/<id>/` the dataset reads for a
+`shard-N/chunk-rebalance-M` chunk that the cache doesn't name, that the record
+doesn't list, and that S3 lists as written since the version was recorded. The
+record keeps the newest time S3 listed under the version's `uploads/<id>/` then,
+so the time is S3's, not the fleet box's clock. S3 lists times to the second, so
+a chunk written in that same second counts as written since.
+
+- If there is such a chunk, a balance ran since the record and may have moved
+  the object. The version is dropped from the record, with no warning, and
+  judged as described below.
+- If there isn't, the object is lost data: a removal outside CargoShip, or a
+  lifecycle rule, took it. Since v0.52.0 the cycle uploads a full version, and
+  its heartbeat warning says the manifest is gone. Before, the cycle reported no
+  changes, with no warning, on a dataset that didn't restore.
+
+A record written before it kept that time counts every such chunk. Either way,
+once a balance has run since the record, a later loss of the version's objects
+isn't seen.
 
 Once the dataset reads fewer, as after a later version replaced one of those
 files, an object holding only replaced files is the prune's to remove. So the
