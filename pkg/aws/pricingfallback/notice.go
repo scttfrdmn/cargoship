@@ -75,9 +75,12 @@ const (
 	// ReasonThrottled: the Price List API throttled the request, or failed
 	// it (a 5xx).
 	ReasonThrottled Reason = "throttled"
+	// ReasonCredentials: AWS didn't take the credentials the request was
+	// signed with (expired, or not recognized).
+	ReasonCredentials Reason = "credentials"
 	// ReasonRejected: the Price List API rejected the request with an error
-	// other than a refusal or throttling (a query it doesn't know, a bad
-	// parameter, expired credentials).
+	// other than a refusal, throttling or credentials it didn't take (a
+	// query it doesn't know, a bad parameter).
 	ReasonRejected Reason = "rejected"
 	// ReasonUnsupportedRegion: the Price List has no prices for the region.
 	ReasonUnsupportedRegion Reason = "unsupported-region"
@@ -101,6 +104,8 @@ func (r Reason) text(region string) string {
 		return "the AWS Price List API couldn't be reached"
 	case ReasonThrottled:
 		return "the AWS Price List API throttled or failed the request"
+	case ReasonCredentials:
+		return "the AWS credentials were expired or not recognized"
 	case ReasonRejected:
 		return "the AWS Price List API rejected the request"
 	case ReasonUnsupportedRegion:

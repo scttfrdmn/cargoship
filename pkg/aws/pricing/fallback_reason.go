@@ -29,15 +29,17 @@ type Failure int
 const (
 	// FailureNoAnswer is no answer to the query: no response (no
 	// credentials to sign with, no network, a timeout, a cancelled
-	// context), or one that throttles or fails the request (a 5xx or 429).
-	// A later lookup may get an answer.
+	// context), one that throttles or fails the request (a 5xx or 429), or
+	// one that doesn't take the credentials it was signed with (expired or
+	// not recognized), so the query was never answered on its merits. A
+	// later lookup may get an answer.
 	FailureNoAnswer Failure = iota
 	// FailureRefused is a refusal: the credentials are denied
 	// pricing:GetProducts. Every other lookup with them gets it too.
 	FailureRefused
 	// FailureAnswered is any other answer: a region or price it doesn't
 	// list, or a request it rejects (a query it doesn't know, a bad
-	// parameter, expired credentials). A later lookup gets it too.
+	// parameter). A later lookup gets it too.
 	FailureAnswered
 )
 
@@ -68,10 +70,24 @@ func ClassifyFailure(err error) Failure {
 	switch {
 	case strings.Contains(apiErr.ErrorCode(), "AccessDenied"):
 		return FailureRefused
-	case throttledOrFailed(err, apiErr):
+	case credentialsNotTaken(apiErr), throttledOrFailed(err, apiErr):
 		return FailureNoAnswer
 	default:
 		return FailureAnswered
+	}
+}
+
+// credentialsNotTaken reports whether apiErr says the request's credentials
+// were expired or not recognized. AWS didn't answer the query itself, and the
+// same lookup with fresh credentials gets a price (the #1768 review, round
+// 7).
+func credentialsNotTaken(apiErr smithy.APIError) bool {
+	switch apiErr.ErrorCode() {
+	case "ExpiredToken", "ExpiredTokenException", "RequestExpired",
+		"UnrecognizedClientException", "InvalidClientTokenId", "InvalidSignatureException":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -90,8 +106,9 @@ func throttledOrFailed(err error, apiErr smithy.APIError) bool {
 
 // FallbackReason says why err, from a Price List lookup, left a price on the
 // fallback table (#1391), by what the Price List said (ClassifyFailure):
-//   - no answer: ReasonUnreachable with no response, ReasonThrottled for a
-//     request it throttled or failed;
+//   - no answer: ReasonUnreachable with no response, ReasonCredentials for
+//     credentials it didn't take, ReasonThrottled for a request it
+//     throttled or failed;
 //   - a refusal: ReasonNoPermission;
 //   - any other answer: ReasonUnsupportedRegion and ReasonNotListed for the
 //     region and listing errors above, ReasonRejected for a request it
@@ -103,10 +120,14 @@ func FallbackReason(err error) pricingfallback.Reason {
 	case FailureRefused:
 		return pricingfallback.ReasonNoPermission
 	case FailureNoAnswer:
-		if response {
+		switch {
+		case !response:
+			return pricingfallback.ReasonUnreachable
+		case credentialsNotTaken(apiErr):
+			return pricingfallback.ReasonCredentials
+		default:
 			return pricingfallback.ReasonThrottled
 		}
-		return pricingfallback.ReasonUnreachable
 	}
 	switch {
 	case errors.Is(err, ErrRegionNotListed):

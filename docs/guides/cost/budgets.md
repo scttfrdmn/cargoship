@@ -444,7 +444,7 @@ stored, and they are priced in the first of these ways that applies:
   Where the ledger holds entries of the same region and class that an
   upload priced from the Price List, the storage prices are raised to
   theirs if that is more, up to a ceiling for the class: the highest
-  premium over `us-east-1` that any region charged for it on 2026-12-07,
+  premium over `us-east-1` that any region charged for it on 2026-12-07 (UTC),
   with 10% headroom.
 
   | Class | Ceiling (× the table's) |
@@ -483,12 +483,13 @@ rejects stops only that lookup.
 
 | The Price List | The record's entry |
 |---|---|
-| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. |
+| doesn't answer (no network, a timeout, a reset connection, throttling, a server error), doesn't take the credentials (expired or not recognized), or the command was cancelled | Stored now, priced from the table as above, and marked provisional. The first later save the Price List answers re-prices it at the Price List's prices, from the record's time, the months already settled included, and clears the mark. It is re-priced once. |
 | refuses the credentials (no `pricing:GetProducts`), is turned off (`use_aws_pricing_api: false`), lists no price for the region and class, or rejects the query | Stored now, priced from the table as above, for good, since a later save would get the same answer. |
 
 The warning says which: "couldn't be reached" (no response), "throttled or
-failed the request", "refused the request", "has no S3 prices for" the
-region, "doesn't list this price", or "rejected the request".
+failed the request", "credentials were expired or not recognized", "refused
+the request", "has no S3 prices for" the region, "doesn't list this price",
+or "rejected the request".
 
 Records already folded into a carried-forward total become one entry for their
 project, priced as `STANDARD`. The totals keep no region, so, as for a record

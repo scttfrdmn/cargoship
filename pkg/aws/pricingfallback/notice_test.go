@@ -75,6 +75,7 @@ func TestFallback_Reasons(t *testing.T) {
 		ReasonNoPermission:      "pricing:GetProducts isn't allowed",
 		ReasonUnreachable:       "couldn't be reached",
 		ReasonThrottled:         "throttled or failed the request",
+		ReasonCredentials:       "credentials were expired or not recognized",
 		ReasonRejected:          "rejected the request",
 		ReasonUnsupportedRegion: "has no S3 prices for xx-nowhere-1",
 		ReasonNotListed:         "doesn't list this price",

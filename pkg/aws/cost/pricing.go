@@ -59,7 +59,8 @@ type priceListFailure struct {
 // adoption, by what the Price List said (pricelist.ClassifyFailure), and
 // whether every other lookup would fail so too, which stops them
 // (pm.failure):
-//   - no answer: liveLater, as a later save may get one, and shared;
+//   - no answer (including expired or unrecognized credentials): liveLater,
+//     as a later save may get one, and shared;
 //   - a refusal (pricing:GetProducts denied): liveNone, for good, and shared;
 //   - any other answer (a region or price it doesn't list, a request it
 //     rejects): liveNone, for good, and that lookup's alone.

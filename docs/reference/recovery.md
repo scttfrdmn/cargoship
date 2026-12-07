@@ -485,8 +485,12 @@ Error: cost_control.require_live_pricing is set, and the budget check would take
   us-east-1 (no network, or a VPC with only an S3 endpoint). Allow that traffic.
 - **`throttled or failed the request`:** the Price List throttled the request,
   or failed it (a 5xx). Run the command again later.
+- **`credentials were expired or not recognized`:** AWS didn't take the
+  credentials the request was signed with (an expired session token, an
+  unknown access key, a bad signature, or a skewed clock). Refresh them, as in
+  "Expired or rotated credentials mid-run" above, and run the command again.
 - **`rejected the request`:** the Price List answered with an error, which the
-  warning gives (expired credentials, for instance). Fix what it names.
+  warning gives (a query it doesn't know, for instance). Fix what it names.
 - **`has no S3 prices for` the region:** the Price List doesn't cover it; this
   setting can't be met there, so turn it off for that machine.
 - **For one run,** `--ignore-budget` skips the check entirely.

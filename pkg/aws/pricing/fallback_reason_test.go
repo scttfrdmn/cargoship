@@ -30,7 +30,8 @@ func responseError(status int, code string) error {
 // price is the table's for, and the words its warning says that in (the
 // #1768 review, round 6: a NotFoundException, the Price List's answer to a
 // query it rejects, was taken for a Price List that couldn't be reached, and
-// said so).
+// said so; round 7: expired or unrecognized credentials were taken for a
+// request the Price List rejected, for good).
 var failures = []struct {
 	name string
 	err  error
@@ -62,8 +63,20 @@ var failures = []struct {
 		"answered", "rejected", "the AWS Price List API rejected the request"},
 	{"a bad parameter", &smithy.GenericAPIError{Code: "InvalidParameterException"},
 		"answered", "rejected", "the AWS Price List API rejected the request"},
-	{"expired credentials", &smithy.GenericAPIError{Code: "ExpiredTokenException"},
-		"answered", "rejected", "the AWS Price List API rejected the request"},
+	// Credentials AWS doesn't take: the request was never answered on its
+	// merits, and fresh credentials get a price (round 7).
+	{"an expired token", responseError(400, "ExpiredToken"),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	{"an expired token exception", &smithy.GenericAPIError{Code: "ExpiredTokenException"},
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	{"an expired request", responseError(400, "RequestExpired"),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	{"an unrecognized client", responseError(403, "UnrecognizedClientException"),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	{"an invalid key id", responseError(403, "InvalidClientTokenId"),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
+	{"an invalid signature", fmt.Errorf("get products: %w", &smithy.GenericAPIError{Code: "InvalidSignatureException"}),
+		"no answer", "credentials", "the AWS credentials were expired or not recognized"},
 }
 
 // TestFallbackReason: a lookup's error says why its price is the table's.

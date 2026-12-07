@@ -67,8 +67,10 @@ The warning gives the reason:
 - the credentials aren't allowed `pricing:GetProducts`;
 - the Price List couldn't be reached (no credentials, no network, a timeout);
 - the Price List throttled or failed the request (throttling, a 5xx or 429);
+- the AWS credentials were expired or not recognized (an expired session
+  token or request, an unknown access key, a bad signature);
 - the Price List rejected the request (any other error it answers with, such
-  as a query it doesn't know, or expired credentials);
+  as a query it doesn't know);
 - the Price List has no S3 prices for the region;
 - the Price List doesn't list that price;
 - the command doesn't read live prices;

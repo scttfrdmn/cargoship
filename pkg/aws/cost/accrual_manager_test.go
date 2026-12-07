@@ -857,7 +857,8 @@ func TestManager_AdoptsAtThePriceListsRate(t *testing.T) {
 // more (the #1768 review, round 5: the breaker learnt only from adoption's
 // own lookups, so a save against a black-holed Price List waited one more
 // timeout after the upload's estimate had). A Price List that can't be
-// reached, or that throttles or fails the request (5xx), leaves the records
+// reached, that throttles or fails the request (5xx), or that doesn't take
+// the credentials (expired or unrecognized; round 7), leaves the records
 // adopted provisionally, as the table prices them, for a later save to
 // re-price (round 6); one that denies the credentials won't answer a later
 // save either, so they are adopted for good, as the table prices them. A
@@ -891,6 +892,8 @@ func TestManager_StopsAskingAPriceListThatFails(t *testing.T) {
 		{"unreachable: throttled", twoRegions, &countingPricingClient{err: &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded"}},
 			0, []string{later, later}},
 		{"unreachable: a server error", twoRegions, &countingPricingClient{err: serverError(503, "ServiceUnavailableException")},
+			0, []string{later, later}},
+		{"unreachable: expired credentials", twoRegions, &countingPricingClient{err: serverError(400, "ExpiredTokenException")},
 			0, []string{later, later}},
 		{"denied", twoRegions, &countingPricingClient{err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: pricing:GetProducts"}},
 			0, []string{RateRegional, RateRegional}},
@@ -1012,6 +1015,9 @@ func TestPricingManager_StopsAskingAfterASharedFailure(t *testing.T) {
 		{"throttled stops the rest", &smithy.GenericAPIError{Code: "ThrottlingException"}, liveLater},
 		{"a 5xx stops the rest", serverError(500, "InternalErrorException"), liveLater},
 		{"a 429 stops the rest", serverError(429, "TooManyRequests"), liveLater},
+		{"an expired token stops the rest", serverError(400, "ExpiredTokenException"), liveLater},
+		{"an unrecognized client stops the rest", serverError(403, "UnrecognizedClientException"), liveLater},
+		{"an invalid signature stops the rest", serverError(403, "InvalidSignatureException"), liveLater},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &countingPricingClient{listed: listed, failOnce: map[string]error{"sa-east-1": tt.err}}

@@ -87,7 +87,8 @@ const (
 	// livePriced is a price.
 	livePriced
 	// liveLater is no answer yet: the Price List couldn't be reached, it
-	// throttled or failed the request (failureAnswer), or the save's context
+	// throttled or failed the request, AWS didn't take the credentials
+	// (expired or not recognized; failureAnswer), or the save's context
 	// ended. The record is adopted by the table's rules all the same, and
 	// provisionally (AccrualEntry.Provisional): the first save the Price
 	// List answers re-prices it (reprice).
@@ -369,8 +370,8 @@ func (p accrualPricer) liveScale(e *AccrualEntry) (scale, liveAnswer) {
 //
 // Each is the highest storage premium over us-east-1 of any region for the
 // class, rounded up to two decimals, with 10% more for headroom. The figures
-// come from the live AWS Price List on 2026-12-07 (the #1768 review, round
-// 6): the first tier, for 36 USD-priced regions. The dearest region was
+// come from the live AWS Price List on 2026-12-07 (UTC), in the #1768
+// review's round 6: the first tier, for 36 USD-priced regions. The dearest region was
 // sa-east-1 for every class:
 //   - STANDARD ×1.761 (0.0405 against 0.023);
 //   - STANDARD_IA ×1.768 (0.0221 against 0.0125);
