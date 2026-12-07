@@ -23,8 +23,13 @@ days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
 When --execute fails before the updated manifest is stored, it deletes the
-new chunks it wrote, and the previous manifest stays as it was. A new chunk it
-can't delete is named in the error.
+new chunks it wrote, and the previous manifest stays as it was. So does an
+interrupt while it writes chunks. Each run's new chunks have keys of their own,
+so its cleanup can't delete another run's, and a retry writes new ones. When
+the manifest's write fails but S3 may still store it (no answer, a timeout, or
+a 5xx), or the manifest can't be read back, the new chunks are kept. A new
+chunk it keeps, or can't delete, is named in the error: once the upload's
+manifest doesn't name it, delete it.
 
 Examples:
   # Analyze shard balance only (read-only)

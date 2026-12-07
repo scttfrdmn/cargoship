@@ -504,8 +504,10 @@ as long as it has the shape above. So when, in that window, an interrupted
 the balance stored or kept but leaves at least one balance chunk and no other
 data object the cache names, the cycle records the lost files as stored. The
 same goes for a cached chunk lost after a balance that failed once it had
-stored some of its chunks: `balance` doesn't remove those, and they look like
-a finished balance's. To close the window, run a cycle soon after a balance, and
+stored some of its chunks. Since v0.52.0, `balance` deletes those, unless it
+couldn't delete them, or kept them because its manifest's write may still be
+stored, and then it names them. Until they are deleted, they look like a
+finished balance's. To close the window, run a cycle soon after a balance, and
 check a version a delete or a failed balance may have touched with
 `cargoship verify --deep` from a role that can read it.
 

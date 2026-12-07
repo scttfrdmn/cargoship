@@ -206,12 +206,27 @@ templates. `balance` also supports `--format json` for scripting.
 
 When a step fails before the updated manifest is stored, such as writing a
 new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
-and the previous manifest stays as it was. A new chunk it can't delete is named
-in the error, so you can delete it by hand. When the manifest's write fails
-but S3 stored it anyway (the response was lost), the balance completes. When
-the manifest can't be read back to tell, every new chunk is kept and named in
-the error. Before v0.52.0, the new chunks were left in place, billed, with
-nothing naming them.
+and the previous manifest stays as it was. So does an interrupt (Ctrl-C) while
+it writes chunks. A new chunk it can't delete is named in the error, so you can
+delete it by hand. Each run's new chunks have keys of their own, so the cleanup
+of a run that fails can't delete the chunks of another run of the same upload,
+such as an overlapping cron run, and a retry writes new keys rather than
+reusing the old ones.
+
+When the manifest's write fails, `balance` reads the manifest back first:
+
+- **It names the new chunks:** S3 stored the write and the response was lost,
+  so the balance completes.
+- **It can't be read:** every new chunk is kept and named in the error.
+- **S3 refused the write:** it answered every attempt with a 4xx, or the write
+  was refused before it was sent. Nothing was stored, so the new chunks the
+  manifest as read back doesn't name are deleted.
+- **The write got no answer, timed out or got a 5xx:** S3 may still store it,
+  so every new chunk is kept and named in the error. Once the upload's manifest
+  doesn't name one, delete it.
+
+Before v0.52.0, the new chunks were left in place, billed, with nothing naming
+them.
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that

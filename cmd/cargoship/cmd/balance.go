@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -59,8 +62,13 @@ days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
 When --execute fails before the updated manifest is stored, it deletes the
-new chunks it wrote, and the previous manifest stays as it was. A new chunk it
-can't delete is named in the error.
+new chunks it wrote, and the previous manifest stays as it was. So does an
+interrupt while it writes chunks. Each run's new chunks have keys of their own,
+so its cleanup can't delete another run's, and a retry writes new ones. When
+the manifest's write fails but S3 may still store it (no answer, a timeout, or
+a 5xx), or the manifest can't be read back, the new chunks are kept. A new
+chunk it keeps, or can't delete, is named in the error: once the upload's
+manifest doesn't name it, delete it.
 
 Examples:
   # Analyze shard balance only (read-only)
@@ -275,12 +283,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		return nil
 	}
 
-	// Execution mode
-	if !result.Success {
-		return pipeline.RemoveNewChunks(ctx, s3Client, bucket, result.NewChunkKeys, // #1781
-			fmt.Errorf("rebalancing execution failed: %v", result.Error))
-	}
-
+	// Execution mode. RebalanceShards fails whenever the result isn't a
+	// success, and has deleted the new chunks then (#1781).
 	p("\n✅ Final Balance:\n")
 	pipeline.PrintShardBalance(&result.FinalBalance)
 
@@ -298,8 +302,19 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	// Upload updated manifest
 	p("📤 Uploading updated manifest...\n")
-	if werr := m.UploadToS3(ctx, s3Client, true); werr != nil {
-		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys, werr); err != nil {
+	// #1791 review: the write's requests are recorded, to tell a write S3
+	// refused from one that may yet be stored (rebalancedManifestWriteFailed).
+	attempts := &putAttempts{}
+	writeClient := s3.New(s3Client.Options(), func(o *s3.Options) {
+		attempts.next = o.HTTPClient
+		if attempts.next == nil {
+			attempts.next = awshttp.NewBuildableClient()
+		}
+		o.HTTPClient = attempts
+	})
+	if werr := m.UploadToS3(ctx, writeClient, true); werr != nil {
+		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys,
+			werr, attempts.refusedEach()); err != nil {
 			return err
 		}
 		p("✅ The updated manifest is stored (the response to its write was lost)\n")
@@ -368,20 +383,25 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 //     balance goes on.
 //   - It can't be read: it may name them, so each stays, and the error lists
 //     them.
-//   - Otherwise the new chunks it doesn't name are deleted
-//     (pipeline.RemoveNewChunks). They used to be left, billed, with nothing
-//     naming them.
+//   - S3 refused every request of the write, or it was refused before any was
+//     sent (refused): nothing was stored, so the new chunks the manifest as
+//     read back doesn't name are deleted (pipeline.RemoveNewChunks). They used
+//     to be left, billed, with nothing naming them.
+//   - Otherwise a request may have reached S3 and not been answered (a reset
+//     connection, a timeout, a 5xx), and such a write can still be stored
+//     after the read (#1791 review). The new chunks stay, and the error lists
+//     them.
+//
+// The read and the deletes run on pipeline.SettleContext, so a balance
+// interrupted at the write still settles (#1791 review).
 func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client,
-	bucket, prefix, uploadID string, newKeys []string, werr error) error {
-	stored, rerr := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	bucket, prefix, uploadID string, newKeys []string, werr error, refused bool) error {
+	sctx, cancel := pipeline.SettleContext(ctx)
+	defer cancel()
+	stored, rerr := manifest.DownloadFromS3WithDecryption(sctx, s3Client, kmsClient, bucket, prefix, uploadID)
 	if rerr != nil && !manifest.IsNotFound(rerr) {
-		urls := make([]string, len(newKeys))
-		for i, key := range newKeys {
-			urls[i] = "s3://" + bucket + "/" + key
-		}
-		return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; and reading it back failed (%v), "+
-			"so it may be stored and name the %d new chunk(s) the rebalance wrote, which are kept: %s",
-			werr, rerr, len(newKeys), strings.Join(urls, ", "))
+		return keptNewChunks(werr, bucket, newKeys, fmt.Sprintf("reading it back failed (%v), so it may be stored and "+
+			"name them", rerr))
 	}
 	unnamed := newKeys
 	if rerr == nil {
@@ -390,8 +410,56 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 	if len(unnamed) == 0 && len(newKeys) > 0 {
 		return nil
 	}
+	if !refused {
+		return keptNewChunks(werr, bucket, newKeys, "S3 may have got the write without answering, and such a write "+
+			"can still be stored after the manifest as read back, which doesn't name them")
+	}
 	return pipeline.RemoveNewChunks(ctx, s3Client, bucket, unnamed,
 		fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr))
+}
+
+// keptNewChunks is the error of a balance whose manifest write failed and
+// that keeps the new chunks it wrote, at keys, since the manifest may name
+// them (why).
+func keptNewChunks(werr error, bucket string, keys []string, why string) error {
+	urls := make([]string, len(keys))
+	for i, key := range keys {
+		urls[i] = "s3://" + bucket + "/" + key
+	}
+	return fmt.Errorf("failed to upload manifest (no vacated chunk was deleted): %w; %s, so the %d new chunk(s) the "+
+		"rebalance wrote are kept: %s. If the upload's manifest names none of them, delete them",
+		werr, why, len(keys), strings.Join(urls, ", "))
+}
+
+// putAttempts records the requests a write sends (#1791 review), to tell a
+// write S3 refused, which stored nothing, from one that may have been stored
+// though it failed: the SDK retries a request that got no answer, and a
+// retry's refusal doesn't undo an earlier attempt.
+type putAttempts struct {
+	next    s3.HTTPClient
+	mu      sync.Mutex
+	sent    int // requests sent
+	refused int // of those, the ones S3 answered with a 4xx
+}
+
+// Do sends r with next, and records whether S3 answered with a refusal.
+func (a *putAttempts) Do(r *http.Request) (*http.Response, error) {
+	resp, err := a.next.Do(r)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sent++
+	if err == nil && resp.StatusCode >= 400 && resp.StatusCode < 500 {
+		a.refused++
+	}
+	return resp, err
+}
+
+// refusedEach reports whether S3 refused every request the write sent, which
+// is so of a write refused before it sent any: either way, nothing was stored.
+func (a *putAttempts) refusedEach() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.refused == a.sent
 }
 
 // vacatedChunksToDelete returns the chunk keys a rebalance of upload self
