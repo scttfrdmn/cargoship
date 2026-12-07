@@ -30,7 +30,7 @@ Examples:
 
 
 ```
-cargoship cost budget status <project-id> [flags]
+cargoship cost budget status [project-id] [flags]
 ```
 
 ### Options
