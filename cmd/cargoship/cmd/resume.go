@@ -504,18 +504,29 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	vc := &versionCheck{client: client, readKMS: readKMS, state: state, role: role, warn: warn,
 		unreadable: map[string]bool{}, undetermined: map[string]bool{}}
 	if err := vc.before(ctx); err != nil {
-		// #1759 review round 4: a denied listing shows nothing about the
-		// upload, and with the permission the resume can complete.
-		var unlisted *versionUnlistedError
-		if errors.As(err, &unlisted) {
-			return nil, nil, err
-		}
-		return nil, nil, abandonResume(err, state)
+		return nil, nil, beforeRefusal(err, state)
 	}
 	if s := state.Settings; s != nil && s.DatasetID != "" && s.VersionOrdinal > 1 {
 		numbered = &numberCheck{prefix: state.Prefix, uploadID: state.UploadID, check: vc.atWrite}
 	}
 	return parent, numbered, nil
+}
+
+// beforeRefusal is resumeChecks' refusal when err, the version check before
+// the resume uploads anything, refuses it. Only a number another upload holds
+// (*versionTakenError) shows the resume can't complete, so only it abandons
+// the resume: the local state is removed, and the refusal says to delete what
+// the upload stored. Any other refusal is returned as it is, and the state is
+// kept: a denied listing (*versionUnlistedError, #1759 review round 4) shows
+// nothing about the upload, and with the permission the resume can complete.
+// #1778: every refusal but that one was abandoned, so one the check gave later
+// would have removed the state of a resume that could still complete.
+func beforeRefusal(err error, state *resume.UploadState) error {
+	var taken *versionTakenError
+	if errors.As(err, &taken) {
+		return abandonResume(err, state)
+	}
+	return err
 }
 
 // resumedParent returns the check of the version state's interrupted
@@ -743,12 +754,17 @@ type versionUnlistedError struct {
 	role                parentRole
 }
 
-// Error names the permission the check needs, and what to run again.
+// Error names the permission the check needs, and what to run again. #1778:
+// the check lists both of manifest.UploadsPrefixes, and the denial doesn't say
+// which listing it refused, so both are named. Only P/uploads/ was, which a
+// policy granting s3:ListBucket on that prefix alone can already list: it is
+// the legacy one that is denied.
 func (e *versionUnlistedError) Error() string {
+	prefixes := manifest.UploadsPrefixes(e.prefix)
 	return fmt.Sprintf("the version number upload %s resumes as (version %d of dataset %s) can't be checked: listing the "+
-		"destination's versions is denied (%v). The check needs s3:ListBucket on s3://%s/%s, so nothing was uploaded: "+
-		"grant it, then resume. %s", e.uploadID, e.ordinal, e.datasetID, e.err, e.bucket,
-		manifest.UploadsPrefix(e.prefix), e.role.retry())
+		"destination's versions is denied (%v). The check lists s3://%s/%s and the legacy s3://%s/%s, where versions "+
+		"before v0.44.0 stored some manifests, and needs s3:ListBucket on both, so nothing was uploaded: grant it, then "+
+		"resume. %s", e.uploadID, e.ordinal, e.datasetID, e.err, e.bucket, prefixes[0], e.bucket, prefixes[1], e.role.retry())
 }
 
 // Unwrap returns the denial.

@@ -189,7 +189,8 @@ upload writes no version, so it skips them.
   `--incremental` to store a full version.
 - **A version a delete left without its data.** A `cargoship delete` removes
   an upload's data objects before its manifest, so a delete interrupted
-  between them leaves a manifest whose files are gone. If any data object
+  between them leaves a manifest whose files are gone. So does removing an
+  upload's objects outside CargoShip. If any data object
   `--prev-manifest`'s version names under its own `uploads/<id>/` isn't
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`

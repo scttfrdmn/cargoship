@@ -325,10 +325,13 @@ func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
 	return &manifest.Manifest{DatasetID: id.DatasetID, VersionOrdinal: id.VersionOrdinal}, true
 }
 
-// Delete removes the entry for k, and its LastScan. A missing one is not an
-// error.
+// Delete removes everything the store keeps for k: its entry, its LastScan
+// and that record's lock file, and its Rewrites (#1758 round 5). A missing
+// one is not an error. It is for a source no cycle runs for: the lock
+// stays behind while cycles run (lastScanLockSuffix).
 func (s *Store) Delete(k Key) error {
-	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.LastScanPath(k)} {
+	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.LastScanPath(k), s.lastScanLockPath(k),
+		s.RewritesPath(k)} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("manifestcache: delete entry: %w", err)
 		}
