@@ -596,11 +596,15 @@ files it chooses, the pruned version's among them, into chunks under its own
 `uploads/<id>/`, and deletes the chunks it vacated. The writer can't read the new
 manifest, but it can list the balance's chunks. So when an object is gone, the
 cycle looks under each `uploads/<id>/` the dataset reads for a
-`shard-N/chunk-rebalance-M` chunk that the cache doesn't name, that the record
-doesn't list, and that S3 lists as written since the version was recorded. The
-record keeps the newest time S3 listed under the version's `uploads/<id>/` then,
-so the time is S3's, not the fleet box's clock. S3 lists times to the second, so
-a chunk written in that same second counts as written since.
+`shard-N/chunk-rebalance-M` chunk that the cache doesn't name, that no version
+in the record lists, and that S3 lists as written since the version was
+recorded. A chunk the record lists for any version, this one or another, was
+stored when that version was recorded, so it doesn't count: a balance of another
+version before the prune stores one after this version's time
+([#1847](https://github.com/scttfrdmn/cargoship/pull/1847)). The record keeps
+the newest time S3 listed under the version's `uploads/<id>/` then, so the time
+is S3's, not the fleet box's clock. S3 lists times to the second, so a chunk
+written in that same second counts as written since.
 
 - If there is such a chunk, a balance ran since the record and may have moved
   the object. The version is dropped from the record, with no warning, and
@@ -612,7 +616,11 @@ a chunk written in that same second counts as written since.
 
 A record written before it kept that time counts every such chunk. Either way,
 once a balance has run since the record, a later loss of the version's objects
-isn't seen.
+isn't seen. A cycle that runs while a balance is underway, after it stored its
+new chunks and before it deleted the ones it vacated, records the new ones, so
+when the balance then deletes one of the version's objects, the next cycle takes
+it for a loss and uploads a full version. That costs a full upload, but loses
+nothing.
 
 Once the dataset reads fewer, as after a later version replaced one of those
 files, an object holding only replaced files is the prune's to remove. So the
