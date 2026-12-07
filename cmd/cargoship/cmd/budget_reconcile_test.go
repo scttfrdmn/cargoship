@@ -1,0 +1,426 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+)
+
+// fakeBuckets is an S3 ListObjectsV2 of buckets of objects, a page of
+// pageSize objects at a time.
+type fakeBuckets struct {
+	objects  map[string][]s3types.Object
+	missing  map[string]bool
+	fail     error
+	pageSize int
+	listed   []string // "bucket/prefix" of each request
+}
+
+func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	bucket, prefix := aws.ToString(in.Bucket), aws.ToString(in.Prefix)
+	f.listed = append(f.listed, bucket+"/"+prefix)
+	switch {
+	case f.fail != nil:
+		return nil, f.fail
+	case f.missing[bucket]:
+		return nil, &s3types.NoSuchBucket{Message: aws.String("The specified bucket does not exist")}
+	}
+	var keys []s3types.Object
+	for _, o := range f.objects[bucket] {
+		if k := aws.ToString(o.Key); strings.HasPrefix(k, prefix) && k > aws.ToString(in.ContinuationToken) {
+			keys = append(keys, o)
+		}
+	}
+	slices.SortFunc(keys, func(a, b s3types.Object) int { return strings.Compare(aws.ToString(a.Key), aws.ToString(b.Key)) })
+	out := &s3.ListObjectsV2Output{}
+	if n := max(f.pageSize, 1); len(keys) > n {
+		keys = keys[:n]
+		out.IsTruncated, out.NextContinuationToken = aws.Bool(true), keys[n-1].Key
+	}
+	out.Contents = keys
+	return out, nil
+}
+
+// put stores key in bucket, size bytes in class, modified at at.
+func (f *fakeBuckets) put(bucket, key string, size int64, class s3types.ObjectStorageClass, at time.Time) {
+	if f.objects == nil {
+		f.objects = map[string][]s3types.Object{}
+	}
+	f.objects[bucket] = append(f.objects[bucket], s3types.Object{Key: aws.String(key), Size: aws.Int64(size), StorageClass: class, LastModified: aws.Time(at)})
+}
+
+// lister is f as a reconcileLister, in us-east-1.
+func (f *fakeBuckets) lister() reconcileLister {
+	return func(context.Context, string) (s3.ListObjectsV2APIClient, func() string, error) {
+		return f, func() string { return "us-east-1" }, nil
+	}
+}
+
+// reconcileStore is a local budget store of t's own, with the Price List
+// unreachable, so every price is the table's.
+func reconcileStore(t *testing.T) string {
+	t.Helper()
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1")
+	_, sibling := windowStore(t)
+	return sibling
+}
+
+// recordUpload records an upload of size bytes in objects objects of class
+// for project, measured, as `upload` does.
+func recordUpload(t *testing.T, project, uploadID string, class cargoconfig.StorageClass, size, objects int64) {
+	t.Helper()
+	mgr, err := loadCostManager(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), uploadID,
+		[]cost.ClassUsage{{StorageClass: class, SizeBytes: size, StoredBytes: size, Objects: objects}}, "us-east-1", uploadID, project, nil))
+}
+
+// reconcileRun runs `budget reconcile` with o (min-age 0 unless set),
+// listing f, and returns its output.
+func reconcileRun(t *testing.T, f *fakeBuckets, o reconcileOptions) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	err := runBudgetReconcile(context.Background(), &out, "", o, f.lister())
+	return out.String(), err
+}
+
+// accrualEntryOf is the accrual entry of uploadID as a fresh load reads it.
+func accrualEntryOf(t *testing.T, uploadID string) []cost.AccrualEntry {
+	t.Helper()
+	mgr, err := loadCostManager(context.Background())
+	require.NoError(t, err)
+	var out []cost.AccrualEntry
+	for _, e := range mgr.AccrualLedger().Entries {
+		if e.UploadID == uploadID {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// fileBytes is the file at path, or nil when there is none.
+func fileBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // test-owned temp path
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	return data
+}
+
+// storeUpload stores uploadID under s3://b/p: two chunks of half of size
+// each in class, and its manifest.
+func storeUpload(f *fakeBuckets, uploadID string, size int64, class s3types.ObjectStorageClass) {
+	at := time.Now().Add(-time.Hour)
+	f.put("b", "p/uploads/"+uploadID+"/shard-0/chunk-0.tar.zst", size/2, class, at)
+	f.put("b", "p/uploads/"+uploadID+"/shard-1/chunk-1.tar.zst", size-size/2, class, at)
+	f.put("b", "p/uploads/"+uploadID+"/manifest.json.gz", 300, s3types.ObjectStorageClassStandard, at)
+}
+
+// TestBudgetReconcile_OutOfBandDelete: an upload recorded with no location
+// is found under --location and given it; once its objects are deleted
+// outside CargoShip, a reconcile closes it; a second run changes nothing.
+// Each run is a dry run until --apply, and writes nothing (#1477).
+func TestBudgetReconcile_OutOfBandDelete(t *testing.T) {
+	sibling := reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+	f := &fakeBuckets{pageSize: 1}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
+
+	before := fileBytes(t, sibling)
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p/"}})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Dry run: nothing is written")
+	assert.Contains(t, out, "located")
+	assert.Equal(t, before, fileBytes(t, sibling), "a dry run writes nothing")
+	assert.Equal(t, []string{"b/p/uploads/", "b/p/uploads/", "b/p/uploads/", "b/p//uploads/"}, f.listed,
+		"both roots, a page at a time")
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Written to the accrual ledger: closes 0, corrections 0, entries opened 0, locations given 1.")
+	entries := accrualEntryOf(t, "up-1")
+	require.Len(t, entries, 1)
+	assert.Equal(t, "s3://b/p", entries[0].Location)
+	assert.Empty(t, entries[0].Closes)
+
+	f.objects = nil // deleted outside CargoShip
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p"})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "gone")
+	assert.Contains(t, out, "counted to the snapshot, which errs high")
+	assert.Empty(t, accrualEntryOf(t, "up-1")[0].Closes, "a dry run writes nothing")
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Written to the accrual ledger: closes 1,")
+	e := accrualEntryOf(t, "up-1")[0]
+	_, closed := e.ClosedAt()
+	assert.True(t, closed)
+	require.Len(t, e.Closes, 1)
+	assert.Equal(t, cost.CloseReconcile, e.Closes[0].Reason)
+
+	written := fileBytes(t, sibling)
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Nothing to change, so nothing was written.")
+	assert.Equal(t, written, fileBytes(t, sibling), "a second run writes nothing")
+}
+
+// TestBudgetReconcile_ClassTransition: an upload a lifecycle rule moved to
+// another class closes its entry in the old class and opens one in the new,
+// priced from the dated table when the Price List doesn't answer, which the
+// output says.
+func TestBudgetReconcile_ClassTransition(t *testing.T) {
+	reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandardIA, 1000, 2)
+	f := &fakeBuckets{pageSize: 1000}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandardIa)
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err, out)
+
+	f.objects = nil
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassGlacier)
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true, jsonOutput: true})
+	require.NoError(t, err, out)
+	var rep cost.ReconcileReport
+	require.NoError(t, json.Unmarshal([]byte(out), &rep), out)
+	var codes []cost.ReconcileCode
+	for _, c := range rep.Changes {
+		codes = append(codes, c.Code)
+	}
+	assert.Equal(t, []cost.ReconcileCode{cost.ReconcileClassClosed, cost.ReconcileClassOpened}, codes)
+	assert.True(t, rep.Written)
+	assert.NotZero(t, rep.Changes[0].EarlyDeletion.ListCost, "STANDARD_IA's 30 days hadn't run")
+
+	entries := accrualEntryOf(t, "up-1")
+	require.Len(t, entries, 2)
+	byClass := map[cargoconfig.StorageClass]cost.AccrualEntry{}
+	for _, e := range entries {
+		byClass[e.Class] = e
+	}
+	ia := byClass[cargoconfig.StorageClassStandardIA]
+	_, closed := ia.ClosedAt()
+	assert.True(t, closed)
+	g := byClass[cargoconfig.StorageClassGlacier]
+	assert.Equal(t, cost.AccrualReconciled, g.Origin)
+	assert.Equal(t, int64(1000), g.StoredBytes)
+	assert.Equal(t, int64(2), g.Objects)
+	assert.Equal(t, cost.RateTable, g.Rate.Source)
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p"})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Unchanged: 1 entries agree with the listing")
+	assert.Contains(t, out, "Nothing to change.")
+}
+
+// TestBudgetReconcile_ClassTransitionSaysItsPriceIsTheTables: the text
+// output warns of an entry it priced from the fallback table, with its date.
+func TestBudgetReconcile_ClassTransitionSaysItsPriceIsTheTables(t *testing.T) {
+	reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+	f := &fakeBuckets{pageSize: 1000}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassGlacier)
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "class_opened")
+	assert.Contains(t, out, "priced from CargoShip's fallback table, verified on")
+}
+
+// TestBudgetReconcile_MissingBucket: S3 answering NoSuchBucket closes
+// nothing on its own (a wrong endpoint answers it too): the entries are
+// shown under their bucket, left open, and the command fails, until
+// --bucket-gone names the bucket.
+func TestBudgetReconcile_MissingBucket(t *testing.T) {
+	reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+	f := &fakeBuckets{pageSize: 1000}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err, out)
+
+	f.missing = map[string]bool{"b": true}
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrUsage)
+	assert.Contains(t, err.Error(), `1 entries in buckets S3 says don't exist ("b") were left open`)
+	assert.Contains(t, out, "Bucket not found")
+	assert.Contains(t, out, `bucket "b": 1 entries left open`)
+	assert.Empty(t, accrualEntryOf(t, "up-1")[0].Closes)
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true, jsonOutput: true})
+	require.Error(t, err)
+	var rep cost.ReconcileReport
+	require.NoError(t, json.Unmarshal([]byte(out), &rep), out)
+	require.Len(t, rep.Skipped, 1)
+	assert.Equal(t, cost.ReconcileBucketNotFound, rep.Skipped[0].Code)
+	assert.Equal(t, 1, rep.Unreconciled)
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true, bucketsGone: []string{"b"}})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "bucket_gone")
+	_, closed := accrualEntryOf(t, "up-1")[0].ClosedAt()
+	assert.True(t, closed)
+}
+
+// TestBudgetReconcile_MissingPrefix: a location whose prefix holds nothing
+// any more closes every entry recorded there.
+func TestBudgetReconcile_MissingPrefix(t *testing.T) {
+	reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+	recordUpload(t, "p", "up-2", cargoconfig.StorageClassStandard, 1000, 2)
+	f := &fakeBuckets{pageSize: 1000}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
+	storeUpload(f, "up-2", 1000, s3types.ObjectStorageClassStandard)
+	f.put("b", "other/uploads/up-9/shard-0/chunk-0.tar.zst", 5, s3types.ObjectStorageClassStandard, time.Now())
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err, out)
+
+	f.objects = map[string][]s3types.Object{"b": f.objects["b"][len(f.objects["b"])-1:]} // only another prefix's object is left
+	out, err = reconcileRun(t, f, reconcileOptions{apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"s3://b/p": 0 uploads`)
+	assert.Contains(t, out, "closes 2,")
+	for _, id := range []string{"up-1", "up-2"} {
+		_, closed := accrualEntryOf(t, id)[0].ClosedAt()
+		assert.True(t, closed, id)
+	}
+}
+
+// TestBudgetReconcile_ListingFailureChangesNothing: a listing that fails for
+// any reason but a missing bucket stops the reconcile before anything is
+// planned or written.
+func TestBudgetReconcile_ListingFailureChangesNothing(t *testing.T) {
+	sibling := reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+	before := fileBytes(t, sibling)
+	f := &fakeBuckets{fail: &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}}
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "AccessDenied")
+	assert.Contains(t, err.Error(), "nothing was changed")
+	assert.Empty(t, out)
+	assert.Equal(t, before, fileBytes(t, sibling))
+}
+
+// TestBudgetReconcile_Adopt: --adopt opens data under a location that
+// nothing recorded, in the project named, which it needs.
+func TestBudgetReconcile_Adopt(t *testing.T) {
+	reconcileStore(t)
+	f := &fakeBuckets{pageSize: 1000}
+	storeUpload(f, "up-x", 1000, s3types.ObjectStorageClassStandard)
+
+	out, err := reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/p"}})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Untracked")
+	assert.Contains(t, out, `"up-x" under "s3://b/p"`)
+
+	_, err = reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/p"}, adopt: true})
+	assert.ErrorIs(t, err, ErrUsage)
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, adopt: true, apply: true})
+	require.NoError(t, err, out)
+	entries := accrualEntryOf(t, "up-x")
+	require.Len(t, entries, 1)
+	assert.Equal(t, "p", entries[0].Project)
+	assert.Equal(t, cost.AccrualReconciled, entries[0].Origin)
+	assert.Equal(t, int64(1000), entries[0].StoredBytes)
+}
+
+// TestBudgetReconcile_QuotesWhatItNames: a location, bucket or upload ID can
+// hold a character that isn't a control character (Cc) but changes how a
+// line reads: a bidi override, a line separator, a zero-width or soft
+// hyphen, a byte-order mark, a no-break space. The output quotes each, so
+// none is written raw (#1477, the #1867 review).
+func TestBudgetReconcile_QuotesWhatItNames(t *testing.T) {
+	for _, r := range []string{"\u202e", "\u2028", "\u200b", "\u00ad", "\ufeff", "\u00a0"} {
+		t.Run(strconv.QuoteToASCII(r), func(t *testing.T) {
+			reconcileStore(t)
+			bucket, prefix, upload := "b"+r, "p"+r, "up"+r
+			loc := "s3://" + bucket + "/" + prefix
+			recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+			f := &fakeBuckets{pageSize: 1000}
+			at := time.Now().Add(-time.Hour)
+			f.put(bucket, prefix+"/uploads/up-1/shard-0/chunk-0.tar.zst", 1000, s3types.ObjectStorageClassStandard, at)
+			f.put(bucket, prefix+"/uploads/"+upload+"/shard-0/chunk-0.tar.zst", 10, s3types.ObjectStorageClassStandard, at)
+			found, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{loc}, apply: true})
+			require.NoError(t, err, found)
+			assert.Contains(t, found, "located")
+			assert.Contains(t, found, "untracked")
+
+			f.missing = map[string]bool{bucket: true}
+			missing, err := reconcileRun(t, f, reconcileOptions{})
+			require.Error(t, err)
+			assert.Contains(t, missing, "Bucket not found")
+			for _, text := range []string{found, missing, err.Error()} {
+				assert.NotContains(t, text, r, "written raw")
+			}
+		})
+	}
+}
+
+// TestBudgetReconcile_Usage: what the command refuses before it reads the
+// store.
+func TestBudgetReconcile_Usage(t *testing.T) {
+	reconcileStore(t)
+	for name, o := range map[string]reconcileOptions{
+		"--adopt with no project":  {adopt: true},
+		"a location that isn't s3": {locations: []string{"b/p"}},
+		"a negative --min-age":     {minAge: -time.Minute},
+		"a --bucket-gone URL":      {bucketsGone: []string{"s3://b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := reconcileRun(t, &fakeBuckets{}, o)
+			assert.ErrorIs(t, err, ErrUsage)
+		})
+	}
+}
+
+// TestListReconcileLocation: the listing sums each upload's data objects by
+// class, under both roots, and tells its final manifest from the rest; an
+// object with no class is STANDARD.
+func TestListReconcileLocation(t *testing.T) {
+	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	f := &fakeBuckets{pageSize: 2}
+	f.put("b", "p/uploads/u1/shard-0/chunk-0.tar.zst", 10, "", at)
+	f.put("b", "p/uploads/u1/shard-1/chunk-1.tar.zst", 20, s3types.ObjectStorageClassGlacier, at.Add(time.Hour))
+	f.put("b", "p/uploads/u1/manifest.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p//uploads/u1/shard-2/chunk-2.tar.zst", 30, s3types.ObjectStorageClassGlacier, at)
+	f.put("b", "p/uploads/u2/files/a/b.txt", 5, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u2/manifest.partial.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/stray", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "q/uploads/u3/shard-0/chunk-0.tar.zst", 1, s3types.ObjectStorageClassStandard, at)
+
+	got, missing, err := listReconcileLocation(context.Background(), f, "b", "p")
+	require.NoError(t, err)
+	assert.False(t, missing)
+	assert.Equal(t, map[string]cost.ListedUpload{
+		"u1": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 10, Objects: 1}, "GLACIER": {Bytes: 50, Objects: 2}},
+			Manifest: true, Newest: at.Add(time.Hour)},
+		"u2": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 5, Objects: 1}}, Other: 1, Newest: at},
+	}, got)
+
+	f.missing = map[string]bool{"b": true}
+	got, missing, err = listReconcileLocation(context.Background(), f, "b", "p")
+	require.NoError(t, err)
+	assert.True(t, missing)
+	assert.Empty(t, got)
+}

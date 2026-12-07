@@ -1,0 +1,119 @@
+## cargoship budget reconcile
+
+Check the accrual ledger against what S3 stores
+
+### Synopsis
+
+Check the accrual ledger against an S3 listing of where its uploads are
+stored, so deletions, lifecycle transitions and sizes that changed outside
+CargoShip show up in the budget's figures.
+
+It is a dry run unless --apply is given: it says what it would change and
+writes nothing. With --apply it writes those changes, and says exactly what
+it wrote. Nothing is ever rewritten: what it finds is written as closes and
+new entries dated at the snapshot, the store's time when the listing began.
+
+For each upload it finds one of these, each with a code that --json gives:
+  gone           none of the upload's objects is stored: its entry is closed
+                 at the snapshot. The data left at some time between when the
+                 ledger last saw it (its upload, or the last correction of
+                 its size) and the snapshot, so its storage is counted to the
+                 snapshot, which errs high. Before the class's minimum
+                 storage duration it makes no difference: the rest of the
+                 minimum is charged either way.
+  class_closed   none of it is in its entry's class now (a lifecycle rule
+                 moved it): that entry is closed, which charges the rest of
+                 the class's minimum, as S3 bills a transition, and
+  class_opened   an entry is opened for it in the class it is in now, from
+                 the snapshot, at today's price (the AWS Price List's, else
+                 the dated fallback table's), with no requests. Its minimum
+                 counts from the snapshot, later than S3 counts it, which
+                 errs high.
+  resized        its stored size in its class differs: its entry is corrected
+                 to the size listed from the snapshot on. A measured entry
+                 that shrank is charged as deleted, early deletion with it.
+                 An entry priced on its raw size is measured from then on;
+                 its past stays as recorded.
+  located        an entry with no location (one adopted from a release before
+                 v0.52.0) was found under a --location by its upload ID, and
+                 is given that location, so later runs check it unasked.
+  adopted        with --adopt, data no open entry stands for is opened in the
+                 project named, from the snapshot.
+
+It leaves an entry as it is, and says why, when it can't tell:
+  bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
+                 endpoint answers that too, so nothing in it is closed unless
+                 --bucket-gone names the bucket. The command then exits 1,
+                 since those entries are unreconciled.
+  recent         the upload was recorded, or an entry of it closed, within
+                 --min-age of the snapshot: the listing may have missed what
+                 it stored. A later run judges it.
+  manifest_only  its manifest is stored with no data object under
+                 uploads/&lt;id&gt;/. A direct upload before v0.31.0 stored its
+                 files outside it, so its data may be there still.
+  not_found      it has no location, and its upload isn't under any
+                 --location given. It is never closed: it may be stored
+                 anywhere.
+  ambiguous, mixed_projects, shared_class, empty_objects, bad_location
+                 its upload can't be matched to one entry, or listed.
+Data that no open entry stands for is reported as untracked
+(untracked, no_final_manifest, recent).
+
+It lists the locations of the open entries, and each --location: under each
+it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release before
+#1012 put some), paginated, which needs only s3:ListBucket on each bucket. It writes only the
+budget store's accrual ledger (accrual/*), and only with --apply. Noncurrent
+versions and incomplete multipart uploads aren't listed. Re-pricing an entry
+whose data didn't change is not done yet (#1883).
+
+Examples:
+  # What would change, for every project
+  cargoship budget reconcile
+
+  # Give the entries adopted from a release before v0.52.0 a location
+  cargoship budget reconcile project1 --location s3://my-bucket/backups --apply
+
+  # Write what a project's listing found
+  cargoship budget reconcile project1 --apply
+
+  # Open entries for data under a location that nothing recorded
+  cargoship budget reconcile project1 --location s3://my-bucket/backups --adopt --apply
+
+  # Close the entries in a bucket you deleted
+  cargoship budget reconcile --bucket-gone old-bucket --apply
+
+  # The plan as JSON, with a code for each change
+  cargoship budget reconcile --json
+
+
+```
+cargoship budget reconcile [project-id] [flags]
+```
+
+### Options
+
+```
+      --adopt                     Open entries in the project named for data no open entry stands for
+      --apply                     Write the changes to the accrual ledger (default: a dry run that writes nothing)
+      --bucket-gone stringArray   A bucket you confirm is gone: close its entries though S3's NoSuchBucket alone doesn't (repeatable)
+  -h, --help                      help for reconcile
+      --json                      Output as JSON
+      --location stringArray      An s3://bucket/prefix to list, besides the entries' own; an entry with no location is matched to one by its upload ID (repeatable)
+      --min-age duration          Leave uploads recorded, or closed, this recently before the snapshot for a later run (default 15m0s)
+      --region string             AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+```
+
+### Options inherited from parent commands
+
+```
+      --allow-public-observability   Permit the pprof/Prometheus endpoints to bind a non-loopback (public) interface; they are unauthenticated, so this exposes them to the network
+      --context string               Override execution context (local, repl)
+      --memory-limit string          Soft memory limit for the run, such as 4GiB (Go's runtime limit). The run is slower, but less likely to run out of memory; set it only if a run has memory problems
+      --pprof                        Enable runtime profiling HTTP endpoint at localhost:6060
+      --pprof-addr string            Address for runtime profiling HTTP endpoint (default "localhost:6060")
+      --profile                      Enable performance profiling. This will generate profile files in a temp directory
+      --store string                 Budget store location: a local file path, or s3://bucket/prefix for a shared, durable store (default: $CARGOSHIP_BUDGET_STORE, else the config file's cost_control.budget_store_location, else the local default file). upload, sync and the other budget-checked commands enforce from that default, not from --store
+  -t, --trace                        Enable trace messages in output
+  -v, --verbose                      Enable verbose output
+```
+
