@@ -188,7 +188,11 @@ take ([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). A reader
 relates a `path` to `source_path` as recorded and, when it isn't under it, with
 both cleaned. A `ghostship run` agent before v0.52.0 recorded a relative or unclean
 root as written (`./data`, with its files under `data/`), and that manifest reads
-as one of the clean root.
+as one of the cleaned root, `data`. That is still a relative root, another than
+`/srv/data`: a chain with versions of each records two roots, which restore and
+`dataset prune` refuse. So an agent since v0.52.0 that backs up
+`/srv/data` uploads a full version of the dataset, at its next change, rather than
+build on such a version.
 :::
 
 ::: tip `previous_manifest_id` and `dataset_id` (since v0.52.0)
