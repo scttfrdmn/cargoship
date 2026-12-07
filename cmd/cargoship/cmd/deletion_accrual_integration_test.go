@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -324,6 +326,59 @@ func TestDeletions_AKeyUnderAnUploadsRootIsThatUploads(t *testing.T) {
 			require.NoError(t, err, out)
 			assert.Contains(t, out, "Budget store: closed 1 accrual entry of what was deleted")
 			assert.Empty(t, openEntriesOf(t, x))
+			assert.Len(t, openEntriesOf(t, y), 1, "y's own objects are stored under other/")
+			assert.Empty(t, closesOf(t, y)[cargoconfig.StorageClassStandard])
+			assert.NotEmpty(t, e.keys(t, "other"))
+		})
+	}
+}
+
+// TestScuttle_LeavesTheUploadACopyOfItsRootIsOf: x, an upload with no entry,
+// holds a bare copy of y's root, x/uploads/<y>/f.txt, and a scuttle deletes
+// it; y's own objects are still stored under other/, and its entry stays
+// open (#1941 review r4):
+//   - O1: x is an interrupted upload, its partial manifest all it stored, so
+//     it is an upload by that, and the copy is x's object, not y's, which is
+//     recorded with no location;
+//   - N1: x stored no manifest at all, so the copy is taken for y's, but y's
+//     entry is recorded under other/, and a deletion leaves an entry
+//     recorded under another location.
+func TestScuttle_LeavesTheUploadACopyOfItsRootIsOf(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		located bool
+		x       string // what x stored but the copy, at its root
+	}{
+		{"an interrupted upload owns the copy", false, manifest.PartialManifestFileNameGZ},
+		{"a located entry is left", true, "files/a.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src := writeSourceTree(t, map[string]string{"f.txt": "cargoship-test 1941 r4 y\n"})
+			var y string
+			if tc.located {
+				deletionStore(t)
+				y = e.uploadedIDWith(t, src, "other", "--project", "p")
+				require.NotEmpty(t, openEntriesOf(t, y)[cargoconfig.StorageClassStandard].Location)
+			} else {
+				t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the table's prices
+				y = e.unlocatedUpload(t, src, "other", "other")
+			}
+			const x = "20261205-0000a4a4"
+			ctx := context.Background()
+			for k, body := range map[string]string{
+				manifest.UploadKey("sc", x, tc.x):                  "cargoship-test 1941 r4 x\n",
+				manifest.UploadKey("sc", x, "uploads/"+y+"/f.txt"): "cargoship-test 1941 r4 a copy of y's root\n",
+			} {
+				_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k), Body: strings.NewReader(body)})
+				require.NoError(t, err)
+			}
+			require.Len(t, openEntriesOf(t, y), 1)
+
+			out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", "sc", "--force", "--region", testRegion)
+			require.NoError(t, err, out)
+			assert.Empty(t, e.keys(t, "sc"))
+			assert.NotContains(t, out, "closed 1 accrual entry")
 			assert.Len(t, openEntriesOf(t, y), 1, "y's own objects are stored under other/")
 			assert.Empty(t, closesOf(t, y)[cargoconfig.StorageClassStandard])
 			assert.NotEmpty(t, e.keys(t, "other"))

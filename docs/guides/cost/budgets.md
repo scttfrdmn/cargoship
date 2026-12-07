@@ -714,9 +714,11 @@ stops accruing there:
   STANDARD_IA and ONEZONE_IA have 30 days and GLACIER_IR 90. The
   `Budget store:` line gives it net, as budgets count it, with list and
   savings beside it when contract pricing is configured.
-- When that early deletion takes a project's cost budget, or the global one,
-  over its limit, the command warns, naming the budget, its limit and what
-  its window has accrued, as `budget status` gives it. It never refuses the
+- When that early deletion takes or keeps a project's cost budget, or the
+  global one, over its limit, the command warns, naming the budget, its limit
+  and what its window has accrued, as `budget status` gives it. It says the
+  deletion "takes" the budget over when it crossed the limit, and "adds to"
+  it when the budget was already over. It never refuses the
   deletion. Only a budget whose window holds the deletion is judged: a fixed
   window that has ended, or hasn't started, doesn't count it.
 - The uploads it closes are those the deleted objects belong to, not only
@@ -726,13 +728,16 @@ stops accruing there:
   under the prefix they delete.
 - An object belongs to the upload whose root it is under, the outermost
   `uploads/<id>/` in its key that is an upload: one with an open entry, or
-  whose manifest is listed. A direct upload of a local copy of a CargoShip
-  bucket stores `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting
-  it closes x, and leaves y open. A prefix may hold a segment named
-  `uploads` (`uploads/2024/uploads/<x>/`), which isn't an upload. The one
-  case it can't tell is an upload with neither an entry nor a listed
-  manifest that holds such a copy; deleting the copy then closes the copied
-  upload's entry.
+  whose manifest is listed, final or partial (an interrupted upload's). A
+  direct upload of a local copy of a CargoShip bucket stores
+  `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting it closes x,
+  and leaves y open. A prefix may hold a segment named `uploads`
+  (`uploads/2024/uploads/<x>/`), which isn't an upload. The one case it
+  can't tell is an upload with no entry and no final or partial manifest
+  that holds such a copy of an upload recorded with no location (before
+  v0.52.0). Deleting the copy then closes the copied upload's entry. An
+  entry recorded with a location isn't closed this way, since one recorded
+  under another location is left (below).
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload

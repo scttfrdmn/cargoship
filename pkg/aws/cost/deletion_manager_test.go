@@ -253,6 +253,73 @@ func TestManager_BudgetOverrunsInTheWindowOnly(t *testing.T) {
 			got := m.BudgetOverruns(b)
 			require.Len(t, got, 1, "the global window still doesn't hold it")
 			assert.Equal(t, "p", got[0].Project)
+
+			// And so is it in a lifetime window, which holds every booking.
+			life := WindowSpec{Type: WindowLifetime}
+			_, err = m.UpdateGlobalBudget(BudgetLimitsUpdate{MaxBudget: &tiny, Window: &life})
+			require.NoError(t, err)
+			got = m.BudgetOverruns(b)
+			require.Len(t, got, 2)
+			assert.Equal(t, "p", got[0].Project)
+			assert.Empty(t, got[1].Project, "the global budget")
+		})
+	}
+}
+
+// TestManager_BudgetOverrunsOnAWindowsLastDay: a booking on a fixed
+// window's last day is in it, and judged, as one on the day after isn't
+// (#1941 review r4, N2).
+func TestManager_BudgetOverrunsOnAWindowsLastDay(t *testing.T) {
+	now := time.Now().UTC()
+	day := func(d int) time.Time { return utcDay(now).AddDate(0, 0, d) }
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	e.Start, e.AccrueFrom = day(-10), day(-10)
+	store, _ := localTestStore(t)
+	seedAccrual(t, store, e)
+	m := testManager(t, store, nil)
+	w := WindowSpec{Type: WindowFixed, First: day(-10), Last: day(-3)}
+	big := 1000.0
+	_, err := m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: &big, Window: &w})
+	require.NoError(t, err)
+	limit := windowAccrued(t, m, "p").NetCost / 2
+	require.Positive(t, limit, "seven days of GLACIER_IR")
+	_, err = m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: &limit})
+	require.NoError(t, err)
+
+	amount := pricelist.NewAmount(1, 1)
+	got := m.BudgetOverruns([]Booking{{Project: "p", At: day(-3).Add(23 * time.Hour), Amount: amount}})
+	require.Len(t, got, 1, "booked on the window's last day")
+	assert.Equal(t, "p", got[0].Project)
+	assert.Empty(t, m.BudgetOverruns([]Booking{{Project: "p", At: day(-2), Amount: amount}}), "booked the day after")
+}
+
+// TestBudgetWindowStatus_Holds: a window holds a booking on any UTC day from
+// its first to its last, both counted; a lifetime window holds every
+// booking, and an unknown one, or none, holds none (#1941 review r4, N2).
+func TestBudgetWindowStatus_Holds(t *testing.T) {
+	at := func(day string, hour int) time.Time {
+		d, err := time.Parse(time.DateOnly, day)
+		require.NoError(t, err)
+		return d.Add(time.Duration(hour) * time.Hour)
+	}
+	fixed := &BudgetWindowStatus{Type: WindowFixed, Start: "2026-12-01", End: "2026-12-10", EndInclusive: true}
+	for _, tt := range []struct {
+		name string
+		w    *BudgetWindowStatus
+		at   time.Time
+		want bool
+	}{
+		{"lifetime", &BudgetWindowStatus{Type: WindowLifetime, Start: "2026-12-01"}, at("2001-01-01", 0), true},
+		{"unknown", &BudgetWindowStatus{Type: WindowUnknown, Start: "2026-12-01", End: "2026-12-10"}, at("2026-12-05", 0), false},
+		{"none", nil, at("2026-12-05", 0), false},
+		{"its first day", fixed, at("2026-12-01", 0), true},
+		{"its last day", fixed, at("2026-12-10", 23), true},
+		{"the day before", fixed, at("2026-11-30", 23), false},
+		{"the day after", fixed, at("2026-12-11", 0), false},
+		{"its UTC day", fixed, time.Date(2026, 12, 10, 20, 0, 0, 0, time.FixedZone("UTC-5", -5*3600)), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.w.holds(tt.at))
 		})
 	}
 }

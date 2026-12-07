@@ -109,31 +109,36 @@ func candidatesOfKey(key string) []keyCandidate {
 
 // uploadOwners says which upload a listed key is an object of: of those it
 // may be (uploadsOfKey), the outermost that is an upload, one the budget
-// store has an open entry of (tracked, by ID) or whose final manifest a
-// listing found. A key under an upload's root is that upload's object,
-// whatever its name holds below it: a direct upload of a local mirror of a
-// bucket stores <x>/files/uploads/<y>/f.txt, which is x's, and deleting it
-// leaves y, stored elsewhere, open (#1941 review r3). The first candidate
-// isn't always the upload, since a prefix may hold a segment named uploads
-// (uploads/2024/), and an upload ID's shape isn't checked. A key with no
-// candidate that is an upload is none's. A candidate with neither an entry
-// nor a manifest listed is taken for a prefix, so the one case it errs in is
-// an upload with neither (its manifest deleted, or not stored yet) holding a
-// copy of the root of an upload that has an open entry: a deletion of the
-// copy closes that entry.
+// store has an open entry of (tracked, by ID) or whose final manifest or
+// control object (isUploadControlObject: a partial manifest, as an
+// interrupted upload leaves, or a compaction's copy of a final manifest) a
+// listing found (#1941 review r4). A key under an upload's root is that
+// upload's object, whatever its name holds below it: a direct upload of a
+// local mirror of a bucket stores <x>/files/uploads/<y>/f.txt, which is x's,
+// and deleting it leaves y, stored elsewhere, open (#1941 review r3). The
+// first candidate isn't always the upload, since a prefix may hold a
+// segment named uploads (uploads/2024/), and an upload ID's shape isn't
+// checked. A key with no candidate that is an upload is none's. A candidate
+// with no entry and none of those objects listed is taken for a prefix, so
+// the one case it errs in is an upload with no entry and no final or
+// partial manifest (each deleted, or none stored yet) holding a copy of the
+// root of an upload whose entry has no location (recorded before v0.52.0):
+// a deletion of the copy closes that entry. A located entry isn't closed so,
+// since a deletion leaves an entry recorded under another location
+// (cost.DeletionElsewhere).
 type uploadOwners struct {
 	tracked   map[string]bool
 	manifests map[uploadAt]bool
 }
 
 // newUploadOwners is the uploadOwners of tracked, and of the final manifests
-// listings found.
+// and control objects listings found.
 func newUploadOwners(tracked map[string]bool, listings ...map[string]listedObject) uploadOwners {
 	o := uploadOwners{tracked: tracked, manifests: map[uploadAt]bool{}}
 	for _, l := range listings {
 		for k := range l {
 			for _, c := range candidatesOfKey(k) {
-				if isFinalManifestName(c.name) {
+				if isFinalManifestName(c.name) || isUploadControlObject(c.name) {
 					o.manifests[c.upload] = true
 				}
 			}

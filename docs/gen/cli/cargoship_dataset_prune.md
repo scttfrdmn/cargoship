@@ -23,8 +23,8 @@ versions' entries in the accrual ledger, and those of the versions an earlier
 prune deleted whose objects it deletes, booking the rest of a storage class's
 minimum storage duration for data deleted before it ends. A version whose
 objects a kept version still names stays open on what is left, by a listing
-made after the prune. If that early deletion takes a cost budget over its
-limit, prune warns; it doesn't refuse.
+made after the prune. If that early deletion takes or keeps a cost budget
+over its limit, prune warns; it doesn't refuse.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. A dataset that
 holds any version with an encrypted manifest (--encrypt-manifest) isn't
