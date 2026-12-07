@@ -1,7 +1,11 @@
 package config
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -19,31 +23,106 @@ func TestReadFileSettings_DiamondMergesAreLinear(t *testing.T) {
 		fmt.Fprintf(&b, "x-l%d: &l%d\n  <<: [*l%d, *l%d]\n", i, i, i-1, i-1)
 	}
 	b.WriteString("aws:\n  <<: *l40\n")
-	p := writeSettingsFile(t, b.String())
 
-	const bound = time.Second
-	type result struct {
-		s   *FileSettings
-		err error
+	r := readSettingsBounded(t, writeSettingsFile(t, b.String()), time.Second)
+	if r.Err != "" {
+		t.Fatalf("ReadFileSettings: %s", r.Err)
 	}
-	done := make(chan result, 1)
+	if r.Region != "us-west-2" {
+		t.Errorf("Region = %q, want us-west-2, merged in from l0 and folded", r.Region)
+	}
+}
+
+// TestReadFileSettings_LinearMergeChainIsBounded pins the cap on its own
+// (#1792): the diamond above stays quick with either the once-per-spelling
+// rule or the 10,000-spelling cap, but a chain where each level merges the
+// one before and adds a key brings every key of every level below, so only
+// the cap keeps its walk from growing with the square of the levels. At
+// 20,000 levels it took 42 ms with the cap (540 ms with -race, which CI
+// runs) and more than 10 s without, so the bound is 3 s.
+func TestReadFileSettings_LinearMergeChainIsBounded(t *testing.T) {
+	const levels = 20000
+	var b strings.Builder
+	b.WriteString("x-l0: &l0\n  Region: us-west-2\n")
+	for i := 1; i <= levels; i++ {
+		fmt.Fprintf(&b, "x-l%d: &l%d\n  <<: *l%d\n  k%d: v\n", i, i, i-1, i)
+	}
+	fmt.Fprintf(&b, "aws:\n  <<: *l%d\n", levels)
+
+	r := readSettingsBounded(t, writeSettingsFile(t, b.String()), 3*time.Second)
+	t.Logf("a %d-level chain read in %v", levels, r.Took)
+	// The read that follows the fold refuses a file of that many keys.
+	if !strings.Contains(r.Err, "too many keys") {
+		t.Errorf("ReadFileSettings: err %q, want the too-many-keys refusal", r.Err)
+	}
+}
+
+// boundedRead is what a child read of readSettingsBounded reports.
+type boundedRead struct {
+	Took   time.Duration
+	Region string
+	Err    string
+}
+
+// boundedReadEnv names the settings file a child of readSettingsBounded reads.
+const boundedReadEnv = "CARGOSHIP_TEST_BOUNDED_READ"
+
+// boundedReadMark starts the line a child prints its result on.
+const boundedReadMark = "bounded-read: "
+
+// readSettingsBounded reads the settings file at p with ReadFileSettings in a
+// child process of this test binary, and fails t when the read takes bound or
+// more. A read still running after 10 times bound is killed, with the child
+// (#1792): the read was a goroutine, which nothing can stop, so a failing
+// run left it spinning through the package's later tests.
+func readSettingsBounded(t *testing.T, p string, bound time.Duration) boundedRead {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*bound)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestReadFileSettings_BoundedReadChild$", "-test.count=1")
+	cmd.Env = append(os.Environ(), boundedReadEnv+"="+p)
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("ReadFileSettings is still running after %v, want under %v; the child was killed", 10*bound, bound)
+	}
+	if err != nil {
+		t.Fatalf("the child read failed: %v\n%s", err, out)
+	}
+	var r boundedRead
+	for _, line := range strings.Split(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(line, boundedReadMark); ok {
+			if err := json.Unmarshal([]byte(rest), &r); err != nil {
+				t.Fatalf("the child's result %q: %v", rest, err)
+			}
+			if r.Took >= bound {
+				t.Fatalf("ReadFileSettings took %v, want under %v (err %q)", r.Took, bound, r.Err)
+			}
+			return r
+		}
+	}
+	t.Fatalf("the child printed no result:\n%s", out)
+	return r
+}
+
+// TestReadFileSettings_BoundedReadChild is the child of readSettingsBounded:
+// it reads the file boundedReadEnv names, and prints how long that took and
+// what it read. Without boundedReadEnv it does nothing.
+func TestReadFileSettings_BoundedReadChild(t *testing.T) {
+	p := os.Getenv(boundedReadEnv)
+	if p == "" {
+		return
+	}
 	start := time.Now()
-	go func() {
-		s, err := ReadFileSettings(p)
-		done <- result{s, err}
-	}()
-	select {
-	case r := <-done:
-		if took := time.Since(start); took >= bound {
-			t.Fatalf("ReadFileSettings took %v, want under %v (err %v)", took, bound, r.err)
-		}
-		if r.err != nil {
-			t.Fatalf("ReadFileSettings: %v", r.err)
-		}
-		if r.s.Region != "us-west-2" {
-			t.Errorf("Region = %q, want us-west-2, merged in from l0 and folded", r.s.Region)
-		}
-	case <-time.After(10 * bound):
-		t.Fatalf("ReadFileSettings is still running after %v, want under %v", 10*bound, bound)
+	s, err := ReadFileSettings(p)
+	r := boundedRead{Took: time.Since(start)}
+	if err != nil {
+		r.Err = err.Error()
+	} else {
+		r.Region = s.Region
 	}
+	b, merr := json.Marshal(r)
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	fmt.Println(boundedReadMark + string(b))
 }

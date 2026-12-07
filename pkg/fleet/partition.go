@@ -83,9 +83,11 @@ func PartitionOfRegion(region string) string {
 // finds it (#1770 review round 2): fips-us-gov-west-1, us-gov-west-1-fips and
 // us-gov-fips-west-1 are us-gov-west-1, with FIPS endpoints. They match no
 // region name or pattern, so they were taken to be in aws while the requests
-// went to GovCloud. The steps are the SDK's (service/s3 v1.116.0,
-// endpoints.go finalizeClientEndpointResolverOptions): "-fips-" becomes "-",
-// then "fips-" and "-fips" are dropped.
+// went to GovCloud. The steps are the SDK's: "-fips-" becomes "-", then
+// "fips-" and "-fips" are dropped. The S3 client applies them to its region
+// (service/s3 v1.116.0, endpoints.go finalizeClientEndpointResolverOptions),
+// and its endpoint rules resolve the region the same way, through
+// internal/endpoints.MapFIPSRegion (aws-sdk-go-v2 v1.48.0).
 func withoutFIPS(region string) string {
 	region = strings.ReplaceAll(region, "-fips-", "-")
 	region = strings.ReplaceAll(region, "fips-", "")
