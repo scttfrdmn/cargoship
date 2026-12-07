@@ -28,7 +28,10 @@ chunk is stored and then **every 30 seconds**:
 **Ctrl-C (`SIGINT`) or `SIGTERM`** stops the upload cleanly: it saves both
 checkpoints as they are at that moment, keeps the chunks already stored, and exits
 `130` (`SIGINT`) or `143` (`SIGTERM`) with a message naming `--resume`. A second
-Ctrl-C ends it at once. Before v0.47.0 the first checkpoint waited for the first
+Ctrl-C ends it at once. Saving can take up to 60 seconds: a save of the partial
+manifest in flight at the signal finishes first, then the upload saves its own,
+each bounded at 30 seconds. Under a supervisor that kills after a grace period,
+allow at least that ([Docker](/start/install#docker)). Before v0.47.0 the first checkpoint waited for the first
 30-second tick and a signal saved nothing, so an upload killed early had nothing to
 resume.
 
