@@ -149,6 +149,16 @@ again ([#1723](https://github.com/scttfrdmn/cargoship/issues/1723)). If the
 versions it builds on can't be read, the upload compares with `--prev-manifest`'s
 own files, with a warning: it then uploads more than changed, and loses nothing.
 
+A file is skipped because a version before `--prev-manifest`'s holds it only
+once two checks pass, before any "No changes" exit too. The chain must be one a
+restore trusts (judged as described under **A plaintext manifest beside
+KMS-encrypted data**, below). The file's data object must also be stored, which
+the upload finds with one listing of each upload that holds one. If either check
+fails, the upload compares with `--prev-manifest`'s own files instead, with a
+warning that names the reason. So a file whose object an interrupted
+`cargoship delete` removed is uploaded again, and a chain a restore refuses is
+refused, even when nothing has changed since `--prev-manifest`'s version.
+
 The new version builds on the upload `--prev-manifest` names, even when that is
 not the newest version: it uploads what changed since that version, and the
 upload warns that it builds on an older one. Before v0.51.0 it was numbered after
@@ -161,7 +171,9 @@ as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
 below, against `--prev-manifest`'s own version, comes before the scan, so it
 applies to every run. The rest wait for the scan: a run that finds nothing to
-upload writes no version, so it skips them.
+upload writes no version, so it skips them. The exception is a scan that skipped
+a file because an earlier version holds it, which checks that version's chain
+first, as described above.
 
 - **Encryption.** The new version can't have weaker encryption than the one it
   builds on. If that version stored its data under a KMS key, pass

@@ -806,13 +806,28 @@ Examples:
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
-				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, guarded.fetcherFor(prevLoaded), func(lctx context.Context, prev *manifest.Manifest) error {
+				fetch := guarded.fetcherFor(prevLoaded)
+				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, func(lctx context.Context, prev *manifest.Manifest) error {
 					if err := located(lctx, prev); err != nil {
 						return err
 					}
 					return refuseIncrementalDowngrade(prev, kmsKeyID, encryptManifest, way)
 				})
 				if err != nil {
+					return err
+				}
+				// #1805 review round 2: files skipped on the word of the versions
+				// before --prev-manifest's are skipped only once that chain is
+				// judged and their data objects are found, before any "No
+				// changes" exit too. Otherwise the plan compares with its own
+				// files, and the judgment below refuses a chain a read refuses.
+				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
+					func(cctx context.Context, p *incrementalPlan) error {
+						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
+							return err
+						}
+						return chainSkipsStored(cctx, s3Client, bucket, prefix, p)
+					}); err != nil {
 					return err
 				}
 				includeOnlyFiles = plan.files
@@ -1596,6 +1611,13 @@ type incrementalPlan struct {
 	datasetID      string
 	versionOrdinal int // after prev's; versionFromHead numbers it after HEAD
 	stats          pipeline.IncrementalStats
+	// effective is the merged chain the tree was compared with (#1723), nil
+	// when it was compared with prev's own files, and fromChain the entries
+	// of the files it found unchanged that prev's own files don't hold: the
+	// files skipped on the word of the versions before prev (#1805 review
+	// round 2).
+	effective *manifest.Manifest
+	fromChain []manifest.FileEntry
 }
 
 // planIncremental compares the source tree at absPath with the previous
@@ -1633,7 +1655,9 @@ func loadPrevManifest(path string) (*manifest.Manifest, error) {
 // the chain, the tree is compared with prev's own files, with a warning on w:
 // that uploads more than the change set, and loses nothing. The version
 // judgment after the plan refuses a chain that can't be read, once the scan
-// finds changes.
+// finds changes. A file skipped on the word of a version before prev is
+// skipped only once trustChainPlan checks that version (#1805 review round
+// 2).
 func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
 	fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
@@ -1646,23 +1670,78 @@ func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manife
 		}
 		_, _ = fmt.Fprintf(w, "⚠️  %v. Comparing with the files upload %s itself records instead, so a file unchanged since "+
 			"an earlier version is uploaded again\n", err, prev.UploadID)
-		if sc, err = pipeline.NewIncrementalScanner(prev, ""); err != nil {
-			return nil, fmt.Errorf("create incremental scanner: %w", err)
-		}
+		return planOwnFiles(ctx, prev, absPath, fetch)
 	}
+	return planWith(ctx, sc, prev, absPath, fetch, true)
+}
+
+// planOwnFiles is planIncrementalFrom comparing the tree with prev's own
+// files, as before #1723.
+func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
+	sc, err := pipeline.NewIncrementalScanner(prev, "")
+	if err != nil {
+		return nil, fmt.Errorf("create incremental scanner: %w", err)
+	}
+	return planWith(ctx, sc, prev, absPath, fetch, false)
+}
+
+// planWith is the plan of an upload built on prev, with sc comparing the tree
+// at absPath; chained says sc compares with prev's merged chain.
+func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manifest.Manifest, absPath string,
+	fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
 	files, err := sc.FilterFiles(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("incremental scan of %s failed, so the change set is incomplete; nothing was uploaded: %w", absPath, err)
 	}
 	datasetID, ordinal := manifest.NextVersion(ctx, prev, fetch)
-	return &incrementalPlan{
+	plan := &incrementalPlan{
 		files:          files,
 		prev:           prev,
 		prevUploadID:   prev.UploadID,
 		datasetID:      datasetID,
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
-	}, nil
+	}
+	if chained {
+		plan.effective = sc.Previous()
+		own := make(map[string]bool, len(prev.Files))
+		for _, f := range prev.Files {
+			own[f.Path+"\x00"+f.S3Key] = true
+		}
+		for _, f := range sc.Skipped() {
+			if !own[f.Path+"\x00"+f.S3Key] {
+				plan.fromChain = append(plan.fromChain, f)
+			}
+		}
+	}
+	return plan, nil
+}
+
+// trustChainPlan returns plan when it skipped no file on the word of the
+// versions before prev, or when confirm finds those versions as a read needs
+// them (#1805 review round 2). Otherwise it returns the plan against prev's
+// own files, with a warning on w: it uploads those files again, as before
+// #1723, and loses nothing. #1746's check covers prev's own data objects
+// only, and the chain was judged only once the scan found changes, so a file
+// whose object an interrupted delete removed was recorded as unchanged, and a
+// run with no changes exited 0 on a chain a restore refuses. A cancelled ctx
+// is returned, not taken for a failed check.
+func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, absPath string, fetch manifest.ChainFetcher,
+	confirm func(context.Context, *incrementalPlan) error) (*incrementalPlan, error) {
+	if len(plan.fromChain) == 0 {
+		return plan, nil
+	}
+	err := confirm(ctx, plan)
+	if err == nil {
+		return plan, nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, fmt.Errorf("check the versions upload %s builds on: %w", plan.prevUploadID, cerr)
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) are unchanged since a version before upload %s, and %v. Comparing with the "+
+		"files upload %s itself records instead, so they are uploaded again\n", len(plan.fromChain), plan.prevUploadID, err,
+		plan.prevUploadID)
+	return planOwnFiles(ctx, plan.prev, absPath, fetch)
 }
 
 // versionFromHead returns the dataset and version number of the version plan
