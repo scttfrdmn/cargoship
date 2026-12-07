@@ -76,7 +76,7 @@ func TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) 
 		e := newUploadEmulator(t)
 		u := newInterruptedIncremental(t, e, "create-resume-1740-taken")
 		_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental",
-			"--prev-manifest", e.prevManifestFile(t, u.prefix, u.parent), "--direct-upload=false")
+			"--prev-manifest", e.prevManifestFile(t, u.prefix, u.parent), "--direct-upload=false", "--allow-mixed-roots")
 		require.NoError(t, err)
 		taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
 		before := e.keys(t, u.prefix+"/uploads/"+u.id)

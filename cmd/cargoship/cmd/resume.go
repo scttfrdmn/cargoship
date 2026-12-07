@@ -437,8 +437,9 @@ func keptResume(err error, state *resume.UploadState, then string) error {
 		return fmt.Errorf("%w. Upload %s can't be resumed. Nothing was written, and its local resume state is kept; "+
 			"%s, and %s", err, state.UploadID, del, clean)
 	}
+	// What the upload stored goes first, as then says.
 	return fmt.Errorf("%w. Upload %s can't be resumed. Nothing was written, and its local resume state is kept; "+
-		"%s first, and %s. %s", err, state.UploadID, del, clean, then)
+		"remove %s, and %s first. %s", err, state.UploadID, clean, del, then)
 }
 
 // abandonResume is err, the refusal of a resume of state's upload, which

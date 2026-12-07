@@ -54,7 +54,7 @@ func newInterruptedBelowEncryptedHead(t *testing.T, e *uploadEmulator, prefix st
 	first, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
 	require.NoError(t, err)
 	rewriteVersion(t, src, "v2")
-	_, err = e.upload(t, copySource(t, src), prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1),
+	_, err = e.upload(t, src, prefix, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, v1),
 		"--kms-key-id", e.newKey(t), "--direct-upload=false")
 	require.NoError(t, err)
 	v2 := e.newUploadID(t, prefix, v1)
