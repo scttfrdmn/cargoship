@@ -201,12 +201,15 @@ Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
 prune` names each file a pruned version holds that no kept version does, since
 the prune removes it from the backup. Without `--track-deletes` the dataset
-promises to keep a deleted file, but a full version (`sync --force`) leaves it
-out. So when every version a prune keeps records that its sync doesn't track
-deletes, a prune that would drop a file is refused, in a dry run too. Restore
-the files from an older version first if they matter, keep more versions, or
-pass `--allow-dropping-files`. A version written before v0.52.0 records
-nothing, so for it the prune only warns.
+promises to keep a deleted file, but a full version (`sync --force`, or one a
+[ghostship cycle](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
+uploads) leaves it out. So when every version a prune keeps records that its
+sync doesn't track deletes, a prune that would drop a file no version recorded
+deleted is refused, in a dry run too. Restore the files from an older version
+first if they matter, keep more versions, or pass `--allow-dropping-files`. A
+file a version recorded deleted, while the syncs still tracked deletes, isn't
+one: the prune names it and goes ahead. A version written before v0.52.0
+records nothing, so for it the prune only warns.
 
 ### An empty or shrinking source is refused
 

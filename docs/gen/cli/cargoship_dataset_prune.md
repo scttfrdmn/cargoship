@@ -37,12 +37,13 @@ the files outside the root it records, and restore refuses it without the
 same flag.
 
 A file that a pruned version holds and no kept version does leaves the backup
-with the prune, which names each one, in a dry run too: a file a kept version
+with the prune, which names each one, in a dry run too: a file a version
 recorded deleted (sync --track-deletes), or one a full version left out. When
 every kept version records that its sync doesn't track deletes, the dataset
-promises that a file deleted from the source stays in the backup, so the prune
-is refused, in a dry run too; --allow-dropping-files prunes it anyway. A
-version written before v0.52.0 records neither, so it only warns.
+promises that a file deleted from the source stays in the backup, so a prune
+that drops a file no version recorded deleted is refused, in a dry run too;
+--allow-dropping-files prunes it anyway. A version written before v0.52.0
+records neither, so it only warns.
 
 ```
 cargoship dataset prune S3_URL --dataset-id ID --keep-last N [flags]

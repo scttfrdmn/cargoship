@@ -337,9 +337,12 @@ not a config key, and the `compose.yaml` that `init` writes doesn't pass it: add
 each version records which ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)).
 Without it, a file deleted locally stays in the backup, so `dataset prune` refuses
 to remove the last versions that hold a file the kept versions don't, unless
-`--allow-dropping-files`: a full version leaves such files out, as one after a cache
-entry expired did every 30 days before v0.52.0. See
-[Tracking deletions](/guides/sync#tracking-deletions).
+`--allow-dropping-files`. A full version leaves such files out. A cycle uploads one when
+the version its cache entry names was deleted, or when the entry expires: every 30 days
+before v0.52.0, and since then only when the entry
+[can't be re-validated](#an-expired-cache-entry-is-re-validated). A file a cycle recorded
+deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
+goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):

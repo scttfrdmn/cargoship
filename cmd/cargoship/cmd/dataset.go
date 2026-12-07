@@ -81,12 +81,13 @@ the files outside the root it records, and restore refuses it without the
 same flag.
 
 A file that a pruned version holds and no kept version does leaves the backup
-with the prune, which names each one, in a dry run too: a file a kept version
+with the prune, which names each one, in a dry run too: a file a version
 recorded deleted (sync --track-deletes), or one a full version left out. When
 every kept version records that its sync doesn't track deletes, the dataset
-promises that a file deleted from the source stays in the backup, so the prune
-is refused, in a dry run too; --allow-dropping-files prunes it anyway. A
-version written before v0.52.0 records neither, so it only warns.`,
+promises that a file deleted from the source stays in the backup, so a prune
+that drops a file no version recorded deleted is refused, in a dry run too;
+--allow-dropping-files prunes it anyway. A version written before v0.52.0
+records neither, so it only warns.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -339,15 +340,16 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 	return keys
 }
 
-// maxDroppedNamed is how many of the files a prune drops it names.
-const maxDroppedNamed = 20
-
 // droppedFiles names the files a prune of plan drops from the backup: those
-// a pruned version holds and no kept version does (#1757). When every kept
-// version records that its sync doesn't track deletes, the dataset promises
-// to keep a file deleted from the source, so the prune is refused unless
-// allow. A full version left those files out: before v0.52.0, a ghostship
-// writer whose manifest cache entry expired uploaded one every 30 days.
+// a pruned version holds and no kept version does (#1757), the first
+// manifest.MaxNamedSkipped of them. When every kept version records that its
+// sync doesn't track deletes, the dataset promises to keep a file deleted
+// from the source, so a prune that drops one no version recorded deleted is
+// refused unless allow. A full version left those files out: sync --force, or
+// a ghostship cycle whose cached version was deleted, or whose expired
+// manifest cache entry couldn't be re-validated (before v0.52.0, every
+// expiry, every 30 days). A file a version recorded deleted while the syncs
+// tracked deletes isn't refused (#1757 review).
 func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
 	dropped, err := plan.DroppedPaths(ctx, fetch)
 	if err != nil {
@@ -356,23 +358,22 @@ func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, 
 	if len(dropped) == 0 {
 		return nil
 	}
-	named := dropped
-	more := ""
-	if len(named) > maxDroppedNamed {
-		named = named[:maxDroppedNamed]
-		more = fmt.Sprintf(", and %d more", len(dropped)-maxDroppedNamed)
-	}
-	list := strings.Join(named, ", ") + more
 	if plan.KeepsDeletedFiles() && !allow {
-		return fmt.Errorf("refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
-			"(sync, or ghostship run, without --track-deletes), so a file deleted from the source "+
-			"stays in the backup. This prune would remove the last versions that hold %d file(s) no kept version does: "+
-			"%s. A full version leaves out the files deleted locally: sync --force, or a ghostship cycle whose manifest "+
-			"cache entry expired before v0.52.0. Restore them from a version this prune removes if they matter, or keep "+
-			"more versions; pass --allow-dropping-files to prune them anyway", len(dropped), list)
+		if kept := plan.UnrecordedDrops(dropped); len(kept) > 0 {
+			return fmt.Errorf("refusing to prune: the kept versions record that this dataset's syncs don't track deletes "+
+				"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
+				"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
+				"no version recorded deleted: %s. A full version leaves out the files deleted locally. sync --force "+
+				"uploads one, and so does a ghostship cycle whose cached version was deleted, or whose manifest cache "+
+				"entry expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be "+
+				"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the "+
+				"writer can't read its manifests, or listing the writer's uploads/ was denied. Restore them from a version "+
+				"this prune removes if they matter, or keep more versions; pass --allow-dropping-files to prune them anyway",
+				len(kept), namedList(kept))
+		}
 	}
 	_, _ = fmt.Fprintf(out, "  ⚠️  Drop: %d file(s) no kept version holds leave the backup with the pruned versions: %s.\n",
-		len(dropped), list)
+		len(dropped), namedList(dropped))
 	return nil
 }
 
