@@ -225,6 +225,35 @@ still records a version, one that uploads nothing. Before v0.44.0 such a run
 recorded nothing, so the latest version still restored the deleted files.
 :::
 
+A file the previous version holds that is now a symbolic link or a special file
+(a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
+only and never follows a link, so the new version records nothing at that path,
+and the previous version's copy stands, as it does for an incremental upload
+(see [Uploading](/guides/uploading#incremental-sync)). The same goes for the
+files under a directory that is now a symbolic link, or on Windows a junction:
+sync doesn't walk into it, and the previous version's copies of the files under
+it stand. Sync names each such path once on stderr, with or without
+`--track-deletes`:
+
+```text
+⚠️  "/data/project/b.txt" is now a symbolic link: not stored; the previous version's copy stands
+⚠️  "/data/project/runs" is now a symbolic link: nothing under it is stored; the previous version's copies of the 412 files under it stand
+```
+
+A file the previous version records but never stored, as a failed run's
+manifest could before v0.42.0
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)), has no copy that
+stands, and the line says so instead. With nothing else changed, the run is "No
+changes". A `ghostship run`
+cycle puts the paths in its heartbeat warning, with the number of files under
+a directory. To drop the files from the dataset, remove the link as well: with
+`--track-deletes`, a path that holds nothing is recorded deleted. Before v0.52.0
+([#1864](https://github.com/scttfrdmn/cargoship/issues/1864)), `--track-deletes`
+recorded such a file deleted, and every file under such a directory, so the
+latest version no longer restored them and a later `dataset prune` could delete
+their data, while an additive sync kept them and said only `Skipping "…":
+symbolic link (not followed)`.
+
 Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
 prune` names each file a pruned version holds that no kept version does, since
@@ -510,7 +539,11 @@ lists which uploads under its prefix still hold objects. That takes two requests
 one for `uploads/` and one for the `//uploads/` a sync before v0.44.0 used, plus one
 more for each further 1000 uploads. If S3 denies that listing, the cycle builds
 on the version as before and its heartbeat warns that a deleted version under it
-isn't seen.
+isn't seen. The listing shows a version with nothing left under its
+`uploads/<id>/`, not one that lost some of its objects: the writer sees that when
+its cache entry expires and
+[is checked against what is stored](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated),
+and, for a version a balance rewrote, through the record described below.
 
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all
@@ -575,12 +608,58 @@ anything but a regular file of up to 16 MiB is a record that can't be read.
 A version stays in the record only while the dataset reads files from under its
 `uploads/<id>/`. Once it doesn't, as after a `cargoship dataset prune` compacts
 the chain past it, the cycle drops it from the record without a warning, and
-without checking its objects, which the prune may have removed. When the dataset
-still reads files from under a version whose manifest is gone, the version is
-judged as any version whose manifest is gone is: by whether its data is still
-stored ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). A full
-version clears the record. When it can't, the heartbeat warning names the file;
-remove it.
+without checking its objects, which the prune may have removed.
+
+When the dataset still reads files from under a version whose manifest is gone,
+as after a prune that compacts the version after it, the record also keeps how
+many files it read from under the version when the cycle that built on it
+recorded it. That cycle's dataset read every file the version stores, so each
+object listed held one of them. While the dataset still reads as many, every
+cycle checks each object as before, since a prune keeps every object holding a
+file the dataset reads
+([#1801](https://github.com/scttfrdmn/cargoship/issues/1801)).
+
+A `cargoship balance --execute` of a version the dataset reads can still take
+such an object, as one of the version the prune compacted does: it moves the
+files it chooses, the pruned version's among them, into chunks under its own
+`uploads/<id>/`, and deletes the chunks it vacated. The writer can't read the new
+manifest, but it can list the balance's chunks. So when an object is gone, the
+cycle looks under each `uploads/<id>/` the dataset reads for a
+`shard-N/chunk-rebalance-M` chunk that the cache doesn't name, that no version
+in the record lists, and that S3 lists as written since the version was
+recorded. A chunk the record lists for any version, this one or another, was
+stored when that version was recorded, so it doesn't count: a balance of another
+version before the prune stores one after this version's time
+([#1847](https://github.com/scttfrdmn/cargoship/pull/1847)). The record keeps
+the newest time S3 listed under the version's `uploads/<id>/` then, so the time
+is S3's, not the fleet box's clock. S3 lists times to the second, so a chunk
+written in that same second counts as written since.
+
+- If there is such a chunk, a balance ran since the record and may have moved
+  the object. The version is dropped from the record, with no warning, and
+  judged as described below.
+- If there isn't, the object is lost data: a removal outside CargoShip, or a
+  lifecycle rule, took it. Since v0.52.0 the cycle uploads a full version, and
+  its heartbeat warning says the manifest is gone. Before, the cycle reported no
+  changes, with no warning, on a dataset that didn't restore.
+
+A record written before it kept that time counts every such chunk. Either way,
+once a balance has run since the record, a later loss of the version's objects
+isn't seen. A cycle that runs while a balance is underway, after it stored its
+new chunks and before it deleted the ones it vacated, records the new ones, so
+when the balance then deletes one of the version's objects, the next cycle takes
+it for a loss and uploads a full version. That costs a full upload, but loses
+nothing.
+
+Once the dataset reads fewer, as after a later version replaced one of those
+files, an object holding only replaced files is the prune's to remove. So the
+version is dropped from the record and judged as any version whose manifest is
+gone is, only by whether any object at all is still stored under its
+`uploads/<id>/` ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)).
+The same goes for a version first recorded when an expired cache entry was
+re-validated, rather than as the version a cycle built on: some of its files may
+have been replaced already, so it records no count. A full version clears the
+record. When it can't, the heartbeat warning names the file; remove it.
 
 The writer can't see a loss between the balance and the first cycle that lists
 the version after it. That cycle takes what it finds for what the balance left,

@@ -1244,7 +1244,7 @@ Examples:
 			// so a resume compares it with that. A resumed run keeps the one
 			// its upload saved when it started.
 			if resumeUploadID == "" {
-				dropSnapshot := saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)
+				dropSnapshot := saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent, "")
 				defer dropSnapshot()
 			}
 
@@ -2359,14 +2359,24 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 // resume` compares the version with how it was when the upload started. It
 // returns the function that removes the snapshot once the run is over,
 // unless the run left a state to resume (which removes the snapshot with
-// it). A nil p saves nothing.
-func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent) (drop func()) {
+// it). A nil p saves nothing. cycle is the command whose cycle the upload
+// is, resume.CycleSync or resume.CycleGhostship, or "" for an upload: a
+// warning names the version and the resume by it (#1848).
+func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle string) (drop func()) {
 	if p == nil {
 		return func() {}
 	}
 	if err := resume.SaveParentSnapshot(uploadID, &resume.ParentSnapshot{UploadID: p.uploadID, Objects: p.objects}); err != nil {
-		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of this upload doesn't see "+
-			"a change to it made before the resume\n", parentRole{}.version(p.uploadID), err)
+		version, run := parentRole{}.version(p.uploadID), "this upload"
+		switch cycle {
+		case resume.CycleSync:
+			version, run = fmt.Sprintf("the version this sync builds on (upload %s)", p.uploadID), "this sync"
+		case resume.CycleGhostship:
+			version = fmt.Sprintf("the version this cycle builds on (upload %s)", p.uploadID)
+			run = fmt.Sprintf("this cycle (upload %s)", uploadID)
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of %s doesn't see "+
+			"a change to it made before the resume\n", version, err, run)
 		return func() {}
 	}
 	return func() {

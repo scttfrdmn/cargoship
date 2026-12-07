@@ -52,6 +52,29 @@ func TestCanonicalLocation(t *testing.T) {
 	}
 }
 
+// TestParseLocation: a location is s3://bucket[/prefix], its prefix without
+// slashes at either end, and UploadLocation of its parts is its one form.
+func TestParseLocation(t *testing.T) {
+	for loc, want := range map[string][2]string{
+		"s3://b":       {"b", ""},
+		"s3://b/":      {"b", ""},
+		"s3://b/p/q/":  {"b", "p/q"},
+		"s3://b//p":    {"b", "p"},
+		"s3://b/p/q/r": {"b", "p/q/r"},
+	} {
+		bucket, prefix, err := ParseLocation(loc)
+		require.NoError(t, err, loc)
+		assert.Equal(t, want, [2]string{bucket, prefix}, loc)
+		canonical, err := canonicalLocation(loc)
+		require.NoError(t, err, loc)
+		assert.Equal(t, canonical, UploadLocation(bucket, prefix), loc)
+	}
+	for _, loc := range []string{"", "b/p", "s3://", "s3:///p", "s3://b/p\n", "https://b/p"} {
+		_, _, err := ParseLocation(loc)
+		assert.Error(t, err, "%q", loc)
+	}
+}
+
 // TestRecordCompletedUpload_KeepsTheLocation is the #1444 plan's PR 4 in
 // the library: an upload's accrual entries keep the location its usage
 // gives, in UploadLocation's form, on both stores, through a reload. None
