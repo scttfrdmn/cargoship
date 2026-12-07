@@ -257,16 +257,17 @@ destination writes one, numbered after the dataset's newest version.
 A file over 5 GiB, which no single object holds, still packs an incremental of
 a direct dataset into chunks. `--direct-upload`, `--force-direct-upload`,
 `--direct-upload=false` and `--direct-upload-threshold-mb 0` still choose the
-mode outright, on an incremental too, and the upload says so when one stores the
-version the other way from the dataset's:
+mode outright, on an incremental too, and the upload warns on stderr, even under
+`--quiet`, when one stores the version the other way from the dataset's:
 
 ```text
-📦 --direct-upload=false packs every file into chunks, but this dataset's versions store each file as its own object, so from this version it mixes the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that keeps the dataset's full version, or write a full version (sync --force of this directory to this destination; an upload without --incremental starts a dataset of its own) and prune to it
+⚠️  --direct-upload=false packs every file into chunks, but this dataset's versions store each file as its own object, so from this version it mixes the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that keeps the dataset's full version, or write a full version (sync --force of this directory to this destination; an upload without --incremental starts a dataset of its own) and prune to it
 ```
 
 `--encrypt-manifest`, which direct mode can't use, packs an incremental of a
-direct dataset into chunks too, and the upload says so. No full version helps
-there: [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
+direct dataset into chunks too, and the upload warns of it the same way. No
+full version helps there:
+[`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
 dataset that holds any version with an encrypted manifest, whatever it would
 keep. Before, each incremental chose afresh from the tree, so one after the
 tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
