@@ -578,13 +578,23 @@ version instead.
 					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}); refused != nil {
 						return refused
 					}
-					return fmt.Errorf("sync failed: %w", err)
+					if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
+						return fmt.Errorf("sync failed: %w", err)
+					}
+				}
+				// #1933: its manifest may be stored, as a pipeline version's may
+				// (#1622), and then the next sync builds on it, so --json names
+				// it, as it names a failed pipeline version (#1279).
+				jsonRes.UploadID = m.UploadID
+				if err != nil {
+					return fmt.Errorf("sync failed: %w. Run sync again: if the manifest is stored, it finds upload %s as "+
+						"the newest version; if not, it records the deletions again", err, jsonRes.UploadID)
 				}
 				if !quiet {
 					fmt.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
 						len(delta.Deleted), m.UploadID)
 				}
-				jsonRes.UploadID, jsonRes.ManifestKey = m.UploadID, finalManifestKey(prefix, m.UploadID, encryptManifest)
+				jsonRes.ManifestKey = finalManifestKey(prefix, m.UploadID, encryptManifest)
 				jsonRes.DatasetID, jsonRes.Version, jsonRes.Deleted = datasetID, versionOrdinal, len(delta.Deleted)
 				return nil
 			}
