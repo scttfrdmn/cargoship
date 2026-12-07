@@ -144,7 +144,9 @@ func TestReaders_ACompactedChainOfTwoSourceRootsIsLoud(t *testing.T) {
 // TestDownload_AChainOfTwoSourceRootsNeedsTheFlag pins #1713's review:
 // `download` with no selector writes every file, as `restore --all` does,
 // yet only warned about a chain of two source roots. It refuses now unless
-// --allow-mixed-roots; a selector still only warns.
+// --allow-mixed-roots. #1735's review: so does a selector that selects a file
+// outside the version's root, such as `--pattern '*'`; a selection under it
+// is only warned.
 func TestDownload_AChainOfTwoSourceRootsNeedsTheFlag(t *testing.T) {
 	e := newUploadEmulator(t)
 	const prefix = "mixed-download-1713"
@@ -163,12 +165,37 @@ func TestDownload_AChainOfTwoSourceRootsNeedsTheFlag(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries, "a refused download writes nothing")
 
-	out, err = runOut(t, NewDownloadCmd(), url, t.TempDir(), "--pattern", "y.txt", "--region", testRegion)
-	require.NoError(t, err, "a selector chooses the files, and is only warned:\n%s", out)
-	assert.Contains(t, out, "source roots")
+	// #1735 review, item 4: by the files selected, not by whether a selector
+	// was given. '*' selects every file, and y.txt selects A's copy, which
+	// v2 replaced, beside B's.
+	for _, sel := range [][]string{{"--pattern", "*"}, {"--pattern", "y.txt"}, {"--pattern", "*", "--dry-run"},
+		{"--files", filepath.Join(m1.SourcePath, "x.txt")}} {
+		dest := t.TempDir()
+		out, err := runOut(t, NewDownloadCmd(), append([]string{url, dest, "--region", testRegion}, sel...)...)
+		if assert.Error(t, err, "%q downloaded files outside v2's root:\n%s", sel, out) {
+			t.Logf("%q: %v", sel, err)
+			assert.ErrorContains(t, err, "--allow-mixed-roots")
+			assert.ErrorContains(t, err, m2.SourcePath, "the root v2 records")
+			assert.ErrorContains(t, err, m1.SourcePath, "and a selected file outside it")
+		}
+		entries, err := os.ReadDir(dest)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "%q: a refused download writes nothing", sel)
+	}
 
-	out, err = runOut(t, NewDownloadCmd(), url, t.TempDir(), "--allow-mixed-roots", "--region", testRegion)
+	// A selection under v2's root goes ahead, with the warning.
+	dest = t.TempDir()
+	out, err = runOut(t, NewDownloadCmd(), url, dest, "--files", filepath.Join(m2.SourcePath, "y.txt"), "--region", testRegion)
+	require.NoError(t, err, "a selection under the version's root is only warned:\n%s", out)
+	assert.Contains(t, out, "source roots")
+	got, err := os.ReadFile(filepath.Join(dest, "y.txt"))
 	require.NoError(t, err, out)
+	assert.Equal(t, "cargoship-test 1713 y, v2\n", string(got))
+
+	for _, sel := range [][]string{nil, {"--pattern", "*"}} {
+		out, err = runOut(t, NewDownloadCmd(), append([]string{url, t.TempDir(), "--allow-mixed-roots", "--region", testRegion}, sel...)...)
+		require.NoError(t, err, "%q: %s", sel, out)
+	}
 }
 
 // TestRestoreJobsDownload_MixedRoots pins #1713's review for a restore that
