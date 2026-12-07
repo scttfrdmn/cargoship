@@ -276,8 +276,9 @@ func notListedAsUnreadable1937(t *testing.T, stdout, stderr, v1, why string) {
 	t.Helper()
 	assert.NotContains(t, stdout, "unreadable", "listed as if it were a missing permission")
 	assert.NotContains(t, versionRows1937(stdout, v1), v1, "not listed: %s", stdout)
-	assert.Contains(t, stderr, "could not be read, so any of them could be a version missing below: "+v1+" (",
-		"named, as on main")
+	// The warning names them in S3's list order, by upload ID.
+	assert.Contains(t, stderr, "could not be read, so any of them could be a version missing below: ")
+	assert.Contains(t, stderr, v1+" (encrypted manifest s3://", "named, as on main")
 	assert.Contains(t, stderr, why, "with its error")
 }
 
