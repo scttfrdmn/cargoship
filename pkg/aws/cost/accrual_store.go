@@ -47,6 +47,8 @@ import (
 	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 const (
@@ -70,11 +72,16 @@ var errAccrualAccessDenied = errors.New("access to the accrual ledger is denied"
 var errAccrualNewerFormat = errors.New("a newer cargoship wrote the accrual ledger")
 
 // accrualDoc is one accrual document: a local store's file, or an S3 store's
-// meta.json or a shard. meta.json holds only the format for now.
+// meta.json or a shard. meta.json holds the format and the global budget's
+// window; the shards hold the entries and digests; a local store's file
+// holds them all.
 type accrualDoc struct {
 	Format  int                      `json:"format"`
 	Entries []AccrualEntry           `json:"entries,omitempty"`
 	Digests map[string]AccrualDigest `json:"digests,omitempty"`
+	// GlobalPeriod is the global budget's window (AccrualLedger.GlobalPeriod),
+	// absent for lifetime.
+	GlobalPeriod *config.BudgetPeriod `json:"global_period,omitempty"`
 	// MirrorOf is the S3 location (s3://bucket/prefix) a local file mirrors,
 	// when an S3 store's mirror wrote it; empty for a local store's own.
 	MirrorOf string `json:"mirror_of,omitempty"`
@@ -106,20 +113,20 @@ func decodeAccrualDoc(data []byte) (accrualDoc, error) {
 // sorted by project, start and id, so an unchanged ledger is the same bytes
 // and isn't written again.
 func encodeAccrualDoc(entries []AccrualEntry, digests map[string]AccrualDigest) ([]byte, error) {
-	return encodeMirrorDoc(entries, digests, "")
+	return encodeDoc(accrualDoc{Entries: entries, Digests: digests})
 }
 
-// encodeMirrorDoc is encodeAccrualDoc for a mirror of the S3 location
-// mirrorOf; empty for a document that is no mirror.
-func encodeMirrorDoc(entries []AccrualEntry, digests map[string]AccrualDigest, mirrorOf string) ([]byte, error) {
-	entries = slices.Clone(entries)
-	slices.SortFunc(entries, func(a, b AccrualEntry) int {
+// encodeDoc renders d, of the current format, as encodeAccrualDoc does.
+func encodeDoc(d accrualDoc) ([]byte, error) {
+	d.Format = accrualFormat
+	d.Entries = slices.Clone(d.Entries)
+	slices.SortFunc(d.Entries, func(a, b AccrualEntry) int {
 		return cmp.Or(strings.Compare(a.Project, b.Project), a.Start.Compare(b.Start), strings.Compare(a.ID, b.ID))
 	})
-	if len(digests) == 0 {
-		digests = nil
+	if len(d.Digests) == 0 {
+		d.Digests = nil
 	}
-	return json.MarshalIndent(accrualDoc{Format: accrualFormat, Entries: entries, Digests: digests, MirrorOf: mirrorOf}, "", "  ")
+	return json.MarshalIndent(d, "", "  ")
 }
 
 // accrualRead is one read of the accrual ledger.
@@ -245,7 +252,7 @@ func readAccrualFile(path string) (AccrualLedger, string, Token, error) {
 	}
 	d, err := decodeAccrualDoc(data)
 	if err == nil {
-		l := AccrualLedger{Entries: d.Entries, Digests: d.Digests}
+		l := AccrualLedger{Entries: d.Entries, Digests: d.Digests, GlobalPeriod: d.GlobalPeriod}
 		if err = l.Validate(); err == nil {
 			return l, d.MirrorOf, localToken(data), nil
 		}
@@ -270,7 +277,7 @@ func (s *localAccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 	if err != nil {
 		return err
 	}
-	data, err := encodeMirrorDoc(l.Entries, l.Digests, s.mirrorOf)
+	data, err := encodeDoc(accrualDoc{Entries: l.Entries, Digests: l.Digests, GlobalPeriod: l.GlobalPeriod, MirrorOf: s.mirrorOf})
 	if err != nil {
 		return fmt.Errorf("encode accrual ledger: %w", err)
 	}
@@ -386,6 +393,8 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		case err != nil:
 		case i == 0 && (len(d.Entries) > 0 || len(d.Digests) > 0):
 			err = errors.New("meta.json holds entries or digests, which only the shards hold")
+		case i > 0 && d.GlobalPeriod != nil:
+			err = errors.New("it holds the global budget's window (global_period), which only meta.json holds")
 		case i > 0:
 			if err = misplaced(d, i-1); err == nil {
 				err = AccrualLedger{Entries: d.Entries, Digests: d.Digests}.Validate()
@@ -393,6 +402,9 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 		}
 		if err != nil {
 			return accrualRead{}, accrualDocError("s3://"+s.bucket+"/"+key, err)
+		}
+		if i == 0 {
+			l.GlobalPeriod = d.GlobalPeriod
 		}
 		l.Entries = append(l.Entries, d.Entries...)
 		for p, dg := range d.Digests {
@@ -471,14 +483,14 @@ func (s *s3AccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 		shards[i].Digests[p] = l.Digests[p]
 	}
 	for i, key := range s.keys() {
-		var d accrualDoc
+		d := accrualDoc{GlobalPeriod: l.GlobalPeriod}
 		if i > 0 {
 			d = shards[i-1]
 		}
 		if i > 0 && len(d.Entries) == 0 && len(d.Digests) == 0 && etags[key] == "" {
 			continue
 		}
-		data, err := encodeAccrualDoc(d.Entries, d.Digests)
+		data, err := encodeDoc(d)
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", key, err)
 		}

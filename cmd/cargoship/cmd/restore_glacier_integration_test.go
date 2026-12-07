@@ -91,6 +91,7 @@ func seedFrozenArchiveIn(t *testing.T, sc s3types.StorageClass) (s3URL, filePath
 	bucket := fmt.Sprintf("glacier-gate-%d", time.Now().UnixNano())
 	_, err := s3c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)})
 	require.NoError(t, err)
+	dropBucketAtCleanup(t, s3c, bucket)
 
 	const prefix = "archive"
 	const uploadID = "u-frozen"

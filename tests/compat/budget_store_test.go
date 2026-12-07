@@ -116,15 +116,22 @@ func (s *budgetStore) env() []string {
 // it exits 0.
 func (s *budgetStore) run(t *testing.T, bin string, args ...string) string {
 	t.Helper()
+	out, stdout, stderr, err := s.try(bin, args...)
+	require.NoError(t, err, "%s %s\nstdout:\n%s\nstderr:\n%s", binName(bin), strings.Join(args, " "), stdout, stderr)
+	return out
+}
+
+// try runs bin with args against s, and returns its stdout and stderr
+// together and apart, and its error.
+func (s *budgetStore) try(bin string, args ...string) (out, stdout, stderr string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env, cmd.Dir = s.env(), s.work
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	require.NoError(t, err, "%s %s\nstdout:\n%s\nstderr:\n%s", binName(bin), strings.Join(args, " "), stdout.String(), stderr.String())
-	return stdout.String() + stderr.String()
+	var o, e bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &o, &e
+	err = cmd.Run()
+	return o.String() + e.String(), o.String(), e.String(), err
 }
 
 // binName names bin for messages: its version directory, or "current".
