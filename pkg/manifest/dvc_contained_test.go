@@ -52,7 +52,7 @@ func TestDVCRelPath(t *testing.T) {
 		{"", "a/../../x", "", true},
 		{"", "/", "", true},
 	} {
-		got, err := dvcRelPath(tc.source, tc.entry)
+		got, err := dvcRelPath(oneFile(tc.source, tc.entry), tc.entry)
 		if tc.wantErr {
 			assert.Error(t, err, tc.entry)
 			continue
@@ -67,14 +67,14 @@ func TestDVCRelPath(t *testing.T) {
 func TestDVCLocalPath(t *testing.T) {
 	local := filepath.Join(t.TempDir(), "checkout")
 	src := filepath.Join(string(filepath.Separator)+"home", "u", "data")
-	got, err := DVCLocalPath(src, local, filepath.Join(src, "sub", "a.csv"))
+	got, err := DVCLocalPath(&Manifest{SourcePath: src}, local, filepath.Join(src, "sub", "a.csv"))
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(local, "sub", "a.csv"), got)
 
-	got, err = DVCLocalPath("", local, "rel/b.csv") // an entry recorded relative
+	got, err = DVCLocalPath(&Manifest{}, local, "rel/b.csv") // an entry recorded relative
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(local, "rel", "b.csv"), got)
 
-	_, err = DVCLocalPath(src, local, "../../etc/passwd")
+	_, err = DVCLocalPath(&Manifest{SourcePath: src}, local, "../../etc/passwd")
 	assert.Error(t, err, "an entry leaving the local root is refused, as dvc export refuses it")
 }
