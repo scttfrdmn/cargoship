@@ -54,6 +54,16 @@ does `--direct-upload-threshold-mb 0` for the automatic choice.
 `--encrypt-manifest` never uses direct mode, because direct object keys name your
 files.
 
+A flag that only shapes chunks also packs every file, since direct mode makes
+no chunk for it to shape. These flags are `--shard-count`, `--shard-strategy`
+and `--compression-level` (with `upload`'s `--enable-dedup` and
+`--frame-size`), and `create upload`'s `--shards` and `--chunk-size-mb`. The
+command says so: `📦 --shard-count shapes chunks: packing every file into
+chunks, not direct objects`. `upload` has done this since v0.51.0, as has
+`create upload` for `--chunk-size-mb`, though silently. `sync`,
+`ghostship run`, `migrate` and `create upload --shards` have done it since
+v0.52.0. Before then they dropped those flags on a small tree, without a word.
+
 ## What lands in S3
 
 A completed upload has a predictable layout under a single **upload ID**, the

@@ -98,6 +98,14 @@ func changedFlags(cmd *cobra.Command, names ...string) []string {
 	return set
 }
 
+// chunkFlagsNotice is the line a writer other than upload prints when chunk-only
+// flags, flags, pack a tree into chunks that automatic direct mode would have
+// stored as one object per file (#1647). It says what upload's does (#1461).
+func chunkFlagsNotice(flags []string) string {
+	return fmt.Sprintf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
+		strings.Join(flags, ", "), shapesVerb(flags))
+}
+
 // shapesVerb is "shapes" or "shape", to agree with a list of flags.
 func shapesVerb(flags []string) string {
 	if len(flags) == 1 {

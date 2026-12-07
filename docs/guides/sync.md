@@ -290,9 +290,12 @@ It doesn't yet handle two kinds of dataset, and refuses them rather than risk
 them:
 
 - **Mixed chains.** Each sync decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
-  and chunks from the size of the whole source tree. A dataset that starts small
+  and chunks from the size of the whole source tree, and since v0.52.0 packs
+  into chunks when `--shard-count`, `--shard-strategy` or `--compression-level`
+  is set. A dataset that starts small
   (direct versions) and later grows past the thresholds (chunked versions), or the
-  reverse, mixes the two, and then `prune` refuses it. The data stays fully
+  reverse, mixes the two, and then `prune` refuses it. So does setting one of
+  those flags on some syncs of a small tree and not on others. The data stays fully
   restorable. A version that only records deletions stores neither, so it
   doesn't make a chain mixed. Before v0.51.0 it counted as direct, and `prune`
   refused every chunked dataset that had one.

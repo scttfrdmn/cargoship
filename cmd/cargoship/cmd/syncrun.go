@@ -74,6 +74,10 @@ type syncRunParams struct {
 	// version records it as source_link, as sync does (#1359).
 	sourceLink string
 
+	// chunkFlags are the chunk-only flags set on ghostship run's command line;
+	// any packs each cycle into chunks (#1647, syncPipelineParams.chunkFlags).
+	chunkFlags []string
+
 	// P1: local manifest cache. A write-only identity cannot GET its own previous
 	// manifest, so without this the delta is always computed against nil and every
 	// cycle re-uploads the whole source. nil disables the cache entirely.
@@ -1164,6 +1168,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		shardCount:       p.shardCount,
 		shardStrategy:    p.shardStrategy,
 		compressionLevel: p.compressionLevel,
+		chunkFlags:       p.chunkFlags, // #1647
 		sourcePath:       p.sourcePath,
 		sourceLink:       p.sourceLink, // #1359: the followed watch path
 		includeFiles:     includeFiles,

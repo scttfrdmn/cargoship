@@ -214,6 +214,10 @@ version instead.
 			if err := validateCompressionLevel(compressionLevel); err != nil {
 				return err
 			}
+			// #1647: these shape chunks, and automatic direct mode makes none,
+			// so a small tree dropped them without a word. Setting one packs
+			// the tree into chunks, as upload does (#1461).
+			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
 			// #989: the config file's storage.default_storage_class is the
 			// --storage-class default, and security.require_encryption refuses a
 			// sync with no KMS key, from --kms-key-id or the file (above).
@@ -513,7 +517,11 @@ version instead.
 				s3Client:         writeClient,    // #1506
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
+				chunkFlags:       chunkFlags,     // #1647
 			})
+			if len(chunkFlags) > 0 && !quiet {
+				_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsNotice(chunkFlags))
+			}
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 			pipelineConfig.Quiet = quiet // #1254: the pipeline's own lines too
@@ -689,6 +697,10 @@ type syncPipelineParams struct {
 	// ghostship is set for a `cargoship ghostship run` agent's cycle, which
 	// its resume state records (#1625 review round 3).
 	ghostship bool
+	// chunkFlags are the chunk-only flags set on the command line
+	// (chunkShapingFlags). Any packs the tree into chunks (#1647): automatic
+	// direct mode makes none, and dropped them without a word.
+	chunkFlags []string
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -838,6 +850,9 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	// interrupted run is not cleaned up (its deletes would be cancelled too);
 	// delete removes it.
 	cfg.CleanupOnFailure = p.cleanupOnFailure
+	if len(p.chunkFlags) > 0 { // #1647
+		pipeline.DisableAutoDirectUpload(cfg)
+	}
 	return cfg
 }
 

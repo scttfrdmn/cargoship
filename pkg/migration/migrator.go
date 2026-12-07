@@ -395,6 +395,9 @@ func (m *Migrator) pipelineConfig(req *MigrateRequest, dest *S3Location, sourceP
 	// CargoHold sharding
 	cfg.EnableArchiverSharding = true
 	cfg.ShardCount = req.ShardCount
+	if req.PackChunks { // #1647: a chunk-only option was given
+		pipeline.DisableAutoDirectUpload(cfg)
+	}
 
 	cfg.EnablePartialManifest = true
 	cfg.SourcePath = sourcePath
@@ -432,14 +435,20 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		return nil, fmt.Errorf("pipeline completed with errors: %d errors", len(result.Errors))
 	}
 
-	// Build upload stats
+	// Build upload stats. #1647: a direct-mode upload makes no chunk and uses
+	// no shard. It was reported as making --shard-count shards, and a chunk
+	// for each batch of files the direct uploader stored.
+	shards, chunks := req.ShardCount, result.TotalChunks
+	if result.DirectUpload {
+		shards, chunks = 0, 0
+	}
 	stats := &uploadStats{
 		Success:          result.Success,
 		UploadID:         result.UploadID,
 		FilesUploaded:    result.TotalFiles,
 		BytesUploaded:    result.TotalBytes, // Uncompressed bytes
-		ShardsCreated:    req.ShardCount,
-		ChunksCreated:    result.TotalChunks,
+		ShardsCreated:    shards,
+		ChunksCreated:    chunks,
 		ObjectsStored:    result.StoredObjects(),
 		CompressionRatio: 0.0, // Not directly available from Result
 		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,

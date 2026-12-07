@@ -83,6 +83,7 @@ Examples:
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
 			}
+			chunkFlags := changedFlags(cmd, chunkShapingFlags...) // #1647
 			// #1532: the config file's storage.default_storage_class is the
 			// --storage-class default, as in upload and sync (#989); migrate
 			// ignored it, so the re-uploaded data went out in STANDARD.
@@ -128,11 +129,15 @@ Examples:
 				// #1038: an override, as in upload and sync (#316); 0, the
 				// default, is content-aware.
 				CompressionLevel: compressionLevel,
-				StorageClass:     storageClass,
-				KMSKeyID:         kmsKeyID, // #1459
-				DryRun:           dryRun,
-				Quiet:            quiet,
-				SkipValidation:   skipValidation,
+				// #1647: --shard-count and --compression-level shape chunks,
+				// and automatic direct mode makes none, so a small archive
+				// dropped them without a word. Setting one packs into chunks.
+				PackChunks:     len(chunkFlags) > 0,
+				StorageClass:   storageClass,
+				KMSKeyID:       kmsKeyID, // #1459
+				DryRun:         dryRun,
+				Quiet:          quiet,
+				SkipValidation: skipValidation,
 			}
 
 			// Handle dry run mode
@@ -182,6 +187,9 @@ Examples:
 					fmt.Println("Compression: zstd, content-aware level per chunk")
 				}
 				fmt.Println()
+				if len(chunkFlags) > 0 {
+					_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsNotice(chunkFlags)) // #1647
+				}
 			}
 
 			// Perform migration
@@ -420,7 +428,11 @@ func displayResult(result *migration.MigrateResult, sourceArchive, destination s
 	}
 	fmt.Printf("  Location: %s\n", upload)
 	fmt.Printf("  Manifest: %s\n", result.ManifestLocation)
-	fmt.Printf("  Shards:   shard-0 through shard-%d\n", result.ShardsCreated-1)
+	if result.ShardsCreated > 0 {
+		fmt.Printf("  Shards:   shard-0 through shard-%d\n", result.ShardsCreated-1)
+	} else { // #1647: a direct-mode upload uses no shard
+		fmt.Printf("  Shards:   none: each file is its own object (direct mode)\n")
+	}
 	fmt.Println()
 
 	// Note: Temp directory cleanup is handled by the migrator based on --keep-temp flag

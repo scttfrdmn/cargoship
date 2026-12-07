@@ -436,9 +436,19 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// (ScannerConfig.ChunkTargetSizeMB), and the resume state records it. A
 	// small tree would otherwise go direct, one object per file, and make no
 	// chunks for the size to apply to, so a set size packs into chunks.
+	// #1647: and --shards, which spreads chunks over prefixes, was dropped
+	// the same way, without a word. Setting either packs into chunks, and
+	// says so, as upload's chunk-only flags do (#1461).
+	chunkFlags := changedFlags(cmd, "shards")
 	if chunkSizeMB > 0 {
 		pipelineConfig.ForceChunkSizeMB = int(chunkSizeMB)
+		chunkFlags = append(chunkFlags, "--chunk-size-mb")
+	}
+	if len(chunkFlags) > 0 {
 		pipeline.DisableAutoDirectUpload(pipelineConfig)
+		if !quiet {
+			_, _ = fmt.Fprint(out, chunkFlagsNotice(chunkFlags))
+		}
 	}
 
 	// Handle resume mode with auto-detect upload ID
