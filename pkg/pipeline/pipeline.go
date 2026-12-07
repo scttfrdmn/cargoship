@@ -652,6 +652,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 	if err != nil {
 		return fmt.Errorf("failed to create scanner: %w", err)
 	}
+	p.scanner.visited = p.scanVisited // #1741: nil but in tests
 	if p.resumeIdx != nil {
 		// #904: number this run's chunks above every stored one, so a re-uploaded
 		// chunk's key can't overwrite a stored chunk that other entries still use.
@@ -1053,6 +1054,10 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount)
 		if job.Error == nil {
 			// #1438: the resume state's completed counts, of stored chunks only.
+			// #1820: in the scan's bytes, as the state's TotalBytes is, not the
+			// bytes archived: a resume budgets TotalBytes - CompletedBytes as
+			// what is left to upload, and a file that grew after the scan would
+			// take that below what the chunks not stored hold.
 			p.progress.progress.StoredFiles += int64(job.Chunk.FileCount)
 			p.progress.progress.StoredBytes += job.Chunk.TotalSize
 		}

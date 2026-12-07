@@ -75,6 +75,10 @@ type Job struct {
 	// modification time actually archived when they differ from the scan's (#910).
 	archived   map[string]archivedFile
 	archivedMu sync.Mutex
+	// archivedBytes is the file bytes the archiver wrote to the chunk, once
+	// archivedBytesSet (#1820). Guarded by archivedMu; read by uncompressedSize.
+	archivedBytes    int64
+	archivedBytesSet bool
 
 	// #436: per-file data offset within the chunk's uncompressed tar stream,
 	// captured by the archiver's framer, keyed like fileChecksums (path, or
@@ -258,6 +262,11 @@ type Pipeline struct {
 	uploader       *UploaderStage       // Simulated uploader (for testing)
 	s3Uploader     *S3UploaderStage     // Real AWS S3 uploader (single-prefix)
 	directUploader *DirectUploaderStage // Issue #166: Direct uploader (fast path for small files)
+
+	// scanVisited, when set, is the scanner's visited hook
+	// (ScannerStage.visited) for the run: a hook for tests to change the tree
+	// after the scan has read a file and before it is archived (#1741).
+	scanVisited func(path string)
 
 	// Phase 3: Multi-prefix parallel upload stages
 	router              *PrefixRouter               // Routes jobs to per-prefix channels
