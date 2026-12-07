@@ -607,7 +607,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		}
 		if cerr := manifest.CheckWrittenManifest(ctx, p.s3Client, p.bucket, cached, stored); cerr != nil {
 			if errors.Is(cerr, manifest.ErrManifestDowngrade) {
-				cerr = parentRefusedError(p, cerr)
+				cerr = parentRefusedError(p, cerr, removeCacheEntry(p)) // #1784: the cycles stay on the entry
 			}
 			return cachedParentCheck{}, cerr
 		}
@@ -911,13 +911,15 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// #1629: a manifest of the chain is refused as a read refuses it, so
 		// a version built on it wouldn't restore. The cache doesn't stand in:
 		// S3 was read.
-		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err)}
+		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err,
+			fleetForceSync(p, "to start a new full version that doesn't build on it"))}
 	case !isAccessDenied(err):
+		// #1784: the full version the refusal names keeps the watch path's
+		// excludes and encryption.
 		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
-				"(the manifest cache stands in only when S3 denies access). Fix the cause, or run "+
-				"`cargoship sync --force` once for this source and writer to start a new full version",
-			p.bucket, p.prefix, err)}
+				"(the manifest cache stands in only when S3 denies access). Fix the cause, or %s",
+			p.bucket, p.prefix, err, fleetForceSync(p, "to start a new full version"))}
 	}
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone}
@@ -953,12 +955,13 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 // parentRefusedError is the refusal of an agent cycle to build on a version
 // whose manifest, or an ancestor's, isn't trusted (#1629). The agent has no
 // --trust-plaintext-manifest: every cycle judges the chain again, so only a
-// new full version, which builds on nothing, ends the refusals.
-func parentRefusedError(p syncRunParams, err error) error {
+// new full version, which builds on nothing, ends the refusals. way is how
+// to get one (#1784): fleetForceSync for a cycle that read S3,
+// removeCacheEntry for one on its manifest cache.
+func parentRefusedError(p syncRunParams, err error, way string) error {
 	return fmt.Errorf("refusing to back up on top of the previous version under s3://%s/%s: %w. A version built on it "+
-		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, run "+
-		"`cargoship sync --force` once for this source and writer to start a new full version that doesn't build on it",
-		p.bucket, p.prefix, err)
+		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, %s",
+		p.bucket, p.prefix, err, way)
 }
 
 // refuseFleetEncryptionDowngrade is refuseEncryptionDowngrade for an agent
@@ -1222,12 +1225,14 @@ func noManifestThere(err error) bool {
 }
 
 // newerCacheEntryError is the refusal of a sync whose only record of its
-// dataset, its manifest cache entry, a newer cargoship wrote (#1582).
+// dataset, its manifest cache entry, a newer cargoship wrote (#1582). #1784:
+// the way to start a new dataset on purpose is to remove the entry; a
+// `cargoship sync --force` left the cycles on it.
 func newerCacheEntryError(p syncRunParams, err error) error {
 	return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w. This writer can't read S3, so "+
 		"the entry is its only record of the dataset; a full sync would start a new dataset beside it, so "+
-		"this sync is refused. Run the cargoship that wrote the entry, or run `cargoship sync --force` "+
-		"once for this source and writer to start a new dataset", p.bucket, p.prefix, err)
+		"this sync is refused. Run the cargoship that wrote the entry, or, to start that new dataset on purpose, %s",
+		p.bucket, p.prefix, err, removeCacheEntry(p))
 }
 
 // isAccessDenied reports whether err is S3 refusing the request: what a

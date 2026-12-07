@@ -179,6 +179,26 @@ cargoship sync ./my-data s3://my-bucket/backups/ --dry-run
 🔍 Dry run - no files uploaded
 ```
 
+## Excluding paths
+
+Since v0.52.0, `--exclude PATTERN` leaves out the paths a pattern matches, in the
+scan and in the upload, so an excluded file is never uploaded and never counts as
+a change ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Repeat it for more patterns. The rules
+are those of a `ghostship` watch path's
+[`exclude_patterns`](/enterprise/ghost-ship#exclude-patterns). Each path relative to
+`SOURCE_DIR` is matched with `filepath.Match` syntax. A pattern without a `/`
+matches any single path segment, so `#recycle` leaves out that directory and all
+under it. A pattern with a `/` leaves out that path and all under it. A pattern
+that isn't valid is a usage error (exit `2`).
+
+```bash
+cargoship sync ./my-data s3://my-bucket/backups/ --exclude '#recycle' --exclude '*.tmp'
+```
+
+Pass the same patterns on every sync of a source. A sync without one of them
+uploads the files it left out as new. A sync that adds a pattern stops uploading
+those files, and with `--track-deletes` records them deleted.
+
 ## Tracking deletions
 
 By default, sync is additive: files removed locally stay in the archive so old
@@ -335,7 +355,9 @@ Such a writer can't read S3, so its cache entry is its only record of the
 dataset. If a newer CargoShip wrote that entry, so that it has a newer schema
 or needs a manifest format feature this version doesn't know (after a
 downgrade, say), the sync fails and names the feature or schema. Run the
-CargoShip that wrote the entry, or pass `--force` once to start a new dataset
+CargoShip that wrote the entry. A `sync --force`, which the error named before
+v0.52.0, leaves the writer's cycles on the entry, refused again
+([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)), so remove the entry with the `docker compose exec ghostship rm …` command the error names to start a new dataset
 on purpose. Before v0.51.0 the sync uploaded a full version as a new dataset
 beside the existing one. A corrupt or expired entry still costs one full
 upload.
@@ -591,8 +613,14 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   none, such as one that names no data of its own, is checked against the key the version
   before it records. So is a manifest whose data `sync` can't find. A writer that diffs
   against its manifest cache checks that the version it builds on is still stored as it
-  wrote it: an encrypted manifest replaced by a plaintext one is refused. `cargoship sync
-  --force`, run once for that source and writer, starts a new full version.
+  wrote it: an encrypted manifest replaced by a plaintext one is refused. Since v0.52.0
+  the refusal names the way to start over ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). A
+  writer that read S3 gets the `cargoship sync --force` command line to run in its
+  container once, with the watch path's `exclude_patterns` as `--exclude` and its
+  encryption. A writer on its manifest cache gets the `rm` of its cache entry: its
+  next cycle uploads a full version of a new dataset. Before, the refusal named a bare
+  `cargoship sync --force`, which backed up what the excludes leave out, and after
+  which a writer on its cache was refused again.
 
 ## sync vs. upload --incremental
 
