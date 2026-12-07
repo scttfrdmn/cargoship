@@ -238,8 +238,8 @@ func LoadState(uploadID string) (*UploadState, error) {
 	return &state, nil
 }
 
-// SkippedState is a state file ListStates skipped: one it couldn't load
-// (#1906).
+// SkippedState is a state file ListStates or ListStateSummaries skipped:
+// one it couldn't load (#1906).
 type SkippedState struct {
 	UploadID string
 	Err      error
@@ -310,6 +310,101 @@ func ListStates() ([]*UploadState, []SkippedState, error) {
 	})
 
 	return states, skipped, nil
+}
+
+// StateSummary is what ListStateSummaries decodes of a saved state: where
+// the upload goes, whose cycle it is, and when it was last saved.
+type StateSummary struct {
+	UploadID  string    `json:"upload_id"`
+	StartTime time.Time `json:"start_time"`
+	LastSave  time.Time `json:"last_save_time"`
+	SourceDir string    `json:"source_dir"`
+	Bucket    string    `json:"bucket"`
+	Prefix    string    `json:"prefix"`
+	Completed bool      `json:"completed,omitempty"`
+	// Cycle and WriterID are UploadSettings', empty in a state saved
+	// without them.
+	Cycle    string `json:"-"`
+	WriterID string `json:"-"`
+}
+
+// ListStateSummaries is ListStates of each state's summary, newest first, and
+// the state files it skipped, which it couldn't read, for the caller to
+// report (#1906). It decodes only the summary's fields, so a state's file
+// list, which may hold millions of names, isn't built (#1924 review round 2):
+// a ghostship agent lists the states every cycle, beside a pile saved before
+// v0.52.0. A state removed while it lists them, as by a resume that finished,
+// is neither listed nor skipped.
+func ListStateSummaries() ([]StateSummary, []SkippedState, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read state directory: %w", err)
+	}
+	var out []StateSummary
+	var skipped []SkippedState
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasSuffix(name, StateTempExtension) || !strings.HasSuffix(name, StateFileExtension) {
+			continue
+		}
+		uploadID := strings.TrimSuffix(name, StateFileExtension)
+		s, err := loadStateSummary(stateDir, uploadID)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			skipped = append(skipped, SkippedState{UploadID: uploadID, Err: err})
+		default:
+			out = append(out, s)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StartTime.After(out[j].StartTime) })
+	return out, skipped, nil
+}
+
+// LoadStateSummary is ListStateSummaries of uploadID's state alone: its
+// summary, as saved now. An error wraps os.ErrNotExist when there is none.
+func LoadStateSummary(uploadID string) (StateSummary, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	return loadStateSummary(stateDir, uploadID)
+}
+
+// loadStateSummary is LoadState of uploadID's summary, in stateDir.
+func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
+	path, err := statePath(stateDir, uploadID)
+	if err != nil {
+		return StateSummary{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to read state file: %w", err)
+	}
+	var s struct {
+		StateSummary
+		Settings *struct {
+			Cycle    string `json:"cycle,omitempty"`
+			WriterID string `json:"writer_id,omitempty"`
+		} `json:"settings,omitempty"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return StateSummary{}, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if s.UploadID != uploadID {
+		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
+	}
+	if s.Settings != nil {
+		s.Cycle, s.WriterID = s.Settings.Cycle, s.Settings.WriterID
+	}
+	return s.StateSummary, nil
 }
 
 // DeleteState removes a state file from disk

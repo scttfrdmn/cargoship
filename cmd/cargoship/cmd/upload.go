@@ -568,6 +568,9 @@ Examples:
 					// class and --tier-* settings (completedKept). Its layout
 					// flags write nothing, so they don't matter.
 					if resumeThis {
+						if err := keepResumedState(cmd.ErrOrStderr(), detectedState); err != nil { // #1924 review rounds 3 and 4
+							return err
+						}
 						if cerr := refuseCompletedResume(ctx, s3Client, detectedState); cerr != nil {
 							var done *pipeline.CompletedUploadError
 							if !errors.As(cerr, &done) {

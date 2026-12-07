@@ -78,7 +78,7 @@ func TestRenderFleetTable_ShowsAWarning(t *testing.T) {
 	rows := fleetTableCells(t, out.String())
 	require.Len(t, rows, 2, out.String())
 	assert.Equal(t, "yes", rows[1][6], "a warning doesn't make the writer unhealthy")
-	assert.True(t, strings.HasPrefix(rows[1][8], "warning: can't confirm upload v2"), "LAST ERROR = %q", rows[1][8])
+	assert.True(t, strings.HasPrefix(rows[1][10], "warning: can't confirm upload v2"), "LAST ERROR = %q", rows[1][10])
 }
 
 // TestRecordCycleFailure_TheLatestCyclesWarning pins #1889 item 7: the

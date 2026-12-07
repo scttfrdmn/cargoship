@@ -1122,7 +1122,10 @@ cargoship fleet monitor s3://my-bucket --once         # alert on stale or unheal
 The table shows each writer's host, its instance (`INSTANCE`, the start of the id an agent
 draws each time it starts; `--json` has the whole `instance_id`), the cargoship release it
 runs (`VERSION`), the config version it runs (`CONFIG`, `-` when it has no versioned config),
-age, health, source count and last error. Upgrade any agent whose `VERSION` is behind before
+age, health, source count, the unfinished uploads its failed cycles left (`UNFINISHED`), the
+failed cycles' resume states it holds (`HELD`), and last error. `UNFINISHED` and `HELD` are `-`
+for an agent before v0.52.0, which doesn't report them (see
+[What a failed cycle leaves](#what-a-failed-cycle-leaves)). Upgrade any agent whose `VERSION` is behind before
 you re-sign its config with a newer release. A writer whose last config pull was refused
 (`config_error`) is `HEALTHY NO`, with the refusal as its last error, as `fleet monitor`
 alerts on it ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A source that
@@ -1230,6 +1233,107 @@ cargoship dataset prune s3://my-bucket/writers/lab-nas-1 --dataset-id <id> --kee
 `dataset prune` needs `s3:DeleteObject` — exactly the permission the agent withholds — so it
 belongs to an operator role, not the fleet. (It does not yet support encrypted-manifest
 datasets; those are retained until that lands.)
+
+### What a failed cycle leaves
+
+A cycle that fails after it stores a chunk keeps what it stored, since the agent can't
+delete it. It also keeps its local resume state, and the snapshot of the version it builds
+on, which is a full listing of that version. The agent never resumes a failed cycle: each
+cycle starts from the dataset's newest version. Since v0.52.0 the agent retires those
+states itself ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)):
+
+- **A cycle of the same watch path completes.** The agent removes the resume states and
+  snapshots of the earlier failed cycles. Resuming one would build on a version that is no
+  longer the newest.
+- **Cycles keep failing.** The agent keeps the states of the newest 3 and removes the
+  older ones. At the default 5-minute interval, a failed cycle's state goes about 15
+  minutes later, after 3 newer failures, or at the next cycle that completes.
+- **A state saved in the last 15 minutes is kept** either way. A resume saves the state as
+  it starts, then again as its upload goes, at least every 30 seconds, so an agent that
+  keeps running leaves it alone. The agent reads the save time again just before it
+  removes a state. A resume whose state was removed before it started is refused:
+  `upload` asks "Resume?" before it saves, and the agent may remove the state while the
+  question is open. That is no lock. Two windows remain:
+  - `create upload --resume` without `--upload-id` first lists the destination to find the
+    upload, and only then saves its state.
+  - The save time is the host's wall clock, so a clock that steps forward by more than 15
+    minutes (an NTP correction, or a NAS that boots with a stale clock and then sets it)
+    makes a fresh save look old.
+
+  Stop the agent while you list or resume its states, as below.
+- **A watch path whose cycles no longer run keeps its states.** The agent retires a watch
+  path's states only after that path's own cycles. A state stays held until you remove it
+  with `cargoship resume clean <upload-id>` when its watch path:
+  - was removed from the config, or moved;
+  - can't start a cycle, such as a `follow_root_symlink` link that no longer resolves to
+    its pinned directory.
+
+  That is up to about 3 states a path, the ones the bound left.
+
+`fleet status` counts the states the agent holds under `HELD`, and `--json` has the count
+as `failed_cycle_states`.
+
+To resume a failed cycle, do it before a later cycle of its watch path completes. Stop the
+agent before you list the states, so that none is removed, and no cycle of that watch path
+runs, until you have resumed. From the directory with the bundle's `compose.yaml`:
+
+```bash
+docker compose stop ghostship
+docker compose run --rm ghostship resume list
+docker compose run --rm ghostship resume <upload-id>
+docker compose start ghostship
+```
+
+The image's entrypoint is `cargoship`, so `docker compose run --rm ghostship resume <id>`
+runs `cargoship resume <id>`. It runs with the service's volumes and credentials.
+`resume list` shows the states the agent holds, with each one's upload ID. Restart the
+agent with `start`: the service has `restart: unless-stopped`, so a stopped agent stays
+stopped.
+
+The uploads whose states it removed are **unfinished**. They have no final manifest, and
+their objects stay billed until they are deleted. The heartbeat reports them:
+
+- `fleet status` counts them under `UNFINISHED`.
+- `--json` has `unfinished_upload_count`, and names the newest 100 in
+  `unfinished_uploads`.
+
+Delete each one from the control machine:
+
+```bash
+cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> --dry-run
+cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id>
+```
+
+`delete` finds the objects of an upload with no manifest by listing them. It refuses
+while anything there was written in the last 15 minutes. On a versioned bucket, the delete
+leaves the objects' noncurrent versions, which stay billed until a lifecycle rule expires
+them. Expire noncurrent versions under `writers/` with a `NoncurrentVersionExpiration` rule.
+
+The agent checks the list at its first cycle and once a day after, 25 uploads a check, in
+turn. It lists each with its own credentials, in whatever bucket the upload is in, so an
+upload of a watch path since removed or moved is checked too. It stops reporting an upload
+once nothing is left under its `uploads/<upload-id>/`, or once the upload has a final
+manifest, as after a resume. An upload whose listing fails is kept, and the failure is
+logged at WARN. A cycle's upload is recorded in the list before its state is removed, so an
+agent stopped in between loses neither. A state the agent can't remove, or whose upload it
+can't record, is logged at WARN and kept.
+
+Each writer's list is kept in the `cargoship-state` volume, at
+`~/.cargoship/ghostship/<writer-id>/unfinished-uploads.json`, so a restart keeps it. To drop
+an entry by hand, as for an upload in a bucket the agent can no longer list, stop the
+agent, delete the entry with that `upload_id` from the file's `uploads` array, and start
+the agent again:
+
+```bash
+docker compose stop ghostship
+docker compose run --rm --entrypoint vi ghostship /home/cargoship/.cargoship/ghostship/<writer-id>/unfinished-uploads.json
+docker compose start ghostship
+```
+
+A cycle state saved before v0.52.0 records no cycle, so the agent leaves it alone;
+`cargoship resume clean <upload-id>` removes it. Before v0.52.0 the states piled up until
+someone ran `cargoship resume clean`, and `fleet status` didn't show what the failed cycles
+had left.
 
 ### Lifecycle hygiene (the agent never cleans up)
 

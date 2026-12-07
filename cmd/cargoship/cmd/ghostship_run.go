@@ -631,6 +631,17 @@ Examples:
 			statusBySource := make(map[string]*fleet.SourceStatus, len(sources))
 			firstCycle := true
 			var sweep orphanSnapshotSweep // #1848 item 4
+			// #1907: the uploads of failed cycles whose states the agent
+			// retired, for the heartbeat. One that can't be loaded is
+			// reported, and the agent keeps the list in memory only.
+			unfinished, unfinishedNote, uErr := loadUnfinishedUploads(writerID)
+			if uErr != nil {
+				logger.Warn("unfinished uploads", "err", uErr)
+				unfinished = &unfinishedUploads{writer: writerID}
+			}
+			if unfinishedNote != "" {
+				logger.Warn("unfinished uploads", "note", unfinishedNote)
+			}
 
 			// #1359: what a cycle backs up for watch path p. A symbolic link is
 			// refused unless the config sets follow_root_symlink on it; then the
@@ -709,6 +720,7 @@ Examples:
 				firstCycle = false
 				if sweep.due(time.Now()) {
 					sweepOrphanedSnapshots(logger)
+					recheckUnfinished(ctx, logger, unfinished, s3Client) // #1907
 				}
 
 				// Rebuild the per-source status accumulator for the current sources,
@@ -725,6 +737,7 @@ Examples:
 				statusBySource = next
 
 				var firstErr error
+				var runs []cycleRun // #1907: whose failed cycles' states to retire
 				for _, p := range sources {
 					srcLog := logger.With("source", p.sourcePath,
 						"dest", fmt.Sprintf("s3://%s/%s", p.bucket, p.prefix))
@@ -738,6 +751,7 @@ Examples:
 							srcLog = srcLog.With("directory", run.sourcePath)
 						}
 						res, rerr = runOneSync(ctx, run)
+						runs = append(runs, cycleRun{p: run, completed: rerr == nil})
 					}
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
@@ -791,6 +805,22 @@ Examples:
 					}
 				}
 
+				// #1907: retire the states of failed cycles. #1924 review round
+				// 2: listed once, after every watch path's cycle, and counted
+				// for the heartbeat. #1906: a state file that can't be read is
+				// logged, once a cycle, not printed on stderr.
+				var heldStates *int
+				if states, skipped, lerr := listFailedCycleStates(); lerr != nil {
+					logger.Warn("failed cycle state", "err", lerr)
+				} else {
+					for _, s := range skipped {
+						logger.Warn("a local resume state can't be read, so it is skipped", "upload_id", s.UploadID, "err", s.Err)
+					}
+					retireFailedCycles(ctx, logger, runs, states, unfinished)
+					n := states.held(writerID)
+					heldStates = &n
+				}
+
 				// #615: write one aggregated heartbeat for this writer (best-effort).
 				sts := make([]fleet.SourceStatus, 0, len(sources))
 				for _, p := range sources {
@@ -806,6 +836,10 @@ Examples:
 					UpdatedAt:        time.Now(),
 					Sources:          sts,
 				}
+				// #1907: the uploads of failed cycles whose states it retired,
+				// and the states it holds.
+				ids, count := unfinished.forWriter(writerID)
+				st.UnfinishedUploads, st.UnfinishedUploadCount, st.FailedCycleStates = ids, &count, heldStates
 				if !once { // #1612: --once doesn't cycle, so it has no interval
 					st.ConfigWarning = intervalWarning
 					// For fleet monitor's staleness (StaleThreshold). #1663 review:
