@@ -984,11 +984,18 @@ func (f *createResumeFound) transferMode() string {
 // storage class, shard count and settings, or else started, the encryption
 // its partial manifest records (encryption). When both are there they record
 // the same encryption, since encryption refuses one that doesn't. Without the
-// local state the class and the count aren't known, so --storage-class's is
-// taken, and the pipeline keeps the count the partial manifest records.
+// local state the class isn't known, so --storage-class's is taken. The shard
+// count is the one the partial manifest records, which the pipeline keeps
+// (keepStoredShardCount), so a --shards that names another is refused, as with
+// the state (#1895 review round 2): it was accepted, and ignored.
 func (f *createResumeFound) keptFrom(started *resume.UploadState) *resume.UploadState {
 	if f.local != nil {
 		return f.local
+	}
+	if f.partial != nil && f.partial.ShardCount > 0 {
+		kept := *started
+		kept.ShardCount = f.partial.ShardCount
+		return &kept
 	}
 	return started
 }

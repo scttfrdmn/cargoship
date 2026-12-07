@@ -1642,6 +1642,14 @@ type tierSettings struct {
 // resumeStorageClass refuses, or one saved before the settings were recorded
 // (#1011), which says nothing of them.
 func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool) (tierSettings, error) {
+	return resumeTierSettingsOr(state, tiers, changed, "or use --force-restart to start a new upload")
+}
+
+// resumeTierSettingsOr is resumeTierSettings for a command whose refusals
+// name restart as the way to start a new upload instead (#1895 review round
+// 2, keptOnResume).
+func resumeTierSettingsOr(state *resume.UploadState, tiers tierSettings, changed func(flag string) bool,
+	restart string) (tierSettings, error) {
 	if state.Settings == nil || state.Settings.Tier == nil {
 		return tiers, nil
 	}
@@ -1669,7 +1677,7 @@ func resumeTierSettings(state *resume.UploadState, tiers tierSettings, changed f
 			is = "empty"
 		}
 		return tierSettings{}, fmt.Errorf("%w: upload %s was started %s, and --%s is %s; resume it without --%s%s, "+
-			"or use --force-restart to start a new upload", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep)
+			"%s", ErrUsage, state.UploadID, was, f.flag, is, f.flag, keep, restart)
 	}
 	return started, nil
 }
@@ -1742,10 +1750,11 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 	if k.storageClass, err = resumeStorageClassOr(state, asked.storageClass, asked.changed("storage-class"), asked.autoTier, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.tiers, err = resumeTierSettings(state, asked.tiers, asked.changed); err != nil {
+	if k.tiers, err = resumeTierSettingsOr(state, asked.tiers, asked.changed, restart); err != nil {
 		return resumeKept{}, err
 	}
-	if k.mode, err = resumeTransferMode(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload); err != nil {
+	if k.mode, err = resumeTransferModeOr(state, asked.directUpload, asked.forceDirectUpload, asked.noDirectUpload,
+		restart); err != nil {
 		return resumeKept{}, err
 	}
 	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461

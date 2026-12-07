@@ -17,6 +17,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // recordedByClass returns project's budget ledger records by storage class,
@@ -188,21 +189,35 @@ func TestCreateUploadResume_KeepsTheShardCount(t *testing.T) {
 		})
 	}
 
-	t.Run("another --shards", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		src := interruptedSource(t)
-		const prefix = "create-resume-shards-1887-another"
-		id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
-		e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
-		before := e.keys(t, prefix)
-		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--shards", "4")
-		require.Error(t, err, out)
-		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-		assert.ErrorContains(t, err, id)
-		assert.ErrorContains(t, err, "stores its chunks over 2 shards, and --shards 4 would resume it over 4")
-		assert.ErrorContains(t, err, "resume it without --shards, or run it without --resume to start a new upload")
-		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
-	})
+	// #1895 review round 2, I-B: without the local state too. The partial
+	// manifest records the count, which the pipeline keeps, so another
+	// --shards was accepted, and ignored.
+	for _, withState := range []bool{true, false} {
+		name := "another --shards"
+		if !withState {
+			name += ", no local state"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src := interruptedSource(t)
+			prefix := fmt.Sprintf("create-resume-shards-1887-another-%t", withState)
+			id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+			e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
+			args := []string{src, "--prefix", prefix, "--resume", "--shards", "4"}
+			if !withState {
+				require.NoError(t, resume.DeleteState(id))
+				args = append(args, "--upload-id", id)
+			}
+			before := e.keys(t, prefix)
+			out, err := e.createUpload(t, args...)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, id)
+			assert.ErrorContains(t, err, "stores its chunks over 2 shards, and --shards 4 would resume it over 4")
+			assert.ErrorContains(t, err, "resume it without --shards, or run it without --resume to start a new upload")
+			assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+		})
+	}
 }
 
 // TestCreateUploadResume_AutoTierGatesAndRecordsEachClass pins #1887 for an

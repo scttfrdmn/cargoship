@@ -210,8 +210,10 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   again, and a resume with a larger one wrote a manifest `verify` rejected
   ("invalid shard ID"). Since v0.52.0 a `create upload --resume` with a
   `--shards` that disagrees exits `2` too
-  ([#1887](https://github.com/scttfrdmn/cargoship/issues/1887)). Before, it kept
-  the upload's count and ignored the flag.
+  ([#1887](https://github.com/scttfrdmn/cargoship/issues/1887)), against the
+  count the local resume state records, or, with no state on this host, the
+  one the partial manifest records. Before, it kept the upload's count and
+  ignored the flag.
 - **The version it builds on** (since v0.52.0). An upload started with
   `--incremental` resumes as a version of the upload its `--prev-manifest`
   named, and a full upload resumes as a full one. An `upload --resume` whose
