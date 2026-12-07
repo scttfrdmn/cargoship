@@ -45,7 +45,7 @@ func TestRefuseMixedRoot_AUNCRootInEitherSpelling(t *testing.T) {
 	} {
 		prev := &manifest.Manifest{UploadID: "u1", SourcePath: c.prev,
 			Files: []manifest.FileEntry{{Path: c.file, S3Key: "uploads/u1/files/x.txt"}}}
-		err := refuseMixedRoot(io.Discard, prev, c.here, false)
+		err := refuseMixedRoot(io.Discard, prev, c.here, mixedRootsRuleOf(false), incrementalWay{}) // #1827: a rule and a way
 		if c.mixed {
 			assert.True(t, errors.Is(err, ErrUsage), "%q on %q: %v", c.here, c.prev, err)
 		} else {
