@@ -403,8 +403,10 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		}()
 	}
 
-	// Start all stages
-	if err := p.startStages(ctx, rootPath); err != nil {
+	// Start all stages. #1732 review round 6: the run's record of its SMB
+	// mounts, which the scan and the reads judge identities on, is this run's
+	// alone: a later run (the next ghostship cycle) looks them up again.
+	if err := p.startStages(ctx, rootPath, newSMBMounts()); err != nil {
 		if uploadSpan != nil && p.tracer != nil {
 			tracer := p.tracer.(*tracing.PipelineTracer)
 			tracer.RecordError(uploadSpan, err)
@@ -638,11 +640,14 @@ func buildScannerConfig(cfg *PipelineConfig, rootPath string) *ScannerConfig {
 	}
 }
 
-func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
+// startStages builds and starts the run's stages, which read source files'
+// identities on mounts, the run's record of its SMB mounts.
+func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smbMounts) error {
 	var err error
 
 	// Create scanner stage
 	scannerConfig := buildScannerConfig(p.config, rootPath)
+	scannerConfig.mounts = mounts
 	p.scanner, err = NewScannerStage(scannerConfig, p.chunkChan, p) // Pass pipeline reference for manifest tracking
 	if err != nil {
 		return fmt.Errorf("failed to create scanner: %w", err)
@@ -691,8 +696,9 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 			S3Client:        p.config.S3Client.(S3Uploader),
 			Bucket:          p.config.S3Bucket,
 			Prefix:          p.config.S3Prefix,
-			UploadID:        p.config.UploadID,      // #591: isolate direct objects under uploads/<id>/
-			SourcePath:      p.config.SourcePath,    // #480: keys preserve directory structure
+			UploadID:        p.config.UploadID,   // #591: isolate direct objects under uploads/<id>/
+			SourcePath:      p.config.SourcePath, // #480: keys preserve directory structure
+			mounts:          mounts,
 			FileChecksums:   p.config.FileChecksums, // CSH-SEC-002: per-file SHA-256 in direct mode too
 			Workers:         p.config.DirectUploadWorkers,
 			MaxRetries:      3,
@@ -738,6 +744,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string) error {
 	archiverConfig := &ArchiverConfig{
 		Workers:         p.config.ArchiverWorkers,
 		SourcePath:      p.config.SourcePath, // CSH-SEC-001: confine source reads to the scan root
+		mounts:          mounts,
 		CompressionType: "zstd",
 		BufferSize:      64 * 1024, // 64KB
 		UploadID:        p.config.UploadID,

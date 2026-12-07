@@ -45,7 +45,9 @@ func TestLoadConfig_StorageClassAsTheWritersRead(t *testing.T) {
 // TestReadFileSettings_MagikaKeysAnyCase pins #1651 item 3: the magika
 // section is read through viper, which folds case, so Magika: / Enabled: is
 // applied. The key report matched it exact-case and called it unread. A key
-// viper doesn't read under any case is still reported, as written.
+// viper doesn't read under any case is still reported. Since the #1614 nits
+// follow-up every key is read whatever its case, as viper reads it, so
+// aws.Region is read too, and the unread key is named in lower case.
 func TestReadFileSettings_MagikaKeysAnyCase(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "c.yaml")
 	text := "Magika:\n  Enabled: true\n  Batch_Size: 10\n  TIMEOUT: 5s\n  Typo: 1\n" +
@@ -57,9 +59,12 @@ func TestReadFileSettings_MagikaKeysAnyCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"Magika.Typo", "aws.Region"}
+	want := []string{"magika.typo"}
 	if strings.Join(s.Unread, ",") != strings.Join(want, ",") {
-		t.Errorf("Unread = %v, want %v: viper reads magika keys in any case; aws.region is read exact-case", s.Unread, want)
+		t.Errorf("Unread = %v, want %v: viper reads every key in any case", s.Unread, want)
+	}
+	if s.Region != "eu-west-1" {
+		t.Errorf("Region = %q, want eu-west-1: aws.Region is aws.region", s.Region)
 	}
 }
 

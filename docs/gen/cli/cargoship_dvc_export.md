@@ -9,6 +9,7 @@ cargoship dvc export S3_URL [OUTPUT_DIR] [flags]
 ### Options
 
 ```
+      --allow-mixed-roots   Write .dvc files for a version whose files aren't all under its source root (a chain uploaded from different directories, or one a prune compacted): a file a newer version replaced gets one too, at its whole path
       --force               Replace existing .dvc files (by default they are kept)
   -h, --help                help for export
       --output-dir string   Directory to write .dvc files (default: dvc-files)

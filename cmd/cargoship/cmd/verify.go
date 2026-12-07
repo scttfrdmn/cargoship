@@ -149,6 +149,12 @@ Exit Codes:
 					return fmt.Errorf("failed to resolve incremental version chain: %w", cerr)
 				}
 			}
+			// #1713: and a compacted chain of two roots, one version (#1713 review).
+			eff := m
+			if len(chain) > 1 {
+				eff = manifest.MergeChain(chain)
+			}
+			fmt.Print(mixedRootsOf(chain, eff).warning(uploadID))
 			readChain := manifest.NewReadChain(prefix, chain, srcs)
 			if !deep {
 				// #1581: --deep checks this against every object it reads.

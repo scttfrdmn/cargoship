@@ -403,3 +403,46 @@ func MergeChain(chain []*Manifest) *Manifest {
 
 	return &eff
 }
+
+// ChainRoot is a source root (SourcePath) that versions of a chain record,
+// and those versions' upload IDs, newest first.
+type ChainRoot struct {
+	SourcePath string
+	UploadIDs  []string
+}
+
+// MixedSourceRoots returns the source roots the versions of chain, newest
+// first (ResolveChain), record when they differ: the newest version's root
+// first, then each older one in the order it first appears. It returns nil
+// when they agree (#1713).
+//
+// MergeChain keys files by their whole path and takes the newest version's
+// SourcePath. When the versions were uploaded from different directories (an
+// `upload --incremental --prev-manifest` of a parent from another directory),
+// a file the newer root replaced doesn't replace the older root's copy, and a
+// restore writes the older root's files under their whole path. That keying
+// is shared with sync, whose chains share one root, so it stays. Readers use
+// this to say so instead. A version that records no SourcePath is left out,
+// and roots are compared as OutsideSourceRoot compares paths (cleanSlash):
+// `C:\data\` and `C:\data` are one root on any OS (#1735 review).
+func MixedSourceRoots(chain []*Manifest) []ChainRoot {
+	var roots []ChainRoot
+	at := make(map[string]int)
+	for _, m := range chain {
+		if m == nil || m.SourcePath == "" {
+			continue
+		}
+		k := cleanSlash(windowsSourcePath(m.SourcePath), m.SourcePath)
+		i, ok := at[k]
+		if !ok {
+			i = len(roots)
+			at[k] = i
+			roots = append(roots, ChainRoot{SourcePath: m.SourcePath})
+		}
+		roots[i].UploadIDs = append(roots[i].UploadIDs, m.UploadID)
+	}
+	if len(roots) < 2 {
+		return nil
+	}
+	return roots
+}

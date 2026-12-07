@@ -34,6 +34,16 @@ func OpenInRoot(root *os.Root, name string) (*os.File, error) {
 	})
 }
 
+// OpenWith opens a file with openFlags, the caller's own open, passing it the
+// platform's no-access-time flag to add to its open flags, and calls it again
+// with 0 when the operating system refuses that flag, as Open does. It is for
+// an open Open and OpenInRoot don't make, such as an openat relative to a
+// directory (#1711). openFlags must return the open's error as it is, so a
+// refused flag (EPERM) can be told from any other error.
+func OpenWith(openFlags func(flag int) (*os.File, error)) (*os.File, error) {
+	return open(flag, openFlags)
+}
+
 // open opens with noAtime, the platform's no-access-time flag, and opens
 // again without it when the operating system refuses the flag: Linux returns
 // EPERM for O_NOATIME on a file the process neither owns nor has CAP_FOWNER

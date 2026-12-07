@@ -75,6 +75,22 @@ func TestBaselineStore_LockRefusesWhatIsntARegularFile(t *testing.T) {
 				}
 			}
 		}},
+		// The #1719 follow-up: a hard link is a regular file, and opening it
+		// without following a symbolic link opens it all the same.
+		{"a hard link to a file", func(t *testing.T, lockPath, dir string) func(*testing.T) {
+			target := filepath.Join(dir, "target")
+			if err := os.WriteFile(target, []byte(precious), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(target, lockPath); err != nil {
+				t.Skipf("can't make a hard link here: %v", err)
+			}
+			return func(t *testing.T) {
+				if b, err := os.ReadFile(target); err != nil || string(b) != precious { // #nosec G304 -- the test's own file
+					t.Errorf("the link's other name = %q, %v; want it unchanged", b, err)
+				}
+			}
+		}},
 		{"a directory", func(t *testing.T, lockPath, _ string) func(*testing.T) {
 			if err := os.Mkdir(lockPath, 0o700); err != nil {
 				t.Fatal(err)

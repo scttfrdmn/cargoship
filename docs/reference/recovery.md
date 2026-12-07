@@ -374,7 +374,11 @@ which uploads depend on the one being removed
 ([#919](https://github.com/scttfrdmn/cargoship/issues/919)). Fix the access
 (usually `kms:Decrypt` or `s3:GetObject`) and retry. `delete --allow-unreadable`
 deletes anyway, and any upload that depended on it becomes unrestorable. Prune has
-no override. See [Destructive operations](/reference/commands/destructive).
+no override. Since v0.52.0 prune also reads interrupted uploads' partial manifests
+([#1714](https://github.com/scttfrdmn/cargoship/issues/1714)). If one of those can't
+be read and the upload is abandoned, run the `cargoship delete … --allow-unreadable`
+the refusal names: it deletes every object under that upload's `uploads/<id>/`. Then
+prune again. See [Destructive operations](/reference/commands/destructive).
 
 ### `sync` exits non-zero
 
