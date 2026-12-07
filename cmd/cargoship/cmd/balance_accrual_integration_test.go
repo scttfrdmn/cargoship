@@ -145,6 +145,26 @@ func assertReconciledClean(t *testing.T, msg string) {
 	assert.NotContains(t, out, string(cost.ReconcileSharedClass), msg)
 }
 
+// TestCountRequests_ByTheClassOfTheObject (#1960 review, N2): a client the
+// counter wraps counts a manifest's PUT and GET at STANDARD's tiers, and a
+// chunk's at the data's, from each request's own input.
+func TestCountRequests_ByTheClassOfTheObject(t *testing.T) {
+	e := newUploadEmulator(t)
+	var c requestCounter
+	client := countRequests(e.s3, &c)
+	ctx := context.Background()
+	for _, k := range []string{"p/uploads/u1/manifest.json.gz", "p/uploads/u1/shard-0/chunk-rebalance-5.tar.zst"} {
+		_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k), Body: strings.NewReader("x")})
+		require.NoError(t, err)
+		got, err := client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+		require.NoError(t, err)
+		require.NoError(t, got.Body.Close())
+	}
+	_, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(e.bucket)})
+	require.NoError(t, err)
+	assert.Equal(t, cost.AccrualRequests{Puts: 1, Gets: 1, StandardPuts: 1, StandardGets: 1, Lists: 1}, c.requests())
+}
+
 // TestBalance_RecordsEachRunsCohort: each balance opens an entry for the
 // chunks it wrote, at the balance, with a fresh minimum and its requests and
 // none of the volume quota, and closes the chunks it vacated against the

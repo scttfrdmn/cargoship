@@ -764,16 +764,17 @@ v0.52.0, once the balance's manifest is stored, the ledger records both
 - The new chunks open an entry of their own in the class they are written
   in, a cohort of the upload's data named by the range of their chunk IDs
   (M). It is priced at the current price, its minimum starts at the balance,
-  it books the S3 requests the balance made, and the bytes it read of an
-  infrequent-access class. It adds nothing to the volume quota: the
+  and it books the S3 requests the balance made and the bytes it read of an
+  infrequent-access class. Each request is priced at the tier of the class
+  of the object it touched: the chunks' class, or STANDARD for the
+  manifests it writes and reads. It adds nothing to the volume quota: the
   upload's data is no larger.
 - What S3 confirmed deleted of the vacated chunks closes the entry each was
   in, as a deletion does ([above](#deleting-data-closes-its-entries)), with
   any early deletion, and the warning when that takes or keeps a cost budget
-  over.
-  That is the upload's own entry, an earlier balance's cohort, or, for a
-  version whose manifest a prune compacted, the entry of the pruned version
-  whose chunk it was.
+  over. That is the upload's own entry, an earlier balance's cohort, or, for
+  a version whose manifest a prune compacted, the entry of the pruned
+  version whose chunk it was.
 - An object is in the cohort whose open entry's range holds its chunk ID.
   Every other object is the upload's own. So a later delete, prune or
   reconcile judges each entry by its own objects, after any number of
@@ -788,8 +789,8 @@ entry, and reports them under "Unattributed balance chunks" (`unattributed`
 in `--json`). This errs low. The entry counts them only from the reconcile
 that finds them, and its minimum started before theirs, so an early deletion
 of them can be charged less than S3 charges, or not at all. A balance before
-v0.52.0 also booked nothing for the chunks it vacated. The recording needs the same permissions as a deletion's, and never stops
-the balance.
+v0.52.0 also booked nothing for the chunks it vacated. The recording needs
+the same permissions as a deletion's, and never stops the balance.
 
 ### Reconciling the ledger with S3
 

@@ -48,8 +48,6 @@ type AccrualRebalance struct {
 	UploadID string `json:"upload_id"`
 	// Location is the s3://bucket/prefix it is stored under (UploadLocation).
 	Location string `json:"location"`
-	// By names the writer that balanced it.
-	By string `json:"by,omitempty"`
 	// Chunks is the IDs of the chunks it wrote, which the stored manifest
 	// names: one run's, lowest to highest.
 	Chunks ChunkRange `json:"chunks"`
@@ -69,16 +67,24 @@ type AccrualRebalance struct {
 	Vacated *AccrualDeletion `json:"vacated,omitempty"`
 }
 
-// AccrualRequests counts what a command asked S3 for, as S3 bills it.
+// AccrualRequests counts what a command asked S3 for, as S3 bills it: each
+// request at the tier of the class of the object it touches.
 type AccrualRequests struct {
 	// Puts is its PUT, COPY and POST requests (PutObject, CopyObject, a
-	// multipart upload's), billed at the PUT tier of the class written.
+	// multipart upload's) of the data it wrote, billed at the PUT tier of
+	// the class written.
 	Puts int64 `json:"puts,omitempty"`
 	// Lists is its LIST requests, billed at STANDARD's PUT tier.
 	Lists int64 `json:"lists,omitempty"`
-	// Gets is its GET and HEAD requests, and the others S3 bills at the GET
-	// tier, priced at the class read.
+	// Gets is its GET and HEAD requests of data, and the others S3 bills at
+	// the GET tier, priced at the class read.
 	Gets int64 `json:"gets,omitempty"`
+	// StandardPuts and StandardGets are its PUT and GET-tier requests of
+	// objects stored in STANDARD whatever the data's class: an upload's
+	// manifests, which a balance writes, reads back, and reads of every
+	// version under the prefix. They are billed at STANDARD's tiers.
+	StandardPuts int64 `json:"standard_puts,omitempty"`
+	StandardGets int64 `json:"standard_gets,omitempty"`
 	// RetrievedBytes is what it read of objects in the class, which an
 	// infrequent-access class bills by the GB.
 	RetrievedBytes int64 `json:"retrieved_bytes,omitempty"`
@@ -136,7 +142,8 @@ func (r AccrualRebalance) validate() (string, string, error) {
 		return "", "", fmt.Errorf("record the balance of upload %q: new chunks of %d bytes in %d objects", r.UploadID, r.Bytes, r.Objects)
 	case r.Objects > r.Chunks.To-r.Chunks.From+1:
 		return "", "", fmt.Errorf("record the balance of upload %q: %d new chunks, more than its range %s holds", r.UploadID, r.Objects, r.Chunks)
-	case r.Requests.Puts < 0 || r.Requests.Lists < 0 || r.Requests.Gets < 0 || r.Requests.RetrievedBytes < 0:
+	case r.Requests.Puts < 0 || r.Requests.Lists < 0 || r.Requests.Gets < 0 || r.Requests.RetrievedBytes < 0 ||
+		r.Requests.StandardPuts < 0 || r.Requests.StandardGets < 0:
 		return "", "", fmt.Errorf("record the balance of upload %q: a negative request count", r.UploadID)
 	}
 	if v := r.Vacated; v != nil {
@@ -281,15 +288,18 @@ func openRebalanced(l *AccrualLedger, r AccrualRebalance, id, loc, class string,
 	return "", nil
 }
 
-// requestsOf is what reqs cost for an entry like e: its PUTs and GETs at
-// e's class's request prices, its LISTs at STANDARD's PUT price, and what it
-// read at e's class's retrieval price, the table's, under the contract.
+// requestsOf is what reqs cost for an entry like e: its PUTs and GETs of
+// data at e's class's request prices, those of STANDARD objects (its
+// manifests) and its LISTs at STANDARD's, and what it read at e's class's
+// retrieval price, the table's, under the contract.
 func (p accrualPricer) requestsOf(e *AccrualEntry, reqs AccrualRequests) pricelist.Amount {
 	priced := config.StorageClass(cmp.Or(e.RecordedClass, string(e.Class)))
 	std := config.StorageClassStandard
 	return p.contract.Rate(priced, pricingfallback.ComponentRequests, "PUT", pricingfallback.PutRequestPrice(e.Class)).Cost(float64(reqs.Puts) / 1000).
 		Plus(p.contract.Rate(std, pricingfallback.ComponentRequests, "LIST", pricingfallback.PutRequestPrice(std)).Cost(float64(reqs.Lists) / 1000)).
 		Plus(p.contract.Rate(priced, pricingfallback.ComponentRequests, "GET", pricingfallback.GetRequestPrice(e.Class)).Cost(float64(reqs.Gets) / 1000)).
+		Plus(p.contract.Rate(std, pricingfallback.ComponentRequests, "PUT", pricingfallback.PutRequestPrice(std)).Cost(float64(reqs.StandardPuts) / 1000)).
+		Plus(p.contract.Rate(std, pricingfallback.ComponentRequests, "GET", pricingfallback.GetRequestPrice(std)).Cost(float64(reqs.StandardGets) / 1000)).
 		Plus(p.contract.Rate(priced, pricingfallback.ComponentRetrieval, "", pricingfallback.RetrievalPricePerGB(e.Class, "")).Cost(float64(reqs.RetrievedBytes) / (1 << 30)))
 }
 

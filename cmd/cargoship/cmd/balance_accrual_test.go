@@ -3,6 +3,8 @@ package cmd
 import (
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -11,15 +13,52 @@ import (
 
 // TestRequestCounter_CountsAsS3Bills: a balance's requests are booked at the
 // tier S3 bills each at (#1473): a DELETE and an abort are free, a LIST is
-// apart from the PUTs, and the rest are GETs.
+// apart from the PUTs, and the rest are GETs. Those of a manifest, a partial
+// manifest or a compaction backup, which are STANDARD whatever the data's
+// class, are apart from the data's (#1960 review, N2).
 func TestRequestCounter_CountsAsS3Bills(t *testing.T) {
+	const chunk = "p/uploads/u1/shard-1/chunk-rebalance-5.tar.zst"
 	var c requestCounter
 	for _, op := range []string{"PutObject", "CopyObject", "UploadPart", "CreateMultipartUpload", "CompleteMultipartUpload",
 		"ListObjectsV2", "ListObjectsV2", "GetObject", "HeadObject", "GetObject", "DeleteObject", "DeleteObjects", "AbortMultipartUpload"} {
-		c.count(op)
+		c.count(op, chunk)
 	}
 	assert.Equal(t, cost.AccrualRequests{Puts: 5, Lists: 2, Gets: 3}, c.requests())
 	assert.Equal(t, cost.AccrualRequests{}, (*requestCounter)(nil).requests())
+
+	var m requestCounter
+	for _, r := range []struct{ op, key string }{
+		{"PutObject", "p/uploads/u1/manifest.json.gz"},
+		{"GetObject", "p/uploads/u1/manifest.json.gz"},
+		{"GetObject", "p/uploads/u0/manifest.encrypted.json.gz"},
+		{"HeadObject", "p/uploads/u1/manifest.partial.json.gz"},
+		{"CopyObject", "p/uploads/u1/manifest.json.gz" + preCompactBackupSuffix},
+		{"GetObject", chunk},
+		{"GetObject", ""},
+	} {
+		m.count(r.op, r.key)
+	}
+	assert.Equal(t, cost.AccrualRequests{StandardPuts: 2, StandardGets: 3, Gets: 2}, m.requests(),
+		"a manifest's at STANDARD's tiers; a chunk's, or one naming no key, at the data's")
+}
+
+// TestObjectKeyOf: the key a request names, from its input, or "" for none.
+func TestObjectKeyOf(t *testing.T) {
+	k := aws.String("p/uploads/u1/manifest.json.gz")
+	for name, in := range map[string]any{
+		"get":      &s3.GetObjectInput{Key: k},
+		"head":     &s3.HeadObjectInput{Key: k},
+		"put":      &s3.PutObjectInput{Key: k},
+		"copy":     &s3.CopyObjectInput{Key: k},
+		"create":   &s3.CreateMultipartUploadInput{Key: k},
+		"part":     &s3.UploadPartInput{Key: k},
+		"complete": &s3.CompleteMultipartUploadInput{Key: k},
+	} {
+		assert.Equal(t, *k, objectKeyOf(in), name)
+	}
+	assert.Empty(t, objectKeyOf(&s3.ListObjectsV2Input{Bucket: aws.String("b")}))
+	assert.Empty(t, objectKeyOf(&s3.GetObjectInput{}))
+	assert.Empty(t, objectKeyOf(nil))
 }
 
 // TestRebalanceOf: a balance's new chunks are recorded with the range of the

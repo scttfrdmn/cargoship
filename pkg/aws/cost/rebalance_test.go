@@ -97,7 +97,7 @@ func deletionFrom(upload string, reason CloseReason, before, after objects) (Acc
 }
 
 // testRequests is a balance's requests in the tests.
-var testRequests = AccrualRequests{Puts: 2, Lists: 3, Gets: 4, RetrievedBytes: 2000}
+var testRequests = AccrualRequests{Puts: 2, Lists: 3, Gets: 4, StandardPuts: 5, StandardGets: 6, RetrievedBytes: 2000}
 
 // balanceRun is one `balance --execute`: at at, it writes chunks from ID from
 // of sizes, and deletes the keys vacate.
@@ -124,7 +124,7 @@ func rebalanceOf(t *testing.T, w objects, run balanceRun) (AccrualRebalance, obj
 		delete(after, k)
 	}
 	r := AccrualRebalance{
-		UploadID: "up-a", Location: testLocation, By: "host-1",
+		UploadID: "up-a", Location: testLocation,
 		Chunks: ChunkRange{From: run.from, To: run.from + int64(len(run.sizes)) - 1},
 		Class:  string(ia), Bytes: bytes, Objects: int64(len(run.sizes)), Region: "us-east-1", Requests: testRequests,
 	}
@@ -229,9 +229,13 @@ func TestPlanRebalance_OpensACohortAndClosesWhatItVacated(t *testing.T) {
 	assert.Equal(t, at, e.Start, "a fresh minimum, from the balance")
 	assert.Equal(t, 30, e.MinDays)
 	assert.Equal(t, tableRate(ia, 1).List, e.Rate.List, "the current price")
-	want := pricingfallback.PutRequestPrice(ia)*2/1000 + pricingfallback.PutRequestPrice(config.StorageClassStandard)*3/1000 +
-		pricingfallback.GetRequestPrice(ia)*4/1000 + pricingfallback.RetrievalPricePerGB(ia, "")*2000/float64(gib)
-	assert.InDelta(t, want, e.OneTime.ListCost, 1e-15, "the balance's requests, booked on its entry")
+	std := config.StorageClassStandard
+	want := pricingfallback.PutRequestPrice(ia)*2/1000 + pricingfallback.PutRequestPrice(std)*3/1000 +
+		pricingfallback.GetRequestPrice(ia)*4/1000 + pricingfallback.RetrievalPricePerGB(ia, "")*2000/float64(gib) +
+		pricingfallback.PutRequestPrice(std)*5/1000 + pricingfallback.GetRequestPrice(std)*6/1000
+	require.NotEqual(t, pricingfallback.PutRequestPrice(ia), pricingfallback.PutRequestPrice(std), "the test tells the tiers apart")
+	require.NotEqual(t, pricingfallback.GetRequestPrice(ia), pricingfallback.GetRequestPrice(std), "the test tells the tiers apart")
+	assert.InDelta(t, want, e.OneTime.ListCost, 1e-15, "the balance's requests, booked on its entry, its manifests' at STANDARD's tiers")
 	assert.Positive(t, e.OneTime.ListCost)
 
 	require.NotNil(t, rep.Vacated)
@@ -477,6 +481,28 @@ func TestPlanRebalance_OpensNothingItCantPlace(t *testing.T) {
 			assert.NotEmpty(t, rep.NotOpened)
 			assert.Len(t, l.Entries, len(entries))
 		})
+	}
+}
+
+// TestAccrualRebalance_ValidateRefusesNegativeRequests: a balance with any
+// request count below zero, its STANDARD ones included, isn't recorded.
+func TestAccrualRebalance_ValidateRefusesNegativeRequests(t *testing.T) {
+	_, w := primaryOf()
+	r, _ := rebalanceOf(t, w, balanceRun{at: recordedAt.AddDate(0, 0, 10), from: 500, sizes: []int64{600, 400}})
+	_, _, err := r.validate()
+	require.NoError(t, err)
+	for name, set := range map[string]func(*AccrualRequests){
+		"puts":           func(q *AccrualRequests) { q.Puts = -1 },
+		"lists":          func(q *AccrualRequests) { q.Lists = -1 },
+		"gets":           func(q *AccrualRequests) { q.Gets = -1 },
+		"standard puts":  func(q *AccrualRequests) { q.StandardPuts = -1 },
+		"standard gets":  func(q *AccrualRequests) { q.StandardGets = -1 },
+		"retrieved size": func(q *AccrualRequests) { q.RetrievedBytes = -1 },
+	} {
+		bad := r
+		set(&bad.Requests)
+		_, _, err := bad.validate()
+		assert.ErrorContains(t, err, "a negative request count", name)
 	}
 }
 

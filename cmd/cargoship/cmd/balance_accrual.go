@@ -16,9 +16,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"path"
 	"slices"
 	"sync"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go/middleware"
@@ -28,7 +30,8 @@ import (
 )
 
 // requestCounter counts the S3 requests a client sends, by the tier S3
-// bills each at.
+// bills each at, and the class of the object each touches: an upload's
+// manifests are STANDARD whatever its data's class.
 type requestCounter struct {
 	mu   sync.Mutex
 	reqs cost.AccrualRequests
@@ -47,27 +50,85 @@ func countRequests(client *s3.Client, c *requestCounter) *s3.Client {
 func (c *requestCounter) register(stack *middleware.Stack) error {
 	return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("CargoShipCountRequests",
 		func(ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
-			c.count(awsmiddleware.GetOperationName(ctx))
+			c.count(awsmiddleware.GetOperationName(ctx), objectKeyOf(in.Parameters))
 			return next.HandleInitialize(ctx, in)
 		}), middleware.After)
 }
 
-// count counts one request of op, as S3 bills it: DELETE and an abort are
-// free, a LIST is at the PUT tier of STANDARD, a PUT, COPY or POST at the PUT
-// tier of the class written, and the rest (GET, HEAD) at the GET tier.
-func (c *requestCounter) count(op string) {
+// count counts one request of op of the object at key ("" for none), as S3
+// bills it: DELETE and an abort are free, a LIST is at the PUT tier of
+// STANDARD, a PUT, COPY or POST at the PUT tier of the class written, and
+// the rest (GET, HEAD) at the GET tier of the class read. A manifest's is at
+// STANDARD's (StandardPuts, StandardGets); any other object's, the data's.
+func (c *requestCounter) count(op, key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	standard := storedInStandard(key)
 	switch op {
 	case "DeleteObject", "DeleteObjects", "AbortMultipartUpload":
 	case "ListObjectsV2", "ListObjects", "ListObjectVersions", "ListMultipartUploads", "ListParts":
 		c.reqs.Lists++
 	case "PutObject", "CopyObject", "CreateMultipartUpload", "UploadPart", "UploadPartCopy",
 		"CompleteMultipartUpload", "PutObjectTagging", "PutObjectAcl", "RestoreObject":
-		c.reqs.Puts++
+		if standard {
+			c.reqs.StandardPuts++
+		} else {
+			c.reqs.Puts++
+		}
 	default:
-		c.reqs.Gets++
+		if standard {
+			c.reqs.StandardGets++
+		} else {
+			c.reqs.Gets++
+		}
 	}
+}
+
+// objectKeyOf is the object key a request's input names, or "" for one that
+// names none (a LIST, a DeleteObjects) or an input it doesn't know, whose
+// request is then counted at the data's class, which errs high.
+func objectKeyOf(params any) string {
+	var key *string
+	switch in := params.(type) {
+	case *s3.GetObjectInput:
+		key = in.Key
+	case *s3.HeadObjectInput:
+		key = in.Key
+	case *s3.GetObjectAttributesInput:
+		key = in.Key
+	case *s3.GetObjectTaggingInput:
+		key = in.Key
+	case *s3.PutObjectInput:
+		key = in.Key
+	case *s3.CopyObjectInput:
+		key = in.Key
+	case *s3.CreateMultipartUploadInput:
+		key = in.Key
+	case *s3.UploadPartInput:
+		key = in.Key
+	case *s3.UploadPartCopyInput:
+		key = in.Key
+	case *s3.CompleteMultipartUploadInput:
+		key = in.Key
+	case *s3.PutObjectTaggingInput:
+		key = in.Key
+	case *s3.PutObjectAclInput:
+		key = in.Key
+	case *s3.RestoreObjectInput:
+		key = in.Key
+	}
+	return aws.ToString(key)
+}
+
+// storedInStandard reports whether key is an object an upload stores in
+// STANDARD whatever its data's class: a manifest, a partial manifest or a
+// compaction backup, its control objects.
+func storedInStandard(key string) bool {
+	if key == "" {
+		return false
+	}
+	name := path.Base(key)
+	return isFinalManifestName(name) || isUploadControlObject(name)
 }
 
 // requests is what c has counted; nil counts nothing.
