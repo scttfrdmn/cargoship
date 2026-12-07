@@ -475,7 +475,8 @@ Examples:
 				}
 			}
 			if !forceRestart {
-				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				detectedState, skipped, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				warnSkippedStates(cmd.ErrOrStderr(), skipped) // #1906
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if detectedState != nil && !detectedState.IsComplete() {
@@ -3201,9 +3202,11 @@ func (f encryptionFlags) keySource() string {
 }
 
 // interruptedUploadOf reports whether an interrupted upload of source to
-// bucket and prefix has a saved state, which a run can resume.
+// bucket and prefix has a saved state, which a run can resume. A state file
+// that can't be read isn't reported here: the run's own check for an
+// interrupted upload, later, reports it, so it is warned of once (#1906).
 func interruptedUploadOf(source, bucket, prefix string) bool {
-	st, err := resume.DetectInterruptedUpload(source, bucket, prefix)
+	st, _, err := resume.DetectInterruptedUpload(source, bucket, prefix)
 	return err == nil && st != nil && !st.IsComplete()
 }
 

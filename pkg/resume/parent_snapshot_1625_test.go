@@ -43,7 +43,7 @@ func TestParentSnapshot(t *testing.T) {
 	}
 
 	require.NoError(t, SaveState(&UploadState{UploadID: id, StartTime: time.Now(), SourceDir: t.TempDir(), Bucket: "b", Prefix: "p"}))
-	states, err := ListStates()
+	states, _, err := ListStates()
 	require.NoError(t, err)
 	seen := 0
 	for _, s := range states {

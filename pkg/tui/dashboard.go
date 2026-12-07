@@ -301,8 +301,11 @@ func (d *Dashboard) fetch() tea.Cmd {
 	ctx, cp, inv, fl := d.ctx, d.cost, d.inv, d.fleet
 	return func() tea.Msg {
 		msg := dataMsg{}
-		// In-progress / resumable uploads (local, no AWS calls).
-		if states, err := resume.ListStates(); err == nil {
+		// In-progress / resumable uploads (local, no AWS calls). A state file
+		// that can't be read isn't shown; `cargoship resume list` names it.
+		// #1906: ListStates printed it on stderr, over the screen this draws,
+		// on every refresh.
+		if states, _, err := resume.ListStates(); err == nil {
 			msg.uploads = states
 		} else {
 			msg.err = err

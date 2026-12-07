@@ -70,7 +70,7 @@ func (e *uploadEmulator) interruptedUploadCmd(t *testing.T, src, prefix string, 
 		done <- result{out, err}
 	}()
 	saved := func() bool {
-		states, err := resume.ListStates()
+		states, _, err := resume.ListStates()
 		if err != nil {
 			return false
 		}
