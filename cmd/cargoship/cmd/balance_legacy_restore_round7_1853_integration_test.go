@@ -3,11 +3,14 @@
 package cmd
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -80,4 +83,62 @@ func TestBalance_TwoBalancesOfALegacyUploadKeepTheSecondsManifest(t *testing.T) 
 	assert.ErrorIs(t, err, manifest.ErrManifestChanged)
 	assert.Contains(t, out, "left the")
 	assert.Contains(t, err.Error(), "so that command's manifest is kept, not this run's")
+	// #1858 review round 8's nit 2: nothing names the chunks B vacated now,
+	// so the warning says they are billed, lists them, and says when they
+	// can go.
+	assert.Contains(t, out, "No manifest of this upload names them now that its pre-#1012 copy is removed")
+	assert.NotContains(t, out, "may still name them")
+	assert.Contains(t, out, "\n  s3://"+e.bucket+"/")
+}
+
+// TestBalance_AManifestDeletedDuringTheLegacyRemovalIsSaidToBe pins the
+// #1858 review round 8's nit 1. Another command, such as delete, removed the
+// upload's manifest while balance removed its pre-#1012 copy: the restore's
+// If-Match found nothing there (404), and the error said another command had
+// stored a manifest, which is kept.
+func TestBalance_AManifestDeletedDuringTheLegacyRemovalIsSaidToBe(t *testing.T) {
+	e := newUploadEmulator(t)
+	balanceSettings(t)
+	const prefix = "legacy-balance-deleted"
+	_, ids, _ := legacyChain(t, e, prefix, 2)
+	kept := ids[1]
+	current := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
+	var deleted atomic.Bool
+	var derr error
+	hold := &hookTransport{after: func(r *http.Request, _ *http.Response) {
+		if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/uploads/"+kept+"/"+manifest.ManifestFileNameGZ) &&
+			deleted.CompareAndSwap(false, true) {
+			_, derr = e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{
+				Bucket: aws.String(e.bucket), Key: aws.String(current)})
+		}
+	}}
+
+	out, err := e.balanceVia(prefix, kept, hold)
+	require.True(t, deleted.Load(), "balance deleted the legacy manifest: %v\n%s", err, out)
+	require.NoError(t, derr)
+	require.Error(t, err, out)
+	assert.ErrorIs(t, err, manifest.ErrManifestChanged)
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+current+", was deleted while this run removed its pre-#1012 copy")
+	assert.NotContains(t, err.Error(), "stored a manifest of")
+	assert.Contains(t, out, "No manifest of this upload names them now")
+}
+
+// TestBalance_ALegacyUploadBalancesAlone: with nothing beside it, a balance of
+// an upload a release before v0.44.0 stored at "<prefix>//uploads/" removes the
+// legacy manifest, and its own manifest stands and restores (#1171). The
+// store folds the two keys' bodies, so the removal takes the manifest too,
+// and the restore stores it again: on condition that it is the one this run
+// stored (#1858 review round 7), not the one it read, which it replaced.
+func TestBalance_ALegacyUploadBalancesAlone(t *testing.T) {
+	e := newUploadEmulator(t)
+	balanceSettings(t)
+	const prefix = "legacy-balance-alone"
+	want, ids, _ := legacyChain(t, e, prefix, 2)
+	kept := ids[1]
+
+	out, err := e.balanceVia(prefix, kept, &hookTransport{})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Removed the pre-#1012 manifest")
+	e.requireChunksStored(t, prefix, kept)
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }

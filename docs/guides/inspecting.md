@@ -209,6 +209,9 @@ what is there then can't be told. A balance does the same with its own
 manifest: it stores it again after removing the legacy original only while
 it is still there, so of two balances of one such upload, the second's
 manifest stands, and the first keeps the chunks it vacated and exits `1`.
+Nothing names those chunks then, so it lists them, to delete once `verify
+--deep` passes on the upload; it says so too when another command, such as
+delete, removed the manifest meanwhile.
 Before v0.52.0 the legacy original stayed, with the backup beside it.
 Readers read the compacted manifest, which they look for first, and prune reads
 a backup beside either key.

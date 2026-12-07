@@ -66,11 +66,13 @@ Goodbye.
 `Hash` is the file's MD5. Paths in the shell are relative to the uploaded
 directory: each is the path `restore` writes the file at. That includes an
 archive written on Windows before v0.45.0, whose manifest records `\`-separated
-paths. Since v0.52.0 the shell shows such an archive as its directory tree, as
-`restore` does. Before that, on macOS and Linux it showed flat names holding the
-whole Windows path, `cat` and `head` couldn't open them, and `get` reported the
-wrong location. Like `restore`, `get` refuses to replace an existing file unless
-you pass `-f`.
+paths. Since v0.52.0 the shell and `restore` show such an archive as its
+directory tree, whatever root it records: absolute (`C:\data`), UNC, or
+relative (`.\data`, `data`, `.`, or none). Before that, on macOS and Linux the
+shell showed flat names holding the whole Windows path, `cat` and `head`
+couldn't open them, and `get` reported the wrong location. `restore` wrote a
+relative root's files as flat names too. Like `restore`, `get` refuses to
+replace an existing file unless you pass `-f`.
 
 Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's region) and `--cache-gb` to size the LRU
 chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the

@@ -334,7 +334,39 @@ way past is a new full version, such as `cannot read the previous backup state`,
 the `docker compose exec ghostship cargoship sync --force …` command to run, with each
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
-which backed up the excluded files.
+which backed up the excluded files. If you ran that bare sync, its full version holds
+the files the patterns keep out, and the command now named leaves them out. When they
+are most of the dataset, the deletion guard refuses that full version (`refusing to
+upload a full version of … without N of the M files … (upload …; P%, over the 50%
+cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
+little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
+refuses a run whose source is missing more than that, which `--max-delete-percent 100`
+would let through, since 100 turns the check off.
+
+A manifest under the writer's prefix that can't be read is the exception: since v0.52.0
+the `cannot read the previous backup state` refusal for it names no full version
+([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)). Every cycle lists the
+manifests there and is refused while one can't be read, since it may be the newest
+version, so the full version went through and the next cycle failed the same way. Make
+the manifest readable. A manifest a newer cargoship wrote (`this archive needs a newer
+cargoship`) isn't damaged: run that cargoship, or a later one, and don't remove it. A
+damaged one that can't be repaired can be removed by hand, which gives up its version
+and every later version that builds on it, since none of them restores without it; the
+refusal names those versions. The next cycle is then refused on their broken chain, and
+names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+the rest of an upload's objects, and refuses one that a later version builds on, so
+delete the versions given up first, in the order the refusal names them (the furthest
+down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
+While another manifest under the prefix can't be read, whether it, or a version whose
+chain runs through it, builds on the one removed is unknown, so the refusal names those
+as what the removal may also give up, and delete refuses on the same grounds. Pass
+`--allow-unreadable` only once you know none of them builds on the upload. A newer
+cargoship reads its own manifests, so when one of them sits beside a damaged one, run it
+first: it names every version the removal gives up, or, beside a second damaged one,
+more of them, and those it may also give up. If delete names other uploads that use the upload's objects (a compacted version or
+a copy that names them, or an interrupted upload), leave those objects in place rather
+than pass `--allow-dependents`.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
@@ -351,7 +383,15 @@ before v0.52.0, and since then only when the entry
 with a change also uploads one when the version it would build on records a relative root, as
 an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
 deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
-goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
+goes ahead. Since v0.52.0 such a full version records the version it continues
+([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)): the one its cache entry
+names, the writer's own last version, or, when the cycle read its versions from S3, the
+version it replaces when that is the dataset's only head. So where two agents share a
+writer id, a delete one agent recorded after it doesn't excuse a copy on the other agent's
+fork. An entry an older CargoShip wrote names no version, and a forked dataset has more
+than one head: the full version then records none, and continues nothing, so a delete
+recorded after it excuses no copy before it. See
+[Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):
@@ -453,8 +493,21 @@ A writer that diffs against its manifest cache uploads a full version when the v
 entry names was deleted, and when an expired entry can't be
 [re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 any writer uploads
 one, at its next change, when the version it would build on records another root than its own
-([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). That one is checked as a version
-built on the old one would have been, and against the count as well. A full version builds on
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)), or is of a chain whose older
+versions already record another root, as an `upload --incremental --prev-manifest` of another
+directory recorded before v0.52.0
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
+either. The one in place of a version of another root is checked as a version built on it would
+have been, and against the count as well. The one in place of a chain of two roots is checked
+against the count, not as a version built on the chain would have been. With no count to
+check against (no manifest cache, a fresh one, or a record that can't be used), it is checked
+as `cargoship sync` checks it, against the dataset's files of its own root. Either way the cycle
+diffs against the files of its own root, so `track_deletes` doesn't record the other root's
+files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
+With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
+since a full version of no files records nothing.
+A writer that reads its manifests numbers either after every version of the dataset stored. A
+full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
@@ -514,7 +567,9 @@ path's `max_delete_percent` (`100` turns the check off) and re-sign the config. 
 count recorded, as for the first full version after upgrading from a release before v0.52.0
 when the entry expires before any cycle records one, or with a record that can't be read
 (which the heartbeat warns about, and the next cycle replaces), the full version is checked
-only for an empty source. A link at the record's path is never followed.
+only for an empty source, unless it replaces a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count). A link at the
+record's path is never followed.
 
 ## Provisioning a writer (`init`)
 
@@ -956,7 +1011,12 @@ s3_config:
   dataset mixes the two modes, and from then on `dataset prune` refuses the dataset.
   Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
   cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
-  `warning`, as does a failed cycle whose manifest may still be stored.
+  `warning`, as does a failed cycle whose manifest may still be stored. Turned on for
+  a dataset whose versions are packed into chunks, for a cycle that records only
+  deletions, or for a cycle whose version is a full version that continues the dataset
+  (as after an expired manifest cache entry that couldn't be re-validated), it mixes no
+  modes, but `dataset prune` refuses the dataset from then on all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
+  that cycle warns of it the same way.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
@@ -1018,7 +1078,10 @@ version its next cycle builds on. A cycle that worked around a problem without f
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
 stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
 uploaded a full version, or the agent couldn't list its own prefix to check
-([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). Given a prefix below the bucket root,
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). The `warning` is the latest
+cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
+the transfer-mode warning of a version it may have stored
+([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)). Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and

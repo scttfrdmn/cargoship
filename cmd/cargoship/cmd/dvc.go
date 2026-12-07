@@ -142,10 +142,11 @@ func newDVCStatusCmd() *cobra.Command {
 			}
 			results := make([]fileStatus, 0, len(files))
 
+			localCopy := manifest.DVCLocalPathFunc(m, absLocal)
 			for _, fe := range files {
 				// #984: by the path relative to the upload's source, as dvc
 				// export lays out its .dvc files.
-				localFile, err := manifest.DVCLocalPath(m.SourcePath, absLocal, fe.Path)
+				localFile, err := localCopy(fe.Path)
 				if err != nil {
 					return fmt.Errorf("dvc status: %w", err)
 				}

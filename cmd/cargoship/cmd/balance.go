@@ -383,11 +383,25 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	}
 	if lerr != nil {
 		_, _ = fmt.Fprintf(errOut, "Warning: %v\n", lerr)
-		if len(result.ObsoleteChunkKeys) > 0 {
+		// #1858 review round 8: once the pre-#1012 copy is removed, nothing
+		// of this upload names the vacated chunks: neither the manifest this
+		// run stored nor one another command stored over it. Before, it is
+		// the copy that still may.
+		if len(result.ObsoleteChunkKeys) > 0 && len(legacy) == 0 {
 			_, _ = fmt.Fprintf(errOut, "Warning: left the %d vacated chunk(s) in place: an older manifest of this upload may still name them\n",
 				len(result.ObsoleteChunkKeys))
+		} else if len(result.ObsoleteChunkKeys) > 0 {
+			orphanedVacatedChunks(ctx, errOut, s3Client, kmsClient, bucket, prefix, uploadID,
+				strings.TrimSuffix(current, "/"+manifest.ManifestFileNameGZ), result.ObsoleteChunkKeys)
 		}
-		if errors.Is(lerr, manifest.ErrManifestChanged) {
+		switch {
+		case errors.Is(lerr, manifest.ErrManifestChanged) && manifest.IsNotFound(lerr):
+			// #1858 review round 8: the If-Match of the restore found no
+			// manifest there, so the upload was deleted meanwhile.
+			return fmt.Errorf("rebalanced, but the manifest of %s, s3://%s/%s, was deleted while this run removed its "+
+				"pre-#1012 copy: another command, such as delete, removed the upload meanwhile, so this run's manifest "+
+				"isn't stored again, and the chunks this run vacated are left in place: %w", m.UploadID, bucket, current, lerr)
+		case errors.Is(lerr, manifest.ErrManifestChanged):
 			return fmt.Errorf("rebalanced, but another command, such as another balance, stored a manifest of %s while "+
 				"this run removed its pre-#1012 copy, so that command's manifest is kept, not this run's, and the "+
 				"chunks this run vacated are left in place: %w", m.UploadID, lerr)
@@ -427,6 +441,37 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	p("✅ Rebalancing complete!\n")
 	return nil
+}
+
+// orphanedVacatedChunks warns that the chunks a rebalance of upload uploadID
+// at bucket and prefix vacated, keys, are left in place though no manifest of
+// the upload names them now (#1858 review round 8). The pre-#1012 copy of its
+// manifest, which named them, is removed, and storing the manifest again
+// failed: what is stored now, if anything, is another command's manifest,
+// built from one that didn't name them either. They are billed until deleted,
+// so the warning lists those that are stored and no other upload names
+// (vacatedChunksToDelete), and says when they can be deleted: once the
+// upload's manifest, at upload, is settled. It reads on
+// pipeline.SettleContext, as the balance is failing.
+func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client,
+	bucket, prefix, uploadID, upload string, keys []string) {
+	sctx, cancel := pipeline.SettleContext(ctx)
+	defer cancel()
+	all, unreadable, lerr := listUploadManifestsChecked(sctx, s3Client, kmsClient, bucket, prefix)
+	deletable, warning := vacatedChunksToDelete(keys, all, unreadable, lerr, uploadID, prefix)
+	if warning != "" {
+		_, _ = fmt.Fprintf(w, "Warning: %s\n", warning)
+	}
+	if present, _, perr := existingObjects(sctx, s3Client, bucket, prefix, deletable, nil); perr == nil {
+		deletable = present.only(deletable)
+	}
+	_, _ = fmt.Fprintf(w, "Warning: left the %d vacated chunk(s) in place. No manifest of this upload names them now "+
+		"that its pre-#1012 copy is removed, so they are billed until deleted. Once the upload's manifest is settled "+
+		"(`cargoship verify s3://%s/%s --deep` passes), delete these %d, which no other upload names either:\n",
+		len(keys), bucket, upload, len(deletable))
+	for _, key := range deletable {
+		_, _ = fmt.Fprintf(w, "  s3://%s/%s\n", bucket, key)
+	}
 }
 
 // rebalancedManifestWriteFailed settles a balance whose write of the updated

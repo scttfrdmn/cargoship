@@ -265,8 +265,16 @@ first, as described above.
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`
   does. Since v0.52.0 a run with no changes checks this too, before it says
-  "No changes", at the cost of one listing of the version's `uploads/<id>/`
-  each run. Before, it exited 0, every run, on a version no restore can read
+  "No changes". Each run then reads the version's manifest and lists its
+  `uploads/<id>/`, which takes one LIST request per 1,000 objects there,
+  since S3 lists at most 1,000 a request. A direct upload stores an object
+  for each file, so a no-change run on a direct-upload version of 1,000,000
+  files costs 1,000 LIST requests; a chunked version has an object for each
+  chunk. A version that builds on others costs more on each run: the run
+  also reads the manifest of each version in its chain, and lists the whole
+  `uploads/<id>/` of each earlier version that holds a file it skips as
+  unchanged, at the same one LIST request per 1,000 objects. Before, it
+  exited 0, every run, on a version no restore can read
   in full ([#1818](https://github.com/scttfrdmn/cargoship/issues/1818)). If a
   delete of the version was interrupted, the message names the
   `cargoship delete` that finishes it.
@@ -313,7 +321,17 @@ direct dataset into chunks too, and the upload warns of it the same way. No
 full version helps there:
 [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
 dataset that holds any version with an encrypted manifest, whatever it would
-keep. Before, each incremental chose afresh from the tree, so one after the
+keep. That warning replaces the advice above when `--direct-upload=false` or
+`--direct-upload-threshold-mb 0` is set with `--encrypt-manifest`. Since
+v0.52.0 an `--encrypt-manifest` incremental of a chunked dataset whose
+versions have plaintext manifests warns too
+([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)):
+
+```text
+⚠️  --encrypt-manifest gives this dataset a version with an encrypted manifest, and `dataset prune` refuses a dataset that holds one, whatever it would keep, so from this version on this dataset can't be pruned
+```
+
+Before, each incremental chose afresh from the tree, so one after the
 tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
 dataset's modes.
 
