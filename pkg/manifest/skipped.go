@@ -93,8 +93,9 @@ type NotRegularFile struct {
 	Previous FileEntry
 }
 
-// Note is the line a run prints about f, worded as `upload --incremental`
-// words a tracked path that is now a link or a special file (#1818).
+// Note is the line a run prints about f. It is the one line for such a
+// path: sync's (#1864), and `upload --incremental`'s, whose
+// pipeline.NotRegularEntry.Note returns it for a tracked entry (#1818).
 func (f NotRegularFile) Note() string {
 	kind := "a symbolic link"
 	if f.Type&fs.ModeSymlink == 0 {
