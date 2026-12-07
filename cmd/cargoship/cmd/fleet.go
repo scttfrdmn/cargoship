@@ -49,7 +49,8 @@ host (HOST), the start of the instance id its agent draws each time it starts
 (INSTANCE; --json has the whole instance_id), the cargoship version it runs
 (VERSION), the fleet config version it runs (CONFIG, "-" for an agent run
 without a versioned config), how long ago it last checked in (AGE), whether it
-is healthy (HEALTHY), and how many sources it backs up (SOURCES). Upgrade an
+is healthy (HEALTHY), how many sources it backs up (SOURCES), and how many
+unfinished uploads its failed cycles left (UNFINISHED, below). Upgrade an
 agent whose VERSION is behind before re-signing its config with a newer
 release. An INSTANCE that changes between runs is a restart; one that flips
 between two values is two agents running as one writer (see 'fleet monitor').
@@ -67,6 +68,16 @@ AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
 ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
 "stored_at" is when S3 stored the heartbeat.
+
+A cycle that fails keeps what it stored, since a writer can't delete, and its
+local resume state. The agent never resumes it. Once a later cycle of the same
+watch path completes, or once more than 3 have failed in a row, the agent
+removes the older states, and their uploads are UNFINISHED: each has no final
+manifest, and its objects stay billed until 'cargoship delete
+s3://BUCKET/PREFIX/uploads/<id>' removes them. In --json,
+"unfinished_upload_count" counts them, and "unfinished_uploads" names the
+newest 100. The agent stops reporting one once nothing is left under it, at
+its first cycle and daily after (#1907). An agent before v0.52.0 reports 0.
 
 S3_URL is the prefix the agents' writers/<id>/ prefixes are under, not a
 writers/<id>/ sub-prefix itself. For agents run as 'ghostship run SOURCE_DIR
@@ -651,17 +662,17 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 		return nil
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tLAST ERROR")
+	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tLAST ERROR")
 	for _, st := range statuses {
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n",
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%s\n",
 			orDash(st.WriterID), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources),
-			orDash(writerLastError(st)))
+			st.Unfinished(), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
-	// version, config, age or sources.
+	// version, config, age, sources or unfinished uploads.
 	for _, s := range silent {
-		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)

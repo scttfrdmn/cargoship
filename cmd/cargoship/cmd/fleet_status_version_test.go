@@ -27,7 +27,8 @@ func fleetTableCells(t *testing.T, s string) [][]string {
 // cargoship version and the config version it runs (#706), both already in
 // the heartbeat, so a fleet running an old release, or a config rollout that
 // didn't land, shows up. A writer with no usable heartbeat (#1342) has a dash
-// in both.
+// in both. #1907: UNFINISHED counts the uploads of failed cycles whose states
+// the agent retired: the heartbeat's count, which may be more than it names.
 func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	statuses := []fleet.WriterStatus{
@@ -38,11 +39,13 @@ func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 		{
 			WriterID: "nas-new", Hostname: "new.local", CargoshipVersion: "0.49.0", ConfigVersion: 7,
 			UpdatedAt: now.Add(-time.Minute), Sources: []fleet.SourceStatus{{Path: "/data", OK: true}},
+			UnfinishedUploads: []string{"20261203-b", "20261203-a"}, UnfinishedUploadCount: 120,
 		},
 		{
 			// Flag mode: no fleet config, so no config version.
 			WriterID: "nas-flags", Hostname: "flags.local", CargoshipVersion: "0.49.0",
 			UpdatedAt: now.Add(-time.Minute), Sources: []fleet.SourceStatus{{Path: "/data", OK: false, LastError: "disk gone"}},
+			UnfinishedUploads: []string{"20261203-c"},
 		},
 	}
 	silent := []fleet.SilentWriter{{WriterID: "nas-silent", LastActivity: now.Add(-time.Minute)}}
@@ -55,15 +58,15 @@ func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 	}
 	rows := fleetTableCells(t, out.String())
 
-	wantHeader := []string{"WRITER", "HOST", "INSTANCE", "VERSION", "CONFIG", "AGE", "HEALTHY", "SOURCES", "LAST ERROR"}
+	wantHeader := []string{"WRITER", "HOST", "INSTANCE", "VERSION", "CONFIG", "AGE", "HEALTHY", "SOURCES", "UNFINISHED", "LAST ERROR"}
 	if strings.Join(rows[0], "|") != strings.Join(wantHeader, "|") {
 		t.Fatalf("header = %q, want %q\n%s", rows[0], wantHeader, out.String())
 	}
 	want := map[string][]string{
-		"nas-old":    {"nas-old", "old.local", "-", "0.47.1", "v6", "2m", "yes", "1", "-"},
-		"nas-new":    {"nas-new", "new.local", "-", "0.49.0", "v7", "1m", "yes", "1", "-"},
-		"nas-flags":  {"nas-flags", "flags.local", "-", "0.49.0", "-", "1m", "NO", "1", "disk gone"},
-		"nas-silent": {"nas-silent", "-", "-", "-", "-", "-", "NO", "-", "no heartbeat, no backup completed yet, newest object written 1m ago"},
+		"nas-old":    {"nas-old", "old.local", "-", "0.47.1", "v6", "2m", "yes", "1", "0", "-"},
+		"nas-new":    {"nas-new", "new.local", "-", "0.49.0", "v7", "1m", "yes", "1", "120", "-"},
+		"nas-flags":  {"nas-flags", "flags.local", "-", "0.49.0", "-", "1m", "NO", "1", "1", "disk gone"},
+		"nas-silent": {"nas-silent", "-", "-", "-", "-", "-", "NO", "-", "-", "no heartbeat, no backup completed yet, newest object written 1m ago"},
 	}
 	if len(rows) != 1+len(want) {
 		t.Fatalf("want %d writer rows, got %d:\n%s", len(want), len(rows)-1, out.String())

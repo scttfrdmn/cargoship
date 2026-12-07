@@ -80,6 +80,6 @@ func TestRenderFleetTable_ClockSkew(t *testing.T) {
 		t.Fatalf("table:\n%s", out.String())
 	}
 	fast, fine := strings.Fields(lines[1]), strings.Fields(lines[2])
-	assert.Equal(t, []string{"fast", "-", "-", "-", "-", "3h", "NO", "1", "its", "clock", "is", "30d", "ahead"}, fast[:13], lines[1])
-	assert.Equal(t, []string{"fine", "-", "-", "-", "-", "3h", "yes", "1", "-"}, fine, lines[2])
+	assert.Equal(t, []string{"fast", "-", "-", "-", "-", "3h", "NO", "1", "0", "its", "clock", "is", "30d", "ahead"}, fast[:14], lines[1])
+	assert.Equal(t, []string{"fine", "-", "-", "-", "-", "3h", "yes", "1", "0", "-"}, fine, lines[2])
 }

@@ -189,10 +189,35 @@ type WriterStatus struct {
 	UpdatedAt time.Time      `json:"updated_at,omitzero"`
 	Sources   []SourceStatus `json:"sources"`
 
+	// UnfinishedUploads are the uploads of this writer's failed cycles whose
+	// resume states the agent retired (#1907), newest first, at most
+	// MaxUnfinishedUploads of them. A cycle that fails keeps what it stored,
+	// since the writer can't delete, and its resume state; the agent never
+	// resumes it, and once a later cycle completes, or more than a few
+	// failed in a row, it removes the state. Each upload has no final
+	// manifest, and its objects stay billed until `cargoship delete
+	// s3://…/uploads/<id>` removes them. The agent drops an upload from the
+	// list once nothing is left under it, or it has a final manifest. An
+	// agent before v0.52.0 doesn't write it.
+	UnfinishedUploads []string `json:"unfinished_uploads,omitempty"`
+	// UnfinishedUploadCount is how many such uploads the agent holds, which
+	// may be more than UnfinishedUploads names.
+	UnfinishedUploadCount int `json:"unfinished_upload_count,omitempty"`
+
 	// StoredAt is when S3 stored the heartbeat, its LastModified, on the
 	// server's clock (#1418). ListWriterStatuses sets it. It isn't part of the
 	// heartbeat a writer writes, so a writer can't set it.
 	StoredAt time.Time `json:"-"`
+}
+
+// MaxUnfinishedUploads is how many unfinished uploads a heartbeat names
+// (WriterStatus.UnfinishedUploads); UnfinishedUploadCount counts them all.
+const MaxUnfinishedUploads = 100
+
+// Unfinished is how many unfinished uploads the heartbeat reports: its
+// count, or, when that is missing, how many it names.
+func (s WriterStatus) Unfinished() int {
+	return max(s.UnfinishedUploadCount, len(s.UnfinishedUploads))
 }
 
 // DefaultStaleThreshold is how long since a writer last checked in before

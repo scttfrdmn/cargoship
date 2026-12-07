@@ -267,8 +267,8 @@ cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 
 Once the agent has finished its first backup, `fleet status` shows a row for it:
 
 ```
-WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
-lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        -
+WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  UNFINISHED  LAST ERROR
+lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        0           -
 ```
 
 - **VERSION** is the cargoship release the agent runs, so an agent that missed an
@@ -281,6 +281,11 @@ lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        -
   ID. **INSTANCE** starts the id the agent drew when it started, so it changes on a
   restart; one that keeps flipping between two values is two agents running as one
   writer. **SOURCES** counts the watch paths.
+- **UNFINISHED** counts the uploads the writer's failed cycles left, with no final
+  manifest and their objects billed until `cargoship delete` removes them (since
+  v0.52.0; an agent before then reports `0`). `--json` names them in
+  `unfinished_uploads`. See
+  [What a failed cycle leaves](/enterprise/ghost-ship#what-a-failed-cycle-leaves).
 - **LAST ERROR** is the first of these that applies: the writer's clock running ahead
   of S3's, a failing source's error (`source PATH failed` when it left none), a
   refused config pull, or a source's warning (`warning: …`). A dash means none.

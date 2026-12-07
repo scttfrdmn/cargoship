@@ -276,12 +276,14 @@ cargoship dashboard     s3://my-bucket              # TUI; press 6 for the Fleet
 After the first backup finishes, the NAS has a row:
 
 ```
-WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  LAST ERROR
-lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        -
+WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  UNFINISHED  LAST ERROR
+lab-nas-1  lab-nas-1  6f1c2a9e  0.51.1   v1      2m   yes      2        0           -
 ```
 
 `VERSION` is the cargoship release in the container, so a NAS still on an old image
-stands out. `CONFIG` is the
+stands out. `UNFINISHED` counts the uploads the NAS's failed cycles left, which stay
+billed until you delete them from the control machine (see
+[What a failed cycle leaves](/enterprise/ghost-ship#what-a-failed-cycle-leaves)). `CONFIG` is the
 config `version` it runs: after you publish a new one, a NAS that still shows the old
 number refused it: it shows `HEALTHY NO`, with the reason as its `LAST ERROR`
 (`config_error` in `fleet status --json`).

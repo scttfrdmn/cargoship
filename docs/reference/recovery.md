@@ -412,7 +412,14 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then without
   `--dry-run`, as in [cleanup incomplete](#cleanup-incomplete-a-failed-upload-left-objects-behind).
   A sync that was killed, and a `ghostship` cycle (its role can't delete), leave
-  their objects the same way.
+  their objects the same way. Since v0.52.0 an agent names what its failed cycles
+  left. Once a later cycle of the watch path completes, or once more than 3 have
+  failed in a row, it removes the older cycles' local resume states, and their
+  uploads are unfinished. `fleet status` counts them under `UNFINISHED`, and
+  `--json` names them in `unfinished_uploads`. Delete each one as above, from
+  the control machine. The agent stops naming one once nothing is left under it
+  ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)). See
+  [What a failed cycle leaves](/enterprise/ghost-ship#what-a-failed-cycle-leaves).
 
 `sync` finds its previous version by the source's **absolute** path. Moving or
 remounting the source directory looks like a first sync, and uploads everything.

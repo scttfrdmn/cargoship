@@ -631,6 +631,17 @@ Examples:
 			statusBySource := make(map[string]*fleet.SourceStatus, len(sources))
 			firstCycle := true
 			var sweep orphanSnapshotSweep // #1848 item 4
+			// #1907: the uploads of failed cycles whose states the agent
+			// retired, for the heartbeat. One that can't be loaded is
+			// reported, and the agent keeps the list in memory only.
+			unfinished, unfinishedNote, uErr := loadUnfinishedUploads()
+			if uErr != nil {
+				logger.Warn("unfinished uploads", "err", uErr)
+				unfinished = &unfinishedUploads{}
+			}
+			if unfinishedNote != "" {
+				logger.Warn("unfinished uploads", "note", unfinishedNote)
+			}
 
 			// #1359: what a cycle backs up for watch path p. A symbolic link is
 			// refused unless the config sets follow_root_symlink on it; then the
@@ -709,6 +720,7 @@ Examples:
 				firstCycle = false
 				if sweep.due(time.Now()) {
 					sweepOrphanedSnapshots(logger)
+					recheckUnfinished(ctx, logger, unfinished, sources) // #1907
 				}
 
 				// Rebuild the per-source status accumulator for the current sources,
@@ -738,6 +750,9 @@ Examples:
 							srcLog = srcLog.With("directory", run.sourcePath)
 						}
 						res, rerr = runOneSync(ctx, run)
+						if !run.dryRun {
+							retireFailedCycles(ctx, srcLog, run, rerr == nil, unfinished) // #1907
+						}
 					}
 					if rerr != nil {
 						srcLog.Error("sync cycle failed", "err", rerr)
@@ -808,6 +823,8 @@ Examples:
 					UpdatedAt:        time.Now(),
 					Sources:          sts,
 				}
+				// #1907: the uploads of failed cycles whose states it retired.
+				st.UnfinishedUploads, st.UnfinishedUploadCount = unfinished.forWriter(writerID)
 				if !once { // #1612: --once doesn't cycle, so it has no interval
 					st.ConfigWarning = intervalWarning
 					// For fleet monitor's staleness (StaleThreshold). #1663 review:

@@ -1112,6 +1112,48 @@ cargoship dataset prune s3://my-bucket/writers/lab-nas-1 --dataset-id <id> --kee
 belongs to an operator role, not the fleet. (It does not yet support encrypted-manifest
 datasets; those are retained until that lands.)
 
+### What a failed cycle leaves
+
+A cycle that fails after it stores a chunk keeps what it stored, since the agent can't
+delete it. It also keeps its local resume state, and the snapshot of the version it builds
+on, which is a full listing of that version. The agent never resumes a failed cycle: each
+cycle starts from the dataset's newest version. Since v0.52.0 the agent retires those
+states itself ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)):
+
+- **A cycle of the same watch path completes.** The agent removes the resume states and
+  snapshots of the earlier failed cycles. Resuming one would build on a version that is no
+  longer the newest.
+- **Cycles keep failing.** The agent keeps the states of the newest 3, for
+  `docker compose exec ghostship cargoship resume <upload-id>`, and removes the older
+  ones. To resume a failed cycle, do it before a later cycle of its watch path
+  completes.
+
+The uploads whose states it removed are **unfinished**. They have no final manifest, and
+their objects stay billed until they are deleted. The heartbeat reports them:
+
+- `fleet status` counts them under `UNFINISHED`.
+- `--json` has `unfinished_upload_count`, and names the newest 100 in
+  `unfinished_uploads`.
+
+Delete each one from the control machine:
+
+```bash
+cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> --dry-run
+cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id>
+```
+
+`delete` finds the objects of an upload with no manifest by listing them. It refuses
+while anything there was written in the last 15 minutes.
+
+The agent checks the list at its first cycle and once a day after. It stops reporting an
+upload once nothing is left under its `uploads/<upload-id>/`, or once the upload has a
+final manifest, as after a resume. The list is kept in the `cargoship-state` volume, at
+`~/.cargoship/ghostship/unfinished-uploads.json`, so a restart keeps it. A state the agent
+can't remove is logged at WARN and kept. A cycle state saved before v0.52.0 records no
+cycle, so the agent leaves it alone; `cargoship resume clean <upload-id>` removes it. Before
+v0.52.0 the states piled up, a full listing each, until someone ran `cargoship resume
+clean`, and `fleet status` didn't show what the failed cycles had left.
+
 ### Lifecycle hygiene (the agent never cleans up)
 
 The agent's partial/rollback cleanup is intentionally disabled (it can't delete). Add an S3
