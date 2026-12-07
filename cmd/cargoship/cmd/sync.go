@@ -86,6 +86,14 @@ not detected. Use --force for a full re-upload when you need certainty.
 before. It stays in the source's dataset as its newest version, so restore and
 prune see one history; earlier versions are kept until you prune them.
 
+A previous version of a chain that records two source roots, as an
+upload --incremental of another directory recorded before v0.52.0, isn't built
+on: restore refuses that chain, and any version built on it. A sync with
+changes to the files of its own root uploads a full version of the dataset
+instead, as --force does, and says why on stderr, even under --quiet. One with
+no changes writes nothing, and says that the newest version restores only
+with --allow-mixed-roots.
+
 --exclude leaves out the paths a pattern matches, as a ghostship watch path's
 exclude_patterns does. Pass the same patterns on every sync of a source: a sync
 without one backs up what it left out as new files.
@@ -96,8 +104,11 @@ would store nothing, and a later one would record every file deleted (with
 --track-deletes) or report no changes. Pass --allow-empty-source when an empty
 directory is expected. A sync that would record more than --max-delete-percent
 (default 50) of the previous version's files deleted is refused too, and so is
-a --force version that would leave out more than that share of the dataset's
-files: they drop out of the dataset whether or not deletes are tracked.
+a full version (--force, or in place of a chain of two roots) that would leave
+out more than that share of the dataset's files under its source root: they
+drop out of the dataset whether or not deletes are tracked. The files of
+another root, which a scan of this one never holds, aren't counted; the sync
+names them on stderr.
 
 Examples:
   # First sync: uploads all files
@@ -282,12 +293,17 @@ version instead.
 			// looked at again just before the new version is written (#1506);
 			// nil without one.
 			var parent *syncParent
+			// chain is the version chain previousManifest merges, newest
+			// first, for the source roots it records (#1870), and listed every
+			// manifest stored under the prefix, which a full version in its
+			// place is numbered among (#1870 review round 2).
+			var chain, listed []*manifest.Manifest
 
 			if !force {
 				var versions manifest.RootVersions
-				versions, err = findSyncVersions(ctx, store, root)
+				versions, listed, err = findSyncVersions(ctx, store, root)
 				if err == nil {
-					previousManifest, err = resolveSyncChain(ctx, store, versions.Latest, absPath)
+					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, absPath)
 				}
 				// #1359: the path as given resolved elsewhere last time, as when a
 				// "latest" link moved from run-42 to run-43. Say which dataset this
@@ -369,13 +385,44 @@ version instead.
 			// they name a file the previous version holds that is now a link
 			// or a special file as upload names it, and with the entries the
 			// scan skipped, so no version records such a file deleted.
-			delta, err := manifest.ComputeDelta(localFiles, previousManifest, &manifest.SyncOptions{
+			opts := &manifest.SyncOptions{
 				UseChecksum:  useChecksum,
 				TrackDeletes: trackDeletes,
 				SkippedPaths: tree.SkippedPaths,
-			})
+			}
+			// #1870: a chain whose versions already record two source roots,
+			// as an `upload --incremental --prev-manifest` of another directory
+			// recorded before v0.52.0 (#1713), is refused by restore and by a
+			// prune that compacts it, and so is any version built on it. A sync
+			// with changes uploads a full version of the dataset instead, as a
+			// --force one does. One with no changes writes nothing, and says
+			// so. Review round 2: the chain is judged before the delta and its
+			// guard, and the delta is of the files of this sync's root only
+			// (splitByRoot). Those of the other root aren't this sync's to
+			// find: with --track-deletes they were deleted in the delta, and the
+			// incremental guard refused the sync of an unchanged source.
+			var mixed mixedRoots
+			var split rootSplit
+			diffed := previousManifest
+			if previousManifest != nil {
+				if mixed = mixedRootsOf(chain, previousManifest); mixed.any() {
+					split = splitByRoot(previousManifest)
+					diffed = split.own
+				}
+			}
+			delta, err := manifest.ComputeDelta(localFiles, diffed, opts)
 			if err != nil {
 				return fmt.Errorf("failed to compute delta: %w", err)
+			}
+			builtOn := delta // the delta against the version the sync would build on
+			mixedFull := mixed.any() && delta.HasChanges()
+			if mixedFull {
+				// The full version's delta, before the scan's warnings: it
+				// keeps no copy of the version it doesn't build on, so a path
+				// that is now a link has no copies that stand (#1864).
+				if delta, err = manifest.ComputeDelta(localFiles, nil, opts); err != nil {
+					return fmt.Errorf("failed to compute delta: %w", err)
+				}
 			}
 			// #1239: name what the scan skipped, and refuse a tree with nothing
 			// else in it; it printed "No changes detected" and exited 0.
@@ -391,7 +438,11 @@ version instead.
 			}
 
 			if !quiet {
-				fmt.Printf("✅ Delta: %s\n", delta.SummaryString())
+				if mixedFull { // #1884 review round 3: apart from the full version's, below
+					fmt.Printf("✅ Delta against upload %s: %s\n", previousManifest.UploadID, builtOn.SummaryString())
+				} else {
+					fmt.Printf("✅ Delta: %s\n", builtOn.SummaryString())
+				}
 			}
 
 			// #1450: an empty source, or one that lost most of its files, is
@@ -399,18 +450,45 @@ version instead.
 			// --track-deletes it used to record every file deleted, and a later
 			// prune then deleted all of the data.
 			guard := manifest.DeletionGuard{AllowEmptySource: allowEmptySource, MaxDeletePercent: maxDeletePercent}
-			if previousManifest != nil {
-				err = guard.Check(absPath, len(localFiles), previousManifest, delta)
-			} else {
-				// #1639: a --force version leaves out what the scan doesn't find
-				// of the dataset it replaces, with or without --track-deletes.
-				err = guard.CheckFull(absPath, localFiles, replacedDataset)
+			switch {
+			case mixedFull:
+				// A refusal says why the version is a full one (#1870 review
+				// round 2), and the warning, once the guards pass, what it
+				// leaves out. #1884 review round 3: the warning came first,
+				// so a refused sync said "This sync uploads every file
+				// again" before its refusal.
+				if err = refuseEmptyOnMixedRoots(absPath, localFiles, previousManifest, mixed); err == nil {
+					// As a --force version is (#1639), against the files of its
+					// own root only.
+					if err = guard.CheckFull(absPath, localFiles, split.own); err != nil {
+						err = fmt.Errorf("%w. %s", err, mixedChainFullReason("sync", previousManifest, mixed))
+					}
+				}
+			case diffed != nil:
+				err = guard.Check(absPath, len(localFiles), diffed, delta)
+			default:
+				// #1639: a --force version leaves out what the scan doesn't
+				// find of the dataset it replaces, with or without
+				// --track-deletes. #1870 review round 2: of the files of its
+				// own root, which a scan can find; it names the rest.
+				err = guard.CheckFull(absPath, localFiles, ownRootOfReplaced(cmd.ErrOrStderr(), replacedDataset, dryRun))
 			}
 			if err != nil {
 				return err
 			}
-			if err := refuseEmptyForce(force, absPath, localFiles, replaced, replacedDataset); err != nil {
+			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset); err != nil {
 				return err
+			}
+			if mixedFull {
+				// --quiet doesn't hide it: the dataset's next version leaves out
+				// what the other root's versions hold (#1854's rule).
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n",
+					mixedChainWarning("sync", dryRun, prefix, previousManifest, mixed, localFiles))
+				replaced, stored = previousManifest, listed // the full version continues the dataset (#1454)
+				previousManifest, parent, syncType = nil, nil, manifest.SyncTypeFull
+				if !quiet {
+					fmt.Printf("✅ Delta of the full version: %s\n", delta.SummaryString())
+				}
 			}
 
 			if previousManifest != nil {
@@ -421,6 +499,9 @@ version instead.
 			if !delta.HasChanges() {
 				if !quiet {
 					fmt.Println("\n✨ No changes detected - everything is up to date!")
+				}
+				if mixed.any() { // #1870 review round 2
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", mixedChainNote(previousManifest, mixed))
 				}
 				jsonRes.Unchanged = true
 				if jsonOut && previousManifest != nil {
@@ -1692,14 +1773,18 @@ func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFet
 
 // findSyncVersions lists the versions stored for root (Issue #148, #1359): the
 // newest manifest of its resolved directory, and the newest one recorded under
-// the path as given. Encrypted manifests are read too (#990). An error means
-// the previous state couldn't be read.
-func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (manifest.RootVersions, error) {
-	v, err := manifest.FindRootVersionsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, root)
+// the path as given. Encrypted manifests are read too (#990). It also returns
+// every manifest it listed, which a full version is numbered among
+// (manifest.NextFullVersion, #1870 review round 2). An error means the
+// previous state couldn't be read.
+func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (manifest.RootVersions,
+	[]*manifest.Manifest, error) {
+	all, err := manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
 	if err != nil {
-		return v, fmt.Errorf("failed to find latest manifest: %w", err)
+		// As manifest.FindRootVersionsWithDecryption words it.
+		return manifest.RootVersions{}, nil, fmt.Errorf("failed to find latest manifest: failed to list manifests: %w", err)
 	}
-	return v, nil
+	return manifest.LatestForRoot(all, root), all, nil
 }
 
 // forcedPredecessor returns the version a --force sync of root replaces as
@@ -1790,40 +1875,59 @@ func datasetOfReadable(ctx context.Context, latest *manifest.Manifest, all []*ma
 	return manifest.MergeChain(members), len(members)
 }
 
-// resolveSyncPredecessor returns the dataset a sync diffs against: the newest
-// manifest for sourcePath, resolved through its version chain (#691). It returns
-// errNoPreviousManifest when nothing is stored yet. A chain that can't be
-// resolved is an error of its own, never errNoPreviousManifest, even when the
-// missing ancestor reads as NoSuchKey.
-func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (*manifest.Manifest, error) {
+// syncPredecessor is what a sync of a source builds on (resolveSyncPredecessor).
+type syncPredecessor struct {
+	// dataset is the newest manifest for the source, resolved through its
+	// version chain (#691): the dataset a sync diffs against.
+	dataset *manifest.Manifest
+	// chain is that version chain, newest first, for the source roots it
+	// records (#1870).
+	chain []*manifest.Manifest
+	// listed is every manifest stored under the prefix, which a full version
+	// in place of dataset is numbered among (#1870 review round 2).
+	listed []*manifest.Manifest
+}
+
+// resolveSyncPredecessor returns what a sync of sourcePath builds on
+// (syncPredecessor). It returns errNoPreviousManifest when nothing is stored
+// yet. A chain that can't be resolved is an error of its own, never
+// errNoPreviousManifest, even when the missing ancestor reads as NoSuchKey.
+// On an error, the syncPredecessor is empty.
+func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (syncPredecessor, error) {
 	root, err := manifest.DirectoryRoot(sourcePath)
 	if err != nil {
-		return nil, err
+		return syncPredecessor{}, err
 	}
-	v, err := findSyncVersions(ctx, s, root)
+	v, listed, err := findSyncVersions(ctx, s, root)
 	if err != nil {
-		return nil, err
+		return syncPredecessor{}, err
 	}
-	return resolveSyncChain(ctx, s, v.Latest, sourcePath)
+	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, sourcePath)
+	if err != nil {
+		return syncPredecessor{}, err
+	}
+	return syncPredecessor{dataset: dataset, chain: chain, listed: listed}, nil
 }
 
 // resolveSyncChain resolves latest, the newest manifest of sourcePath, through
-// its version chain into the dataset a sync diffs against (#691). A nil latest
-// is errNoPreviousManifest.
-func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest, sourcePath string) (*manifest.Manifest, error) {
+// its version chain into the dataset a sync diffs against (#691). It also
+// returns the chain, newest first, which a sync judges for the source roots
+// its versions record (#1870). A nil latest is errNoPreviousManifest.
+func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest.Manifest,
+	sourcePath string) (*manifest.Manifest, []*manifest.Manifest, error) {
 	if latest == nil {
-		return nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
+		return nil, nil, fmt.Errorf("%w: %s", errNoPreviousManifest, sourcePath)
 	}
 	chain, err := s.guardedChain(ctx, latest, syncBuildsOn) // #1629: judged as a read judges it
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
-			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
+			return nil, nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
 		}
 	}
-	return mergedDataset(chain), nil
+	return mergedDataset(chain), chain, nil
 }
 
 // mergedDataset merges chain, newest first, into the dataset it describes.
@@ -1841,6 +1945,29 @@ func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 	return merged
 }
 
+// ownRootOfReplaced is the dataset a full version takes the place of,
+// dataset (a --force one's, or one of a chain with pre-#1012 "//" chunks),
+// with only the files of the source root it records (splitByRoot), for the
+// deletion guard (#1870 review round 2). A scan of the root never holds the
+// files of another, as a chain of two roots does (#1713), so a guard that
+// counted them refused the full version; it names them on w instead (dryRun
+// for a dry run). nil for a nil dataset.
+func ownRootOfReplaced(w io.Writer, dataset *manifest.Manifest, dryRun bool) *manifest.Manifest {
+	if dataset == nil {
+		return nil
+	}
+	s := splitByRoot(dataset)
+	if len(s.other) > 0 {
+		leaves := "This full version leaves out"
+		if dryRun {
+			leaves = "This full version would leave out"
+		}
+		_, _ = fmt.Fprintf(w, "⚠️  The dataset as of upload %s holds files of another directory than its source root, %s "+
+			"(#1713).%s\n", dataset.UploadID, dataset.SourcePath, otherRootsLeftOut(leaves, "sync", dataset, s))
+	}
+	return s.own
+}
+
 // refuseEmptyForce refuses a full version of root whose scan, local, is
 // empty, in place of a dataset that holds files (#1642): the one a --force
 // sync asks for, and, since #1757 round 2, the one a sync of a chain with
@@ -1850,8 +1977,12 @@ func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 // the version the full version replaces as HEAD, nil when there is none,
 // and dataset the dataset as of replaced, nil when it couldn't be resolved.
 // --allow-empty-source --track-deletes without --force records the files
-// deleted, except on a legacy chain, which a sync doesn't build on.
-func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replaced, dataset *manifest.Manifest) error {
+// deleted, except on a legacy chain, which a sync doesn't build on, and on a
+// chain of two roots, which it refuses (refuseEmptyOnMixedRoots; #1884
+// review round 3: a --force sync advised it). all is the versions stored,
+// replaced's chain among them.
+func refuseEmptyForce(ctx context.Context, force bool, root string, local []manifest.FileInfo, replaced *manifest.Manifest,
+	all []*manifest.Manifest, dataset *manifest.Manifest) error {
 	if dataset == nil {
 		dataset = replaced
 	}
@@ -1862,6 +1993,12 @@ func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replac
 		"a full version of none records nothing, so the dataset would still hold every file it holds now", root,
 		replaced.UploadID)
 	if force {
+		chain, _ := manifest.ResolveChain(ctx, replaced, inMemoryFetch(all)) // a chain that can't be resolved is one root's
+		if mixed := mixedRootsOf(chain, dataset); mixed.any() {
+			return fmt.Errorf("%s. Upload %s %s, so a sync without --force refuses to record the files deleted too: a "+
+				"restore refuses a version built on it without --allow-mixed-roots. Check that the source is mounted%s",
+				refusal, replaced.UploadID, mixed.ofChain(), deleteVersionsAdvice(dataset))
+		}
 		return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
 			"--track-deletes", refusal)
 	}
@@ -1869,6 +2006,41 @@ func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replac
 		"doesn't build on, so a sync can't record the files deleted either. Check that the source is mounted. If the "+
 		"files are really gone and the backup shouldn't hold them, delete the dataset's versions with `cargoship delete`",
 		refusal)
+}
+
+// refuseEmptyOnMixedRoots refuses a sync of root whose scan, local, is
+// empty, on dataset, whose version chain records two source roots or holds
+// files outside its root (mixed, #1870). Only --allow-empty-source
+// --track-deletes gets here: the sync would record every file deleted. A
+// version built on the chain wouldn't restore, and the full version a sync
+// uploads in its place records nothing when the source holds no files, so
+// the dataset would still hold every file while the sync said it was
+// unchanged, as refuseEmptyForce says of a --force one. Deleting the
+// dataset's versions would delete the backup of the other root's files too,
+// so it says that rather than advise it (#1870 review round 2).
+func refuseEmptyOnMixedRoots(root string, local []manifest.FileInfo, dataset *manifest.Manifest, mixed mixedRoots) error {
+	if len(local) > 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to record the files of %s deleted on upload %s, which %s. A restore refuses that, "+
+		"and a version built on it, without --allow-mixed-roots, and the full version a sync uploads in its place "+
+		"records nothing when the source holds no files, so the dataset would still hold every file it holds now. "+
+		"Check that the source is mounted%s", root, dataset.UploadID, mixed.ofChain(), deleteVersionsAdvice(dataset))
+}
+
+// deleteVersionsAdvice says, after a refusal to record the files of a sync's
+// root deleted on dataset, of a chain of two roots, what deleting the
+// dataset's versions does: it deletes the backup of the other root's files
+// too, when the dataset holds any, so it says that rather than advise it
+// (#1870 review round 2).
+func deleteVersionsAdvice(dataset *manifest.Manifest) string {
+	if other := splitByRoot(dataset).other; len(other) > 0 {
+		return fmt.Sprintf(". The dataset's versions also hold %s outside %s, such as %s, which uploads of another "+
+			"directory recorded, so deleting them with `cargoship delete` deletes the backup of those files too",
+			filesCount(len(other)), dataset.SourcePath, other[0])
+	}
+	return ". If the files are really gone and the backup shouldn't hold them, delete the dataset's versions with " +
+		"`cargoship delete`"
 }
 
 // legacyChunksError means a version in the chain stored its chunks at the
