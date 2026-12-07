@@ -710,16 +710,21 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// the chunks the balance deleted. Now the balance's manifest stands, and
 	// the compaction is unchecked; the error doesn't say to store the backup
 	// over that manifest, which names what the balance stored.
+	// #1858 review round 7: and no failure of that restore says to store
+	// the backup at the version's key, as compactionUnchecked does: another
+	// command's manifest may be there, whenever the restore fails.
 	if origKey != current {
 		stored := manifest.ManifestSource{Bucket: sent.Bucket, Key: sent.Key, ETag: sent.ETag}
+		var restoring bool
 		if _, err := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, prefix, uploadID, current,
 			func(ctx context.Context) error {
+				restoring = true
 				return merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(stored))
 			}); err != nil {
 			cause := fmt.Errorf("remove the manifest of %s a release before v0.44.0 stored at s3://%s/%s: %w",
 				uploadID, bucket, origKey, err)
-			if errors.Is(err, manifest.ErrManifestChanged) {
-				return false, compactionOverwritten(uploadID, bucket, current, bakKey, cause)
+			if restoring {
+				return false, compactionNotRestored(uploadID, bucket, current, bakKey, cause)
 			}
 			return false, compactionUnchecked(uploadID, bucket, bakKey, cause)
 		}
@@ -934,22 +939,44 @@ func compactionStands(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 		"against the versions as they are now", removed, id, state)
 }
 
-// compactionOverwritten is the error of a compaction of upload id stored at
-// key that another command, such as balance, stored a manifest over while
-// prune removed the version's legacy manifest (#1858 review round 6), cause
-// saying how. That manifest is kept, so the error doesn't say to store the
-// backup at bakKey again, as compactionUnchecked's does: the command may
-// have deleted objects the backup names. The versions the compaction merges
-// are unchecked, so the backup is kept, as compactionUnchecked keeps it.
-func compactionOverwritten(id, bucket, key, bakKey string, cause error) error {
-	return fmt.Errorf("upload %s is compacted, but another command, such as balance, stored a manifest of it at "+
-		"s3://%s/%s while prune removed the copy a release before v0.44.0 stored, so that command's manifest is kept, "+
-		"not the compaction. Don't store the backup s3://%s/%s over it: the command may have deleted objects the "+
-		"backup names. Whether a version the compaction merges changed meanwhile can't be told, so the backup is "+
-		"kept, and nothing is deleted. Check the version with `cargoship verify s3://%s/%s --deep`, then copy the "+
-		"backup elsewhere and delete it, and run prune again: until then a prune keeps the versions the backup "+
-		"builds on, and none deletes anything while a kept version names an object that isn't stored: %w",
-		id, bucket, key, bucket, bakKey, bucket, strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
+// compactionNotRestored is the error of a compaction of upload id stored at
+// key whose restore failed, once prune removed the version's legacy manifest
+// (#1858 review rounds 6 and 7), cause saying how. The versions the
+// compaction merges are unchecked, so the backup at bakKey is kept, as
+// compactionUnchecked keeps it, but the error never says to store it at key
+// again, as compactionUnchecked's does: another command's manifest may be
+// there, and the backup may name objects that command deleted.
+//
+//   - ErrManifestChanged, the object there another: another command, such as
+//     balance, stored a manifest over the compaction, which is kept.
+//   - ErrManifestChanged, nothing there: another command, such as delete,
+//     removed the version.
+//   - Anything else: what is there can't be told.
+func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
+	if errors.Is(cause, manifest.ErrManifestChanged) && manifest.IsNotFound(cause) {
+		return fmt.Errorf("upload %s is compacted, but its manifest s3://%s/%s was deleted while prune removed the copy "+
+			"a release before v0.44.0 stored, so another command, such as delete, removed the version meanwhile, and "+
+			"the compaction isn't stored again. Nothing is deleted. Prune keeps the backup s3://%s/%s, the version's "+
+			"manifest from before the compaction, if that command left it; run prune again to plan against the versions "+
+			"as they are now: %w", id, bucket, key, bucket, bakKey, cause)
+	}
+	state := fmt.Sprintf("another command, such as balance, stored a manifest of it at s3://%s/%s while prune removed "+
+		"the copy a release before v0.44.0 stored, so that command's manifest is kept, not the compaction", bucket, key)
+	if !errors.Is(cause, manifest.ErrManifestChanged) {
+		state = fmt.Sprintf("storing the compaction again, once prune removed the copy a release before v0.44.0 stored, "+
+			"failed, so what is at s3://%s/%s now can't be told: another command, such as balance, may have stored its "+
+			"manifest there", bucket, key)
+	}
+	return fmt.Errorf("upload %s is compacted, but %s. Don't store the backup s3://%s/%s over it: the command may have "+
+		"deleted objects the backup names. Whether a version the compaction merges changed meanwhile can't be told, so "+
+		"the backup is kept, and nothing is deleted. Check the version with `cargoship verify s3://%s/%s --deep`. If it "+
+		"passes, copy the backup elsewhere and delete it, and run prune again: until then a prune keeps the versions the "+
+		"backup builds on, and none deletes anything while a kept version names an object that isn't stored. If it "+
+		"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the dataset or "+
+		"`delete` the version until it is repaired: a balance of a release before v0.52.0 of a compacted version may "+
+		"have stored another version's bytes as a file (https://github.com/scttfrdmn/cargoship/issues/1930); see "+
+		"https://github.com/scttfrdmn/cargoship/issues/1940: %w", id, state, bucket, bakKey, bucket,
+		strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
 }
 
 // compactionUnchecked is the error of a compaction of upload id whose

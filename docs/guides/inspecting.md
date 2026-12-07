@@ -196,9 +196,16 @@ store its manifest over it while prune removes the legacy original. Prune
 stores the compaction again when that removal took it too, as on a store
 that keeps both keys in one file, but only while the compaction is still
 there, so the balance's manifest stands. Prune then deletes nothing, keeps
-the `.pre-compact.bak`, and exits `1`, and the error says not to store the
-backup over the balance's manifest. Before v0.52.0 the legacy original
-stayed, with the backup beside it.
+the `.pre-compact.bak`, and exits `1`. The error says not to store the backup
+over the balance's manifest, to check the version with `verify --deep`, and,
+if that fails, not to prune the dataset or delete the version until it is
+repaired ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). It
+says the same when storing the compaction again fails for another reason, as
+what is there then can't be told. A balance does the same with its own
+manifest: it stores it again after removing the legacy original only while
+it is still there, so of two balances of one such upload, the second's
+manifest stands, and the first keeps the chunks it vacated and exits `1`.
+Before v0.52.0 the legacy original stayed, with the backup beside it.
 Readers read the compacted manifest, which they look for first, and prune reads
 a backup beside either key.
 
