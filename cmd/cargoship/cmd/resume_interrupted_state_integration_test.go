@@ -212,6 +212,7 @@ func TestResumes_RecordTheWholeUpload(t *testing.T) {
 			out, err := tc.resume(t, e, src, prefix, id)
 			require.NoError(t, err, out)
 			e.assertRecordedWhole(t, prefix, id, "resproj")
+			e.assertRecordedWhereStored(t, prefix)
 		})
 	}
 }

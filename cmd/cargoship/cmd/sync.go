@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -706,6 +707,7 @@ version instead.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 				uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+				location: cost.UploadLocation(bucket, prefix),
 			})
 
 			// Success summary
@@ -1062,6 +1064,10 @@ type completedCost struct {
 	// records bytes and objects in storageClass.
 	usage []cost.ClassUsage
 	tags  map[string]string // the upload's --tag values
+	// location is where the upload is stored, cost.UploadLocation(bucket,
+	// prefix), which each class's accrual entry records (#1472), so a delete
+	// there closes it and reconcile checks it unasked.
+	location string
 }
 
 // recordCompletedCost records c against its project and the global ceiling
@@ -1086,9 +1092,19 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	if len(usage) == 0 {
 		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
 	}
-	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
+	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 	}
+}
+
+// locatedUsage is a copy of usage with each class's Location set to
+// location, where the upload is stored (#1472).
+func locatedUsage(usage []cost.ClassUsage, location string) []cost.ClassUsage {
+	out := slices.Clone(usage)
+	for i := range out {
+		out[i].Location = location
+	}
+	return out
 }
 
 // syncParent is the version a sync builds on as it was stored when the sync
