@@ -496,6 +496,47 @@ Finish it with `cargoship restore jobs list|check|download`, or retry with
 `--skip-existing`, and a job saved before v0.43.0 with a relative directory needs
 `restore jobs download --output DIR`. See [Restoring files](/guides/restoring).
 
+### Files a balance moved restore as `0644`
+
+`balance --execute` before v0.52.0 wrote each file it moved into its new chunk
+with mode `0644`
+([#1954](https://github.com/scttfrdmn/cargoship/issues/1954)), and restore
+applies the mode a chunk records. So a version balanced then restores those
+files as `0644`: a `0600` key comes back readable by every user, and a script
+loses its execute bits. Since v0.52.0 a file balance moves keeps the mode, owner
+and group its source chunk recorded. That doesn't change a chunk an earlier
+balance wrote, so a file it moved keeps `0644`, through later balances too.
+
+1. **Find the affected files.** They are the files whose entry names a chunk
+   balance wrote, `shard-<n>/chunk-rebalance-<m>.tar.zst` (`.tar` when
+   uncompressed):
+
+   ```bash
+   cargoship list s3://my-bucket/archives/uploads/<upload-id> --json |
+     jq -r '.files[] | select(.s3_key | test("chunk-rebalance-[0-9]+\\.tar")) | .path'
+   ```
+
+   The list also has files a balance since v0.52.0 moved from a chunk the
+   upload wrote, whose mode is right. Compare each with its source if you can.
+2. **Set the modes again.** After the restore, `chmod` each listed file to the
+   mode it had: from the source, or from a copy you trust.
+3. **On a bucket with S3 Versioning or Object Lock, the original modes are
+   still stored.** Balance deletes a source chunk it vacated without a version
+   ID, so S3 keeps that chunk, tar headers included, as a noncurrent version. A
+   source chunk it didn't vacate is still current. List the upload's chunks
+   with their history, then list the members of each noncurrent `chunk-<m>`
+   version with their modes:
+
+   ```bash
+   aws s3api list-object-versions --bucket my-bucket --prefix archives/uploads/<upload-id>/shard-
+   aws s3api get-object --bucket my-bucket --key archives/uploads/<upload-id>/shard-<n>/chunk-<m>.tar.zst \
+     --version-id <version-id> chunk.tar.zst
+   zstd -dc chunk.tar.zst | tar -tvf -
+   ```
+
+   A version `dataset prune` compacted names the chunks of the versions it
+   merged, under their own `uploads/<id>/`, so list those uploads' chunks too.
+
 ### Delete or prune refused: a manifest can't be read
 
 ```
