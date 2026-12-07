@@ -738,6 +738,12 @@ Examples:
 						srcLog.Error("sync cycle failed", "err", rerr)
 						ss.OK = false
 						ss.LastError = rerr.Error()
+						if res != nil && res.ModeWarning != "" {
+							// #1854: the cycle's manifest may be stored (#1622),
+							// and with it a version that mixes the dataset.
+							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
+							ss.Warning = res.ModeWarning
+						}
 						if firstErr == nil {
 							firstErr = rerr
 						}
@@ -761,6 +767,11 @@ Examples:
 					if res.ModeNote != "" {
 						// #1798 review round 1: the chunk flags wait for a full version.
 						srcLog.Info("chunk flags", "note", res.ModeNote)
+					}
+					if res.ModeWarning != "" {
+						// #1854: the version mixes its dataset's transfer modes, so
+						// prune refuses the dataset; the heartbeat carries it too.
+						srcLog.Warn("transfer mode", "warning", res.ModeWarning)
 					}
 					if res.CostNote != "" {
 						// #991: the writer's quota won't count this cycle.
@@ -1192,6 +1203,7 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 		}
 		ss.Warning += res.ScanWarning
 	}
+	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles

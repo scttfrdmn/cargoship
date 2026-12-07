@@ -58,5 +58,5 @@ func TestRefresh_WaitsForTheEntryLock(t *testing.T) {
 	k := testKey()
 	require.NoError(t, s.Save(k, version("v1", ""), "test"))
 	release := holdEntryLock(t, s, k)
-	requireWaits(t, release, func() error { return s.Refresh(k, "v1", []string{"v1"}) })
+	requireWaits(t, release, func() error { return s.Refresh(k, "v1", []string{"v1"}, nil) })
 }
