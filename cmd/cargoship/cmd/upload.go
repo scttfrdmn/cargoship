@@ -1202,17 +1202,11 @@ Examples:
 					metricsCollector.RecordUploadError(ctx, result.UploadID, "upload_failed", "pipeline")
 				}
 				// #1562: the version --incremental builds on changed, so this one
-				// wasn't recorded, and what it stored is removed.
-				if refused := refusedIncremental(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role); refused != nil {
+				// wasn't recorded, and what it stored is removed. #1625 review: or
+				// another upload took the resumed version's number, or that
+				// couldn't be checked.
+				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
 					return refused
-				}
-				// #1625 review: or another upload took the resumed version's number.
-				if taken := numberTaken(result.Errors); taken != nil && resumed != nil {
-					return abandonResume(taken, resumed)
-				}
-				// #1625 review round 3: or couldn't check it, which keeps the state.
-				if unchecked := numberUnchecked(result.Errors); unchecked != nil && resumed != nil {
-					return unchecked
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
 				// deleted, and --resume finishes the upload either way.
@@ -1894,6 +1888,27 @@ func (n *numberCheck) isManifest(key string) bool {
 	return false
 }
 
+// refusedRun is the failure of a run whose version a check refused just
+// before its manifest was written (incrementalGuard): the version it builds on
+// changed (refusedIncremental), or, for a resume of state's upload, another
+// upload took its version number, so the upload can't be completed
+// (abandonResume), or that couldn't be checked, which keeps its local state
+// (#1625 review). It returns nil for any other failure. state is nil for a
+// new upload. Every resume shares it (#1740).
+func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
+	role parentRole, state *resume.UploadState) error {
+	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role); refused != nil {
+		return refused
+	}
+	if state == nil {
+		return nil
+	}
+	if taken := numberTaken(errs); taken != nil {
+		return abandonResume(taken, state)
+	}
+	return numberUnchecked(errs)
+}
+
 // refusedIncremental returns the upload's failure when the check of the
 // version it builds on refused it (one of errs is a *parentChangedError),
 // after deleting what the upload stored under its own uploads/<uploadID>/: no
@@ -2105,7 +2120,42 @@ var incrementalRole = chainRole{name: "the version this upload builds on (--prev
 // (resumeIncremental, resumeEncryption), so it is told to start over with
 // --force-restart. resumed is the ID of the upload a resume continues, ""
 // for a new upload.
-type incrementalWay struct{ resumed string }
+//
+// #1740: by is the command that resumes it when that takes no --prev-manifest
+// and none of upload's flags, `cargoship resume` (resumeByCommand) or `create
+// upload --resume` (resumeByCreate), so its refusals name that command's way
+// past; "" for upload.
+type incrementalWay struct{ resumed, by string }
+
+// The resumes that take no --prev-manifest, as incrementalWay.by (#1740).
+const (
+	resumeByCommand = "cargoship resume"
+	resumeByCreate  = "create upload --resume"
+)
+
+// chain is the role of the version the upload builds on in what the chain
+// judgment says: upload's --prev-manifest, or the version the resumed upload
+// builds on for a resume that takes none (#1740).
+func (w incrementalWay) chain() chainRole {
+	if w.by == "" {
+		return incrementalRole
+	}
+	return chainRole{name: "the version upload " + w.resumed + " builds on", skipUnread: true}
+}
+
+// trust is the way past the chain judgment's refusal of a plaintext manifest
+// it can't authenticate, when the manifest is known to be genuine:
+// --trust-plaintext-manifest, which only upload takes, with --incremental
+// (#1740).
+func (w incrementalWay) trust() string {
+	if w.by == "" {
+		return trustPlaintextHint
+	}
+	return fmt.Sprintf("if you know the manifest is genuine (written by a CargoShip older than v0.44.0, or rewritten by "+
+		"hand), resume upload %s with `cargoship upload SOURCE s3://BUCKET/PREFIX --resume --incremental "+
+		"--trust-plaintext-manifest`, its source and destination, and the manifest of the version it builds on as "+
+		"--prev-manifest", w.resumed)
+}
 
 // encryption is refuseWeakerEncryption's way past: pass, the flag that keeps
 // keep, or a full version without it.
@@ -2132,8 +2182,15 @@ func (w incrementalWay) unread(pass string) string {
 // full is the way past a refusal of the version's chain: a full version that
 // doesn't build on it.
 func (w incrementalWay) full() string {
-	if w.resumed == "" {
+	switch {
+	case w.resumed == "":
 		return "upload without --incremental to store every file as a full version that doesn't build on it"
+	case w.by == resumeByCreate:
+		return "run the same command without --resume to start a new upload that stores every file as a full " +
+			"version that doesn't build on it"
+	case w.by != "":
+		return "start a new upload that stores every file as a full version that doesn't build on it with " +
+			"`cargoship upload --force-restart`, without --incremental"
 	}
 	return "use --force-restart without --incremental to start a new upload that stores every file as a full " +
 		"version that doesn't build on it (a resume keeps --incremental)"
@@ -2150,12 +2207,12 @@ func (w incrementalWay) full() string {
 // is refused too (#1652 review): a version built on it might not restore the
 // files it doesn't change. way says how past a refusal.
 func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest, way incrementalWay) error {
-	_, err := store.guardedChain(ctx, prev, incrementalRole)
+	_, err := store.guardedChain(ctx, prev, way.chain())
 	if err == nil {
 		return nil
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
-		return fmt.Errorf("upload refused: %w; %s, or %s", err, trustPlaintextHint, way.full())
+		return fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())
 	}
 	if errors.Is(err, manifest.ErrManifestDowngrade) {
 		return fmt.Errorf("upload refused: %w. A version built on it wouldn't restore: %s", err, way.full())

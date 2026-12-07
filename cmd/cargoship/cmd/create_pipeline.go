@@ -496,6 +496,34 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 	}
 
+	// #1740: a resume makes the checks `cargoship resume` makes (resumeGuards),
+	// and resumes the upload with the settings it was started with, as that
+	// does. Resuming an interrupted `upload --incremental`, create upload made
+	// none: it recorded the version on a parent that was gone, or with a
+	// number another version held, and stored the whole tree, since it set no
+	// change set. The checks run again just before the manifest is written.
+	var resumed *resume.UploadState
+	role := parentRole{}
+	if resumeMode {
+		id := pipelineConfig.ResumeUploadID
+		if resumed, err = createResumeState(ctx, s3Client, bucket, prefix, sourceDirs[0], id); err != nil {
+			return err
+		}
+		if resumed != nil {
+			role = parentRole{resumed: id, cycle: cycleOf(resumed), again: "run the same command again"}
+			// The destination's versions are read with KMS, since an encrypted
+			// one may hold the version's number (building the client makes no
+			// request).
+			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, newKMSClient(awsCfg, s3Client, bucket),
+				resumed, role, incrementalWay{resumed: id, by: resumeByCreate})
+			if err != nil {
+				return err
+			}
+			pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+			pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
+		}
+	}
+
 	// #1249: the caps, for every directory's upload together. #1294: each is
 	// priced on its own, as one object per file when the pipeline will store
 	// that directory's files directly.
@@ -543,6 +571,11 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 
 		if !result.Success {
+			// #1740: a check just before the manifest was written refused the
+			// version, as for any resume.
+			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
+				return refused
+			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and
 			// --resume finishes the upload either way.
 			if u := unconfirmedManifest(result); u != nil {
@@ -813,6 +846,38 @@ func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, pref
 		return &resume.UploadState{UploadID: id, EncryptManifest: true}, true, nil
 	}
 	return nil, false, nil
+}
+
+// createResumeState returns the local resume state of upload id, which `create
+// upload --resume` resumes, for the checks and the settings it resumes the
+// upload with (#1740); nil when none is saved. Without one, an upload that is a
+// version of a dataset after its first (one that builds on another, or is
+// numbered after one) is refused with ErrUsage: its partial manifest records
+// the version, but not the files it changes, so create upload stored the
+// whole tree as that version, nor how the version it builds on was when it
+// started. It is resumed where its state is, with `cargoship resume`.
+func createResumeState(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*resume.UploadState, error) {
+	local, err := localResumeState(id, source, bucket, prefix)
+	if err != nil || local != nil {
+		return local, err
+	}
+	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+	switch {
+	case manifest.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the partial manifest of upload %s to resume it: %w", id, err)
+	case m.PreviousManifestID == "" && m.VersionOrdinal <= 1:
+		return nil, nil
+	}
+	what := fmt.Sprintf("version %d of dataset %s", m.VersionOrdinal, m.DatasetID)
+	if m.PreviousManifestID != "" {
+		what += ", built on upload " + m.PreviousManifestID
+	}
+	return nil, fmt.Errorf("%w: upload %s is %s, and its local resume state isn't on this host. That state records the "+
+		"files the version changes, and how the version it builds on was when the upload started, so create upload "+
+		"can't resume it as that version; resume it with `cargoship resume %s` on the host that started it, or run the "+
+		"same command without --resume to start a new upload", ErrUsage, id, what, id)
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

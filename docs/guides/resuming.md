@@ -123,6 +123,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   it) exits `2` before any request.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
+  Since v0.52.0 `create upload --resume` does too, from the upload's local state
+  ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
+  resumed with its own settings, so an interrupted `upload --incremental`
+  stored the whole tree, not its change set. Without the local state (another
+  host), an upload that is a version after its dataset's first exits `2`,
+  naming `cargoship resume <upload-id>` on the host that started it: only the
+  state records the files the version changes.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
   left to upload (`--ignore-budget` skips that). An interrupted upload records no
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
@@ -185,9 +192,10 @@ it.
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes
-`cargoship resume <upload-id>`, and `cargoship resume` and `upload --resume`
-check it the same way
-([#1625](https://github.com/scttfrdmn/cargoship/issues/1625)):
+`cargoship resume <upload-id>` and `create upload --resume`, and all three
+resumes check it the same way
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625),
+[#1740](https://github.com/scttfrdmn/cargoship/issues/1740)):
 
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
@@ -244,10 +252,19 @@ check it the same way
   that couldn't be read before the resume started stays a warning, so one
   broken manifest doesn't block every resume.
 
-Before v0.52.0, `cargoship resume` recorded the version chained to one that was
-gone, or numbered as another version already was, and exited 0, and
-`upload --resume` took a new snapshot of the version, so it missed a change made
-before the resume.
+- **Its version chain.** Once the checks above pass, the resume judges the
+  chain of versions the upload builds on as a restore reads it, as
+  `upload --incremental` judges its `--prev-manifest`'s. A chain a restore
+  would refuse, or one that doesn't resolve (an ancestor's manifest deleted),
+  exits `1` before the resume uploads anything, and the local state is kept:
+  fix the chain and resume again, or start a new full upload, as the message
+  says. A role that can't read the version's manifest gets a warning, and the
+  chain isn't judged.
+
+Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
+version chained to one that was gone, or numbered as another version already
+was, and exited 0. Neither judged the chain. `upload --resume` took a new
+snapshot of the version, so it missed a change made before the resume.
 
 ## Managing saved states
 

@@ -148,12 +148,12 @@ Each state file contains upload progress, configuration, and file hashes.
 			// the manifest is written. resume checked neither, so it recorded a
 			// version chained to one that was gone. Nor may another version
 			// have taken its number since.
+			// #1740: and the version chain it builds on is judged, as upload
+			// --resume judges its --prev-manifest's (#1652).
 			role := parentRole{resumed: state.UploadID, cycle: cycleOf(state),
 				again: fmt.Sprintf("run `cargoship resume %s` again", state.UploadID)}
-			if err := refuseCompletedResume(ctx, s3Client, state); err != nil { // #1625 review round 3
-				return err
-			}
-			parent, numbered, err := resumeChecks(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role)
+			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
+				incrementalWay{resumed: state.UploadID, by: resumeByCommand})
 			if err != nil {
 				return err
 			}
@@ -170,18 +170,10 @@ Each state file contains upload progress, configuration, and file hashes.
 			if !result.Success {
 				// #1625: the version it builds on changed while it ran, so this
 				// one wasn't recorded, and what it stored is removed, as upload
-				// does.
-				if refused := refusedIncremental(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role); refused != nil {
+				// does. Or another upload took its version number while it ran,
+				// or that couldn't be checked.
+				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state); refused != nil {
 					return refused
-				}
-				// #1625 review: or another upload took its version number while
-				// it ran.
-				if taken := numberTaken(result.Errors); taken != nil {
-					return abandonResume(taken, state)
-				}
-				// #1625 review round 3: or couldn't check it, which keeps the state.
-				if unchecked := numberUnchecked(result.Errors); unchecked != nil {
-					return unchecked
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
 				// error, so this one isn't hidden behind the line below.
@@ -459,6 +451,62 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 		numbered = &numberCheck{prefix: state.Prefix, uploadID: state.UploadID, check: vc.atWrite}
 	}
 	return parent, numbered, nil
+}
+
+// resumeGuards runs the checks a resume of state's interrupted upload makes
+// before it uploads anything, for the resumes that take no --prev-manifest:
+// `cargoship resume` and `create upload --resume` (#1740). They are the checks
+// `upload --resume` makes, which judges its --prev-manifest's chain itself:
+// that the upload hasn't completed (refuseCompletedResume), resumeChecks, and
+// the judgment of the version chain the upload builds on (judgeResumedChain).
+// It returns resumeChecks' checks, to run again just before the manifest is
+// written (incrementalGuard). way says how past the judgment's refusal.
+//
+// The chain is judged after resumeChecks, so a version that is gone or was
+// rewritten is refused as resumeChecks refuses it, which removes the local
+// state. A chain the judgment refuses can be fixed, so its refusal keeps it.
+func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
+	state *resume.UploadState, role parentRole, way incrementalWay) (*syncParent, *numberCheck, error) {
+	if err := refuseCompletedResume(ctx, client, state); err != nil { // #1625 review round 3
+		return nil, nil, err
+	}
+	parent, numbered, err := resumeChecks(ctx, warn, client, readKMS, state, role)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := judgeResumedChain(ctx, warn, client, readKMS, state, way); err != nil {
+		return nil, nil, err
+	}
+	return parent, numbered, nil
+}
+
+// judgeResumedChain judges the version chain state's interrupted incremental
+// upload builds on, as `upload --resume` judges its --prev-manifest's
+// (judgeIncrementalParent, #1652), for a resume that takes no --prev-manifest
+// (#1740). `cargoship resume` and `create upload --resume` judged none, so an
+// upload started before v0.52.0, whose start judged none either, was finished
+// on a chain a restore refuses. The version is read from the destination as a
+// restore reads it. A role that can't read it gets a warning and no judgment,
+// as upload's chain role does (incrementalRole). way says how past a refusal.
+func judgeResumedChain(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
+	state *resume.UploadState, way incrementalWay) error {
+	if state.Settings == nil || state.Settings.PreviousUploadID == "" {
+		return nil
+	}
+	id, role := state.Settings.PreviousUploadID, way.chain()
+	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
+		parent: parentCheck{notes: warn}}
+	prev, _, err := store.readVersion(ctx, id, state.EncryptManifest)
+	switch {
+	case isAccessDenied(err):
+		_, _ = fmt.Fprintf(warn, "⚠️  the manifest of upload %s, %s, can't be read (%v), so its version chain isn't "+
+			"checked as a restore would check it\n", id, role.name, err)
+		return nil
+	case err != nil:
+		return fmt.Errorf("upload refused: read the manifest of upload %s, %s: %w. Until it can be read, a version "+
+			"built on it might not restore the files it doesn't change; fix it and retry, or %s", id, role.name, err, way.full())
+	}
+	return judgeIncrementalParent(ctx, store, prev, way)
 }
 
 // resumedParent returns the check of the version state's interrupted
