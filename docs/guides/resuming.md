@@ -42,7 +42,7 @@ ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
 Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
-upload does. It saves the partial manifest, keeps the upload's local resume state,
+upload does. It saves the partial manifest and the upload's local resume state,
 exits `130` or `143`, and names the command that continues it. A resume that
 fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
 a signal killed it mid-run, and a failure said only `resume did not complete

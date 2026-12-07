@@ -115,3 +115,25 @@ func TestInterruptedMessage(t *testing.T) {
 	}
 	assert.Empty(t, interruptedMessage("u", false, false), "nothing saved, nothing said")
 }
+
+// TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded pins the merge of
+// #1722 with #1628's review (TestUploadResume_AutoTierAfterAResumeOfAnOldState).
+// A resumed run continues the state its upload saved, and one saved before
+// #1011 recorded no settings. Recording the transfer mode made them
+// Settings{TransferMode: "chunked"}: settings recorded as their zero values,
+// so a resume read the upload as started without --auto-tier, and refused one
+// with it, and took no exclude patterns, compression level or the like. They
+// stay unrecorded; a resume of such a state takes the mode from what its
+// partial manifest stored (#1338). A state that records settings records the
+// mode.
+func TestRecordTransferMode_LeavesAnOldStatesSettingsUnrecorded(t *testing.T) {
+	old := &resume.UploadState{UploadID: "u"}
+	(&Pipeline{uploadState: old}).recordTransferMode(false)
+	assert.Nil(t, old.Settings, "no settings recorded, not zero ones")
+
+	recorded := &resume.UploadState{UploadID: "u", Settings: &resume.UploadSettings{CompressionLevel: 3}}
+	(&Pipeline{uploadState: recorded}).recordTransferMode(true)
+	require.NotNil(t, recorded.Settings)
+	assert.Equal(t, resume.TransferModeDirect, recorded.Settings.TransferMode)
+	assert.Equal(t, 3, recorded.Settings.CompressionLevel)
+}

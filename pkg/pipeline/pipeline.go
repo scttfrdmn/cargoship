@@ -1548,7 +1548,7 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 // nothing never had one, so a failed run with cleanup off kept its chunks and
 // its partial manifest and no local state, and `cargoship resume <id>` said
 // "state file not found". It is saved here as the interrupted run's is
-// (saveInterruptedState). A resumed run keeps none of its own (ResumeMode).
+// (saveInterruptedState). A resumed run saves the state it continues (#1722).
 func (p *Pipeline) keepResumeState(ctx context.Context) {
 	fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
 	if !p.config.EnablePartialManifest || (p.config.CleanupOnFailure && !p.resumeKeepsRecorded()) {
@@ -1567,6 +1567,13 @@ func (p *Pipeline) keepResumeState(ctx context.Context) {
 // recordTransferMode notes in the local resume state whether this upload stores
 // its files directly or in chunks (#1282). The first save happens once the
 // first chunk or file is stored, after this.
+//
+// A state with no settings is one saved before #1011 recorded them, which a
+// resumed run continues (#1722). It records none: settings holding only the
+// mode read as settings recorded with their zero values, so a resume of the
+// upload took it as started without --auto-tier, and refused one with it. A
+// resume of such a state takes the mode from what its partial manifest stored
+// (keepStoredTransferMode, #1338).
 func (p *Pipeline) recordTransferMode(direct bool) {
 	if p.uploadState == nil {
 		return
@@ -1579,7 +1586,7 @@ func (p *Pipeline) recordTransferMode(direct bool) {
 	defer p.uploadStateMu.Unlock()
 	st := p.uploadState.(*resume.UploadState)
 	if st.Settings == nil {
-		st.Settings = &resume.UploadSettings{}
+		return
 	}
 	st.Settings.TransferMode = mode
 }
@@ -1930,8 +1937,9 @@ func (p *Pipeline) saveLocalState() error {
 // modification time, size and identity st, the scan's stat, gives of the file,
 // for the local resume state. A resume tiers the file by it while it is the
 // same file (#1825, #1835 review). Only a tier-aware run that keeps a state
-// records them: a resumed run keeps none of its own, so its upload's first
-// run's stay. p may be nil.
+// records them. A resumed run continues its upload's state (#1722), and
+// records the access times it tiered by, which for a file the state records
+// are the recorded ones, so they stay. p may be nil.
 func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
 	if p == nil || p.uploadState == nil || rel == "" || atime.IsZero() ||
 		p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
