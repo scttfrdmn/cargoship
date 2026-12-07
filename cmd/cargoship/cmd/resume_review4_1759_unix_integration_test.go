@@ -26,13 +26,20 @@ import (
 // listFault is a proxy in front of the emulator that answers each LIST of the
 // destination's uploads/ (the versions a number check reads) with status and
 // code, while untilData is unset or the resume has stored no data object yet,
-// and counts the data objects stored.
+// and counts the data objects stored. newListFaultOn answers the LIST of
+// another prefix instead (#1778: the legacy one).
 type listFault struct {
 	url             string
 	dataWrites, hit atomic.Int32
 }
 
 func newListFault(t *testing.T, e *uploadEmulator, u interruptedIncremental, status int, code string, untilData bool) *listFault {
+	t.Helper()
+	return newListFaultOn(t, e, u, u.prefix+"/uploads/", status, code, untilData)
+}
+
+func newListFaultOn(t *testing.T, e *uploadEmulator, u interruptedIncremental, listPrefix string, status int, code string,
+	untilData bool) *listFault {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
@@ -44,7 +51,7 @@ func newListFault(t *testing.T, e *uploadEmulator, u interruptedIncremental, sta
 		if data(r, key, "") {
 			lf.dataWrites.Add(1)
 		}
-		if r.Method == http.MethodGet && r.URL.Query().Get("prefix") == u.prefix+"/uploads/" &&
+		if r.Method == http.MethodGet && r.URL.Query().Get("prefix") == listPrefix &&
 			(!untilData || lf.dataWrites.Load() == 0) {
 			lf.hit.Add(1)
 			w.Header().Set("Content-Type", "application/xml")
