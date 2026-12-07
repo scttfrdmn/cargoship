@@ -2,6 +2,7 @@ package chunking
 
 import (
 	"fmt"
+	"io"
 	"sync"
 )
 
@@ -12,6 +13,36 @@ type CompressedAwareChunker struct {
 	targetCalc    *AdaptiveTargetCalculator
 	mu            sync.RWMutex
 	lastChunkSize int // Last calculated optimal chunk size (MB)
+	// open, when set, opens each file's sample (SetOpener, #1755).
+	open func(File) (io.ReadCloser, error)
+}
+
+// SetOpener makes the chunker read each file's sample through open (#1755).
+// Without it, the estimator opens each file by path, which follows a link
+// and blocks on a FIFO; the upload pipeline opens a source file as its
+// archiver does instead: below the source root, following no link, refusing
+// a FIFO, and only if it is the file the scan found. A file open refuses is
+// estimated at its raw size. Set it before the chunker is used.
+func (cac *CompressedAwareChunker) SetOpener(open func(File) (io.ReadCloser, error)) {
+	cac.open = open
+}
+
+// estimateCompressedSize is the estimator's compressed size for file, read
+// through the chunker's opener when it has one.
+func (cac *CompressedAwareChunker) estimateCompressedSize(file File) (int64, error) {
+	if cac.open == nil {
+		return cac.estimator.EstimateCompressedSize(file.Path, file.Size)
+	}
+	if file.Size == 0 {
+		return 0, nil
+	}
+	ratio, err := cac.estimator.EstimateCompressionRatioFrom(file.Path, func() (io.ReadCloser, error) {
+		return cac.open(file)
+	})
+	if err != nil {
+		return file.Size, err
+	}
+	return int64(float64(file.Size) * ratio), nil
 }
 
 // NewCompressedAwareChunker creates a new compressed-aware chunker
@@ -49,7 +80,7 @@ func (cac *CompressedAwareChunker) CreateChunks(files []File) ([]Chunk, error) {
 	totalEstimatedCompressedSize := int64(0)
 
 	for _, file := range files {
-		compressedSize, err := cac.estimator.EstimateCompressedSize(file.Path, file.Size)
+		compressedSize, err := cac.estimateCompressedSize(file)
 		if err != nil {
 			// On error, assume no compression (use raw size)
 			compressedSize = file.Size
@@ -133,7 +164,7 @@ func (cac *CompressedAwareChunker) CreateChunksWithMetadata(files []File) (Chunk
 	totalEstimatedCompressedSize := int64(0)
 
 	for _, file := range files {
-		compressedSize, err := cac.estimator.EstimateCompressedSize(file.Path, file.Size)
+		compressedSize, err := cac.estimateCompressedSize(file)
 		if err != nil {
 			// On error, assume no compression (use raw size)
 			compressedSize = file.Size

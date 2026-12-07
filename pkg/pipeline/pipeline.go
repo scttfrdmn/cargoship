@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1201,6 +1202,8 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		var sent manifest.SentObject
 		if err := p.uploadManifest(ctx, &sent); err != nil {
 			p.manifestWriteFailed(ctx, result, &sent, err)
+		} else if stamp, ok := sent.Stamp(); ok {
+			result.ManifestStamp = &stamp // #1830
 		}
 	}
 
@@ -1474,6 +1477,9 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	switch {
 	case stored == storedOurs:
 		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
+		if stamp, ok := sent.Stamp(); ok {
+			result.ManifestStamp = &stamp // #1843 review round 2: as a write whose response arrived reports it
+		}
 		p.finishManifestWrite(ctx)
 		return
 	case ctx.Err() != nil:
@@ -1545,11 +1551,19 @@ func (p *Pipeline) markInterrupted(ctx context.Context, result *Result, err erro
 // keepResumeState runs instead of uploadManifest when a chunk or the scan failed
 // (#902, #999). It writes
 // one last partial-manifest snapshot so resume starts from the latest state rather than
-// the last periodic save, and it leaves the local state file alone. With
+// the last periodic save, and saves the local state too (#1860). With
 // CleanupOnFailure the uploaded chunks and the partial manifest are deleted next
 // anyway, so the snapshot is skipped. A resumed run is the exception: its cleanup
 // keeps the recorded chunks and the partial manifest (#1009), so the snapshot is
 // what records this run's chunks alongside the earlier runs'.
+//
+// #1860: the local state, which `cargoship resume` reads, was the savers' to
+// save, once the first chunk was stored. haltSavers stops them before that
+// save when the store lands just before it (#1827), and a run that stored
+// nothing never had one, so a failed run with cleanup off kept its chunks and
+// its partial manifest and no local state, and `cargoship resume <id>` said
+// "state file not found". It is saved here as the interrupted run's is
+// (saveInterruptedState). A resumed run keeps none of its own (ResumeMode).
 func (p *Pipeline) keepResumeState(ctx context.Context) {
 	fmt.Println("Upload incomplete: the final manifest was not written, so the next run uploads the failed files again")
 	if !p.config.EnablePartialManifest || (p.config.CleanupOnFailure && !p.resumeKeepsRecorded()) {
@@ -1557,6 +1571,11 @@ func (p *Pipeline) keepResumeState(ctx context.Context) {
 	}
 	if err := p.savePartialManifest(ctx); err != nil {
 		fmt.Printf("Warning: failed to save the partial manifest for resume: %v\n", err)
+	}
+	if p.config.EnableLocalState && p.uploadState != nil {
+		if err := p.saveLocalState(); err != nil {
+			fmt.Printf("Warning: failed to save the local resume state: %v\n", err)
+		}
 	}
 }
 
@@ -1840,8 +1859,10 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 		case <-ticker.C:
 		}
 		// #1827: as savePartialManifestPeriodically checks after its select. The
-		// interrupted run saves its own state, and haltSavers waits for this
-		// one, so a save here then was only a wasted write; but none starts.
+		// interrupted run saves its own state, and so does a failed one that
+		// keeps what it stored (keepResumeState, #1860), and haltSavers waits
+		// for this one, so a save here then was only a wasted write; but none
+		// starts.
 		if ctx.Err() != nil || p.saversHalting() {
 			return
 		}
@@ -1870,6 +1891,14 @@ func (p *Pipeline) saveLocalState() error {
 	state.CompletedFiles = p.progress.progress.StoredFiles
 	state.CompletedBytes = p.progress.progress.StoredBytes
 	p.progress.mu.RUnlock()
+	// #1825: and the access times the scan has tiered the files by so far.
+	if s := state.Settings; s != nil && s.Tier != nil {
+		p.accessRecordsMu.Lock()
+		if len(p.accessRecords) > 0 {
+			s.Tier.AccessRecords = maps.Clone(p.accessRecords)
+		}
+		p.accessRecordsMu.Unlock()
+	}
 
 	// Save to disk with atomic write
 	err := resume.SaveState(state)
@@ -1880,6 +1909,27 @@ func (p *Pipeline) saveLocalState() error {
 	}
 
 	return nil
+}
+
+// recordAccessTime records atime, the access time the scan tiered the file
+// at rel (its slash-separated path relative to the source) by, with the
+// modification time, size and identity st, the scan's stat, gives of the file,
+// for the local resume state. A resume tiers the file by it while it is the
+// same file (#1825, #1835 review). Only a tier-aware run that keeps a state
+// records them: a resumed run keeps none of its own, so its upload's first
+// run's stay. p may be nil.
+func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
+	if p == nil || p.uploadState == nil || rel == "" || atime.IsZero() ||
+		p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
+		return
+	}
+	r := RecordedAccess{AccessTime: atime, ModTime: st.mtime, Size: st.size, ID: st.id}.String()
+	p.accessRecordsMu.Lock()
+	if p.accessRecords == nil {
+		p.accessRecords = map[string]string{}
+	}
+	p.accessRecords[rel] = r
+	p.accessRecordsMu.Unlock()
 }
 
 // deleteLocalState removes the local state file after successful completion (Issue #119)

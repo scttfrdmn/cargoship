@@ -68,7 +68,8 @@ func expireEntry(t *testing.T, p syncRunParams) {
 // entryChain returns the chain p's manifest cache entry records.
 func entryChain(t *testing.T, p syncRunParams) []string {
 	t.Helper()
-	_, chain, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
+	_, rec, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
+	chain := rec.Chain
 	require.NoError(t, err)
 	return chain
 }

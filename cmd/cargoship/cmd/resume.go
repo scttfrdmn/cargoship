@@ -653,11 +653,12 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 
 // prevFile is what `upload --resume` takes of the version the upload builds
 // on, and the other resumes take none of (#1795 review round 2): its
-// --prev-manifest file, m, and --trust-plaintext-manifest, trust. The zero
-// value is theirs.
+// --prev-manifest file, m, --trust-plaintext-manifest, trust, and
+// --allow-mixed-roots, allowMixed (#1827). The zero value is theirs.
 type prevFile struct {
-	m     *manifest.Manifest
-	trust bool
+	m          *manifest.Manifest
+	trust      bool
+	allowMixed bool
 }
 
 // resumeGuards runs the checks every resume of state's interrupted upload
@@ -740,7 +741,18 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
 		return err
 	}
-	if err := judgeIncrementalParent(ctx, store, prev, way); err != nil {
+	chain, err := judgeIncrementalParent(ctx, store, prev, way)
+	if err != nil {
+		return err
+	}
+	// #1827: and its source roots, as `upload --incremental` checks them,
+	// under the --allow-mixed-roots the upload was run with, which its state
+	// records, or this run's.
+	rule := resumedMixedRootsRule(state, given.allowMixed)
+	if err := refuseMixedRoot(warn, prev, state.SourceDir, rule, way); err != nil {
+		return err
+	}
+	if err := refuseMixedChain(warn, prev, chain, rule, way); err != nil {
 		return err
 	}
 	heads := resumedHeads(ctx, warn, store, prev, state)
@@ -1212,6 +1224,8 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 		cfg.KMSClient = kmsClient // a nil *kms.Client in the interface would look configured
 	}
 	pipeline.ApplyUploadSettings(cfg, state.Settings)
+	// #1825: the access times the first run tiered its files by.
+	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
 }
 

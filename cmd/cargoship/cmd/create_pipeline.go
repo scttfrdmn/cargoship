@@ -616,6 +616,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return err
 			default:
 				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				pipeline.KeepRecordedAccesses(pipelineConfig.TierSelector, resumed) // #1825, #1835 review round 4
 				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 			}
 		}

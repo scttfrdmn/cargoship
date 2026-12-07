@@ -301,6 +301,13 @@ type Pipeline struct {
 	// Local state tracking (Issue #119: Enhanced resume)
 	uploadState   interface{} // *resume.UploadState for local state persistence (type: *github.com/scttfrdmn/cargoship/pkg/resume.UploadState)
 	uploadStateMu sync.Mutex  // Protects uploadState updates
+	// accessRecords are the access times the scan tiered the source's files
+	// by, with the file each was read of, by slash-separated relative path
+	// and as RecordedAccess.String encodes them, for the local resume state
+	// to record (#1825, #1835 review). Only a run that keeps a state records
+	// them.
+	accessRecords   map[string]string
+	accessRecordsMu sync.Mutex
 
 	// firstStored closes when the first chunk (or direct file) is stored, so the
 	// resume state is saved then, not first at the 30 s tick (#1244).
@@ -456,6 +463,7 @@ type PipelineConfig struct {
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)
+	AllowMixedRoots  *bool    // Whether `upload --incremental` was run with --allow-mixed-roots (#1827), recorded in its resume state so a resume applies it; nil for an upload that builds on no version, and for a sync or ghostship cycle, which takes no --allow-mixed-roots
 
 	// Progress tracking
 	EnableProgress   bool
@@ -614,6 +622,11 @@ type Result struct {
 	FailedJobs     []*Job   // Issue #103: Track failed jobs for detailed error reporting
 	UploadedKeys   []string // Issue #158: Track all uploaded S3 keys for cleanup on failure
 	UploadID       string   // Issue #158: Upload ID for cleanup operations
+	// ManifestStamp is the final manifest object this run stored, as S3
+	// reported it (#1830); nil when it stored none. A write-only writer
+	// records it in its manifest cache, to see in a listing later that the
+	// manifest was replaced in place.
+	ManifestStamp *manifest.ObjectStamp
 	// Interrupted is set when the caller cancelled the run (SIGINT or SIGTERM in
 	// the CLI). The stored chunks are kept, with the partial manifest and the
 	// local state that record them, for --resume (#1244).

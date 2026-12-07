@@ -123,17 +123,26 @@ func chunkFlagsDeferredNotice(flags []string, how string) string {
 		list, shapesVerb(flags), list, applies, how)
 }
 
-// encryptManifestModeNotice is the line a writer prints when --encrypt-manifest
-// is set on an incremental of a dataset whose versions store each file as its
-// own object (#1798 review round 2). Direct mode can't hide the names an
-// encrypted manifest hides (#1037), so this version packs into chunks, and the
-// dataset mixes the two modes. `dataset prune` refuses a dataset that holds
-// any version with an encrypted manifest, whatever it would keep, so no full
-// version makes it prunable, and the line offers none (#1845 review).
+// modeMixWarningPrefix starts a warning that a version mixes its dataset's
+// transfer modes (encryptManifestModeNotice, incrementalModeMixNotice). It
+// changes what `dataset prune` can do with the dataset, so a writer prints it
+// on stderr even under --quiet, and a ghostship run cycle logs it at WARN and
+// puts it in the heartbeat (#1854). The 📦 lines are notes, which --quiet
+// hides.
+const modeMixWarningPrefix = "⚠️  "
+
+// encryptManifestModeNotice is the warning a writer prints when
+// --encrypt-manifest is set on an incremental of a dataset whose versions
+// store each file as its own object (#1798 review round 2). Direct mode can't
+// hide the names an encrypted manifest hides (#1037), so this version packs
+// into chunks, and the dataset mixes the two modes. `dataset prune` refuses a
+// dataset that holds any version with an encrypted manifest, whatever it
+// would keep, so no full version makes it prunable, and the line offers none
+// (#1845 review).
 func encryptManifestModeNotice() string {
-	return "📦 --encrypt-manifest packs every file into chunks, since an object per file would be named by its " +
-		"path, but this dataset's versions store each file as its own object, so from this version it mixes the " +
-		"two. `dataset prune` refuses a dataset that holds a version with an encrypted manifest, whatever it " +
+	return modeMixWarningPrefix + "--encrypt-manifest packs every file into chunks, since an object per file " +
+		"would be named by its path, but this dataset's versions store each file as its own object, so from this " +
+		"version it mixes the two. `dataset prune` refuses a dataset that holds a version with an encrypted manifest, whatever it " +
 		"would keep, so from this version on this dataset can't be pruned\n"
 }
 
@@ -145,7 +154,7 @@ func encryptManifestModeNotice() string {
 const uploadFullVersionHow = " (sync --force of this directory to this destination; " +
 	"an upload without --incremental starts a dataset of its own)"
 
-// incrementalModeMixNotice is the line upload prints when flag, which chooses
+// incrementalModeMixNotice is the warning upload prints when flag, which chooses
 // the transfer mode outright, stores an incremental the other way from the
 // dataset's versions, whose mode is parentMode (#1845 review):
 // --direct-upload=false or --direct-upload-threshold-mb 0 on a direct
@@ -158,8 +167,8 @@ func incrementalModeMixNotice(flag, parentMode, how string) string {
 	if parentMode == resume.TransferModeChunked {
 		this, theirs = "stores each file as its own object", "are packed into chunks"
 	}
-	return fmt.Sprintf("📦 %s %s, but this dataset's versions %s, so from this version it mixes the two, and "+
-		"`dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that "+
+	return fmt.Sprintf(modeMixWarningPrefix+"%s %s, but this dataset's versions %s, so from this version it mixes "+
+		"the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that "+
 		"keeps the dataset's full version, or write a full version%s and prune to it\n", flag, this, theirs, how)
 }
 

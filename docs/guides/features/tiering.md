@@ -72,8 +72,52 @@ without the flag. [Magika](/guides/features/magika)
 runs in its own process and reads files without the flag.
 
 A resumed `tier-aware` upload groups each file the interrupted run stored in the
-class S3 lists it in, so it finds the stored chunks again and skips them. A file
-the interrupted run read but didn't store is tiered from its access time now.
+class S3 lists it in, so it finds the stored chunks again and skips them. Since
+v0.52.0, a resumed `--auto-tier` upload tiers each file the interrupted run
+scanned but didn't store from the access time that run tiered it by, which its
+local resume state records, not from its access time now. So a read of the
+source between the two runs (the interrupted run's own, Spotlight's indexer, a
+backup tool or an antivirus scan) no longer sends cold files to STANDARD
+([#1825](https://github.com/scttfrdmn/cargoship/issues/1825)). The record
+applies only to the file it was made of: the same size, modification time (to
+the nanosecond) and identity as the interrupted run read. The identity is:
+
+- on Windows, the volume serial number and file ID;
+- on Linux ext4, xfs, btrfs and tmpfs, the device and inode number and the
+  file's birth time;
+- on an SMB mount with `noserverino`, the device alone;
+- elsewhere (macOS, FreeBSD, and Linux's other file systems), the device and
+  inode number.
+
+Any other file is tiered by its own access time, as if not resumed:
+
+- a file rewritten since with another size or modification time, including
+  one set back to an old one (`touch -m -d`), or written under a clock that is
+  behind;
+- a file replaced since by another version (`rsync -a`, `cp -p`, `tar x`), or
+  renamed over, that has another size, modification time or identity;
+- a file modified after the interrupted run started, or with a modification
+  time in the future;
+- a file new since the interrupted run, and every file of a resume state saved
+  before v0.52.0, which records none.
+
+A file replaced or rewritten with the same size and exactly the same
+modification time still matches where its identity is unchanged, and is tiered
+by the record of the file it replaced. That takes a clamped modification time,
+such as `SOURCE_DATE_EPOCH`, Nix's modification time of 1, or `tar --mtime`.
+The identity is unchanged:
+
+- for a file rewritten in place, on any file system;
+- for a file deleted and created again where the identity is the device and
+  inode number alone, and the file system can give the new file the old one's
+  inode number: NFS, ZFS, overlayfs, f2fs, FUSE, cifs with `serverino`, and
+  FreeBSD's UFS;
+- for any file on an SMB mount with `noserverino`.
+
+A remount that changes the device number (NFS, some FUSE mounts, an external
+disk) makes every file miss its record, so each is tiered by its own access
+time.
+
 Before v0.51.0 the shard estimate's read could send its samples to STANDARD
 whatever their age, wherever that read updated the access time
 ([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)), and a resume

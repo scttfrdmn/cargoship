@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -50,6 +52,105 @@ type StorageTierSelector struct {
 	// time instead. Nil means none. A resume doesn't record them: they are this
 	// run's.
 	PriorAccessTimes AccessTimes
+
+	// RecordedAccessTimes are what the local resume state of the upload a
+	// resume continues records of the files its first run tiered, keyed by
+	// each file's slash-separated path relative to the source
+	// (resume.TierSettings.AccessRecords, #1825): the access time the run
+	// tiered the file by, and the file it read. The scan tiers a file by its
+	// recorded access time, before PriorAccessTimes and its own stat, while
+	// it is the file the record was made of (RecordedAccessTime): a read
+	// between the runs can have refreshed its access time. A file replaced,
+	// rewritten or new since is tiered by its own. Nil means none. A resume
+	// sets it, and RecordedSince, with KeepRecordedAccesses.
+	RecordedAccessTimes map[string]RecordedAccess
+
+	// RecordedSince is when the first run of the upload a resume continues
+	// started (resume.UploadState.StartTime). A file modified after it, a
+	// future modification time included, is tiered by its own stat whatever
+	// its record says (#1835 review). With RecordedSince unset, no record
+	// applies.
+	RecordedSince time.Time
+}
+
+// RecordedAccess is what a resume state records of a file its upload's first
+// run tiered (#1825): the access time the run tiered it by, and the
+// modification time, size and identity of the file the run read (#1835
+// review). The identity is the scan's (scanStat.id): the device and inode
+// number, and the birth time where the file system keeps one that no call
+// changes.
+type RecordedAccess struct {
+	AccessTime time.Time
+	ModTime    time.Time
+	Size       int64
+	ID         string
+}
+
+// RecordedAccessTime returns the access time RecordedAccessTimes records for
+// the file at rel, its slash-separated path relative to the source, and
+// whether it applies: the file's modification time, size and identity
+// (mtime, size and id) are the recorded ones (#1835 re-review), and mtime
+// isn't after RecordedSince (#1835 review). s may be nil.
+//
+// The match needs no clock. A file replaced by another version (rsync -a, cp
+// -p, tar x), or renamed over, has another identity, though its modification
+// time can be old. One rewritten in place has another modification time, set
+// back or written under a clock that is behind, or another size. Its access
+// time since is its own, so it is tiered by that, as it is without a resume.
+func (s *StorageTierSelector) RecordedAccessTime(rel string, mtime time.Time, size int64, id string) (time.Time, bool) {
+	if s == nil || len(s.RecordedAccessTimes) == 0 || s.RecordedSince.IsZero() || mtime.After(s.RecordedSince) {
+		return time.Time{}, false
+	}
+	r, ok := s.RecordedAccessTimes[rel]
+	if !ok || r.ModTime.UnixNano() != mtime.UnixNano() || r.Size != size || r.ID != id {
+		return time.Time{}, false
+	}
+	return r.AccessTime, true
+}
+
+// String is r as a resume state records it (resume.TierSettings.AccessRecords):
+// "ATIME MTIME SIZE ID", the access time in Unix seconds, the modification
+// time in Unix nanoseconds and the size in bytes, in decimal, and then the
+// identity.
+func (r RecordedAccess) String() string {
+	return strconv.FormatInt(r.AccessTime.Unix(), 10) + " " + strconv.FormatInt(r.ModTime.UnixNano(), 10) + " " +
+		strconv.FormatInt(r.Size, 10) + " " + r.ID
+}
+
+// parseRecordedAccess decodes s, a record String encodes, and reports whether
+// it is one.
+func parseRecordedAccess(s string) (RecordedAccess, bool) {
+	f := strings.SplitN(s, " ", 4)
+	if len(f) != 4 || f[3] == "" {
+		return RecordedAccess{}, false
+	}
+	at, aerr := strconv.ParseInt(f[0], 10, 64)
+	mt, merr := strconv.ParseInt(f[1], 10, 64)
+	size, serr := strconv.ParseInt(f[2], 10, 64)
+	if aerr != nil || merr != nil || serr != nil || size < 0 {
+		return RecordedAccess{}, false
+	}
+	return RecordedAccess{AccessTime: time.Unix(at, 0), ModTime: time.Unix(0, mt), Size: size, ID: f[3]}, true
+}
+
+// RecordedAccessesFrom returns the records a resume state holds
+// (resume.TierSettings.AccessRecords) as the selector's RecordedAccessTimes,
+// leaving out any it can't decode, so that file is tiered by its own access
+// time. It returns nil for none.
+func RecordedAccessesFrom(record map[string]string) map[string]RecordedAccess {
+	if len(record) == 0 {
+		return nil
+	}
+	a := make(map[string]RecordedAccess, len(record))
+	for rel, s := range record {
+		if r, ok := parseRecordedAccess(s); ok {
+			a[rel] = r
+		}
+	}
+	if len(a) == 0 {
+		return nil
+	}
+	return a
 }
 
 // AccessTimes maps a source file, by the path the scan walks it at, to its

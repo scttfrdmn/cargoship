@@ -24,6 +24,7 @@ type condObjectStore struct {
 	puts    int
 	gets    int
 	denyGet bool
+	getETag string // the ETag a GET answers with (#1830)
 }
 
 func (s *condObjectStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,6 +51,9 @@ func (s *condObjectStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			writeS3Error(w, http.StatusNotFound, "NoSuchKey")
 			return
+		}
+		if s.getETag != "" {
+			w.Header().Set("ETag", s.getETag)
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
