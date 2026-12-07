@@ -137,10 +137,18 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 		return true
 	}
 
-	// Tier 2: size comparison (single cheap syscall).
-	fi, err := os.Stat(absPath)
+	// Tier 2: size comparison (single cheap syscall). #1818 review round 1:
+	// Lstat, as the archiver follows no link. Stat followed a link swapped in
+	// for the file, so when no hash was recorded, one whose target had the
+	// entry's size and modification time was judged unchanged and skipped.
+	// A link, a FIFO or any other non-regular file is a change.
+	fi, err := os.Lstat(absPath)
 	if err != nil {
 		// Cannot stat → conservatively upload.
+		s.recordUpload(0)
+		return true
+	}
+	if !fi.Mode().IsRegular() {
 		s.recordUpload(0)
 		return true
 	}

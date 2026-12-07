@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -154,7 +155,7 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 		}
 	}
 
-	return &ScannerStage{
+	s := &ScannerStage{
 		config:            config,
 		output:            output,
 		strategy:          strategy,
@@ -165,7 +166,24 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 			Name: "scanner",
 		},
 		pipeline: pipeline, // Store reference for manifest tracking
-	}, nil
+	}
+	if compressedChunker != nil {
+		compressedChunker.SetOpener(s.openSample) // #1755
+	}
+	return s, nil
+}
+
+// openSample opens file for the compressed-aware chunker's estimate (#1755),
+// as the archiver opens it: below the source root, following no link,
+// refusing a FIFO, and only if it is the file the scan found. The estimator
+// opened the path by name, so a link swapped in since the scan had its
+// target sampled, and a FIFO held the scan.
+func (s *ScannerStage) openSample(file chunking.File) (io.ReadCloser, error) {
+	f, err := probeContainedSourceFile(s.sourceRoot(), file.Path, scannedID(file), s.sourceMounts())
+	if err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // Name returns the stage name

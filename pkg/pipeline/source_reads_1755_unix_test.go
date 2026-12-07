@@ -19,49 +19,6 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// content1755 is the content a.txt holds, and the file outside the tree too.
-const content1755 = "cargoship-test 1755: content known to whoever swaps the link\n"
-
-// dedupScan1755 scans src with --enable-dedup's index, calling swap (if set)
-// with each path the walk has visited, and returns the files the scan sent to
-// be archived (by name), the index, and what the scan said on stderr. It
-// fails if the scan doesn't finish in 10 seconds: a read that blocks on a
-// FIFO doesn't.
-func dedupScan1755(t *testing.T, src string, swap func(path string)) (map[string]bool, *manifest.FileDeduplicationIndex, string) {
-	t.Helper()
-	idx := manifest.NewFileDeduplicationIndex()
-	p := &Pipeline{config: &PipelineConfig{SourcePath: src}, dedupEnabled: true, dedupIndex: idx}
-	sent := map[string]bool{}
-	done := make(chan struct{})
-	var said string
-	go func() {
-		defer close(done)
-		said = captureStderr(t, func() {
-			output := make(chan *Job, 10)
-			s, err := NewScannerStage(&ScannerConfig{RootPath: src, Workers: 1}, output, p)
-			if !assert.NoError(t, err) {
-				return
-			}
-			s.visited = swap
-			if !assert.NoError(t, s.Start(context.Background())) {
-				return
-			}
-			for job := range output {
-				for _, f := range job.Chunk.Files {
-					sent[filepath.Base(f.Path)] = true
-				}
-			}
-			assert.NoError(t, s.Stop())
-		})
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the scan didn't finish: a read by path blocked on the FIFO swapped in")
-	}
-	return sent, idx, said
-}
-
 // TestDedup_ReadsTheFileTheScanFound pins #1755 for --enable-dedup. The scan
 // hashed each file by path, after the walk: a link swapped in for b.txt was
 // followed, so a file outside the tree whose content a.txt has was recorded
@@ -171,11 +128,12 @@ func TestEnrichWithMagika_SkipsAFileTheArchiverRefuses(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "secret")
 	write1732(t, outside, content1755)
 	// No extensions, so the scanner asks magika.
-	for _, name := range []string{"plain", "link", "fifo"} {
+	names := []string{"plain", "link", "fifo", "renamed"}
+	for _, name := range names {
 		write1732(t, filepath.Join(src, name), "cargoship-test 1755 "+name+"\n")
 	}
 	scanned := map[string]string{}
-	for name := range map[string]bool{"plain": true, "link": true, "fifo": true} {
+	for _, name := range names {
 		f, err := probeContainedSourceFile(src, filepath.Join(src, name), "", nil)
 		require.NoError(t, err)
 		id, err := openedIdentity(f, nil)
@@ -188,13 +146,15 @@ func TestEnrichWithMagika_SkipsAFileTheArchiverRefuses(t *testing.T) {
 	require.NoError(t, os.Symlink(outside, filepath.Join(src, "link")))
 	require.NoError(t, os.Remove(filepath.Join(src, "fifo")))
 	require.NoError(t, unix.Mkfifo(filepath.Join(src, "fifo"), 0o600))
+	// #1818 review round 1: and renamed another file, renamed over it.
+	renameOver1818(t, filepath.Join(src, "renamed"), "cargoship-test 1818 renamed over\n")
 
 	mc := config.MagikaConfig{Enabled: true, BinaryPath: bin, BatchSize: 100, Timeout: "30s"}
 	det, err := detection.NewMagikaDetector(mc)
 	require.NoError(t, err)
 	s := &ScannerStage{config: &ScannerConfig{RootPath: src, MagikaConfig: &mc}, magikaDetector: det}
 	var files []chunking.File
-	for _, name := range []string{"plain", "link", "fifo"} {
+	for _, name := range names {
 		files = append(files, chunking.File{Path: filepath.Join(src, name), Metadata: map[string]string{sourceIDKey: scanned[name]}})
 	}
 	files = s.enrichWithMagika(context.Background(), files)
@@ -202,6 +162,124 @@ func TestEnrichWithMagika_SkipsAFileTheArchiverRefuses(t *testing.T) {
 	for _, f := range files {
 		got[filepath.Base(f.Path)] = f.Metadata["magika_type"]
 	}
-	assert.Equal(t, map[string]string{"plain": "python", "link": "", "fifo": ""}, got,
+	assert.Equal(t, map[string]string{"plain": "python", "link": "", "fifo": "", "renamed": ""}, got,
 		"only the file the scan found is handed to magika")
+}
+
+// unblockFIFO1818 opens the FIFO at path for writing when the test ends, so a
+// read that opened it (the bug a test pins) returns and the test can end.
+func unblockFIFO1818(t *testing.T, path string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if f, err := os.OpenFile(path, os.O_WRONLY|unix.O_NONBLOCK, 0); err == nil {
+			_ = f.Close()
+		}
+	})
+}
+
+// TestIncremental_ALinkOrAFIFOIsAChange pins #1818 review round 1 (N1). With
+// no hash recorded, the size and modification time were Stat's, which
+// followed a link swapped in for the file: one whose target had the entry's
+// size and modification time was judged unchanged and skipped, as was a FIFO
+// with them. The archiver follows no link and reads no FIFO, so either is a
+// change, and the file is uploaded (where the scan skips or refuses it).
+func TestIncremental_ALinkOrAFIFOIsAChange(t *testing.T) {
+	mtime := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		size int64
+		swap func(t *testing.T, path string)
+	}{
+		{"a link whose target has the entry's size and modification time", int64(len(content1755)),
+			func(t *testing.T, path string) {
+				outside := filepath.Join(t.TempDir(), "secret")
+				write1732(t, outside, content1755)
+				require.NoError(t, os.Chtimes(outside, mtime, mtime))
+				require.NoError(t, os.Remove(path))
+				require.NoError(t, os.Symlink(outside, path))
+			}},
+		{"a FIFO with the entry's size and modification time", 0, func(t *testing.T, path string) {
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, unix.Mkfifo(path, 0o600))
+			unblockFIFO1818(t, path)
+			require.NoError(t, os.Chtimes(path, mtime, mtime))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := t.TempDir()
+			b := filepath.Join(src, "b.txt")
+			write1732(t, b, "")
+			prev := &manifest.Manifest{UploadID: "u-1818", SourcePath: src, Files: []manifest.FileEntry{
+				{Path: b, Size: tc.size, ModTime: mtime, S3Key: "k"}}}
+			tc.swap(t, b)
+			sc, err := NewIncrementalScanner(prev, "")
+			require.NoError(t, err)
+			files, err := sc.FilterFiles(src)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"b.txt"}, files, "what is at b.txt now isn't the file recorded")
+		})
+	}
+}
+
+// TestIncremental_AFIFOAtAnEmptyFilesPathIsntRead pins #1818 review round 1
+// (Q1): an empty file recorded with a hash passes the size check when a FIFO
+// (size 0) is at its path, and the hash's open by path blocked on the FIFO,
+// holding `upload --incremental` until a writer came. It returns at once now,
+// with the file to upload.
+func TestIncremental_AFIFOAtAnEmptyFilesPathIsntRead(t *testing.T) {
+	src := t.TempDir()
+	b := filepath.Join(src, "b.txt")
+	write1732(t, b, "")
+	hash, err := manifest.ComputeContentHash(b)
+	require.NoError(t, err)
+	prev := &manifest.Manifest{UploadID: "u-1818", SourcePath: src, Files: []manifest.FileEntry{
+		{Path: b, Size: 0, ContentHash: hash, S3Key: "k"}}}
+	require.NoError(t, os.Remove(b))
+	require.NoError(t, unix.Mkfifo(b, 0o600))
+	unblockFIFO1818(t, b)
+
+	sc, err := NewIncrementalScanner(prev, "")
+	require.NoError(t, err)
+	type result struct {
+		files []string
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		files, err := sc.FilterFiles(src)
+		done <- result{files, err}
+	}()
+	select {
+	case r := <-done:
+		require.NoError(t, r.err)
+		assert.Equal(t, []string{"b.txt"}, r.files)
+	case <-time.After(10 * time.Second):
+		t.Fatal("FilterFiles didn't return: the hash read blocked on the FIFO")
+	}
+}
+
+// TestCompressedAwareScan_DoesntReadAFIFOSwappedIn pins #1818 review round 1
+// (N2): with compressed-aware chunking, the estimator sampled each file by
+// path, after the walk, so a FIFO swapped in for one held the scan. The
+// sample is read as the archiver reads the file now, and a FIFO is refused
+// (and estimated at its raw size) at once.
+func TestCompressedAwareScan_DoesntReadAFIFOSwappedIn(t *testing.T) {
+	src := t.TempDir()
+	// No extensions: the estimator samples each file.
+	write1732(t, filepath.Join(src, "a"), "cargoship-test 1818 a\n")
+	write1732(t, filepath.Join(src, "b"), "cargoship-test 1818 b\n")
+
+	swapped := false
+	cfg := &ScannerConfig{RootPath: src, Workers: 1, UseCompressedAwareChunking: true}
+	sent, said := scanSwapping1818(t, cfg, nil, func(path string) {
+		if !swapped && filepath.Base(path) == "b" {
+			swapped = true
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, unix.Mkfifo(path, 0o600))
+			unblockFIFO1818(t, path)
+		}
+	})
+	require.True(t, swapped, "the walk visits b")
+	assert.True(t, sent["a"], said)
+	assert.True(t, sent["b"], "the archiver refuses it: %s", said)
 }

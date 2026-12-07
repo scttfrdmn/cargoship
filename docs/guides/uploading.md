@@ -137,9 +137,16 @@ holds (download it with `aws s3 cp`). A file is uploaded when it is new or its s
 differs. A same-size file is read and its MD5 compared with the one the previous
 manifest recorded, so an edit that keeps both size and modification time is caught;
 when the previous manifest has no MD5 (an upload made before v0.46.0 or with
-`--no-file-checksums`), a changed modification time counts instead. If nothing has
-changed, the upload writes nothing and exits 0. The new version joins the previous
-upload's dataset, numbered after the dataset's newest version.
+`--no-file-checksums`), a changed modification time counts instead. Since v0.52.0 a
+file that is now a symbolic link or a special file (a FIFO, a device) counts as
+changed, and nothing is read through it
+([#1755](https://github.com/scttfrdmn/cargoship/issues/1755)); the scan then leaves
+it out, as it leaves out every link and special file. Before, a link was followed,
+so one to a file with the old file's content, or with its size and modification
+time when no MD5 was recorded, was taken for the file, and a FIFO could hold the
+upload. If nothing has changed, the upload writes nothing and exits 0. The new
+version joins the previous upload's dataset, numbered after the dataset's newest
+version.
 
 The new version builds on the upload `--prev-manifest` names, even when that is
 not the newest version: it uploads what changed since that version, and the
