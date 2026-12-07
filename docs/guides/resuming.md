@@ -201,10 +201,11 @@ check it the same way
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
   ETag) beside its local state, and the resume compares the version with it.
-  A state saved before v0.52.0 has no snapshot, and neither has one whose
-  upload couldn't list the version, nor an interrupted cycle of
-  `cargoship sync` or of a `cargoship ghostship run` agent: a cycle saves
-  none, and the warning names the command. A snapshot that can't be read, or
+  An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
+  agent saves one too
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A state saved
+  before v0.52.0 has no snapshot, and neither has one whose upload or cycle
+  couldn't list the version; for a cycle's, the warning names the command. A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
   that it can't see a rewrite made before then. A later resume that compares
