@@ -103,6 +103,12 @@ type syncRunResult struct {
 	// would have built on was gone, so it uploaded a full version, or that
 	// it couldn't be confirmed (#1561). Empty otherwise.
 	ParentWarning string
+	// ScanWarning says, for the heartbeat, that this cycle's scan found
+	// more than max_delete_percent fewer files than the writer's cycles last
+	// found, so the count a full version is checked against stays as it was,
+	// or that the record of that count couldn't be used (#1639 review). Empty
+	// otherwise.
+	ScanWarning string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -210,8 +216,32 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		guard.EmptySourceOptIn = "allow_empty_source: true on this watch path in the config"
 		guard.MaxDeleteOptIn = "max_delete_percent on this watch path in the config"
 	}
-	if err := guard.Check(p.sourcePath, len(localFiles), previousManifest, delta); err != nil {
-		return nil, err
+	scan := loadWriterScan(p)
+	var guardErr error
+	switch {
+	case previousManifest != nil:
+		guardErr = guard.Check(p.sourcePath, len(localFiles), previousManifest, delta)
+	case prev.identity != nil:
+		// #1639: a full version that continues the dataset, after the cache
+		// entry expired or the cached version was deleted, leaves out what
+		// the scan doesn't find. It is checked against the anchor of what
+		// this writer's cycles found, not against the dataset, which keeps
+		// every path it ever saw when the writer doesn't track deletes.
+		guardErr = scan.checkFull(guard, p.sourcePath, len(localFiles))
+	default:
+		guardErr = guard.Check(p.sourcePath, len(localFiles), nil, nil)
+	}
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	// #1639 round 4: the anchor rises before the version is written, so an
+	// agent that dies after writing it doesn't lose the rise.
+	if !p.dryRun {
+		if note := scan.raise(len(localFiles), time.Now()); note != "" && cacheNote != "" {
+			cacheNote += "; " + note
+		} else if note != "" {
+			cacheNote = note
+		}
 	}
 
 	if !delta.HasChanges() {
@@ -220,8 +250,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// whether the objects are still in S3, which is exactly what the trust window
 		// exists to bound. Letting a quiescent dataset's entry expire forces a periodic
 		// full re-establish, which is the intended cost.
-		return &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
-			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}, nil
+		res := &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
+			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
+		if !p.dryRun {
+			res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
+		}
+		return res, nil
 	}
 	if p.dryRun {
 		return &syncRunResult{Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
@@ -247,6 +281,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
 			ParentWarning: parentWarning}
 		cacheEffective(p, res, m, previousManifest)
+		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
 
@@ -331,7 +366,166 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
 	}
+	res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 	return res, nil
+}
+
+// writerScan is a writer's LastScan record as a cycle found it (#1639
+// review): how many files its cycles found, and the anchor the full version
+// it uploads when its manifest cache entry expires, or when the version it
+// cached was deleted, is checked against.
+type writerScan struct {
+	store *manifestcache.Store // nil without a manifest cache, so no record
+	key   manifestcache.Key
+	last  manifestcache.LastScan
+	ok    bool   // last is recorded
+	note  string // the record is there but can't be used
+}
+
+// loadWriterScan reads p's LastScan record. One that can't be used is no
+// record, with a note for the heartbeat, never a count of 0.
+func loadWriterScan(p syncRunParams) writerScan {
+	if p.manifestCache == nil {
+		return writerScan{}
+	}
+	ws := writerScan{store: p.manifestCache, key: cacheKeyFor(p)}
+	last, ok, err := p.manifestCache.LoadLastScan(ws.key)
+	if err != nil {
+		ws.note = fmt.Sprintf("the record of how many files this writer's cycles found can't be used, so it was "+
+			"taken as no record, which checks a full version only for an empty source, and the next cycle that "+
+			"finds files records a new one: %v", err)
+		return ws
+	}
+	ws.last, ws.ok = last, ok
+	return ws
+}
+
+// checkFull guards a full version that continues the dataset (#1639): against
+// the record's anchor, or, with no record, for an empty source only.
+func (ws writerScan) checkFull(g manifest.DeletionGuard, root string, scanned int) error {
+	if !ws.ok {
+		return g.Check(root, scanned, nil, nil)
+	}
+	return g.CheckScan(root, scanned, ws.last.Anchor, ws.last.AnchorAt, ws.store.LastScanPath(ws.key))
+}
+
+// raise records, before the cycle writes its version, that its scan of root
+// found scanned files, when that is more than the record's anchor (#1639
+// round 4). The record otherwise moves only once the version is written, so
+// an agent that died in between lost the rise, and once the source lost
+// what it gained, the full version at expiry dropped it. Raising the anchor
+// early can only refuse a full version, never let one through. An empty
+// scan never moves the record. It returns a cache note when the record
+// can't be written.
+func (ws writerScan) raise(scanned int, now time.Time) string {
+	if ws.store == nil || scanned == 0 {
+		return ""
+	}
+	err := ws.store.UpdateLastScan(ws.key, func(cur manifestcache.LastScan, ok bool) (manifestcache.LastScan, bool) {
+		switch {
+		case !ok:
+			return manifestcache.LastScan{Files: scanned, At: now, Anchor: scanned, AnchorAt: now}, true
+		case scanned > cur.Anchor:
+			cur.Anchor, cur.AnchorAt = scanned, now
+			return cur, true
+		}
+		return cur, false
+	})
+	if err != nil {
+		return "record the count of files this cycle found before writing its version: " + err.Error()
+	}
+	return ""
+}
+
+// recordScan records scanned, the count of a cycle of root that went ahead at
+// now, in the writer's LastScan (#1639 review). full is a full version: one
+// with no previous manifest. deleted is how many deletions the version
+// records, which the guard accepted.
+//
+// The record is anchored. A full version, or a cycle with no usable record,
+// sets the anchor, the count the next full version is checked against, to
+// the count it found. Any other cycle raises the anchor to a count above it,
+// lowers it by the deletions it records (round 4: those files are out of the
+// dataset, so a full version without them leaves nothing out), and moves the
+// record only when its count is within the cap of the anchor. A bigger drop
+// from the anchor, such as a half-mounted share that a cycle recording no
+// deletions doesn't refuse, keeps the record. A cycle that diffs against the
+// manifest cache then warns, on every cycle until the files are back,
+// however small each step to the drop was; a writer that reads its
+// manifests never uploads the full version the anchor guards, so it doesn't
+// (round 4). An empty scan, which goes ahead only with allow_empty_source,
+// never moves the record.
+//
+// The record is written from the record on disk, under its lock, not from
+// the one the cycle loaded, so a rise another cycle recorded since, as a
+// second agent sharing the cache dir would, is kept (round 4). A record that
+// can't be saved is a cache note: the next full version is checked against
+// the one before it.
+func (res *syncRunResult) recordScan(ws writerScan, g manifest.DeletionGuard, root string, scanned int, full bool,
+	deleted int, now time.Time) {
+	if ws.store == nil {
+		return
+	}
+	res.ScanWarning = ws.note
+	if scanned == 0 {
+		return
+	}
+	raised := scanned // what the anchor was when this cycle raised it
+	if ws.ok && ws.last.Anchor > raised {
+		raised = ws.last.Anchor
+	}
+	var drop *manifest.DeletionCapError
+	err := ws.store.UpdateLastScan(ws.key, func(cur manifestcache.LastScan, ok bool) (manifestcache.LastScan, bool) {
+		if !ok {
+			return manifestcache.LastScan{Files: scanned, At: now, Anchor: scanned, AnchorAt: now}, true
+		}
+		next := cur
+		switch {
+		case cur.Anchor > raised:
+			// Another cycle raised it since this one loaded it: it stands.
+		case full:
+			next.Anchor, next.AnchorAt = scanned, now
+		default:
+			next.Anchor -= min(deleted, next.Anchor)
+			if scanned >= next.Anchor {
+				next.Anchor, next.AnchorAt = scanned, now
+			}
+		}
+		if g.WithinCap(scanned, next.Anchor) {
+			next.Files, next.At = scanned, now
+		} else {
+			drop = g.ScanDrop(root, scanned, next.Anchor, next.AnchorAt, ws.store.LastScanPath(ws.key))
+			next.Files = min(next.Files, next.Anchor)
+		}
+		return next, next != cur
+	})
+	if drop != nil && res.DeltaSource == deltaSourceCache {
+		res.ScanWarning = scanDropWarning(drop)
+	}
+	if err != nil {
+		note := "save the count of files this cycle found: " + err.Error()
+		if res.CacheNote != "" {
+			note = res.CacheNote + "; " + note
+		}
+		res.CacheNote = note
+	}
+}
+
+// scanDropWarning is the heartbeat warning for e, a cycle's scan more than
+// the cap below the anchor of the writer's record (#1639 review).
+func scanDropWarning(e *manifest.DeletionCapError) string {
+	scanned := e.PreviousFiles - e.Deleted
+	found := fmt.Sprintf("%d files", scanned)
+	if scanned == 1 {
+		found = "1 file"
+	}
+	return fmt.Sprintf("the scan of %s found %s, %d fewer than the %d this writer's cycles found at %s (%d%%, over the "+
+		"%d%% cap). The full version this writer uploads when its manifest cache entry expires, or when the version it "+
+		"cached is deleted, is checked against %d, so it is refused until the files are back, and this warning repeats "+
+		"each cycle until then. Check that %s is fully mounted (in a container, that every bind mount's source exists), "+
+		"and whether new exclude_patterns leave the files out. If they are really gone, %s. Or raise the cap with %s",
+		e.Root, found, e.Deleted, e.PreviousFiles, e.LastScanAt.UTC().Format(time.RFC3339), e.Percent(),
+		e.MaxPercent, e.PreviousFiles, e.Root, e.LastScanReset(), e.OptIn)
 }
 
 // cacheEffective saves the dataset as of version m to the manifest cache, when
@@ -522,7 +716,8 @@ type previousManifestResolution struct {
 	err      error  // the previous state exists but can't be read: fail the cycle
 	// identity is a cache entry refused only for its age, read for the dataset
 	// it names and never diffed against: the full version this cycle uploads
-	// continues that dataset (#1454). nil otherwise.
+	// continues that dataset (#1454), and is checked against the writer's
+	// LastScan (#1639). nil otherwise.
 	identity *manifest.Manifest
 }
 

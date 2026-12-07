@@ -740,6 +740,10 @@ Examples:
 						// couldn't be confirmed; the heartbeat carries it too.
 						srcLog.Warn("previous version", "warning", res.ParentWarning, "delta_source", res.DeltaSource)
 					}
+					if res.ScanWarning != "" {
+						// #1639 review: the scan found far fewer files than the cycles before it.
+						srcLog.Warn("source scan", "warning", res.ScanWarning)
+					}
 					if res.CacheNote != "" {
 						// The cache refused an entry or failed to save. Not fatal, but it means this
 						// or the next cycle re-uploads everything, so it must be visible.
@@ -1167,6 +1171,12 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	ss.SyncType = res.SyncType
 	ss.DeltaSource = res.DeltaSource
 	ss.Warning = res.ParentWarning // #1561
+	if res.ScanWarning != "" {     // #1639 review
+		if ss.Warning != "" {
+			ss.Warning += "; "
+		}
+		ss.Warning += res.ScanWarning
+	}
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles

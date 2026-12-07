@@ -210,7 +210,8 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 // and nothing else (#1454). A caller whose entry Load refused as too old
 // uploads a full version, and continues that dataset rather than starting a new
 // one. The file list of an expired entry must never be diffed against: that is
-// what the age limit exists to prevent.
+// what the age limit exists to prevent. The deletion guard checks that full
+// version against the writer's LastScan, not this list (#1639).
 //
 // An entry at an older schema, which Load refuses, is read for those two
 // fields alone, when they can be read, after the destination and digest
@@ -324,11 +325,13 @@ func olderIdentity(raw json.RawMessage) (*manifest.Manifest, bool) {
 	return &manifest.Manifest{DatasetID: id.DatasetID, VersionOrdinal: id.VersionOrdinal}, true
 }
 
-// Delete removes the entry for k. A missing entry is not an error.
+// Delete removes the entry for k, and its LastScan. A missing one is not an
+// error.
 func (s *Store) Delete(k Key) error {
-	err := os.Remove(filepath.Join(s.dir, k.filename()))
-	if err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("manifestcache: delete entry: %w", err)
+	for _, path := range []string{filepath.Join(s.dir, k.filename()), s.LastScanPath(k)} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("manifestcache: delete entry: %w", err)
+		}
 	}
 	return nil
 }
