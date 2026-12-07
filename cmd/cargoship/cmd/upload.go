@@ -478,6 +478,10 @@ Examples:
 			}
 			if !forceRestart {
 				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// #1786 review round 3: the upload's final manifest, to compare
+				// the source with when a resume finds the upload completed.
+				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+				superseded := false // a completed upload's state, removed for this new upload
 				if derr != nil {
 					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
@@ -486,17 +490,29 @@ Examples:
 					// manifest marks it. A second --resume started a new upload
 					// of the source; it finds the upload complete, as the first
 					// did, while its manifest is stored. A state whose manifest
-					// is gone, or can't be checked, is no upload to resume.
+					// is gone is no upload to resume. Round 3: one whose
+					// manifest can't be checked fails, as the resume of a state
+					// not marked does; it started a second upload of the source,
+					// under a new ID. And the upload is done only while the
+					// source is unchanged since (settleCompleted).
 					cerr := refuseCompletedResume(ctx, s3Client, detectedState)
-					if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), cerr); done != nil {
-						_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   To upload %s again, as a new upload, run the command "+
-							"without --resume.\n", absPath)
-						jsonRes.setCompleted(done)
-						return nil
-					}
-					if cerr != nil {
-						_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  The local resume state of upload %s is marked completed, "+
-							"and whether its final manifest is stored couldn't be checked: %v\n", detectedState.UploadID, cerr)
+					var done *pipeline.CompletedUploadError
+					switch {
+					case errors.As(cerr, &done):
+						nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath)
+						if serr != nil {
+							return serr
+						}
+						if nothing {
+							_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   To upload %s again, as a new upload, run the command "+
+								"without --resume.\n", absPath)
+							jsonRes.setCompleted(done)
+							return nil
+						}
+						superseded = true
+					case cerr != nil:
+						return fmt.Errorf("upload %s's local resume state is marked completed, and whether it is can't be "+
+							"told: %w. Use --force-restart to start a new upload of %s", detectedState.UploadID, cerr, absPath)
 					}
 				} else if detectedState != nil && !detectedState.IsComplete() {
 					resumeThis := false
@@ -505,6 +521,31 @@ Examples:
 						resumeThis = true // explicit --resume: no prompt
 					case resume.ShouldPromptForResume(detectedState):
 						resumeThis = promptForResume(detectedState)
+					}
+					// #1625 review round 3: a completed upload is found before
+					// anything judges it as an interrupted one (resumeChecks, and
+					// nothingToResume), which said to delete a complete version.
+					// #1786 review round 2: and there is nothing to resume, so
+					// the run succeeds. Round 3: while the source is unchanged
+					// since; otherwise the run is a new upload, as with no state
+					// (settleCompleted), so this comes before the checks that
+					// hold the run to the upload's settings.
+					if resumeThis {
+						if cerr := refuseCompletedResume(ctx, s3Client, detectedState); cerr != nil {
+							var done *pipeline.CompletedUploadError
+							if !errors.As(cerr, &done) {
+								return cerr
+							}
+							nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath)
+							if serr != nil {
+								return serr
+							}
+							if nothing {
+								jsonRes.setCompleted(done)
+								return nil
+							}
+							resumeThis, superseded = false, true
+						}
 					}
 					if resumeThis {
 						// #1624 review round 3: security.require_encryption, against
@@ -541,18 +582,6 @@ Examples:
 						if aerr = resumeIncremental(detectedState, incrementalMode, prevLoaded); aerr != nil {
 							return aerr
 						}
-						// #1625 review round 3: a completed upload is found before
-						// anything judges it as an interrupted one (resumeChecks, and
-						// nothingToResume), which said to delete a complete version.
-						// #1786 review round 2: and there is nothing to resume, so
-						// the run succeeds.
-						if aerr = refuseCompletedResume(ctx, s3Client, detectedState); aerr != nil {
-							if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), aerr); done != nil {
-								jsonRes.setCompleted(done)
-								return nil
-							}
-							return aerr
-						}
 						resumeUploadID, resumed = detectedState.UploadID, detectedState
 						fmt.Printf("🔄 Resuming upload %s — already-uploaded chunks will be skipped.\n\n", resumeUploadID)
 					} else if !resumeFlag && resume.ShouldPromptForResume(detectedState) {
@@ -561,8 +590,9 @@ Examples:
 				}
 				// #1439: with nothing to resume, --resume starts a new upload, so
 				// it is safe in a retry loop (docs/reference/recovery.md). It used
-				// to do that without a word.
-				if resumeFlag && resumeUploadID == "" && derr == nil {
+				// to do that without a word. supersedeCompleted said why for a
+				// completed upload's state.
+				if resumeFlag && resumeUploadID == "" && derr == nil && !superseded {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "--resume: no interrupted upload of %s to s3://%s/%s to resume; "+
 						"starting a new upload\n", absPath, bucket, prefix)
 				}
@@ -1154,8 +1184,13 @@ Examples:
 			// Create pipeline
 			pipe, err := pipeline.NewPipeline(pipelineConfig)
 			if err != nil {
-				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
-					jsonRes.setCompleted(done) // completed since the check above
+				// Completed since the check above (#1786 review round 3).
+				if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
+					store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+					if err := completedSinceCheck(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), store, done, resumed, absPath); err != nil {
+						return err
+					}
+					jsonRes.setCompleted(done)
 					return nil
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)

@@ -530,12 +530,34 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
 		dirConfig.SourceLink = sourceLinks[i]
 		pipe, err := pipeline.NewPipeline(&dirConfig)
-		if err != nil {
+		if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
 			// #1786 review round 2: a resume of an upload that already
-			// completed has nothing to do.
-			if completedResume(out, cmd.ErrOrStderr(), err) != nil {
+			// completed has nothing to do. Round 3: while the directory is
+			// unchanged since; otherwise the run is a new upload of it, as
+			// with no state (settleCompleted).
+			var state *resume.UploadState
+			if st, lerr := resume.LoadState(done.UploadID); lerr == nil {
+				state = st // for its exclude patterns
+			}
+			store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, state, sourceDir)
+			if serr != nil {
+				return serr
+			}
+			if nothing {
+				// N2: and its line, as `upload --json` says it (#1017).
+				if progressFormat == "json" {
+					if err := printCreateUploadJSON(results, createUploadJSON{Status: "success", Source: sourceDir,
+						UploadID: done.UploadID, AlreadyCompleted: true, ManifestKey: done.Key}); err != nil {
+						return err
+					}
+				}
 				continue
 			}
+			dirConfig.ResumeMode, dirConfig.ResumeUploadID = false, ""
+			pipe, err = pipeline.NewPipeline(&dirConfig)
+		}
+		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
 		if progressCallback != nil {
@@ -669,30 +691,43 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 
 		// JSON output mode: one line per directory, naming its upload (#1017).
 		if progressFormat == "json" {
-			line, err := json.Marshal(createUploadJSON{
+			if err := printCreateUploadJSON(results, createUploadJSON{
 				Status: "success", Source: sourceDir, UploadID: result.UploadID,
 				Files: result.TotalFiles, Bytes: result.TotalBytes,
 				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
-			})
-			if err != nil {
-				return fmt.Errorf("encode the result for %s: %w", sourceDir, err)
+			}); err != nil {
+				return err
 			}
-			_, _ = fmt.Fprintln(results, string(line))
 		}
 	}
 
 	return nil
 }
 
+// printCreateUploadJSON prints res, one directory's line, on w.
+func printCreateUploadJSON(w io.Writer, res createUploadJSON) error {
+	line, err := json.Marshal(res)
+	if err != nil {
+		return fmt.Errorf("encode the result for %s: %w", res.Source, err)
+	}
+	_, _ = fmt.Fprintln(w, string(line))
+	return nil
+}
+
 // createUploadJSON is the line `create upload --progress-format json` prints
-// for each directory it uploaded.
+// for each directory it uploaded. A directory whose resumed upload had
+// already completed, with nothing to upload, gets its upload's line with
+// already_completed and manifest_key set, and no counts, as `upload --json`
+// says it (#1786 review round 3).
 type createUploadJSON struct {
-	Status          string  `json:"status"`
-	Source          string  `json:"source"`
-	UploadID        string  `json:"upload_id"`
-	Files           int64   `json:"files"`
-	Bytes           int64   `json:"bytes"`
-	DurationSeconds float64 `json:"duration_seconds"`
+	Status           string  `json:"status"`
+	Source           string  `json:"source"`
+	UploadID         string  `json:"upload_id"`
+	AlreadyCompleted bool    `json:"already_completed,omitempty"`
+	ManifestKey      string  `json:"manifest_key,omitempty"`
+	Files            int64   `json:"files"`
+	Bytes            int64   `json:"bytes"`
+	DurationSeconds  float64 `json:"duration_seconds"`
 }
 
 // createUploadProgress returns the TUI progress callback for one directory's

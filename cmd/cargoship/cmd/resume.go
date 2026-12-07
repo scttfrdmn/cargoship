@@ -465,6 +465,14 @@ func completedResume(out, warn io.Writer, err error) *pipeline.CompletedUploadEr
 	if !errors.As(err, &done) {
 		return nil
 	}
+	reportCompleted(out, warn, done)
+	return done
+}
+
+// reportCompleted says on out that done's upload already completed, with
+// what was found of its local resume state, and on warn that the state
+// couldn't be marked completed, if so.
+func reportCompleted(out, warn io.Writer, done *pipeline.CompletedUploadError) {
 	_, _ = fmt.Fprintf(out, "\n✅ Upload %s already completed — nothing to resume: its final manifest s3://%s/%s is stored.\n",
 		done.UploadID, done.Bucket, done.Key)
 	if done.Note != "" {
@@ -473,7 +481,6 @@ func completedResume(out, warn io.Writer, err error) *pipeline.CompletedUploadEr
 	if done.MarkErr != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", done.MarkErr)
 	}
-	return done
 }
 
 // resumeChecks runs the checks a resume of state's interrupted upload makes

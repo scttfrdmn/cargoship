@@ -43,9 +43,9 @@ one of those refusals.
 - **`--resume`** resumes the interrupted upload of the same source and
   destination without asking, whatever its age. With nothing to resume it starts
   a new upload, so it is safe in a retry loop. If the upload it would resume
-  already completed, it says so and exits `0`, uploading nothing, as long as the
-  upload's local state is kept
-  ([below](#already-completed-nothing-to-resume)).
+  already completed, it says so and exits `0`, uploading nothing, while the
+  source is unchanged since that upload. Once the source changes, it starts a
+  new upload ([below](#already-completed-nothing-to-resume)).
 - **`--force-restart`** ignores the saved state and starts a new upload.
 :::
 
@@ -96,6 +96,7 @@ resumes one without retyping the source and destination. See
 ```
 ✅ Upload 20260721-a1b2c3d4 already completed — nothing to resume: its final manifest s3://…/manifest.json.gz is stored.
    Its local resume state is marked completed now, so nothing offers to resume it again, and `cargoship resume clean --completed` removes it.
+   /data/projects is unchanged since, so there is nothing to upload.
 ```
 
 A finished upload isn't resumed: the resumed run would overwrite its chunks and
@@ -108,15 +109,43 @@ nothing offers to resume the upload again
 there is nothing to resume, so a retry loop around `upload --resume` ends
 ([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). `upload --json`
 prints the upload's `upload_id` and `manifest_key`, with
-`"already_completed": true`.
+`"already_completed": true`, and `create upload --resume --progress-format json`
+prints the directory's line with them.
+
+`upload --resume` and `create upload --resume` do nothing only while the source
+is unchanged since that upload: no file new, changed or gone, by size and
+modification time, as an incremental upload compares a file. The upload's
+exclude patterns apply. An incremental upload records only what changed in it,
+so the source is compared with the files of its whole chain, and a file gone
+doesn't count, since `upload --incremental` records none. Once the source has
+changed, the run is a new upload, as with no state, and removes the completed
+upload's state, which it supersedes:
+
+```
+--resume: upload 20260721-a1b2c3d4 already completed, and /data/projects changed since (1 new, 0 changed and 0 gone): starting a new upload. The completed upload's local resume state is removed.
+```
+
+Before, it did nothing, and exited `0`, until the state was removed, so a retry
+or cron loop around `upload --resume` silently stopped storing the source's
+changes ([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). If the
+completed upload's manifest, or the versions it builds on, can't be read, the
+run exits `1`: whether the source changed can't be told. `cargoship resume
+<upload-id>` names its upload, and never starts another, so it says "already
+completed" without comparing.
+
+A state marked completed whose final manifest S3 refuses to check (a `HeadObject`
+that fails other than with 404) exits `1`, as the resume of a state not marked
+does. Before, the run started a new upload of the source, under a new ID. Use
+`--force-restart` to start a new upload regardless.
 
 1. An upload is killed after its final manifest is stored.
 2. A later run offers to resume it, from the state it left.
 3. The resume finds the upload complete, as above, marks the state completed
    and exits `0`. `cargoship resume <upload-id>` and `create upload --resume`
    do the same.
-4. Another `upload --resume` says the same while the state is kept. It doesn't
-   start a new upload of the source.
+4. Another `upload --resume` says the same while the state is kept and the
+   source is unchanged. It doesn't start a new upload of the source until the
+   source changes.
 5. `cargoship resume clean --completed` removes the state.
 
 Before v0.52.0 the state wasn't marked, so `resume clean --completed` didn't
@@ -183,7 +212,9 @@ or the write's own check found another upload's manifest at the key.
   resume state, prints the message above on stderr and exits `1`. After
   `upload` (or `create upload`), run the same command with `--resume`. It
   writes the manifest if it isn't stored, and if it is, says "already
-  completed — nothing to resume" and exits `0`: the upload is then complete. After `cargoship resume <upload-id>`,
+  completed — nothing to resume" and exits `0`: the upload is then complete. If
+  the source changed since, it starts a new upload instead (as
+  [above](#already-completed-nothing-to-resume)). After `cargoship resume <upload-id>`,
   run it again. After `sync`, run `sync` again. If the manifest is stored, it
   finds that version; if not, it uploads the changes again, and the first run's
   objects stay under `uploads/<upload-id>/` with no manifest, for
