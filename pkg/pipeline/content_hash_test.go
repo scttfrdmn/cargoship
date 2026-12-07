@@ -3,6 +3,7 @@ package pipeline
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
@@ -41,7 +42,7 @@ func archiveForHashes(t *testing.T, dir string, files []chunking.File, checksums
 	}
 	job := &Job{Chunk: chunking.Chunk{Files: files}, Metadata: map[string]string{}}
 	var total int64
-	require.NoError(t, stage.addFilesWithParallelIO(fr.tw, fr, job, files, &total))
+	require.NoError(t, stage.addFilesWithParallelIO(context.Background(), fr.tw, fr, job, files, &total))
 	require.NoError(t, fr.tw.Close())
 	return job
 }

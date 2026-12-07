@@ -3,6 +3,7 @@ package pipeline
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ func archiveFiles(t *testing.T, dir string, files []chunking.File) (*Job, map[st
 	tw := tar.NewWriter(cwU)
 	job := &Job{Chunk: chunking.Chunk{Files: files}, Metadata: map[string]string{}}
 	var total int64
-	require.NoError(t, stage.addFilesWithParallelIO(tw, &framer{tw: tw, cwU: cwU}, job, files, &total))
+	require.NoError(t, stage.addFilesWithParallelIO(context.Background(), tw, &framer{tw: tw, cwU: cwU}, job, files, &total))
 	require.NoError(t, tw.Close(), "the tar must be complete")
 
 	got := map[string][]byte{}

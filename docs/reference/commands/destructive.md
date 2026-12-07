@@ -13,7 +13,7 @@ same script.
 |---------|-----------------|---------|--------|
 | `delete` | One upload: its chunks, direct-upload objects and manifest, anything else under its `uploads/<id>/` that no other upload names, and the multipart uploads left open there. | `--dry-run` | Prompt (`--yes` skips it). Refuses if a newer version or another upload depends on it, if a manifest under the prefix can't be read, if the uploads or the multipart uploads under it can't be listed, if one of those received a part in the last 15 minutes, or if the upload was copied or moved from another prefix. |
 | `scuttle` | **Every object** under `--prefix`, or in the whole bucket without one, including data CargoShip didn't write. | `--dry-run` | Type the bucket name, then `SCUTTLE`, then `yes` (`--force` skips all three). A prefix matches whole path segments only, so `backup` doesn't match `backup-2024/`. The prefix is `--prefix` only: a positional argument (`scuttle --bucket B test-data/`) exits `2`, where it used to be ignored and the whole bucket targeted (#1645). |
-| `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, or the data was copied or moved. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
+| `dataset prune` | The versions of a dataset older than the newest `--keep-last` N, and every object no kept version references. | `--dry-run` | Prompt (`--force` skips it). Refuses if a manifest can't be read, the data was copied or moved, or an interrupted upload builds on a version it removes. A kept version whose parent goes is rewritten self-contained first, after backing it up to `.pre-compact.bak`. Encrypted-manifest datasets and mixed direct/chunked chains aren't supported. |
 | `balance --execute` | Source chunks no file references any more, after the rebalanced manifest is stored. | `--dry-run` | Refuses encrypted uploads, copied or moved data, chunks that must be restored before they can be read, and chunks in more than one storage class. Prompt when deleting chunks younger than their class's minimum storage duration (`--yes` skips it). |
 | `migrate --delete-original` | The original `tar.zst` archive. | `--dry-run` | Deletes it only if every file is in the new upload at its size; otherwise keeps it and exits `1`. |
 | `ghostship scuttle` | A minted writer's IAM user, access keys and CargoShip policy. With `--purge-data s3://BUCKET/BASE`, also `<BASE>/writers/<id>/` and `<BASE>/fleet/<id>/`. | none | `--purge-data` needs `--yes` and the fleet base, which can't be the bucket root or have a `.` or `..` segment. Data a signed-config agent wrote at the bucket root is reported, not deleted. |
@@ -31,7 +31,10 @@ same script.
   - `--allow-dependents` overrides the dependents refusal, and makes those
     uploads unrestorable.
   - `--allow-unreadable` overrides the refusal when a manifest under the prefix
-    can't be read.
+    can't be read. Since v0.52.0 it also deletes an interrupted upload whose own
+    partial manifest can't be read: every object under its `uploads/<id>/`,
+    except one another upload names. Until then such an upload stops every
+    `dataset prune` under the prefix, and the refusal names this command.
   - `--allow-relocated` deletes only the copy of an upload that was copied or
     moved from another prefix.
   - A failed listing has no override.

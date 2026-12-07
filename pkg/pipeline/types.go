@@ -645,11 +645,20 @@ type ScannerConfig struct {
 	// Issue #164: Tier-aware chunking configuration
 	TierSelector         *StorageTierSelector // For tier-aware chunking (nil = tier-aware chunking disabled)
 	TierChunkingStrategy string               // "youngest-file" (default) or "tier-aware"
+
+	// mounts is the run's record of its SMB mounts, which each identity is
+	// read on (#1732 review round 6); NewScannerStage makes one for a nil.
+	mounts *smbMounts
 }
 
 // ArchiverConfig configures the archiver stage
 type ArchiverConfig struct {
 	Workers int
+
+	// mounts is the run's record of its SMB mounts, which each file's
+	// identity is checked on (#1732 review round 6); the constructor makes
+	// one for a nil.
+	mounts *smbMounts
 
 	// SourcePath is the scan root. Source files are opened through an os.Root
 	// anchored here so a path swapped to a symlink after scanning can't redirect

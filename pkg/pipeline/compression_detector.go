@@ -9,8 +9,6 @@ import (
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
-
-	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
 
 // probeMinSize is the file size at or above which an unknown-extension file that
@@ -55,7 +53,13 @@ func NewCompressionDetector() *CompressionDetector {
 
 // ShouldCompress returns true if the file should be compressed
 // Issue #34 Phase 3.3: Now uses cache to avoid re-analyzing files with same extension
-func (d *CompressionDetector) ShouldCompress(path string) (bool, string) {
+//
+// #1711 review: open opens the file when its content is to be read, once: the
+// archiver's opens it through openContainedSourceFile, as the archive does.
+// ShouldCompress opened path itself, by name, following links and blocking
+// on a FIFO, and read up to 1 MiB of whatever the name held, an excluded file
+// included. A file open can't open is judged compressible.
+func (d *CompressionDetector) ShouldCompress(path string, open func() (*os.File, error)) (bool, string) {
 	ext := strings.ToLower(filepath.Ext(path))
 
 	// Issue #34 Phase 3.3: Check cache first (80-95% hit rate expected)
@@ -76,11 +80,17 @@ func (d *CompressionDetector) ShouldCompress(path string) (bool, string) {
 		shouldCompress = false
 		reason = "already_compressed_extension:" + ext
 	} else if shouldCheckMagicBytes(path) {
+		f, err := open()
+		if err != nil {
+			f = nil
+		} else {
+			defer func() { _ = f.Close() }()
+		}
 		// For ambiguous files, check magic bytes
-		if compressed, desc := d.checkMagicBytes(path); compressed {
+		if compressed, desc := d.checkMagicBytes(f); compressed {
 			shouldCompress = false
 			reason = "already_compressed_magic:" + desc
-		} else if isLargeFile(path) && !d.probeCompressible(path) {
+		} else if isLargeFile(f) && !d.probeCompressible(f) {
 			// #511: a large unknown-extension file whose magic didn't match but that
 			// barely compresses (e.g. an oddly-named already-compressed file) is
 			// stored frameless, so a random reader never decodes a pointless frame.
@@ -108,25 +118,26 @@ func (d *CompressionDetector) ShouldCompress(path string) (bool, string) {
 	return shouldCompress, reason
 }
 
-// isLargeFile reports whether path is at least probeMinSize bytes.
-func isLargeFile(path string) bool {
-	fi, err := os.Stat(path)
+// isLargeFile reports whether f, nil if it couldn't be opened, is at least
+// probeMinSize bytes.
+func isLargeFile(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	fi, err := f.Stat()
 	return err == nil && fi.Size() >= probeMinSize
 }
 
-// probeCompressible samples the first ~1 MiB of path and reports whether zstd
+// probeCompressible samples the first ~1 MiB of f and reports whether zstd
 // shrinks it by at least 5%. A file that barely compresses is treated as already
 // compressed (#511). On any read/encode error it defaults to true (compressible),
 // preserving the prior behavior.
-func (d *CompressionDetector) probeCompressible(path string) bool {
-	f, err := noatime.Open(path) // #1516: leave the access time --auto-tier reads alone
-	if err != nil {
+func (d *CompressionDetector) probeCompressible(f *os.File) bool {
+	if f == nil {
 		return true
 	}
-	defer func() { _ = f.Close() }()
-
 	sample := make([]byte, 1<<20)
-	n, _ := io.ReadFull(f, sample)
+	n, _ := io.ReadFull(io.NewSectionReader(f, 0, int64(len(sample))), sample)
 	if n < 4096 { // too small to judge
 		return true
 	}
@@ -143,18 +154,16 @@ func (d *CompressionDetector) probeCompressible(path string) bool {
 	return len(compressed) < n*95/100
 }
 
-// checkMagicBytes reads file header and checks for compression signatures
-func (d *CompressionDetector) checkMagicBytes(path string) (bool, string) {
-	file, err := noatime.Open(path) // #1516: leave the access time --auto-tier reads alone
-	if err != nil {
-		// If we can't read, assume compressible (safer default)
+// checkMagicBytes reads the header of f, nil if it couldn't be opened (then
+// assumed compressible, the safer default), and checks for compression
+// signatures.
+func (d *CompressionDetector) checkMagicBytes(f *os.File) (bool, string) {
+	if f == nil {
 		return false, ""
 	}
-	defer func() { _ = file.Close() }()
-
 	// Read first 512 bytes for magic byte detection
 	header := make([]byte, 512)
-	n, err := file.Read(header)
+	n, err := f.ReadAt(header, 0)
 	if err != nil && err != io.EOF {
 		return false, ""
 	}

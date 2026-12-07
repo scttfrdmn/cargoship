@@ -33,6 +33,53 @@ backup, upload from a filesystem snapshot, or pause the writers.
   to is stored; the target is stored only if it is itself a regular file inside
   the tree. Since v0.47.0 each skipped link is named in a warning on stderr (past
   20, a count).
+- **A link that appears after the scan isn't followed either.** A file, or a
+  directory on its path, that is replaced by a link between the scan and the
+  read is refused, naming the path and the link: the upload fails (exit 1)
+  rather than store another file under the scanned name. Before v0.52.0 a
+  directory replaced by a link to another directory of the tree was followed,
+  so a file the upload excluded could be stored under the scanned file's name
+  ([#1711](https://github.com/scttfrdmn/cargoship/issues/1711)).
+- **Nor is a file renamed over the scanned one.** The scan records each file's
+  identity: its device and inode, or on Windows its volume and file ID. On
+  Linux's ext2/3/4, xfs, btrfs and tmpfs, which set a file's birth time once,
+  when it is created, the identity carries that too, so a new file given a
+  removed one's inode number isn't taken for it. A read that opens a file
+  with another identity is refused the same way. This covers a file, or a
+  directory on its path, moved into the scanned one's place.
+  - Elsewhere the birth time isn't used. On overlayfs a write to a file in a
+    lower layer (a `touch`, an append, a `chmod`) copies it up with a new
+    one, and an SMB server can carry a removed file's creation time over to
+    a new file given its name.
+  - On a Linux SMB (cifs) mount with `serverino`, the default, the inode
+    number is the server's file ID. With `noserverino` the client makes
+    inode numbers up, and can give the same file another one, so there the
+    identity is the device only. On such a mount the check is effectively
+    off: a file renamed over the scanned one isn't caught.
+  - An overlay mounted with `xino=off` whose layers are on different file
+    systems can change the device and inode of a file a write copies up (the
+    kernel's `Documentation/filesystems/overlayfs.rst`), so a copy-up there
+    between the scan and the read fails the run, loudly.
+  - Some FUSE file systems give the same file another inode number once the
+    kernel forgets it, which fails the run loudly too; see
+    [Troubleshooting](/reference/troubleshooting).
+  - The default `rclone mount` numbers a file by a hash of its directory's
+    inode number and its name. That gives no false mismatch, but a file
+    renamed over the scanned one gets the scanned one's number there, so the
+    check can't see the rename.
+  - If the mount table (`/proc/self/mountinfo`) can't be read, an SMB mount
+    is taken to make its inode numbers up, and a warning names its device.
+  - macOS and FreeBSD keep a birth time too, but setting a file's
+    modification time before it moves it back, so it isn't used there.
+  - The scan reads each identity in the directory it holds open, without
+    following a link, so a directory swapped for a link while the scan runs
+    can't give it another file's. It takes the size and times it records
+    from the same stat.
+  - The check of what to compress opens the file the same way.
+  - Before v0.52.0 a rename was read and stored under the scanned name, and
+    that check opened the path itself, following links and waiting on a FIFO.
+  - On Windows the scan opens each file once more, for its attributes only,
+    to read its file ID.
 - **A source that holds only links**, or only FIFOs, sockets and devices, fails
   with exit 1, "nothing to upload", and writes no manifest. Before v0.47.0 it
   finished with 0 files. An empty directory still uploads as an empty manifest.
