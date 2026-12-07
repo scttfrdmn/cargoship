@@ -73,6 +73,13 @@ func TestLostCachedParent(t *testing.T) {
 			listed: []string{own + chunk1, own + "shard-0/", own + manifest.ManifestFileNameGZ}},
 		{name: "a chunk lost next to a chunk not under a balance's name", cached: []string{chunk0, chunk1},
 			listed: []string{own + chunk1, own + "shard-2/chunk-7.tar.zst", own + manifest.ManifestFileNameGZ}},
+		// #1843 review round 3: a version's own chunks the dataset no longer
+		// names are tolerated beside a balance's only in an expired entry's
+		// chain. The head's writer named every chunk it stored, so one named
+		// as its own, unnamed, is still suspect beside a balance's.
+		{name: "a chunk lost next to a balance's and a chunk named as the head's own", cached: []string{chunk0, chunk1},
+			listed: []string{own + chunk1, own + "shard-2/chunk-7.tar.zst", own + "shard-3/chunk-rebalance-9.tar.zst",
+				own + manifest.ManifestFileNameGZ}},
 		{name: "a chunk lost next to a balance's chunk with another extension", cached: []string{chunk0, chunk1},
 			listed: []string{own + chunk1, own + "shard-2/chunk-rebalance-3.tar.gz", own + manifest.ManifestFileNameGZ}},
 		{name: "a balance's chunk beside a stray object", cached: []string{chunk0, chunk1},
@@ -216,8 +223,8 @@ func TestBalanced_OnlyTheParentsChunksNumberIt(t *testing.T) {
 	}
 	p := &syncParent{bucket: "b", prefix: "p", uploadID: parent}
 	lost := []string{own + "shard-0/chunk-0.tar.zst"}
-	assert.True(t, p.balanced(m, lost, []string{own + "shard-1/chunk-rebalance-2.tar.zst"}),
+	assert.True(t, p.balanced(m, lost, []string{own + "shard-1/chunk-rebalance-2.tar.zst"}, nil),
 		"numbered above the parent's chunks: the ancestor's chunk-7 doesn't count")
-	assert.False(t, p.balanced(m, lost, []string{own + "shard-5/chunk-rebalance-9.tar.zst"}),
+	assert.False(t, p.balanced(m, lost, []string{own + "shard-5/chunk-rebalance-9.tar.zst"}, nil),
 		"in a shard only the ancestor's chunks are in")
 }

@@ -44,12 +44,20 @@ func computeContentHashWithStat(filePath string) (hash string, size int64, modTi
 	if err != nil {
 		return "", 0, time.Time{}, fmt.Errorf("stat %s: %w", filePath, err)
 	}
-
-	h := md5.New() //nolint:gosec // MD5 required for DVC protocol compatibility, not used for security // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- DVC protocol hash, not security
-	if _, err := io.Copy(h, f); err != nil {
-		return "", 0, time.Time{}, fmt.Errorf("hash %s: %w", filePath, err)
+	hash, err = md5Of(f, filePath)
+	if err != nil {
+		return "", 0, time.Time{}, err
 	}
-	return hex.EncodeToString(h.Sum(nil)), fi.Size(), fi.ModTime(), nil
+	return hash, fi.Size(), fi.ModTime(), nil
+}
+
+// md5Of returns the MD5 hex digest of r's content, for filePath.
+func md5Of(r io.Reader, filePath string) (string, error) {
+	h := md5.New() //nolint:gosec // MD5 required for DVC protocol compatibility, not used for security // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- DVC protocol hash, not security
+	if _, err := io.Copy(h, r); err != nil {
+		return "", fmt.Errorf("hash %s: %w", filePath, err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // hashCacheEntry is one record persisted in the JSON cache file.
@@ -198,6 +206,37 @@ func (c *HashCache) GetOrCompute(filePath string) (string, error) {
 		return "", err
 	}
 	c.Set(filePath, hash, size, modTime)
+	return hash, nil
+}
+
+// GetOrComputeFrom is GetOrCompute reading the file open opens, under
+// filePath (#1755). GetOrCompute opens filePath by path, which follows a link
+// and blocks on a FIFO; the incremental scan opens a source file as the
+// archiver does instead, following no link below the source root and refusing
+// a FIFO. The file is opened first, so an open that refuses it returns its
+// error, cached or not, and a cached hash is returned only when the opened
+// file's size and modification time are the entry's.
+func (c *HashCache) GetOrComputeFrom(filePath string, open func() (*os.File, error)) (string, error) {
+	f, err := open()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("stat %s: %w", filePath, err)
+	}
+	c.mu.RLock()
+	entry, found := c.entries[filePath]
+	c.mu.RUnlock()
+	if found && fi.Size() == entry.Size && fi.ModTime().UnixNano() == entry.ModTimeNs {
+		return entry.Hash, nil
+	}
+	hash, err := md5Of(f, filePath)
+	if err != nil {
+		return "", err
+	}
+	c.Set(filePath, hash, fi.Size(), fi.ModTime())
 	return hash, nil
 }
 

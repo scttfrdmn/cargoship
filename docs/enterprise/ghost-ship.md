@@ -389,23 +389,54 @@ as before it expired, when both of these hold:
   whose objects are gone because `cargoship balance --execute` rewrote it, with only the
   chunks a balance stores in their place, counts as stored. The cycle builds on it as
   stored, and records what it listed of it, as it does for the version it builds on
-  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)).
+  ([#1751](https://github.com/scttfrdmn/cargoship/issues/1751)). The entry is the dataset
+  as of its version, so it doesn't name an older version's own `chunk-N` chunks once a
+  later version replaced their files. Those count neither way: what the cycle recorded of
+  the version says which are its own, or, with no record, their names do. A
+  `chunk-rebalance-*` chunk must still be there.
 - **The chain a restore of the entry's version reads is stored.** When the cycle can read
   the manifests, it reads them as a restore does, from the entry's version along each
   version's previous one, and needs exactly those. A version that `dataset prune`
   compacted builds on nothing, so the versions it pruned aren't needed. When it can't
   read them (a write-only role can't decrypt an encrypted manifest, and a role without
   `s3:GetObject` on them can't read a plaintext one), it judges the chain the entry
-  records from the listing: it needs a manifest for each version, up to the first whose
-  root holds the `.pre-compact.bak` a prune leaves when it compacts a version. The log
-  line says when it stopped there. An entry that records no chain, as one written before
-  v0.52.0 doesn't, can't be judged that way, so it gets a full version, which records
-  one.
+  records from the listing: it needs a manifest for each version, up to the first a prune
+  compacted. The log line says when it stopped there. An entry that records no chain, as
+  one written before v0.52.0 doesn't, can't be judged that way, so it gets a full version,
+  which records one.
+- **Each manifest is the one the writer stored**, when the cycle can't read the manifests
+  ([#1830](https://github.com/scttfrdmn/cargoship/issues/1830)). The entry records the
+  key, size and ETag S3 reported for each manifest of its chain when the writer stored it,
+  and the listing must show the same object. A manifest written over, or replaced by a
+  copy of another version's, gets a full version. A version a prune compacted is judged
+  by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
+  manifest is no longer the one recorded and the backup is its size, so a prune stopped
+  between the two leaves the version's chain as it was. A manifest a balance rewrote is
+  judged by its chunks, as above, whether or not the balance left a chunk the entry names
+  gone: one that moves files out of a chunk it keeps, or whose delete of a vacated chunk
+  failed, leaves them all, with its own `chunk-rebalance-*` chunks beside them. A refresh
+  records what it listed. An entry that records no stamp of a manifest gets a full
+  version, which records them: one written before v0.52.0, or written by an older
+  release after a downgrade, which drops the stamps it doesn't know. So a downgrade
+  costs one more full version, at the first expiry after the upgrade back.
 
-Only keys are compared, not sizes. Before v0.52.0, the full version at every expiry
-uploaded every file still in the source again, so it also replaced an object that had
-been overwritten in place with different bytes. A refresh doesn't upload them, so it
-doesn't repair such an object: run `cargoship verify --deep` to find one.
+Data objects are compared by key only, not by size. Before v0.52.0, the full version at
+every expiry uploaded every file still in the source again, so it also replaced a data
+object that had been overwritten in place with different bytes. A refresh doesn't upload
+them, so it doesn't repair such an object: run `cargoship verify --deep` to find one. A
+manifest's size and ETag show that its bytes changed, not that the new bytes are wrong.
+Some copies give the same bytes a new ETag, so the manifest gets a full version, which
+records the new one: a copy of an SSE-KMS object onto its own key, as S3 Batch Operations
+re-encryption or `aws s3 cp` of an object onto itself makes, and any multipart copy. A
+lifecycle transition keeps the ETag. Replication does too, except of an SSE-KMS object:
+S3 gives its replica another ETag, so a manifest that replication writes over the
+writer's from another bucket, as two-way replication can, gets a full version too.
+So a manifest replaced after a compaction or a balance rewrote it, before the writer
+listed it, passes as that rewrite. So does a manifest written over beside the
+`chunk-rebalance-*` chunks of a balance killed before it wrote the manifest: nothing in
+a listing tells them from a finished balance's
+([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). A writer that can read
+its manifests reads each one instead.
 
 When something is missing, the role may not list the prefix, or the chain can't be
 judged, the cycle uploads a full version as before. A dry run uploads nothing and says it
@@ -924,7 +955,12 @@ s3_config:
   without a key is refused, and the agent keeps its last-good config.
 - `encrypt_manifest: true` also envelope-encrypts each manifest (like
   `--encrypt-manifest`) and packs every file into chunks, so no object key or manifest
-  readable without the key names a file.
+  readable without the key names a file. Turned on for a dataset whose versions store
+  each file as its own object, it packs the next cycle's version into chunks, so the
+  dataset mixes the two modes, and from then on `dataset prune` refuses the dataset.
+  Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
+  cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
+  `warning`, as does a failed cycle whose manifest may still be stored.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
