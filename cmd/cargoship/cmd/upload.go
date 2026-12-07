@@ -340,7 +340,9 @@ Examples:
 			// #1461: these shape chunks, and direct mode makes none, so automatic
 			// direct mode dropped them without a word. Setting one now packs the
 			// tree into chunks; forcing direct mode as well is a contradiction.
-			chunkFlags := changedFlags(cmd, chunkShapingFlags...)
+			// #1798 review round 1: --compression-level 0 is the default, so it
+			// isn't one.
+			chunkFlags := chunkFlagsSet(cmd)
 			if len(chunkFlags) > 0 && (directUpload || forceDirectUpload) {
 				return fmt.Errorf("%w: %s %s chunks, and --direct-upload and --force-direct-upload store each file as its own object, in no chunk",
 					ErrUsage, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
@@ -467,6 +469,7 @@ Examples:
 			// #1439: before the shard count is chosen, which a resume keeps.
 			var resumeUploadID string
 			var resumeMode string           // #1282: the interrupted upload's transfer mode
+			var parentMode string           // #1798 review round 2: --incremental's dataset's transfer mode
 			var resumed *resume.UploadState // #1625: the state of the upload this run resumes
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
@@ -827,6 +830,11 @@ Examples:
 				}
 				includeOnlyFiles = plan.files
 				prevUploadID, prevLocal = plan.prevUploadID, plan.prev
+				// #1798 review round 2: the new version keeps the transfer mode
+				// of the dataset it builds on, as sync's incrementals do.
+				parentMode = incrementalParentMode(ctx, plan.prev, func(fctx context.Context, id string) (*manifest.Manifest, error) {
+					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
+				})
 				planSkipped = noteNotRegular(cmd.ErrOrStderr(), plan.notRegular)
 
 				if !quiet {
@@ -1022,7 +1030,26 @@ Examples:
 				}
 			case directThresholdMB == 0:
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
-			case len(chunkFlags) > 0 && !forceDirectUpload && !directUpload:
+			case forceDirectUpload || directUpload:
+			case parentMode == resume.TransferModeChunked:
+				// #1798 review round 2: an incremental keeps the transfer mode of
+				// the dataset it builds on, so a dataset's mode changes only at a
+				// full version, as sync's do. It chose afresh from the tree, so a
+				// version of a direct dataset with a chunk-only flag, or after the
+				// tree crossed a direct-mode threshold, mixed the dataset, and
+				// prune refuses to compact a mixed chain.
+				pipeline.DisableAutoDirectUpload(pipelineConfig)
+			case parentMode == resume.TransferModeDirect:
+				pipeline.KeepDirectUpload(pipelineConfig)
+				if !quiet {
+					switch {
+					case encryptManifest:
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), encryptManifestModeNotice(" (upload without --incremental)"))
+					case len(chunkFlags) > 0:
+						_, _ = fmt.Fprint(cmd.OutOrStdout(), chunkFlagsDeferredNotice(chunkFlags, " (upload without --incremental)"))
+					}
+				}
+			case len(chunkFlags) > 0:
 				// #1461: a chunk-only flag was set, so pack the tree into chunks
 				// rather than drop the flag in automatic direct mode.
 				pipeline.DisableAutoDirectUpload(pipelineConfig)
@@ -1695,6 +1722,22 @@ func loadPrevManifest(path string) (*manifest.Manifest, error) {
 		return nil, fmt.Errorf("load previous manifest: %w", err)
 	}
 	return prev, nil
+}
+
+// incrementalParentMode is the transfer mode of the dataset an `upload
+// --incremental` builds on (#1798 review round 2): prev's (parentTransferMode),
+// or, when prev stores neither, as a version of deletions only, that of its
+// chain merged, which fetch reads. It is "" when that can't be read either,
+// and the upload then chooses from the tree, as before.
+func incrementalParentMode(ctx context.Context, prev *manifest.Manifest, fetch manifest.ChainFetcher) string {
+	if mode := parentTransferMode(prev); mode != "" || prev == nil {
+		return mode
+	}
+	effective, err := manifest.ResolveEffective(ctx, prev, fetch)
+	if err != nil {
+		return ""
+	}
+	return parentTransferMode(effective)
 }
 
 // planIncrementalFrom is planIncremental with --prev-manifest already read,

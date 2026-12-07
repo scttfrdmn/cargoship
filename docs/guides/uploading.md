@@ -243,6 +243,22 @@ upload ran, the new version isn't recorded and what it stored is deleted (since
 v0.51.0, as `sync` does): download the dataset's current manifest and upload
 again. A role that can't list the destination skips the check, with a warning.
 
+Since v0.52.0 an incremental keeps its dataset's
+[transfer mode](/intro/how-it-works#small-uploads-direct-mode): a version of a
+dataset whose versions store each file as its own object is stored that way too,
+and a version of a chunked dataset is packed into chunks, whatever the tree's
+size now. A chunk-only flag such as `--shard-count` on an incremental of a
+direct dataset applies from the next full version, and the upload says so.
+Two things still pack an incremental of a direct dataset into chunks: a file
+over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
+direct mode can't use. The dataset then mixes the two modes, which
+[`dataset prune`](/guides/inspecting#datasets-and-versions) can't compact until a
+full version, and with `--encrypt-manifest` the upload says so.
+`--direct-upload`, `--direct-upload=false` and `--direct-threshold-mb 0`
+still choose the mode outright. Before, each incremental chose afresh from the
+tree, so one after the tree grew past a direct-mode threshold, or with a
+chunk-only flag, mixed the dataset's modes.
+
 An interrupted `--incremental` upload resumes with the same `--incremental
 --prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Since
 v0.52.0 a resume whose `--incremental` or `--prev-manifest` disagrees with the
