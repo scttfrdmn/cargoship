@@ -220,7 +220,10 @@ it, the error says which case you're in:
   than this cargoship reads".** The manifest has a newer major format version.
   Install a newer CargoShip. Before v0.51.0 this message began
   `manifest format version …`
-  ([#1582](https://github.com/scttfrdmn/cargoship/issues/1582)).
+  ([#1582](https://github.com/scttfrdmn/cargoship/issues/1582)). Since v0.52.0
+  a newer format that changes the type of another field gets it too: such a
+  manifest failed to parse, and read as damaged
+  ([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 - **"this archive needs a newer cargoship: its manifest requires the format
   feature(s) …".** The manifest requires a
   [format feature](/reference/format/#format-features) this version doesn't
@@ -399,7 +402,36 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   manifest, or a broken chain. Since v0.44.0, `sync` refuses rather than quietly
   re-uploading everything as a new chain
   ([#992](https://github.com/scttfrdmn/cargoship/issues/992)). Fix the access, or
-  run with `--force` for a deliberate full sync.
+  run with `--force` for a deliberate full sync. When the error says `N manifest(s)
+  under … exist but could not be read`, `--force` doesn't get past it: every sync
+  lists the manifests under the prefix and is refused while one can't be read, so
+  the next sync fails the same way. Make each one readable: fix what refuses the
+  read, or put back a readable copy of a damaged one, such as an earlier object
+  version if the bucket keeps them. A manifest a newer cargoship wrote (`this
+  archive needs a newer cargoship`) isn't damaged: run that cargoship, or a
+  later one, and don't remove it. A damaged one that can't be repaired can be
+  removed by hand. That gives up its version and every later version that
+  builds on it, since none of them restores without it; the error names those
+  versions. The next sync is then refused on their broken chain, and names
+  `--force`, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+  the rest of an upload's objects, found by listing them, once nothing under
+  the upload was written in the last 15 minutes, since a run with no manifest
+  may still be storing them. It refuses one that a later version builds on:
+  delete the versions given up first, in the order the error names them (the
+  furthest down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its
+  refusal names unrestorable. While another manifest under the prefix can't
+  be read, whether it, or a version whose chain runs through it, builds on the
+  one removed is unknown, so the error names those as what the removal may
+  also give up, and delete refuses on the same grounds. Pass
+  `--allow-unreadable` only once you know none of them builds on the upload.
+  A newer cargoship reads its own manifests, so when one of them sits beside a
+  damaged one, run it first: it names every version the removal gives up, or,
+  beside a second damaged one, more of them, and those it may also give up.
+  If delete names other uploads that use the
+  upload's objects (a compacted version or a copy that names them, or an
+  interrupted upload), leave those objects in place rather than pass
+  `--allow-dependents`. Since v0.52.0 the error says so, and names no
+  `--force` ([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)).
 - **"source directory … holds no files"** (since v0.51.0,
   [#1450](https://github.com/scttfrdmn/cargoship/issues/1450)). An unmounted
   share, or a container bind mount whose source is missing, looks empty, and with
