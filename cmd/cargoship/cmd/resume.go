@@ -449,6 +449,12 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	vc := &versionCheck{client: client, readKMS: readKMS, state: state, role: role, warn: warn,
 		unreadable: map[string]bool{}, undetermined: map[string]bool{}}
 	if err := vc.before(ctx); err != nil {
+		// #1759 review round 4: a denied listing shows nothing about the
+		// upload, and with the permission the resume can complete.
+		var unlisted *versionUnlistedError
+		if errors.As(err, &unlisted) {
+			return nil, nil, err
+		}
 		return nil, nil, abandonResume(err, state)
 	}
 	if s := state.Settings; s != nil && s.DatasetID != "" && s.VersionOrdinal > 1 {
@@ -547,7 +553,11 @@ type versionCheck struct {
 }
 
 // before is the check before the resume uploads anything. Versions that
-// can't be listed or read get a warning, and the resume goes on.
+// can't be read, or a listing that fails, get a warning, and the resume goes
+// on: the check at the manifest's write runs again. #1759 review round 4: a
+// listing that is denied refuses the resume with a *versionUnlistedError,
+// before it uploads anything. It was a warning, and the check at the write,
+// denied too, refused the version after the rest was uploaded, on every run.
 func (c *versionCheck) before(ctx context.Context) error { return c.run(ctx, false) }
 
 // atWrite is the check just before the manifest is written. #1625 review
@@ -557,7 +567,8 @@ func (c *versionCheck) before(ctx context.Context) error { return c.run(ctx, fal
 // *versionUncheckedError, which keeps what the upload stored and its state,
 // as the parent's check does when it can't run. A manifest whose dataset it
 // can't determine gets the warning the check before gives one, unless that
-// one was warned of.
+// one was warned of. #1759 review round 4: a version that holds the number,
+// among those it could read, refuses the write as taken first.
 func (c *versionCheck) atWrite(ctx context.Context) error { return c.run(ctx, true) }
 
 func (c *versionCheck) run(ctx context.Context, atWrite bool) error {
@@ -569,33 +580,43 @@ func (c *versionCheck) run(ctx context.Context, atWrite bool) error {
 		c.state.Bucket, c.state.Prefix)
 	var unreadable *manifest.UnreadableManifestsError
 	switch {
-	case errors.As(err, &unreadable) && atWrite:
+	case errors.As(err, &unreadable):
+		// The rest were read; one of these could hold the number.
+		if !atWrite {
+			for _, u := range unreadable.Manifests {
+				c.unreadable[u.UploadID] = true
+			}
+			_, _ = fmt.Fprintf(c.warn, "⚠️  %d manifest(s) under the destination can't be read, so one of them could already be "+
+				"version %d of the dataset, the number upload %s resumes as: %v\n", len(unreadable.Manifests), s.VersionOrdinal,
+				c.state.UploadID, err)
+		}
+	case err != nil && atWrite:
+		return c.unchecked("the destination's versions can't be listed", err)
+	case err != nil && isAccessDenied(err):
+		return &versionUnlistedError{uploadID: c.state.UploadID, datasetID: s.DatasetID, ordinal: s.VersionOrdinal,
+			bucket: c.state.Bucket, prefix: c.state.Prefix, err: err, role: c.role}
+	case err != nil:
+		// #1759 review round 4: it said the number went unchecked.
+		_, _ = fmt.Fprintf(c.warn, "⚠️  the destination's versions can't be listed (%v), so the version number upload %s resumes "+
+			"as (version %d of its dataset) isn't checked before the resume uploads. It is checked again just before the "+
+			"manifest is written, and the version isn't recorded then if they still can't be listed\n", err,
+			c.state.UploadID, s.VersionOrdinal)
+		return nil
+	}
+	// #1759 review round 4: a number another upload holds is said before a
+	// manifest that couldn't be read, which only might.
+	if taken := takenVersion(ctx, c.warn, all, s.DatasetID, s.VersionOrdinal, c.state.UploadID, c.undetermined); taken != nil {
+		return &versionTakenError{uploadID: c.state.UploadID, datasetID: s.DatasetID, ordinal: s.VersionOrdinal, taken: taken,
+			cycle: cycleOf(c.state)}
+	}
+	if unreadable != nil && atWrite {
 		for _, u := range unreadable.Manifests {
 			if !c.unreadable[u.UploadID] {
 				return c.unchecked("a manifest under the destination can't be read, and could hold it", err)
 			}
 		}
-	case errors.As(err, &unreadable):
-		// The rest were read; one of these could hold the number.
-		for _, u := range unreadable.Manifests {
-			c.unreadable[u.UploadID] = true
-		}
-		_, _ = fmt.Fprintf(c.warn, "⚠️  %d manifest(s) under the destination can't be read, so one of them could already be "+
-			"version %d of the dataset, the number upload %s resumes as: %v\n", len(unreadable.Manifests), s.VersionOrdinal,
-			c.state.UploadID, err)
-	case err != nil && atWrite:
-		return c.unchecked("the destination's versions can't be listed", err)
-	case err != nil:
-		_, _ = fmt.Fprintf(c.warn, "⚠️  the destination's versions can't be listed (%v), so upload %s resumes as version %d of its "+
-			"dataset unchecked: that repeats a number if another upload took it\n", err, c.state.UploadID, s.VersionOrdinal)
-		return nil
 	}
-	taken := takenVersion(ctx, c.warn, all, s.DatasetID, s.VersionOrdinal, c.state.UploadID, c.undetermined)
-	if taken == nil {
-		return nil
-	}
-	return &versionTakenError{uploadID: c.state.UploadID, datasetID: s.DatasetID, ordinal: s.VersionOrdinal, taken: taken,
-		cycle: cycleOf(c.state)}
+	return nil
 }
 
 // unchecked is the refusal of the manifest's write when the number couldn't
@@ -627,6 +648,31 @@ func (e *versionUncheckedError) Error() string {
 
 // Unwrap returns what failed.
 func (e *versionUncheckedError) Unwrap() error { return e.err }
+
+// versionUnlistedError is a resume refused before it uploads anything: the
+// listing of the destination's versions, which its version number is checked
+// against, is denied (#1759 review round 4). The check just before the
+// manifest is written would be denied too, and refuse the version after the
+// rest was uploaded, on every run. Nothing shows the resume can't complete,
+// so nothing is deleted and the local state is kept.
+type versionUnlistedError struct {
+	uploadID, datasetID string
+	bucket, prefix      string
+	ordinal             int
+	err                 error
+	role                parentRole
+}
+
+// Error names the permission the check needs, and what to run again.
+func (e *versionUnlistedError) Error() string {
+	return fmt.Sprintf("the version number upload %s resumes as (version %d of dataset %s) can't be checked: listing the "+
+		"destination's versions is denied (%v). The check needs s3:ListBucket on s3://%s/%s, so nothing was uploaded: "+
+		"grant it, then resume. %s", e.uploadID, e.ordinal, e.datasetID, e.err, e.bucket,
+		manifest.UploadsPrefix(e.prefix), e.role.retry())
+}
+
+// Unwrap returns the denial.
+func (e *versionUnlistedError) Unwrap() error { return e.err }
 
 // numberUnchecked returns the *versionUncheckedError among errs, the failures
 // of a resumed run, when the check just before its manifest was written
