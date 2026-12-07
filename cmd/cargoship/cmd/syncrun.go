@@ -789,8 +789,9 @@ func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string)
 		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them). %s So does a "+
 		"second `cargoship balance --execute` of it. The dataset in s3://%s/%s chains through it, and this writer "+
 		"can't read its stored manifest to check, so this cycle uploads every file again as a full version of the "+
-		"dataset instead of chaining to it", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone), len(r.Objects),
-		r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix)
+		"dataset instead of chaining to it. %s", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone),
+		len(r.Objects), r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix,
+		sentence((&parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID}).ifInterrupted()))
 }
 
 // goneUploads returns, sorted, the uploads other than cached's own that hold

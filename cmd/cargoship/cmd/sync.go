@@ -1148,10 +1148,9 @@ type parentDataLostError struct {
 
 func (e *parentDataLostError) Error() string {
 	return fmt.Sprintf("upload %s, the version this sync builds on, %s. %s A version built on it would record its "+
-		"files as stored, and they wouldn't restore, so nothing was recorded. If a delete of it was interrupted, "+
-		"finish it with `cargoship delete %s` and sync again, which builds on the version before it. Or run "+
-		"`cargoship sync --force` to upload every file as a full version of the dataset", e.uploadID, e.what(),
-		lostDataCauses, e.url())
+		"files as stored, and they wouldn't restore, so nothing was recorded. %s and sync again, which builds on the "+
+		"version before it. Or run `cargoship sync --force` to upload every file as a full version of the dataset",
+		e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
 }
 
 // cacheWarning is the heartbeat warning of a cycle that builds a full
@@ -1159,8 +1158,7 @@ func (e *parentDataLostError) Error() string {
 func (e *parentDataLostError) cacheWarning() string {
 	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and what is stored there "+
 		"isn't what `cargoship balance --execute` leaves, so this cycle uploads every file again as a full version of "+
-		"the dataset instead of chaining to it. %s If a delete of it was interrupted, finish it with "+
-		"`cargoship delete %s`", e.uploadID, e.what(), lostDataCauses, e.url())
+		"the dataset instead of chaining to it. %s %s", e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
 }
 
 // rewrittenWarning is the heartbeat warning of a cycle that builds on a
@@ -1184,9 +1182,32 @@ func (e *parentDataLostError) what() string {
 
 // lostDataCauses says why a version's manifest may name data objects that
 // are gone. A balance doesn't leave one so: it stores the manifest that no
-// longer names the chunks it vacated before it deletes them (#903).
+// longer names the chunks it vacated before it deletes them (#903). Every
+// refusal and warning about such a version, sync's, the manifest cache's, an
+// incremental upload's and a resume's, says it, and then ifInterrupted
+// (#1751 review, #1796).
 const lostDataCauses = "A `cargoship delete` interrupted before it removed the manifest leaves a version so, as " +
 	"does removing its objects outside CargoShip."
+
+// ifInterrupted is what every refusal and warning about the version says to
+// run for the cause of lostDataCauses CargoShip can finish: a delete of the
+// version, only if one was interrupted (#1761 review round 3), since the
+// objects that aren't stored don't show which cause it was. The version is
+// named by its ID, as a resume's refusal, which names two uploads, needs.
+// It is a clause; sentence starts a sentence with it.
+func (e *parentDataLostError) ifInterrupted() string {
+	return fmt.Sprintf("if a delete of upload %s was interrupted, finish it with `cargoship delete %s`", e.uploadID,
+		e.url())
+}
+
+// sentence is s with its first letter upper-cased, to start a sentence. s is
+// ASCII.
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
 
 // url is the upload's own S3 URL, as `cargoship delete` takes it.
 func (e *parentDataLostError) url() string {

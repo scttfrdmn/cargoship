@@ -187,8 +187,8 @@ func TestParentDataLostError_NamesEveryCause(t *testing.T) {
 		lost: []string{"p/uploads/20261206-00000000000000b2/shard-0/chunk-0.tar.zst"}, named: 2}
 	for name, msg := range map[string]string{"error": e.Error(), "cache warning": e.cacheWarning()} {
 		assert.Contains(t, msg, "outside CargoShip", name)
-		assert.Contains(t, msg, "If a delete of it was interrupted, finish it with `cargoship delete s3://b/p/uploads/"+
-			"20261206-00000000000000b2`", name)
+		assert.Contains(t, msg, "If a delete of upload 20261206-00000000000000b2 was interrupted, finish it with "+
+			"`cargoship delete s3://b/p/uploads/20261206-00000000000000b2`", name)
 		require.False(t, strings.Contains(msg, "as a `cargoship delete` interrupted before it removed the manifest leaves it"),
 			"%s still names an interrupted delete as the only cause: %s", name, msg)
 	}
