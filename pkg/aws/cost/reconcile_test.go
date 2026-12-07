@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -388,6 +389,62 @@ func TestPlanReconcile_NoLocation(t *testing.T) {
 	})
 }
 
+// TestPlanReconcile_ClosesAGoneUploadInTwoProjects: an upload whose open
+// entries are in two projects is closed once none of it is stored, or its
+// bucket is confirmed gone: each entry is closed whole, whichever stands for
+// what. It used to be left as mixed_projects, and accrue for ever (#1913
+// review). With a project, only its entries are closed.
+func TestPlanReconcile_ClosesAGoneUploadInTwoProjects(t *testing.T) {
+	entries := func() []AccrualEntry {
+		a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+		b := locatedEntry("b", "q", config.StorageClassGlacier, gib, gib, 1)
+		b.UploadID = a.UploadID
+		return []AccrualEntry{a, b}
+	}
+	gone := []ReconcileListing{listingAt(testLocation, nil)}
+	bucketGone := []ReconcileListing{{Location: testLocation, Region: "us-east-1", BucketMissing: true}}
+	manifestOnly := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-a": {Manifest: true, Newest: recordedAt}})}
+	for _, tc := range []struct {
+		name string
+		req  ReconcileRequest
+		code ReconcileCode
+		// closed and skipped are the entries closed and left with code.
+		closed, skipped []string
+	}{
+		{"gone", ReconcileRequest{Listings: gone}, ReconcileGone, []string{"a", "b"}, nil},
+		{"gone, one project's", ReconcileRequest{Listings: gone, Project: "q"}, ReconcileGone, []string{"b"}, nil},
+		{"its bucket gone", ReconcileRequest{Listings: bucketGone, BucketsGone: []string{"b"}}, ReconcileBucketGone, []string{"a", "b"}, nil},
+		{"its bucket gone, one project's", ReconcileRequest{Listings: bucketGone, BucketsGone: []string{"b"}, Project: "q"}, ReconcileBucketGone, []string{"b"}, nil},
+		{"its bucket not found", ReconcileRequest{Listings: bucketGone}, ReconcileBucketNotFound, nil, []string{"a", "b"}},
+		{"its bucket not found, one project's", ReconcileRequest{Listings: bucketGone, Project: "q"}, ReconcileBucketNotFound, nil, []string{"b"}},
+		{"only its manifest", ReconcileRequest{Listings: manifestOnly}, ReconcileManifestOnly, nil, []string{"a", "b"}},
+		{"only its manifest, one project's", ReconcileRequest{Listings: manifestOnly, Project: "q"}, ReconcileManifestOnly, nil, []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, rep := planOf(t, tc.req, entries()...)
+			var closed, skipped []string
+			for _, c := range rep.Changes {
+				assert.Equal(t, tc.code, c.Code)
+				closed = append(closed, c.EntryID)
+			}
+			for _, s := range rep.Skipped {
+				assert.Equal(t, tc.code, s.Code)
+				skipped = append(skipped, s.EntryID)
+			}
+			assert.Equal(t, tc.closed, closed, "closed")
+			assert.Equal(t, tc.skipped, skipped, "skipped")
+			if tc.code == ReconcileBucketNotFound {
+				assert.Equal(t, len(tc.skipped), rep.Unreconciled, "unreconciled")
+			} else {
+				assert.Zero(t, rep.Unreconciled, "unreconciled")
+			}
+			for _, e := range entries() {
+				assert.Equal(t, !slices.Contains(tc.closed, e.ID), isOpen(t, out, e.ID), e.ID)
+			}
+		})
+	}
+}
+
 // TestPlanReconcile_UploadsItCantSplit: an upload whose open entries are in
 // two projects, or two in one class, is left as it is.
 func TestPlanReconcile_UploadsItCantSplit(t *testing.T) {
@@ -398,6 +455,20 @@ func TestPlanReconcile_UploadsItCantSplit(t *testing.T) {
 	_, rep := planOf(t, ReconcileRequest{Listings: listing}, a, b)
 	assert.Empty(t, rep.Changes)
 	assert.Equal(t, []ReconcileCode{ReconcileMixedProjects, ReconcileMixedProjects}, skipCodes(rep))
+
+	// An entry with no location that a --location finds by its upload ID is
+	// given it before the upload is left as mixed_projects: where it is
+	// stored doesn't depend on whose the data is, and later runs then check
+	// it unasked (#1913 review, round 3).
+	unlocated := a
+	unlocated.Location = ""
+	out, rep := planOf(t, ReconcileRequest{Listings: listing, Given: []string{testLocation}}, unlocated, b)
+	require.Equal(t, []ReconcileCode{ReconcileLocated}, codesOf(rep))
+	assert.Equal(t, unlocated.ID, rep.Changes[0].EntryID)
+	assert.Equal(t, []ReconcileCode{ReconcileMixedProjects, ReconcileMixedProjects}, skipCodes(rep))
+	assert.Equal(t, testLocation, entryByID(t, out, unlocated.ID).Location)
+	assert.True(t, isOpen(t, out, unlocated.ID))
+	assert.True(t, isOpen(t, out, b.ID))
 
 	b.Project, b.Class = "p", config.StorageClassStandard
 	_, rep = planOf(t, ReconcileRequest{Listings: listing}, a, b)

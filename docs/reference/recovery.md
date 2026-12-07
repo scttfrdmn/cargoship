@@ -150,8 +150,18 @@ or the write's own check found another upload's manifest at the key.
 - **The manifest stored there is this run's**, byte for byte: the upload is
   complete, and the run says
   `✅ Manifest uploaded: … (stored; the response to its write was lost)`.
-- **Nothing is stored there**, or another upload's manifest is: the run failed,
-  as above.
+- **Another upload's manifest is stored there**: the run failed, as above.
+- **Nothing is stored there**: the run failed. With cleanup on, as in a
+  default `upload` or `sync`, it deletes what it stored, as above, and says
+  `Upload incomplete: every file was stored, but the final manifest was not written, so the next run uploads them again`.
+  Since v0.52.0 a run with cleanup off (`create upload --cleanup-on-failure=false`,
+  or a [`ghostship`](/enterprise/ghost-ship) cycle) and a resumed run keep
+  their partial manifest and resume state instead, and say
+  `…; resuming the upload writes it`
+  ([#1899](https://github.com/scttfrdmn/cargoship/issues/1899)). Fix the
+  cause, for example grant `s3:PutObject` on
+  `uploads/<upload-id>/manifest.json.gz` after an `AccessDenied`, then run
+  `cargoship resume <upload-id>`.
 - **The key can't be read back either**: the run deletes nothing, keeps its
   resume state, prints the message above on stderr and exits `1`. After
   `upload` (or `create upload`), run the same command with `--resume`. It
