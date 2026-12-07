@@ -39,7 +39,7 @@ func TestKeepResumeState_SavesTheLocalState(t *testing.T) {
 			_, err := resume.LoadState(p.config.UploadID)
 			require.ErrorIs(t, err, resume.ErrStateNotFound, "the savers halted before either saved")
 
-			_ = stdoutOf(t, func() { p.keepResumeState(context.Background()) })
+			_ = stdoutOf(t, func() { p.keepResumeState(context.Background(), false) })
 
 			state, err := resume.LoadState(p.config.UploadID)
 			if !tc.kept {
