@@ -152,7 +152,12 @@ version instead.
 				return fmt.Errorf("%w: --encrypt-manifest requires --kms-key-id (or storage.kms_key_id in the config file) to be set", ErrUsage)
 			}
 
-			ctx := context.Background()
+			// #1773: the command's, as `cargoship ghostship run` runs its
+			// cycles, so a caller can cancel the run (main's is Background).
+			ctx := cmd.Context()
+			if ctx == nil {
+				ctx = context.Background()
+			}
 
 			// Parse arguments
 			sourcePath := args[0]
@@ -544,6 +549,11 @@ version instead.
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			jsonRes.UploadID = pipelineConfig.UploadID // #1279: a failure can name it
+			// #1773: the version this sync builds on, as it is stored now, beside
+			// the resume state, as `upload --incremental` saves it (#1625): a
+			// `cargoship resume` of an interrupted sync compares the version with
+			// how the sync found it. Kept only while a state to resume is.
+			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)()
 
 			// Inform user about filtered upload
 			if !quiet {
