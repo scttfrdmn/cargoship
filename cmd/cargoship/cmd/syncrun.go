@@ -232,9 +232,13 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	localFiles := tree.Files
 
+	// #1864: with the entries the scan skipped, so a file the previous
+	// version holds that is now a link or a special file isn't recorded
+	// deleted: its copy stands, as upload keeps it (#1818).
 	delta, err := manifest.ComputeDelta(localFiles, previousManifest, &manifest.SyncOptions{
 		UseChecksum:  p.useChecksum,
 		TrackDeletes: p.trackDeletes,
+		SkippedPaths: tree.SkippedPaths,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute delta: %w", err)
@@ -295,6 +299,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if delta.HasChanges() {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 	}
+	// #1864: the agent names no skipped entry, so the heartbeat says which
+	// paths where the version this cycle builds on holds files are now links
+	// or special files, whose copies stand, each once. A full version, above,
+	// builds on none.
+	parentWarning = joinWarnings(parentWarning, notRegularWarning(tree, delta.NotRegular))
 	// #1639 round 4: the anchor rises before the version is written, so an
 	// agent that dies after writing it doesn't lose the rise.
 	if !p.dryRun {
@@ -797,10 +806,31 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 // without a word, which also bounds the record, and the listing each entry
 // costs. A version the dataset still reads whose manifest is gone, as a
 // prune that compacts the version after it removes it, keeping the objects
-// the kept versions read, isn't lost data either: the writer can't tell which
-// of its objects compaction kept. Whether its data is gone is #1643's call
-// (goneUploads), which checkCachedParent made before this, and its entry is
-// dropped, since there is nothing left to check it against.
+// the kept versions read, isn't lost data either, in general: an object of
+// it that holds only files the dataset no longer reads is the prune's to
+// remove, and the writer can't tell which those are.
+//
+// #1801: it can tell there are none while the dataset reads as many files
+// from under the version as when it was recorded as the version a cycle
+// built on (Rewrite.Files): the dataset as of a version reads every file
+// the version stores, so each object listed then held one, and it reads no
+// new ones from under an older version's root, so it still reads every one
+// of them. Each object is then checked as before, and one that is gone is
+// lost, as a removal outside CargoShip loses it. Otherwise whether its data
+// is gone is #1643's call (goneUploads), which checkCachedParent made before
+// this, and its entry is dropped, since there is nothing left to check it
+// against. Of a version recorded only when an expired entry was
+// re-validated, some files may be replaced already, and a balance chunk may
+// hold only those, so it records no count, unless it was recorded with one
+// before and is stored as it was then.
+//
+// #1847 review round 2: a balance of a version the dataset reads, as the
+// version the prune compacted, moves files it chooses, the pruned version's
+// among them, into chunks under its own root, and deletes the chunks it
+// vacated. So an object of the pruned version that is gone is lost only when
+// no balance has run since the record (balancedSince). When one has, the
+// version is dropped from the record, with no warning, and left to #1643.
+// Each recorded version keeps an S3 time for this (Rewrite.Listed).
 //
 // #1757 round 2: found are the versions the cycle found rewritten when it
 // re-validated its expired entry (rewrittenOrLost, balancedReplacements).
@@ -829,28 +859,53 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 		listed[cp.parent.uploadID] = cp.parent // as this check listed it
 	}
 	reads := readUploads(cached, p.prefix)
+	files := readFiles(cached, p.prefix)
+	// roots are the versions this cycle listed, for balancedSince.
+	roots := map[string]*syncParent{cp.parent.uploadID: cp.parent}
+	maps.Copy(roots, listed)
+	recorded := make(map[string]manifestcache.Rewrite, len(rewrites))
 	keep := make([]manifestcache.Rewrite, 0, len(rewrites)+len(listed))
 	for _, r := range rewrites {
+		recorded[r.UploadID] = r
 		if !reads[r.UploadID] {
 			continue // out of the dataset
 		}
 		stored := cp.parent.objects
+		var pruned bool
 		if v, ok := listed[r.UploadID]; ok {
 			stored = v.objects
 		} else if r.UploadID != cp.parent.uploadID {
-			anc, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, r.UploadID)
-			var changed *parentChangedError
-			switch {
-			case errors.As(err, &changed):
-				continue // its manifest is gone: goneUploads judged its data
-			case err != nil:
+			objects, modified, err := uploadRootListing(ctx, p.s3Client, p.bucket, p.prefix, r.UploadID)
+			if err != nil {
 				return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten and the "+
 					"dataset chains through: %w", r.UploadID, err)
-			default:
-				stored = anc.objects
 			}
+			// #1801: its manifest is gone, as a prune that compacts the
+			// version after it removes it. While the dataset reads as many
+			// files from under it as when it was recorded, each object
+			// listed then still holds one, so the prune kept it. Otherwise
+			// goneUploads judged its data.
+			if pruned = !hasFinalManifest(objects); pruned && (r.Files == 0 || files[r.UploadID] != r.Files) {
+				continue
+			}
+			stored = objects
+			roots[r.UploadID] = &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID, objects: objects,
+				modified: modified}
 		}
 		if gone := missingObjects(stored, r.Objects); len(gone) > 0 {
+			if pruned {
+				// #1847 review round 2: or a balance since the record moved
+				// it, as one of the version the prune compacted does.
+				since, err := balancedSince(ctx, p, cached, reads, r, rewrites, roots)
+				if err != nil {
+					return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten and "+
+						"the dataset chains through: %w", r.UploadID, err)
+				}
+				if since {
+					continue // goneUploads judged its data
+				}
+				return cachedParentCheck{gone: true, warning: prunedRewriteLostWarning(p, r, gone)}, nil
+			}
 			return cachedParentCheck{gone: true, warning: rewriteLostWarning(p, r, gone)}, nil
 		}
 		if listed[r.UploadID] != nil {
@@ -865,7 +920,19 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(listed)) {
-		keep = append(keep, manifestcache.Rewrite{UploadID: id, At: time.Now(), Objects: listed[id].dataObjects()})
+		r := manifestcache.Rewrite{UploadID: id, At: time.Now(), Objects: listed[id].dataObjects(),
+			Listed: listed[id].newest()}
+		// #1801: the dataset as of the parent reads every file the parent
+		// stores, so each of its objects holds one. A version under it keeps
+		// the count recorded while it was the parent, as long as it is stored
+		// as it was then: a balance since, whose vacated chunks weren't
+		// deleted, may have stored chunks of replaced files only.
+		if before, ok := recorded[id]; id == cp.parent.uploadID {
+			r.Files = files[id]
+		} else if ok && slices.Equal(before.Objects, r.Objects) {
+			r.Files = before.Files
+		}
+		keep = append(keep, r)
 	}
 	if p.dryRun || (len(listed) == 0 && len(keep) == len(rewrites)) {
 		return cp, nil
@@ -903,6 +970,29 @@ func readUploads(cached *manifest.Manifest, prefix string) map[string]bool {
 	return ids
 }
 
+// readFiles returns, by upload under prefix, how many stored files cached,
+// the dataset as a manifest cache entry records it, reads from objects under
+// that upload's roots, current and pre-#1012 (#1801).
+func readFiles(cached *manifest.Manifest, prefix string) map[string]int {
+	lps := manifest.UploadsPrefixes(prefix)
+	at := manifest.NewObjectKeys(cached, prefix)
+	n := make(map[string]int)
+	for i := range cached.Files {
+		f := &cached.Files[i]
+		if f.S3Key == "" {
+			continue // never stored (#902)
+		}
+		k := at.Key(f.S3Key)
+		for _, lp := range lps {
+			if id, _, ok := manifest.UploadIDFromKey(lp, k); ok {
+				n[id]++
+				break
+			}
+		}
+	}
+	return n
+}
+
 // joinWarnings is a and b, for one heartbeat warning, with "; " between
 // them when both are set.
 func joinWarnings(a, b string) string {
@@ -934,6 +1024,76 @@ func rewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string)
 		"dataset instead of chaining to it. %s", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone),
 		len(r.Objects), r.UploadID, gone[0], lostDataCauses, p.bucket, p.prefix,
 		sentence((&parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: r.UploadID}).ifInterrupted()))
+}
+
+// prunedRewriteLostWarning is rewriteLostWarning for r's version when its
+// manifest is gone, as a `dataset prune` that compacts the version after it
+// removes it, and the dataset still reads as many files from under it as
+// when r was recorded (#1801), and no balance has run since (balancedSince,
+// #1847 review round 2). No delete was interrupted there, since a delete
+// removes the manifest last.
+func prunedRewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []string) string {
+	files := fmt.Sprintf("%d files", r.Files)
+	if r.Files == 1 {
+		files = "1 file"
+	}
+	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, is "+
+		"missing %d of the %d data objects it listed under its uploads/%s/ then (%s among them), and its manifest is "+
+		"gone, as a `cargoship dataset prune` that compacts the version after it removes it. Each of those objects "+
+		"held one of the %s the dataset read from under it then, and the dataset in s3://%s/%s still reads all of "+
+		"them. A prune keeps every object that holds a file the dataset reads, and no version the dataset reads holds "+
+		"a chunk a `cargoship balance --execute` stored since then that this writer hasn't recorded, as a balance "+
+		"that moved them would, so these were lost: removed outside CargoShip, or expired by a lifecycle rule. "+
+		"This writer can't read its manifests to check further, so this cycle uploads every file again as a full "+
+		"version of the dataset instead of chaining to it", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone), len(r.Objects), r.UploadID,
+		gone[0], files, p.bucket, p.prefix)
+}
+
+// balancedSince reports whether a `cargoship balance --execute` may have run
+// since r's version was recorded (#1847 review round 2): whether a root the
+// dataset reads, cached's own or one of reads (readUploads), holds a balance
+// chunk that cached doesn't name, that no record of recorded lists, and that
+// S3 listed as written at r.Listed or after (syncParent.balancedSince). A
+// balance of a version that reads the pruned version's objects, as the
+// version the prune compacted does, can move them into chunks under its own
+// root and delete them, while the dataset still reads as many files from
+// under the pruned version. A record without an S3 time, from a build before
+// it kept one, counts every such chunk. Each root roots doesn't hold is
+// listed.
+//
+// #1847 review round 3: a chunk a record lists, r's or another version's,
+// was stored when that version was recorded, so it doesn't say a balance
+// moved r's objects since. A balance of another version before the prune
+// stores one a second or more after r's time, and that version is recorded
+// with it; taken for a balance since, it hid a later loss of r's objects.
+// A cycle that runs between a balance's write of its chunks and its delete
+// of the ones it vacated records the new ones, so when the delete then
+// removes one of r's, that is taken for a loss: a full version, the safe
+// way to be wrong.
+func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manifest, reads map[string]bool,
+	r manifestcache.Rewrite, recorded []manifestcache.Rewrite, roots map[string]*syncParent) (bool, error) {
+	named := namedObjects(cached, p.prefix)
+	for _, rr := range recorded {
+		for _, k := range rr.Objects {
+			named[k] = true
+		}
+	}
+	ids := maps.Clone(reads)
+	ids[cached.UploadID] = true
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		v := roots[id]
+		if v == nil || v.modified == nil {
+			objects, modified, err := uploadRootListing(ctx, p.s3Client, p.bucket, p.prefix, id)
+			if err != nil {
+				return false, err
+			}
+			v = &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: id, objects: objects, modified: modified}
+		}
+		if v.balancedSince(named, r.Listed) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // goneUploads returns, sorted, the uploads other than cached's own that hold
@@ -1969,7 +2129,11 @@ var syncBuildsOn = chainRole{name: "the version this sync builds on"}
 // (manifest.LocateManifest). A refusal wraps manifest.ErrManifestDowngrade.
 // role names latest in its errors (#1652: `upload --incremental` judges its
 // --prev-manifest's chain here too); with role.skipUnread, a chain the role
-// can't read all of returns a nil chain once the part it read is judged.
+// can't read all of returns the part it read, newest first, once that is
+// judged. The source-root check then checks that part (#1863 review round
+// 2): a nil chain left it prev alone, so a chain of A then B after a version
+// the role couldn't read wasn't refused, while the note said the versions
+// after that one are checked.
 func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Manifest, role chainRole) ([]*manifest.Manifest, error) {
 	notes := s.parent.notes
 	if notes == nil {
@@ -1980,7 +2144,6 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	}
 	srcs := map[string]manifest.ManifestSource{}
 	chain := []*manifest.Manifest{latest}
-	partial := false
 	if latest.PreviousManifestID != "" {
 		// #1652 review: the ancestors read, in chain order, so a role that
 		// can't read one still judges the versions after it. One it couldn't
@@ -2005,7 +2168,7 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 			_, _ = fmt.Fprintf(notes, "⚠️  upload %s, which upload %s, %s, chains to, can't be read (%v), so it and the "+
 				"versions before it aren't checked as a restore would check them; the %d after it are\n",
 				oldest.PreviousManifestID, latest.UploadID, role.name, err, len(read)+1)
-			chain, partial = append(chain, read...), true
+			chain = append(chain, read...)
 		default:
 			return nil, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
@@ -2027,9 +2190,6 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	}
 	for _, n := range guard.Notes() {
 		_, _ = fmt.Fprintf(notes, "⚠️  %s\n", n)
-	}
-	if partial {
-		return nil, nil
 	}
 	return chain, nil
 }

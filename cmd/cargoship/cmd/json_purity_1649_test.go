@@ -89,10 +89,12 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 	cases := map[string]jsonCase{
 		"alerts config":          {ok: true},
 		"budget list":            {before: budget, ok: true},
+		"budget reconcile":       {before: budget, ok: true},
 		"budget status":          {before: budget, args: []string{"p1"}, ok: true},
 		"cost budget":            {help: true},
 		"cost benchmark-compare": {args: []string{"--size-gb", "10", "--files", "100"}, ok: true},
 		"cost budget list":       {before: budget, ok: true},
+		"cost budget reconcile":  {before: budget, ok: true},
 		"cost budget remove":     {before: budget, args: []string{"p1"}, usage: true},
 		"cost budget set":        {args: []string{"p1", "--cost", "5"}, usage: true},
 		"cost budget status":     {before: budget, args: []string{"p1"}, ok: true},

@@ -93,18 +93,20 @@ type NotRegularEntry struct {
 }
 
 // Note is the line a run prints about e, as the scan names a skipped entry.
+// A tracked entry's is manifest.NotRegularPath's, the line sync and
+// ghostship run print for such a path too (#1864).
 func (e NotRegularEntry) Note() string {
-	kind := "a symbolic link"
-	if e.Mode&os.ModeSymlink == 0 {
-		kind = fmt.Sprintf("not a regular file (%s)", e.Mode.Type())
-	}
 	if e.Tracked {
-		return fmt.Sprintf("⚠️  %q is now %s: not stored; the previous version's copy stands\n", e.Path, kind)
+		p := manifest.NotRegularPath{Type: e.Mode.Type(), Files: 1}
+		if e.Previous.S3Key == "" {
+			p.Unstored = 1
+		}
+		return p.Note(e.Path)
 	}
 	if e.Mode&os.ModeSymlink != 0 {
 		return fmt.Sprintf("⚠️  Skipping %q: symbolic link (not followed)\n", e.Path)
 	}
-	return fmt.Sprintf("⚠️  Skipping %q: %s\n", e.Path, kind)
+	return fmt.Sprintf("⚠️  Skipping %q: not a regular file (%s)\n", e.Path, e.Mode.Type())
 }
 
 // NotRegular returns the entries ShouldUpload kept out of the change set for
