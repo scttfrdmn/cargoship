@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // TestManager_RecordDeletion: a deletion's closes are saved, dated at the
@@ -131,4 +132,70 @@ func TestManager_RecordDeletionRefuses(t *testing.T) {
 	bad.Location = ""
 	_, err = m.RecordDeletion(context.Background(), bad)
 	assert.ErrorContains(t, err, "no location")
+}
+
+// TestManager_BudgetOverruns: the cost budgets an amount booked takes, or
+// leaves, over their limits, judged on net cost in each budget's window, as
+// `budget status` gives it (#1941 review, Q1). One booked nothing, or with no
+// cost limit, isn't judged.
+func TestManager_BudgetOverruns(t *testing.T) {
+	start := time.Now().UTC().AddDate(0, 0, -10).Truncate(time.Second)
+	entry := func(id, project string) AccrualEntry {
+		e := locatedEntry(id, project, config.StorageClassGlacierIR, gib, gib, 1)
+		e.Start, e.AccrueFrom = start, start
+		return e
+	}
+	store, _ := localTestStore(t)
+	seedAccrual(t, store, entry("a", "p"), entry("b", "q"), entry("c", "r"))
+	m := testManager(t, store, nil)
+	for _, p := range []string{"p", "q"} {
+		require.NoError(t, m.SetProjectBudget(p, 1000, 0, 0, 0))
+	}
+	require.NoError(t, m.SetProjectBudget("r", 0, 1, 0, 0)) // a volume quota, no cost limit
+	require.NoError(t, m.SetGlobalBudget(1000, 0, 0, 0))
+	accrued := func(p string) float64 {
+		t.Helper()
+		st, err := m.GetProjectBudgetStatus(p)
+		require.NoError(t, err)
+		require.NotNil(t, st.WindowAccrued)
+		return st.WindowAccrued.NetCost
+	}
+	was := accrued("p")
+	require.Positive(t, was, "ten days of GLACIER_IR")
+
+	booked := map[string]pricelist.Amount{}
+	for _, up := range []string{"up-a", "up-c"} {
+		rep, err := m.RecordDeletion(context.Background(), wholeDeletion(up))
+		require.NoError(t, err)
+		require.Len(t, rep.Closed, 1)
+		c := rep.Closed[0]
+		require.Positive(t, c.EarlyDeletion.NetCost, "within GLACIER_IR's 90 days")
+		booked[c.Project] = c.EarlyDeletion
+	}
+	early := booked["p"]
+	assert.Empty(t, m.BudgetOverruns(booked), "within every limit")
+
+	// p's limit is between what it had accrued and what it has now; q's, which
+	// was booked nothing, and the global one are under what they had.
+	require.NoError(t, m.SetProjectBudget("p", was+early.NetCost/2, 0, 0, 0))
+	require.NoError(t, m.SetProjectBudget("q", 0.000001, 0, 0, 0))
+	require.NoError(t, m.SetGlobalBudget(0.000001, 0, 0, 0))
+	got := m.BudgetOverruns(booked)
+	require.Len(t, got, 2)
+	p, global := got[0], got[1]
+	assert.Equal(t, "p", p.Project)
+	assert.Equal(t, was+early.NetCost/2, p.Limit)
+	assert.Equal(t, early, p.Booked)
+	assert.InDelta(t, accrued("p"), p.Accrued.NetCost, 1e-9, "what budget status gives")
+	assert.True(t, p.Crossed, "it took p over")
+	st, err := m.GetProjectBudgetStatus("p")
+	require.NoError(t, err)
+	assert.Equal(t, st.PeriodStart, p.Since)
+	assert.Empty(t, global.Project)
+	assert.Equal(t, 0.000001, global.Limit)
+	assert.Equal(t, early.Plus(booked["r"]), global.Booked, "every project's, r's with no cost limit too")
+	assert.InDelta(t, m.GetGlobalTeamBudgetStatus().WindowAccrued.NetCost, global.Accrued.NetCost, 1e-9)
+	assert.False(t, global.Crossed, "it was over before")
+
+	assert.Empty(t, m.BudgetOverruns(map[string]pricelist.Amount{"q": {}}), "booked nothing")
 }

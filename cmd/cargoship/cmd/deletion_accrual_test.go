@@ -1,16 +1,20 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // TestAccrualDeletionOf pins what a deletion records of an upload (#1473):
@@ -205,10 +209,63 @@ func TestConfirmedKeys(t *testing.T) {
 	}
 }
 
-// TestUploadsUnder: a scuttle or purge of a prefix closes the uploads the
-// ledger has open entries of at the prefix or under it, a whole path segment
-// at a time.
-func TestUploadsUnder(t *testing.T) {
+// TestUploadsOfKey: a deletion records the uploads the keys it deleted are
+// objects of (#1941 review), at any depth under what it deletes, and a
+// writer's before #1012 as its prefix's.
+func TestUploadsOfKey(t *testing.T) {
+	tests := []struct {
+		key  string
+		want []uploadAt
+	}{
+		{"p/uploads/u1/shard-00/chunk-0000.tar.zst", []uploadAt{{"p", "u1"}}},
+		{"p//uploads/u1/shard-00/chunk-0000.tar.zst", []uploadAt{{"p", "u1"}}},
+		{"uploads/u1/manifest.json.gz", []uploadAt{{"", "u1"}}},
+		{"/uploads/u1/manifest.json.gz", []uploadAt{{"", "u1"}}},
+		{"nas/writers/w1/uploads/u2/files/a.txt", []uploadAt{{"nas/writers/w1", "u2"}}},
+		// A segment named uploads in an object's name: each reading, the one
+		// that isn't an upload matching no entry.
+		{"p/uploads/u1/files/uploads/2024/a.txt", []uploadAt{{"p", "u1"}, {"p/uploads/u1/files", "2024"}}},
+		{"p/myuploads/u1/a.txt", nil},
+		{"p/uploads/u1", nil},
+		{"p/uploads/u1/", nil},
+		{"p/notes.txt", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			assert.Equal(t, tt.want, uploadsOfKey(tt.key))
+		})
+	}
+}
+
+// TestWithUploadsOf: what a deletion set out to delete comes first, then the
+// other uploads its keys are objects of, sorted, each once, a prefix given
+// with a slash as the one without.
+func TestWithUploadsOf(t *testing.T) {
+	got := withUploadsOf([]uploadAt{{"p/", "u3"}, {"p", "u3"}}, []string{
+		"p/uploads/u3/manifest.json.gz",
+		"p/uploads/u2/files/c.txt",
+		"p/uploads/u1/files/a.txt",
+		"p//uploads/u1/files/b.txt",
+		"p/notes.txt",
+	})
+	assert.Equal(t, []uploadAt{{"p", "u3"}, {"p", "u1"}, {"p", "u2"}}, got)
+}
+
+// TestByUpload: a listing divided by the uploads its objects are objects of.
+func TestByUpload(t *testing.T) {
+	a := listedObject{"STANDARD", 1}
+	got := byUpload(map[string]listedObject{
+		"p/uploads/u1/files/a.txt": a, "p//uploads/u1/files/b.txt": a, "p/uploads/u10/files/a.txt": a, "p/notes.txt": a,
+	})
+	assert.Equal(t, map[uploadAt]map[string]listedObject{
+		{"p", "u1"}:  {"p/uploads/u1/files/a.txt": a, "p//uploads/u1/files/b.txt": a},
+		{"p", "u10"}: {"p/uploads/u10/files/a.txt": a},
+	}, got)
+}
+
+// TestUploadsWithOpenEntries: a deletion records the uploads the ledger has
+// an open entry of, located or not, never one only closed or carried.
+func TestUploadsWithOpenEntries(t *testing.T) {
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	entry := func(id, upload, location string, origin cost.AccrualOrigin, closed bool) cost.AccrualEntry {
 		e := cost.AccrualEntry{ID: id, Project: "p", UploadID: upload, Location: location, Class: cargoconfig.StorageClassStandard,
@@ -220,28 +277,39 @@ func TestUploadsUnder(t *testing.T) {
 	}
 	l := cost.AccrualLedger{Entries: []cost.AccrualEntry{
 		entry("e1", "u1", "s3://b/p", cost.AccrualFromRecord, false),
-		entry("e1b", "u1", "s3://b/p", cost.AccrualReconciled, false), // another class of u1
-		entry("e2", "u2", "s3://b/p/q", cost.AccrualFromRecord, false),
-		entry("e3", "u3", "s3://b/p-2024", cost.AccrualFromRecord, false),
-		entry("e4", "u4", "s3://b/p", cost.AccrualFromRecord, true),
-		entry("e5", "u5", "s3://b/p", cost.AccrualCarried, false),
-		entry("e6", "u6", "", cost.AccrualAdopted, false),
-		entry("e7", "u7", "s3://other/p", cost.AccrualFromRecord, false),
-		entry("e8", "u8", "s3://b", cost.AccrualFromRecord, false),
+		entry("e2", "u2", "", cost.AccrualAdopted, false),
+		entry("e3", "u3", "s3://b/p", cost.AccrualFromRecord, true),
+		entry("e4", "u4", "s3://b/p", cost.AccrualCarried, false),
 	}}
-	tests := []struct {
-		prefix string
-		want   []uploadAt
-	}{
-		{"p/", []uploadAt{{"p", "u1"}, {"p/q", "u2"}}},
-		{"p", []uploadAt{{"p", "u1"}, {"p/q", "u2"}}},
-		{"p/q/", []uploadAt{{"p/q", "u2"}}},
-		{"", []uploadAt{{"p", "u1"}, {"p/q", "u2"}, {"p-2024", "u3"}, {"", "u8"}}},
-		{"nothing/", nil},
-	}
-	for _, tt := range tests {
-		t.Run(fmt.Sprintf("%q", tt.prefix), func(t *testing.T) {
-			assert.Equal(t, tt.want, uploadsUnder(l, "b", tt.prefix))
-		})
-	}
+	assert.Equal(t, map[string]bool{"u1": true, "u2": true}, uploadsWithOpenEntries(l))
+}
+
+// TestPrintDeletions_ShowsNet: the early deletion a deletion booked is given
+// as cost output gives an amount, net with list and savings beside it when
+// it has savings (#1941 review), as budgets count net.
+func TestPrintDeletions_ShowsNet(t *testing.T) {
+	var w, errW bytes.Buffer
+	printDeletions(&w, &errW, []cost.DeletionReport{{Closed: []cost.DeletionClose{
+		{Code: cost.DeletionClosed, EarlyDeletion: pricelist.NewAmount(2, 1.5)},
+	}}}, "what was deleted", "the deleted uploads")
+	assert.Equal(t, "💰 Budget store: closed 1 accrual entry of what was deleted, booking $1.50 net (list $2.00, savings $0.50) "+
+		"of early deletion (the rest of its storage class's minimum duration).\n", w.String())
+	assert.Empty(t, errW.String())
+}
+
+// TestPrintOverruns: each budget an early deletion took, or left, over its
+// cost limit is named, with its limit and what its window accrued, and that
+// it isn't enforced yet (#1941 review, Q1).
+func TestPrintOverruns(t *testing.T) {
+	var errW bytes.Buffer
+	printOverruns(&errW, []cost.BudgetOverrun{
+		{Project: "p", Limit: 5, Booked: pricelist.NewAmount(2, 2), Accrued: pricelist.NewAmount(6, 6), Crossed: true, Since: "2026-11-01"},
+		{Limit: 1, Booked: pricelist.NewAmount(2, 2), Accrued: pricelist.NewAmount(9, 9)},
+	}, "the early deletion it booked")
+	lines := strings.Split(strings.TrimSuffix(errW.String(), "\n"), "\n")
+	require.Len(t, lines, 2)
+	assert.Equal(t, `⚠️  Budget: the early deletion it booked ($2.00) takes project "p"'s cost budget of $5.00 over: $6.00 accrued in its window`+
+		` (`+windowCaveat(false, "2026-11-01")+"). `cargoship budget status` shows it.", lines[0])
+	assert.Equal(t, `⚠️  Budget: the early deletion it booked ($2.00) adds to the global cost budget of $1.00, which was already over: `+
+		`$9.00 accrued in its window (`+windowCaveat(true, "")+"). `cargoship budget status` shows it.", lines[1])
 }

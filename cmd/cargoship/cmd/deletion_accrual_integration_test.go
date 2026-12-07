@@ -3,6 +3,9 @@
 package cmd
 
 import (
+	"context"
+	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"testing"
@@ -166,6 +169,151 @@ func TestGhostshipPurge_ClosesTheWritersUploads(t *testing.T) {
 	assert.Equal(t, cost.CloseScuttle, closes[0].Reason)
 	assert.Len(t, openEntriesOf(t, other), 1, "another writer's upload stays open")
 	assertReconciled(t)
+}
+
+// TestPrune_ClosesWhatItDeletesThroughACompactedManifest: a prune deletes
+// objects under the roots of versions an earlier prune deleted, through the
+// compacted manifest of a version it prunes now (#1941 review, F2). v3,
+// compacted by the first prune, names v1's c.txt; v4 changes c.txt, so the
+// second prune deletes v1's c.txt, and v1 has nothing left. A delete of v4
+// deletes what it names under v2's and v3's roots too.
+func TestPrune_ClosesWhatItDeletesThroughACompactedManifest(t *testing.T) {
+	e := newUploadEmulator(t)
+	deletionStore(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1941 a v1\n", "b.txt": "cargoship-test 1941 b v1\n",
+		"c.txt": "cargoship-test 1941 c v1\n"})
+	require.NoError(t, e.sync(t, src, "ds", "--project", "p"))
+	touchFile(t, src, "a.txt", "cargoship-test 1941 a v2, longer\n", time.Now().Add(time.Minute))
+	require.NoError(t, e.sync(t, src, "ds", "--project", "p"))
+	touchFile(t, src, "b.txt", "cargoship-test 1941 b v3, longer still\n", time.Now().Add(2*time.Minute))
+	require.NoError(t, e.sync(t, src, "ds", "--project", "p"))
+	ms := e.manifestsUnder(t, "ds")
+	require.Len(t, ms, 3)
+	sort.Slice(ms, func(i, j int) bool { return ms[i].VersionOrdinal < ms[j].VersionOrdinal })
+	v1, v2, v3 := ms[0].UploadID, ms[1].UploadID, ms[2].UploadID
+	e.pruneKeepLast(t, "ds", ms[0].DatasetID, "1")
+	require.Len(t, openEntriesOf(t, v1), 1, "v1's c.txt, which v3 names, is left")
+
+	touchFile(t, src, "c.txt", "cargoship-test 1941 c v4, changed at last\n", time.Now().Add(3*time.Minute))
+	require.NoError(t, e.sync(t, src, "ds", "--project", "p"))
+	e.pruneKeepLast(t, "ds", ms[0].DatasetID, "1")
+	assert.Empty(t, openEntriesOf(t, v1), "the prune of v3 deleted v1's c.txt, the last of v1")
+	closes := closesOf(t, v1)[cargoconfig.StorageClassStandard]
+	require.Len(t, closes, 2)
+	assert.True(t, closes[1].Whole)
+	assert.Equal(t, cost.ClosePrune, closes[1].Reason)
+	assert.Len(t, openEntriesOf(t, v2), 1, "v4 names v2's a.txt")
+	assert.Len(t, openEntriesOf(t, v3), 1, "v4 names v3's b.txt")
+	assertReconciled(t)
+
+	ms = e.manifestsUnder(t, "ds")
+	require.Len(t, ms, 1)
+	v4 := ms[0].UploadID
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/ds/uploads/"+v4, "--yes", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Budget store: closed 3 accrual entries of what was deleted")
+	for _, id := range []string{v2, v3, v4} {
+		assert.Empty(t, openEntriesOf(t, id), "the delete of v4 deleted what it named of %s", id)
+	}
+	assertReconciled(t)
+}
+
+// unlocatedUpload uploads src to prefix with args, recording nothing, and
+// then records it in project p as releases before #1472 recorded uploads,
+// with no location, and returns its ID. at is where its uploads/ is: prefix,
+// or a writer's prefix under it. It makes the budget store, as deletionStore
+// does.
+func (e *uploadEmulator) unlocatedUpload(t *testing.T, src, prefix, at string, args ...string) string {
+	t.Helper()
+	useBudgetStore(t) // none yet: the upload records nothing
+	out, err := e.upload(t, src, prefix, args...)
+	require.NoError(t, err, out)
+	require.False(t, budgetStoreExists())
+	var id string
+	for _, k := range e.keys(t, at) {
+		if got, _, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(at), k); ok {
+			id = got
+		}
+	}
+	require.NotEmpty(t, id, "the upload stored something under %s", at)
+	runBudgetCmd(t, "set", "p", "--volume", "1")
+	recordUpload(t, "p", id, cargoconfig.StorageClassStandard, 1, 1)
+	require.Empty(t, openEntriesOf(t, id)[cargoconfig.StorageClassStandard].Location)
+	return id
+}
+
+// TestScuttle_ClosesAnUploadRecordedWithNoLocation: an entry recorded before
+// #1472, with no location, is closed by a scuttle that deletes its upload
+// (#1941 review, F1), as a delete closes it: by its upload ID, from the
+// keys S3 confirmed deleted.
+func TestScuttle_ClosesAnUploadRecordedWithNoLocation(t *testing.T) {
+	e := newUploadEmulator(t)
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the table's prices
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1941 scuttle unlocated\n"})
+	id := e.unlocatedUpload(t, src, "old", "old")
+
+	out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", "old", "--force", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Budget store: closed 1 accrual entry of what was deleted")
+	assert.Empty(t, openEntriesOf(t, id))
+	closes := closesOf(t, id)[cargoconfig.StorageClassStandard]
+	require.Len(t, closes, 1)
+	assert.True(t, closes[0].Whole)
+	assert.Equal(t, cost.CloseScuttle, closes[0].Reason)
+	assertReconciled(t)
+}
+
+// TestGhostshipPurge_ClosesAnUploadRecordedWithNoLocation: the purge's
+// counterpart of TestScuttle_ClosesAnUploadRecordedWithNoLocation.
+func TestGhostshipPurge_ClosesAnUploadRecordedWithNoLocation(t *testing.T) {
+	// The emulator answers scuttle's IAM calls too; the table's prices.
+	e := newUploadEmulator(t)
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1")
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1941 purge unlocated\n"})
+	id := e.unlocatedUpload(t, src, "nas", pipeline.WriterPrefix("nas", "w1"), "--writer-id", "w1")
+
+	out, err := runGhostship(t, "scuttle", "w1", "--purge-data", "s3://"+e.bucket+"/nas", "--yes", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Budget store: closed 1 accrual entry of what was deleted")
+	assert.Empty(t, openEntriesOf(t, id))
+	closes := closesOf(t, id)[cargoconfig.StorageClassStandard]
+	require.Len(t, closes, 1)
+	assert.True(t, closes[0].Whole)
+	assert.Equal(t, cost.CloseScuttle, closes[0].Reason)
+	assertReconciled(t)
+}
+
+// TestDelete_WarnsOfTheBudgetsItsEarlyDeletionTakesOver: a delete whose
+// early deletion takes the project's cost budget, and the global one, over
+// their limits says so, naming each, its limit and the total it is at; and
+// deletes all the same (#1941 review, Q1). Enforcement is #1475's.
+func TestDelete_WarnsOfTheBudgetsItsEarlyDeletionTakesOver(t *testing.T) {
+	e := newUploadEmulator(t)
+	deletionStore(t)
+	src := writeSourceTree(t, map[string]string{"a.bin": strings.Repeat("cargoship-test 1941 budget ", 4<<20/27)})
+	id := e.uploadedIDWith(t, src, "over", "--project", "p", "--storage-class", "STANDARD_IA")
+	accrued := func() float64 {
+		t.Helper()
+		mgr, err := loadCostManager(context.Background())
+		require.NoError(t, err)
+		st, err := mgr.GetProjectBudgetStatus("p")
+		require.NoError(t, err)
+		require.NotNil(t, st.WindowAccrued)
+		return st.WindowAccrued.NetCost
+	}
+	// Each limit is a little over what the window has accrued (the upload's
+	// PUTs): $0.00001 over, where 4 MiB of STANDARD_IA deleted at once books
+	// about $0.00005.
+	limit := math.Ceil((accrued()+0.00001)*1e6) / 1e6
+	runBudgetCmd(t, "set", "p", "--cost", fmt.Sprintf("%.6f", limit))
+	runBudgetCmd(t, "set", "--global", "--cost", fmt.Sprintf("%.6f", limit))
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/over/uploads/"+id, "--yes", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Empty(t, openEntriesOf(t, id), "deleted and closed all the same")
+	assert.Contains(t, out, fmt.Sprintf(`takes project "p"'s cost budget of %s over: `, dollars(limit)))
+	assert.Contains(t, out, fmt.Sprintf("takes the global cost budget of %s over: ", dollars(limit)))
+	assert.Contains(t, out, dollars(accrued())+" accrued in its window", "the total budget status gives")
 }
 
 // TestDeletions_RecordNothingWithoutABudgetStore: with no budget store, a

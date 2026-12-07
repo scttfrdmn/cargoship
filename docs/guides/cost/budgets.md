@@ -711,15 +711,25 @@ stops accruing there:
   whose data is left is closed in full.
 - Data deleted before its storage class's minimum storage duration ends books
   the rest of the minimum at the deletion, as S3 charges it. For example,
-  STANDARD_IA has 30 days and GLACIER_IR 90.
+  STANDARD_IA has 30 days and GLACIER_IR 90. The `Budget store:` line gives
+  it net, as budgets count it, with list and savings beside it when contract
+  pricing is configured.
+- When that early deletion takes a project's cost budget, or the global one,
+  over its limit, the command warns, naming the budget, its limit and what
+  its window has accrued, as `budget status` gives it. It never refuses the
+  deletion.
+- The uploads it closes are those the deleted objects belong to, not only
+  the ones it set out to delete. A version's compacted manifest names objects
+  of the versions an earlier prune deleted, so a prune or delete of it closes
+  what it deletes of theirs too. `scuttle` and the purge close every upload
+  under the prefix they delete.
 - An entry is matched by its upload ID and its location. One recorded under
-  another location stands for another copy, and is left. Entries the deletion
-  can't tell apart stay open, which errs high, and the command says so. A
-  later `budget reconcile --apply` closes them once none of the upload's data
-  is listed.
-- `scuttle` and the purge close the uploads that the ledger has entries of
-  under the prefix they delete. An entry with no location can't be placed
-  there, and is left for `budget reconcile`.
+  another location stands for another copy, and is left. An entry recorded
+  with no location, as uploads were before v0.52.0, is matched by its upload
+  ID alone, unless the upload is also recorded under another location.
+  Entries the deletion can't tell apart stay open, which errs high, and the
+  command says so. A later `budget reconcile --apply` closes them once none
+  of the upload's data is listed.
 
 It is recorded only when a budget store exists, and it needs the store's
 `accrual/*` permissions, and `s3:ListBucket`, which these commands already

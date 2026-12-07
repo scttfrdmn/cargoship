@@ -438,3 +438,67 @@ func (b *accrualBook) recordDeletion(ctx context.Context, d AccrualDeletion) (De
 func (m *Manager) RecordDeletion(ctx context.Context, d AccrualDeletion) (DeletionReport, error) {
 	return m.accrualBook().recordDeletion(ctx, d)
 }
+
+// BudgetOverrun is a cost budget whose window has accrued more than its limit
+// once an amount was booked in it.
+type BudgetOverrun struct {
+	// Project is the project whose budget it is, "" for the global budget.
+	Project string
+	// Limit is the budget's cost limit.
+	Limit float64
+	// Booked is what was booked in it.
+	Booked pricelist.Amount
+	// Accrued is what its window has accrued, Booked included, as `budget
+	// status` gives it.
+	Accrued pricelist.Amount
+	// Crossed is Booked taking it over: the window had accrued no more than
+	// the limit without it.
+	Crossed bool
+	// Since is the date of the project's first record, "" for the global
+	// budget or a project with none (BudgetStatus.PeriodStart).
+	Since string
+}
+
+// BudgetOverruns is the cost budgets that booked leaves over their limits:
+// booked is the amounts by project just booked in the accrual ledger, such
+// as a deletion's early deletion. Each budget is judged as `budget status`
+// gives it, on net cost, in its window: a project's with a cost limit that
+// was booked in, then the global one, with every project's. A budget without
+// a cost limit, or booked nothing, isn't judged. It refuses nothing: a
+// caller warns of them (#1941 review, Q1), and enforcement is #1475's.
+func (m *Manager) BudgetOverruns(booked map[string]pricelist.Amount) []BudgetOverrun {
+	var out []BudgetOverrun
+	var all pricelist.Amount
+	for _, p := range slices.Sorted(maps.Keys(booked)) {
+		b := booked[p]
+		all = all.Plus(b)
+		if pb, ok := m.ProjectBudget(p); !ok || pb.MaxBudget <= 0 || b.NetCost <= 0 {
+			continue
+		}
+		st, err := m.GetProjectBudgetStatus(p)
+		if err != nil {
+			continue
+		}
+		if o, over := overrunOf(p, st, b); over {
+			out = append(out, o)
+		}
+	}
+	if all.NetCost > 0 {
+		if o, over := overrunOf("", m.GetGlobalTeamBudgetStatus(), all); over {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// overrunOf is st's budget, project's, as an overrun of booked, and whether it
+// is one: its window's accrued total over its cost limit.
+func overrunOf(project string, st *BudgetStatus, booked pricelist.Amount) (BudgetOverrun, bool) {
+	if st.MaxBudget <= 0 || st.WindowAccrued == nil || st.WindowAccrued.NetCost <= st.MaxBudget {
+		return BudgetOverrun{}, false
+	}
+	return BudgetOverrun{
+		Project: project, Limit: st.MaxBudget, Booked: booked, Accrued: *st.WindowAccrued,
+		Crossed: st.WindowAccrued.NetCost-booked.NetCost <= st.MaxBudget, Since: st.PeriodStart,
+	}, true
+}

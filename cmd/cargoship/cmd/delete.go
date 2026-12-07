@@ -62,9 +62,11 @@ The delete command removes an entire upload from S3:
 7. Shows summary of deleted objects and the space freed
 
 When a budget store exists, what S3 confirms it deleted closes the upload's
-entries in the accrual ledger, booking the rest of a storage class's minimum
-storage duration for data deleted before it ends. What is still stored after
-the delete, by a listing made then, stays open.
+entries in the accrual ledger, and those of any upload whose objects its
+manifest names, booking the rest of a storage class's minimum storage
+duration for data deleted before it ends. What is still stored after the
+delete, by a listing made then, stays open. If that early deletion takes a
+cost budget over its limit, delete warns; it doesn't refuse.
 
 A multipart upload there that received a part in the last 15 minutes is a
 run still storing a chunk, so delete refuses until none has. If S3 refuses to
@@ -518,8 +520,10 @@ Examples:
 
 			// #1473: what S3 confirms deleted closes the upload's accrual
 			// entries, from listings of its roots made just before and after
-			// the deletion, on every way out once it has begun.
-			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}})
+			// the deletion, on every way out once it has begun; and those of
+			// the uploads whose objects its manifest names, as a compacted
+			// one names its former ancestors' (#1941 review, F2).
+			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys)
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 

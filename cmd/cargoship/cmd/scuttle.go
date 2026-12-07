@@ -59,10 +59,11 @@ Safety features:
 - --dry-run to preview without deleting
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
-ledger's entries of the uploads recorded under the prefix, booking the rest of
-a storage class's minimum storage duration for data deleted before it ends.
-An entry recorded with no location can't be placed under the prefix, and is
-left for 'cargoship budget reconcile'.
+ledger's entries of the uploads under the prefix, booking the rest of a
+storage class's minimum storage duration for data deleted before it ends. An
+entry recorded with no location, as before v0.52.0, is closed by its upload
+ID, unless the upload is also recorded under another location. If that early
+deletion takes a cost budget over its limit, scuttle warns; it doesn't refuse.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)
@@ -224,8 +225,8 @@ Examples:
 			startTime := time.Now()
 
 			// #1473: what S3 confirms deleted closes the accrual entries of
-			// the uploads the budget store has under the prefix, from this
-			// listing and one made after the deletion.
+			// the uploads under the prefix, located or not (#1941 review,
+			// F1), from this listing and one made after the deletion.
 			var rec *deletionRecord
 			if budgetStoreExists() {
 				before := make(map[string]listedObject, len(allObjects))
