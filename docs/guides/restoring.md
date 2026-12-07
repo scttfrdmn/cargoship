@@ -181,6 +181,12 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
     would write `.dvc` files for the copies a newer version replaced. `dvc
     stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
+  - **`info --json` and `list --json`.** They warn on stderr too, and say it in
+    a `mixed_source_roots` field
+    ([#1827](https://github.com/scttfrdmn/cargoship/issues/1827); see
+    [Inspecting](/guides/inspecting)). `info --json`'s stdout is still the
+    version's manifest as stored, with the field after its own members. A
+    chain it can't resolve gets a warning on stderr, and doesn't fail it.
   - **`restore jobs download`.** A job keeps the restore's `--allow-mixed-roots`.
     One saved without it, as every job before v0.52.0 was, is refused and stays
     ready for a run with the flag.

@@ -18,6 +18,13 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
+// judgeParent is judgeIncrementalParent's refusal, without the chain it
+// returns for the source-root check (#1827).
+func judgeParent(ctx context.Context, store syncManifestStore, prev *manifest.Manifest, way incrementalWay) error {
+	_, err := judgeIncrementalParent(ctx, store, prev, way)
+	return err
+}
+
 // decryptedPrevManifestFile writes upload id's manifest under prefix to a
 // file for --prev-manifest, decrypting an encrypted one.
 func (e *uploadEmulator) decryptedPrevManifestFile(t *testing.T, prefix, id string) string {
@@ -146,14 +153,14 @@ func TestJudgeIncrementalParent_ARoleThatCantReadIt(t *testing.T) {
 
 	t.Run("its manifests but not its data", func(t *testing.T) {
 		var notes bytes.Buffer
-		err := judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, manifestObjectsOnly(prefix)), &notes), prev, incrementalWay{})
+		err := judgeParent(ctx, store(fleetRoleS3(e.s3, prefix, manifestObjectsOnly(prefix)), &notes), prev, incrementalWay{})
 		require.Error(t, err, notes.String())
 		assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
 		assert.ErrorContains(t, err, "--trust-plaintext-manifest")
 	})
 	t.Run("neither", func(t *testing.T) {
 		var notes bytes.Buffer
-		require.NoError(t, judgeIncrementalParent(ctx, store(fleetRoleS3(e.s3, prefix, nil), &notes), prev, incrementalWay{}))
+		require.NoError(t, judgeParent(ctx, store(fleetRoleS3(e.s3, prefix, nil), &notes), prev, incrementalWay{}))
 		assert.Contains(t, notes.String(), "can't be read")
 		assert.Contains(t, notes.String(), v1)
 	})
