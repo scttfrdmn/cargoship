@@ -2008,13 +2008,23 @@ func previousManifestReadError(bucket, prefix string, err error) error {
 // cargoship, not its removal (#1849 review). One that can't be repaired can
 // be removed by hand. That gives up its version and, as the review found,
 // every later version that builds on it, since none of them restores
-// without it. Those are named, from the manifests that could be read. The
-// next run is then refused on their broken chain and names a full version,
-// which clears it. `cargoship delete` finds the rest of an upload's objects
-// by listing (#1563), and refuses one that a later version builds on, so
-// the versions given up go first, newest first.
+// without it. Those are named, newest first, from the manifests that could
+// be read. The next run is then refused on their broken chain and names a
+// full version, which clears it. `cargoship delete` finds the rest of an
+// upload's objects by listing (#1563), and refuses one that a later version
+// builds on, so the versions given up go first, newest first.
+//
+// #1849 review round 3: a version whose chain runs into another manifest
+// that can't be read was left out, as were the versions of the others. While
+// another can't be read, whether a version builds on the one removed is
+// unknown, as `cargoship delete` words it for #919, so those are named as
+// what the removal may also give up. A newer cargoship reads its own
+// manifests, so beside a damaged one it is to be run first: it names every
+// version a removal gives up. And delete refuses the objects that another
+// upload uses (a compacted version, a copy, an interrupted upload), which
+// are to stay.
 func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) string {
-	var newer, other, givesUp []string
+	var newer, other, givesUp, mayGiveUp []string
 	for _, m := range u.Manifests {
 		if errors.Is(m.Err, manifest.ErrNeedsNewerCargoship) {
 			newer = append(newer, m.UploadID)
@@ -2024,6 +2034,10 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 		if len(m.Dependents) > 0 {
 			givesUp = append(givesUp, fmt.Sprintf("removing upload %s's gives up %s", m.UploadID,
 				uploadsNamed(m.Dependents)))
+		}
+		if maybe := maybeGivenUp(u, m); len(maybe) > 0 {
+			mayGiveUp = append(mayGiveUp, fmt.Sprintf("removing upload %s's may also give up %s", m.UploadID,
+				uploadsNamed(maybe)))
 		}
 	}
 	var b strings.Builder
@@ -2037,6 +2051,10 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 		fmt.Fprintf(&b, " A newer cargoship wrote the %s of %s, as the error above says: run that cargoship, or a "+
 			"later one, to read %s. %s damaged, so don't remove %s.", its, uploadsNamed(newer), it,
 			strings.ToUpper(isnt[:1])+isnt[1:], it)
+		if len(other) > 0 {
+			b.WriteString(" Run it first, before removing a damaged manifest here: it reads the whole chain, so it " +
+				"names every version the removal gives up.")
+		}
 	}
 	if len(other) == 0 {
 		return strings.TrimSuffix(b.String(), ".")
@@ -2051,18 +2069,45 @@ func unreadableManifestsWay(u *manifest.UnreadableManifestsError, every string) 
 	del := fmt.Sprintf("`cargoship delete s3://%s/%s<upload-id>`", u.Bucket, u.ListPrefix)
 	if len(givesUp) == 0 {
 		fmt.Fprintf(&b, "; %s then removes the rest of that upload's objects, found by listing them", del)
-		return b.String()
+	} else {
+		fmt.Fprintf(&b, " and every later version that builds on it, since none of them restores without it: %s. "+
+			"The next %s is then refused on the broken chain of those versions, and names a full version, which "+
+			"clears it. %s removes the rest of an upload's objects, found by listing them, and refuses one that a "+
+			"later version builds on: delete the versions given up first, in the order named, or pass "+
+			"--allow-dependents, which makes each upload its refusal names unrestorable", namedWays(givesUp), every, del)
 	}
-	const show = 5
-	if len(givesUp) > show {
-		givesUp = append(givesUp[:show], fmt.Sprintf("and %d more", len(givesUp)-show))
+	if len(mayGiveUp) > 0 {
+		fmt.Fprintf(&b, ". While another manifest here can't be read, whether it, or a version whose chain runs "+
+			"through it, builds on the one removed is unknown, so the removal may also give those up: %s. Delete "+
+			"refuses on the same grounds; pass --allow-unreadable only once you know none of them builds on the "+
+			"upload", namedWays(mayGiveUp))
 	}
-	fmt.Fprintf(&b, " and every later version that builds on it, since none of them restores without it: %s. "+
-		"The next %s is then refused on the broken chain of those versions, and names a full version, which clears "+
-		"it. %s removes the rest of an upload's objects, found by listing them, and refuses one that a later version "+
-		"builds on: delete the versions given up first, newest first, or pass --allow-dependents, which makes each "+
-		"upload its refusal names unrestorable", strings.Join(givesUp, "; "), every, del)
+	b.WriteString(". If delete names other uploads that use the upload's objects (a compacted version or a copy " +
+		"that names them, or an interrupted upload), leave those objects in place rather than pass --allow-dependents")
 	return b.String()
+}
+
+// maybeGivenUp is what removing unreadable manifest m may also give up,
+// since whether it builds on m can't be told (#1849 review round 3): the
+// other manifests that can't be read, and the versions whose chain runs into
+// one of them (manifest.UnreadableManifest.MaybeDependents).
+func maybeGivenUp(u *manifest.UnreadableManifestsError, m manifest.UnreadableManifest) []string {
+	var ids []string
+	for _, o := range u.Manifests {
+		if o.UploadID != m.UploadID {
+			ids = append(ids, o.UploadID)
+		}
+	}
+	return append(ids, m.MaybeDependents...)
+}
+
+// namedWays joins ways, at most five of them, then a count of the rest.
+func namedWays(ways []string) string {
+	const show = 5
+	if len(ways) > show {
+		ways = append(ways[:show:show], fmt.Sprintf("and %d more", len(ways)-show))
+	}
+	return strings.Join(ways, "; ")
 }
 
 // uploadsNamed is uploadList that names at most manifest.MaxNamedSkipped of

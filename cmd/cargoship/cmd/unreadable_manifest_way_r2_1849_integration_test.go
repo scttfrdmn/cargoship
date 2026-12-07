@@ -68,7 +68,7 @@ func TestSync_AnUnreadableManifestThatLaterVersionsBuildOn(t *testing.T) {
 		"and names a full version, which clears it.")
 	assert.Contains(t, msg, "`cargoship delete s3://"+e.bucket+"/"+prefix+"/uploads/<upload-id>` removes the rest "+
 		"of an upload's objects, found by listing them, and refuses one that a later version builds on: delete the "+
-		"versions given up first, newest first, or pass --allow-dependents")
+		"versions given up first, in the order named, or pass --allow-dependents")
 
 	// The way, step by step: the removal breaks v2's chain, and the next
 	// sync is refused on it and names a full version.

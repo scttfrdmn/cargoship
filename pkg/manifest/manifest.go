@@ -947,16 +947,22 @@ func LoadManifestFromFile(path string) (*Manifest, error) {
 	return FromJSON(data)
 }
 
-// FromJSON deserializes a manifest from JSON
+// FromJSON deserializes a manifest from JSON.
+//
+// #1849 review round 3: a newer major format version may change a field's
+// type, and FromJSON decoded the manifest into this build's struct before it
+// checked the version. Such a manifest failed as damaged, not as one that
+// needs a newer cargoship (ErrNeedsNewerCargoship), and a refusal advised its
+// removal. A manifest that doesn't decode is now judged by its format header
+// alone first. One that decodes, as every manifest this build reads does,
+// costs nothing more.
 func FromJSON(data []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
+		if herr := checkFormatHeader(data); herr != nil {
+			return nil, herr
+		}
 		return nil, fmt.Errorf("failed to unmarshal JSON: %w", err)
-	}
-	// CSH-SEC-003: reject a manifest whose entry counts exceed finite safety
-	// limits before any downstream code allocates per-entry.
-	if err := validateManifestCounts(len(m.Files), len(m.Chunks)); err != nil {
-		return nil, err
 	}
 	if err := checkMajorVersion(m.Version); err != nil {
 		return nil, err
@@ -964,7 +970,45 @@ func FromJSON(data []byte) (*Manifest, error) {
 	if err := checkRequiredFeatures(m.RequiredFeatures); err != nil {
 		return nil, err
 	}
+	// CSH-SEC-003: reject a manifest whose entry counts exceed finite safety
+	// limits before any downstream code allocates per-entry.
+	if err := validateManifestCounts(len(m.Files), len(m.Chunks)); err != nil {
+		return nil, err
+	}
 	return &m, nil
+}
+
+// formatHeader is the part of a manifest that says which format it is, each
+// field kept raw, so a newer format that changes any other field, or the type
+// of one of these, still decodes.
+type formatHeader struct {
+	Version          json.RawMessage `json:"version"`
+	RequiredFeatures json.RawMessage `json:"required_features"`
+}
+
+// checkFormatHeader returns the ErrNeedsNewerCargoship refusal of a manifest
+// that doesn't decode as this build's format, when its header shows that a
+// newer cargoship wrote it: a newer major version, written as a string or a
+// number, or a required feature this build doesn't know. It returns nil when
+// the header shows no such thing, or can't be read: the manifest is damaged.
+func checkFormatHeader(data []byte) error {
+	var h formatHeader
+	if json.Unmarshal(data, &h) != nil {
+		return nil
+	}
+	version := strings.TrimSpace(string(h.Version))
+	var s string
+	if json.Unmarshal(h.Version, &s) == nil {
+		version = s
+	}
+	if err := checkMajorVersion(version); err != nil {
+		return err
+	}
+	var features []string
+	if len(h.RequiredFeatures) == 0 || json.Unmarshal(h.RequiredFeatures, &features) != nil {
+		return nil
+	}
+	return checkRequiredFeatures(features)
 }
 
 // ErrNeedsNewerCargoship is returned, wrapped, for a manifest that requires a
