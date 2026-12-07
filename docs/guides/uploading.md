@@ -141,6 +141,14 @@ when the previous manifest has no MD5 (an upload made before v0.46.0 or with
 changed, the upload writes nothing and exits 0. The new version joins the previous
 upload's dataset, numbered after the dataset's newest version.
 
+The tree is compared with every file of the version `--prev-manifest` names:
+the files of its whole chain, merged as `restore` merges them. An incremental
+version records only what changed in it, so before v0.52.0, when the comparison
+used only those files, a file unchanged since an earlier version was uploaded
+again ([#1723](https://github.com/scttfrdmn/cargoship/issues/1723)). If the
+versions it builds on can't be read, the upload compares with `--prev-manifest`'s
+own files, with a warning: it then uploads more than changed, and loses nothing.
+
 The new version builds on the upload `--prev-manifest` names, even when that is
 not the newest version: it uploads what changed since that version, and the
 upload warns that it builds on an older one. Before v0.51.0 it was numbered after

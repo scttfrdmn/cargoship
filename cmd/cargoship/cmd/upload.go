@@ -806,9 +806,7 @@ Examples:
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
-				plan, err := planIncrementalFrom(ctx, prevLoaded, absPath, func(fctx context.Context, id string) (*manifest.Manifest, error) {
-					return manifest.DownloadFromS3(fctx, s3Client, bucket, prefix, id)
-				}, func(lctx context.Context, prev *manifest.Manifest) error {
+				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, guarded.fetcherFor(prevLoaded), func(lctx context.Context, prev *manifest.Manifest) error {
 					if err := located(lctx, prev); err != nil {
 						return err
 					}
@@ -1612,7 +1610,7 @@ func planIncremental(ctx context.Context, prevManifestPath, absPath string, fetc
 	if err != nil {
 		return nil, err
 	}
-	return planIncrementalFrom(ctx, prev, absPath, fetch, located)
+	return planIncrementalFrom(ctx, io.Discard, prev, absPath, fetch, located)
 }
 
 // loadPrevManifest reads --prev-manifest's file.
@@ -1626,14 +1624,31 @@ func loadPrevManifest(path string) (*manifest.Manifest, error) {
 
 // planIncrementalFrom is planIncremental with --prev-manifest already read,
 // so a resume checks the same manifest the plan diffs against (#1623 review).
-func planIncrementalFrom(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher,
-	located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
+//
+// #1723: the tree is compared with the files of prev's whole chain, merged as
+// restore merges them (pipeline.NewChainIncrementalScanner), with fetch
+// reading the versions before prev. An incremental version records only what
+// changed in it, so against prev's own files a file unchanged since an earlier
+// version was taken for a new one and uploaded again. When fetch can't read
+// the chain, the tree is compared with prev's own files, with a warning on w:
+// that uploads more than the change set, and loses nothing. The version
+// judgment after the plan refuses a chain that can't be read, once the scan
+// finds changes.
+func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
+	fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
 		return nil, err
 	}
-	sc, err := pipeline.NewIncrementalScanner(prev, "")
+	sc, err := pipeline.NewChainIncrementalScanner(ctx, prev, fetch, "")
 	if err != nil {
-		return nil, fmt.Errorf("create incremental scanner: %w", err)
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("read the versions upload %s builds on: %w", prev.UploadID, cerr)
+		}
+		_, _ = fmt.Fprintf(w, "⚠️  %v. Comparing with the files upload %s itself records instead, so a file unchanged since "+
+			"an earlier version is uploaded again\n", err, prev.UploadID)
+		if sc, err = pipeline.NewIncrementalScanner(prev, ""); err != nil {
+			return nil, fmt.Errorf("create incremental scanner: %w", err)
+		}
 	}
 	files, err := sc.FilterFiles(absPath)
 	if err != nil {
