@@ -459,8 +459,14 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// #1624: resume with the KMS key the upload started with, under upload
 	// --resume's rules (#1527). Without --kms-key-id the rest of the chunks
 	// were stored without the key, while the manifest recorded it.
+	// #1795 review round 2: the upload's local state and partial manifest are
+	// read once, for its encryption and for the state it resumes with.
+	var found *createResumeFound
 	if resumeMode {
-		started, partialOnly, err := storedResumeEncryption(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID)
+		if found, err = findCreateResume(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
+			return err
+		}
+		started, partialOnly, err := found.encryption(ctx, s3Client, bucket, prefix)
 		if err != nil {
 			return err
 		}
@@ -506,7 +512,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	role := parentRole{}
 	if resumeMode {
 		id := pipelineConfig.ResumeUploadID
-		if resumed, err = createResumeState(ctx, s3Client, bucket, prefix, sourceDirs[0], id); err != nil {
+		if resumed, err = found.state(); err != nil {
 			return err
 		}
 		if resumed != nil {
@@ -515,7 +521,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// one may hold the version's number (building the client makes no
 			// request).
 			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, newKMSClient(awsCfg, s3Client, bucket),
-				resumed, role, incrementalWay{resumed: id, by: resumeByCreate})
+				resumed, role, incrementalWay{resumed: id, by: resumeByCreate}, prevFile{})
 			if err != nil {
 				return err
 			}
@@ -778,7 +784,43 @@ func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
 	}
 }
 
-// storedResumeEncryption returns the encryption upload id was started with, as
+// createResumeFound is what `create upload --resume` finds of upload id, the
+// upload it resumes: its local resume state, nil when none is saved, and its
+// plaintext partial manifest, nil when none is stored (findCreateResume).
+// #1795 review round 2: each is read once. The check of the upload's
+// encryption and the state it resumes with each read both.
+type createResumeFound struct {
+	id      string
+	local   *resume.UploadState
+	partial *manifest.Manifest
+}
+
+// findCreateResume reads upload id's local resume state and plaintext partial
+// manifest under bucket/prefix. Either of another source or destination than
+// source to bucket/prefix is refused, as the pipeline would refuse it
+// (pipeline.ResumeTargetMismatch, #1435); either that can't be read is an
+// error, not "none".
+func findCreateResume(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
+	local, err := localResumeState(id, source, bucket, prefix)
+	if err != nil {
+		return nil, err
+	}
+	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+	switch {
+	case manifest.IsNotFound(err):
+		m = nil
+	case err != nil:
+		return nil, fmt.Errorf("read the partial manifest of upload %s to resume it: %w", id, err)
+	default:
+		if err := pipeline.ResumeTargetMismatch(m, source, bucket, prefix); err != nil {
+			return nil, fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
+				"Resume it with the source and destination it was started with, or start a new upload", err)
+		}
+	}
+	return &createResumeFound{id: id, local: local, partial: m}, nil
+}
+
+// encryption returns the encryption upload f.id was started with, as
 // the state resumeEncryptionOr checks a resume's settings against (#1624):
 // what its partial manifest records, which its final manifest keeps, or, when
 // it has none because it was interrupted before the first save, what its local
@@ -806,18 +848,9 @@ func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
 //     with can't be told.
 //   - The bool is set when only an encrypted partial manifest records the
 //     upload (no local state), so the refusal can say where to resume it.
-func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*resume.UploadState, bool, error) {
-	local, err := localResumeState(id, source, bucket, prefix)
-	if err != nil {
-		return nil, false, err
-	}
-	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
-	switch {
-	case err == nil:
-		if err := pipeline.ResumeTargetMismatch(m, source, bucket, prefix); err != nil {
-			return nil, false, fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
-				"Resume it with the source and destination it was started with, or start a new upload", err)
-		}
+func (f *createResumeFound) encryption(ctx context.Context, client *s3.Client, bucket, prefix string) (*resume.UploadState, bool, error) {
+	id, local, m := f.id, f.local, f.partial
+	if m != nil {
 		e := m.Encryption
 		if e == nil {
 			if local != nil {
@@ -832,8 +865,6 @@ func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, pref
 				"(without --resume)", id, describeEncryption(recorded), describeEncryption(local))
 		}
 		return recorded, false, nil
-	case !manifest.IsNotFound(err):
-		return nil, false, fmt.Errorf("read the partial manifest of upload %s to resume it with its encryption: %w", id, err)
 	}
 	if local != nil {
 		return local, false, nil
@@ -848,26 +879,20 @@ func storedResumeEncryption(ctx context.Context, client *s3.Client, bucket, pref
 	return nil, false, nil
 }
 
-// createResumeState returns the local resume state of upload id, which `create
-// upload --resume` resumes, for the checks and the settings it resumes the
-// upload with (#1740); nil when none is saved. Without one, an upload that is a
+// state returns the local resume state of upload f.id, which `create upload
+// --resume` resumes, for the checks and the settings it resumes the upload
+// with (#1740); nil when none is saved. Without one, an upload that is a
 // version of a dataset after its first (one that builds on another, or is
 // numbered after one) is refused with ErrUsage: its partial manifest records
 // the version, but not the files it changes, so create upload stored the
 // whole tree as that version, nor how the version it builds on was when it
 // started. It is resumed where its state is, with `cargoship resume`.
-func createResumeState(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*resume.UploadState, error) {
-	local, err := localResumeState(id, source, bucket, prefix)
-	if err != nil || local != nil {
-		return local, err
-	}
-	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+func (f *createResumeFound) state() (*resume.UploadState, error) {
+	id, m := f.id, f.partial
 	switch {
-	case manifest.IsNotFound(err):
-		return nil, nil
-	case err != nil:
-		return nil, fmt.Errorf("read the partial manifest of upload %s to resume it: %w", id, err)
-	case m.PreviousManifestID == "" && m.VersionOrdinal <= 1:
+	case f.local != nil:
+		return f.local, nil
+	case m == nil, m.PreviousManifestID == "" && m.VersionOrdinal <= 1:
 		return nil, nil
 	}
 	what := fmt.Sprintf("version %d of dataset %s", m.VersionOrdinal, m.DatasetID)

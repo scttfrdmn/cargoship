@@ -67,7 +67,8 @@ func TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) 
 			assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 			assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
 			_, serr := resume.LoadState(u.id)
-			assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
+			assert.NoError(t, serr, "#1795 review round 2: a refusal before anything is written keeps the local state")
+			assert.ErrorContains(t, err, "cargoship resume clean "+u.id)
 		})
 	}
 
@@ -87,7 +88,8 @@ func TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) 
 		assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 		assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
 		_, serr := resume.LoadState(u.id)
-		assert.Error(t, serr, "it can't be resumed, so the local state is removed")
+		assert.NoError(t, serr, "#1795 review round 2: a refusal before anything is written keeps the local state")
+		assert.ErrorContains(t, err, "cargoship resume clean "+u.id)
 	})
 
 	// From another host only the partial manifest is there: it records the

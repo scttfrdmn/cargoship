@@ -150,11 +150,12 @@ func TestResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) {
 		assertResumeWording(t, err, u.id)
 		assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 		assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
-		// #1625: as when the check refuses the manifest's write, the upload
-		// can't be resumed, so its local state goes, and the refusal says so.
+		// #1625: the upload can't be resumed, and the refusal says how to
+		// delete what it stored and its local state, which it keeps.
 		_, serr := resume.LoadState(u.id)
-		assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
-		assert.ErrorContains(t, err, "local resume state was removed")
+		assert.NoError(t, serr, "#1795 review round 2: a refusal before anything is written keeps the local state")
+		assert.ErrorContains(t, err, "its local resume state is kept")
+		assert.ErrorContains(t, err, "cargoship resume clean "+u.id)
 	})
 
 	t.Run("another upload took the version's number", func(t *testing.T) {
@@ -179,7 +180,7 @@ func TestResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) {
 		assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
 		assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
 		_, serr := resume.LoadState(u.id)
-		assert.Error(t, serr, "it can't be resumed, so the local state is removed")
+		assert.NoError(t, serr, "#1795 review round 2: a refusal before anything is written keeps the local state")
 	})
 
 	for i, c := range parentChanges {
