@@ -2081,9 +2081,8 @@ func (e *incrementalParentDataError) Error() string {
 		why := fmt.Sprintf("doesn't hold %d of the %d data objects the --prev-manifest file names under its own "+
 			"uploads/%s/ (%s among them), and its manifest in the destination can't be read (%v) to tell why: "+
 			"`cargoship balance --execute` moves an upload's chunks and rewrites its manifest, so a copy saved "+
-			"before it names chunks that are gone, and a `cargoship delete` interrupted before it removed the "+
-			"manifest leaves the version without its data. A version built on it might record files as stored "+
-			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread)
+			"before it names chunks that are gone. %s A version built on it might record files as stored "+
+			"that wouldn't restore", len(l.lost), l.named, l.uploadID, l.lost[0], e.unread, lostDataCauses)
 		if e.role.resumed != "" {
 			// Round 3: `upload --resume` judges the file too, when the
 			// stored manifest can't be read. Which it is isn't known, so
@@ -2092,22 +2091,21 @@ func (e *incrementalParentDataError) Error() string {
 				"Nothing was deleted, and upload %s's local resume state is kept. If the version was rebalanced, "+
 				"download its manifest again with a role that can read it, and run the same command with --resume "+
 				"and that file as --prev-manifest. Otherwise delete what upload %s stored with `cargoship delete "+
-				"%s`, then, if a delete of upload %s was interrupted, finish it with `cargoship delete %s`",
-				l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(), l.uploadID, l.url())
+				"%s`, then, %s", l.uploadID, e.role.resumed, why, e.role.resumed, e.role.resumed, e.resumedURL(),
+				l.ifInterrupted())
 		}
 		return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s, so nothing was "+
 			"uploaded. If it was rebalanced, download its manifest again with a role that can read it and pass "+
 			"that as --prev-manifest; otherwise upload without --incremental to store every file", l.uploadID, why)
 	case e.role.resumed != "":
-		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. A version built on it would record its "+
-			"files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
-			e.role.resumed, l.what())
+		return fmt.Sprintf("upload %s, the version upload %s builds on, %s. %s A version built on it would record "+
+			"its files as stored, and they wouldn't restore, so the resume uploaded nothing", l.uploadID,
+			e.role.resumed, l.what(), lostDataCauses)
 	}
-	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. A version built on it "+
-		"would record its files as stored, and they wouldn't restore, so nothing was uploaded. If a delete of it "+
-		"was interrupted, finish it with `cargoship delete %s`. Then upload again with --prev-manifest naming "+
-		"another version of the dataset, or upload without --incremental to store every file", l.uploadID,
-		l.what(), l.url())
+	return fmt.Sprintf("upload %s, the version this upload builds on (--prev-manifest), %s. %s A version built on "+
+		"it would record its files as stored, and they wouldn't restore, so nothing was uploaded. %s. Then upload "+
+		"again with --prev-manifest naming another version of the dataset, or upload without --incremental to "+
+		"store every file", l.uploadID, l.what(), lostDataCauses, sentence(l.ifInterrupted()))
 }
 
 // then is what a resume's refusal says to run once what the resumed upload
@@ -2116,9 +2114,8 @@ func (e *incrementalParentDataError) Error() string {
 // way on.
 func (e *incrementalParentDataError) then() string {
 	l := e.lost
-	return fmt.Sprintf("Then, if a delete of upload %s was interrupted, finish it with `cargoship delete %s`: while "+
-		"upload %s's partial manifest names it as the version it builds on, that delete is refused. %s",
-		l.uploadID, l.url(), e.role.resumed, e.role.remedy())
+	return fmt.Sprintf("Then, %s: while upload %s's partial manifest names it as the version it builds on, that "+
+		"delete is refused. %s", l.ifInterrupted(), e.role.resumed, e.role.remedy())
 }
 
 // resumedURL is the S3 URL of the resumed upload, as `cargoship delete`
