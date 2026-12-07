@@ -37,9 +37,18 @@ func TestMain(m *testing.M) {
 }
 
 // launchSubstrate starts an in-process Substrate server for use in TestMain.
-func launchSubstrate() (string, context.CancelFunc, error) {
+// opts are its server options: a test arms faults with one (#1946).
+//
+// #1946: the server has no read or write timeout. Substrate's defaults, 30
+// seconds each, cut off a response its handler took longer to make, as a
+// CompleteMultipartUpload of a large object does under load: the upload was
+// completed, the SDK retried the request it got no response to, and the retry
+// found no upload (NoSuchUpload). S3 keeps a Complete's connection open while
+// it assembles the object, for minutes if it must.
+func launchSubstrate(opts ...substrate.ServerOptions) (string, context.CancelFunc, error) {
 	cfg := substrate.DefaultConfig()
 	cfg.Server.Address = "127.0.0.1:0"
+	cfg.Server.ReadTimeout, cfg.Server.WriteTimeout = "0", "0"
 	cfg.EventStore.Enabled = false
 	cfg.Log.Level = "error"
 
@@ -60,7 +69,7 @@ func launchSubstrate() (string, context.CancelFunc, error) {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 
-	srv := substrate.NewServer(*cfg, registry, store, state, tc, logger)
+	srv := substrate.NewServer(*cfg, registry, store, state, tc, logger, opts...)
 	srvCtx, cancel := context.WithCancel(context.Background())
 	go func() { _ = srv.Serve(srvCtx, ln) }()
 
