@@ -656,6 +656,7 @@ func buildScannerConfig(cfg *PipelineConfig, rootPath string) *ScannerConfig {
 // identities on mounts, the run's record of its SMB mounts.
 func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smbMounts) error {
 	var err error
+	p.scanRoot = rootPath // #1851: the root the scan's access records are relative to
 
 	// Create scanner stage
 	scannerConfig := buildScannerConfig(p.config, rootPath)
@@ -1077,6 +1078,8 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 
 		if job.Error == nil {
 			result.addStoredByClass(job) // #1497
+			// #1851: before the first save, which drops their access records.
+			p.noteStored(job)
 			// #1244: the uploader recorded it before sending the job on. After
 			// the counts above, so the first state save includes this chunk.
 			p.markFirstStored()
@@ -1722,6 +1725,14 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 		return nil
 	}
 
+	// #1851: the files stored since the last save took them, which this
+	// snapshot records: the uploader recorded each in the builder before
+	// waitForCompletion noted it, so taking them before the snapshot leaves
+	// none out. Once the snapshot is stored, their access records go.
+	stored := p.takeStoredUnsaved()
+	var sent, saved bool
+	defer func() { p.settleStoredUnsaved(stored, sent, saved) }()
+
 	// Serialize the current (non-finalized) state. #1008: under the builder's
 	// lock, and under manifestMu so a chunk's records are all in or all out. This
 	// serialised builder.Build()'s result after the lock was released, while the
@@ -1782,10 +1793,12 @@ func (p *Pipeline) savePartialManifest(ctx context.Context) error {
 		input.SSEKMSKeyID = aws.String(p.config.dataKMSKeyID())
 	}
 
+	sent = true
 	_, err = uploader.UploadObject(ctx, input)
 	if err != nil {
 		return fmt.Errorf("failed to upload partial manifest to S3: %w", err)
 	}
+	saved = true
 
 	return nil
 }
@@ -1849,8 +1862,13 @@ func (p *Pipeline) saveLocalState() error {
 	// #1825: and the access times the scan has tiered the files by so far.
 	if s := state.Settings; s != nil && s.Tier != nil {
 		p.accessRecordsMu.Lock()
-		if len(p.accessRecords) > 0 {
-			s.Tier.AccessRecords = maps.Clone(p.accessRecords)
+		// #1851: as they are now. A record a partial-manifest save dropped
+		// leaves the state too, and none is left once every file recorded is.
+		if p.accessRecords != nil {
+			s.Tier.AccessRecords = nil
+			if len(p.accessRecords) > 0 {
+				s.Tier.AccessRecords = maps.Clone(p.accessRecords)
+			}
 		}
 		p.accessRecordsMu.Unlock()
 	}
@@ -1885,6 +1903,66 @@ func (p *Pipeline) recordAccessTime(rel string, atime time.Time, st scanStat) {
 	}
 	p.accessRecords[rel] = r
 	p.accessRecordsMu.Unlock()
+}
+
+// noteStored notes the files of job, which is stored, for the next
+// partial-manifest save to drop the access records of once it is stored
+// (#1851): a resume uploads only the files the partial manifest doesn't
+// record, so it needs only their records. A file split across chunks keeps
+// its record, since its other parts can be in a chunk not yet stored. Only a
+// run whose partial manifests record what it stores notes any: one with the
+// multi-prefix or the direct uploader, not the single-prefix uploader, whose
+// chunks the manifest builder never records.
+func (p *Pipeline) noteStored(job *Job) {
+	if job == nil || !p.config.EnablePartialManifest || !p.config.UseRealS3 ||
+		p.manifestBuilder == nil || (p.multiPrefixUploader == nil && p.directUploader == nil) {
+		return
+	}
+	p.accessRecordsMu.Lock()
+	defer p.accessRecordsMu.Unlock()
+	if p.accessRecords == nil || p.saveUnsure {
+		return
+	}
+	for _, f := range job.Chunk.Files {
+		if f.TotalParts > 1 {
+			continue
+		}
+		if rel := scanRelPath(p.scanRoot, filepath.FromSlash(f.Path)); rel != "" {
+			p.storedUnsaved = append(p.storedUnsaved, rel)
+		}
+	}
+}
+
+// takeStoredUnsaved returns the files noteStored has noted since it was last
+// called, for a partial-manifest save to settle (settleStoredUnsaved).
+func (p *Pipeline) takeStoredUnsaved() []string {
+	p.accessRecordsMu.Lock()
+	defer p.accessRecordsMu.Unlock()
+	stored := p.storedUnsaved
+	p.storedUnsaved = nil
+	return stored
+}
+
+// settleStoredUnsaved settles stored, the files a partial-manifest save took
+// (takeStoredUnsaved), once the save is over (#1851). A save that stored its
+// snapshot drops their access records. One that failed before it sent the
+// snapshot gives them back to the next save. One that failed after can
+// still be stored after a later save, which would then record fewer files
+// than the state's records assume, so no record is dropped from then on.
+func (p *Pipeline) settleStoredUnsaved(stored []string, sent, saved bool) {
+	p.accessRecordsMu.Lock()
+	defer p.accessRecordsMu.Unlock()
+	switch {
+	case sent && !saved:
+		p.saveUnsure, p.storedUnsaved = true, nil
+	case p.saveUnsure:
+	case saved:
+		for _, rel := range stored {
+			delete(p.accessRecords, rel)
+		}
+	default:
+		p.storedUnsaved = append(stored, p.storedUnsaved...)
+	}
 }
 
 // deleteLocalState removes the local state file after successful completion (Issue #119)

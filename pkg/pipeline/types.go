@@ -306,8 +306,25 @@ type Pipeline struct {
 	// and as RecordedAccess.String encodes them, for the local resume state
 	// to record (#1825, #1835 review). Only a run that keeps a state records
 	// them.
+	//
+	// #1851: a record goes once a partial manifest that records its file as
+	// stored is saved, since a resume uploads only what that manifest doesn't
+	// record. They grew with the source, and every state save wrote them all.
 	accessRecords   map[string]string
 	accessRecordsMu sync.Mutex
+	// storedUnsaved are the accessRecords keys of the files stored since the
+	// partial-manifest save that last took them, which the next save to
+	// succeed drops (#1851). accessRecordsMu guards it.
+	storedUnsaved []string
+	// saveUnsure is set once a partial-manifest save failed after its request
+	// was sent. S3 may still store it, as one abandoned at the interrupt
+	// (periodicSave), after a later save: an older snapshot, which records
+	// fewer files. From then on no record is dropped (#1851).
+	// accessRecordsMu guards it.
+	saveUnsure bool
+	// scanRoot is the source the run scans, which accessRecords' keys are
+	// relative to (#1851).
+	scanRoot string
 
 	// firstStored closes when the first chunk (or direct file) is stored, so the
 	// resume state is saved then, not first at the 30 s tick (#1244).

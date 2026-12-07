@@ -294,35 +294,40 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 					}
 					cfg.TierChunkingStrategy = "tier-aware"
 				})
+				partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+				require.NoError(t, err)
+				stored := map[string]bool{}
+				for _, sf := range partial.Files {
+					if sf.S3Key != "" {
+						stored[filepath.Base(filepath.FromSlash(sf.Path))] = true
+					}
+				}
+				require.True(t, len(stored) > 0 && len(stored) < len(first),
+					"the first run stores some files and holds the rest: %d of %d stored", len(stored), len(first))
 				if b.keepsStored {
-					partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
-					require.NoError(t, err)
-					stored := 0
-					for _, sf := range partial.Files {
-						if sf.S3Key == "" {
-							continue
-						}
-						for _, f := range first {
-							if f.name == filepath.Base(filepath.FromSlash(sf.Path)) {
-								want[f.name] = f.class
-								stored++
-							}
+					for _, f := range first {
+						if stored[f.name] {
+							want[f.name] = f.class
 						}
 					}
-					require.True(t, stored > 0 && stored < len(first),
-						"the first run stores some files and holds the rest: %d of %d stored", stored, len(first))
 				}
 				state, err := resume.LoadState(id)
 				require.NoError(t, err)
 				require.NotNil(t, state.Settings)
 				require.NotNil(t, state.Settings.Tier)
 				// The interrupted run's state records the access time each file
-				// was tiered by, the one before the read, and the file it read:
-				// its modification time, size and identity (#1835 re-review).
+				// it didn't store was tiered by, the one before the read, and the
+				// file it read: its modification time, size and identity (#1835
+				// re-review). #1851: a stored file's record goes once the partial
+				// manifest records it, since the resume doesn't upload it again.
 				recorded := pipeline.RecordedAccessesFrom(state.Settings.Tier.AccessRecords)
-				require.Len(t, recorded, len(first), "%v", state.Settings.Tier.AccessRecords)
+				require.Len(t, recorded, len(first)-len(stored), "%v", state.Settings.Tier.AccessRecords)
 				for p, at := range prior {
 					r, ok := recorded[filepath.Base(p)]
+					if stored[filepath.Base(p)] {
+						assert.False(t, ok, "a stored file's record goes: %s", p)
+						continue
+					}
 					require.True(t, ok, p)
 					info, err := os.Stat(p)
 					require.NoError(t, err)

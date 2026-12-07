@@ -118,6 +118,15 @@ A remount that changes the device number (NFS, some FUSE mounts, an external
 disk) makes every file miss its record, so each is tiered by its own access
 time.
 
+The resume state keeps a file's record only until a saved partial manifest
+records the file as stored, since a resume uploads only the files that
+manifest doesn't record. So the records are of the files scanned but not yet
+saved as stored, not of every file in the source
+([#1851](https://github.com/scttfrdmn/cargoship/issues/1851)). A file split
+across chunks keeps its record until the upload ends. Once a partial-manifest
+save fails after its request was sent, the run drops no more records, since
+S3 can still store that older snapshot after a later one.
+
 Before v0.51.0 the shard estimate's read could send its samples to STANDARD
 whatever their age, wherever that read updated the access time
 ([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)), and a resume
