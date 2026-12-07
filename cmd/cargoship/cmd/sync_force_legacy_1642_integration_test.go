@@ -44,8 +44,14 @@ func TestSync_ForceOnAnEmptiedSourceIsRefused(t *testing.T) {
 // can't reach. Each file that exists under abs is named as it is there.
 func legacySlashedVersion(t *testing.T, e *uploadEmulator, abs string, files ...string) *manifest.Manifest {
 	t.Helper()
+	return legacySlashedVersionAt(t, e, "p", abs, files...)
+}
+
+// legacySlashedVersionAt is legacySlashedVersion under prefix.
+func legacySlashedVersionAt(t *testing.T, e *uploadEmulator, prefix, abs string, files ...string) *manifest.Manifest {
+	t.Helper()
 	legacy := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20200101-legacy01", Bucket: e.bucket,
-		Prefix: "p/", SourcePath: abs, CreatedAt: time.Now().Add(-time.Hour),
+		Prefix: prefix + "/", SourcePath: abs, CreatedAt: time.Now().Add(-time.Hour),
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "uploads/20200101-legacy01/shard-0/chunk-0.tar.zst"}}}
 	for _, rel := range files {
 		f := manifest.FileEntry{Path: filepath.Join(abs, rel), Size: 1, ModTime: time.Unix(1_600_000_000, 0).UTC(),
@@ -58,7 +64,7 @@ func legacySlashedVersion(t *testing.T, e *uploadEmulator, abs string, files ...
 	data, err := legacy.ToJSONCompressed()
 	require.NoError(t, err)
 	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String("p//uploads/20200101-legacy01/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
+		Key: aws.String(prefix + "//uploads/20200101-legacy01/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
 	require.NoError(t, err)
 	return legacy
 }
@@ -106,4 +112,26 @@ func TestSync_LegacySlashedPredecessorsFullVersionIsGuarded(t *testing.T) {
 	t.Log(err)
 	assert.Contains(t, err.Error(), "--max-delete-percent")
 	assert.Len(t, finalManifestKeys(t, e), 1, "nothing is recorded")
+}
+
+// TestRunOneSync_LegacySlashedPredecessorsFullVersionContinuesItsDataset:
+// #1642 item 2 for a ghostship writer that reads its versions from S3. The
+// legacy chain resolves as no previous version, and the cycle's full version
+// started a new dataset. It continues the chain's, as a full version after
+// an expired cache entry does (#1454).
+func TestRunOneSync_LegacySlashedPredecessorsFullVersionContinuesItsDataset(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
+	p := fleetCycleParams(t, e, src, e.s3)
+	legacy := legacySlashedVersionAt(t, e, p.prefix, p.sourcePath, "a.txt", "b.txt")
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, manifest.SyncTypeFull, res.SyncType)
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, res.Result.UploadID)
+	require.NoError(t, err)
+	assert.Empty(t, m.PreviousManifestID, "a full version: it doesn't chain onto unreachable chunks")
+	assert.Equal(t, legacy.UploadID, m.DatasetID, "it continues the legacy version's dataset")
+	assert.Equal(t, 2, m.VersionOrdinal)
 }
