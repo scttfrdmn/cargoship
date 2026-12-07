@@ -168,7 +168,7 @@ func (e *uploadEmulator) rebalanceWith(t *testing.T, ctx context.Context, f *bal
 		o.HTTPClient = &http.Client{Transport: f}
 		o.RetryMaxAttempts = attempts
 	})
-	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	m, src, err := readBalanceManifest(context.Background(), e.s3, e.kms, e.bucket, prefix, id)
 	require.NoError(t, err)
 
 	threshold, yes, tag := balanceThreshold, balanceYes, balanceTagChunks
@@ -180,7 +180,7 @@ func (e *uploadEmulator) rebalanceWith(t *testing.T, ctx context.Context, f *bal
 	c.SetIn(fileInput(t, ""))
 	c.SetOut(&out)
 	c.SetErr(&out)
-	err = runRebalancing(ctx, c, m, client, e.kms, e.bucket, prefix, id, false)
+	err = runRebalancing(ctx, c, m, src, client, e.kms, e.bucket, prefix, id, false)
 	return out.String(), err
 }
 
@@ -196,6 +196,26 @@ func (e *uploadEmulator) requireChunksStored(t *testing.T, prefix, id string) {
 	for _, c := range m.Chunks {
 		assert.Contains(t, after, manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key), "a chunk the manifest names must exist")
 	}
+}
+
+// unnamedChunks returns the chunk objects under prefix that the stored
+// manifest of the upload at prefix and id doesn't name: billed, with nothing
+// to restore them by.
+func (e *uploadEmulator) unnamedChunks(t *testing.T, prefix, id string) []string {
+	t.Helper()
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	named := make(map[string]bool, len(m.Chunks))
+	for _, c := range m.Chunks {
+		named[manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key)] = true
+	}
+	var unnamed []string
+	for _, key := range e.keys(t, prefix) {
+		if strings.Contains(key, "/shard-") && !named[key] {
+			unnamed = append(unnamed, key)
+		}
+	}
+	return unnamed
 }
 
 // object returns the bytes stored at key.
@@ -390,6 +410,60 @@ func TestBalanceExecute_OverlappingRunsKeepEachOthersChunks(t *testing.T) {
 		out, err := e.rebalanceThrough(t, f, prefix, id)
 		require.NoError(t, err, out)
 		require.Error(t, otherErr, otherOut)
+		e.requireChunksStored(t, prefix, id)
+	})
+	// The #1791 review round 2's I1: both runs succeeded, and the manifest
+	// stored last named only its own run's new chunks, so the other run's
+	// were left, billed, named by nothing, and nothing said so. Each run now
+	// stores its manifest only if it is the one the run read, so this run,
+	// whose manifest the other changed, is refused, deletes its own new
+	// chunks and fails.
+	t.Run("another run completes between this run's writes, and both would succeed", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix, id := balanceUpload(t, e, "overlap-c", 300, 16*1024, 8, "STANDARD")
+		manifestKey := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
+		var otherOut string
+		var otherErr error
+		f := &balanceFaults{manifestKey: manifestKey, afterChunkPut: func(n int) {
+			if n == 1 {
+				otherOut, otherErr = e.rebalanceThrough(t, &balanceFaults{manifestKey: manifestKey}, prefix, id)
+			}
+		}}
+		out, err := e.rebalanceThrough(t, f, prefix, id)
+		require.NoError(t, otherErr, otherOut)
+		assert.Error(t, err, "the run whose manifest the other changed must fail:\n%s", out)
+		assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+		if err != nil {
+			t.Logf("error: %v", err)
+			assert.Contains(t, err.Error(), "another balance, or another writer, changed the manifest of "+id)
+			assert.Contains(t, err.Error(), "Run balance again")
+			assert.Contains(t, err.Error(), "the new chunks it wrote are deleted")
+		}
+		assert.Empty(t, e.unnamedChunks(t, prefix, id), "every chunk stored must be one the manifest names")
+		e.requireChunksStored(t, prefix, id)
+	})
+	// And when this run's first write of its manifest got no answer: its
+	// retry's 412, with a manifest that isn't this write's, shows that no
+	// attempt was stored, since one still in flight fails its precondition
+	// too. So its new chunks are deleted, not kept.
+	t.Run("the other run completes, and this run's manifest write is retried", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix, id := balanceUpload(t, e, "overlap-d", 300, 16*1024, 8, "STANDARD")
+		manifestKey := manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ)
+		var otherOut string
+		var otherErr error
+		f := &balanceFaults{manifestKey: manifestKey, manifestReplies: []int{0}, afterChunkPut: func(n int) {
+			if n == 1 {
+				otherOut, otherErr = e.rebalanceThrough(t, &balanceFaults{manifestKey: manifestKey}, prefix, id)
+			}
+		}}
+		out, err := e.rebalanceWith(t, context.Background(), f, prefix, id, 2)
+		require.NoError(t, otherErr, otherOut)
+		require.Error(t, err, out)
+		t.Logf("error: %v", err)
+		assert.Contains(t, err.Error(), "Run balance again")
+		assert.NotContains(t, err.Error(), "are kept")
+		assert.Empty(t, e.unnamedChunks(t, prefix, id), "every chunk stored must be one the manifest names")
 		e.requireChunksStored(t, prefix, id)
 	})
 }

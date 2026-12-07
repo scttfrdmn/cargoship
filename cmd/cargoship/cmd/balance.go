@@ -70,6 +70,13 @@ a 5xx), or the manifest can't be read back, the new chunks are kept. A new
 chunk it keeps, or can't delete, is named in the error: once the upload's
 manifest doesn't name it, delete it.
 
+--execute stores the updated manifest only if it is still the one the run
+read (an S3 conditional write), so of two overlapping runs on one upload only
+the first to store its manifest succeeds. The other finds the manifest
+changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
+manifest as the first run stored it, and exits 1, saying another balance
+changed the manifest and to run balance again.
+
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
@@ -172,9 +179,9 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	// Download manifest (decryption-aware: handles --encrypt-manifest uploads, #479)
 	_, _ = fmt.Fprintf(progress, "📥 Downloading manifest from s3://%s/%s/uploads/%s/\n", bucket, prefix, uploadID)
 
-	m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	m, src, err := readBalanceManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
 	if err != nil {
-		return fmt.Errorf("failed to download manifest: %w", err)
+		return err
 	}
 
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
@@ -187,7 +194,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 
 	// If execute or dry-run, perform rebalancing
 	if balanceExecute || balanceDryRun {
-		return runRebalancing(ctx, cmd, m, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
+		return runRebalancing(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix, uploadID, balanceDryRun)
 	}
 
 	// Otherwise, just analyze balance
@@ -206,6 +213,19 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	default:
 		return fmt.Errorf("unsupported format: %s", balanceFormat)
 	}
+}
+
+// readBalanceManifest reads the manifest of upload uploadID, decryption-aware,
+// with the ETag of the object read (#1791 review round 2), so --execute
+// stores its updated manifest only if no other run has changed it since
+// (manifest.IfUnchanged).
+func readBalanceManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string) (*manifest.Manifest, manifest.ManifestSource, error) {
+	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
+		manifest.DownloadOptions{ETag: true})
+	if err != nil {
+		return nil, src, fmt.Errorf("failed to download manifest: %w", err)
+	}
+	return m, src, nil
 }
 
 // refuseRelocatedRebalance returns an error when the manifest of uploadID was
@@ -229,8 +249,11 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string) error
 }
 
 // runRebalancing performs the rebalancing operation. It reports on cmd's
-// output and asks on its input.
-func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
+// output and asks on its input. src is the manifest object m was read from,
+// with its ETag (DownloadOptions.ETag): the updated manifest is stored only
+// if that object is unchanged (#1791 review round 2).
+func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, src manifest.ManifestSource,
+	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 
@@ -312,9 +335,17 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		}
 		o.HTTPClient = attempts
 	})
-	if werr := m.UploadToS3(ctx, writeClient, true); werr != nil {
+	// #1791 review round 2: on condition that the manifest is the one this
+	// run read. Two overlapping balances each stored theirs, so the last
+	// one's left the other's new chunks named by nothing, silently. Now the
+	// later write fails with ErrManifestChanged, which stored nothing: no
+	// attempt of it was stored, and none still in flight can be. That counts
+	// as refused whatever attempts recorded, which also counts the 412's
+	// read-back and any earlier attempt that got no answer.
+	if werr := m.UploadToS3(ctx, writeClient, true, manifest.IfUnchanged(src)); werr != nil {
+		refused := attempts.refusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
 		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys,
-			werr, attempts.refusedEach()); err != nil {
+			werr, refused); err != nil {
 			return err
 		}
 		p("✅ The updated manifest is stored (the response to its write was lost)\n")
@@ -384,9 +415,12 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 //   - It can't be read: it may name them, so each stays, and the error lists
 //     them.
 //   - S3 refused every request of the write, or it was refused before any was
-//     sent (refused): nothing was stored, so the new chunks the manifest as
-//     read back doesn't name are deleted (pipeline.RemoveNewChunks). They used
-//     to be left, billed, with nothing naming them.
+//     sent, or the manifest changed since this run read it
+//     (manifest.ErrManifestChanged) (refused): nothing was stored, so the new
+//     chunks the manifest as read back doesn't name are deleted
+//     (pipeline.RemoveNewChunks). They used to be left, billed, with nothing
+//     naming them. When the manifest changed, another balance, or another
+//     writer, stored it, and the error says to run balance again.
 //   - Otherwise a request may have reached S3 and not been answered (a reset
 //     connection, a timeout, a 5xx), and such a write can still be stored
 //     after the read (#1791 review). The new chunks stay, and the error lists
@@ -414,8 +448,13 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 		return keptNewChunks(werr, bucket, newKeys, "S3 may have got the write without answering, and such a write "+
 			"can still be stored after the manifest as read back, which doesn't name them")
 	}
-	return pipeline.RemoveNewChunks(ctx, s3Client, bucket, unnamed,
-		fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr))
+	cause := fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr)
+	if errors.Is(werr, manifest.ErrManifestChanged) {
+		cause = fmt.Errorf("another balance, or another writer, changed the manifest of %s while this balance ran, so "+
+			"this rebalance isn't stored: the manifest is as that one left it, and no vacated chunk was deleted. "+
+			"Run balance again to rebalance the upload as it is now: %w", uploadID, werr)
+	}
+	return pipeline.RemoveNewChunks(ctx, s3Client, bucket, unnamed, cause)
 }
 
 // keptNewChunks is the error of a balance whose manifest write failed and

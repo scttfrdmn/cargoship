@@ -31,6 +31,13 @@ a 5xx), or the manifest can't be read back, the new chunks are kept. A new
 chunk it keeps, or can't delete, is named in the error: once the upload's
 manifest doesn't name it, delete it.
 
+--execute stores the updated manifest only if it is still the one the run
+read (an S3 conditional write), so of two overlapping runs on one upload only
+the first to store its manifest succeeds. The other finds the manifest
+changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
+manifest as the first run stored it, and exits 1, saying another balance
+changed the manifest and to run balance again.
+
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
