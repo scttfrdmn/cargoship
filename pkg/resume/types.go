@@ -90,6 +90,11 @@ type UploadSettings struct {
 	// resumed version's manifest records it too. Nil for an upload, and in a
 	// state saved before v0.52.0.
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// Replaces: the upload a full version written in place of an
+	// incremental one replaced as HEAD (#1890 review round 3), so the resumed
+	// version's manifest records it too. "" for any other upload, and in a
+	// state saved before v0.52.0.
+	Replaces string `json:"replaces,omitempty"`
 	// AllowMixedRoots: whether `upload --incremental` was run with
 	// --allow-mixed-roots (#1827), so a resume builds on a version of another
 	// source root, or on a chain that already has two, only when the upload

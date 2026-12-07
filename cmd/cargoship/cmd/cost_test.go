@@ -645,6 +645,7 @@ func TestRunCostHistory_RendersRecords(t *testing.T) {
 // overwrote report's default "month" and a bare `cost report` failed with
 // "unsupported period: all".
 func TestCostReportAndProject_DefaultPeriods(t *testing.T) {
+	isolateDataHome(t)
 	run := func(args ...string) (string, error) {
 		t.Helper()
 		var err error

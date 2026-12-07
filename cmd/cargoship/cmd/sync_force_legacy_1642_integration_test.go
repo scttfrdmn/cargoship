@@ -94,6 +94,48 @@ func TestSync_LegacySlashedPredecessorsFullVersionContinuesItsDataset(t *testing
 		assert.Empty(t, m.PreviousManifestID, "a full version: it doesn't chain onto unreachable chunks")
 		assert.Equal(t, legacy.UploadID, m.DatasetID, "it continues the legacy version's dataset")
 		assert.Equal(t, 2, m.VersionOrdinal)
+		assert.Equal(t, legacy.UploadID, m.ReplacesManifestID,
+			"#1890 review round 4: it records the version it replaced, the dataset's only head")
+	}
+}
+
+// TestSync_ALegacyChainsFullVersionInAForkRecordsNone (#1890 review round
+// 4): two versions build on a legacy "//" version, as two agents under one
+// writer id write them, so the full version a sync uploads in place of the
+// newest records neither. The chain it replaces is a single line, but the
+// dataset, every version stored, forks.
+func TestSync_ALegacyChainsFullVersionInAForkRecordsNone(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
+	abs, err := filepath.Abs(src)
+	require.NoError(t, err)
+	legacy := legacySlashedVersion(t, e, abs, "a.txt", "b.txt")
+	known := map[string]bool{legacy.UploadID: true}
+	for i, id := range []string{"20200102-legacy02", "20200103-legacy03"} {
+		child := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: e.bucket, Prefix: "p/",
+			SourcePath: abs, PreviousManifestID: legacy.UploadID, CreatedAt: legacy.CreatedAt.Add(time.Duration(i+1) * time.Minute)}
+		data, err := child.ToJSONCompressed()
+		require.NoError(t, err)
+		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String("p/uploads/" + id + "/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
+		require.NoError(t, err)
+		known[id] = true
+	}
+
+	require.NoError(t, runSyncCmd(t, e, src, "p"))
+	keys := finalManifestKeys(t, e)
+	require.Len(t, keys, 4, "%v", keys)
+	for _, k := range keys {
+		id := uploadIDOfManifestKey(k)
+		if known[id] {
+			continue
+		}
+		m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "p", id)
+		require.NoError(t, err)
+		assert.Empty(t, m.PreviousManifestID, "a full version: it doesn't chain onto unreachable chunks")
+		assert.Equal(t, legacy.UploadID, m.DatasetID, "it continues the legacy version's dataset")
+		assert.Empty(t, m.ReplacesManifestID, "the dataset forks, so it records neither head")
 	}
 }
 
@@ -134,4 +176,6 @@ func TestRunOneSync_LegacySlashedPredecessorsFullVersionContinuesItsDataset(t *t
 	assert.Empty(t, m.PreviousManifestID, "a full version: it doesn't chain onto unreachable chunks")
 	assert.Equal(t, legacy.UploadID, m.DatasetID, "it continues the legacy version's dataset")
 	assert.Equal(t, 2, m.VersionOrdinal)
+	assert.Empty(t, m.ReplacesManifestID, "#1890 review round 4: a cycle of a chain with legacy chunks lists no "+
+		"versions, so whether the chain's is the dataset's only head isn't known, and it records none")
 }
