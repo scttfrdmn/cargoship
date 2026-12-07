@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // TestRunOneSync_DropEncryptionAtExpiryStartsANewDataset pins #1762's
@@ -32,9 +31,8 @@ func TestRunOneSync_DropEncryptionAtExpiryStartsANewDataset(t *testing.T) {
 	p.enc = syncEncryption{kmsKeyID: key, encryptManifest: true, kmsClient: e.kms}
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
+	expireToAFullVersion(t, e, p)
 	encKeys := e.keysUnder(t, p.prefix, first.Result.UploadID)
-
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
 	p.enc = syncEncryption{kmsClient: e.kms}
 	p.dropEncryption = true
 	res, err := runOneSync(ctx, p)
