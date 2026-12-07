@@ -304,8 +304,10 @@ const identityFields = "device and inode"
 // process. A cifs mount has an anonymous device number, which the kernel
 // gives the next mount once it is unmounted, and `ghostship run` runs every
 // cycle in one process, so after a remount between cycles the answer was the
-// old mount's. Pipeline.Run makes one for each run. A nil *smbMounts looks a
-// device up each time it is asked.
+// old mount's. Pipeline.Run makes one for each run, which all its stages
+// share; round 7: a stage built outside a run (`cargoship estimate`'s scan)
+// gets its own from its constructor. A nil *smbMounts, which no stage has,
+// looks a device up each time it is asked.
 type smbMounts struct {
 	mu        sync.Mutex
 	serverino map[uint64]bool // by device, once looked up
@@ -321,8 +323,9 @@ func newSMBMounts() *smbMounts {
 	return &smbMounts{serverino: map[uint64]bool{}, mountinfo: openMountInfo, warn: os.Stderr}
 }
 
-// openMountInfo opens the mount table of the process's mount namespace.
-func openMountInfo() (io.ReadCloser, error) { return os.Open("/proc/self/mountinfo") }
+// openMountInfo opens the mount table of the process's mount namespace. Tests
+// replace it, to count a run's reads of it (#1732 review round 7).
+var openMountInfo = func() (io.ReadCloser, error) { return os.Open("/proc/self/mountinfo") }
 
 // sourceIdentity is a source file's identity (#1711 review): its device and
 // inode number and, on a file system of type fsType (statfs's f_type; 0

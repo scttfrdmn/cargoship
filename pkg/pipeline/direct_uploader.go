@@ -261,6 +261,9 @@ func NewDirectUploaderStage(config *DirectUploaderConfig, input <-chan *Job, out
 	if config == nil {
 		return nil, fmt.Errorf("config cannot be nil")
 	}
+	if config.mounts == nil { // #1732 review round 7, as NewScannerStage
+		config.mounts = newSMBMounts()
+	}
 	if config.S3Client == nil {
 		return nil, fmt.Errorf("S3Client cannot be nil")
 	}

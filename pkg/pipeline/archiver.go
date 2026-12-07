@@ -330,6 +330,9 @@ func NewArchiverStage(config *ArchiverConfig, input <-chan *Job, output chan<- *
 	if config == nil {
 		return nil, fmt.Errorf("archiver config cannot be nil")
 	}
+	if config.mounts == nil { // #1732 review round 7, as NewScannerStage
+		config.mounts = newSMBMounts()
+	}
 
 	// Issue #105: Create multi-level encoder pools for content-aware compression
 	// Pool size = 2× workers to prevent blocking (8 workers × 2 = 16 encoders per level)
@@ -389,6 +392,9 @@ func NewArchiverStage(config *ArchiverConfig, input <-chan *Job, output chan<- *
 func NewArchiverStageWithSharding(config *ArchiverConfig, input <-chan *Job, outputs map[string]chan<- *Job, shardCount int) (*ArchiverStage, error) {
 	if config == nil {
 		return nil, fmt.Errorf("archiver config cannot be nil")
+	}
+	if config.mounts == nil { // #1732 review round 7, as NewScannerStage
+		config.mounts = newSMBMounts()
 	}
 	if len(outputs) == 0 {
 		return nil, fmt.Errorf("outputs map cannot be empty in sharding mode")

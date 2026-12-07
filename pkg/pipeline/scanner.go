@@ -82,6 +82,11 @@ func NewScannerStage(config *ScannerConfig, output chan<- *Job, pipeline *Pipeli
 	if config == nil {
 		return nil, fmt.Errorf("scanner config cannot be nil")
 	}
+	// #1732 review round 7: a scanner built outside a run (estimate's) had
+	// none, so each identity on an SMB mount read the mount table again.
+	if config.mounts == nil {
+		config.mounts = newSMBMounts()
+	}
 
 	// Create chunking strategy - use provided config or fall back to defaults
 	chunkingConfig := config.ChunkingConfig

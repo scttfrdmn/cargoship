@@ -647,7 +647,7 @@ type ScannerConfig struct {
 	TierChunkingStrategy string               // "youngest-file" (default) or "tier-aware"
 
 	// mounts is the run's record of its SMB mounts, which each identity is
-	// read on (#1732 review round 6); nil looks each one up.
+	// read on (#1732 review round 6); NewScannerStage makes one for a nil.
 	mounts *smbMounts
 }
 
@@ -656,7 +656,8 @@ type ArchiverConfig struct {
 	Workers int
 
 	// mounts is the run's record of its SMB mounts, which each file's
-	// identity is checked on (#1732 review round 6); nil looks each one up.
+	// identity is checked on (#1732 review round 6); the constructor makes
+	// one for a nil.
 	mounts *smbMounts
 
 	// SourcePath is the scan root. Source files are opened through an os.Root

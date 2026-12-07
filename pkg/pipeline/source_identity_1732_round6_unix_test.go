@@ -55,10 +55,12 @@ func TestSMBMounts_EachRunReadsTheMountsAgain(t *testing.T) {
 			fmt.Sprintf("%d:-", dev), fmt.Sprintf("%d:12", dev)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			first := mounts1732(tc.first, io.Discard)
+			var warn bytes.Buffer // #1732 review round 7: a readable mountinfo says nothing
+			first := mounts1732(tc.first, &warn)
 			assert.Equal(t, tc.want1, first.sourceIdentity(dev, 12, cifs, ""), "the first run")
-			second := mounts1732(tc.second, io.Discard)
+			second := mounts1732(tc.second, &warn)
 			assert.Equal(t, tc.want2, second.sourceIdentity(dev, 12, cifs, ""), "a later run reads the mounts again")
+			assert.Empty(t, warn.String())
 		})
 	}
 }
@@ -67,16 +69,22 @@ func TestSMBMounts_EachRunReadsTheMountsAgain(t *testing.T) {
 // silent direction: an SMB mount that numbers inodes from the server's file
 // IDs keeps the inode number in the identity, so a rename over the scanned
 // file is still seen. The device's minor number is above 255, which a wrong
-// major:minor split of the device number misses.
+// major:minor split of the device number misses. Round 7: so is an smb3
+// mount's, the type mount.smb3 gives it.
 func TestSMBMounts_KeepsAServerinoMountsInodeNumber(t *testing.T) {
-	dev := unix.Mkdev(0, 300)
+	var warn bytes.Buffer
 	m := mounts1732("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"+
-		"36 22 0:300 / /mnt/nas rw,relatime shared:7 - cifs //nas/share rw,vers=3.1.1,serverino,mapposix\n", io.Discard)
-	for _, fs := range []int64{0xFF534D42, 0xFE534D42, 0x517B} {
-		assert.Equal(t, fmt.Sprintf("%d:12", dev), m.sourceIdentity(dev, 12, fs, "@5.000000006"), "f_type %#x", fs)
-		assert.NotEqual(t, m.sourceIdentity(dev, 12, fs, ""), m.sourceIdentity(dev, 99, fs, ""),
-			"another inode number is another file on f_type %#x", fs)
+		"36 22 0:300 / /mnt/nas rw,relatime shared:7 - cifs //nas/share rw,vers=3.1.1,serverino,mapposix\n"+
+		"37 22 0:301 / /mnt/smb3 rw,relatime shared:8 - smb3 //nas/other rw,vers=3.1.1,serverino\n", &warn)
+	for _, dev := range []uint64{unix.Mkdev(0, 300), unix.Mkdev(0, 301)} {
+		for _, fs := range []int64{0xFF534D42, 0xFE534D42, 0x517B} {
+			assert.Equal(t, fmt.Sprintf("%d:12", dev), m.sourceIdentity(dev, 12, fs, "@5.000000006"),
+				"device %d, f_type %#x", dev, fs)
+			assert.NotEqual(t, m.sourceIdentity(dev, 12, fs, ""), m.sourceIdentity(dev, 99, fs, ""),
+				"another inode number is another file on device %d, f_type %#x", dev, fs)
+		}
 	}
+	assert.Empty(t, warn.String(), "a readable mountinfo says nothing")
 }
 
 // TestSMBMounts_SaysWhenMountinfoCantBeRead pins round 6's nit 3: an SMB
