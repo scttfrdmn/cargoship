@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // NewInfoCmd creates the 'info' command for displaying upload metadata
@@ -388,9 +389,16 @@ func resolveUploadTarget(args []string, bucket, prefix, uploadID *string) error 
 		return fmt.Errorf("%w: upload ID is required (give s3://bucket/prefix/uploads/<id> or --upload-id)", ErrUsage)
 	}
 	// #1620: an ID given by --upload-id passes the checks parseUploadPath
-	// applies to one in the URL.
-	if *uploadID == "uploads" || strings.Contains(*uploadID, "/") {
-		return fmt.Errorf("%w: --upload-id %q is not an upload ID (an upload ID holds no \"/\")", ErrUsage, *uploadID)
+	// applies to one in the URL. #1744 follow-up: and those of
+	// resume.ValidateUploadID, which refuses "\" and ".." too, so one rule
+	// says what an upload ID is before any request.
+	if *uploadID == "uploads" || resume.ValidateUploadID(*uploadID) != nil {
+		from := "--upload-id"
+		if len(args) > 0 {
+			from = "the upload ID in " + args[0]
+		}
+		return fmt.Errorf("%w: %s %q is not an upload ID (an upload ID holds no \"/\", \"\\\" or \"..\", and isn't \"uploads\")",
+			ErrUsage, from, *uploadID)
 	}
 	return nil
 }

@@ -26,3 +26,7 @@ func lockFile(*os.File) error {
 }
 
 func unlockFile(*os.File) error { return nil }
+
+// linkCount is 1: this platform has no link count the agent reads, and Lock
+// refuses on it anyway (lockFile).
+func linkCount(*os.File) (uint64, error) { return 1, nil }
