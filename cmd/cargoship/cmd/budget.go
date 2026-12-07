@@ -102,6 +102,11 @@ func newBudgetStatusCmd(store *string) *cobra.Command {
 Budgets are cumulative: spending and volume count everything recorded for the
 project since its first upload, and they never reset.
 
+The Window line is the budget's window (see budget set --period) and what
+accrued in it so far. Windows aren't enforced yet: the limits are checked on
+the cumulative figures, as before. A budget set before windows has none, which
+is lifetime: everything recorded since the first record.
+
 Shows:
 - Maximum cost budget and current spending
 - Maximum volume quota and current usage
@@ -150,6 +155,7 @@ func newBudgetSetCmd(store *string) *cobra.Command {
 		costAlertThreshold   float64
 		volumeAlertThreshold float64
 		global               bool
+		window               windowFlags
 	)
 
 	cmd := &cobra.Command{
@@ -166,6 +172,16 @@ Budget values:
 - Alert thresholds as percentages (0.0-1.0, e.g., 0.8 = 80%)
 - Use 0 for unlimited: --cost 0 or --volume 0 removes that limit and keeps
   the other
+
+Budget windows (--period), in UTC:
+- monthly, quarterly or yearly (or annual): the calendar month, quarter or
+  year that holds now. A new budget gets monthly
+- fixed, with --start and --end: those days, both counted
+- lifetime: everything recorded, open-ended. A budget set before windows has
+  no window, which is lifetime, and keeps it until you pass --period
+Without --period an existing budget keeps its window. The command prints the
+window it applied. Windows aren't enforced yet: the limits are checked on the
+spend recorded since the first record, as before, and the command says so.
 
 Examples:
   # Set cost budget only
@@ -192,6 +208,15 @@ Examples:
 
   # Set the org/team-wide budget ceiling (across all projects)
   cargoship budget set --global --cost 10000 --volume 5000
+
+  # A cost budget per calendar quarter
+  cargoship budget set project1 --cost 3000 --period quarterly
+
+  # A grant's budget, for its fixed period
+  cargoship budget set project1 --cost 50000 --period fixed --start 2026-07-01 --end 2027-06-30
+
+  # Cap everything recorded, open-ended
+  cargoship budget set project1 --period lifetime
 `,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -203,11 +228,17 @@ Examples:
 			if err := validateBudgetFlags(u); err != nil {
 				return err
 			}
+			// #1474: the window, refused before the store is loaded.
+			spec, err := window.spec(cmd)
+			if err != nil {
+				return err
+			}
+			u.Window = spec
 			if global {
 				if len(args) != 0 {
 					return fmt.Errorf("%w: --global sets the org-wide budget; do not also pass a project ID", ErrUsage)
 				}
-				return runGlobalBudgetSet(cmd.Context(), *store, u)
+				return runGlobalBudgetSet(cmd, *store, u)
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("%w: a project ID is required (or use --global for the org-wide budget)", ErrUsage)
@@ -222,6 +253,7 @@ Examples:
 	cmd.Flags().Float64Var(&costAlertThreshold, "cost-alert", cost.DefaultCostAlertThreshold, "Cost alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
 	cmd.Flags().Float64Var(&volumeAlertThreshold, "volume-alert", cost.DefaultVolumeAlertThreshold, "Volume alert threshold (0.0-1.0; 0 = no threshold alert)"+keeps)
 	cmd.Flags().BoolVar(&global, "global", false, "Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget")
+	window.add(cmd)
 
 	return cmd
 }
@@ -331,11 +363,15 @@ func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bo
 
 	// #1247: the totals are cumulative, as the gate enforces them.
 	if status.PeriodStart != "" {
-		fmt.Printf("History: since %s (%d days). Budgets are cumulative and never reset.\n\n", status.PeriodStart, status.DaysElapsed)
+		fmt.Printf("History: since %s (%d days). Budgets are cumulative and never reset.\n", status.PeriodStart, status.DaysElapsed)
 	} else {
 		fmt.Println("History: nothing recorded yet. Budgets are cumulative and never reset.")
-		fmt.Println()
 	}
+	// #1474: the window, and what accrued in it, not enforced yet.
+	if status.Window != nil {
+		fmt.Println(windowStatusLine(status, projectMonthHint(projectID)))
+	}
+	fmt.Println()
 
 	// Cost budget section
 	fmt.Println("=== Cost Budget ===")
@@ -454,23 +490,29 @@ func runBudgetSet(ctx context.Context, store, projectID string, u cost.BudgetLim
 
 	fmt.Printf("✅ Budget set for project: %s\n", projectID)
 	printBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold)
+	// #1474: the window it applied (P2).
+	if status, err := manager.GetProjectBudgetStatus(projectID); err == nil {
+		printWindowApplied(status, projectMonthHint(projectID))
+	}
 	return nil
 }
 
-// runGlobalBudgetSet sets the org/team-wide budget ceiling (#246 PR2).
-func runGlobalBudgetSet(ctx context.Context, store string, u cost.BudgetLimitsUpdate) error {
-	manager, err := loadCostManagerAt(ctx, store)
+// runGlobalBudgetSet sets the org/team-wide budget ceiling (#246 PR2), and
+// its window (#1474), cmd's.
+func runGlobalBudgetSet(cmd *cobra.Command, store string, u cost.BudgetLimitsUpdate) error {
+	manager, err := loadCostManagerAt(cmd.Context(), store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
 
 	g, err := manager.UpdateGlobalBudget(u)
 	if err != nil {
-		return fmt.Errorf("failed to set global budget: %w", err)
+		return globalSetError(cmd, manager, err)
 	}
 
 	fmt.Println("✅ Global (org/team-wide) budget set")
 	printBudgetLimits(g.MaxBudget, g.MaxVolumeGB, g.AlertThreshold, g.VolumeAlertThreshold)
+	printWindowApplied(manager.GetGlobalTeamBudgetStatus(), globalMonthHint)
 	return nil
 }
 
@@ -506,6 +548,11 @@ func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) e
 	}
 
 	fmt.Printf("📊 Global (org/team-wide) Budget Status\n\n")
+	// #1474: the window, and what accrued in it, not enforced yet.
+	if status.Window != nil {
+		fmt.Println(windowStatusLine(status, globalMonthHint))
+		fmt.Println()
+	}
 	fmt.Println("=== Cost Budget ===")
 	if status.MaxBudget > 0 {
 		fmt.Printf("  Maximum Budget:    $%.2f\n", status.MaxBudget)
@@ -608,6 +655,14 @@ func runBudgetList(ctx context.Context, store string, jsonOutput bool) error {
 			fmt.Printf("  Volume Quota:   %.2f GB\n", budget.MaxVolumeGB)
 		} else {
 			fmt.Println("  Volume Quota:   unlimited")
+		}
+		// #1474: the window, on every budget's lines (delta 3).
+		if status, err := manager.GetProjectBudgetStatus(budget.ProjectID); err == nil && status.Window != nil {
+			line := windowDescription(status.Window, projectMonthHint(budget.ProjectID))
+			if !cost.WindowsEnforced {
+				line += " (not enforced yet)"
+			}
+			fmt.Printf("  Window:         %s\n", line)
 		}
 		fmt.Println()
 	}
