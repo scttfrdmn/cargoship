@@ -445,29 +445,40 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 }
 
 // liveStoragePrice is class's storage price in region from the AWS Price
-// List, at list prices, asked under ctx, and whether the Price List gave it:
-// false with the API off, with no region, or when the lookup fails, which
-// getStoragePrice warns of and caches, so a failing Price List isn't asked
-// again for each record (#657, #1443). Adoption prices a legacy record's
-// rate with it (#1472), as an upload's own entry is priced.
-func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.StorageClass, region string) (float64, bool) {
-	if region == "" || !pm.apiOn() {
-		return 0, false
+// List, at list prices, asked under ctx, and whether the Price List gave one
+// above 0 (a price of 0 would make an entry free, erring low): false with
+// the API off, or when the lookup fails, which getStoragePrice warns of and
+// caches, so a failing Price List isn't asked again for each record (#657,
+// #1443). shared is whether it failed for a reason every other lookup shares:
+// the Price List unreachable (or ctx ended), or the credentials denied it.
+// A save's adoption prices a legacy record's rate with it (#1472, livePrices),
+// as an upload's own entry is priced.
+func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.StorageClass, region string) (price float64, ok, shared bool) {
+	if !pm.apiOn() {
+		return 0, false, false
 	}
 	price, err := pm.getStoragePrice(ctx, class, region)
-	if err != nil || pm.storagePriceSource(class, region) != "aws_api" {
-		return 0, false
+	if err != nil { // getStoragePrice falls back rather than fail; an error is no live price either
+		return 0, false, false
 	}
-	return price, true
+	if pm.storagePriceSource(class, region) == "aws_api" && price > 0 {
+		return price, true, false
+	}
+	f := pm.cachedFallback(storageCacheKey(class, region))
+	shared = f != nil && f.Err != nil && (f.Reason == pricingfallback.ReasonUnreachable || f.Reason == pricingfallback.ReasonNoPermission)
+	return 0, false, shared
 }
 
-// accrualPricer is the pricer adoption prices legacy records with: under pm's
-// contract, from the Price List where it answers, asked under ctx (an S3
-// store's: the command's, accrualContext).
-func (pm *PricingManager) accrualPricer(ctx context.Context) accrualPricer {
-	return accrualPricer{contract: pm.contract, live: func(class config.StorageClass, region string) (float64, bool) {
-		return pm.liveStoragePrice(ctx, class, region)
-	}}
+// accrualPricer is the pricer adoption prices legacy records with, under
+// pm's contract, from the table; a save's adoption adds livePrices.
+func (pm *PricingManager) accrualPricer() accrualPricer {
+	return accrualPricer{contract: pm.contract}
+}
+
+// livePrices is a save's adoption's source of live storage prices: the
+// Price List, through liveStoragePrice.
+func (pm *PricingManager) livePrices() *livePrices {
+	return &livePrices{lookup: pm.liveStoragePrice}
 }
 
 // storageCacheKey is getStoragePrice's cache key.
@@ -666,6 +677,14 @@ func (pm *PricingManager) cachedSource(key string) string {
 	pm.cache.mu.RLock()
 	defer pm.cache.mu.RUnlock()
 	return pm.cache.data[key].Source
+}
+
+// cachedFallback returns why the price cached under key is the fallback
+// table's, expired or not, or nil when it isn't.
+func (pm *PricingManager) cachedFallback(key string) *pricingfallback.Fallback {
+	pm.cache.mu.RLock()
+	defer pm.cache.mu.RUnlock()
+	return pm.cache.data[key].fallback
 }
 
 // pricingSourceLabel maps a cached price's source to the label `cost pricing`

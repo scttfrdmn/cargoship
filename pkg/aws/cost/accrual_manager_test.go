@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +19,9 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/pricing"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -620,7 +623,7 @@ func TestManager_AnEmptySaveCountsNoRecordTwice(t *testing.T) {
 	b.accrual.store = &flakyAccrualStore{accrualStore: b.accrual.store, fail: 1}
 	require.NoError(t, b.RecordCompletedUploadByClass(ctx, "b", twoClassUsage[1:], "us-east-1", "b", "p", nil))
 	require.NoError(t, a.RecordCompletedUploadByClass(ctx, "a", twoClassUsage[:1], "us-east-1", "a", "p", nil))
-	require.NoError(t, b.saveRecorded())
+	require.NoError(t, b.saveRecorded(ctx))
 
 	fresh, _, err := store.Load()
 	require.NoError(t, err)
@@ -722,30 +725,83 @@ func TestManager_AdoptsOnTheStoresTime(t *testing.T) {
 	assert.Equal(t, storeTime, stored.Rate.PricedAt.UTC(), "the save's")
 }
 
-// TestManager_AdoptsAtThePriceListsRate: a Manager adopts a legacy record at
+// countingPricingClient is a Price List that answers as listed does, or
+// fails with err, and counts the lookups asked of it, by region.
+type countingPricingClient struct {
+	listed regionalPricingClient
+	err    error
+
+	mu    sync.Mutex
+	asked map[string]int
+}
+
+func (c *countingPricingClient) GetProducts(ctx context.Context, in *pricing.GetProductsInput, opts ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+	c.mu.Lock()
+	if c.asked == nil {
+		c.asked = map[string]int{}
+	}
+	c.asked[filterValue(in, "regionCode")]++
+	c.mu.Unlock()
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.listed.GetProducts(ctx, in, opts...)
+}
+
+// askedIn is how many lookups c was asked in regions.
+func (c *countingPricingClient) askedIn(regions ...string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, r := range slices.Compact(slices.Sorted(slices.Values(regions))) {
+		n += c.asked[r]
+	}
+	return n
+}
+
+// storedEntries is the entries of the local accrual ledger at sibling, by id.
+func storedEntries(t *testing.T, sibling string) map[string]AccrualEntry {
+	t.Helper()
+	return entriesByID(t, AccrualLedger{Entries: readAccrualDoc(t, sibling).Entries})
+}
+
+// TestManager_AdoptsAtThePriceListsRate: a save adopts a legacy record at
 // the Price List's rate for its region and class when the Price List is on
-// and answers, and from the table when it is off.
+// and answers, and as the table prices it when the Price List fails or is
+// off. A load, and a budget's save, adopt in memory from the table alone,
+// and ask the Price List nothing: a command that only reads makes no lookup
+// (the #1768 review, round 4: each region and class could cost a load the
+// Price List's 30 s timeout, every run).
 func TestManager_AdoptsAtThePriceListsRate(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
 	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
 	old.Region, old.Cost, old.OriginalCost = "sa-east-1", 0.5, 0.5
 	for _, tt := range []struct {
 		name   string
-		client pricingAPIClient
+		client *countingPricingClient
 		source string
 	}{
-		{"it answers", regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}, RateLive},
-		{"it fails", &fakePricingClient{err: errors.New("dial tcp: no route to host")}, RateRegional},
+		{"it answers", &countingPricingClient{listed: regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}}, RateLive},
+		{"it fails", &countingPricingClient{err: errors.New("dial tcp: no route to host")}, RateRegional},
 		{"it is off", nil, RateRegional},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			store, _ := localTestStore(t)
+			store, sibling := localTestStore(t)
 			writeLegacyStore(t, store, LedgerState{Records: []CostRecord{old}})
-			m := testManager(t, store, nil) // the Price List off, so its load asks nothing
-			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = tt.client != nil, tt.client
+			m := testManager(t, store, nil) // the Price List off while it is made
+			if tt.client != nil {
+				m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, tt.client
+			}
 			require.NoError(t, m.Reload())
-			e := entriesByID(t, m.AccrualLedger())[AccrualID(old)]
-			assert.Equal(t, tt.source, e.Rate.Source)
+			require.NoError(t, m.SetProjectBudget("q", 10, 10, 0.8, 0.8))
+			assert.Equal(t, RateRegional, entriesByID(t, m.AccrualLedger())[AccrualID(old)].Rate.Source, "the view, from the table")
+			if tt.client != nil {
+				assert.Zero(t, tt.client.askedIn(old.Region), "a load, and a budget's save, ask the Price List nothing")
+			}
+
+			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", twoClassUsage[:1], "us-east-1", "up", "p", nil))
+			e := storedEntries(t, sibling)[AccrualID(old)]
+			assert.Equal(t, tt.source, e.Rate.Source, "the save's adoption")
 			if tt.source == RateLive {
 				assert.InDelta(t, 0.0405, e.Rate.List, 1e-12)
 			}
@@ -753,33 +809,103 @@ func TestManager_AdoptsAtThePriceListsRate(t *testing.T) {
 	}
 }
 
-// TestManager_AsksThePriceListUnderTheCommandsContext: adoption on an S3
-// store asks the Price List under the store's context, the command's, so
-// once a Ctrl-C ends it, adoption asks nothing more and prices from the
-// table, as the store's own reads stop.
-func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
+// TestManager_StopsAskingAPriceListThatFails: a save whose adoption can't
+// reach the Price List, or whose credentials it denies, asks it once, and
+// adopts every other region and class as the table prices it, asking
+// nothing for them (the #1768 review, round 4). A region the Price List
+// doesn't list fails for that region alone: the others are still asked.
+func TestManager_StopsAskingAPriceListThatFails(t *testing.T) {
 	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	record := func(job, region, class string) CostRecord {
+		r := legacyRecord(job, "p", class, gib, time.Now().Add(-time.Hour))
+		r.Region, r.Cost, r.OriginalCost = region, 0.5, 0.5
+		return r
+	}
+	twoRegions := []CostRecord{record("a", "sa-east-1", "STANDARD"), record("b", "eu-west-1", "GLACIER")}
 	for _, tt := range []struct {
-		name  string
-		ended bool
+		name    string
+		records []CostRecord
+		client  *countingPricingClient
+		asked   int
+		sources []string
 	}{
-		{"the command running", false},
-		{"the command ended", true},
+		{"unreachable", twoRegions, &countingPricingClient{err: errors.New("dial tcp 54.239.0.1:443: i/o timeout")},
+			1, []string{RateRegional, RateRegional}},
+		{"denied", twoRegions, &countingPricingClient{err: &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized to perform: pricing:GetProducts"}},
+			1, []string{RateRegional, RateRegional}},
+		{"a region it doesn't list", []CostRecord{record("a", "ap-south-2", "STANDARD"), record("b", "sa-east-1", "STANDARD")},
+			&countingPricingClient{listed: regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}},
+			2, []string{RateRegional, RateLive}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			m := testManager(t, newS3Store(ctx, newFakeS3(), "test-bucket", ".cargoship/", nil), nil)
+			store, sibling := localTestStore(t)
+			writeLegacyStore(t, store, LedgerState{Records: tt.records})
+			m := testManager(t, store, nil)
+			m.pricingMgr.config.UseAWSPricingAPI, m.pricingMgr.pricingAPI = true, tt.client
+			require.NoError(t, m.RecordCompletedUploadByClass(context.Background(), "up", twoClassUsage[:1], "us-east-1", "up", "p", nil))
+			assert.Equal(t, tt.asked, tt.client.askedIn(tt.records[0].Region, tt.records[1].Region), "the lookups for the records adopted")
+			stored := storedEntries(t, sibling)
+			for i, r := range tt.records {
+				assert.Equal(t, tt.sources[i], stored[AccrualID(r)].Rate.Source, r.Region)
+			}
+		})
+	}
+}
+
+// TestLivePrices_AsksAgainLater: a lookup that failed for a reason every
+// lookup shares stops the lookups until pricelist.FailureRetryAfter has
+// passed, and one that failed for its own region and class doesn't.
+func TestLivePrices_AsksAgainLater(t *testing.T) {
+	var asked int
+	shared := true
+	l := &livePrices{lookup: func(context.Context, config.StorageClass, string) (float64, bool, bool) {
+		asked++
+		return 0, false, shared
+	}}
+	live := l.at(context.Background())
+	live(config.StorageClassStandard, "sa-east-1")
+	live(config.StorageClassGlacier, "eu-west-1")
+	assert.Equal(t, 1, asked, "stopped by the first")
+	assert.WithinDuration(t, time.Now().Add(pricelist.FailureRetryAfter), l.until, time.Minute)
+
+	l.until = time.Now().Add(-time.Second)
+	shared = false
+	live(config.StorageClassGlacier, "eu-west-1")
+	live(config.StorageClassStandard, "ap-south-2")
+	assert.Equal(t, 3, asked, "asked again, and a failure of its own stops nothing")
+	assert.Nil(t, (*livePrices)(nil).at(context.Background()), "no lookup, the table alone")
+}
+
+// TestManager_AsksThePriceListUnderTheCommandsContext: a save's adoption
+// asks the Price List under the upload's context, the command's, on a local
+// store as on S3: once a Ctrl-C ends it, adoption asks nothing more, and
+// prices as the table does (the #1768 review, round 4: a local store's
+// lookup ran under context.Background()).
+func TestManager_AsksThePriceListUnderTheCommandsContext(t *testing.T) {
+	t.Cleanup(pricingfallback.SetWarningOutput(io.Discard))
+	old := legacyRecord("old", "p", "STANDARD", gib, time.Now().Add(-time.Hour))
+	old.Region, old.Cost, old.OriginalCost = "sa-east-1", 0.5, 0.5
+	for _, tt := range []struct {
+		name   string
+		ended  bool
+		source string
+	}{
+		{"the command running", false, RateLive},
+		{"the command ended", true, RateRegional},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store, sibling := localTestStore(t)
+			writeLegacyStore(t, store, LedgerState{Records: []CostRecord{old}})
+			m := testManager(t, store, nil)
 			m.pricingMgr.config.UseAWSPricingAPI = true
 			m.pricingMgr.pricingAPI = regionalPricingClient{"sa-east-1": {"Standard": "0.0405"}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			if tt.ended {
 				cancel()
 			}
-			price, ok := m.accrual.pricer.live(config.StorageClassStandard, "sa-east-1")
-			assert.Equal(t, !tt.ended, ok, "the Price List's answer")
-			if ok {
-				assert.InDelta(t, 0.0405, price, 1e-12)
-			}
+			require.NoError(t, m.RecordCompletedUploadByClass(ctx, "up", twoClassUsage[:1], "us-east-1", "up", "p", nil))
+			assert.Equal(t, tt.source, storedEntries(t, sibling)[AccrualID(old)].Rate.Source)
 		})
 	}
 }
@@ -850,7 +976,7 @@ func TestAccrualBook_NeverAdoptsTheMirrorsLegacyLedger(t *testing.T) {
 			}
 			first, err := b.read()
 			require.NoError(t, err)
-			require.ErrorIs(t, b.save(first, nil, saved), errAccrualFromMirror)
+			require.ErrorIs(t, b.save(context.Background(), first, nil, saved), errAccrualFromMirror)
 			assert.Equal(t, 1, reads)
 			_, err = os.Stat(sibling)
 			assert.ErrorIs(t, err, os.ErrNotExist, "nothing written")

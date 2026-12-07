@@ -418,7 +418,12 @@ No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
 yet keeps working on a shared store. A record written by such a machine, or
 before the update, gets its entry once, when an updated machine next saves
-the ledger. Its monthly prices are the storage rate and, where the class has
+the ledger: with an upload, or another recorded operation. That save may ask
+the AWS Price List for the record's prices, as the upload already does for
+its own. A command that only reads the store, such as `budget status` or
+`cost project`, asks it nothing for the ledger.
+
+The entry's monthly prices are the storage rate and, where the class has
 them, the archive classes' per-object overhead and Intelligent-Tiering's
 monitoring fee. The entry books them every month for as long as it is
 stored, and they are priced in the first of these ways that applies:
@@ -427,20 +432,26 @@ stored, and they are priced in the first of these ways that applies:
   prices are the Price List's, as an upload's own entry is priced
   (`use_aws_pricing_api`, and `pricing:GetProducts` for the credentials), so
   they are exact. The monitoring fee is cargoship's built-in table's, as it is
-  for an upload.
+  for an upload. Without `pricing:GetProducts`, or with the Price List out of
+  reach, the save warns once, asks nothing more for 15 minutes, and prices
+  each record in one of the ways below.
 - **It doesn't, and the record is outside `us-east-1`** (or names no region).
   The built-in table holds only `us-east-1`'s prices. So when the record cost
   more than the table prices a month of its storage and its upload
   requests, every price is raised by as much as the record was dearer. This
-  errs high: nothing tells how much of the difference was the region's
-  prices and how much was requests for more objects than the table assumes.
-  At the default chunk size that is about the region's premium; a small
-  `--chunk-size-mb` makes many objects, and raises it further.
+  usually errs high: nothing tells how much of the difference was the
+  region's prices and how much was requests for more objects than the table
+  assumes. At the default chunk size that is about the region's premium; a
+  small `--chunk-size-mb` makes many objects, and raises it further. But a
+  record that its own machine priced from the table, because that machine
+  couldn't reach the Price List either, cost what the table prices it at.
+  Its entry keeps the table's prices, which can be below the region's.
 - **It doesn't, and the record is in `us-east-1`.** The monthly prices are
   the table's, erring high where the table can't price the class exactly.
 
 The ledger's own entries, priced from the Price List in the record's region
-and class, can raise the monthly prices to theirs, never lower them. In every
+and class, can raise the monthly prices to theirs. They never lower them, and
+never raise them further than what the record cost scales them. In every
 case the entry's first calendar month costs at least what the record cost, at
 list prices: what the monthly prices and the requests don't reach is booked
 once, at the upload, as requests, so no later month books it again.
@@ -465,8 +476,10 @@ totals can shrink while their oldest record stays the same (the same
 causes). That is taken as a rollback, not a new start: the records they
 carried stay counted, once, and each record trimmed into them since is
 counted once, by its own entry or, with none, by a carried-forward entry.
-Only totals that start again, from nothing or from a later record, are
-counted afresh.
+That needs an updated machine to save once between the restore and the
+trims that follow it. With no such save, a record with no entry of its own
+that is trimmed in that time can be lost, erring low. Only totals that start
+again, from nothing or from a later record, are counted afresh.
 
 Every machine that shares an S3 store needs `s3:GetObject` and `s3:PutObject`
 on the ledger's objects as well as on the store's. A policy scoped to

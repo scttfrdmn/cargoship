@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -162,20 +163,22 @@ func (c regionalPricingClient) GetProducts(ctx context.Context, in *pricing.GetP
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("operation error Pricing: GetProducts: %w", err)
 	}
-	var region, volume string
-	for _, f := range in.Filters {
-		switch aws.ToString(f.Field) {
-		case "regionCode":
-			region = aws.ToString(f.Value)
-		case "volumeType":
-			volume = aws.ToString(f.Value)
-		}
-	}
+	volume := filterValue(in, "volumeType")
 	out := &pricing.GetProductsOutput{}
-	if usd, ok := c[region][volume]; ok {
+	if usd, ok := c[filterValue(in, "regionCode")][volume]; ok {
 		out.PriceList = []string{storageProduct(volume, usd)}
 	}
 	return out, nil
+}
+
+// filterValue is the value in's filter on field asks for, or "".
+func filterValue(in *pricing.GetProductsInput, field string) string {
+	for _, f := range in.Filters {
+		if aws.ToString(f.Field) == field {
+			return aws.ToString(f.Value)
+		}
+	}
+	return ""
 }
 
 // TestAdoptLegacy_KeepsTheRecurringRate: a record this build recorded, its
@@ -230,7 +233,7 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 				}
 
 				t.Run("the Price List answers", func(t *testing.T) {
-					adopted := adopt(m.accrual.pricer)
+					adopted := adopt(accrualPricer{contract: m.pricingMgr.contract, live: m.accrual.live.at(context.Background())})
 					ratio := year(adopted) / year(own)
 					t.Logf("a year: adopted %.6f, from the record %.6f (×%.3f)", year(adopted), year(own), ratio)
 					assert.Equal(t, RateLive, adopted.Rate.Source)
@@ -527,4 +530,133 @@ func TestAdoptLegacy_ALeaverOfAProjectWithNoTotals(t *testing.T) {
 	require.NoError(t, got.Validate())
 	assert.Empty(t, got.Digests, "no totals, no digest")
 	assert.Equal(t, AccrualLeftGone, entriesByID(t, got)[AccrualID(rs["a"])].Left)
+}
+
+// TestAdoptLegacy_GrowthAfterAnUnseenRestore documents a known limit, which
+// errs low (the #1768 review, round 4): a restore no save saw, then trims no
+// save saw. The restore takes the carried totals below those adoption last
+// saw, and old binaries' trims bring them back up to no more than that, so
+// adoption finds nothing carried since. A record trimmed into a slot of the
+// totals that a record not brought back left vacant is lost, when no entry
+// stands for it. A save that sees the restore counts it (the "seen" cases,
+// and TestAdoptLegacy_GrowthAfterARollback).
+func TestAdoptLegacy_GrowthAfterAnUnseenRestore(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	rs := gibRecords("a", "b", "c", "d", "e", "f", "g", "h", "n1", "n2", "n3", "n4")
+	backup := legacyOf(pick(rs, "b", "c", "d"), rs["a"])
+	oneSlot := []LedgerState{
+		legacyOf(pick(rs, "a", "b", "c")),
+		backup,
+		legacyOf(pick(rs, "b", "c", "d", "e"), rs["a"]),
+		legacyOf(pick(rs, "f", "g", "h"), pick(rs, "a", "b", "c", "d", "e")...), // e vacates a slot when the backup is restored
+	}
+	twoSlots := []LedgerState{
+		legacyOf(pick(rs, "a", "b", "c")),
+		backup,
+		legacyOf(pick(rs, "b", "c", "d", "e", "f"), rs["a"]),
+		legacyOf(pick(rs, "g", "h"), pick(rs, "a", "b", "c", "d", "e", "f")...),
+	}
+	// A second restore: a later backup, restored and seen, then the first,
+	// restored and not seen.
+	later := legacyOf(pick(rs, "d", "e"), rs["a"], rs["b"], rs["c"])
+	twoRestores := []LedgerState{
+		legacyOf(pick(rs, "a", "b", "c", "d")),
+		backup,
+		legacyOf(pick(rs, "c", "d"), rs["a"], rs["b"]),
+		later,
+		legacyOf(pick(rs, "f", "g"), pick(rs, "a", "b", "c", "d", "e")...),
+		later, // restored, and seen
+	}
+	steps := func(before []LedgerState, after ...LedgerState) []LedgerState {
+		return append(before[:len(before):len(before)], after...)
+	}
+	for _, tt := range []struct {
+		name        string
+		steps       []LedgerState
+		want, truth int64
+	}{
+		{"one slot, the restore seen", steps(oneSlot, backup, legacyOf(pick(rs, "n2", "n3"), pick(rs, "a", "b", "c", "d", "n1")...)), 11 * gib, 11 * gib},
+		{"one slot, the restore unseen", steps(oneSlot, legacyOf(pick(rs, "n2", "n3"), pick(rs, "a", "b", "c", "d", "n1")...)), 10 * gib, 11 * gib},
+		{"two slots, the restore unseen", steps(twoSlots, legacyOf(pick(rs, "n3"), pick(rs, "a", "b", "c", "d", "n1", "n2")...)), 9 * gib, 11 * gib},
+		{"a second restore, seen", steps(twoRestores, backup, legacyOf(pick(rs, "n2", "n3", "n4"), pick(rs, "a", "b", "c", "d", "n1")...)), 11 * gib, 11 * gib},
+		{"a second restore, unseen", steps(twoRestores, legacyOf(pick(rs, "n2", "n3", "n4"), pick(rs, "a", "b", "c", "d", "n1")...)), 10 * gib, 11 * gib},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := adoptSteps(AccrualLedger{}, p, tt.steps...)
+			require.NoError(t, got.Validate())
+			assert.Equal(t, tt.want, representedBytes(got, "p"), "today's figure, against %d GiB carried and kept", tt.truth/gib)
+		})
+	}
+}
+
+// TestLeftLedger_MatchesLeaversInOrder: after a rollback, the records
+// carried since the totals were last seen are those carried again, up to the
+// most the totals held, and those carried beyond it. Oldest first, a leaver
+// the most they held spans is matched to one carried again, else to one
+// carried beyond; one it doesn't span to one carried beyond, else to one
+// carried again into a slot another record left vacant; and every other
+// leaver is gone. The count matched is the same whatever the order: the
+// order decides which kind's bytes a leaver is taken from, and so the
+// carried entry's bytes, when a leaver is larger than what was carried of its
+// kind. Each kind's bytes left are at least 0, so the entry errs high.
+func TestLeftLedger_MatchesLeaversInOrder(t *testing.T) {
+	p := accrualPricer{contract: pricelist.NewContract(nil)}
+	d := func(n int) time.Time { return day(2026, 1, n) }
+	// Carried since: 3 records of 5 GiB, beyond the most held 1 of 3 GiB,
+	// so carried again 2 of 2 GiB.
+	digest := AccrualDigest{
+		Carried:     AccrualSeen{Records: 1, Bytes: gib, First: d(1), Last: d(1)},
+		CarriedPeak: AccrualSeen{Records: 3, Bytes: 3 * gib, First: d(1), Last: d(3)},
+	}
+	seen := CarriedTotals{Records: 4, SizeBytes: 6 * gib, First: d(1), Last: d(5)}
+	leaver := func(id string, bytes int64, at time.Time) AccrualEntry {
+		return testEntry(id, "p", config.StorageClassStandard, bytes, 1, at)
+	}
+	for _, tt := range []struct {
+		name     string
+		leavers  []AccrualEntry
+		gone     []string // the rest are carried
+		residual recordCount
+	}{
+		{"a large one the most they held spans: carried again",
+			[]AccrualEntry{leaver("x", 5*gib, d(2))}, nil, recordCount{records: 2, bytes: 3 * gib}},
+		{"a large one it doesn't span: carried beyond",
+			[]AccrualEntry{leaver("x", 5*gib, d(4))}, nil, recordCount{records: 2, bytes: 2 * gib}},
+		{"more it spans than were carried again: beyond",
+			[]AccrualEntry{leaver("x1", gib, d(2)), leaver("x2", gib, d(2).Add(time.Hour)), leaver("x3", gib, d(3)), leaver("x4", gib, d(4))},
+			[]string{"x4"}, recordCount{}},
+		{"more it doesn't span than were carried beyond: a vacant slot",
+			[]AccrualEntry{leaver("y1", gib, d(4)), leaver("y2", gib, d(4).Add(time.Hour)), leaver("y3", gib, d(5)), leaver("y4", gib, d(5).Add(time.Hour))},
+			[]string{"y4"}, recordCount{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l := AccrualLedger{Entries: tt.leavers, Digests: map[string]AccrualDigest{"p": digest}}
+			got := p.leftLedger(l.clone(), "p", seen, map[string]bool{}, adoptNow)
+			var residual recordCount
+			for _, e := range got.Entries {
+				switch {
+				case e.Origin == AccrualCarried:
+					residual = recordCount{records: int(e.Objects), bytes: e.RawBytes}
+				case slices.Contains(tt.gone, e.ID):
+					assert.Equal(t, AccrualLeftGone, e.Left, e.ID)
+				default:
+					assert.Equal(t, AccrualLeftCarried, e.Left, e.ID)
+				}
+			}
+			assert.Equal(t, tt.residual, residual, "the carried entry's records and bytes")
+		})
+	}
+}
+
+// TestAccrualSeen_Widen: the most of two sets of totals is the more records
+// and bytes, the earlier first record and the later last, whichever holds
+// each; totals of no record are none.
+func TestAccrualSeen_Widen(t *testing.T) {
+	a := AccrualSeen{Records: 3, Bytes: 3 * gib, First: day(2026, 1, 2), Last: day(2026, 1, 4)}
+	b := AccrualSeen{Records: 2, Bytes: 5 * gib, First: day(2026, 1, 1), Last: day(2026, 1, 3)}
+	want := AccrualSeen{Records: 3, Bytes: 5 * gib, First: day(2026, 1, 1), Last: day(2026, 1, 4)}
+	assert.Equal(t, want, a.widen(b))
+	assert.Equal(t, want, b.widen(a))
+	assert.Equal(t, a, a.widen(AccrualSeen{}))
+	assert.Equal(t, a, AccrualSeen{}.widen(a))
 }
