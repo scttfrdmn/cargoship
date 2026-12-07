@@ -144,8 +144,11 @@ nothing, and warns that the newest version restores only with
 `--allow-mixed-roots`; the next sync with a change, or a `sync --force`,
 uploads a full version that restores without it.
 `--allow-empty-source --track-deletes` of an empty source is refused, because
-a full version of no files records nothing. A `ghostship` cycle uploads the
-same full version, and says so in its heartbeat.
+a full version of no files records nothing. A full version keeps no copy of
+the version it doesn't build on, so a file or directory of the root that is
+now a symbolic link has no copies that stand: its files are among those the
+warning says it leaves out. A `ghostship` cycle uploads the same full version,
+and says so in its heartbeat.
 
 ## How change detection works
 
