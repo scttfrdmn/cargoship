@@ -33,6 +33,7 @@ func TestListUploadManifestsChecked_ReportsUnreadable(t *testing.T) {
 	bucket := fmt.Sprintf("guard-%d", time.Now().UnixNano())
 	_, err := s3c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)})
 	require.NoError(t, err)
+	dropBucketAtCleanup(t, s3c, bucket)
 	prefix := "archive"
 
 	good := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "u-good", Bucket: bucket, Prefix: prefix}

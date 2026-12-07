@@ -440,6 +440,13 @@ const MaxMinDays = 3650
 type AccrualLedger struct {
 	Entries []AccrualEntry
 	Digests map[string]AccrualDigest
+	// GlobalPeriod is the global budget's window (#1474), nil for lifetime.
+	// It is here, not in the legacy global.json, because every release
+	// rewrites that object in its own shape, dropping what it doesn't know
+	// (R2). Only `budget set --global` sets it; a period this build doesn't
+	// support counts as lifetime (WindowOf) and is kept as found. With no
+	// global budget in the legacy store it means nothing.
+	GlobalPeriod *config.BudgetPeriod
 }
 
 // AccrualID returns the id of the entry for legacy record r: a hash of its
@@ -1117,7 +1124,7 @@ func (l AccrualLedger) Settle(boundary, now time.Time) (AccrualLedger, error) {
 func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	b := boundary.UTC()
 	boundary = time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
-	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests))}
+	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests)), GlobalPeriod: clonePeriod(l.GlobalPeriod)}
 	for p, d := range l.Digests {
 		out.Digests[p] = d.clone()
 	}

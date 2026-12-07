@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -191,7 +192,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// refused, every cycle, until it is deleted: the cycle after that
 		// builds on the version before it.
 		if err := parent.checkData(previousManifest); err != nil {
-			return nil, err
+			return nil, fleetDataLost(p, err)
 		}
 	case previousManifest != nil && deltaSource == deltaSourceCache:
 		cp, err := checkCachedParent(ctx, p, previousManifest, prev.rewritten)
@@ -210,7 +211,6 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			deltaSource = deltaSourceNone
 		}
 	}
-	writeClient := parent.guard(p.s3Client)
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
@@ -259,6 +259,29 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if guardErr != nil {
 		return nil, guardErr
 	}
+	// #1803 review round 2: a version that records another root than this
+	// cycle's, as one an agent before v0.52.0 recorded of "./src" while the
+	// agent now backs up "/abs/src", diffs as the same files (#1782), but a
+	// version built on it would record a second root, and restore and prune
+	// refuse such a chain. A cycle with changes uploads a full version of the
+	// dataset instead, as a write-only writer does once its cached version is
+	// gone. It is guarded both as the version it replaces was, above, and as
+	// that full version is (#1639). One with no changes writes nothing.
+	if previousManifest != nil && delta.HasChanges() && otherRoot(previousManifest, p.sourcePath) {
+		if err := scan.checkFull(guard, p.sourcePath, len(localFiles)); err != nil {
+			return nil, err
+		}
+		parentWarning = joinWarnings(parentWarning, otherRootWarning(p, previousManifest, localFiles))
+		prev.identity, previousManifest, parent = previousManifest, nil, nil
+		syncType, deltaSource = manifest.SyncTypeFull, deltaSourceNone
+		if delta, err = manifest.ComputeDelta(localFiles, nil, &manifest.SyncOptions{
+			UseChecksum:  p.useChecksum,
+			TrackDeletes: p.trackDeletes,
+		}); err != nil {
+			return nil, fmt.Errorf("compute delta: %w", err)
+		}
+	}
+	writeClient := parent.guard(p.s3Client)
 	// #1757 round 2: only a cycle that uploads the full version says what it
 	// leaves out, and a dry run says what it would. One with no changes, as
 	// an emptied source's with allow_empty_source is, writes nothing.
@@ -667,7 +690,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		}
 		if cerr := manifest.CheckWrittenManifest(ctx, p.s3Client, p.bucket, cached, stored); cerr != nil {
 			if errors.Is(cerr, manifest.ErrManifestDowngrade) {
-				cerr = parentRefusedError(p, cerr)
+				cerr = parentRefusedError(p, cerr, removeCacheEntry(p)) // #1784: the cycles stay on the entry
 			}
 			return cachedParentCheck{}, cerr
 		}
@@ -1483,6 +1506,36 @@ func (c expiredCheck) leftOut(p syncRunParams, local []manifest.FileInfo, leaves
 	return out
 }
 
+// recordedRoot is sourcePath as a version of it records its root: in slash
+// form and cleaned, as the pipeline records it (#1047, #1782).
+func recordedRoot(sourcePath string) string {
+	return filepath.ToSlash(filepath.Clean(sourcePath))
+}
+
+// otherRoot reports whether parent, the dataset a cycle of sourcePath would
+// build on, records a source root that readers judge another than the one
+// this cycle's version records (manifest.MixedSourceRoots), so the chain
+// would record two (#1803 review round 2).
+func otherRoot(parent *manifest.Manifest, sourcePath string) bool {
+	here := &manifest.Manifest{UploadID: "this cycle", SourcePath: recordedRoot(sourcePath)}
+	return manifest.MixedSourceRoots([]*manifest.Manifest{parent, here}) != nil
+}
+
+// otherRootWarning says why the cycle uploads a full version of the dataset
+// in place of one built on parent, which records another root (otherRoot),
+// and which of the dataset's files the full version leaves out.
+func otherRootWarning(p syncRunParams, parent *manifest.Manifest, local []manifest.FileInfo) string {
+	uploads, leaves := "This cycle uploads", "It leaves out"
+	if p.dryRun {
+		uploads, leaves = "This dry run would upload", "It would leave out"
+	}
+	return fmt.Sprintf("upload %s, the version this cycle would build on, records its source root as %s, and this "+
+		"cycle records %s, so a version built on it would record two roots, and restore and `cargoship dataset prune` "+
+		"refuse a chain of two. An agent before v0.52.0 recorded a root it was given relative as written (#1782). "+
+		"%s every file again as a full version of the dataset instead of chaining to it. %s", parent.UploadID,
+		parent.SourcePath, recordedRoot(p.sourcePath), uploads, expiredCheck{entry: parent}.leftOut(p, local, leaves))
+}
+
 // ofThem is "1 of them one", or "n of them many".
 func ofThem(n int, one, many string) string {
 	if n == 1 {
@@ -1599,13 +1652,15 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// #1629: a manifest of the chain is refused as a read refuses it, so
 		// a version built on it wouldn't restore. The cache doesn't stand in:
 		// S3 was read.
-		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err)}
+		return previousManifestResolution{source: deltaSourceNone, err: parentRefusedError(p, err,
+			fleetForceSync(p, "to start a new full version that doesn't build on it"))}
 	case !isAccessDenied(err):
+		// #1784: the full version the refusal names keeps the watch path's
+		// excludes and encryption.
 		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
-				"(the manifest cache stands in only when S3 denies access). Fix the cause, or run "+
-				"`cargoship sync --force` once for this source and writer to start a new full version",
-			p.bucket, p.prefix, err)}
+				"(the manifest cache stands in only when S3 denies access). Fix the cause, or %s",
+			p.bucket, p.prefix, err, fleetForceSync(p, "to start a new full version"))}
 	}
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone}
@@ -1647,12 +1702,13 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 // parentRefusedError is the refusal of an agent cycle to build on a version
 // whose manifest, or an ancestor's, isn't trusted (#1629). The agent has no
 // --trust-plaintext-manifest: every cycle judges the chain again, so only a
-// new full version, which builds on nothing, ends the refusals.
-func parentRefusedError(p syncRunParams, err error) error {
+// new full version, which builds on nothing, ends the refusals. way is how
+// to get one (#1784): fleetForceSync for a cycle that read S3,
+// removeCacheEntry for one on its manifest cache.
+func parentRefusedError(p syncRunParams, err error, way string) error {
 	return fmt.Errorf("refusing to back up on top of the previous version under s3://%s/%s: %w. A version built on it "+
-		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, run "+
-		"`cargoship sync --force` once for this source and writer to start a new full version that doesn't build on it",
-		p.bucket, p.prefix, err)
+		"wouldn't restore. Find out who wrote that manifest; once you know the dataset is genuine, %s",
+		p.bucket, p.prefix, err, way)
 }
 
 // refuseFleetEncryptionDowngrade is refuseEncryptionDowngrade for an agent
@@ -1916,12 +1972,14 @@ func noManifestThere(err error) bool {
 }
 
 // newerCacheEntryError is the refusal of a sync whose only record of its
-// dataset, its manifest cache entry, a newer cargoship wrote (#1582).
+// dataset, its manifest cache entry, a newer cargoship wrote (#1582). #1784:
+// the way to start a new dataset on purpose is to remove the entry; a
+// `cargoship sync --force` left the cycles on it.
 func newerCacheEntryError(p syncRunParams, err error) error {
 	return fmt.Errorf("can't use the manifest cache entry for s3://%s/%s: %w. This writer can't read S3, so "+
 		"the entry is its only record of the dataset; a full sync would start a new dataset beside it, so "+
-		"this sync is refused. Run the cargoship that wrote the entry, or run `cargoship sync --force` "+
-		"once for this source and writer to start a new dataset", p.bucket, p.prefix, err)
+		"this sync is refused. Run the cargoship that wrote the entry, or, to start that new dataset on purpose, %s",
+		p.bucket, p.prefix, err, removeCacheEntry(p))
 }
 
 // isAccessDenied reports whether err is S3 refusing the request: what a

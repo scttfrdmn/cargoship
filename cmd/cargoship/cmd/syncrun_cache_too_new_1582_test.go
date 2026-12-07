@@ -70,11 +70,11 @@ func TestResolvePreviousManifest_NewerCargoshipEntryFailsTheCycle(t *testing.T) 
 		{"its manifest needs a feature this cargoship doesn't know", func(t *testing.T) syncRunParams {
 			_, p := seed(t, "2.3", "cargoship-test-future-layout-1582")
 			return p
-		}, []string{"newer cargoship", `"cargoship-test-future-layout-1582"`, "s3://fleet-bucket/base/writers/lab-nas-1", "--force"}},
+		}, []string{"newer cargoship", `"cargoship-test-future-layout-1582"`, "s3://fleet-bucket/base/writers/lab-nas-1", "docker compose exec ghostship rm"}},
 		{"its manifest is a newer major format version", func(t *testing.T) syncRunParams {
 			_, p := seed(t, "3.0")
 			return p
-		}, []string{"newer cargoship", "manifest format version 3.0 is newer than this cargoship reads", "--force"}},
+		}, []string{"newer cargoship", "manifest format version 3.0 is newer than this cargoship reads", "docker compose exec ghostship rm"}},
 		{"its schema is newer than this cargoship's", func(t *testing.T) syncRunParams {
 			store, p := seed(t, "2.3")
 			rewriteCacheEntryField(t, store, "schema_version", manifestcache.SchemaVersion+1)

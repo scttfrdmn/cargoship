@@ -203,6 +203,10 @@ func TestS3AccrualStore_Refusals(t *testing.T) {
 			require.NoError(t, err)
 			return s.shardKey((accrualShard("alpha") + 1) % accrualShards), data
 		}, ErrBudgetStoreCorrupt},
+		// #1474: the global budget's window is meta.json's alone.
+		{"a shard holding the global budget's window", func(s *s3AccrualStore) (string, []byte) {
+			return s.shardKey(accrualShard("alpha")), []byte(`{"format": 1, "global_period": {"type": "monthly", "max_budget": 0, "alert_threshold": 0}}`)
+		}, ErrBudgetStoreCorrupt},
 		{"refused by Validate", func(s *s3AccrualStore) (string, []byte) {
 			e := testEntry("a1", "alpha", config.StorageClassStandard, gib, 1, day(2027, 1, 5))
 			e.RawBytes = -1
