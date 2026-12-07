@@ -312,7 +312,18 @@ Examples:
 			// so an upload started with a key and resumed without the flag was
 			// refused. Checked here, before any request, when there is nothing
 			// to resume, or a key to check already.
-			if forceRestart || kmsKeyID != "" || !interruptedUploadOf(root.Resolved, bucket, prefix) {
+			//
+			// #1936 review: this is the run's first look at its local resume
+			// states, so a state file that can't be read is warned of here,
+			// once, before a refusal that ends the run. The later look, which
+			// settles the resume, says nothing more of it.
+			interrupted := false
+			if !forceRestart {
+				var skipped []resume.SkippedState
+				interrupted, skipped = interruptedUploadOf(root.Resolved, bucket, prefix)
+				warnSkippedStates(cmd.ErrOrStderr(), skipped)
+			}
+			if forceRestart || kmsKeyID != "" || !interrupted {
 				if err := requireEncryption(settings, kmsKeyID, "upload"); err != nil {
 					return err
 				}
@@ -476,7 +487,9 @@ Examples:
 				}
 			}
 			if !forceRestart {
-				detectedState, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
+				// #1906: the state files it skips were warned of at the first
+				// look (interruptedUploadOf).
+				detectedState, _, derr := resume.DetectInterruptedUpload(absPath, bucket, prefix)
 				// #1786 review round 3: the upload's final manifest, to compare
 				// the source with when a resume finds the upload completed.
 				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
@@ -500,7 +513,7 @@ Examples:
 					incremental: incrementalMode, prev: prevLoaded,
 				}
 				if derr != nil {
-					fmt.Printf("⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  Warning: Failed to check for interrupted uploads: %v\n", derr)
 				} else if resumeFlag && detectedState != nil && detectedState.IsComplete() {
 					// #1786 review round 2: the upload --resume would resume, by
 					// a state marked completed, as a resume that found its
@@ -3354,10 +3367,12 @@ func (f encryptionFlags) keySource() string {
 }
 
 // interruptedUploadOf reports whether an interrupted upload of source to
-// bucket and prefix has a saved state, which a run can resume.
-func interruptedUploadOf(source, bucket, prefix string) bool {
-	st, err := resume.DetectInterruptedUpload(source, bucket, prefix)
-	return err == nil && st != nil && !st.IsComplete()
+// bucket and prefix has a saved state, which a run can resume, and returns
+// the state files it skipped, which couldn't be read, for the caller to warn
+// of (#1906).
+func interruptedUploadOf(source, bucket, prefix string) (bool, []resume.SkippedState) {
+	st, skipped, err := resume.DetectInterruptedUpload(source, bucket, prefix)
+	return err == nil && st != nil && !st.IsComplete(), skipped
 }
 
 // resumeEncryption returns the KMS key and manifest encryption a resuming

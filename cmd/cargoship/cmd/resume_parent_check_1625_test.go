@@ -111,7 +111,7 @@ func TestCleanCompletedStates_RemovesOrphanedSnapshots(t *testing.T) {
 	old := time.Now().Add(-48 * time.Hour)
 	require.NoError(t, os.Chtimes(filepath.Join(dir, orphan+resume.ParentSnapshotExtension), old, old))
 
-	_, err = cleanCompletedStates()
+	_, err = cleanCompletedStates(io.Discard)
 	require.NoError(t, err)
 	got, err := resume.LoadParentSnapshot(orphan)
 	require.NoError(t, err)
