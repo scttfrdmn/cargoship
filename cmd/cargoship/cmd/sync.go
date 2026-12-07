@@ -583,7 +583,7 @@ version instead.
 			// the resume state, as `upload --incremental` saves it (#1625): a
 			// `cargoship resume` of an interrupted sync compares the version with
 			// how the sync found it. Kept only while a state to resume is.
-			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent)()
+			defer saveParentSnapshot(cmd.ErrOrStderr(), pipelineConfig.UploadID, parent, resume.CycleSync)()
 
 			// Inform user about filtered upload
 			if !quiet {
