@@ -146,7 +146,7 @@ Each entry names one directory to back up. Only `path` is required.
 
 | Field | Status | What it does |
 |---|---|---|
-| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). Mount it into the container read-only at the same path. |
+| `path` | **works** | Absolute, clean path to back up: no `.` or `..` segment, no doubled or trailing separator. `validate-config` and `sign-config` refuse any other form (since v0.52.0, [#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). An agent still runs a relative path it is given (in a config signed before that, or as `ghostship run SOURCE_DIR S3_URL`), and backs it up by its absolute path from its working directory, as `sync` does ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). An agent before v0.52.0 recorded a relative or unclean path (`./data`, `/srv/./data`) in its manifests as written, while their files were under the cleaned path, so its next cycle saw every file as new (with `track_deletes`, as all deleted), and a restore wrote each under the whole path. Since v0.52.0 ([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)) the agent records the path cleaned, and its next cycle finds a version recorded either way unchanged. One recorded absolute but unclean (`/srv/./data`) names the agent's root, so the cycle builds on it. One recorded relative (`./data`, `data/`, `../data`) names a relative root, another than the absolute path the agent backs up now, and restore and `dataset prune` refuse a chain of two roots. So the first cycle with a change uploads a full version of the dataset instead of building on it, and its heartbeat warning says why. Mount it into the container read-only at the same path. |
 | `exclude_patterns` | **works** | Patterns to omit (see below). |
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
@@ -329,11 +329,29 @@ files are not merely skipped — they stop being reported as new work on every c
 ([#716](https://github.com/scttfrdmn/cargoship/issues/716)). Excluded directories are
 pruned rather than walked, so a large excluded tree costs nothing per cycle.
 
+Since v0.52.0 `cargoship sync --exclude` takes the same patterns. A cycle refusal whose
+way past is a new full version, such as `cannot read the previous backup state`, names
+the `docker compose exec ghostship cargoship sync --force …` command to run, with each
+of the watch path's patterns as an `--exclude`, and its encryption
+([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
+which backed up the excluded files.
+
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
 cycle also records them as deleted. Delete tracking is a flag of `ghostship run`,
 not a config key, and the `compose.yaml` that `init` writes doesn't pass it: add
-`- --track-deletes` to the service's `command:` list to turn it on.
+`- --track-deletes` to the service's `command:` list to turn it on. Since v0.52.0
+each version records which ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)).
+Without it, a file deleted locally stays in the backup, so `dataset prune` refuses
+to remove the last versions that hold a file the kept versions don't, unless
+`--allow-dropping-files`. A full version leaves such files out. A cycle uploads one when
+the version its cache entry names was deleted, or when the entry expires: every 30 days
+before v0.52.0, and since then only when the entry
+[can't be re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 a cycle
+with a change also uploads one when the version it would build on records a relative root, as
+an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
+deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
+goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):
@@ -402,7 +420,10 @@ just after an expiry, for it.
 
 A writer that diffs against its manifest cache uploads a full version when the version its
 entry names was deleted, and when an expired entry can't be
-[re-validated](#an-expired-cache-entry-is-re-validated). A full version builds on
+[re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 any writer uploads
+one, at its next change, when the version it would build on records another root than its own
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). That one is checked as a version
+built on the old one would have been, and against the count as well. A full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full

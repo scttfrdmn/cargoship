@@ -86,11 +86,15 @@ type UploadSettings struct {
 	DeletedPaths     []string `json:"deleted_paths,omitempty"`
 	DatasetID        string   `json:"dataset_id,omitempty"`
 	VersionOrdinal   int      `json:"version_ordinal,omitempty"`
+	// TrackDeletes: whether the sync records deletions (#1757), so the
+	// resumed version's manifest records it too. Nil for an upload, and in a
+	// state saved before v0.52.0.
+	TrackDeletes *bool `json:"track_deletes,omitempty"`
 	// Cycle is the command whose cycle the upload is (#1625 review):
 	// CycleSync for `cargoship sync`, CycleGhostship for a `cargoship
-	// ghostship run` agent's, "" for an upload. A cycle saves no snapshot of
-	// the version it builds on, and the way on from a resume that can't
-	// complete is the command's next cycle: an `upload --incremental` records
+	// ghostship run` agent's, "" for an upload. A cycle saves its snapshot of
+	// the version it builds on as an upload does (#1773). The way on from a
+	// resume that can't complete is the command's next cycle: an `upload --incremental` records
 	// none of the files the cycle found deleted.
 	Cycle string `json:"cycle,omitempty"`
 

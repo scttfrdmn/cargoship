@@ -39,6 +39,7 @@
     "version_ordinal": { "type": "integer" },
     "writer_id": { "type": "string", "description": "Writer/agent identity for fleet isolation (#520); objects live under writers/<writer_id>/. Advisory attribution; omitted for single-writer uploads." },
     "deleted_paths": { "type": "array", "items": { "type": "string" } },
+    "track_deletes": { "type": "boolean", "description": "Whether the sync that wrote this version records deletions (#1757); dataset prune reads it. Omitted on uploads that are not syncs and before v0.52.0." },
     "bucket": { "type": "string" },
     "prefix": { "type": "string" },
     "region": { "type": "string" },

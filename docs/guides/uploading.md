@@ -141,6 +141,24 @@ when the previous manifest has no MD5 (an upload made before v0.46.0 or with
 changed, the upload writes nothing and exits 0. The new version joins the previous
 upload's dataset, numbered after the dataset's newest version.
 
+The tree is compared with every file of the version `--prev-manifest` names:
+the files of its whole chain, merged as `restore` merges them. An incremental
+version records only what changed in it, so before v0.52.0, when the comparison
+used only those files, a file unchanged since an earlier version was uploaded
+again ([#1723](https://github.com/scttfrdmn/cargoship/issues/1723)). If the
+versions it builds on can't be read, the upload compares with `--prev-manifest`'s
+own files, with a warning: it then uploads more than changed, and loses nothing.
+
+A file is skipped because a version before `--prev-manifest`'s holds it only
+once two checks pass, before any "No changes" exit too. The chain must be one a
+restore trusts (judged as described under **A plaintext manifest beside
+KMS-encrypted data**, below). The file's data object must also be stored, which
+the upload finds with one listing of each upload that holds one. If either check
+fails, the upload compares with `--prev-manifest`'s own files instead, with a
+warning that names the reason. So a file whose object an interrupted
+`cargoship delete` removed is uploaded again, and a chain a restore refuses is
+refused, even when nothing has changed since `--prev-manifest`'s version.
+
 The new version builds on the upload `--prev-manifest` names, even when that is
 not the newest version: it uploads what changed since that version, and the
 upload warns that it builds on an older one. Before v0.51.0 it was numbered after
@@ -163,7 +181,9 @@ as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
 below, against `--prev-manifest`'s own version, comes before the scan, so it
 applies to every run. The rest wait for the scan: a run that finds nothing to
-upload writes no version, so it skips them.
+upload writes no version, so it skips them. The exception is a scan that skipped
+a file because an earlier version holds it, which checks that version's chain
+first, as described above.
 
 - **Encryption.** The new version can't have weaker encryption than the one it
   builds on. If that version stored its data under a KMS key, pass
@@ -223,6 +243,34 @@ written. If that version was deleted, or rewritten by `dataset prune`, while the
 upload ran, the new version isn't recorded and what it stored is deleted (since
 v0.51.0, as `sync` does): download the dataset's current manifest and upload
 again. A role that can't list the destination skips the check, with a warning.
+
+Since v0.52.0 an incremental keeps its dataset's
+[transfer mode](/intro/how-it-works#small-uploads-direct-mode): a version of a
+dataset whose versions store each file as its own object is stored that way too,
+and a version of a chunked dataset is packed into chunks, whatever the tree's
+size now. A chunk-only flag such as `--shard-count` on an incremental of a
+direct dataset applies from the next full version, and the upload says so. An
+upload without `--incremental` is no full version of the dataset: it starts a
+dataset of its own. `cargoship sync --force` of the same directory to the same
+destination writes one, numbered after the dataset's newest version.
+
+A file over 5 GiB, which no single object holds, still packs an incremental of
+a direct dataset into chunks. `--direct-upload`, `--force-direct-upload`,
+`--direct-upload=false` and `--direct-upload-threshold-mb 0` still choose the
+mode outright, on an incremental too, and the upload says so when one stores the
+version the other way from the dataset's:
+
+```text
+📦 --direct-upload=false packs every file into chunks, but this dataset's versions store each file as its own object, so from this version it mixes the two, and `dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that keeps the dataset's full version, or write a full version (sync --force of this directory to this destination; an upload without --incremental starts a dataset of its own) and prune to it
+```
+
+`--encrypt-manifest`, which direct mode can't use, packs an incremental of a
+direct dataset into chunks too, and the upload says so. No full version helps
+there: [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
+dataset that holds any version with an encrypted manifest, whatever it would
+keep. Before, each incremental chose afresh from the tree, so one after the
+tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
+dataset's modes.
 
 An interrupted `--incremental` upload resumes with the same `--incremental
 --prev-manifest` and `--resume`, or with `cargoship resume <upload-id>`. Since

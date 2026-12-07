@@ -33,6 +33,10 @@ not detected. Use --force for a full re-upload when you need certainty.
 before. It stays in the source's dataset as its newest version, so restore and
 prune see one history; earlier versions are kept until you prune them.
 
+--exclude leaves out the paths a pattern matches, as a ghostship watch path's
+exclude_patterns does. Pass the same patterns on every sync of a source: a sync
+without one backs up what it left out as new files.
+
 A source directory that holds no files is refused, since an unmounted share
 or a missing container bind mount looks exactly like one: a first sync of it
 would store nothing, and a later one would record every file deleted (with
@@ -90,6 +94,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --compression-level int      Fixed zstd compression level for every chunk (1-22), overriding the per-chunk content-aware selection; 0 is content-aware
       --dry-run                    Show what would be synced without uploading
       --encrypt-manifest           Encrypt the manifest with KMS envelope encryption (requires --kms-key-id); every file is then packed into chunks
+      --exclude stringArray        Leave out paths matching this pattern, as a ghostship watch path's exclude_patterns: matched relative to SOURCE_DIR, a pattern without / matches any path segment (a directory and all under it). Repeatable
       --force                      Upload every file again as a full version of the same dataset (reuses nothing stored before)
   -h, --help                       help for sync
       --ignore-budget              Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)

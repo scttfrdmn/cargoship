@@ -269,7 +269,7 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			// Normal mode (or resume with no saved progress) - create new builder
 			builder, err = manifest.NewBuilder(
 				config.UploadID,
-				filepath.ToSlash(config.SourcePath), // #1047: the form the file paths take
+				recordedSourcePath(config.SourcePath), // #1047, #1782: the form the file paths take
 				config.S3Bucket,
 				config.S3Prefix,
 				config.S3Region,
@@ -293,6 +293,10 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			// Record deletions for the chain-merge tombstone set (Issue #555).
 			if len(config.DeletedPaths) > 0 {
 				builder.SetDeletedPaths(config.DeletedPaths)
+			}
+			// #1757: so prune knows whether the dataset drops deleted files.
+			if config.TrackDeletes != nil {
+				builder.SetTrackDeletes(*config.TrackDeletes)
 			}
 
 			// #521: dataset-versioning identity. An explicit DatasetID (threaded
@@ -492,6 +496,13 @@ func (p *Pipeline) shouldUseDirectUpload(fileCount int64, totalSize int64) bool 
 	// Don't use direct upload if no files
 	if fileCount == 0 {
 		return false
+	}
+
+	// #1798 review round 1: an incremental keeps the transfer mode of the
+	// version it builds on, whatever the thresholds say of the tree now. A
+	// negative file limit is RequireChunkedUpload's or DisableAutoDirectUpload's.
+	if p.config.directKept && !p.config.EncryptManifest && p.config.DirectUploadMaxFiles >= 0 {
+		return true
 	}
 
 	// Calculate average file size in MB
@@ -1099,6 +1110,10 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount)
 		if job.Error == nil {
 			// #1438: the resume state's completed counts, of stored chunks only.
+			// #1820: in the scan's bytes, as the state's TotalBytes is, not the
+			// bytes archived: a resume budgets TotalBytes - CompletedBytes as
+			// what is left to upload, and a file that grew after the scan would
+			// take that below what the chunks not stored hold.
 			p.progress.progress.StoredFiles += int64(job.Chunk.FileCount)
 			p.progress.progress.StoredBytes += job.Chunk.TotalSize
 		}
@@ -1824,6 +1839,12 @@ func (p *Pipeline) saveLocalStatePeriodically(ctx context.Context) {
 			first = nil // once
 		case <-ticker.C:
 		}
+		// #1827: as savePartialManifestPeriodically checks after its select. The
+		// interrupted run saves its own state, and haltSavers waits for this
+		// one, so a save here then was only a wasted write; but none starts.
+		if ctx.Err() != nil || p.saversHalting() {
+			return
+		}
 		if err := p.saveLocalState(); err != nil {
 			// Log warning but don't fail the upload
 			fmt.Printf("Warning: Failed to save local state: %v\n", err)
@@ -2374,4 +2395,17 @@ func (r *Result) CleanupError() *CleanupIncompleteError {
 		}
 	}
 	return nil
+}
+
+// recordedSourcePath is the scan root as the manifest records it: in slash form
+// (#1047), and cleaned (#1782), the form the files under it take, since the walk
+// joins each name to the root, which cleans it. A root of "./src" was recorded as
+// written, with its files under "src/". Only the record is cleaned: the pipeline
+// reads the root as given, so a ".." after a link in it names the directory the
+// OS takes (#1614).
+func recordedSourcePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	return filepath.ToSlash(filepath.Clean(p))
 }

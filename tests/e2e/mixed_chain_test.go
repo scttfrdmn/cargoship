@@ -3,8 +3,9 @@
 // End-to-end regression for #1106: a version chain that mixes a chunked upload
 // and a direct one could not restore its direct files.
 //
-// It is an ordinary sync pattern: a large first sync is packed into chunks, and
-// a later delta of a few small files takes the direct fast path. Restore
+// It was an ordinary sync pattern before v0.52.0 (#1798): a large first sync
+// was packed into chunks, and a later delta of a few small files took the
+// direct fast path. Restore
 // decided "direct or chunked" once for the whole merged manifest, from whether
 // it had any chunks, so the delta's direct objects were opened as tar chunks
 // and failed with "tar read: invalid input: magic number mismatch".
@@ -40,8 +41,8 @@ func readUploadManifest(t *testing.T, bucket, prefix, uploadID string) *manifest
 	return m
 }
 
-// mixedChain syncs a chunked base (two 6 MiB files) and then a direct delta
-// (one small new file) to bucket/prefix. It returns the delta's URL, the
+// mixedChain syncs a chunked base (two 6 MiB files) to bucket/prefix, and then
+// uploads a direct delta (one small new file) to it with upload --incremental. It returns the delta's URL, the
 // dataset ID, and every file of the dataset by name.
 func mixedChain(t *testing.T, bucket, prefix string) (headURL, datasetID string, files map[string][]byte) {
 	t.Helper()
@@ -73,12 +74,26 @@ func mixedChain(t *testing.T, bucket, prefix string) (headURL, datasetID string,
 	}
 	baseID := m[1]
 
+	// #1798: since v0.52.0 a sync incremental keeps its dataset's mode, so a
+	// second sync's delta would be chunked like the base. Mixed chains that
+	// releases before it wrote are still read, and upload --incremental
+	// --direct-upload still writes one.
 	write("mixed-delta.txt", []byte("cargoship-mixed-chain-delta: a small file the delta stores directly\n"))
-	out = runCargoship(t, "sync", src, dest, "--region", "us-east-1")
-	if m = syncUploadID.FindStringSubmatch(out); m == nil {
-		t.Fatalf("no upload ID in the second sync's output:\n%s", out)
+	key := prefix + "/uploads/" + baseID + "/" + manifest.ManifestFileNameGZ
+	got, err := fixtureS3Client().GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		t.Fatalf("get %s: %v", key, err)
 	}
-	headID := m[1]
+	prev := filepath.Join(t.TempDir(), manifest.ManifestFileNameGZ)
+	if err := os.WriteFile(prev, readAllAndClose(t, got), 0o600); err != nil {
+		t.Fatalf("write the base manifest: %v", err)
+	}
+	out = runCargoship(t, "upload", src, dest, "--incremental", "--prev-manifest", prev, "--direct-upload",
+		"--region", "us-east-1")
+	headID := extractUploadID(t, out)
+	if headID == baseID {
+		t.Fatalf("the delta reused the base's upload ID %s:\n%s", baseID, out)
+	}
 
 	// The test only proves something if the chain really is mixed.
 	base := readUploadManifest(t, bucket, prefix, baseID)

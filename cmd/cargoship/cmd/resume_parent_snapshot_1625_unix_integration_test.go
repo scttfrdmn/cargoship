@@ -140,17 +140,16 @@ func TestResume_ComparesTheParentWithItsStateWhenTheUploadStarted(t *testing.T) 
 				require.Error(t, err, "a resume must not record a version on a parent that changed since the upload started: %s", out)
 				assert.NotContains(t, versionsUnder(t, e, v.prefix), id, "no version is recorded")
 				assert.ElementsMatch(t, before, e.keys(t, v.prefix+"/uploads/"+id), "nothing is uploaded or deleted")
-				if cmd.name == "upload --resume" && i == 0 {
-					// A deleted parent's manifest isn't stored, so upload refuses
-					// --prev-manifest before any check of the resume (#1087).
-					return
-				}
+				// #1795 review round 2: upload --resume refused a deleted parent
+				// sooner, as a --prev-manifest missing from the destination
+				// (#1087). Every resume's checks come first now.
 				var changed *parentChangedError
 				assert.True(t, errors.As(err, &changed), "%v", err)
+				assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 				assert.ErrorContains(t, err, v.parent)
 				assertResumeWording(t, err, id)
 				_, serr := resume.LoadState(id)
-				assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
+				assert.NoError(t, serr, "#1795 review round 2: a refusal before anything is written keeps the local state")
 			})
 		}
 	}

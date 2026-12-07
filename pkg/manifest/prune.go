@@ -32,6 +32,11 @@ const mixedChainIssue = "https://github.com/scttfrdmn/cargoship/issues/1269"
 // a small delta" and call the limitation "tracked for a follow-up". The mode is
 // chosen from the whole source tree (startStages estimates the root and ignores
 // IncludeOnlyFiles), and nothing tracked it.
+//
+// #1845 review: since v0.52.0 an incremental keeps its dataset's mode, so the
+// tree chooses only a full version's, and the message says what still mixes
+// an incremental. It names no --encrypt-manifest cause: prune refuses a
+// dataset with an encrypted-manifest version before it judges the chain.
 func mixedChainError(a, b *Manifest) error {
 	mode := func(m *Manifest) string {
 		switch {
@@ -43,11 +48,17 @@ func mixedChainError(a, b *Manifest) error {
 		return "chunked"
 	}
 	return fmt.Errorf("the chain mixes direct-upload and chunked versions (version %d (upload %s) is %s, "+
-		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. The mode is chosen "+
-		"for each version from the whole source tree, not from its delta, so a chain mixes when the tree crosses "+
-		"a direct-mode threshold between versions (1,000 files, 500 MB in total, or a 5 MB average file size), or "+
-		"when a version was uploaded with --direct-upload, --force-direct-upload or --encrypt-manifest. Every "+
-		"version is still fully restorable. Pruning a mixed chain is tracked in %s",
+		"version %d (upload %s) is %s), which prune can't compact yet; refusing to prune. A full version's mode "+
+		"is chosen from the whole source tree, so a chain mixes when the tree crosses a direct-mode threshold "+
+		"(1,000 files, 500 MB in total, or a 5 MB average file size) between full versions, or when a full "+
+		"version was uploaded with a flag that only shapes chunks (--shard-count, --shard-strategy, a "+
+		"--compression-level other than 0, --enable-dedup or --frame-size), which packs a small tree into "+
+		"chunks: in upload since v0.51.0, and in sync or ghostship run since v0.52.0. Since v0.52.0 an "+
+		"incremental of upload, sync or ghostship run keeps its dataset's mode (before, each version chose "+
+		"from the whole tree, not from its delta), unless a file over 5 GiB, which no single object holds, "+
+		"packs it into chunks, or upload's --direct-upload, --force-direct-upload, --direct-upload=false or "+
+		"--direct-upload-threshold-mb 0 chooses its mode outright. Every version is still fully restorable. "+
+		"Pruning a mixed chain is tracked in %s",
 		a.VersionOrdinal, a.UploadID, mode(a), b.VersionOrdinal, b.UploadID, mode(b), mixedChainIssue)
 }
 

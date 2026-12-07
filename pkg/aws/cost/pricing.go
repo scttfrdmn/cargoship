@@ -39,12 +39,80 @@ type PricingManager struct {
 
 	// queryTimeout bounds each Price List lookup (pricelist.FetchTimeout).
 	queryTimeout time.Duration
+
+	// failure is the last lookup that failed for a reason every other lookup
+	// shares, whatever it looked up: a save's adoption asks nothing while it
+	// is recent (liveStoragePrice).
+	failure priceListFailure
+}
+
+// priceListFailure is when a Price List lookup last failed for a reason
+// every other lookup shares (failureAnswer), and what it answers adoption;
+// zero once a lookup has succeeded since.
+type priceListFailure struct {
+	mu     sync.Mutex
+	at     time.Time
+	answer liveAnswer
+}
+
+// failureAnswer is what a lookup that failed with err answers a save's
+// adoption, by what the Price List said (pricelist.ClassifyFailure), and
+// whether every other lookup would fail so too, which stops them
+// (pm.failure):
+//   - no answer (including expired or unrecognized credentials): liveLater,
+//     as a later save may get one, and shared;
+//   - a refusal (pricing:GetProducts denied): liveNone, for good, and shared;
+//   - any other answer (a region or price it doesn't list, a request it
+//     rejects): liveNone, for good, and that lookup's alone.
+func failureAnswer(err error) (liveAnswer, bool) {
+	switch pricelist.ClassifyFailure(err) {
+	case pricelist.FailureNoAnswer:
+		return liveLater, true
+	case pricelist.FailureRefused:
+		return liveNone, true
+	default:
+		return liveNone, false
+	}
+}
+
+// note records a lookup that failed at, its failure's time, answering
+// adoption answer.
+func (f *priceListFailure) note(answer liveAnswer, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at, f.answer = at, answer
+}
+
+// clear records a lookup that succeeded: the Price List answers again.
+func (f *priceListFailure) clear() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.at, f.answer = time.Time{}, liveNone
+}
+
+// recent is what the last shared failure answered adoption, and whether it
+// is recent at now: less than pricelist.FailureRetryAfter before it, as
+// long as a failed lookup's price stays cached (cacheTTL).
+func (f *priceListFailure) recent(now time.Time) (liveAnswer, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.at.IsZero() || now.Sub(f.at) >= pricelist.FailureRetryAfter {
+		return liveNone, false
+	}
+	return f.answer, true
 }
 
 // fallBack caches price as key's, from the fallback table for f's reason, and
-// says so.
-func (pm *PricingManager) fallBack(cacheKey string, price float64, f pricingfallback.Fallback) {
+// says so. A failure every other lookup shares is noted (failure), unless
+// ctx, the lookup's, had ended: a cancelled command isn't a Price List that
+// fails.
+func (pm *PricingManager) fallBack(ctx context.Context, cacheKey string, price float64, f pricingfallback.Fallback) {
 	pm.logger.Debug("price from the fallback table", "class", f.Class, "component", f.Component, "reason", f.Reason, "error", f.Err)
+	if f.Err != nil && ctx.Err() == nil {
+		if answer, shared := failureAnswer(f.Err); shared {
+			pm.failure.note(answer, time.Now())
+		}
+	}
 	pm.warn(f)
 	pm.cache.mu.Lock()
 	defer pm.cache.mu.Unlock()
@@ -123,6 +191,19 @@ type CostEstimate struct {
 	// chunked one one per chunk.
 	Objects        int64 `json:"objects"`
 	ObjectsAssumed bool  `json:"objects_assumed,omitempty"`
+
+	// rates are the prices the storage was priced at, which the accrual entry
+	// recorded with the estimate accrues at (#1472, P11).
+	rates estimateRates
+}
+
+// estimateRates are an estimate's storage prices: the class's, STANDARD's
+// for the archive classes' 8 KB an object, and Intelligent-Tiering's
+// monitoring fee, each at list and net, and where the class's came from.
+type estimateRates struct {
+	storage, standard, monitoring pricelist.Rate
+	// source is RateLive, RateTable or RateCustom.
+	source string
 }
 
 // AssumedObjectBytes is the object size EstimateArchivalCost assumes when it
@@ -157,6 +238,21 @@ func (pm *PricingManager) usedPrice(e *CostEstimate, component pricingfallback.C
 		e.Fallbacks = append(e.Fallbacks, *cached.fallback)
 		e.FallbackVerifiedOn = pricingfallback.VerifiedOn
 	}
+}
+
+// rateSource is where r, the price cached under cacheKey under the contract,
+// came from, as an accrual rate names it: RateCustom for a price override,
+// RateLive for the Price List's, RateTable otherwise.
+func (pm *PricingManager) rateSource(cacheKey string, r pricelist.Rate) string {
+	if r.Override {
+		return RateCustom
+	}
+	pm.cache.mu.RLock()
+	defer pm.cache.mu.RUnlock()
+	if pm.cache.data[cacheKey].Source == "aws_api" {
+		return RateLive
+	}
+	return RateTable
 }
 
 // applied adds the names of what changed r's price to e.DiscountsApplied.
@@ -292,12 +388,14 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	storage := pm.contract.Rate(storageClass, pricingfallback.ComponentStorage, "", storagePrice)
 	storageCost := storage.Cost(billed.ClassGB)
 	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region), storage)
+	estimate.rates.storage, estimate.rates.source = storage, pm.rateSource(storageCacheKey(storageClass, region), storage)
 	if billed.StandardGB > 0 {
 		standardPrice, err := pm.getStoragePrice(ctx, config.StorageClassStandard, region)
 		if err != nil {
 			return nil, fmt.Errorf("failed to get STANDARD storage price for the archive overhead: %w", err)
 		}
 		standard := pm.contract.Rate(config.StorageClassStandard, pricingfallback.ComponentStorage, "", standardPrice)
+		estimate.rates.standard = standard
 		storageCost = storageCost.Plus(standard.Cost(billed.StandardGB))
 		pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(config.StorageClassStandard),
 			storageCacheKey(config.StorageClassStandard, region), standard)
@@ -311,6 +409,7 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 
 	listMonitoring := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
 	monitoring := pm.contract.Rate(storageClass, pricingfallback.ComponentMonitoring, "", pricingfallback.IntelligentTieringMonitoringFee)
+	estimate.rates.monitoring = monitoring
 	estimate.MonitoringCostListNet = monitoring.Cost(listMonitoring / pricingfallback.IntelligentTieringMonitoringFee)
 	estimate.Breakdown.ServiceBreakdown["monitoring"] = estimate.MonitoringCostListNet.NetCost
 	if listMonitoring > 0 {
@@ -409,8 +508,67 @@ func (pm *PricingManager) getStoragePrice(ctx context.Context, storageClass conf
 	// Cache the fallback so a failing or unauthorized pricing API is not
 	// re-called on every single lookup (#657).
 	price = pm.getFallbackStoragePrice(storageClass)
-	pm.fallBack(cacheKey, price, f)
+	pm.fallBack(ctx, cacheKey, price, f)
 	return price, nil
+}
+
+// liveStoragePrice is class's storage price in region from the AWS Price
+// List, at list prices, asked under ctx, and what the Price List answered
+// (liveAnswer): a save's adoption prices a legacy record's rate with it
+// (#1472, liveLookup), as an upload's own entry is priced.
+//   - livePriced: a price above 0 (a price of 0 would make an entry free,
+//     erring low), from the cache when it holds one, whether or not ctx has
+//     ended (the #1768 review, round 8).
+//   - liveLater: the Price List didn't answer (a network failure, a timeout,
+//     a throttled or failed request, credentials it didn't take), which a
+//     later save may not meet, or ctx had ended, and nothing was asked.
+//   - liveNone, for good: the API is off, the credentials are denied it, it
+//     lists no price for the region and class, or it rejects the query
+//     (failureAnswer).
+//
+// A failed lookup's price is cached (getStoragePrice), so a failing Price
+// List isn't asked again for each record (#657, #1443), and once any lookup
+// has failed for a reason every other one shares (pm.failure), whatever it
+// looked up, nothing is asked until pricelist.FailureRetryAfter has passed
+// since that failure, or a lookup has succeeded.
+func (pm *PricingManager) liveStoragePrice(ctx context.Context, class config.StorageClass, region string) (float64, liveAnswer) {
+	if !pm.apiOn() {
+		return 0, liveNone
+	}
+	if cached, ok := pm.getCachedPrice(storageCacheKey(class, region)); ok && cached.Source == "aws_api" {
+		if cached.Price > 0 {
+			return cached.Price, livePriced
+		}
+		return 0, liveNone
+	}
+	if ctx.Err() != nil {
+		return 0, liveLater // a save cut short asks nothing (liveLookup.at)
+	}
+	if answer, failing := pm.failure.recent(time.Now()); failing {
+		return 0, answer
+	}
+	price, err := pm.getStoragePrice(ctx, class, region)
+	if err != nil { // getStoragePrice falls back rather than fail; an error is no live price either
+		return 0, liveNone
+	}
+	if pm.storagePriceSource(class, region) == "aws_api" {
+		if price > 0 {
+			return price, livePriced
+		}
+		return 0, liveNone
+	}
+	if f := pm.cachedFallback(storageCacheKey(class, region)); f != nil && f.Err != nil {
+		answer, _ := failureAnswer(f.Err)
+		return 0, answer
+	}
+	return 0, liveNone
+}
+
+// accrualPricer is the pricer adoption prices legacy records with, under
+// pm's contract, from the table; a save's adoption adds liveStoragePrice
+// (liveLookup).
+func (pm *PricingManager) accrualPricer() accrualPricer {
+	return accrualPricer{contract: pm.contract}
 }
 
 // storageCacheKey is getStoragePrice's cache key.
@@ -451,7 +609,7 @@ func (pm *PricingManager) getRequestPrice(ctx context.Context, requestType strin
 		f.Reason, f.Err = pricelist.FallbackReason(err), err
 	}
 	price = pm.getFallbackRequestPrice(requestType, storageClass)
-	pm.fallBack(cacheKey, price, f)
+	pm.fallBack(ctx, cacheKey, price, f)
 	return price, nil
 }
 
@@ -480,7 +638,7 @@ func (pm *PricingManager) getDataTransferPrice(ctx context.Context, transferType
 			f.Reason, f.Err = pricelist.FallbackReason(err), err
 		}
 		price = pricingfallback.InternetEgressUSDPerGB
-		pm.fallBack(cacheKey, price, f)
+		pm.fallBack(ctx, cacheKey, price, f)
 		return price, nil
 	default:
 		price = 0 // Uploads are free
@@ -580,7 +738,12 @@ func (pm *PricingManager) cacheTTL(price CachedPrice) time.Duration {
 	return pm.cache.duration
 }
 
+// setCachedPrice caches price as key's, from source. A live price ("aws_api")
+// is a lookup that succeeded: the Price List answers again (failure).
 func (pm *PricingManager) setCachedPrice(key string, price float64, source string) {
+	if source == "aws_api" {
+		pm.failure.clear()
+	}
 	pm.cache.mu.Lock()
 	defer pm.cache.mu.Unlock()
 
@@ -609,6 +772,14 @@ func (pm *PricingManager) cachedSource(key string) string {
 	pm.cache.mu.RLock()
 	defer pm.cache.mu.RUnlock()
 	return pm.cache.data[key].Source
+}
+
+// cachedFallback returns why the price cached under key is the fallback
+// table's, expired or not, or nil when it isn't.
+func (pm *PricingManager) cachedFallback(key string) *pricingfallback.Fallback {
+	pm.cache.mu.RLock()
+	defer pm.cache.mu.RUnlock()
+	return pm.cache.data[key].fallback
 }
 
 // pricingSourceLabel maps a cached price's source to the label `cost pricing`

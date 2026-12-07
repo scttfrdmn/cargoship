@@ -41,12 +41,14 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 	if err := manifest.RefuseUsedUploadID(ctx, client, v.bucket, v.prefix, id); err != nil {
 		return nil, fmt.Errorf("record deletions: %w", err)
 	}
-	b, err := manifest.NewBuilder(id, v.sourcePath, v.bucket, v.prefix, v.region)
+	// #1803 review round 2: the root recorded as the pipeline records it.
+	b, err := manifest.NewBuilder(id, recordedRoot(v.sourcePath), v.bucket, v.prefix, v.region)
 	if err != nil {
 		return nil, fmt.Errorf("record deletions: %w", err)
 	}
 	b.SetSyncInfo(manifest.SyncTypeIncremental, v.previousUploadID)
 	b.SetDeletedPaths(v.deleted)
+	b.SetTrackDeletes(true) // #1757: only a sync that tracks deletes records one
 	b.SetDatasetInfo(v.datasetID, v.versionOrdinal)
 	b.SetWriterID(v.writerID)
 	b.SetSourceLink(filepath.ToSlash(v.sourceLink)) // #1359

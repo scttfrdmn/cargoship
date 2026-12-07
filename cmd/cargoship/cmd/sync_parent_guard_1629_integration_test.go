@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -146,7 +148,11 @@ func TestRunOneSync_RefusesAParentTheGuardRefuses(t *testing.T) {
 // a writer that can't read its manifests and diffs against its manifest
 // cache. The cache records the version this writer wrote last, and how it
 // wrote it; the version's manifest in S3 must still be in that form. An
-// encrypted manifest replaced by a plaintext one fails the cycle.
+// encrypted manifest replaced by a plaintext one fails the cycle. #1784: the
+// way past is to remove the cache entry, which the refusal names; a
+// `cargoship sync --force`, which it named before, left the cycles on the
+// entry, refused again. With the entry gone the next cycle uploads a full
+// version of a new dataset.
 func TestRunOneSync_RefusesACachedParentWhoseManifestWasReplaced(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -169,6 +175,16 @@ func TestRunOneSync_RefusesACachedParentWhoseManifestWasReplaced(t *testing.T) {
 	t.Log(err)
 	require.Error(t, err)
 	assert.ErrorIs(t, err, manifest.ErrManifestDowngrade)
-	assert.ErrorContains(t, err, "cargoship sync --force")
+	entries, gerr := filepath.Glob(filepath.Join(p.manifestCache.Dir(), "*.json"))
+	require.NoError(t, gerr)
+	require.Len(t, entries, 1, "the source's one cache entry")
+	assert.ErrorContains(t, err, "`docker compose exec ghostship rm '"+entries[0]+"'`")
+	assert.NotContains(t, err.Error(), "run `cargoship sync --force` once for this source and writer")
 	assert.Len(t, versionsUnder(t, e, p.prefix), 2, "no version is built on it")
+
+	require.NoError(t, os.Remove(entries[0]))
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err, "with the entry removed the cycle has nothing to build on")
+	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
+	assert.Len(t, versionsUnder(t, e, p.prefix), 3)
 }
