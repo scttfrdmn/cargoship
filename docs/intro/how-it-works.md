@@ -42,8 +42,9 @@ a running upload, the budget and cost ledger, and caches.
 
 Packing pays off when there are many files. For a small tree, `upload`, `sync`
 and `create upload` skip it automatically and use **direct upload**: each file is stored as its own
-S3 object, uncompressed, with no chunks and no shards. Direct mode is chosen when
-all three hold:
+S3 object, uncompressed, with no chunks and no shards. `migrate` never does: it
+re-packs an archive into chunks, whatever its size (since v0.52.0). Direct mode
+is chosen when all three hold:
 
 - at most 1,000 files,
 - under 500 MB in total (`--direct-upload-threshold-mb` changes this),
