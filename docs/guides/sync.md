@@ -484,6 +484,18 @@ chains through. When one is gone, as a later interrupted delete or a removal
 outside CargoShip leaves it, the cycle uploads a full version and its heartbeat
 warning names the version and the object. So does a second balance of the same
 version, which vacates the first one's chunks, and a record that can't be read.
+The record is read as the scan record is: a link there isn't followed, and
+anything but a regular file of up to 16 MiB is a record that can't be read.
+
+A version stays in the record only while the dataset reads files from under its
+`uploads/<id>/`. Once it doesn't, as after a `cargoship dataset prune` compacts
+the chain past it, the cycle drops it from the record without a warning, and
+without checking its objects, which the prune may have removed. When the dataset
+still reads files from under a version whose manifest is gone, the version is
+judged as any version whose manifest is gone is: by whether its data is still
+stored ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). A full
+version clears the record. When it can't, the heartbeat warning names the file;
+remove it.
 
 The writer can't see a loss between the balance and the first cycle that lists
 the version after it. That cycle takes what it finds for what the balance left,

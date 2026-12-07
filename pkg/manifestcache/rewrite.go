@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -43,18 +44,42 @@ func (s *Store) RewritesPath(k Key) string {
 	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+rewritesSuffix)
 }
 
+// maxRewritesBytes bounds what a record's read takes in, and what
+// SaveRewrites writes. A record lists every data object of the versions it
+// names, about 80 bytes a key, so it is sized for versions of some 200,000
+// chunks between them, not for the few hundred bytes of a LastScan.
+const maxRewritesBytes = 16 << 20
+
 // LoadRewrites returns the versions k's writer found rewritten and built
 // on, and none when nothing is recorded. An error is a record that is there
-// but can't be used: unreadable, corrupt, for another key, or naming a
-// version without its upload ID or any object.
+// but can't be used: not a regular file (a link there is never followed),
+// unreadable, larger than maxRewritesBytes, corrupt, for another key, or
+// naming a version without its upload ID or any object. It is opened as
+// LoadLastScan opens its record (#1758 round 5): without following a link,
+// without blocking on a FIFO, and checked through the open file.
 func (s *Store) LoadRewrites(k Key) ([]Rewrite, error) {
 	path := s.RewritesPath(k)
-	data, err := os.ReadFile(path) // #nosec G304 -- path is dir + a digest-derived name
+	r, err := openRecord(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, nil
 	case err != nil:
+		return nil, fmt.Errorf("manifestcache: rewrites %s isn't read (a link there isn't followed): %w", path, err)
+	}
+	defer func() { _ = r.Close() }() // read-only: a close error loses nothing
+	fi, err := r.Stat()
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("manifestcache: rewrites %s: %w", path, err)
+	case !fi.Mode().IsRegular():
+		return nil, fmt.Errorf("manifestcache: rewrites %s is not a regular file (%v), so it isn't read", path, fi.Mode().Type())
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxRewritesBytes+1))
+	switch {
+	case err != nil:
 		return nil, fmt.Errorf("manifestcache: read rewrites %s: %w", path, err)
+	case len(data) > maxRewritesBytes:
+		return nil, fmt.Errorf("manifestcache: rewrites %s is larger than %d bytes, so it isn't read", path, maxRewritesBytes)
 	}
 	var f rewritesFile
 	if err := json.Unmarshal(data, &f); err != nil {
@@ -74,11 +99,12 @@ func (s *Store) LoadRewrites(k Key) ([]Rewrite, error) {
 // SaveRewrites records rs as the versions k's writer found rewritten and
 // built on. None removes the record. It writes a new file, 0600, then
 // renames it into place, as Save does, so a crash leaves the record before
-// it.
+// it. A record larger than LoadRewrites reads isn't written.
 func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
+	path := s.RewritesPath(k)
 	if len(rs) == 0 {
-		if err := os.Remove(s.RewritesPath(k)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("manifestcache: remove rewrites: %w", err)
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("manifestcache: remove rewrites %s: %w", path, err)
 		}
 		return nil
 	}
@@ -91,6 +117,10 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 	data, err := json.Marshal(rewritesFile{Key: k, Rewrites: out})
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal rewrites: %w", err)
+	}
+	if len(data) > maxRewritesBytes {
+		return fmt.Errorf("manifestcache: rewrites %s would be %d bytes, more than the %d it is read up to", path,
+			len(data), maxRewritesBytes)
 	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("manifestcache: create cache dir: %w", err)
@@ -108,9 +138,9 @@ func (s *Store) SaveRewrites(k Key, rs []Rewrite) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("manifestcache: write rewrites: %w", werr)
 	}
-	if err := os.Rename(name, s.RewritesPath(k)); err != nil {
+	if err := os.Rename(name, path); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("manifestcache: install rewrites: %w", err)
+		return fmt.Errorf("manifestcache: install rewrites %s: %w", path, err)
 	}
 	return nil
 }
