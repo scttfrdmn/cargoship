@@ -241,9 +241,8 @@ and records which compaction stored it, so a prune removes only a backup it
 stored. A prune that finds a backup beside a version it compacts doesn't
 compact that version, deletes nothing, and exits `1`: another prune is
 compacting it, or a backup was left. Before v0.52.0 it stored its own backup
-over that one, and of two prunes compacting one version at once, the one whose
-write failed removed the other's backup while that one could still undo its
-compaction.
+over that one. When the version changes while prune stores its backup, prune
+removes the backup it stored, and exits `1`, saying to run it again.
 
 A prune leaves such a backup while it runs. It leaves it for good when it is
 interrupted, when it can't check its compaction or record that it did, or when

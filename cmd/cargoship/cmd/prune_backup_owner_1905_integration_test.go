@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -167,4 +168,107 @@ func TestPrune_AStoreWithoutAConditionalCopyBacksUpAsBefore(t *testing.T) {
 	require.Len(t, bak, 1)
 	assert.Equal(t, compactionChecked, e.backupHead(t, bak[0]).Metadata[compactionMetaKey])
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+}
+
+// TestPrune_ABackupWhoseAnswerWasLostGoesWhenTheVersionChanged pins the
+// #1948 review round 2 finding. The first attempt of the backup copy was
+// stored and its answer lost, and another command rewrote v2 before the SDK
+// sent the copy again. The retry got 412, the HEAD of v2 found it changed,
+// and prune said so, but left the backup it stored beside v2, which still
+// builds on v1: the next prune took it for another prune's, and stopped, and
+// a writer that can't read its manifests took v2 for compacted.
+func TestPrune_ABackupWhoseAnswerWasLostGoesWhenTheVersionChanged(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "lost-backup-answer-changed"
+	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	pruned, kept := ids[0], ids[1]
+	lost := &raceStep{match: isBackupStore, serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		next.ServeHTTP(httptest.NewRecorder(), r)
+		m := e.manifestOf(t, prefix, kept)
+		m.Hostname = "cargoship-test-1948-another-command"
+		assert.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code>`+
+			`<Message>cargoship-test 1948</Message></Error>`)
+	}}
+	retried := &raceStep{match: afterStep(lost, isBackupStore), after: true, run: func(*http.Request) {}}
+	raceProxy(t, lost, retried)
+
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.True(t, retried.fired.Load(), "the copy is sent again:\n%s", out)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+	assert.Contains(t, err.Error(), "its manifest changed while prune compacted upload "+kept)
+	assert.Empty(t, e.backups(t, prefix), "the backup the lost attempt stored is this prune's, and goes")
+	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "v2 builds on v1, as the other command left it")
+
+	out, err = e.pruneKeeping(t, prefix, dataset, 1)
+	require.NoError(t, err, "the next prune compacts v2:\n%s", out)
+	assert.Contains(t, out, "Pruned 1 version(s)")
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+}
+
+// TestPrune_ABackupGoneByItsHeadIsSaidToBe pins the #1948 review round 2
+// nit: the backup copy was refused, 412 for a backup there or 409 for one
+// being stored, and the backup was gone by the HEAD that tells whose it is,
+// as the prune that stored it removed it. The error said reading it failed.
+func TestPrune_ABackupGoneByItsHeadIsSaidToBe(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusPreconditionFailed, "PreconditionFailed"},
+		{http.StatusConflict, "ConditionalRequestConflict"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := "backup-gone-" + strings.ToLower(tc.code)
+			_, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+			pruned, kept := ids[0], ids[1]
+			refused := s3ErrorStep(isBackupStore, tc.status, tc.code)
+			raceProxy(t, refused)
+
+			out, err := e.pruneKeeping(t, prefix, dataset, 1)
+			require.True(t, refused.fired.Load(), "the backup copy was refused:\n%s", out)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Contains(t, err.Error(), "manifest.json.gz"+preCompactBackupSuffix+", which a prune stores first, and it is gone now")
+			assert.NotContains(t, err.Error(), "to tell whether another prune's backup is there")
+			assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "v2 isn't compacted")
+			assert.Contains(t, versionsUnder(t, e, prefix), pruned)
+		})
+	}
+}
+
+// TestPrune_AnotherPrunesBackupStaysWhenTheVersionChanged: the backup copy
+// got 412 because another prune's backup is there, and the version changed
+// meanwhile. The prune removes a backup only when it records this run, so
+// the other prune's stays (#1948 review round 2).
+func TestPrune_AnotherPrunesBackupStaysWhenTheVersionChanged(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "other-backup-changed"
+	_, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	pruned, kept := ids[0], ids[1]
+	key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)
+	const other = "cargoship-test-1948-another-prune"
+	_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+		CopySource: aws.String(e.bucket + "/" + key), Key: aws.String(key + preCompactBackupSuffix),
+		MetadataDirective: "REPLACE", Metadata: map[string]string{compactionRunMetaKey: other}})
+	require.NoError(t, err)
+	rewrite := &raceStep{match: isBackupStore, run: func(*http.Request) {
+		m := e.manifestOf(t, prefix, kept)
+		m.Hostname = "cargoship-test-1948-another-command"
+		assert.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
+	}}
+	raceProxy(t, rewrite)
+
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.True(t, rewrite.fired.Load(), "the version changed before the backup copy:\n%s", out)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "its manifest changed while prune compacted upload "+kept)
+	bak := e.backups(t, prefix)
+	require.Len(t, bak, 1, "the other prune's backup stays")
+	assert.Equal(t, other, e.backupHead(t, bak[0]).Metadata[compactionRunMetaKey])
+	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID)
 }

@@ -665,7 +665,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// that lands second fails, whichever it is. The backup is beside it.
 	current := manifest.UploadKey(prefix, uploadID, manifest.ManifestFileNameGZ)
 	bakKey := current + preCompactBackupSuffix
-	bakETag, err := storeCompactionBackup(ctx, s3Client, bucket, uploadID, origKey, bakKey, src, target)
+	bakETag, err := storeCompactionBackup(ctx, warn, s3Client, bucket, uploadID, origKey, bakKey, src, target)
 	if err != nil {
 		return false, err
 	}
@@ -757,7 +757,7 @@ const compactionRunMetaKey = "cargoship-compaction-run"
 // stored. A backup that records this compaction is an earlier attempt of
 // this copy, whose answer was lost. A store that doesn't implement the
 // condition (NotImplemented) gets the copy as before.
-func storeCompactionBackup(ctx context.Context, s3Client *s3.Client, bucket, id, origKey, bakKey string,
+func storeCompactionBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, id, origKey, bakKey string,
 	src manifest.ManifestSource, target *manifest.Manifest) (string, error) {
 	run := rand.Text()
 	backup := &s3.CopyObjectInput{
@@ -798,6 +798,11 @@ func storeCompactionBackup(ctx context.Context, s3Client *s3.Client, bucket, id,
 		head, herr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(origKey)})
 		switch {
 		case manifest.IsNotFound(herr) || (herr == nil && aws.ToString(head.ETag) != src.ETag):
+			// #1948 review round 2: an attempt of the copy may have been
+			// stored before the manifest changed, its answer lost, so the
+			// retry's 412 is for this run's own backup, which stays beside
+			// a version that isn't compacted unless it is removed.
+			removeOwnBackup(ctx, warn, s3Client, bucket, bakKey, run)
 			return "", compactionChanged(id, failed)
 		case herr != nil:
 			return "", fmt.Errorf("%w (and reading s3://%s/%s again, to tell why, failed: %v)", failed, bucket, origKey, herr)
@@ -805,6 +810,12 @@ func storeCompactionBackup(ctx context.Context, s3Client *s3.Client, bucket, id,
 	}
 	head, herr := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(bakKey)})
 	switch {
+	case manifest.IsNotFound(herr):
+		// #1948 review round 2: a backup was there, or being stored, and is
+		// gone: the prune that stored it removed it.
+		return "", fmt.Errorf("another prune was storing, or removing, the backup s3://%s/%s, which a prune stores "+
+			"first, and it is gone now, so this prune doesn't compact upload %s, and deletes nothing. Run prune "+
+			"again: %w", bucket, bakKey, id, failed)
 	case herr != nil:
 		return "", fmt.Errorf("%w (and reading s3://%s/%s, to tell whether another prune's backup is there, failed: %v)",
 			failed, bucket, bakKey, herr)
@@ -816,6 +827,24 @@ func storeCompactionBackup(ctx context.Context, s3Client *s3.Client, bucket, id,
 		"that prune is done. If none is running, the backup is left over: the version's manifest is still the one "+
 		"this prune read, which builds on the versions before it, so copy the backup elsewhere and delete it, and run "+
 		"prune again: %w", id, bucket, bakKey, aws.ToTime(head.LastModified).UTC().Format(time.RFC3339), failed)
+}
+
+// removeOwnBackup removes the backup at bakKey if this run, run, stored it,
+// as its metadata records (#1948 review round 2), and warns when it can't
+// tell.
+func removeOwnBackup(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, bakKey, run string) {
+	head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(bakKey)})
+	switch {
+	case manifest.IsNotFound(err):
+		return
+	case err != nil:
+		_, _ = fmt.Fprintf(warn, "Warning: couldn't read s3://%s/%s to tell whether this prune stored it, by an "+
+			"attempt whose answer was lost: %v. If no other prune is compacting the version, delete it: a writer that "+
+			"can't read its manifests takes it to mean the version is compacted\n", bucket, bakKey, err)
+		return
+	case head.Metadata[compactionRunMetaKey] == run:
+		removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
+	}
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest
