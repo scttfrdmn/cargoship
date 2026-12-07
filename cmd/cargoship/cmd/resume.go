@@ -979,14 +979,24 @@ func displayUploadInfo(state *resume.UploadState) {
 }
 
 // resumedUploadBytes is the size a completed resume records in the budget:
-// the whole upload's, its final manifest's TotalBytes, since the interrupted
-// run recorded nothing (#991, #1438). A resumed run's own result counts only
-// the chunks it sent. Without a manifest it is fallback.
+// the whole upload's, since the interrupted run recorded nothing (#991,
+// #1438). A resumed run's own result counts only the chunks it sent. It is
+// what the upload's objects hold, as an uninterrupted run records it: each
+// stored file entry's size, once. #1837: it was the final manifest's
+// TotalBytes, which counts every file an --enable-dedup upload recorded as a
+// duplicate of another, though no object holds it again. Without a manifest
+// it is fallback.
 func resumedUploadBytes(m *manifest.Manifest, fallback int64) int64 {
-	if m != nil && m.TotalBytes > 0 {
-		return m.TotalBytes
+	if m == nil || m.TotalBytes <= 0 {
+		return fallback
 	}
-	return fallback
+	var stored int64
+	for _, f := range m.Files {
+		if !f.IsDuplicate {
+			stored += f.Size
+		}
+	}
+	return stored
 }
 
 // makeProgressBar creates a text-based progress bar
