@@ -128,9 +128,14 @@ type ObjectGetter interface {
 // Stored reports whether the object at s's key is the one the write sent, byte
 // for byte: the check a CreateOnly write makes of the object its retry found
 // (#1515). It needs s3:GetObject on the key. An error IsNotFound accepts means
-// no object is stored there.
+// no object is stored there. When it is the one sent, its ETag is recorded in
+// s, as the write records it when its response arrives, so the write has a
+// Stamp (#1843 review round 2).
 func (s *SentObject) Stored(ctx context.Context, client ObjectGetter) (bool, error) {
-	ours, _, err := storedBody(ctx, client, &s3.PutObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Key)}, s.Body)
+	ours, etag, err := storedBody(ctx, client, &s3.PutObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Key)}, s.Body)
+	if ours {
+		s.ETag = etag
+	}
 	return ours, err
 }
 

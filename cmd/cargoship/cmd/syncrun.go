@@ -757,8 +757,8 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 // (goneUploads), which checkCachedParent made before this, and its entry is
 // dropped, since there is nothing left to check it against.
 //
-// #1757 round 2: found are the versions other than the parent the cycle
-// found rewritten when it re-validated its expired entry (rewrittenOrLost).
+// #1757 round 2: found are the versions the cycle found rewritten when it
+// re-validated its expired entry (rewrittenOrLost, balancedReplacements).
 // The dataset reads files from them as stored, so each is recorded as the
 // parent is when it is a rewrite, in place of what an earlier cycle listed,
 // and named in the warning.
@@ -773,15 +773,15 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 			"to them", err)}, nil
 	}
 	// listed is each version this cycle found rewritten, as it listed it:
-	// the parent, when it is one, and those re-validation found.
+	// the parent, when it is one, and those re-validation found. The parent
+	// is among those when a balance left every data object the entry names
+	// of it, which only re-validation judges (#1843 review round 2).
 	listed := make(map[string]*syncParent, len(found)+1)
 	for _, v := range found {
-		if v.uploadID != cp.parent.uploadID {
-			listed[v.uploadID] = v
-		}
+		listed[v.uploadID] = v
 	}
 	if cp.rewritten {
-		listed[cp.parent.uploadID] = cp.parent
+		listed[cp.parent.uploadID] = cp.parent // as this check listed it
 	}
 	reads := readUploads(cached, p.prefix)
 	keep := make([]manifestcache.Rewrite, 0, len(rewrites)+len(listed))
@@ -1045,6 +1045,14 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 			rewrote[v.uploadID] = true
 		}
 		chk.replaced, chk.unstamped = listed.unrecorded(chain, prev.expiredStamps, rewrote)
+		// #1843 review round 2: a balance that moves files out of a chunk it
+		// keeps, or whose delete of a vacated chunk failed, leaves every data
+		// object the entry names, so rewrittenOrLost didn't judge it.
+		var balanced []*syncParent
+		if chk.replaced, balanced, err = balancedReplacements(ctx, p, entry, chk.replaced); err != nil {
+			return fail(err)
+		}
+		found = append(found, balanced...)
 	}
 	if len(chk.missing) > 0 || len(chk.gone) > 0 || len(chk.replaced) > 0 || len(chk.unstamped) > 0 {
 		return prev, chk, nil
@@ -1367,6 +1375,43 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 	sort.Strings(lost)
 	sort.Strings(unjudged)
 	return lost, unjudged, found, nil
+}
+
+// balancedReplacements judges replaced, the versions of an expired entry's
+// chain whose manifest isn't the object the entry records (#1830), as
+// rewrittenOrLost judges one whose data objects are missing (#1843 review
+// round 2). A balance rewrites the manifest of the version it balances, and
+// may leave every data object the entry names: it moved files out of a chunk
+// it kept, or its delete of a vacated chunk failed. A version whose root
+// holds what `cargoship balance --execute` leaves of it, its own chunks
+// beside those the entry names (syncParent.balanced), was rewritten by a
+// balance, and is returned in found, as listed, for checkRewrites to record.
+// The rest are returned in still, in order, as is one whose manifest is gone
+// since the listing.
+func balancedReplacements(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
+	replaced []string) (still []string, found []*syncParent, err error) {
+	for _, id := range replaced {
+		v, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, id)
+		var changed *parentChangedError
+		switch {
+		case errors.As(err, &changed):
+			still = append(still, id)
+			continue
+		case err != nil:
+			return nil, nil, err
+		}
+		var lost []string
+		var dl *parentDataLostError
+		if errors.As(v.checkData(entry), &dl) {
+			lost = dl.lost
+		}
+		if v.balanced(entry, lost, v.unnamedData(entry)) {
+			found = append(found, v)
+			continue
+		}
+		still = append(still, id)
+	}
+	return still, found, nil
 }
 
 // warning is the heartbeat warning of the full version a cycle uploads when

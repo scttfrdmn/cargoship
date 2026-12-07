@@ -399,13 +399,23 @@ as before it expired, when both of these hold:
   by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
   manifest is no longer the one recorded and the backup is its size, so a prune stopped
   between the two leaves the version's chain as it was. A manifest a balance rewrote is
-  judged by its chunks, as above. A refresh records what it listed.
+  judged by its chunks, as above, whether or not the balance left a chunk the entry names
+  gone: one that moves files out of a chunk it keeps, or whose delete of a vacated chunk
+  failed, leaves them all, with its own `chunk-rebalance-*` chunks beside them. A refresh
+  records what it listed. An entry that records no stamp of a manifest gets a full
+  version, which records them: one written before v0.52.0, or written by an older
+  release after a downgrade, which drops the stamps it doesn't know. So a downgrade
+  costs one more full version, at the first expiry after the upgrade back.
 
 Data objects are compared by key only, not by size. Before v0.52.0, the full version at
 every expiry uploaded every file still in the source again, so it also replaced a data
 object that had been overwritten in place with different bytes. A refresh doesn't upload
 them, so it doesn't repair such an object: run `cargoship verify --deep` to find one. A
 manifest's size and ETag show that its bytes changed, not that the new bytes are wrong.
+Some copies give the same bytes a new ETag, so the manifest gets a full version, which
+records the new one: a copy of an SSE-KMS object onto its own key, as S3 Batch Operations
+re-encryption or `aws s3 cp` of an object onto itself makes, and any multipart copy. A
+lifecycle transition and replication keep the ETag.
 So a manifest replaced after a compaction or a balance rewrote it, before the writer
 listed it, passes as that rewrite. A writer that can read its manifests reads each one
 instead.

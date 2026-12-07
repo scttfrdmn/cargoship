@@ -1431,6 +1431,9 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	switch {
 	case stored == storedOurs:
 		p.infof("✅ Manifest uploaded: s3://%s/%s (stored; the response to its write was lost)\n", p.config.S3Bucket, sent.Key)
+		if stamp, ok := sent.Stamp(); ok {
+			result.ManifestStamp = &stamp // #1843 review round 2: as a write whose response arrived reports it
+		}
 		p.finishManifestWrite(ctx)
 		return
 	case ctx.Err() != nil:
