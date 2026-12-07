@@ -2708,11 +2708,11 @@ func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
 
 // storedVersion returns the read of upload id's final manifest in store's
 // destination, as a restore reads it (readVersion), the encrypted form first
-// when encrypted.
-func storedVersion(store syncManifestStore, id string, encrypted bool) func(context.Context) (*manifest.Manifest, error) {
-	return func(ctx context.Context) (*manifest.Manifest, error) {
-		m, _, err := store.readVersion(ctx, id, encrypted)
-		return m, err
+// when encrypted. #1796: the source names the ETag of the object read.
+func storedVersion(store syncManifestStore, id string,
+	encrypted bool) func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return func(ctx context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+		return store.readVersionWith(ctx, id, encrypted, manifest.DownloadOptions{ETag: true})
 	}
 }
 
@@ -2741,12 +2741,18 @@ func storedVersion(store syncManifestStore, id string, encrypted bool) func(cont
 // lost, refused the version, and deleted everything the upload stored (for
 // a resume, every run's). The second listing was taken after m was read, so
 // it holds every object m names, and a change after it is still seen then.
+//
+// #1796: but not a rewrite of m itself between the read and that listing,
+// which holds the rewritten manifest. So the snapshot holds the ETag of the
+// manifest object read, as stored reports it, and the check at the write
+// sees such a rewrite as one after the judgment (#1562). A read that reports
+// no ETag leaves the listing's.
 func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
-	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, error)) error {
+	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error)) error {
 	if p == nil {
 		return nil
 	}
-	m, err := stored(ctx)
+	m, src, err := stored(ctx)
 	var unread error
 	switch {
 	case isAccessDenied(err) && local == nil:
@@ -2779,6 +2785,9 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
 		if err := again.checkData(m); !errors.As(err, &lost) {
 			if err == nil {
+				if src.ETag != "" {
+					now[src.Key] = src.ETag
+				}
 				p.objects = now
 			}
 			return err

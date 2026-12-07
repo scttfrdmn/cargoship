@@ -35,10 +35,13 @@ import (
 // manifest read after it (#1761 review round 3). Everything else, and every
 // request after that read, goes to the emulator, but for a LIST of
 // uploads/<id>/ after the read, which failAfter, unless 0, is the status
-// of (503 SlowDown).
+// of (503 SlowDown). afterRead, when set, runs once, after the first read of
+// the manifest is answered (#1796), and rewrites counts it.
 type staleRootList struct {
-	url                   string
-	stale, passed, failed atomic.Int32
+	url                             string
+	stale, passed, failed, rewrites atomic.Int32
+	afterRead                       func()
+	once                            sync.Once
 }
 
 func newStaleRootList(t *testing.T, e *uploadEmulator, prefix, id string, objects []types.Object,
@@ -55,7 +58,8 @@ func newStaleRootList(t *testing.T, e *uploadEmulator, prefix, id string, object
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/"+e.bucket)
 		mu.Lock()
-		if r.Method == http.MethodGet && key == "/"+root+manifest.ManifestFileNameGZ {
+		manifestRead := r.Method == http.MethodGet && key == "/"+root+manifest.ManifestFileNameGZ
+		if manifestRead {
 			read = true
 		}
 		stale := !read && r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" &&
@@ -79,6 +83,12 @@ func newStaleRootList(t *testing.T, e *uploadEmulator, prefix, id string, object
 			sl.passed.Add(1)
 		}
 		proxy.ServeHTTP(w, r)
+		if manifestRead && sl.afterRead != nil {
+			sl.once.Do(func() {
+				sl.afterRead()
+				sl.rewrites.Add(1)
+			})
+		}
 	}))
 	t.Cleanup(srv.Close)
 	sl.url = srv.URL
