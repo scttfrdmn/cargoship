@@ -59,29 +59,40 @@ watch_paths:
 	assert.Contains(t, out, "--shard-count shapes "+chunkFlagNotice)
 }
 
-// TestSync_EncryptManifestOnADirectDatasetSaysItMixes pins the #1798 review
-// round 2's N1 for sync: --encrypt-manifest on an incremental of a direct
-// dataset must pack it into chunks (#1037), the one way, with a file over
-// 5 GiB, an incremental leaves its dataset's mode. It did so silently; it
-// says so now, and that a full version makes the whole dataset chunked.
-func TestSync_EncryptManifestOnADirectDatasetSaysItMixes(t *testing.T) {
+// TestWriters_EncryptManifestOnADirectDatasetSaysItMixes pins the #1798
+// review round 2's N1 for sync and ghostship run: --encrypt-manifest on an
+// incremental of a direct dataset must pack it into chunks (#1037), the one
+// way, with a file over 5 GiB, an incremental leaves its dataset's mode. It
+// did so silently; it says so now, and that a full version makes the whole
+// dataset chunked. A ghostship run's cycle logs it (#1844, mutant R7: the
+// cycle's note was built without --encrypt-manifest, and no test saw it).
+func TestWriters_EncryptManifestOnADirectDatasetSaysItMixes(t *testing.T) {
 	e := newUploadEmulator(t)
 	key := e.newKey(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1798 enc a\n", "b.txt": "cargoship-test 1798 enc b\n"})
-	prefix, _ := e.writeOnce(t, "sync", src, "sync-enc-mix")
-	ms := e.versionsUnder(t, prefix, 1)
-	require.Zero(t, ms[0].TotalChunks, "v1 must go direct")
-	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 1798 enc a, changed\n"), 0o600))
+	for _, tt := range []struct {
+		writer, dataset, how string
+	}{
+		{"sync", "sync-enc-mix", " (sync --force)"},
+		{"ghostship run", "ghostship-enc-mix", ""},
+	} {
+		t.Run(tt.writer, func(t *testing.T) {
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1798 enc a\n", "b.txt": "cargoship-test 1798 enc b\n"})
+			prefix, _ := e.writeOnce(t, tt.writer, src, tt.dataset)
+			ms := e.versionsUnder(t, prefix, 1)
+			require.Zero(t, ms[0].TotalChunks, "v1 must go direct")
+			require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 1798 enc a, changed\n"), 0o600))
 
-	_, out := e.writeOnce(t, "sync", src, "sync-enc-mix", "--kms-key-id", key, "--encrypt-manifest")
-	v2ID := e.newUploadID(t, prefix, ms[0].UploadID)
-	var chunks int
-	for _, k := range e.keysUnder(t, prefix, v2ID) {
-		if strings.Contains(k, "/shard-") {
-			chunks++
-		}
+			_, out := e.writeOnce(t, tt.writer, src, tt.dataset, "--kms-key-id", key, "--encrypt-manifest")
+			v2ID := e.newUploadID(t, prefix, ms[0].UploadID)
+			var chunks int
+			for _, k := range e.keysUnder(t, prefix, v2ID) {
+				if strings.Contains(k, "/shard-") {
+					chunks++
+				}
+			}
+			assert.Positive(t, chunks, "--encrypt-manifest packs into chunks (#1037)")
+			assert.Contains(t, out, encryptManifestModeNoticeText)
+			assert.Contains(t, out, "Upload a full version"+tt.how+" to store the whole dataset in chunks")
+		})
 	}
-	assert.Positive(t, chunks, "--encrypt-manifest packs into chunks (#1037)")
-	assert.Contains(t, out, encryptManifestModeNoticeText)
-	assert.Contains(t, out, "Upload a full version (sync --force) to store the whole dataset in chunks")
 }

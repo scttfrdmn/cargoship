@@ -94,6 +94,41 @@ func TestUpload_IncrementalKeepsItsDatasetsMode(t *testing.T) {
 		assert.NotContains(t, pout, "mixes direct-upload and chunked versions")
 	})
 
+	// #1844 (mutant R3): a version of deletions only stores neither direct
+	// objects nor chunks, so the mode an incremental of it keeps is that of
+	// its chain merged. Read from that version alone, the upload chose from
+	// the tree, --shard-count made v3 chunked, and prune refused the chain.
+	t.Run("a chunk flag on a direct dataset whose last version only deletes", func(t *testing.T) {
+		const prefix = "keepmode-upload-deletes"
+		src := writeSourceTree(t, map[string]string{
+			"a.txt": "cargoship-test 1844 keep mode a\n", "b.txt": "cargoship-test 1844 keep mode b\n",
+			"c.txt": "cargoship-test 1844 keep mode c\n",
+		})
+		require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+		require.NoError(t, os.Remove(filepath.Join(src, "c.txt")))
+		require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+		vs := e.versionsUnder(t, prefix, 2)
+		require.Zero(t, vs[0].TotalChunks, "v1 must go direct")
+		require.True(t, vs[0].IsDirectUpload(), "v1 must go direct")
+		require.Empty(t, vs[1].Files, "the test needs a v2 of deletions only")
+		require.Empty(t, vs[1].Chunks, "the test needs a v2 of deletions only")
+		require.Len(t, vs[1].DeletedPaths, 1, "the test needs a v2 of deletions only")
+		require.Equal(t, "c.txt", filepath.Base(vs[1].DeletedPaths[0]), "the test needs a v2 of deletions only")
+
+		change(t, src)
+		out, err := e.uploadLoud(t, src, prefix, "--incremental", "--prev-manifest",
+			e.prevManifestFile(t, prefix, vs[1].UploadID), "--shard-count", "4")
+		require.NoError(t, err, out)
+		vs = e.versionsUnder(t, prefix, 3)
+		require.Equal(t, 3, vs[2].VersionOrdinal, "v3 joins the dataset")
+		assert.Zero(t, vs[2].TotalChunks, "the incremental must keep its chain's direct mode:\n%s", out)
+		assert.Contains(t, out, "--shard-count applies from the next full version (upload without --incremental)")
+
+		pout, err := pruneDry(t, prefix, vs[2])
+		require.NoError(t, err, "a chain of one mode compacts:\n%s", pout)
+		assert.NotContains(t, pout, "mixes direct-upload and chunked versions")
+	})
+
 	t.Run("the tree crosses a direct-mode threshold", func(t *testing.T) {
 		const prefix = "keepmode-upload-grown"
 		src := tree(t)

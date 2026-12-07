@@ -235,7 +235,7 @@ over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
 direct mode can't use. The dataset then mixes the two modes, which
 [`dataset prune`](/guides/inspecting#datasets-and-versions) can't compact until a
 full version, and with `--encrypt-manifest` the upload says so.
-`--direct-upload`, `--direct-upload=false` and `--direct-threshold-mb 0`
+`--direct-upload`, `--direct-upload=false` and `--direct-upload-threshold-mb 0`
 still choose the mode outright. Before, each incremental chose afresh from the
 tree, so one after the tree grew past a direct-mode threshold, or with a
 chunk-only flag, mixed the dataset's modes.

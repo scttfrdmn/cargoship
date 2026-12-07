@@ -82,7 +82,7 @@ incremental of a direct dataset still packs into chunks when a file is over the
 5 GiB one PutObject stores, or with `--encrypt-manifest`, which direct mode
 can't use; for `--encrypt-manifest` the command says the dataset now mixes the
 two modes. `upload`'s `--direct-upload`, `--direct-upload=false` and
-`--direct-threshold-mb 0` still choose the mode outright. Before
+`--direct-upload-threshold-mb 0` still choose the mode outright. Before
 v0.52.0, each version chose afresh from the whole tree, and a dataset whose
 tree crossed a threshold mixed the two modes, which `dataset prune` refuses.
 
