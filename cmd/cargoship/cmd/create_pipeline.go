@@ -533,7 +533,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
 				unchanged: func(stored *manifest.Manifest) error {
 					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
-						cmd.Flags().Changed("storage-class"), s3Client, bucket, prefix)
+						cmd.Flags().Changed("storage-class"), projectID, cmd.Flags().Changed("project"), s3Client, bucket, prefix)
 				},
 				// Round 7 (I2): the new upload keeps the encryption the
 				// completed one was stored with, unless this run names its own.
@@ -909,10 +909,13 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 // 2. create upload takes no --auto-tier, and keeps a tiered upload's tiers.
 // Without a local state the class can't be checked, since the final manifest
 // doesn't record it, so a --storage-class is refused: it would be taken, and
-// not known to be the upload's.
+// not known to be the upload's. #1896: and the project the local state
+// records (resumeProject), project being --project and projectSet whether it
+// was passed. With no local state no project is recorded, so --project's is
+// taken.
 func createCompletedKept(ctx context.Context, found *createResumeFound, done *pipeline.CompletedUploadError,
 	stored *manifest.Manifest, resumeKey func(*resume.UploadState) (string, error), storageClass string, classSet bool,
-	client *s3.Client, bucket, prefix string) error {
+	project string, projectSet bool, client *s3.Client, bucket, prefix string) error {
 	started := storedEncryption(done, prefix, stored, nil)
 	if found.local != nil {
 		var err error
@@ -931,9 +934,12 @@ func createCompletedKept(ctx context.Context, found *createResumeFound, done *pi
 		}
 		return nil
 	}
+	const restart = "or run it without --resume to start a new upload"
 	tiered := found.local.Settings != nil && found.local.Settings.Tier != nil
-	_, err := resumeStorageClassOr(found.local, storageClass, classSet, tiered,
-		"or run it without --resume to start a new upload")
+	if _, err := resumeStorageClassOr(found.local, storageClass, classSet, tiered, restart); err != nil {
+		return err
+	}
+	_, err := resumeProject(found.local, project, projectSet, restart)
 	return err
 }
 
