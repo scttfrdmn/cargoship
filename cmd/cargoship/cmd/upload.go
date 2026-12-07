@@ -964,6 +964,12 @@ Examples:
 				return "full"
 			}()
 			pipelineConfig.PreviousUploadID = prevUploadID
+			if incrementalMode {
+				// #1827: recorded in the resume state, so a resume builds on a
+				// chain of two source roots only when this upload may.
+				allow := allowMixedRoots
+				pipelineConfig.AllowMixedRoots = &allow
+			}
 			// #1002: the delta joins its predecessor's dataset (#521); unset, it
 			// started a new dataset of its own as v1.
 			pipelineConfig.DatasetID = datasetID

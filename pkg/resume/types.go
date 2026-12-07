@@ -90,6 +90,13 @@ type UploadSettings struct {
 	// resumed version's manifest records it too. Nil for an upload, and in a
 	// state saved before v0.52.0.
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// AllowMixedRoots: whether `upload --incremental` was run with
+	// --allow-mixed-roots (#1827), so a resume builds on a version of another
+	// source root, or on a chain that already has two, only when the upload
+	// was allowed to. Nil for an upload that builds on no version, and in a
+	// state saved before v0.52.0, which a resume of such a chain warns about
+	// rather than refuses.
+	AllowMixedRoots *bool `json:"allow_mixed_roots,omitempty"`
 	// Cycle is the command whose cycle the upload is (#1625 review):
 	// CycleSync for `cargoship sync`, CycleGhostship for a `cargoship
 	// ghostship run` agent's, "" for an upload. A cycle saves its snapshot of
