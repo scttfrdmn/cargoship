@@ -11,6 +11,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // tierMaxClasses are the classes --tier-max accepts (Issue #168).
@@ -125,15 +126,41 @@ func chunkFlagsDeferredNotice(flags []string, how string) string {
 // encryptManifestModeNotice is the line a writer prints when --encrypt-manifest
 // is set on an incremental of a dataset whose versions store each file as its
 // own object (#1798 review round 2). Direct mode can't hide the names an
-// encrypted manifest hides (#1037), so this version packs into chunks: the
-// one exception, with a file too large for one object, to an incremental
-// keeping its dataset's mode. how says how to make a full version, or is
-// empty.
-func encryptManifestModeNotice(how string) string {
+// encrypted manifest hides (#1037), so this version packs into chunks, and the
+// dataset mixes the two modes. `dataset prune` refuses a dataset that holds
+// any version with an encrypted manifest, whatever it would keep, so no full
+// version makes it prunable, and the line offers none (#1845 review).
+func encryptManifestModeNotice() string {
 	return "📦 --encrypt-manifest packs every file into chunks, since an object per file would be named by its " +
 		"path, but this dataset's versions store each file as its own object, so from this version it mixes the " +
-		"two, and `dataset prune` can't compact a version with the direct ones before it. Upload a full version" +
-		how + " to store the whole dataset in chunks\n"
+		"two. `dataset prune` refuses a dataset that holds a version with an encrypted manifest, whatever it " +
+		"would keep, so from this version on this dataset can't be pruned\n"
+}
+
+// uploadFullVersionHow is how an `upload --incremental` notice says to write a
+// full version of the dataset (#1845 review). A plain upload sets no dataset,
+// so it starts one of its own; `sync --force` of the same directory to the
+// same destination continues the dataset of the directory's newest version
+// there.
+const uploadFullVersionHow = " (sync --force of this directory to this destination; " +
+	"an upload without --incremental starts a dataset of its own)"
+
+// incrementalModeMixNotice is the line upload prints when flag, which chooses
+// the transfer mode outright, stores an incremental the other way from the
+// dataset's versions, whose mode is parentMode (#1845 review):
+// --direct-upload=false or --direct-upload-threshold-mb 0 on a direct
+// dataset, or --direct-upload or --force-direct-upload on a chunked one. The
+// dataset then mixes the two, so prune can compact no version with the other
+// mode's before it: it prunes only to the dataset's full version, or to a new
+// one, which how says how to write.
+func incrementalModeMixNotice(flag, parentMode, how string) string {
+	this, theirs := "packs every file into chunks", "store each file as its own object"
+	if parentMode == resume.TransferModeChunked {
+		this, theirs = "stores each file as its own object", "are packed into chunks"
+	}
+	return fmt.Sprintf("📦 %s %s, but this dataset's versions %s, so from this version it mixes the two, and "+
+		"`dataset prune` can't compact a version with the other mode's before it. Prune with a --keep-last that "+
+		"keeps the dataset's full version, or write a full version%s and prune to it\n", flag, this, theirs, how)
 }
 
 // chunkFlagsFleetNotice is chunkFlagsNotice for ghostship run, printed before

@@ -86,10 +86,47 @@ func TestUpload_IncrementalKeepsItsDatasetsMode(t *testing.T) {
 		require.Zero(t, first.TotalChunks, "v1 must go direct")
 		assert.Zero(t, second.TotalChunks, "the incremental must keep its dataset's direct mode:\n%s", out)
 		assert.Contains(t, out, "--shard-count shapes "+chunkFlagDeferred)
-		assert.Contains(t, out, "--shard-count applies from the next full version (upload without --incremental)")
+		assert.Contains(t, out, "--shard-count applies from the next full version (sync --force of this directory to this "+
+			"destination; an upload without --incremental starts a dataset of its own)")
 		assert.NotContains(t, out, chunkFlagNotice)
 
 		pout, err := pruneDry(t, prefix, second)
+		require.NoError(t, err, "a chain of one mode compacts:\n%s", pout)
+		assert.NotContains(t, pout, "mixes direct-upload and chunked versions")
+	})
+
+	// #1844 (mutant R3): a version of deletions only stores neither direct
+	// objects nor chunks, so the mode an incremental of it keeps is that of
+	// its chain merged. Read from that version alone, the upload chose from
+	// the tree, --shard-count made v3 chunked, and prune refused the chain.
+	t.Run("a chunk flag on a direct dataset whose last version only deletes", func(t *testing.T) {
+		const prefix = "keepmode-upload-deletes"
+		src := writeSourceTree(t, map[string]string{
+			"a.txt": "cargoship-test 1844 keep mode a\n", "b.txt": "cargoship-test 1844 keep mode b\n",
+			"c.txt": "cargoship-test 1844 keep mode c\n",
+		})
+		require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+		require.NoError(t, os.Remove(filepath.Join(src, "c.txt")))
+		require.NoError(t, e.sync(t, src, prefix, "--track-deletes"))
+		vs := e.versionsUnder(t, prefix, 2)
+		require.Zero(t, vs[0].TotalChunks, "v1 must go direct")
+		require.True(t, vs[0].IsDirectUpload(), "v1 must go direct")
+		require.Empty(t, vs[1].Files, "the test needs a v2 of deletions only")
+		require.Empty(t, vs[1].Chunks, "the test needs a v2 of deletions only")
+		require.Len(t, vs[1].DeletedPaths, 1, "the test needs a v2 of deletions only")
+		require.Equal(t, "c.txt", filepath.Base(vs[1].DeletedPaths[0]), "the test needs a v2 of deletions only")
+
+		change(t, src)
+		out, err := e.uploadLoud(t, src, prefix, "--incremental", "--prev-manifest",
+			e.prevManifestFile(t, prefix, vs[1].UploadID), "--shard-count", "4")
+		require.NoError(t, err, out)
+		vs = e.versionsUnder(t, prefix, 3)
+		require.Equal(t, 3, vs[2].VersionOrdinal, "v3 joins the dataset")
+		assert.Zero(t, vs[2].TotalChunks, "the incremental must keep its chain's direct mode:\n%s", out)
+		assert.Contains(t, out, "--shard-count applies from the next full version (sync --force of this directory to this "+
+			"destination; an upload without --incremental starts a dataset of its own)")
+
+		pout, err := pruneDry(t, prefix, vs[2])
 		require.NoError(t, err, "a chain of one mode compacts:\n%s", pout)
 		assert.NotContains(t, pout, "mixes direct-upload and chunked versions")
 	})
@@ -140,8 +177,28 @@ func TestUpload_IncrementalKeepsItsDatasetsMode(t *testing.T) {
 		}
 		assert.Positive(t, chunks, "--encrypt-manifest packs into chunks (#1037)")
 		assert.Contains(t, out, encryptManifestModeNoticeText, "and says the dataset now mixes the two")
-		assert.Contains(t, out, "Upload a full version (upload without --incremental) to store the whole dataset in chunks")
+		assert.Contains(t, out, encryptManifestModeNotice())
+		assert.Contains(t, out, "from this version on this dataset can't be pruned")
+		assert.NotContains(t, out, "Upload a full version", "no full version makes it prunable")
+
+		// #1845 review, I1: what the notice says. It said to write a full
+		// version, but prune refuses a dataset with an encrypted-manifest
+		// version whatever it keeps, so none helps.
+		pruneRefusesEncrypted1845(t, e, prefix, ms[0].DatasetID, "2")
+		require.NoError(t, e.sync(t, src, prefix, "--force", "--kms-key-id", key, "--encrypt-manifest"))
+		pruneRefusesEncrypted1845(t, e, prefix, ms[0].DatasetID, "1")
 	})
+}
+
+// pruneRefusesEncrypted1845 asserts that `dataset prune --keep-last keep` of
+// dataset under prefix is refused for its encrypted-manifest version, as
+// encryptManifestModeNotice says (#1845 review).
+func pruneRefusesEncrypted1845(t *testing.T, e *uploadEmulator, prefix, dataset, keep string) {
+	t.Helper()
+	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix,
+		"--dataset-id", dataset, "--keep-last", keep, "--dry-run", "--region", testRegion)
+	require.Error(t, err, "--keep-last %s:\n%s", keep, out)
+	assert.ErrorContains(t, err, "prune does not yet support encrypted-manifest datasets", "--keep-last %s", keep)
 }
 
 // TestCreateUpload_ResumeDirectWithChunkFlags pins the #1798 review round
