@@ -48,6 +48,23 @@ func (s ManifestSource) String() string {
 // manifest encryption (#1039).
 var ErrManifestDowngrade = errors.New("refusing a possible downgrade to a plaintext manifest")
 
+// ErrEncryptedManifest marks the failure to read an upload's encrypted
+// manifest object (--encrypt-manifest), one that exists but couldn't be
+// downloaded or opened, as without kms:Decrypt on its key (#1937). Its
+// dataset, version and parent are recorded only inside it, so a caller that
+// can't open it can't tell which dataset it belongs to.
+var ErrEncryptedManifest = errors.New("encrypted manifest")
+
+// encryptedManifestError is a failure to read an encrypted manifest object:
+// errors.Is reports it as ErrEncryptedManifest, and its text is err's.
+type encryptedManifestError struct{ err error }
+
+func (e encryptedManifestError) Error() string { return e.err.Error() }
+func (e encryptedManifestError) Unwrap() error { return e.err }
+
+// Is reports target as ErrEncryptedManifest.
+func (e encryptedManifestError) Is(target error) bool { return target == ErrEncryptedManifest }
+
 // manifestEncryptionClaim returns what in m says its manifest was encrypted,
 // or "" when nothing does. Data encryption alone (--kms-key-id without
 // --encrypt-manifest) is not a claim: that upload's manifest is plaintext.

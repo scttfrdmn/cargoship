@@ -20,7 +20,8 @@ partial manifest can't be read; the refusal names the delete that removes it.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. A dataset that
 holds any version with an encrypted manifest (--encrypt-manifest) isn't
-supported, whatever --keep-last would keep. Nor is compacting a mixed chain: one
+supported, whatever --keep-last would keep; 'dataset versions' marks those
+versions in its MANIFEST column. Nor is compacting a mixed chain: one
 whose versions, from the kept version back to its full version, were partly
 stored as direct uploads and partly packed into chunks
 (https://github.com/scttfrdmn/cargoship/issues/1269). A full version's mode

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -64,7 +65,8 @@ partial manifest can't be read; the refusal names the delete that removes it.
 
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. A dataset that
 holds any version with an encrypted manifest (--encrypt-manifest) isn't
-supported, whatever --keep-last would keep. Nor is compacting a mixed chain: one
+supported, whatever --keep-last would keep; 'dataset versions' marks those
+versions in its MANIFEST column. Nor is compacting a mixed chain: one
 whose versions, from the kept version back to its full version, were partly
 stored as direct uploads and partly packed into chunks
 (https://github.com/scttfrdmn/cargoship/issues/1269). A full version's mode
@@ -130,6 +132,7 @@ records neither, so it only warns.`,
 			fetch := inMemoryFetch(all)
 
 			var members []*manifest.Manifest
+			var encrypted []string
 			for _, m := range all {
 				id, derr := manifest.DatasetIDOf(ctx, m, fetch)
 				if derr != nil {
@@ -138,8 +141,11 @@ records neither, so it only warns.`,
 				if id != datasetID {
 					continue
 				}
+				// #1937: the refusal counts them, and names the listing
+				// that marks them.
 				if m.Encryption != nil && m.Encryption.ManifestEncrypted {
-					return fmt.Errorf("prune does not yet support encrypted-manifest datasets (version %s)", m.UploadID)
+					encrypted = append(encrypted, m.UploadID)
+					continue
 				}
 				// #1023: the plan and the compaction resolve keys against the
 				// prefix each manifest records. For a dataset copied or moved
@@ -150,6 +156,9 @@ records neither, so it only warns.`,
 						"(restore and verify read it from here; delete --allow-relocated removes it one upload at a time)", m.UploadID, m.Prefix, prefix)
 				}
 				members = append(members, m)
+			}
+			if len(encrypted) > 0 {
+				return encryptedPruneRefusal(bucket, prefix, datasetID, encrypted)
 			}
 
 			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch)
@@ -1004,6 +1013,20 @@ func inMemoryFetch(all []*manifest.Manifest) manifest.ChainFetcher {
 	}
 }
 
+// encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
+// prefix, for the versions with an encrypted manifest, encrypted: it names
+// the first, counts the rest, and names the `dataset versions` that marks
+// them all (#1937).
+func encryptedPruneRefusal(bucket, prefix, datasetID string, encrypted []string) error {
+	first := "version " + encrypted[0]
+	if n := len(encrypted) - 1; n > 0 {
+		first += fmt.Sprintf(", and %d more", n)
+	}
+	return fmt.Errorf("prune does not yet support encrypted-manifest datasets: %d version(s) of dataset %s have an "+
+		"encrypted manifest (%s), and `cargoship dataset versions s3://%s/%s --dataset-id %s` marks them",
+		len(encrypted), datasetID, first, bucket, prefix, datasetID)
+}
+
 type datasetSummary struct {
 	DatasetID    string `json:"dataset_id"`
 	Versions     int    `json:"versions"`
@@ -1112,6 +1135,81 @@ type datasetVersion struct {
 	Files     int64     `json:"files"`
 	Bytes     int64     `json:"bytes"`
 	CreatedAt time.Time `json:"created_at"`
+	// #1937: whether the version's manifest is encrypted (--encrypt-manifest),
+	// which `dataset prune` refuses a dataset for, and whether it could be
+	// read. An unreadable one is an encrypted manifest this caller couldn't
+	// decrypt, and its version, type, files, size and time aren't known.
+	ManifestEncrypted bool `json:"manifest_encrypted"`
+	Readable          bool `json:"readable"`
+}
+
+// datasetVersionsOf returns the versions of datasetID among all, the
+// manifests under a prefix that could be read, and unreadable, those that
+// couldn't, for `dataset versions` (#1937). It also returns the unreadable
+// manifests it doesn't list: encrypted, those encrypted manifests whose
+// dataset can't be told, and other, the rest.
+//
+// An encrypted manifest names its dataset only inside, so one this caller
+// can't decrypt is listed only where its dataset is known without it: when
+// its upload ID is datasetID, the dataset's first version, or a version that
+// was read names it as the one it builds on.
+func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Manifest,
+	unreadable []unreadableManifest) (versions []datasetVersion, encrypted, other []unreadableManifest) {
+	fetch := inMemoryFetch(all)
+	parents := make(map[string]bool)
+	for _, m := range all {
+		id, derr := manifest.DatasetIDOf(ctx, m, fetch)
+		if derr != nil {
+			id = m.UploadID
+		}
+		if id != datasetID {
+			continue
+		}
+		if m.PreviousManifestID != "" {
+			parents[m.PreviousManifestID] = true
+		}
+		versions = append(versions, datasetVersion{
+			Version: m.VersionOrdinal, UploadID: m.UploadID, SyncType: m.SyncType,
+			Files: m.TotalFiles, Bytes: m.TotalBytes, CreatedAt: m.CreatedAt,
+			ManifestEncrypted: m.Encryption != nil && m.Encryption.ManifestEncrypted, Readable: true,
+		})
+	}
+	for _, u := range unreadable {
+		switch {
+		case !errors.Is(u.Err, manifest.ErrEncryptedManifest):
+			other = append(other, u)
+		case u.UploadID == datasetID || parents[u.UploadID]:
+			versions = append(versions, datasetVersion{UploadID: u.UploadID, ManifestEncrypted: true})
+		default:
+			encrypted = append(encrypted, u)
+		}
+	}
+	return versions, encrypted, other
+}
+
+// encryptedUnreadableWarning is the warning of `dataset versions` that names
+// the encrypted manifests under the prefix it couldn't decrypt and doesn't
+// list, each of them (#1937).
+func encryptedUnreadableWarning(u []unreadableManifest) string {
+	named := make([]string, len(u))
+	for i, m := range u {
+		named[i] = "upload " + m.UploadID + " (encrypted manifest)"
+	}
+	return fmt.Sprintf("⚠️  WARNING: %d encrypted upload manifest(s) under this prefix couldn't be decrypted (the first: %v). "+
+		"Only its own manifest names a version's dataset, so without kms:Decrypt on its key this command can't tell "+
+		"which dataset an encrypted manifest belongs to, and any of these could be a version missing below: %s\n",
+		len(u), u[0].Err, strings.Join(named, ", "))
+}
+
+// manifestForm is the MANIFEST column of `dataset versions` (#1937).
+func (v datasetVersion) manifestForm() string {
+	switch {
+	case !v.Readable:
+		return "encrypted, unreadable"
+	case v.ManifestEncrypted:
+		return "encrypted"
+	}
+	return "plain"
 }
 
 func newDatasetVersionsCmd() *cobra.Command {
@@ -1120,7 +1218,18 @@ func newDatasetVersionsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "versions S3_URL --dataset-id ID",
 		Short: "List the versions of one dataset, newest first",
-		Args:  cobra.ExactArgs(1),
+		Long: `List the versions of one dataset, newest first.
+
+MANIFEST (manifest_encrypted and readable in --json) says whether each
+version's manifest is plain or encrypted (--encrypt-manifest), which 'dataset
+prune' refuses a dataset for. Only its own manifest names a version's dataset,
+so without kms:Decrypt on the key of an encrypted one this command can't tell
+which dataset it belongs to. It lists such a version, as "encrypted,
+unreadable", only when its dataset is known without it: the dataset's first
+version, whose upload ID is the dataset ID, or one a version it read builds
+on. Its version, type, files, size and time are then unknown. A warning on
+stderr names each of the others under the prefix.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 			if datasetID == "" {
@@ -1138,32 +1247,21 @@ func newDatasetVersionsCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.
 			if len(unreadable) > 0 {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  WARNING: %d upload manifest(s) under this prefix could not be read, "+
 					"so any of them could be a version missing below: %s\n", len(unreadable), unreadableSummary(unreadable))
 			}
-			fetch := inMemoryFetch(all)
-
-			var versions []datasetVersion
-			for _, m := range all {
-				id, derr := manifest.DatasetIDOf(ctx, m, fetch)
-				if derr != nil {
-					id = m.UploadID
-				}
-				if id != datasetID {
-					continue
-				}
-				versions = append(versions, datasetVersion{
-					Version: m.VersionOrdinal, UploadID: m.UploadID, SyncType: m.SyncType,
-					Files: m.TotalFiles, Bytes: m.TotalBytes, CreatedAt: m.CreatedAt,
-				})
+			if len(encrypted) > 0 {
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), encryptedUnreadableWarning(encrypted))
 			}
 			if len(versions) == 0 {
 				return fmt.Errorf("no dataset %q found under s3://%s/%s", datasetID, bucket, prefix)
 			}
-			// Newest first: by version ordinal, then creation time.
+			// Newest first: by version ordinal, then creation time. One that
+			// couldn't be read has neither, so it is last.
 			sort.Slice(versions, func(i, j int) bool {
 				if versions[i].Version != versions[j].Version {
 					return versions[i].Version > versions[j].Version
@@ -1175,7 +1273,8 @@ func newDatasetVersionsCmd() *cobra.Command {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(versions)
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Dataset %s — %d version(s):\n", datasetID, len(versions))
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-6s %-28s %-12s %6s %10s  %s\n", "VER", "UPLOAD ID", "TYPE", "FILES", "SIZE", "CREATED")
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-6s %-28s %-12s %6s %10s  %-16s  %s\n", "VER", "UPLOAD ID", "TYPE",
+				"FILES", "SIZE", "CREATED", "MANIFEST")
 			for _, v := range versions {
 				ver := fmt.Sprintf("v%d", v.Version)
 				if v.Version == 0 {
@@ -1185,8 +1284,12 @@ func newDatasetVersionsCmd() *cobra.Command {
 				if st == "" {
 					st = "full"
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-6s %-28s %-12s %6d %10s  %s\n",
-					ver, v.UploadID, st, v.Files, humanize.Bytes(uint64(v.Bytes)), humanize.Time(v.CreatedAt))
+				files, size, created := strconv.FormatInt(v.Files, 10), humanize.Bytes(uint64(v.Bytes)), humanize.Time(v.CreatedAt)
+				if !v.Readable {
+					ver, st, files, size, created = "—", "—", "—", "—", "—" // #1937: not known
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%-6s %-28s %-12s %6s %10s  %-16s  %s\n",
+					ver, v.UploadID, st, files, size, created, v.manifestForm())
 			}
 			return nil
 		},
