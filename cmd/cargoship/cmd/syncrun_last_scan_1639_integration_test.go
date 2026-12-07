@@ -15,7 +15,6 @@ import (
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // tenFileTree is a source of f0.txt … f9.txt.
@@ -65,7 +64,7 @@ func TestRunOneSync_DropFolderFullVersionIsNotRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, heartbeatWarning(res))
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err, "the folder churned within the cap: the full version is not refused")
 	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
@@ -99,7 +98,7 @@ func TestRunOneSync_HalfMountedShareKeepsTheLastScan(t *testing.T) {
 	t.Logf("heartbeat warning: %s", ss.Warning)
 	assert.Contains(t, ss.Warning, "found 4 files, 6 fewer than the 10", "the heartbeat warns on this cycle")
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "the full version at expiry must not drop the 6 missing files")
 	t.Log(err)

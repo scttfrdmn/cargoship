@@ -73,7 +73,12 @@ each upload's cost (see above), **net** of your
 recorded after each upload. That is the size of the files before compression,
 for a chunked upload and a direct upload alike; a chunked upload adds any
 archive padding to it. The check before an upload counts the source's size, the
-same measure. Alerts by default at 75% of the limit.
+same measure. That check, like `cargoship estimate`, can only count each file
+at the size the scan found; the volume recorded, and the stored bytes the
+upload reports, are the bytes read, so a file that changed size between the
+scan and its read is recorded at the size it was read (since v0.52.0,
+[#1820](https://github.com/scttfrdmn/cargoship/issues/1820)). Alerts by default
+at 75% of the limit.
 
 Both limits are **cumulative**: they are compared with everything recorded for
 the project since its first record, and they never reset. `budget status`

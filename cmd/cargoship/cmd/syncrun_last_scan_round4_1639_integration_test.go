@@ -17,7 +17,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
-	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // onManifestWrite returns client calling hook just before each write of a
@@ -61,7 +60,7 @@ func TestRunOneSync_RecordedDeletionsLowerTheAnchor(t *testing.T) {
 		assert.Empty(t, heartbeatWarning(res), "the dataset holds what the scan found: nothing is missing")
 	}
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "a full version of the 4 files the dataset holds leaves nothing out")
 	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
@@ -98,7 +97,7 @@ func TestRunOneSync_AnchorRiseSurvivesACrashAfterTheWrite(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, heartbeatWarning(res), "found 10 files, 20 fewer than the 30")
 
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.Error(t, err, "the full version at expiry must not drop the 20 files v2 holds")
 	t.Log(err)
@@ -183,7 +182,7 @@ func TestRunOneSync_FullVersionResetsTheAnchor(t *testing.T) {
 	removeFiles(t, src, 0, 4)
 	_, err = runOneSync(ctx, p)
 	require.NoError(t, err)
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	require.Equal(t, manifest.SyncTypeFull, res.SyncType)
@@ -192,7 +191,7 @@ func TestRunOneSync_FullVersionResetsTheAnchor(t *testing.T) {
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
 	assert.Empty(t, heartbeatWarning(res), "4 is within the cap of 6, the anchor the full version set")
-	backdateCacheEntry(t, p.manifestCache, manifestcache.DefaultMaxAge+24*time.Hour)
+	expireToAFullVersion(t, e, p)
 	_, err = runOneSync(ctx, p)
 	require.NoError(t, err)
 }

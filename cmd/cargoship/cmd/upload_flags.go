@@ -98,6 +98,69 @@ func changedFlags(cmd *cobra.Command, names ...string) []string {
 	return set
 }
 
+// chunkFlagsNotice is the line a writer other than upload prints when chunk-only
+// flags, flags, pack a tree into chunks that automatic direct mode would have
+// stored as one object per file (#1647). It says what upload's does (#1461).
+func chunkFlagsNotice(flags []string) string {
+	return fmt.Sprintf("📦 %s %s chunks: packing every file into chunks, not direct objects\n",
+		strings.Join(flags, ", "), shapesVerb(flags))
+}
+
+// chunkFlagsDeferredNotice is the line a writer prints when chunk-only flags
+// are set on an incremental of a dataset whose versions store each file as
+// its own object (#1798 review round 1). The incremental keeps that, so the
+// flags apply from the dataset's next full version; how says how to make
+// one, or is empty.
+func chunkFlagsDeferredNotice(flags []string, how string) string {
+	list := strings.Join(flags, ", ")
+	applies := "applies"
+	if len(flags) > 1 {
+		applies = "apply"
+	}
+	return fmt.Sprintf("📦 %s %s chunks, but this dataset's versions store each file as its own object, and an "+
+		"incremental keeps its dataset's transfer mode: %s %s from the next full version%s\n",
+		list, shapesVerb(flags), list, applies, how)
+}
+
+// encryptManifestModeNotice is the line a writer prints when --encrypt-manifest
+// is set on an incremental of a dataset whose versions store each file as its
+// own object (#1798 review round 2). Direct mode can't hide the names an
+// encrypted manifest hides (#1037), so this version packs into chunks: the
+// one exception, with a file too large for one object, to an incremental
+// keeping its dataset's mode. how says how to make a full version, or is
+// empty.
+func encryptManifestModeNotice(how string) string {
+	return "📦 --encrypt-manifest packs every file into chunks, since an object per file would be named by its " +
+		"path, but this dataset's versions store each file as its own object, so from this version it mixes the " +
+		"two, and `dataset prune` can't compact a version with the direct ones before it. Upload a full version" +
+		how + " to store the whole dataset in chunks\n"
+}
+
+// chunkFlagsFleetNotice is chunkFlagsNotice for ghostship run, printed before
+// any cycle, so before it knows how each dataset stores its files. An
+// incremental of a dataset whose versions are direct objects keeps that
+// (#1798 review round 1), and its cycle logs that the flags apply later.
+func chunkFlagsFleetNotice(flags []string) string {
+	return strings.TrimSuffix(chunkFlagsNotice(flags), "\n") +
+		". A dataset whose versions are direct objects keeps that until its next full version\n"
+}
+
+// chunkFlagsSet returns the chunkShapingFlags set on cmd's command line, as
+// --name. --compression-level 0 is the default, content-aware selection per
+// chunk, so it asks for nothing and is left out (#1798 review round 1).
+func chunkFlagsSet(cmd *cobra.Command) []string {
+	var set []string
+	for _, f := range changedFlags(cmd, chunkShapingFlags...) {
+		if f == "--compression-level" {
+			if level, err := cmd.Flags().GetInt("compression-level"); err == nil && level == 0 {
+				continue
+			}
+		}
+		set = append(set, f)
+	}
+	return set
+}
+
 // shapesVerb is "shapes" or "shape", to agree with a list of flags.
 func shapesVerb(flags []string) string {
 	if len(flags) == 1 {

@@ -122,6 +122,7 @@ var notResumed = map[string]string{
 	"EnableAutoDirectUpload": "routing", "DirectUploadThresholdMB": "routing", "DirectUploadMaxFiles": "routing",
 	"DirectUploadAvgSizeMB": "routing", "DirectUploadWorkers": "routing",
 	"transferModeKept": "routing: unexported, set by KeepTransferMode from the recorded mode (#1359)",
+	"directKept":       "routing: unexported, set by KeepDirectUpload for an incremental; a resume keeps the recorded mode (#1798)",
 	"DVCPipelineData":  "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
 }
 

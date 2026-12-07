@@ -73,7 +73,8 @@ func TestDelete_RemovesEverythingForTheKey(t *testing.T) {
 		require.NoError(t, s.SaveRewrites(key, []Rewrite{{UploadID: "v1", At: time.Now(), Objects: []string{"o"}}}))
 	}
 	paths := func(key Key) []string {
-		return []string{filepath.Join(s.dir, key.filename()), s.LastScanPath(key), s.lastScanLockPath(key), s.RewritesPath(key)}
+		return []string{filepath.Join(s.dir, key.filename()), s.entryLockPath(key), s.LastScanPath(key), s.lastScanLockPath(key),
+			s.RewritesPath(key)}
 	}
 	for _, p := range paths(k) {
 		require.FileExists(t, p)
