@@ -1149,6 +1149,15 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	for _, move := range plan.Moves {
 		for i := range m.Files {
 			if m.Files[i].Path == move.File.Path {
+				// #1940: the chunk the file was in before any balance moved
+				// it, as recorded, and kept through later balances. A file
+				// in a rebalance chunk with no record, as a balance before
+				// v0.52.0 left it, may hold another version's bytes
+				// (#1930), so the chunk read now isn't recorded as its
+				// origin: only a check of it can vouch for it.
+				if m.Files[i].RebalancedFrom == "" && !manifest.IsRebalanceChunkKey(m.Files[i].S3Key) {
+					m.Files[i].RebalancedFrom = m.Files[i].S3Key
+				}
 				m.Files[i].ShardID = move.TargetShard
 				m.Files[i].ChunkID = newChunks[move.TargetShard].ID
 				m.Files[i].S3Key = newChunks[move.TargetShard].S3Key
