@@ -66,6 +66,15 @@ matches by file name; if more than one file matches, the restore is refused and
 the candidates are listed, so it never picks one silently. `cargoship list` shows
 the recorded paths.
 
+Since v0.52.0, a `--file` holding a `\`, such as `sub\y.txt` copied from a
+Windows listing, is matched as written first, since on macOS and Linux a file
+name may hold a `\`. If no file matches it that way, its `\` is read as a
+separator. For a version uploaded from macOS or Linux, the restore then says on
+stderr which file it took the target for, and where under the output directory
+it wrote it. A Windows writer's version uses `\` as its separator, so there the
+target names the file exactly and nothing is said. `restore --dry-run` and
+`download --files` say the same.
+
 `--hash` looks the hash up among the MD5s CargoShip records as it uploads each
 file, in the same pass that takes the file's SHA-256. They are recorded whenever
 per-file checksums are on, which is the default. An upload made with
