@@ -2,7 +2,8 @@ package cmd
 
 import (
 	"context"
-	"slices"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,10 +50,12 @@ func TestSyncEncryptionNotice(t *testing.T) {
 
 // TestKeptEncryptionNotice pins #1888 review round 2: a sync's full version
 // with a plaintext manifest that continues a dataset holding versions with an
-// encrypted manifest names them, at most three, since prune still refuses the
-// dataset. A version of another dataset isn't named, and an incremental, a
-// version with an encrypted manifest and a full version that starts a dataset
-// get no warning.
+// encrypted manifest names them, since prune still refuses the dataset. A
+// version of another dataset isn't named, and an incremental, a version with
+// an encrypted manifest and a full version that starts a dataset get no
+// warning. Round 3: they are named in the order delete takes them, the
+// furthest down the chain first, at most manifest.MaxNamedSkipped, with the
+// count of the rest and how to find them.
 func TestKeptEncryptionNotice(t *testing.T) {
 	ctx := context.Background()
 	enc := &manifest.EncryptionMetadata{ManifestEncrypted: true}
@@ -70,12 +73,42 @@ func TestKeptEncryptionNotice(t *testing.T) {
 	head := all[4]
 	got := keptEncryptionNotice(ctx, nil, head, all, false)
 	assert.Equal(t, modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues still "+
-		"holds 2 version(s) with an encrypted manifest (upload u2, upload u3), so `dataset prune` refuses the dataset "+
-		"until you `cargoship delete` them, newest first, since delete refuses a version a newer one builds on\n", got)
+		"holds 2 version(s) with an encrypted manifest (upload u3, upload u2), so `dataset prune` refuses the dataset "+
+		"until you `cargoship delete` them in the order named (the furthest down the chain first, so none builds on "+
+		"one before it)\n", got)
 
-	more := slices.Concat(all, []*manifest.Manifest{version("u5", "u1", 5, true), version("u6", "u1", 6, true)})
-	assert.Contains(t, keptEncryptionNotice(ctx, nil, more[6], more, false),
-		"holds 4 version(s) with an encrypted manifest (upload u2, upload u3, upload u5, and 1 more)")
+	// Round 3: upload IDs of one day sort by their random part, not by
+	// their place in the chain, so the order is the versions' ordinals,
+	// highest first, and an ID only breaks a tie.
+	day := []*manifest.Manifest{
+		version("20261207-0000000000000001", "d", 1, false), version("20261207-c000000000000000", "d", 2, true),
+		version("20261207-a000000000000000", "d", 3, true), version("20261207-d000000000000000", "d", 4, true),
+		version("20261207-b000000000000000", "d", 4, true), version("20261207-ffffffffffffffff", "d", 5, false),
+	}
+	assert.Contains(t, keptEncryptionNotice(ctx, nil, day[5], day, false), "holds 4 version(s) with an encrypted "+
+		"manifest (upload 20261207-b000000000000000, upload 20261207-d000000000000000, upload "+
+		"20261207-a000000000000000, upload 20261207-c000000000000000), so")
+
+	// At most manifest.MaxNamedSkipped are named, with the count of the
+	// rest and how to find them.
+	many := []*manifest.Manifest{version("m00", "m", 1, false)}
+	for i := 1; i <= manifest.MaxNamedSkipped+1; i++ {
+		many = append(many, version(fmt.Sprintf("m%02d", i), "m", i+1, true))
+	}
+	many = append(many, version("mzz", "m", manifest.MaxNamedSkipped+3, false))
+	got = keptEncryptionNotice(ctx, nil, many[len(many)-1], many, false)
+	t.Log(got)
+	named := make([]string, manifest.MaxNamedSkipped)
+	for i := range named {
+		named[i] = fmt.Sprintf("upload m%02d", manifest.MaxNamedSkipped+1-i)
+	}
+	assert.Contains(t, got, fmt.Sprintf("holds %d version(s) with an encrypted manifest (%s, and 1 more), so ",
+		manifest.MaxNamedSkipped+1, strings.Join(named, ", ")))
+	assert.NotContains(t, got, "upload m01", "the one past the cap isn't named")
+	assert.True(t, strings.HasSuffix(got, "until you `cargoship delete` them. Delete those named first, in the order "+
+		"named (the furthest down the chain first, so none builds on one before it). Then `cargoship dataset prune` "+
+		"names one of the rest each time it refuses, and `cargoship delete` of that one refuses while versions build "+
+		"on it, and names them\n"), "how to find the rest")
 
 	for name, got := range map[string]string{
 		"an incremental":                  keptEncryptionNotice(ctx, head, head, all, false),

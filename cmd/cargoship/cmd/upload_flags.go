@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -192,8 +193,14 @@ func syncEncryptionNotice(previous, replaced *manifest.Manifest, encryptManifest
 // plaintext manifest that continues the dataset of replaced (#1454), among
 // all, while the dataset holds a version with an encrypted manifest (#1888
 // review round 2). `sync --force` is the way past refuseEncryptionDowngrade,
-// but its version doesn't make the dataset prunable. Delete refuses a version
-// a newer one builds on, so they go newest first. "" otherwise.
+// but its version doesn't make the dataset prunable. "" otherwise.
+//
+// Round 3: delete refuses a version a newer one builds on, so they are named
+// in the order to delete them, the highest ordinal first, since a version's
+// exceeds that of the one it builds on. An upload ID doesn't give the order:
+// those of one day sort by their random part. The list grows with the
+// dataset, so it names at most manifest.MaxNamedSkipped and says how to find
+// the rest; no listing shows a version's manifest encryption.
 func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Manifest, all []*manifest.Manifest,
 	encryptManifest bool) string {
 	if encryptManifest || previous != nil {
@@ -204,27 +211,39 @@ func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Mani
 		return ""
 	}
 	fetch := inMemoryFetch(all)
-	var encrypted []string
+	var encrypted []*manifest.Manifest
 	for _, m := range all {
 		if m.Encryption == nil || !m.Encryption.ManifestEncrypted {
 			continue
 		}
 		if id, err := manifest.DatasetIDOf(ctx, m, fetch); err == nil && id == dataset {
-			encrypted = append(encrypted, "upload "+m.UploadID)
+			encrypted = append(encrypted, m)
 		}
 	}
 	if len(encrypted) == 0 {
 		return ""
 	}
-	slices.Sort(encrypted)
-	named := strings.Join(encrypted[:min(len(encrypted), 3)], ", ")
-	if n := len(encrypted) - 3; n > 0 {
-		named += fmt.Sprintf(", and %d more", n)
+	slices.SortFunc(encrypted, func(a, b *manifest.Manifest) int {
+		if c := cmp.Compare(b.VersionOrdinal, a.VersionOrdinal); c != 0 {
+			return c
+		}
+		return strings.Compare(a.UploadID, b.UploadID)
+	})
+	named := make([]string, 0, min(len(encrypted), manifest.MaxNamedSkipped))
+	for _, m := range encrypted[:cap(named)] {
+		named = append(named, "upload "+m.UploadID)
+	}
+	const order = "in the order named (the furthest down the chain first, so none builds on one before it)"
+	how := "them " + order
+	list := strings.Join(named, ", ")
+	if n := len(encrypted) - len(named); n > 0 {
+		list += fmt.Sprintf(", and %d more", n)
+		how = "them. Delete those named first, " + order + ". Then `cargoship dataset prune` names one of the rest " +
+			"each time it refuses, and `cargoship delete` of that one refuses while versions build on it, and names them"
 	}
 	return fmt.Sprintf(modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues "+
 		"still holds %d version(s) with an encrypted manifest (%s), so `dataset prune` refuses the dataset until you "+
-		"`cargoship delete` them, newest first, since delete refuses a version a newer one builds on\n",
-		len(encrypted), named)
+		"`cargoship delete` %s\n", len(encrypted), list, how)
 }
 
 // uploadFullVersionHow is how an `upload --incremental` notice says to write a

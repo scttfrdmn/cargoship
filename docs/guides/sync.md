@@ -792,7 +792,10 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   continues the dataset ([#1454](https://github.com/scttfrdmn/cargoship/issues/1454)),
   so while the dataset holds a version with an encrypted manifest, `dataset prune` still
   refuses it. Since v0.52.0 a `--force` full version with a plaintext manifest warns of
-  that on stderr, naming those versions, which you can `cargoship delete`, newest first.
+  that on stderr, naming those versions in the order to `cargoship delete` them (the
+  furthest down the chain first, so none builds on one before it). It names at most 20,
+  with the count of the rest: once those are deleted, `cargoship dataset prune` names one
+  of the rest each time it refuses.
   A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)); its watch path's
   `drop_encryption: true` starts a new dataset instead.
