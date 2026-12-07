@@ -161,10 +161,14 @@ doesn't silently drop the completed one's
 was stored under a KMS key, or with `--encrypt-manifest`, and the run names no
 encryption (no `--kms-key-id`, no `--encrypt-manifest`, no `storage.kms_key_id`
 in the config file), it exits `2`, names what the upload was stored with, and
-keeps the state. So does a run that names a key and not `--encrypt-manifest`,
-of an upload stored with `--encrypt-manifest`: it would write the manifest in
-plaintext. Pass `--kms-key-id` (and `--encrypt-manifest`) to store the
-new upload encrypted, or run without `--resume` to store it unencrypted.
+keeps the state. So does every other run that would store less encryption
+than the completed upload has, the data with no key or the manifest in
+plaintext, whatever it passes: a key and not `--encrypt-manifest`, of an
+upload stored with `--encrypt-manifest`; `--kms-key-id ""`;
+`--encrypt-manifest=false`. Another key, with `--encrypt-manifest` kept, is
+taken. Pass `--kms-key-id` (and `--encrypt-manifest`) to store the new upload
+encrypted, or run without `--resume`, the way to store less, to store it
+unencrypted.
 `create upload` takes no `--encrypt-manifest`, so for an upload stored with it
 `create upload --resume` always exits `2`, and names the `cargoship upload …
 --encrypt-manifest` command that stores the new upload as the completed one is.
@@ -182,7 +186,7 @@ The completed upload stays changed since, so each later `create upload
 The run that starts one names it on stderr:
 
 ```
-⚠️  --resume: upload 20260721-a1b2c3d4 is complete, and /data/projects changed since it, so this run stores it as new upload 20260722-9f3a6c2e1b0d4f57. A later run with --upload-id 20260721-a1b2c3d4 starts another new upload, every time: run it with --upload-id 20260722-9f3a6c2e1b0d4f57 instead.
+⚠️  --resume: upload 20260721-a1b2c3d4 is complete, and /data/projects changed since it, so this run starts new upload 20260722-9f3a6c2e1b0d4f57. A later run with --upload-id 20260721-a1b2c3d4 starts another new upload, every time: run it with --upload-id 20260722-9f3a6c2e1b0d4f57 instead.
 ```
 
 A script that resumes by `--upload-id` passes the new ID from then on.

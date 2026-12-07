@@ -563,7 +563,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			}
 			pipelineConfig.UploadID = newID
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --resume: upload %s is complete, and %s changed since it, so this "+
-				"run stores it as new upload %s. A later run with --upload-id %s starts another new upload, every time: "+
+				"run starts new upload %s. A later run with --upload-id %s starts another new upload, every time: "+
 				"run it with --upload-id %s instead.\n", done.UploadID, sourceDirs[0], newID, done.UploadID, newID)
 		}
 	}

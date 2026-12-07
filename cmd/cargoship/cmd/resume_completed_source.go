@@ -270,9 +270,9 @@ func storedEncryption(done *pipeline.CompletedUploadError, prefix string, stored
 // changed source, and a manifest that lists every file's path, in plaintext,
 // and said only that it started a new upload. It is refused with exit 2 now
 // when was had a KMS key or --encrypt-manifest and the run names no
-// encryption: --kms-key-id and --encrypt-manifest are the run's own choice,
-// and so is a run without --resume. storage.kms_key_id in the config file
-// keeps the data under a key, all an upload with a key and no
+// encryption (round 8 widens this to any run that stores less, below). A run
+// without --resume is the run's own choice. storage.kms_key_id in the config
+// file keeps the data under a key, all an upload with a key and no
 // --encrypt-manifest had. f are the run's encryption flags; by is
 // resumeByCreate for create upload, which takes no --encrypt-manifest, so its
 // new upload of an --encrypt-manifest upload would always write the manifest
@@ -281,10 +281,19 @@ func storedEncryption(done *pipeline.CompletedUploadError, prefix string, stored
 //
 // Round 7b: a run that names a key and not --encrypt-manifest, of an
 // --encrypt-manifest upload, would write the manifest in plaintext too, so it
-// is refused, naming the flag; --encrypt-manifest=false is the run's own
-// choice. answered is set when the user answered "yes" at the resume prompt,
-// passing no --resume: the refusal says "resuming", and that answering no
-// starts the new upload.
+// is refused, naming the flag. answered is set when the user answered "yes"
+// at the resume prompt, passing no --resume: the refusal says "resuming", and
+// that answering no starts the new upload.
+//
+// Round 8: every run that would store less encryption than was is refused,
+// whatever it passes: the data with no key, or the manifest in plaintext.
+// --kms-key-id "" and --encrypt-manifest=false let it through, so a keyed
+// upload's successor stored its data with no key. They are refused, as a
+// resume of an unfinished upload refuses them (#1527); the way to store less
+// is a run without --resume, which the refusal names. Only a key, from
+// --kms-key-id or the config file, keeps the data under one, and only
+// --encrypt-manifest the manifest encrypted. Another key, with
+// --encrypt-manifest kept, is no downgrade.
 func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath string, answered bool) error {
 	if was.KMSKeyID == "" && !was.EncryptManifest {
 		return nil
@@ -303,35 +312,53 @@ func supersedeEncryption(was *resume.UploadState, f encryptionFlags, by, absPath
 				"--encrypt-manifest` to store it encrypted as the completed upload is, or create upload without --resume "+
 				"to start a new upload with a plaintext manifest", ErrUsage, what, absPath, was.Bucket, was.Prefix,
 				keyOrPlaceholder(was.KMSKeyID))
-		case f.keySet || f.kmsKeyID != "":
+		case f.kmsKeyID != "":
 			return nil
 		}
-		return fmt.Errorf("%w: %s, and this run names no KMS key for it, so it would be stored without one. Pass "+
-			"--kms-key-id %s to store it encrypted as before, or %s to start an unencrypted new upload",
-			ErrUsage, what, was.KMSKeyID, without)
+		names := "names no KMS key for it"
+		if f.keySet {
+			names = `passes --kms-key-id ""`
+		}
+		return fmt.Errorf("%w: %s, and this run %s, so it would be stored without one. Pass --kms-key-id %s to "+
+			"store it encrypted as before, or %s to start an unencrypted new upload",
+			ErrUsage, what, names, was.KMSKeyID, without)
 	}
-	named := f.keySet || f.kmsKeyID != "" // a key, --kms-key-id "" included
-	var dropped, pass []string
-	if was.KMSKeyID != "" && !named && !f.manifestSet {
+	// What the run would store less of, the flags that keep it, and the flags
+	// the run passes that ask for less.
+	var dropped, pass, asks []string
+	if was.KMSKeyID != "" && f.kmsKeyID == "" {
 		dropped, pass = append(dropped, "without a KMS key"), append(pass, "--kms-key-id "+was.KMSKeyID)
+		if f.keySet {
+			asks = append(asks, `passes --kms-key-id ""`)
+		}
 	}
-	if was.EncryptManifest && !f.manifestSet {
+	if was.EncryptManifest && !f.encryptManifest {
 		dropped = append(dropped, "with its manifest, which lists every file's path, in plaintext")
-		if len(pass) == 0 && !named {
+		if len(pass) == 0 && f.kmsKeyID == "" {
 			pass = append(pass, "--kms-key-id "+keyOrPlaceholder(was.KMSKeyID))
 		}
 		pass = append(pass, "--encrypt-manifest")
+		if f.manifestSet {
+			asks = append(asks, "passes --encrypt-manifest=false")
+		}
 	}
 	if len(dropped) == 0 {
 		return nil
 	}
-	names := "no encryption for it"
-	if named {
-		names = "no --encrypt-manifest"
+	names := "names no encryption for it"
+	switch {
+	case len(asks) > 0:
+		names = strings.Join(asks, " and ")
+	case f.kmsKeyID != "":
+		names = "names no --encrypt-manifest"
 	}
-	return fmt.Errorf("%w: %s, and this run names %s, so it would be stored %s. Pass %s to store it "+
-		"encrypted as before, or %s to start an unencrypted new upload",
-		ErrUsage, what, names, strings.Join(dropped, " and "), strings.Join(pass, " "), without)
+	result := "an unencrypted new upload"
+	if f.kmsKeyID != "" {
+		result = "a new upload with a plaintext manifest"
+	}
+	return fmt.Errorf("%w: %s, and this run %s, so it would be stored %s. Pass %s to store it encrypted as "+
+		"before, or %s to start %s", ErrUsage, what, names, strings.Join(dropped, " and "), strings.Join(pass, " "),
+		without, result)
 }
 
 // keyOrPlaceholder is key, or KEY when it is empty, for a command to suggest.

@@ -32,20 +32,19 @@ func TestSupersedeEncryption(t *testing.T) {
 			[]string{"stored with KMS key " + k, "it would be stored without a KMS key. Pass --kms-key-id " + k + " to store"}},
 		{"a KMS key, the config file's", keyed, encryptionFlags{kmsKeyID: "alias/file", configKeyID: "alias/file"}, "", nil},
 		{"a KMS key, --kms-key-id", keyed, encryptionFlags{kmsKeyID: "alias/other", keySet: true}, "", nil},
-		{"a KMS key, --kms-key-id \"\"", keyed, encryptionFlags{keySet: true}, "", nil},
 		{"--encrypt-manifest, no flags", sealed, encryptionFlags{}, "",
 			[]string{"without a KMS key and with its manifest, which lists every file's path, in plaintext",
 				"Pass --kms-key-id " + k + " --encrypt-manifest"}},
 		{"--encrypt-manifest, the config file's key", sealed, encryptionFlags{kmsKeyID: "alias/file", configKeyID: "alias/file"}, "",
 			[]string{"it would be stored with its manifest, which lists every file's path, in plaintext"}},
-		{"--encrypt-manifest, --encrypt-manifest", sealed, encryptionFlags{encryptManifest: true, manifestSet: true}, "", nil},
+		// Round 8: no key keeps the data under none.
+		{"--encrypt-manifest, --encrypt-manifest", sealed, encryptionFlags{encryptManifest: true, manifestSet: true}, "",
+			[]string{"so it would be stored without a KMS key. Pass --kms-key-id " + k + " to store"}},
 		// Round 7b (a): a key named without --encrypt-manifest would write the
 		// manifest in plaintext.
 		{"--encrypt-manifest, --kms-key-id", sealed, encryptionFlags{kmsKeyID: k, keySet: true}, "",
 			[]string{"this run names no --encrypt-manifest, so it would be stored with its manifest, which lists every " +
 				"file's path, in plaintext. Pass --encrypt-manifest to store"}},
-		{"--encrypt-manifest, --kms-key-id --encrypt-manifest=false", sealed,
-			encryptionFlags{kmsKeyID: k, keySet: true, manifestSet: true}, "", nil},
 		{"create, a KMS key, no flags", keyed, encryptionFlags{}, resumeByCreate,
 			[]string{"names no KMS key for it, so it would be stored without one. Pass --kms-key-id " + k}},
 		{"create, a KMS key, --kms-key-id", keyed, encryptionFlags{kmsKeyID: "alias/other", keySet: true}, resumeByCreate, nil},
@@ -68,6 +67,84 @@ func TestSupersedeEncryption(t *testing.T) {
 			for _, w := range tc.want {
 				assert.ErrorContains(t, err, w)
 			}
+		})
+	}
+}
+
+// TestSupersedeEncryption_RefusesEveryDowngrade pins #1786 review round 8, I1
+// and I2: once a resume finds its upload completed with the source changed
+// since, the new upload it starts stores no less encryption than the upload
+// was stored with, whatever the run passes. A run that names less (--kms-key-id
+// "", --encrypt-manifest=false) is refused with exit 2, as a resume of an
+// unfinished upload refuses it (#1527); the way to store less is a run without
+// --resume, which the refusal names. Rounds 7 and 7b let an explicit
+// --kms-key-id "" or --encrypt-manifest=false through, and so stored the data
+// with no key, or the manifest in plaintext. Another key, with
+// --encrypt-manifest kept, is no downgrade. drops is in the refusal; "" for a
+// run that is allowed.
+func TestSupersedeEncryption_RefusesEveryDowngrade(t *testing.T) {
+	const k, k2 = "alias/stored", "alias/other"
+	const noKey, plainManifest = "without a KMS key", "with its manifest, which lists every file's path, in plaintext"
+	keyed := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p", KMSKeyID: k}
+	sealed := &resume.UploadState{UploadID: "u", Bucket: "b", Prefix: "p", KMSKeyID: k, EncryptManifest: true}
+	for _, tc := range []struct {
+		name  string
+		was   *resume.UploadState
+		f     encryptionFlags
+		drops string
+	}{
+		// A KMS key, and a plaintext manifest.
+		{"1 key: no flags", keyed, encryptionFlags{}, noKey},
+		{"2 key: --kms-key-id \"\"", keyed, encryptionFlags{keySet: true}, noKey},
+		{"3 key: --encrypt-manifest=false", keyed, encryptionFlags{manifestSet: true}, noKey},
+		{"4 key: storage.kms_key_id empty", keyed, encryptionFlags{configKeyID: ""}, noKey},
+		{"5 key: --kms-key-id K2", keyed, encryptionFlags{kmsKeyID: k2, keySet: true}, ""},
+		{"6 key: storage.kms_key_id K2", keyed, encryptionFlags{kmsKeyID: k2, configKeyID: k2}, ""},
+		// A KMS key, and --encrypt-manifest.
+		{"7 sealed: no flags", sealed, encryptionFlags{}, noKey + " and " + plainManifest},
+		{"8 sealed: --kms-key-id K2", sealed, encryptionFlags{kmsKeyID: k2, keySet: true}, plainManifest},
+		{"9 sealed: --kms-key-id K2 --encrypt-manifest=false", sealed,
+			encryptionFlags{kmsKeyID: k2, keySet: true, manifestSet: true}, plainManifest},
+		{"10 sealed: --encrypt-manifest=false", sealed, encryptionFlags{manifestSet: true}, noKey + " and " + plainManifest},
+		{"11 sealed: --kms-key-id K2 --encrypt-manifest", sealed,
+			encryptionFlags{kmsKeyID: k2, keySet: true, encryptManifest: true, manifestSet: true}, ""},
+		{"12 sealed: --kms-key-id \"\" --encrypt-manifest", sealed,
+			encryptionFlags{keySet: true, encryptManifest: true, manifestSet: true}, noKey},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := supersedeEncryption(tc.was, tc.f, "", "/src", false)
+			if tc.drops == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err, "a run that would store less encryption than the completed upload is refused")
+			assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
+			assert.ErrorContains(t, err, "so it would be stored "+tc.drops+". Pass ")
+			assert.ErrorContains(t, err, "or run the command without --resume to start")
+		})
+	}
+	// create upload, which takes no --encrypt-manifest, with and without a
+	// local state alike (the state isn't read here).
+	for _, tc := range []struct {
+		name  string
+		f     encryptionFlags
+		allow bool
+	}{
+		{"create, key: no flags", encryptionFlags{}, false},
+		{"create, key: --kms-key-id \"\"", encryptionFlags{keySet: true}, false},
+		{"create, key: storage.kms_key_id empty", encryptionFlags{configKeyID: ""}, false},
+		{"create, key: --kms-key-id K2", encryptionFlags{kmsKeyID: k2, keySet: true}, true},
+		{"create, key: storage.kms_key_id K2", encryptionFlags{kmsKeyID: k2, configKeyID: k2}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := supersedeEncryption(keyed, tc.f, resumeByCreate, "/src", false)
+			if tc.allow {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrUsage), "exit 2: %v", err)
+			assert.ErrorContains(t, err, "so it would be stored without one. Pass --kms-key-id "+k)
 		})
 	}
 }

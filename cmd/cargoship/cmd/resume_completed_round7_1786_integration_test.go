@@ -42,13 +42,27 @@ func encryptedCompleted(t *testing.T, e *uploadEmulator, prefix, key string, enc
 func TestResume_AChangedCompletedEncryptedUploadKeepsItsEncryption(t *testing.T) {
 	for i, c := range []struct {
 		name            string
-		encryptManifest bool // the completed upload was stored with --encrypt-manifest
-		noState         bool // this machine has no local resume state of it
-		configKey       bool // the config file sets storage.kms_key_id to another key
-		create          bool // create upload --resume, not upload --resume
-		withKey         bool // the run passes --kms-key-id, with another key
+		encryptManifest bool     // the completed upload was stored with --encrypt-manifest
+		noState         bool     // this machine has no local resume state of it
+		configKey       bool     // the config file sets storage.kms_key_id to another key
+		create          bool     // create upload --resume, not upload --resume
+		withKey         bool     // the run passes --kms-key-id, with another key
+		extra           []string // more flags the run passes
 		usage           string
 	}{
+		// Round 8, I1 and I2: a run that asks for less encryption is refused
+		// too; the way to store less is a run without --resume.
+		{name: "upload --resume --kms-key-id \"\", a KMS key", extra: []string{"--kms-key-id", ""},
+			usage: "passes --kms-key-id \"\", so it would be stored without a KMS key"},
+		{name: "upload --resume --encrypt-manifest=false, a KMS key", extra: []string{"--encrypt-manifest=false"},
+			usage: "so it would be stored without a KMS key"},
+		{name: "upload --resume --kms-key-id --encrypt-manifest=false, --encrypt-manifest", encryptManifest: true,
+			withKey: true, extra: []string{"--encrypt-manifest=false"},
+			usage: "passes --encrypt-manifest=false, so it would be stored with its manifest, which lists every file's path, in plaintext"},
+		{name: "create upload --resume --kms-key-id \"\", a KMS key", create: true, extra: []string{"--kms-key-id", ""},
+			usage: "passes --kms-key-id \"\", so it would be stored without one"},
+		{name: "create upload --resume --kms-key-id \"\", a KMS key, no local state", create: true, noState: true,
+			extra: []string{"--kms-key-id", ""}, usage: "passes --kms-key-id \"\", so it would be stored without one"},
 		{name: "upload --resume, a KMS key", usage: "names no encryption for it, so it would be stored without a KMS key"},
 		{name: "upload --resume, a KMS key and --encrypt-manifest", encryptManifest: true,
 			usage: "would be stored without a KMS key and with its manifest, which lists every file's path, in plaintext"},
@@ -81,6 +95,7 @@ func TestResume_AChangedCompletedEncryptedUploadKeepsItsEncryption(t *testing.T)
 				want = e.newKey(t)
 				args = []string{"--kms-key-id", want}
 			}
+			args = append(args, c.extra...)
 			if c.configKey {
 				want = e.newKey(t)
 				st, err := resume.LoadState(id)
@@ -234,7 +249,7 @@ func newUploadNamed(t *testing.T, e *uploadEmulator, src, prefix, id, other, out
 	t.Helper()
 	// src as named: macOS's temp dir is under a link the run may resolve.
 	assert.Contains(t, out, "upload "+id+" is complete, and ")
-	assert.Contains(t, out, " changed since it, so this run stores it as new upload "+other)
+	assert.Contains(t, out, " changed since it, so this run starts new upload "+other)
 	assert.Contains(t, out, "A later run with --upload-id "+id+" starts another new upload, every time: run it with "+
 		"--upload-id "+other+" instead")
 	again, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", other)
