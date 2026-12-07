@@ -121,6 +121,13 @@ func NewChainIncrementalScanner(ctx context.Context, prev *manifest.Manifest, fe
 //
 // ShouldUpload is safe to call concurrently from multiple goroutines.
 func (s *IncrementalScanner) ShouldUpload(absPath, relPath string) bool {
+	return s.shouldUpload("", absPath, relPath)
+}
+
+// shouldUpload is ShouldUpload for a file below root, the directory a hash
+// read of it is confined to (#1755): FilterFiles' root, or "" for the file's
+// own directory.
+func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 	// Tier 1: existence check against previous manifest. The index is keyed by
 	// slash-separated paths; the walk gives the OS separator, so on Windows every
 	// file in a subdirectory missed and looked new.
@@ -145,7 +152,13 @@ func (s *IncrementalScanner) ShouldUpload(absPath, relPath string) bool {
 	// Tier 3: MD5 content hash comparison.
 	// Only applied when the previous manifest recorded a hash.
 	if prev.ContentHash != "" {
-		hash, err := s.cache.GetOrCompute(absPath)
+		// #1755: read as the archiver reads a source file, following no link
+		// below root and refusing a FIFO. By path, a link swapped in for a
+		// file was followed, so the comparison told whether the link's target
+		// had the file's old content, and a FIFO hung the scan.
+		hash, err := s.cache.GetOrComputeFrom(absPath, func() (*os.File, error) {
+			return probeContainedSourceFile(root, absPath, "", nil)
+		})
 		if err != nil {
 			// Cannot hash the file → conservatively upload.
 			s.recordUpload(fi.Size())
@@ -194,7 +207,7 @@ func (s *IncrementalScanner) FilterFiles(rootPath string) ([]string, error) {
 		if err != nil {
 			return nil // skip files with unresolvable paths
 		}
-		if s.ShouldUpload(path, relPath) {
+		if s.shouldUpload(rootPath, path, relPath) {
 			upload = append(upload, relPath)
 		}
 		return nil

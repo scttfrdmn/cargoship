@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"sync/atomic"
 
@@ -77,7 +78,29 @@ func (d *FileDeduplicationIndex) AddFile(filePath string, shardID, chunkID int, 
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to compute hash for %s: %w", filePath, err)
 	}
+	isDuplicate, location := d.add(hash, size, modTime, filePath, shardID, chunkID, s3Key)
+	return isDuplicate, location, nil
+}
 
+// AddOpenedFile is AddFile for a file the caller has opened, recorded under
+// filePath (#1755). AddFile opens filePath by path, which follows a link and
+// blocks on a FIFO; the upload pipeline opens a source file as its archiver
+// does instead, below the source root, following no link and refusing a FIFO,
+// and only if it is the file the scan found. f is read from its current
+// offset, and the caller closes it.
+func (d *FileDeduplicationIndex) AddOpenedFile(f *os.File, filePath string, shardID, chunkID int, s3Key string) (bool, *FileLocation, error) {
+	hash, size, modTime, err := hashOpenedFile(f)
+	if err != nil {
+		return false, nil, fmt.Errorf("failed to compute hash for %s: %w", filePath, err)
+	}
+	isDuplicate, location := d.add(hash, size, modTime, filePath, shardID, chunkID, s3Key)
+	return isDuplicate, location, nil
+}
+
+// add records a file of content hash in the index, and returns whether an
+// earlier file had that content, and that file's location if so.
+func (d *FileDeduplicationIndex) add(hash string, size, modTime int64, filePath string, shardID, chunkID int,
+	s3Key string) (bool, *FileLocation) {
 	// Increment hash computation counter
 	atomic.AddInt64(&d.stats.HashComputations, 1)
 	atomic.AddInt64(&d.stats.TotalFiles, 1)
@@ -92,7 +115,7 @@ func (d *FileDeduplicationIndex) AddFile(filePath string, shardID, chunkID int, 
 		atomic.AddInt32(&existing.RefCount, 1)
 		atomic.AddInt64(&d.stats.DuplicateFiles, 1)
 		atomic.AddInt64(&d.stats.BytesSaved, size)
-		return true, existing, nil
+		return true, existing
 	}
 
 	// New unique file - add to index
@@ -110,7 +133,7 @@ func (d *FileDeduplicationIndex) AddFile(filePath string, shardID, chunkID int, 
 	d.contentHash[hash] = location
 	atomic.AddInt64(&d.stats.UniqueFiles, 1)
 
-	return false, nil, nil
+	return false, nil
 }
 
 // FindFile looks up a file by its SHA-256 hash
@@ -204,21 +227,21 @@ func (d *FileDeduplicationIndex) computeFileHash(filePath string) (string, int64
 		return "", 0, 0, fmt.Errorf("failed to open file: %w", err)
 	}
 	defer func() { _ = file.Close() }()
+	return hashOpenedFile(file)
+}
 
-	// Get file info
-	fi, err := file.Stat()
+// hashOpenedFile returns the SHA-256 hash of f's content from its current
+// offset, and its size and modification time (Unix seconds).
+func hashOpenedFile(f *os.File) (string, int64, int64, error) {
+	fi, err := f.Stat()
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("failed to stat file: %w", err)
 	}
-
-	// Compute SHA-256 hash
 	hasher := sha256.New()
-	if _, err := io.Copy(hasher, file); err != nil {
+	if _, err := io.Copy(hasher, f); err != nil {
 		return "", 0, 0, fmt.Errorf("failed to hash file: %w", err)
 	}
-
-	hash := hex.EncodeToString(hasher.Sum(nil))
-	return hash, fi.Size(), fi.ModTime().Unix(), nil
+	return hex.EncodeToString(hasher.Sum(nil)), fi.Size(), fi.ModTime().Unix(), nil
 }
 
 // ExportToManifest converts the deduplication index to manifest deduplication metadata
