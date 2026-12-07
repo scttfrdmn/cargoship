@@ -1599,9 +1599,20 @@ func (p *Pipeline) savePartialManifestPeriodically(ctx context.Context) {
 			first = nil // once
 		case <-ticker.C:
 		}
-		// An interrupt cancels a save in flight; the interrupted run saves its
-		// own snapshot afterwards, so that is not worth a warning.
-		if err := p.savePartialManifest(ctx); err != nil && ctx.Err() == nil {
+		if ctx.Err() != nil {
+			return // the interrupted run saves its own snapshot
+		}
+		// #1779: the save runs to its end on a context an interrupt doesn't
+		// cancel, bounded as the interrupt's own save is. One cancelled while
+		// its PUT was in flight is abandoned, not undone: S3 may still store
+		// the request it received, and the emulator does, after the
+		// interrupt's save, a newer snapshot. The partial manifest then
+		// recorded fewer files than the upload had stored. haltSavers waits
+		// for this save, so the interrupt's is the last one written.
+		saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), interruptSaveTimeout)
+		err := p.savePartialManifest(saveCtx)
+		cancel()
+		if err != nil {
 			// Log warning but don't fail the upload
 			fmt.Printf("Warning: Failed to save partial manifest: %v\n", err)
 		}
