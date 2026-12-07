@@ -132,6 +132,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
+  Since v0.52.0 `create upload --resume` does too, from the upload's local state
+  ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
+  resumed with its own settings, so an interrupted `upload --incremental`
+  stored the whole tree, not its change set. Without the local state (another
+  host), an upload that is a version after its dataset's first exits `2`,
+  naming `cargoship resume <upload-id>` on the host that started it: only the
+  state records the files the version changes.
 - **Budgets.** `cargoship resume` checks the upload's project budget for what is
   left to upload (`--ignore-budget` skips that). An interrupted upload records no
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
@@ -198,9 +205,10 @@ it.
 
 An upload started with `--incremental` builds on another version, and its resume
 checks that version as the upload did. Since v0.52.0 that includes
-`cargoship resume <upload-id>`, and `cargoship resume` and `upload --resume`
-check it the same way
-([#1625](https://github.com/scttfrdmn/cargoship/issues/1625)):
+`cargoship resume <upload-id>` and `create upload --resume`, and all three
+resumes check it the same way
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625),
+[#1740](https://github.com/scttfrdmn/cargoship/issues/1740)):
 
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
@@ -224,16 +232,18 @@ check it the same way
   file it was given instead, as `upload --incremental` does; a refusal then
   can't tell a rebalance from a delete, so it keeps the local state and
   deletes nothing. `cargoship resume`, which takes no file, gets a warning
-  and no check. A refusal of a version missing its data removes the local
+  and no check. A refusal of a version missing its data keeps the local
   state, and names two deletes, in order: first what the interrupted upload
   stored, since a delete of the version is refused while that upload's
   partial manifest names it; then, if a delete of the version was
   interrupted, the version.
 - **Changed before the resume.** If the version was deleted, lost objects, or
   was rewritten by `dataset prune`, the resume exits `1` without uploading
-  anything. The interrupted upload can't be completed, so its local state is
-  removed. Delete what it stored with `cargoship delete`, as the message
-  says. Then upload again with `cargoship upload --incremental`, passing the
+  anything, and keeps the local state: no refusal before the resume writes
+  anything removes it. The interrupted upload can't be completed. Delete what
+  it stored with `cargoship delete`, and its local state with
+  `cargoship resume clean <upload-id>`, as the message says. Then upload again
+  with `cargoship upload --incremental`, passing the
   dataset's current manifest as `--prev-manifest`. For a `cargoship sync`
   cycle, run the same sync again instead, and for a `cargoship ghostship run`
   agent's, let the agent run its next cycle: a cycle builds on the dataset's
@@ -241,6 +251,8 @@ check it the same way
   upload doesn't, so a restore would bring them back. A cycle's state saved
   before v0.52.0 doesn't record which command started it, so the message
   names both; one that recorded no deleted files reads as an upload's.
+  `upload --resume` refused a deleted version sooner, as a `--prev-manifest`
+  missing from the destination, and exited `2`.
 - **Changed while the resume runs.** The new version isn't recorded. What the
   upload stored is deleted, and so is its local state.
 - **Couldn't be checked.** If listing the version fails just before the
@@ -249,10 +261,11 @@ check it the same way
   kept: run the resume again.
 - **Its version number taken.** Another upload may have become the version
   this one would be, or a later one, since it started. The resume would then
-  give the dataset two versions with one number, so it exits `2`, and the
-  local state is removed. Delete what the upload stored and upload again, as
-  above. The check runs before the resume uploads anything, and again just
-  before its manifest is written. A version whose dataset can't be determined
+  give the dataset two versions with one number, so it exits `2`. Delete what
+  the upload stored and its local state, and upload again, as above. The check
+  runs before the resume uploads anything, which keeps the local state, and
+  again just before its manifest is written, which removes it. A version whose
+  dataset can't be determined
   (a legacy chain with a missing ancestor) is taken as its own dataset's, as
   numbering a new version takes it, and the resume names it in a warning. The
   versions are read with KMS, so an encrypted version holds its number whether
@@ -273,10 +286,29 @@ check it the same way
   that couldn't be read before the resume started stays a warning, so one
   broken manifest doesn't block every resume.
 
-Before v0.52.0, `cargoship resume` recorded the version chained to one that was
-gone, or numbered as another version already was, and exited 0, and
-`upload --resume` took a new snapshot of the version, so it missed a change made
-before the resume.
+- **Its version chain.** Once the checks above pass, the resume judges the
+  chain of versions the upload builds on as a restore reads it, as
+  `upload --incremental` judges its `--prev-manifest`'s. A chain a restore
+  would refuse, or one that doesn't resolve (an ancestor's manifest deleted),
+  exits `1` before the resume uploads anything, and the local state is kept:
+  fix the chain and resume again, or start a new full upload, as the message
+  says. A role that can't read the version's manifest gets a warning, and the
+  chain isn't judged.
+- **Its encryption.** The resume holds the upload's encryption, the one it
+  started with, to the version it builds on and to every version of the
+  dataset numbered at or after that one, which the upload would follow as the
+  newest, as `upload --incremental` does when it starts. A manifest under the
+  destination that can't be read counts as one of those, at the encryption
+  its HEAD shows. A plaintext upload on version 1, numbered 3 after an
+  encrypted version 2 (as v0.51.1 started one), exits `2` before the resume
+  uploads anything, and the local state is kept. Start a new upload with the
+  key, or a full one, as the message says. Before v0.52.0 only
+  `upload --resume` made this check.
+
+Before v0.52.0, `cargoship resume` and `create upload --resume` recorded the
+version chained to one that was gone, or numbered as another version already
+was, and exited 0. Neither judged the chain. `upload --resume` took a new
+snapshot of the version, so it missed a change made before the resume.
 
 ## Managing saved states
 
@@ -311,6 +343,9 @@ cargoship resume clean --older-than 7d
 
 # Remove only fully completed uploads
 cargoship resume clean --completed
+
+# Remove one upload's state, whatever its age
+cargoship resume clean 20260721-a1b2c3d4
 ```
 
 - `--older-than` — age threshold as a Go duration (`24h`, `168h`) or in days (`7d`,
@@ -319,8 +354,13 @@ cargoship resume clean --completed
   age. A completed upload removes its own state, so this finds only a state that
   couldn't be removed then; the upload marks that state completed instead.
 
-Give one of the two. Since v0.51.0, `--completed` with `--older-than` is refused
-(exit `2`); `--older-than` used to be ignored with it.
+- an upload ID — remove that upload's state alone, and its parent snapshot,
+  whatever its age (since v0.52.0). A resume refused before it writes anything
+  keeps the state, and names this once what the upload stored is deleted.
+
+Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
+refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
+with either is refused too.
 
 Since v0.52.0 both also remove an `--incremental` upload's parent snapshot
 (`<upload-id>.parent`) whose state is gone, as when the upload was killed before
