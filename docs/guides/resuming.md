@@ -42,7 +42,7 @@ ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
 Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
-upload does. It saves the partial manifest, keeps the upload's local resume state,
+upload does. It saves the partial manifest and the upload's local resume state,
 exits `130` or `143`, and names the command that continues it. A resume that
 fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
 a signal killed it mid-run, and a failure said only `resume did not complete
@@ -393,6 +393,13 @@ when it started and was last saved, and its status. An upload is complete only o
 its final manifest is written. One that stored every file but was interrupted
 before that shows `Every file stored; resume writes the final manifest`: resume it
 to write the manifest.
+
+A resumed run, whether `cargoship resume` or `upload --resume`, keeps saving the
+upload's local state as it goes, so `resume list` shows how far the latest run
+got. The state keeps the settings and start time the upload was started with,
+and a save never records less progress than the state already holds. Before
+v0.52.0 a resumed run saved no local state, so `resume list`, and the prompt's
+1% rule, showed the first run's progress however far later runs got.
 
 A run that stored every file but whose final manifest's write failed with
 nothing stored, as when S3 answers `AccessDenied`, keeps its state too since
