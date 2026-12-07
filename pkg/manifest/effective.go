@@ -491,10 +491,10 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 	respell := false
 	for d, r := range roots {
 		// same holds of two keys that differ only in case when either is a
-		// Windows writer's, and then both are (chainRootsOf). A key the same
-		// but for case and of another length (a Unicode case pair of two
-		// widths) is left as it is.
-		if d > 0 && r.ok && r.key != to && r.same(roots[0]) && len(r.key) == len(to) {
+		// Windows writer's, and then both are (chainRootsOf). They are of
+		// one byte length then (sameButCase), so the respelling below lines
+		// up byte for byte: a Unicode case pair of two widths is two roots.
+		if d > 0 && r.ok && r.key != to && r.same(roots[0]) {
 			from[d], respell = r.key, true
 		}
 	}
@@ -550,7 +550,9 @@ type ChainRoot struct {
 // `C:\data` and `c:\data`, `C:\Data` and `C:\data`, `\\server\share` and
 // `\\SERVER\share`. NTFS and SMB compare names without case, and
 // GetFullPathName keeps the case the user typed, so each spelling names one
-// directory. A POSIX writer's /data and /Data are two (rootOf.same).
+// directory. A macOS or Linux root is compared with its case, even on a
+// case-insensitive volume such as macOS's default, so spell it as the
+// version records it (rootOf.same).
 func MixedSourceRoots(chain []*Manifest) []ChainRoot {
 	// A version whose files say its root is a UNC one, or a Windows
 	// writer's, says it of every version that records the root so, but for

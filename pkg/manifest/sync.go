@@ -135,7 +135,7 @@ func relativeTo(sourcePath, entryPath string, fold bool) string {
 // under it at a segment boundary, r compared without case when fold says so.
 // e that is r is its base name.
 func underSourceRoot(r, e string, fold bool) (string, bool) {
-	same := func(a, b string) bool { return a == b || fold && strings.EqualFold(a, b) }
+	same := func(a, b string) bool { return a == b || fold && sameButCase(a, b) }
 	if same(e, r) {
 		return path.Base(e), true
 	}

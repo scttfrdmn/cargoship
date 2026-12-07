@@ -357,10 +357,16 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 // manifest.MaxNamedSkipped of them. When every kept version records that its
 // sync doesn't track deletes, the dataset promises to keep a file deleted
 // from the source, so a prune that drops one no version recorded deleted is
-// refused unless allow. A full version left those files out: sync --force, or
-// a ghostship cycle whose cached version was deleted, or whose expired
-// manifest cache entry couldn't be re-validated (before v0.52.0, every
-// expiry, every 30 days). A file a version recorded deleted while the syncs
+// refused unless allow. A full version left those files out: sync --force; a
+// sync or ghostship cycle in place of a chain of two source roots, or of a
+// version compacted from one (#1870), or of a chain with legacy chunks
+// (#1642); a ghostship cycle on a version that records a relative root
+// (#1782, #1803); or a ghostship cycle whose cached version was deleted, or
+// whose expired manifest cache entry couldn't be re-validated (before
+// v0.52.0, every expiry, every 30 days). Or the dataset forked with no full
+// version (#1019): two agents under one writer id, or two syncs that
+// overlapped, each built a version on one, and the prune keeps one fork
+// (#1826 review round 2). A file a version recorded deleted while the syncs
 // tracked deletes isn't refused (#1757 review).
 func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, fetch manifest.ChainFetcher, allow bool) error {
 	dropped, err := plan.DroppedPaths(ctx, fetch)
@@ -376,10 +382,14 @@ func droppedFiles(ctx context.Context, out io.Writer, plan *manifest.PrunePlan, 
 				"(sync, or ghostship run, without --track-deletes), so a file deleted from the source stays in the "+
 				"backup. This prune would remove the last versions that hold %d file(s) that no kept version does and "+
 				"no version recorded deleted: %s. A full version leaves out the files deleted locally. sync --force "+
-				"uploads one, and so does a ghostship cycle whose cached version was deleted, or whose manifest cache "+
-				"entry expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be "+
+				"uploads one. So do a sync or ghostship cycle in place of a chain of two source roots, or of a version "+
+				"compacted from one, or of a chain with legacy chunks; a ghostship cycle on a version that records a "+
+				"relative root; and a ghostship cycle whose cached version was deleted, or whose manifest cache entry "+
+				"expired: before v0.52.0 at every expiry, every 30 days, and since then when the entry can't be "+
 				"re-validated, because a data object or a manifest it needs is gone, the entry records no chain and the "+
-				"writer can't read its manifests, or listing the writer's uploads/ was denied. Restore them from a version "+
+				"writer can't read its manifests, or listing the writer's uploads/ was denied. A dataset that forked "+
+				"drops such files with no full version: two agents under one writer id, or two syncs that overlapped, "+
+				"each built a version on the same one, and the prune keeps only one of them. Restore them from a version "+
 				"this prune removes if they matter, or keep more versions; pass --allow-dropping-files to prune them anyway",
 				len(kept), namedList(kept))
 		}

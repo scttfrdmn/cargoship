@@ -22,7 +22,8 @@ func rootedVersion(id, prev, root string, paths ...string) *Manifest {
 // before. NTFS and SMB compare names without case, and GetFullPathName keeps
 // the case the user typed, so each spelling is one root. A deletion-only
 // version, which records no file, agrees with the versions of its root that
-// do. A POSIX root keeps its case: /data and /Data are two directories.
+// do. A macOS or Linux root is compared with its case, even on a
+// case-insensitive volume.
 func TestMixedSourceRoots_AWindowsRootsCaseNamesNoOtherRoot(t *testing.T) {
 	deletionOnly := func(id, prev, root string, deleted ...string) *Manifest {
 		return &Manifest{UploadID: id, PreviousManifestID: prev, SourcePath: root, DeletedPaths: deleted}

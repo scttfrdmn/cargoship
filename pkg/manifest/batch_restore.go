@@ -732,10 +732,10 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 // "data", says nothing of its OS, but `data\sub\y.txt` under it does (#1836).
 // Its case is folded too (pathReading.folds), as the root rule folds it, so
 // a chain merged from versions that spell the root two ways, `C:\Data` and
-// `c:\data`, restores each file at its place under the root (#1826).
+// `c:\data`, restores each file at its place under the root (#1826). A
+// prune places each file so too (restoredAt).
 func (se *SelectiveExtractor) relativeEntryPath(entryPath string) string {
-	win := se.windowsSource(entryPath)
-	return relativeTo(slashed(win, se.manifest.SourcePath), slashed(win, entryPath), se.reading.folds(entryPath))
+	return se.paths().relative(entryPath)
 }
 
 // windowsSourcePath reports whether p is an absolute Windows path: a drive
@@ -756,8 +756,13 @@ func hasDrive(p string) bool {
 // root counted, so a Windows writer's relative root's `\` paths restored
 // flat on POSIX.
 func (se *SelectiveExtractor) windowsSource(entryPath string) bool {
+	return se.paths().windowsFile(entryPath)
+}
+
+// paths is how se reads its manifest's paths (readingOf), judged once.
+func (se *SelectiveExtractor) paths() pathReading {
 	se.readingOnce.Do(func() { se.reading = readingOf(se.manifest.SourcePath, se.manifest.Files) })
-	return se.reading.windowsFile(entryPath)
+	return se.reading
 }
 
 // slashPath returns a manifest path in slash form (#1047). An archive written

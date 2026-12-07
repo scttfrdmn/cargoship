@@ -239,6 +239,17 @@ func (r pathReading) folds(entryPath string) bool {
 	return r.unc || r.windowsFile(entryPath)
 }
 
+// relative is entryPath, a path of the version, in slash form, relative to
+// the version's root when it is under it and whole otherwise: where a
+// restore of the version writes it (SelectiveExtractor.relativeEntryPath),
+// and so where a prune places it (restoredAt). A Windows writer's `\` is a
+// separator on any OS (windowsFile), and the root's case is folded when it
+// has none (folds).
+func (r pathReading) relative(entryPath string) string {
+	win := r.windowsFile(entryPath)
+	return relativeTo(slashed(win, r.root), slashed(win, entryPath), r.folds(entryPath))
+}
+
 // windowsVersion reports whether m is a Windows writer's version, whose
 // root's case names no other directory (#1826): its root is a Windows one
 // (windowsRoot) or a UNC one (uncRoot), or a stored path of it is a Windows
@@ -266,10 +277,22 @@ type rootOf struct {
 }
 
 // same reports whether r and o are one root: their keys are equal, or equal
-// but for case when either is a Windows writer's. A POSIX root keeps its
-// case: /data and /Data are two directories.
+// but for case (sameButCase) when either is a Windows writer's. A macOS or
+// Linux root is compared with its case, even on a case-insensitive volume
+// such as macOS's default, so spell it as the version records it.
 func (r rootOf) same(o rootOf) bool {
-	return r.key == o.key || (r.win || o.win) && strings.EqualFold(r.key, o.key)
+	return r.key == o.key || (r.win || o.win) && sameButCase(r.key, o.key)
+}
+
+// sameButCase reports whether a and b are one name but for case: equal
+// under strings.EqualFold and of one byte length. EqualFold folds more than
+// NTFS does: the Kelvin sign (U+212A) folds to k, but NTFS's upcase table
+// keeps the two names apart (#1826 review round 2), and the root rule
+// (underFoldedRoot) compares a root's bytes, so such roots counted as one
+// for an upload and as two for a restore. A pair of one width also lets
+// MergeChain respell a root byte for byte (mergeKeys).
+func sameButCase(a, b string) bool {
+	return len(a) == len(b) && strings.EqualFold(a, b)
 }
 
 // chainRootsOf returns the root of each version of chain, as MixedSourceRoots
@@ -288,7 +311,7 @@ func chainRootsOf(chain []*Manifest) []rootOf {
 		}
 	}
 	fold := func(keys []string, k string) bool {
-		return slices.ContainsFunc(keys, func(o string) bool { return strings.EqualFold(o, k) })
+		return slices.ContainsFunc(keys, func(o string) bool { return sameButCase(o, k) })
 	}
 	roots := make([]rootOf, len(chain))
 	for i, m := range chain {
