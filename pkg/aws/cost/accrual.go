@@ -204,7 +204,8 @@ type AccrualEntry struct {
 	RecordedClass string `json:"recorded_class,omitempty"`
 	Region        string `json:"region"`
 	// RawBytes is the data protected, the record's SizeBytes: what the volume
-	// quota counts.
+	// quota counts. 0 on a reconcile entry (AccrualReconciled), which stands
+	// for no record: its data was counted by its upload's record, or by none.
 	RawBytes int64 `json:"raw_bytes"`
 	// StoredBytes is what S3 stores for it (#1702); 0 is not measured, and
 	// the entry then accrues on RawBytes (PricedBytes).
