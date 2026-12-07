@@ -349,6 +349,20 @@ func TestRewrites_SayWhenTheReadGaveNoETag(t *testing.T) {
 		assert.Contains(t, out, "Warning: S3 gave no ETag for the manifest of "+kept+", "+pruned)
 		restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 	})
+	// #1858 review round 2: and --dvc-auto's rewrite, as they do.
+	t.Run("upload --dvc-auto", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "no-etag-dvc"
+		want := map[string]string{"dvc.yaml": "stages:\n  prepare:\n    cmd: echo prepare\n    outs:\n      - data\n",
+			"data/f0.dat": "cargoship-test 1858 dvc no etag\n"}
+		src := writeSourceTree(t, want)
+		etagStrippingProxy(t)
+		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--dvc-auto")
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "Warning: S3 gave no ETag for the manifest s3://"+e.bucket+"/"+prefix+"/uploads/")
+		assert.Contains(t, out, "so the --dvc-auto rewrite can't check that no other command")
+		assert.NotContains(t, out, "DVC annotation manifest re-upload failed", "the rewrite goes on")
+	})
 }
 
 // TestUndoIfAncestorChanged_SaysWhenItCantUndo pins the loud end of #1853's
@@ -379,7 +393,7 @@ func TestUndoIfAncestorChanged_SaysWhenItCantUndo(t *testing.T) {
 		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
 	bakKey := sent.Key + preCompactBackupSuffix
 	var warn strings.Builder
-	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original)
+	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads, &sent, original, &compacted)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "undoing the compaction failed")
 	assert.Contains(t, err.Error(), "may name objects that command deleted")

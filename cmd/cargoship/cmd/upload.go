@@ -1345,7 +1345,7 @@ Examples:
 					if kmsClient != nil {
 						mk = kmsClient
 					}
-					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest, stored); rerr != nil {
+					if rerr := rewriteFinalManifest(ctx, cmd.ErrOrStderr(), s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
@@ -2925,9 +2925,10 @@ func formatDuration(d time.Duration) string {
 // upload in between, which stores its rebalanced manifest and deletes the
 // chunks it vacated, was overwritten by a manifest that named them. When
 // another command changed it, the manifest is left as that command stored
-// it, and the error says so.
-func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, m *manifest.Manifest,
-	encryptManifest bool, stored manifest.SentObject) error {
+// it, and the error says so. warn gets the warning that the read gave no
+// ETag, which leaves the rewrite a plain one.
+func rewriteFinalManifest(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	m *manifest.Manifest, encryptManifest bool, stored manifest.SentObject) error {
 	if encryptManifest {
 		if kmsClient == nil {
 			return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
@@ -2945,6 +2946,12 @@ func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient en
 	}
 	if !ours {
 		return manifestRewrittenSince(m.UploadID, nil)
+	}
+	// #1858 review round 2: as balance and prune say, a read that gave no
+	// ETag leaves the rewrite nothing to condition on, so it is a plain one.
+	if !src.GuardsWriteOf(m, encryptManifest) {
+		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so the --dvc-auto rewrite can't "+
+			"check that no other command, such as balance, changed it since this upload stored it\n", src.Bucket, src.Key)
 	}
 	var write error
 	if encryptManifest {

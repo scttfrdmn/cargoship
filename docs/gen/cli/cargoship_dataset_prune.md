@@ -16,9 +16,19 @@ before anything is deleted.
 The compaction reads the version and the versions it builds on again, and
 stores the rewrite only if the version's manifest is still the one it read (an
 S3 conditional write). Once it is stored, it checks the versions it builds on
-again. When another command, such as balance, changed one of them meanwhile,
-the compaction isn't stored, or is undone, and its backup removed: prune then
-deletes nothing and exits 1, saying to run it again.
+again. When another command, such as balance, rewrote one of them meanwhile,
+the compaction isn't stored, or is undone, and its backup removed. When
+another command, such as a second prune, removed one, the compaction stands:
+it is then the only manifest that names what that version stored. When the
+check fails, the compaction and its backup are kept, and the error names the
+backup to store again if one was rewritten. Each way prune deletes nothing
+and exits 1, saying to run it again.
+
+Before it deletes anything, prune checks that every object the kept versions
+name is stored, with one LIST request per 1,000 objects under each upload they
+are in. When one isn't (another command deleted it while prune ran, or an
+interrupted delete did), prune deletes nothing, exits 1, and names the version
+and the objects.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the

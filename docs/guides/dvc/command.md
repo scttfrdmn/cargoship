@@ -27,7 +27,8 @@ one the upload stored. When another command changed it first, such as a
 `balance` of the upload, the upload warns `DVC annotation manifest re-upload
 failed`, and the manifest is left as that command stored it, without the stage
 names. Before, the rewrite replaced it, and named the chunks the balance had
-deleted.
+deleted. A store that gives no ETag for the manifest leaves nothing to check
+against, so the rewrite is a plain one, and the upload warns that it can't check.
 
 ## Inspecting stages
 

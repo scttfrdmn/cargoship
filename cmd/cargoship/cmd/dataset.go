@@ -62,9 +62,19 @@ before anything is deleted.
 The compaction reads the version and the versions it builds on again, and
 stores the rewrite only if the version's manifest is still the one it read (an
 S3 conditional write). Once it is stored, it checks the versions it builds on
-again. When another command, such as balance, changed one of them meanwhile,
-the compaction isn't stored, or is undone, and its backup removed: prune then
-deletes nothing and exits 1, saying to run it again.
+again. When another command, such as balance, rewrote one of them meanwhile,
+the compaction isn't stored, or is undone, and its backup removed. When
+another command, such as a second prune, removed one, the compaction stands:
+it is then the only manifest that names what that version stored. When the
+check fails, the compaction and its backup are kept, and the error names the
+backup to store again if one was rewritten. Each way prune deletes nothing
+and exits 1, saying to run it again.
+
+Before it deletes anything, prune checks that every object the kept versions
+name is stored, with one LIST request per 1,000 objects under each upload they
+are in. When one isn't (another command deleted it while prune ran, or an
+interrupted delete did), prune deletes nothing, exits 1, and names the version
+and the objects.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
@@ -264,6 +274,12 @@ records neither, so it only warns.`,
 			}
 			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, after, deletionKeys); err != nil {
 				return fmt.Errorf("%w; aborting before any delete (the compacted versions are valid)", err)
+			}
+			//    #1858 review round 2: and every object a kept version names is
+			//    stored. A balance during a compaction, with a second prune
+			//    trusting it, lost every file of the kept version.
+			if err := refuseMissingKeptObjects(ctx, s3Client, bucket, prefix, plan.Keep, after); err != nil {
+				return err
 			}
 			//    The window from these checks to the deletes below is accepted:
 			//    an upload that starts on a pruned version, or saves its first
@@ -567,10 +583,12 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		}
 		return fmt.Errorf("write compacted manifest: %w", err)
 	}
-	// Verify: the rewrite must re-read and be self-contained.
+	// Verify: the rewrite must re-read and be self-contained. #1858 review
+	// round 2: a re-read that fails leaves the versions it merges unchecked,
+	// and it returned without a word of the backup.
 	check, err := manifest.DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
-		return fmt.Errorf("re-read compacted manifest: %w", err)
+		return compactionUnchecked(uploadID, bucket, bakKey, fmt.Errorf("re-read compacted manifest: %w", err))
 	}
 	if check.PreviousManifestID != "" {
 		return fmt.Errorf("compacted manifest %s is still chained after rewrite", uploadID)
@@ -578,7 +596,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if check.DatasetID != datasetID {
 		return fmt.Errorf("compacted manifest %s records dataset %q after rewrite, want %q", uploadID, check.DatasetID, datasetID)
 	}
-	return undoIfAncestorChanged(ctx, warn, s3Client, bucket, prefix, bakKey, uploadID, chain[1:], reads, &sent, original)
+	return undoIfAncestorChanged(ctx, warn, s3Client, bucket, prefix, bakKey, uploadID, chain[1:], reads, &sent, original, check)
 }
 
 // compactionChanged is the error of a compaction of upload id whose manifest
@@ -595,15 +613,28 @@ func compactionChanged(id string, cause error) error {
 // that the compacted manifest, sent, is stored at bucket and prefix (#1853).
 // The write could only be conditional on id's own manifest: a balance of an
 // ancestor in between deleted the chunks it vacated, which the compacted
-// manifest names. When one changed, or can't be checked, the compaction is
-// undone: original, id's manifest as read, is stored again, on condition that
-// the compacted one is still there, and its backup at bakKey is removed. The
-// error then says to run prune again. Once the compacted manifest is stored,
-// a balance that lists the manifests sees it, and keeps the chunks it names.
+// manifest names. Once the compacted manifest is stored, a balance that
+// lists the manifests sees it, and keeps the chunks it names. What it finds
+// decides (#1858 review round 2):
+//
+//   - An ancestor another command rewrote: the compaction is undone.
+//     original, id's manifest as read, is stored again, on condition that the
+//     compacted one is still there, and its backup at bakKey is removed.
+//   - An ancestor another command removed, as a second prune does once it
+//     finds the compaction: the compaction stands. It is the only manifest
+//     that names what that version stored, and undoing it chained the
+//     version to one that was gone. The error says whether every object
+//     compacted, the manifest stored, names is stored.
+//   - A check that failed, or both of the above: the compaction and its
+//     backup are kept, and the error names the backup (compactionUnchecked).
+//     Nothing is undone on evidence that tells nothing.
+//
+// Each way, the error says to run prune again, and prune deletes nothing.
 func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, bakKey, id string,
-	ancestors []*manifest.Manifest, reads map[string]manifest.ManifestSource, sent *manifest.SentObject, original []byte) error {
-	var changed string
-	var why error
+	ancestors []*manifest.Manifest, reads map[string]manifest.ManifestSource, sent *manifest.SentObject, original []byte,
+	compacted *manifest.Manifest) error {
+	var rewritten, removed string
+	var why, unknown error
 	for _, a := range ancestors {
 		src := reads[a.UploadID]
 		if src.ETag == "" {
@@ -611,17 +642,28 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		}
 		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(src.Key)})
 		switch {
+		case manifest.IsNotFound(err):
+			if removed == "" {
+				removed = a.UploadID
+			}
 		case err != nil:
-			why = fmt.Errorf("check s3://%s/%s again: %w", bucket, src.Key, err)
+			unknown = errors.Join(unknown, fmt.Errorf("check s3://%s/%s again: %w", bucket, src.Key, err))
 		case aws.ToString(head.ETag) != src.ETag:
-			why = fmt.Errorf("s3://%s/%s is not the object read", bucket, src.Key)
-		default:
-			continue
+			if rewritten == "" {
+				rewritten, why = a.UploadID, fmt.Errorf("s3://%s/%s is not the object read", bucket, src.Key)
+			}
 		}
-		changed = a.UploadID
-		break
 	}
-	if changed == "" {
+	switch {
+	case unknown != nil:
+		return compactionUnchecked(id, bucket, bakKey, unknown)
+	case rewritten != "" && removed != "":
+		return compactionUnchecked(id, bucket, bakKey, fmt.Errorf("version %s was rewritten, and version %s removed, "+
+			"while prune compacted it, so neither the compaction nor the chain it replaced is known to name only stored "+
+			"objects", rewritten, removed))
+	case removed != "":
+		return compactionStands(ctx, s3Client, bucket, prefix, id, removed, compacted)
+	case rewritten == "":
 		return nil
 	}
 	undoErr := func() error {
@@ -642,14 +684,167 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		return fmt.Errorf("upload %s is compacted, but version %s, which the compaction merged, changed meanwhile "+
 			"(another command, such as balance, rewrote its manifest; %v), so the compacted manifest may name objects "+
 			"that command deleted, and undoing the compaction failed: %w. Nothing is deleted. Store the manifest "+
-			"backed up at s3://%s/%s as the upload's manifest again, then run prune again", id, changed, why, undoErr,
+			"backed up at s3://%s/%s as the upload's manifest again, then run prune again", id, rewritten, why, undoErr,
 			bucket, bakKey)
 	}
 	removeCompactionBackup(ctx, warn, s3Client, bucket, bakKey)
 	return fmt.Errorf("the manifest of version %s, which compacting upload %s merges, changed while prune compacted "+
-		"it (another command, such as balance, rewrote it), so the compaction is undone: upload %s builds on its "+
-		"versions as before, and nothing is deleted; run prune again to plan against the versions as they are now: %w",
-		changed, id, id, why)
+		"it (another command, such as balance, stored another manifest of it), so the compaction is undone: upload %s "+
+		"builds on its versions as before, and nothing is deleted; run prune again to plan against the versions as "+
+		"they are now: %w", rewritten, id, id, why)
+}
+
+// compactionStands is the error of a compaction of upload id that stands
+// because version removed, which it merged, was removed meanwhile (#1858
+// review round 2): it is the only manifest that names the objects that
+// version stored. It says whether every object compacted names is stored:
+// the command that removed the version may have deleted some.
+func compactionStands(ctx context.Context, s3Client *s3.Client, bucket, prefix, id, removed string,
+	compacted *manifest.Manifest) error {
+	state := "every object it names is stored"
+	missing, err := keptObjectsMissing(ctx, s3Client, bucket, prefix, []*manifest.Manifest{compacted}, []*manifest.Manifest{compacted})
+	switch {
+	case err != nil:
+		state = fmt.Sprintf("whether every object it names is stored can't be told (%v)", err)
+	case len(missing) > 0:
+		state = missing[0].String(bucket) + ", which the command that removed that version may have deleted, so a " +
+			"restore of upload " + id + " can't bring those files back"
+	}
+	return fmt.Errorf("the manifest of version %s, which compacting upload %s merges, was removed while prune "+
+		"compacted it (another command, such as another prune, removed it), so the compaction stands: it is the only "+
+		"manifest that names what that version stored, and %s; nothing is deleted, and prune run again plans "+
+		"against the versions as they are now", removed, id, state)
+}
+
+// compactionUnchecked is the error of a compaction of upload id whose
+// versions couldn't be checked again once it was stored, cause saying why
+// (#1858 review round 2). Whether another command changed one meanwhile
+// can't be told, so the compaction and its backup at bakKey are kept: one
+// that did leaves a compacted manifest that may name objects it deleted, and
+// the backup is the version as it was before.
+func compactionUnchecked(id, bucket, bakKey string, cause error) error {
+	return fmt.Errorf("upload %s is compacted, but whether another command, such as balance, changed a version it "+
+		"merges meanwhile can't be told, so the compaction and its backup s3://%s/%s are kept, and nothing is deleted. "+
+		"If one was rewritten while prune ran, store that backup as the upload's manifest again. Then run prune "+
+		"again: it deletes nothing while a kept version names an object that isn't stored: %w", id, bucket, bakKey, cause)
+}
+
+// refuseMissingKeptObjects returns the refusal of a prune whose kept
+// versions, keep, as manifests lists them now, name a data object that isn't
+// stored (keptObjectsMissing), or one that couldn't check, and nil when every
+// one is stored (#1858 review round 2).
+func refuseMissingKeptObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keep, manifests []*manifest.Manifest) error {
+	missing, err := keptObjectsMissing(ctx, client, bucket, prefix, keep, manifests)
+	if err != nil {
+		return fmt.Errorf("refusing to delete anything: whether every object the kept versions name is stored can't be "+
+			"told, so nothing was deleted (the compacted versions are valid): %w", err)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, m := range missing {
+		_, _ = fmt.Fprintf(&b, "\n  - %s.", m.String(bucket))
+	}
+	return fmt.Errorf("refusing to delete anything: %d kept version(s) name data objects that aren't stored, so nothing "+
+		"was deleted (the compacted versions are valid):%s\nAnother command deleted them while prune ran, such as a "+
+		"balance of a version a compaction merged, or an interrupted delete. Run prune again once that command is done; "+
+		"while one stays missing, a restore of that version can't bring those files back, and prune deletes nothing",
+		len(missing), b.String())
+}
+
+// maxMissingNamed is how many of a version's missing objects an error names.
+const maxMissingNamed = 5
+
+// keptMissing is a version, by its upload ID, that names data objects that
+// aren't stored, and their keys.
+type keptMissing struct {
+	id   string
+	keys []string
+}
+
+// String says which objects of m's version aren't stored in bucket, the
+// first maxMissingNamed of them.
+func (m keptMissing) String(bucket string) string {
+	named := make([]string, 0, min(len(m.keys), maxMissingNamed))
+	for _, k := range m.keys[:min(len(m.keys), maxMissingNamed)] {
+		named = append(named, "s3://"+bucket+"/"+k)
+	}
+	more := ""
+	if len(m.keys) > maxMissingNamed {
+		more = fmt.Sprintf(" and %d more", len(m.keys)-maxMissingNamed)
+	}
+	return fmt.Sprintf("version %s names %d data object(s) that aren't stored: %s%s", m.id, len(m.keys),
+		strings.Join(named, ", "), more)
+}
+
+// keptObjectsMissing returns each of keep, the versions a prune keeps, read as
+// manifests lists them now and resolved through them, whose effective view
+// names a data object that isn't stored under bucket, at its key or at any
+// other key a restore reads it from (#1858 review round 2). The objects are
+// found as delete finds them (existingObjects): one LIST of each upload root
+// they are under, a request per 1,000 objects.
+//
+// A balance of a version a compaction merges, between its backup and its
+// write, deletes chunks the compacted manifest names. A second prune that
+// ran then trusted the compaction, and removed the versions the undo of it
+// would chain the kept version to again: every file was lost. Nothing is
+// deleted while a kept version names an object that isn't stored.
+func keptObjectsMissing(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, keep, manifests []*manifest.Manifest) ([]keptMissing, error) {
+	fetch := inMemoryFetch(manifests)
+	type named struct {
+		id, key string
+		alts    []string
+	}
+	var objects []named
+	var keys []string
+	priors := map[string][]string{} // each alternate, so one outside an upload root is found in its chunks' root
+	for _, k := range keep {
+		m, err := fetch(ctx, k.UploadID)
+		if err != nil {
+			return nil, fmt.Errorf("read kept version %s: %w", k.UploadID, err)
+		}
+		eff, err := manifest.ResolveEffective(ctx, m, fetch)
+		if err != nil {
+			return nil, fmt.Errorf("resolve the effective view of kept version %s: %w", k.UploadID, err)
+		}
+		at := manifest.NewObjectKeys(eff, eff.Prefix)
+		for _, key := range manifest.OwnObjectKeys(eff, eff.Prefix) {
+			o := named{id: k.UploadID, key: key, alts: at.Alternates(key)}
+			objects = append(objects, o)
+			keys = append(keys, key)
+			for _, alt := range o.alts {
+				keys = append(keys, alt)
+				priors[alt] = nil
+			}
+		}
+	}
+	found, _, err := existingObjects(ctx, client, bucket, prefix, keys, priors)
+	if err != nil {
+		return nil, err
+	}
+	var missing []keptMissing
+	at := map[string]int{}
+	for _, o := range objects {
+		stored := false
+		for _, k := range append([]string{o.key}, o.alts...) {
+			_, ok := found[k]
+			stored = stored || ok
+		}
+		if stored {
+			continue
+		}
+		i, ok := at[o.id]
+		if !ok {
+			i = len(missing)
+			at[o.id] = i
+			missing = append(missing, keptMissing{id: o.id})
+		}
+		if !slices.Contains(missing[i].keys, o.key) {
+			missing[i].keys = append(missing[i].keys, o.key)
+		}
+	}
+	return missing, nil
 }
 
 // removeCompactionBackup removes the backup at bakKey of a compaction that

@@ -152,13 +152,27 @@ datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-
 Since v0.52.0, the compaction reads the version and the versions it builds on
 again, and stores the self-contained manifest only if the version's manifest is
 still the one it read (`If-Match` on the ETag it read). Once that is stored, it
-checks the versions it builds on again. When another command changed one of
+checks the versions it builds on again. When another command rewrote one of
 them meanwhile, such as a `balance` that stored its rebalanced manifest and
 deleted the chunks it vacated, the compaction isn't stored, or is undone, and
-its `.pre-compact.bak` is removed. Prune then deletes nothing and exits `1`,
-saying to run it again. Before, it stored a manifest that named the chunks the
-balance had deleted, so the version's files no longer restored, and it said the
-version was compacted.
+its `.pre-compact.bak` is removed. When another command removed one, such as a
+second `prune` that found the compaction and pruned the version it built on,
+the compaction stands: it is then the only manifest that names what that version
+stored, and the error says whether every object it names is still stored. When
+the check fails (S3 refuses it, or the compacted manifest can't be read back),
+the compaction and its `.pre-compact.bak` are both kept, and the error names the
+backup to store as the version's manifest again if a version was rewritten
+meanwhile. Each way prune deletes nothing and exits `1`, saying to run it again.
+Before, it stored a manifest that named the chunks the balance had deleted, so
+the version's files no longer restored, and it said the version was compacted.
+
+Before it deletes anything, prune checks that every object the kept versions
+name is stored. It lists the objects of each upload a kept version names an
+object in, one LIST request per 1,000 objects there, as `delete` lists what it
+deletes. When one isn't stored (another command deleted it while prune ran, or
+an interrupted `delete` did), prune deletes nothing, exits `1`, and names the
+version and the objects. Without it, a `balance` during a compaction and a
+second `prune` that trusted the compaction lost every file of the kept version.
 A kept range that starts at a full version compacts nothing, so it prunes
 whatever mode the older versions were stored in.
 
@@ -257,8 +271,8 @@ other run's new chunks, which were left in place, billed, with nothing naming
 them, and neither run said so. An S3-compatible store that doesn't implement
 conditional writes gets a plain write, as before. Since v0.52.0, a manifest read with no
 ETag, which a store or proxy may drop, leaves nothing to condition the write on,
-so it is a plain one, and `balance` and `dataset prune` print a warning that
-says so.
+so it is a plain one, and `balance`, `dataset prune` and `upload --dvc-auto`
+print a warning that says so.
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that
