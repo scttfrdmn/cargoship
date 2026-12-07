@@ -19,12 +19,12 @@ context but S3 policy/ACL/BPA/ownership apply to the whole bucket).
 
 Give several URLs and access-check reports on each in turn, once each: a URL
 given twice is checked once, with a warning. With --format json and several
-URLs it writes one JSON array of the reports, in the order given; a bucket it
-can't reach has no report there, and its error is logged on stderr. With one
-URL it writes the one JSON object. Every URL is parsed before any bucket is
-checked. --bucket, --prefix and --kms-key-id apply to each URL: a --prefix
-gives a URL with no prefix its own, and a flag that disagrees with a URL is a
-usage error.
+URLs, even one URL twice, it writes one JSON array of the reports, in the order
+given; a bucket it can't reach has no report there, and its error is logged on
+stderr. With one URL it writes the one JSON object. Every URL is parsed before
+any bucket is checked. --bucket, --prefix and --kms-key-id apply to each URL: a
+--prefix gives a URL with no prefix its own, and a flag that disagrees with a
+URL is a usage error.
 
 Examples:
   # Report on a bucket/prefix

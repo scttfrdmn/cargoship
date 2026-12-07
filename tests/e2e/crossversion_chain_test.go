@@ -39,8 +39,10 @@ func TestCrossVersionChain_OldRootPlusNewDeltaRestores(t *testing.T) {
 	newBody := strings.Repeat("cargoship-test: added by the current build on top of a v0.16.1 root\n", 6<<20/68)
 	writeFile(t, filepath.Join(newSrc, "added.txt"), newBody)
 	prev := filepath.Join(dir, "objects", filepath.FromSlash(fm.ManifestKey))
+	// #1713: newSrc isn't the directory the fixture was uploaded from, which
+	// the upload refuses without --allow-mixed-roots (see the restore below).
 	out := runCargoship(t, "upload", newSrc, fmt.Sprintf("s3://%s/%s", bucket, fm.Prefix),
-		"--incremental", "--prev-manifest", prev, "--region", "us-east-1")
+		"--incremental", "--prev-manifest", prev, "--allow-mixed-roots", "--region", "us-east-1")
 	deltaID := extractUploadID(t, out)
 	if deltaID == fm.UploadID {
 		t.Fatalf("the delta reused the root's upload ID %s", deltaID)

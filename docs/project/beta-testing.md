@@ -80,9 +80,10 @@ cache** and diffs against that. Two things to watch:
   reporting `none` every cycle is re-uploading everything — usually because it can't read
   S3 and the `cargoship-state` volume is missing from the compose file, so the cache is
   recreated empty on each restart.
-- **One full cycle a month is expected** of a writer on the cache. The cache is trusted for 30 days, because it
-  cannot detect that objects it vouches for were deleted or lifecycled. Expiry forces a
-  full re-establish on purpose.
+- **A listing a month is expected** of a writer on the cache. The cache is trusted for 30 days, because it
+  cannot detect that objects it vouches for were deleted or lifecycled. At expiry the cycle
+  lists what the entry names and refreshes it when all of it is still stored. It uploads a
+  full version only when something is missing, and the heartbeat warning says what.
 
 If you suspect the cache is wrong, stop the agent and delete `manifest-cache/` from the
 `cargoship-state` volume; the next cycle is a full sync that rebuilds it. (`ghostship run`

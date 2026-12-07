@@ -292,6 +292,10 @@ version instead.
 					var legacy *legacyChunksError
 					if errors.As(err, &legacy) {
 						_, _ = fmt.Fprintf(os.Stderr, "⚠️  %v\n", legacy)
+						// #1642: the full version continues the chain's dataset, as
+						// a --force version does (#1454), and is guarded as one is
+						// against what it leaves out of it (#1639).
+						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
 					} else if !quiet {
 						fmt.Println("📝 No previous manifest found - performing full sync")
 					}
@@ -391,6 +395,9 @@ version instead.
 				err = guard.CheckFull(absPath, localFiles, replacedDataset)
 			}
 			if err != nil {
+				return err
+			}
+			if err := refuseEmptyForce(force, absPath, localFiles, replaced, replacedDataset); err != nil {
 				return err
 			}
 
@@ -1084,7 +1091,7 @@ func (p *syncParent) unnamedData(m *manifest.Manifest) []string {
 // built on is recorded (checkRewrites), so a later loss is seen.
 func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *parentDataLostError) cachedParentCheck {
 	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed) {
-		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed), rewritten: true}
+		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed, cacheBuildsOn), rewritten: true}
 	}
 	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
 }
@@ -1219,17 +1226,27 @@ func (e *parentDataLostError) cacheWarning() string {
 }
 
 // rewrittenWarning is the heartbeat warning of a cycle that builds on a
-// version rewritten since its writer cached it (#1751). unnamed, sorted and
-// not empty, are the data objects stored under the version's own root that
-// the cache doesn't name (syncParent.unnamedData).
-func (e *parentDataLostError) rewrittenWarning(unnamed []string) string {
-	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, was rewritten since this "+
-		"writer cached it, as `cargoship balance --execute` rewrites one: %d of the %d data objects the cache names "+
+// version rewritten since its writer cached it (#1751), named by its role:
+// cacheBuildsOn or datasetReadsFrom. unnamed, sorted and not empty, are the
+// data objects stored under the version's own root that the cache doesn't
+// name (syncParent.unnamedData).
+func (e *parentDataLostError) rewrittenWarning(unnamed []string, role string) string {
+	return fmt.Sprintf("upload %s, %s, was rewritten since this writer cached it, as `cargoship balance --execute` "+
+		"rewrites one: %d of the %d data objects the cache names "+
 		"under its uploads/%s/ are gone (%s among them), and %d it doesn't name are stored there (%s among them). "+
 		"This writer can't read the stored manifest, so it can't check the version's data; it builds on the version "+
-		"as stored, which is what a restore reads", e.uploadID, len(e.lost), e.named, e.uploadID, e.lost[0],
+		"as stored, which is what a restore reads", e.uploadID, role, len(e.lost), e.named, e.uploadID, e.lost[0],
 		len(unnamed), unnamed[0])
 }
+
+// The roles rewrittenWarning names a rewritten version by: the version the
+// cycle builds on (lostCachedParent), and one the dataset it builds on reads
+// files from, found when the writer re-validated its expired entry (#1757
+// round 2, checkRewrites).
+const (
+	cacheBuildsOn    = "the version this source's manifest cache builds on"
+	datasetReadsFrom = "a version the dataset this source's manifest cache builds on reads files from"
+)
 
 // what says what is missing.
 func (e *parentDataLostError) what() string {
@@ -1603,9 +1620,14 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
-			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix}
+			return nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
 		}
 	}
+	return mergedDataset(chain), nil
+}
+
+// mergedDataset merges chain, newest first, into the dataset it describes.
+func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 	merged := manifest.MergeChain(chain)
 	// #1455: a chain written before #521 records no dataset ID; it is its
 	// root's upload ID (manifest.DatasetIDOf). NextVersion derived it by
@@ -1616,21 +1638,58 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	if merged.DatasetID == "" && len(chain) > 1 {
 		merged.DatasetID = chain[len(chain)-1].UploadID
 	}
-	return merged, nil
+	return merged
 }
 
-// legacyChunksError means a version in the chain stored its chunks at keys a
-// restore can't reach (manifest.HasUnreachableLegacyChunks, #1012). Extending
-// that chain would leave every unchanged file in the new version pointing at
-// them, so the sync uploads a full version instead. It wraps
-// errNoPreviousManifest for that reason.
+// refuseEmptyForce refuses a full version of root whose scan, local, is
+// empty, in place of a dataset that holds files (#1642): the one a --force
+// sync asks for, and, since #1757 round 2, the one a sync of a chain with
+// pre-#1012 "//" chunks gets (legacyChunksError). A full version of no files
+// has no changes, so nothing was recorded: the dataset's newest version
+// still held every file, and the sync reported it unchanged. replaced is
+// the version the full version replaces as HEAD, nil when there is none,
+// and dataset the dataset as of replaced, nil when it couldn't be resolved.
+// --allow-empty-source --track-deletes without --force records the files
+// deleted, except on a legacy chain, which a sync doesn't build on.
+func refuseEmptyForce(force bool, root string, local []manifest.FileInfo, replaced, dataset *manifest.Manifest) error {
+	if dataset == nil {
+		dataset = replaced
+	}
+	if replaced == nil || len(local) > 0 || len(dataset.Files) == 0 {
+		return nil
+	}
+	refusal := fmt.Sprintf("refusing to upload a full version of %s in place of upload %s: the source holds no files, and "+
+		"a full version of none records nothing, so the dataset would still hold every file it holds now", root,
+		replaced.UploadID)
+	if force {
+		return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
+			"--track-deletes", refusal)
+	}
+	return fmt.Errorf("%s. The dataset's chain has chunks at the \"//\" keys cargoship wrote before #1012, which a sync "+
+		"doesn't build on, so a sync can't record the files deleted either. Check that the source is mounted. If the "+
+		"files are really gone and the backup shouldn't hold them, delete the dataset's versions with `cargoship delete`",
+		refusal)
+}
+
+// legacyChunksError means a version in the chain stored its chunks at the
+// "//" keys cargoship wrote before #1012 (manifest.HasUnreachableLegacyChunks).
+// A restore reads them there since #1113, but a sync doesn't extend that
+// chain, which would leave every unchanged file in the new version pointing
+// at them: it uploads a full version instead, which stores every file at the
+// keys cargoship writes now. It wraps errNoPreviousManifest for that reason.
 type legacyChunksError struct {
 	uploadID, prefix string
+	// chain is the chain, newest first, and dataset the dataset it
+	// describes, which the full version continues and is guarded against
+	// (#1642).
+	chain   []*manifest.Manifest
+	dataset *manifest.Manifest
 }
 
 func (e *legacyChunksError) Error() string {
-	return fmt.Sprintf("previous version %s was written under the prefix %q, so its chunks sit at \"//\" keys a restore "+
-		"can't reach (#1012); uploading a full version so this one restores", e.uploadID, e.prefix)
+	return fmt.Sprintf("previous version %s was written under the prefix %q, before #1012, so its chunks sit at \"//\" "+
+		"keys; a restore reads them there (#1113), but a sync doesn't build on them, so this uploads a full version, "+
+		"which stores every file at the keys cargoship writes now", e.uploadID, e.prefix)
 }
 
 func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }

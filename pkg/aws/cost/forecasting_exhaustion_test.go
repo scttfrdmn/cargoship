@@ -52,7 +52,7 @@ func sawtoothDays() []float64 {
 // days 7 and 30 only; on day 90, 2σ = 14.8 puts the budget under day 89's
 // forecast spend. (With the old h²/Σxᵢ² term σ(90) was 4.2995, and k = 2 fit.)
 func TestPredictBudgetExhaustion_ProbabilityOfRunningOut(t *testing.T) {
-	fe := NewForecastEngine(reporterWithDays(t, sawtoothDays(), false))
+	fe := engineWithDays(t, sawtoothDays(), false)
 	f, err := fe.GenerateForecast("p1364", ForecastModelLinear, 90)
 	require.NoError(t, err)
 	intervals := map[int]*ConfidenceInterval{7: f.Confidence7Days, 30: f.Confidence30Days, 90: f.Confidence90Days}
@@ -136,7 +136,7 @@ func TestPredictBudgetExhaustion_NoSpread(t *testing.T) {
 		{"$10.10 a day, outlasts the horizon", flat(10.1), 2000, -1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			x, err := NewForecastEngine(reporterWithDays(t, tc.costs, false)).PredictBudgetExhaustion("p1364", tc.remaining, 0)
+			x, err := engineWithDays(t, tc.costs, false).PredictBudgetExhaustion("p1364", tc.remaining, 0)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantDays, x.DaysUntilExhaustion)
 			assert.InDelta(t, tc.want, x.ExhaustionProbability, 1e-9)
@@ -172,7 +172,7 @@ func TestExhaustionProbability_ByDay(t *testing.T) {
 			costs[i] += 40
 		}
 	}
-	f, err := NewForecastEngine(reporterWithDays(t, costs, false)).GenerateForecast("p1364", ForecastModelLinear, 90)
+	f, err := engineWithDays(t, costs, false).GenerateForecast("p1364", ForecastModelLinear, 90)
 	require.NoError(t, err)
 	const meets = 30
 	remaining := f.DailyForecasts[meets] - f.BaseCost
@@ -215,7 +215,7 @@ func TestExhaustionProbability_ByDay(t *testing.T) {
 	}
 }
 
-// reporterWithDaysAt is reporterWithDays for a history that ends at now: one
+// reporterWithDaysAt returns a reporter holding a history that ends at now: one
 // record a calendar day for each cost, the last at now.
 func reporterWithDaysAt(t *testing.T, now time.Time, costs []float64) *CostReporter {
 	t.Helper()
@@ -305,7 +305,7 @@ func TestPredictBudgetExhaustion_CalendarDays(t *testing.T) {
 // 0.125 + 19.845 = 19.97 and σ(90)² = 0.125 + 167.445 = 167.57. The old formula
 // gave σ(1)² = 0.1·(1.25 + 1/14): σ = 0.364 rather than 0.5.
 func TestLinearForecast_PredictionInterval(t *testing.T) {
-	f, err := NewForecastEngine(reporterWithDays(t, []float64{2, 1, 2, 1}, false)).GenerateForecast("p1364", ForecastModelLinear, 90)
+	f, err := engineWithDays(t, []float64{2, 1, 2, 1}, false).GenerateForecast("p1364", ForecastModelLinear, 90)
 	require.NoError(t, err)
 	require.Equal(t, 4, f.HistoricalDays)
 	require.InDelta(t, 6.0, f.BaseCost, 1e-9)

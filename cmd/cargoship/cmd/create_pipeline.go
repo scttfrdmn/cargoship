@@ -136,6 +136,13 @@ func createPipelinePreRunE(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: --resume and --upload-id resume one upload, so they take exactly one SOURCE_DIR (got %d)",
 			ErrUsage, len(args))
 	}
+	// #1648: --upload-id and --skip-existing are read only when the upload
+	// resumes, so without --resume the run was a new upload under a new ID.
+	if resuming, _ := cmd.Flags().GetBool("resume"); !resuming {
+		if err := flagsApplyOnly(cmd, "with --resume", "upload-id", "skip-existing"); err != nil {
+			return err
+		}
+	}
 	// #1624 review: an ID that can't name a resume state (#921) failed with
 	// exit 1 once the bucket had been reached.
 	if id, _ := cmd.Flags().GetString("upload-id"); id != "" {

@@ -738,6 +738,13 @@ func (s *ScannerStage) processBatch(ctx context.Context, files []chunking.File, 
 	uniqueFiles := files
 	if s.pipeline != nil && s.pipeline.dedupEnabled {
 		uniqueFiles = s.filterDuplicates(ctx, files)
+		// #1627: a batch of duplicates alone leaves nothing to chunk, and
+		// chunking nothing is an error ("no files to chunk"), which failed the
+		// upload. filterDuplicates has recorded each of its files, as a
+		// duplicate of a file an earlier batch holds.
+		if len(uniqueFiles) == 0 {
+			return nil
+		}
 	}
 
 	var chunks []chunking.Chunk

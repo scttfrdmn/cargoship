@@ -165,7 +165,7 @@ docker run --rm \
   ghcr.io/scttfrdmn/cargoship:latest upload /data s3://my-bucket/archives/
 ```
 
-Pin a release tag instead of `latest` for repeatable runs. Two things to know:
+Pin a release tag instead of `latest` for repeatable runs. Three things to know:
 
 - **The files must be readable by uid 65532**, or the upload fails on the first file
   it can't open. If they aren't, run the container as yourself with
@@ -176,6 +176,14 @@ Pin a release tag instead of `latest` for repeatable runs. Two things to know:
   `/home/cargoship/.aws:ro`, not `/root/.aws`. A credentials file is usually mode
   `0600` and owned by you, so uid 65532 can't read it; give the container a copy it
   can read, or use the environment variables above.
+- **Give a stopped upload a minute to save.** On `SIGTERM` an upload saves its
+  resume state before it exits, which can take up to 60 seconds: a save of the
+  partial manifest in flight at the signal finishes first, then the upload saves
+  its own, each bounded at 30 seconds. `docker stop` kills the container after 10
+  seconds, and Kubernetes after 30. An upload killed before it saves is resumed
+  from its last checkpoint, as after `kill -9`, so it uploads some files again.
+  Allow at least 60 seconds: `docker stop --time 60`, `stop_grace_period: 60s` in
+  a compose file, or `terminationGracePeriodSeconds: 60`.
 
 For unattended backup agents built on this image, use `cargoship ghostship init`,
 which writes a ready-made compose file; see the [fleet tutorial](/enterprise/fleet-tutorial).
