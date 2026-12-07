@@ -7,21 +7,20 @@ import (
 	"time"
 )
 
-// HTTPTransportConfig configures HTTP/2 and TCP settings for S3 uploads
+// HTTPTransportConfig configures HTTP/2 and TCP settings for S3 uploads.
+// Every field is applied by BuildTransport or its dialer. #1821 removed
+// MaxConcurrentStreams, InitialWindowSize, MaxFrameSize, ReadBufferSize and
+// WriteBufferSize, which nothing applied: Transport.Protocols has no HTTP/2
+// stream or window settings, and no socket's buffers were set.
 type HTTPTransportConfig struct {
 	// HTTP/2 Settings
-	EnableHTTP2          bool
-	MaxConcurrentStreams int
-	InitialWindowSize    int
-	MaxFrameSize         int
+	EnableHTTP2 bool
 
 	// TCP Settings
 	MaxIdleConnsPerHost int
 	MaxConnsPerHost     int
 	IdleConnTimeout     time.Duration
 	TCPKeepAlive        time.Duration
-	ReadBufferSize      int
-	WriteBufferSize     int
 
 	// TLS Settings
 	TLSHandshakeTimeout time.Duration
@@ -45,18 +44,13 @@ type HTTPTransportConfig struct {
 func DefaultHTTPTransportConfig() *HTTPTransportConfig {
 	return &HTTPTransportConfig{
 		// HTTP/2 Settings
-		EnableHTTP2:          true,
-		MaxConcurrentStreams: 250,
-		InitialWindowSize:    4 * 1024 * 1024, // 4MB
-		MaxFrameSize:         256 * 1024,      // 256KB
+		EnableHTTP2: true,
 
 		// TCP Settings
 		MaxIdleConnsPerHost: 100,
 		MaxConnsPerHost:     100,
 		IdleConnTimeout:     300 * time.Second,
 		TCPKeepAlive:        30 * time.Second,
-		ReadBufferSize:      4 * 1024 * 1024, // 4MB
-		WriteBufferSize:     4 * 1024 * 1024, // 4MB
 
 		// TLS Settings
 		TLSHandshakeTimeout: 10 * time.Second,
@@ -72,26 +66,16 @@ func DefaultHTTPTransportConfig() *HTTPTransportConfig {
 // AggressiveHTTPTransportConfig returns high-performance settings for maximum throughput
 func AggressiveHTTPTransportConfig() *HTTPTransportConfig {
 	cfg := DefaultHTTPTransportConfig()
-	cfg.MaxConcurrentStreams = 500
-	cfg.InitialWindowSize = 8 * 1024 * 1024 // 8MB
-	cfg.MaxFrameSize = 1024 * 1024          // 1MB
 	cfg.MaxIdleConnsPerHost = 200
 	cfg.MaxConnsPerHost = 200
-	cfg.ReadBufferSize = 8 * 1024 * 1024  // 8MB
-	cfg.WriteBufferSize = 8 * 1024 * 1024 // 8MB
 	return cfg
 }
 
 // ConservativeHTTPTransportConfig returns resource-constrained settings
 func ConservativeHTTPTransportConfig() *HTTPTransportConfig {
 	cfg := DefaultHTTPTransportConfig()
-	cfg.MaxConcurrentStreams = 100
-	cfg.InitialWindowSize = 1 * 1024 * 1024 // 1MB
-	cfg.MaxFrameSize = 64 * 1024            // 64KB
 	cfg.MaxIdleConnsPerHost = 50
 	cfg.MaxConnsPerHost = 50
-	cfg.ReadBufferSize = 1 * 1024 * 1024  // 1MB
-	cfg.WriteBufferSize = 1 * 1024 * 1024 // 1MB
 	return cfg
 }
 
@@ -148,9 +132,10 @@ func (c *HTTPTransportConfig) BuildTransport() *http.Transport {
 		// Apply custom HTTP/2 settings
 		transport.TLSClientConfig.NextProtos = []string{"h2", "http/1.1"}
 
-		// MaxConcurrentStreams, InitialWindowSize and MaxFrameSize are not
-		// settable through Transport.Protocols; tuning those still requires
-		// constructing an http2.Transport directly, which this code does not do.
+		// HTTP/2's stream limit and window and frame sizes are not settable
+		// through Transport.Protocols, so the config has no fields for them
+		// (#1821): tuning them requires an http2.Transport, which this code
+		// doesn't construct.
 	}
 
 	return transport
