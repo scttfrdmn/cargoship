@@ -367,9 +367,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// the manifest records) is the one it was read from (#1209).
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
-		// #1853: only where nothing is stored, so it can't replace a manifest
-		// another command stored since.
-		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.CreateOnly()) })
+		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}
