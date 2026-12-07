@@ -435,7 +435,11 @@ them:
   mode, so a dataset's mode changes only at a full version, but for two
   exceptions that pack an incremental of a direct dataset into chunks: a file
   over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
-  direct mode can't use. Before, each sync decided afresh, so a dataset that
+  direct mode can't use. The sync that packs a direct dataset's incremental
+  into chunks for `--encrypt-manifest` warns, on stderr even under `--quiet`,
+  that the dataset mixes the two from that version, and that `dataset prune`
+  refuses it from then on ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)).
+  Before, each sync decided afresh, so a dataset that
   started small (direct versions) and later grew past the thresholds (chunked
   versions), or the reverse, mixed the two. `prune` compacts the oldest
   version it keeps with the versions it builds on, back to its full version,
@@ -806,9 +810,21 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   true` refuses the sync.
 - `--encrypt-manifest` (needs `--kms-key-id`) also envelope-encrypts each manifest and
   packs every file into chunks. The next sync decrypts the previous manifest to compute
-  its delta, so the caller needs `kms:Decrypt` on the key.
+  its delta, so the caller needs `kms:Decrypt` on the key. `dataset prune` refuses a
+  dataset that holds a version with an encrypted manifest, whatever it would keep.
+  Since v0.52.0 the sync that gives a dataset whose versions have plaintext manifests
+  an encrypted one warns of it on stderr, even under `--quiet`, a sync that records
+  only deletions and a `--force` full version too
+  ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)).
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
-  the next version under weaker encryption. `--force` starts a new full version instead.
+  the next version under weaker encryption. `--force` writes a full version instead. It
+  continues the dataset ([#1454](https://github.com/scttfrdmn/cargoship/issues/1454)),
+  so while the dataset holds a version with an encrypted manifest, `dataset prune` still
+  refuses it. Since v0.52.0 a `--force` full version with a plaintext manifest warns of
+  that on stderr, naming those versions in the order to `cargoship delete` them (the
+  furthest down the chain first, so none builds on one before it). It names at most 20,
+  with the count of the rest: once those are deleted, `cargoship dataset prune` names one
+  of the rest each time it refuses.
   A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)); its watch path's
   `drop_encryption: true` starts a new dataset instead.

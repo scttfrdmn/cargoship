@@ -95,9 +95,14 @@ from the dataset's. `dataset prune` can't compact a mixed chain: prune with a
 and prune to it. `--encrypt-manifest`, which direct mode can't use, also packs
 an incremental of a direct dataset into chunks, and the command warns of it, but
 no full version helps there: `dataset prune` refuses a dataset that holds any
-version with an encrypted manifest, whatever it would keep. These warnings print
-on stderr, even under `--quiet`. A `ghostship run` cycle logs the
-`encrypt_manifest` one at WARN and puts it in its heartbeat. Before v0.52.0,
+version with an encrypted manifest, whatever it would keep. Since v0.52.0 a
+version that gives a dataset whose versions have plaintext manifests an
+encrypted one in any other way warns of that too: an incremental of a chunked
+dataset, a `sync` that records only deletions, and a `sync --force` full
+version, which stays in the dataset
+([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)). These warnings
+print on stderr, even under `--quiet`. A `ghostship run` cycle logs the
+`encrypt_manifest` ones at WARN and puts them in its heartbeat. Before v0.52.0,
 each version chose afresh from the whole tree, and a dataset whose tree crossed
 a threshold mixed the two modes, which `dataset prune` refuses.
 
