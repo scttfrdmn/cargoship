@@ -49,10 +49,11 @@ func (s ManifestSource) String() string {
 var ErrManifestDowngrade = errors.New("refusing a possible downgrade to a plaintext manifest")
 
 // ErrEncryptedManifest marks the failure to read an upload's encrypted
-// manifest object (--encrypt-manifest), one that exists but couldn't be
-// downloaded or opened, as without kms:Decrypt on its key (#1937). Its
-// dataset, version and parent are recorded only inside it, so a caller that
-// can't open it can't tell which dataset it belongs to.
+// manifest object (--encrypt-manifest) for want of kms:Decrypt on its key:
+// S3 denied its GET, as it does an SSE-KMS object, or KMS denied the Decrypt
+// of its data key (#1937). Its dataset, version and parent are recorded only
+// inside it, so a caller that can't open it can't tell which dataset it
+// belongs to. Any other failure to read one isn't marked (#1937 review).
 var ErrEncryptedManifest = errors.New("encrypted manifest")
 
 // encryptedManifestError is a failure to read an encrypted manifest object:

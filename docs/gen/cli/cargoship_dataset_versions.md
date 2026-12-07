@@ -13,8 +13,12 @@ so without kms:Decrypt on the key of an encrypted one this command can't tell
 which dataset it belongs to. It lists such a version, as "encrypted,
 unreadable", only when its dataset is known without it: the dataset's first
 version, whose upload ID is the dataset ID, or one a version it read builds
-on. Its version, type, files, size and time are then unknown. A warning on
-stderr names each of the others under the prefix.
+on. Its version, type, files, size and time are then unknown, and a warning
+on stderr names it with its error. Another warning names each of the others
+under the prefix. An encrypted manifest that can't be read for any other
+reason (a throttle, a KMS error, or one that fails its binding to its upload,
+as a manifest copied from another upload does) isn't listed: the warning for
+unreadable manifests names it with its error.
 
 ```
 cargoship dataset versions S3_URL --dataset-id ID [flags]

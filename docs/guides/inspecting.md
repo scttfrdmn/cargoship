@@ -141,9 +141,15 @@ can't tell which dataset it belongs to. It lists such a version, as
 `encrypted, unreadable` (`"readable": false`), only when its dataset is known
 without it: the dataset's first version, whose upload ID is the dataset ID, or
 one that a version it read builds on. Its version, type, files, size and time
-are then unknown, shown as `—` (zero in `--json`). A warning on stderr names
-each of the other encrypted manifests under the prefix that it couldn't
-decrypt, since any of them could be a version of the dataset.
+are then unknown, shown as `—` (zero or empty in `--json`), and a warning on
+stderr names it with its error. Another warning names each of the other
+encrypted manifests under the prefix that it couldn't decrypt, since any of
+them could be a version of the dataset. Only a denial counts: S3 denying the
+manifest's GET, or KMS denying the Decrypt of its data key. An encrypted
+manifest that can't be read for any other reason (a throttle, a KMS error, or
+an `InvalidCiphertextException` from its binding to its upload, which a
+manifest copied from another upload fails) isn't listed, and the warning for
+manifests that couldn't be read names it with its error.
 
 `list` and `info` on an incremental version's upload show the whole dataset as of
 that version, as `restore` and `download` do (since v0.51.0; they used to show

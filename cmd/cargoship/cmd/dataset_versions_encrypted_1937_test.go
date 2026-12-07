@@ -55,8 +55,8 @@ func TestDatasetVersionsOf(t *testing.T) {
 
 	for _, v := range versions {
 		if !v.Readable {
-			assert.Equal(t, datasetVersion{UploadID: v.UploadID, ManifestEncrypted: true}, v,
-				"nothing else is known of %s", v.UploadID)
+			assert.Equal(t, datasetVersion{UploadID: v.UploadID, ManifestEncrypted: true, err: denied}, v,
+				"nothing else is known of %s but why", v.UploadID)
 		}
 	}
 }

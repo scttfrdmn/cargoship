@@ -1141,6 +1141,8 @@ type datasetVersion struct {
 	// decrypt, and its version, type, files, size and time aren't known.
 	ManifestEncrypted bool `json:"manifest_encrypted"`
 	Readable          bool `json:"readable"`
+
+	err error // why it couldn't be read, when it couldn't (#1937 review)
 }
 
 // datasetVersionsOf returns the versions of datasetID among all, the
@@ -1152,7 +1154,10 @@ type datasetVersion struct {
 // An encrypted manifest names its dataset only inside, so one this caller
 // can't decrypt is listed only where its dataset is known without it: when
 // its upload ID is datasetID, the dataset's first version, or a version that
-// was read names it as the one it builds on.
+// was read names it as the one it builds on. Can't decrypt means for want of
+// kms:Decrypt (manifest.ErrEncryptedManifest): a manifest that couldn't be
+// read any other way, as one substituted from another upload, is in other,
+// for #1428's warning, which names its error (#1937 review).
 func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Manifest,
 	unreadable []unreadableManifest) (versions []datasetVersion, encrypted, other []unreadableManifest) {
 	fetch := inMemoryFetch(all)
@@ -1179,7 +1184,7 @@ func datasetVersionsOf(ctx context.Context, datasetID string, all []*manifest.Ma
 		case !errors.Is(u.Err, manifest.ErrEncryptedManifest):
 			other = append(other, u)
 		case u.UploadID == datasetID || parents[u.UploadID]:
-			versions = append(versions, datasetVersion{UploadID: u.UploadID, ManifestEncrypted: true})
+			versions = append(versions, datasetVersion{UploadID: u.UploadID, ManifestEncrypted: true, err: u.Err})
 		default:
 			encrypted = append(encrypted, u)
 		}
@@ -1227,8 +1232,12 @@ so without kms:Decrypt on the key of an encrypted one this command can't tell
 which dataset it belongs to. It lists such a version, as "encrypted,
 unreadable", only when its dataset is known without it: the dataset's first
 version, whose upload ID is the dataset ID, or one a version it read builds
-on. Its version, type, files, size and time are then unknown. A warning on
-stderr names each of the others under the prefix.`,
+on. Its version, type, files, size and time are then unknown, and a warning
+on stderr names it with its error. Another warning names each of the others
+under the prefix. An encrypted manifest that can't be read for any other
+reason (a throttle, a KMS error, or one that fails its binding to its upload,
+as a manifest copied from another upload does) isn't listed: the warning for
+unreadable manifests names it with its error.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
@@ -1256,6 +1265,13 @@ stderr names each of the others under the prefix.`,
 			}
 			if len(encrypted) > 0 {
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), encryptedUnreadableWarning(encrypted))
+			}
+			// #1937 review: what it couldn't read of a version it lists.
+			for _, v := range versions {
+				if !v.Readable {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  WARNING: version %s is listed as encrypted, unreadable: %v\n",
+						v.UploadID, v.err)
+				}
 			}
 			if len(versions) == 0 {
 				return fmt.Errorf("no dataset %q found under s3://%s/%s", datasetID, bucket, prefix)
