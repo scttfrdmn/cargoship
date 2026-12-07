@@ -28,12 +28,14 @@ rewritten. Each way prune deletes nothing and exits 1, saying to run it again.
 The compaction is stored at the version's normalized key, with its backup
 beside it, and a manifest of the version that a release before v0.44.0 stored
 under the prefix given with a trailing slash is removed, as balance removes
-it. Once its check finds the compaction good, it records that on the
-backup. Until then the prune that made it may still undo the compaction, and
-when the check or the undo fails the backup may be the version as it was. So
-a version whose backup doesn't record its check builds on the backup's
-versions too: another prune keeps them, warns on stderr with the backup and
-its LastModified, and exits 1 once it is done. A backup a release before
+it. A manifest another command, such as balance, stores over the compaction
+meanwhile is kept, and so is the backup, and prune exits 1. Once its check
+finds the compaction good, it records that on the backup. Until then the
+prune that made it may still undo the compaction, and when the check or the
+undo fails the backup may be the version as it was. So a version whose
+backup doesn't record its check builds on the backup's versions too: another
+prune keeps them, warns on stderr with the backup and its LastModified, and
+exits 1 once it is done. A backup a release before
 v0.52.0 made records nothing. Prune reads the HEAD of the backup at each of
 the two keys a self-contained kept version's manifest may have, and its GET
 only when it records no check. A version another prune compacted meanwhile

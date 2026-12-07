@@ -228,15 +228,20 @@ func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) 
 					Key: aws.String(prefix + "//uploads/" + pruned + "/" + manifest.ManifestFileNameGZ), Body: bytes.NewReader(data)})
 				require.NoError(t, err)
 			}}
+			// The emulator keeps both keys' bodies in one file, so the legacy
+			// manifest's removal deletes the compaction there too, and it is
+			// stored again, on condition that it is still the object there
+			// (#1858 review round 6). That write comes before the undo's.
+			restore := &raceStep{match: afterStep(race, isManifestWrite(kept)), run: func(*http.Request) {}}
 			// The balance's write lands just before the undo's, once the undo
 			// has found the compaction still stored.
-			undo := &raceStep{match: afterStep(race, isManifestWrite(kept)), run: func(*http.Request) {
+			undo := &raceStep{match: afterStep(restore, isManifestWrite(kept)), run: func(*http.Request) {
 				if tc.balanceFirst {
 					let()
 					<-balanced
 				}
 			}}
-			raceProxy(t, race, undo)
+			raceProxy(t, race, restore, undo)
 
 			out, err := e.pruneKeeping(t, prefix, dataset, 1)
 			let()
@@ -247,6 +252,7 @@ func TestPrune_TheUndoOfALegacyCompactionAndABalanceOfItSerialize(t *testing.T) 
 			default:
 				t.Fatalf("the balance of the compaction didn't reach its write: %v\n%s", balanceErr, balanceOut)
 			}
+			require.True(t, restore.fired.Load(), "the prune stored its compaction again:\n%s", out)
 			require.True(t, undo.fired.Load(), "the prune wrote its undo:\n%s", out)
 			require.Error(t, err, out)
 			assert.Equal(t, ExitError, ExitCode(err), "%v", err)

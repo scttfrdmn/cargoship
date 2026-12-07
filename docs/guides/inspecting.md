@@ -188,9 +188,17 @@ The compaction is stored at `<prefix>/uploads/<id>/`, with its
 at the legacy `<prefix>//uploads/<id>/`, for a prefix given with a trailing
 slash, has its manifest there removed once the compaction is stored, as
 `balance --execute` removes it, so the version keeps one manifest. Both
-commands store a version's manifest at the normalized key, so of a prune and
-a balance of one version, the one whose write lands second fails, and stores
-nothing. Before v0.52.0 the legacy original stayed, with the backup beside it.
+commands store a version's manifest at the normalized key, on condition that
+the manifest there is still the one they read, so of a prune and a balance
+that read the same manifest of one version, the one whose write lands second
+fails, and stores nothing. A balance may also read the compaction itself and
+store its manifest over it while prune removes the legacy original. Prune
+stores the compaction again when that removal took it too, as on a store
+that keeps both keys in one file, but only while the compaction is still
+there, so the balance's manifest stands. Prune then deletes nothing, keeps
+the `.pre-compact.bak`, and exits `1`, and the error says not to store the
+backup over the balance's manifest. Before v0.52.0 the legacy original
+stayed, with the backup beside it.
 Readers read the compacted manifest, which they look for first, and prune reads
 a backup beside either key.
 

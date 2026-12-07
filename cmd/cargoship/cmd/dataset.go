@@ -75,12 +75,14 @@ rewritten. Each way prune deletes nothing and exits 1, saying to run it again.
 The compaction is stored at the version's normalized key, with its backup
 beside it, and a manifest of the version that a release before v0.44.0 stored
 under the prefix given with a trailing slash is removed, as balance removes
-it. Once its check finds the compaction good, it records that on the
-backup. Until then the prune that made it may still undo the compaction, and
-when the check or the undo fails the backup may be the version as it was. So
-a version whose backup doesn't record its check builds on the backup's
-versions too: another prune keeps them, warns on stderr with the backup and
-its LastModified, and exits 1 once it is done. A backup a release before
+it. A manifest another command, such as balance, stores over the compaction
+meanwhile is kept, and so is the backup, and prune exits 1. Once its check
+finds the compaction good, it records that on the backup. Until then the
+prune that made it may still undo the compaction, and when the check or the
+undo fails the backup may be the version as it was. So a version whose
+backup doesn't record its check builds on the backup's versions too: another
+prune keeps them, warns on stderr with the backup and its LastModified, and
+exits 1 once it is done. A backup a release before
 v0.52.0 made records nothing. Prune reads the HEAD of the backup at each of
 the two keys a self-contained kept version's manifest may have, and its GET
 only when it records no check. A version another prune compacted meanwhile
@@ -695,14 +697,31 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// #1858 review round 5: and the version's manifest a release before
 	// #1012 stored at the legacy key goes, as balance removes it (#1171), so
 	// the version has one manifest. RemoveLegacyManifests stores the
-	// compaction again on a store that keeps both keys' bodies in one file,
-	// where deleting the legacy key deletes it too. Until it is gone the
-	// compaction isn't checked, so a failure keeps the backup pending.
+	// compaction again when the normalized key doesn't read back as it: on a
+	// store that keeps both keys' bodies in one file, where deleting the
+	// legacy key deletes it too, and on any store once another command has
+	// stored a manifest there. Until it is gone the compaction isn't checked,
+	// so a failure keeps the backup pending.
+	// #1858 review round 6: so the restore is on condition that the
+	// compaction is still the object there. A balance that read the
+	// compaction stored its manifest between RemoveLegacyManifests' HEAD and
+	// its read-back, and a plain restore wrote the compaction over it: the
+	// balance's new chunks were named by nothing, and the compaction named
+	// the chunks the balance deleted. Now the balance's manifest stands, and
+	// the compaction is unchecked; the error doesn't say to store the backup
+	// over that manifest, which names what the balance stored.
 	if origKey != current {
+		stored := manifest.ManifestSource{Bucket: sent.Bucket, Key: sent.Key, ETag: sent.ETag}
 		if _, err := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, prefix, uploadID, current,
-			func(ctx context.Context) error { return merged.UploadToS3(ctx, s3Client, true) }); err != nil {
-			return false, compactionUnchecked(uploadID, bucket, bakKey, fmt.Errorf("remove the manifest of %s a release "+
-				"before v0.44.0 stored at s3://%s/%s: %w", uploadID, bucket, origKey, err))
+			func(ctx context.Context) error {
+				return merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(stored))
+			}); err != nil {
+			cause := fmt.Errorf("remove the manifest of %s a release before v0.44.0 stored at s3://%s/%s: %w",
+				uploadID, bucket, origKey, err)
+			if errors.Is(err, manifest.ErrManifestChanged) {
+				return false, compactionOverwritten(uploadID, bucket, current, bakKey, cause)
+			}
+			return false, compactionUnchecked(uploadID, bucket, bakKey, cause)
 		}
 	}
 	// Verify: the rewrite must re-read and be self-contained. #1858 review
@@ -913,6 +932,24 @@ func compactionStands(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 		"compacted it (another command, such as another prune, removed it), so the compaction stands: it is the only "+
 		"manifest that names what that version stored, and %s; nothing is deleted, and prune run again plans "+
 		"against the versions as they are now", removed, id, state)
+}
+
+// compactionOverwritten is the error of a compaction of upload id stored at
+// key that another command, such as balance, stored a manifest over while
+// prune removed the version's legacy manifest (#1858 review round 6), cause
+// saying how. That manifest is kept, so the error doesn't say to store the
+// backup at bakKey again, as compactionUnchecked's does: the command may
+// have deleted objects the backup names. The versions the compaction merges
+// are unchecked, so the backup is kept, as compactionUnchecked keeps it.
+func compactionOverwritten(id, bucket, key, bakKey string, cause error) error {
+	return fmt.Errorf("upload %s is compacted, but another command, such as balance, stored a manifest of it at "+
+		"s3://%s/%s while prune removed the copy a release before v0.44.0 stored, so that command's manifest is kept, "+
+		"not the compaction. Don't store the backup s3://%s/%s over it: the command may have deleted objects the "+
+		"backup names. Whether a version the compaction merges changed meanwhile can't be told, so the backup is "+
+		"kept, and nothing is deleted. Check the version with `cargoship verify s3://%s/%s --deep`, then copy the "+
+		"backup elsewhere and delete it, and run prune again: until then a prune keeps the versions the backup "+
+		"builds on, and none deletes anything while a kept version names an object that isn't stored: %w",
+		id, bucket, key, bucket, bakKey, bucket, strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
 }
 
 // compactionUnchecked is the error of a compaction of upload id whose
