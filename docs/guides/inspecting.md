@@ -146,8 +146,10 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b
   --keep-last 5 --dry-run
 ```
 
-`prune` refuses datasets that mix direct and chunked versions, and datasets with
-encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+`prune` refuses to compact a chain that mixes direct and chunked versions, and
+datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+A kept range that starts at a full version compacts nothing, so it prunes
+whatever mode the older versions were stored in.
 
 `verify` checks a pruned dataset like any other. The version prune rewrote
 self-contained holds the chunks of every version it merged, each with the chunk

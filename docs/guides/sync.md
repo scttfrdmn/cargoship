@@ -292,10 +292,16 @@ them:
 - **Mixed chains.** Each sync decides between [direct upload](/intro/how-it-works#small-uploads-direct-mode)
   and chunks from the size of the whole source tree. A dataset that starts small
   (direct versions) and later grows past the thresholds (chunked versions), or the
-  reverse, mixes the two, and then `prune` refuses it. The data stays fully
-  restorable. A version that only records deletions stores neither, so it
-  doesn't make a chain mixed. Before v0.51.0 it counted as direct, and `prune`
-  refused every chunked dataset that had one.
+  reverse, mixes the two. `prune` compacts the oldest version it keeps with the
+  versions it builds on, back to its full version, and refuses when those mix
+  the two. Since v0.52.0 that chain is all it checks
+  ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
+  that starts at a full version compacts nothing, so `prune` deletes the older
+  versions whatever their mode, and the refusal names the `--keep-last` that
+  keeps the chain's full version. Before, it refused a dataset that had ever
+  mixed, for good. The data stays fully restorable. A version that only records
+  deletions stores neither, so it doesn't make a chain mixed. Before v0.51.0 it
+  counted as direct, and `prune` refused every chunked dataset that had one.
 - **Encrypted manifests** (`--encrypt-manifest`).
 
 **Do not** apply an age-based S3
