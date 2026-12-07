@@ -652,7 +652,7 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			// shard estimate) is tiered from its access time before that read,
 			// which the read can have updated.
 			rel := scanRelPath(rootPath, path)
-			if recorded, ok := s.config.TierSelector.RecordedAccessTime(rel); ok {
+			if recorded, ok := s.config.TierSelector.RecordedAccessTime(rel, mtime); ok {
 				atime = recorded
 			} else if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
 				atime = prior

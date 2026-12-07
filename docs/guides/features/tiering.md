@@ -78,9 +78,10 @@ scanned but didn't store from the access time that run tiered it by, which its
 local resume state records, not from its access time now. So a read of the
 source between the two runs (the interrupted run's own, Spotlight's indexer, a
 backup tool or an antivirus scan) no longer sends cold files to STANDARD
-([#1825](https://github.com/scttfrdmn/cargoship/issues/1825)). A file new since
-the interrupted run is tiered from its access time now, and so is every file
-of a resume state saved before v0.52.0, which records none.
+([#1825](https://github.com/scttfrdmn/cargoship/issues/1825)). A file modified
+since the interrupted run started was written, a real access, so it is tiered
+from its access time now. So is a file new since the interrupted run, and every
+file of a resume state saved before v0.52.0, which records none.
 Before v0.51.0 the shard estimate's read could send its samples to STANDARD
 whatever their age, wherever that read updated the access time
 ([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)), and a resume

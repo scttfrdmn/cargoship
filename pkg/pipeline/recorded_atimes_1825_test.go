@@ -25,43 +25,54 @@ func TestScanTiersByRecordedAccessTimes(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(root, "sub"), 0o700))
 	now := time.Now()
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
-	write := func(rel string, atime time.Time) {
+	write := func(rel string, atime, mtime time.Time) {
 		t.Helper()
 		p := filepath.Join(root, filepath.FromSlash(rel))
 		require.NoError(t, os.WriteFile(p, []byte("cargoship-test recorded atime "+rel), 0o600))
-		require.NoError(t, os.Chtimes(p, atime, ago(400*24*time.Hour)))
+		require.NoError(t, os.Chtimes(p, atime, mtime))
 	}
+	// The first run started an hour ago.
+	since := ago(time.Hour)
 	// Refreshed since the first run, which tiered them by these.
-	write("sub/archive.bin", now)
-	write("cold.csv", now)
+	write("sub/archive.bin", now, ago(400*24*time.Hour))
+	write("cold.csv", now, ago(400*24*time.Hour))
 	// New since the first run: tiered by its own access time.
-	write("new.log", ago(45*24*time.Hour))
+	write("new.log", ago(45*24*time.Hour), ago(400*24*time.Hour))
+	// #1835 review: written since the first run started, a real access, so
+	// tiered by its own access time whatever the first run recorded.
+	write("edited.dat", now, now)
 	recorded := map[string]int64{
 		"sub/archive.bin": ago(400 * 24 * time.Hour).Unix(),
 		"cold.csv":        ago(120 * 24 * time.Hour).Unix(),
+		"edited.dat":      ago(400 * 24 * time.Hour).Unix(),
 	}
 
 	for _, tc := range []struct {
 		name     string
 		recorded map[string]int64
+		since    time.Time
 		prior    AccessTimes
 		want     map[string]types.StorageClass
 	}{
-		{"recorded", recorded, nil, map[string]types.StorageClass{
+		{"recorded", recorded, since, nil, map[string]types.StorageClass{
 			"archive.bin": types.StorageClassDeepArchive, "cold.csv": types.StorageClassGlacier,
-			"new.log": types.StorageClassStandardIa}},
-		{"recorded before the estimate's", recorded,
+			"new.log": types.StorageClassStandardIa, "edited.dat": types.StorageClassStandard}},
+		{"recorded before the estimate's", recorded, since,
 			AccessTimes{filepath.Join(root, "cold.csv"): now, filepath.Join(root, "new.log"): ago(400 * 24 * time.Hour)},
 			map[string]types.StorageClass{
 				"archive.bin": types.StorageClassDeepArchive, "cold.csv": types.StorageClassGlacier,
-				"new.log": types.StorageClassDeepArchive}},
-		{"none recorded", nil, nil, map[string]types.StorageClass{
+				"new.log": types.StorageClassDeepArchive, "edited.dat": types.StorageClassStandard}},
+		{"none recorded", nil, since, nil, map[string]types.StorageClass{
 			"archive.bin": types.StorageClassStandard, "cold.csv": types.StorageClassStandard,
-			"new.log": types.StorageClassStandardIa}},
+			"new.log": types.StorageClassStandardIa, "edited.dat": types.StorageClassStandard}},
+		{"recorded, with no start to judge a write by", recorded, time.Time{}, nil, map[string]types.StorageClass{
+			"archive.bin": types.StorageClassStandard, "cold.csv": types.StorageClassStandard,
+			"new.log": types.StorageClassStandardIa, "edited.dat": types.StorageClassStandard}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sel := NewStorageTierSelector(true, types.StorageClassStandard)
 			sel.RecordedAccessTimes = RecordedAccessTimesFrom(tc.recorded)
+			sel.RecordedSince = tc.since
 			sel.PriorAccessTimes = tc.prior
 			assert.Equal(t, tc.want, scanTiers(t, root, sel))
 		})
@@ -69,18 +80,28 @@ func TestScanTiersByRecordedAccessTimes(t *testing.T) {
 }
 
 // TestRecordedAccessTime covers the lookup the scan makes for every file.
+// #1835 review: the record applies to a file not modified after the first run
+// started (RecordedSince), and to none when that isn't known.
 func TestRecordedAccessTime(t *testing.T) {
 	at := time.Unix(1_700_000_000, 0)
-	sel := &StorageTierSelector{RecordedAccessTimes: AccessTimes{"d/a.txt": at}}
-	got, ok := sel.RecordedAccessTime("d/a.txt")
+	since := time.Unix(1_800_000_000, 0)
+	before, after := since.Add(-time.Second), since.Add(time.Second)
+	sel := &StorageTierSelector{RecordedAccessTimes: AccessTimes{"d/a.txt": at}, RecordedSince: since}
+	got, ok := sel.RecordedAccessTime("d/a.txt", before)
 	assert.True(t, ok)
 	assert.True(t, got.Equal(at))
-	_, ok = sel.RecordedAccessTime("d/b.txt")
+	_, ok = sel.RecordedAccessTime("d/a.txt", since)
+	assert.True(t, ok, "modified as the first run started, not after")
+	_, ok = sel.RecordedAccessTime("d/a.txt", after)
+	assert.False(t, ok, "a file written since the first run started")
+	_, ok = sel.RecordedAccessTime("d/b.txt", before)
 	assert.False(t, ok, "a file the first run didn't scan")
-	_, ok = (&StorageTierSelector{}).RecordedAccessTime("d/a.txt")
+	_, ok = (&StorageTierSelector{RecordedAccessTimes: AccessTimes{"d/a.txt": at}}).RecordedAccessTime("d/a.txt", before)
+	assert.False(t, ok, "no first run's start to judge a write by")
+	_, ok = (&StorageTierSelector{}).RecordedAccessTime("d/a.txt", before)
 	assert.False(t, ok, "a selector with no record")
 	var none *StorageTierSelector
-	_, ok = none.RecordedAccessTime("d/a.txt")
+	_, ok = none.RecordedAccessTime("d/a.txt", before)
 	assert.False(t, ok, "no selector, no recorded access times")
 }
 

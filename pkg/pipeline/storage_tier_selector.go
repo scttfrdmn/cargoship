@@ -59,13 +59,21 @@ type StorageTierSelector struct {
 	// its own stat: a read between the runs can have refreshed it. A file new
 	// since the first run is tiered by its own. Nil means none.
 	RecordedAccessTimes AccessTimes
+
+	// RecordedSince is when the first run of the upload a resume continues
+	// started (resume.UploadState.StartTime). #1835 review: a file modified
+	// after it was written since, which is a real access, so its recorded
+	// time doesn't apply, and it is tiered by its own stat, a warmer tier if
+	// anything. With RecordedSince unset, none applies.
+	RecordedSince time.Time
 }
 
 // RecordedAccessTime returns the access time RecordedAccessTimes records for
 // the file at rel, its slash-separated path relative to the source, and
-// whether it records one. s may be nil.
-func (s *StorageTierSelector) RecordedAccessTime(rel string) (time.Time, bool) {
-	if s == nil || len(s.RecordedAccessTimes) == 0 {
+// whether it records one that applies: the file's modification time, mtime,
+// isn't after RecordedSince (#1835 review). s may be nil.
+func (s *StorageTierSelector) RecordedAccessTime(rel string, mtime time.Time) (time.Time, bool) {
+	if s == nil || len(s.RecordedAccessTimes) == 0 || s.RecordedSince.IsZero() || mtime.After(s.RecordedSince) {
 		return time.Time{}, false
 	}
 	t, ok := s.RecordedAccessTimes[rel]
