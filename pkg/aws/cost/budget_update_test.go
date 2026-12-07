@@ -30,7 +30,7 @@ func TestUpdateBudget_Partial(t *testing.T) {
 
 	b, err = mgr.UpdateProjectBudget("p1", BudgetLimitsUpdate{MaxBudget: ptr(10), VolumeAlertThreshold: ptr(0.5)})
 	require.NoError(t, err)
-	assert.Equal(t, config.ProjectBudget{ProjectID: "p1", MaxBudget: 10, MaxVolumeGB: 50, BudgetPeriod: monthlyPeriod(),
+	assert.Equal(t, config.ProjectBudget{ProjectID: "p1", MaxBudget: 10, MaxVolumeGB: 50, BudgetPeriod: withCostLimit(monthlyPeriod(), 10),
 		AlertThreshold: DefaultCostAlertThreshold, VolumeAlertThreshold: 0.5}, b)
 
 	_, err = mgr.UpdateProjectBudget("p1", BudgetLimitsUpdate{AlertThreshold: ptr(2)})

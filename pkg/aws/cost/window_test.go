@@ -128,7 +128,12 @@ func TestParseWindowSpec(t *testing.T) {
 		{"fixed", "2028-02-29", "2028-03-01", &WindowSpec{Type: WindowFixed, First: day(2028, 2, 29), Last: day(2028, 3, 1)}, ""},
 		{"fixed", "2029-02-29", "2029-03-01", nil, `--start "2029-02-29" is not a date`},
 		{"fixed", "2026-07-01", "", nil, "--period fixed needs both"},
-		{"fixed", "2026-07-02", "2026-07-01", nil, "--start 2026-07-02 must be before --end 2026-07-01"},
+		{"fixed", "2026-07-02", "2026-07-01", nil, "--start 2026-07-02 is after --end 2026-07-01"},
+		// #1857 review nit 2: --end is counted, so one day is a window.
+		{"fixed", "2027-06-30", "2027-06-30", &WindowSpec{Type: WindowFixed, First: day(2027, 6, 30), Last: day(2027, 6, 30)}, ""},
+		// Nit 6: a library caller's blank period is named.
+		{" ", "", "", nil, `--period " " is empty; use monthly, quarterly`},
+		{" ", "2026-07-01", "2026-07-02", nil, `--period " " is empty`},
 		{"lifetime", "", "2026-07-01", nil, "--start and --end apply only to --period fixed, not --period lifetime"},
 		{"", "2026-07-01", "", nil, "pass --period fixed with them"},
 		{"custom", "2026-07-01", "2027-06-30", nil, "--period custom is how a fixed window is stored"},
@@ -150,9 +155,11 @@ func TestParseWindowSpec(t *testing.T) {
 }
 
 // TestWindowSpec_StoredPeriod pins the stored shape (the compat lane reads
-// it as old binaries keep it): max_budget and alert_threshold 0, a fixed
-// window as custom with its days at 00:00 UTC, which WindowOf reads back as
-// the same days, and lifetime as no period.
+// it as old binaries keep it): alert_threshold 0, max_budget 0 until
+// UpdateProjectBudget writes the cost limit there
+// (TestUpdateProjectBudget_PeriodCarriesTheCostLimit), a fixed window as
+// custom with its days at 00:00 UTC, which WindowOf reads back as the same
+// days, and lifetime as no period.
 func TestWindowSpec_StoredPeriod(t *testing.T) {
 	for _, tc := range []struct {
 		spec WindowSpec
@@ -195,6 +202,30 @@ func TestWindowSpec_ReplacingKeepsTheGrant(t *testing.T) {
 	assert.Equal(t, &config.BudgetPeriod{Type: config.BudgetPeriodQuarterly, GrantName: "NSF-123", AlertThreshold: 0.9}, got)
 	assert.Nil(t, WindowSpec{Type: WindowLifetime}.replacing(old))
 	assert.Equal(t, monthlyPeriod(), WindowSpec{Type: WindowMonthly}.replacing(nil))
+}
+
+// TestWindowSpec_Drops is #1857's review nit 3: replacing a stored period
+// with lifetime, which is no period, drops its grant name and alert
+// threshold, which status reads, and Drops names them; any other window
+// keeps both (replacing), and a period with neither drops nothing.
+func TestWindowSpec_Drops(t *testing.T) {
+	grant := &config.BudgetPeriod{Type: config.BudgetPeriodGrant, GrantName: "NSF-123", AlertThreshold: 0.9}
+	lifetime := WindowSpec{Type: WindowLifetime}
+	assert.Equal(t, []string{`grant_name "NSF-123"`, "alert_threshold 0.9"}, lifetime.Drops(grant))
+	assert.Equal(t, []string{"alert_threshold 0.000001"}, lifetime.Drops(&config.BudgetPeriod{Type: config.BudgetPeriodMonthly, AlertThreshold: 0.000001}))
+	assert.Nil(t, lifetime.Drops(monthlyPeriod()), "a period with neither")
+	assert.Nil(t, lifetime.Drops(nil), "no period")
+	assert.Nil(t, WindowSpec{Type: WindowQuarterly}.Drops(grant), "another window keeps both")
+}
+
+// TestWindowOf_OneDay: a stored one-day fixed window is that day (#1857
+// review nit 2).
+func TestWindowOf_OneDay(t *testing.T) {
+	d := day(2027, 6, 30)
+	w, unsupported := WindowOf(WindowSpec{Type: WindowFixed, First: d, Last: d}.budgetPeriod(), d.Add(12*time.Hour))
+	assert.Empty(t, unsupported)
+	assert.Equal(t, Window{Type: WindowFixed, Start: d, End: d.AddDate(0, 0, 1)}, w)
+	assert.Equal(t, d, w.Last())
 }
 
 // TestAccrualLedger_AccruedIn: a window's accrued total is the ledger's cost

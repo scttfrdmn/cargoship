@@ -287,16 +287,27 @@ These are usage errors (exit 2), and nothing is written: a `--period` it
 doesn't know; `daily`, `weekly`, `fiscal_year` and `grant`, which a stored
 budget can hold but this release doesn't support; `custom`, which is how a
 fixed window is stored; `--start` or `--end` without `--period fixed`; `fixed`
-without both; a date that isn't `YYYY-MM-DD`; and a `--start` that isn't
-before `--end`.
+without both; a date that isn't `YYYY-MM-DD`; and a `--start` after `--end`.
+Both days are counted, so `--start 2027-06-30 --end 2027-06-30` is a one-day
+window.
 
 A project's window is kept in its budget, as `budget_period`, in the store's
 file or the project's S3 object: a field every release since v0.14.0 keeps as
-it read it when it uploads, trims or sets another project's budget. It is
-written with a `max_budget` and `alert_threshold` of 0, so a release before
-v0.52.0 sees no new limit and no alert threshold in it. A release before
-v0.47.0 rebuilds a budget it sets from its flags, so its `budget set` of the
-project drops the window, which is then lifetime. The
+it read it when it uploads, trims or sets another project's budget. Its
+`alert_threshold` is 0, so no release's threshold fallback changes. Its
+`max_budget` is the budget's cost limit (0 for none), and every `budget set`
+of the project keeps it in step. A release before v0.47.0 projects a
+project's spend against that figure, not the budget's own, so its
+`budget status` and `fleet monitor` project the budget as one it created
+itself; with a 0 there, they reported "WILL EXCEED" for any spend. A release
+from v0.47.0 that changes the project's cost limit leaves the window's
+`max_budget` as it was until this release next sets the budget, so a release
+before v0.47.0 reading the store meanwhile projects against the old limit.
+A release before v0.47.0 rebuilds a budget it sets from its flags, so its
+`budget set` of the project drops the window, which is then lifetime.
+`--period lifetime` stores no period, since none says lifetime to a release
+before v0.52.0, so it drops a hand-stored period's `grant_name` and
+`alert_threshold`, and `budget set` names what it dropped. The
 global budget's window is the accrual ledger's `global_period`, in
 `accrual/v1/meta.json`, or at the top of a local store's `budgets.accrual.json`;
 one with no global budget is ignored, and a new global budget replaces it. A

@@ -35,7 +35,7 @@ func TestUpdateProjectBudget_Window(t *testing.T) {
 
 	b, err := m.UpdateProjectBudget("new", BudgetLimitsUpdate{MaxBudget: cost(1)})
 	require.NoError(t, err)
-	assert.Equal(t, monthlyPeriod(), b.BudgetPeriod, "a new budget's window is the month")
+	assert.Equal(t, withCostLimit(monthlyPeriod(), 1), b.BudgetPeriod, "a new budget's window is the month")
 
 	b, err = m.UpdateProjectBudget("old", BudgetLimitsUpdate{MaxBudget: cost(20)})
 	require.NoError(t, err)
@@ -43,7 +43,8 @@ func TestUpdateProjectBudget_Window(t *testing.T) {
 
 	b, err = m.UpdateProjectBudget("grant", BudgetLimitsUpdate{MaxBudget: cost(20)})
 	require.NoError(t, err)
-	assert.Equal(t, grant, b.BudgetPeriod, "a period this build doesn't support is kept as found")
+	assert.Equal(t, withCostLimit(grant, 20), b.BudgetPeriod,
+		"a period this build doesn't support is kept as found, but for its max_budget, the cost limit (#1857 review I1)")
 	st, err := m.GetProjectBudgetStatus("grant")
 	require.NoError(t, err)
 	assert.Equal(t, WindowLifetime, st.Window.Type, "and counts as lifetime")
@@ -52,7 +53,7 @@ func TestUpdateProjectBudget_Window(t *testing.T) {
 
 	b, err = m.UpdateProjectBudget("grant", BudgetLimitsUpdate{Window: &WindowSpec{Type: WindowYearly}})
 	require.NoError(t, err)
-	assert.Equal(t, &config.BudgetPeriod{Type: config.BudgetPeriodYearly, GrantName: "NSF-123", AlertThreshold: 0.9}, b.BudgetPeriod)
+	assert.Equal(t, &config.BudgetPeriod{Type: config.BudgetPeriodYearly, GrantName: "NSF-123", AlertThreshold: 0.9, MaxBudget: 20}, b.BudgetPeriod)
 	assert.Equal(t, 20.0, b.MaxBudget, "a window changes no limit")
 
 	b, err = m.UpdateProjectBudget("grant", BudgetLimitsUpdate{Window: &WindowSpec{Type: WindowLifetime}})
@@ -60,9 +61,56 @@ func TestUpdateProjectBudget_Window(t *testing.T) {
 	assert.Nil(t, b.BudgetPeriod)
 
 	reloaded := testManager(t, store, nil)
-	for id, want := range map[string]*config.BudgetPeriod{"new": monthlyPeriod(), "old": nil, "grant": nil} {
+	for id, want := range map[string]*config.BudgetPeriod{"new": withCostLimit(monthlyPeriod(), 1), "old": nil, "grant": nil} {
 		assert.Equal(t, want, reloaded.config.ProjectBudgets[id].BudgetPeriod, "%s, as stored", id)
 	}
+}
+
+// TestUpdateProjectBudget_PeriodCarriesTheCostLimit is #1857's review I1 in
+// the library: a project's period's max_budget is its budget's cost limit,
+// kept in step by every update, the window's change, a volume-only change
+// and a hand-stored period's included, and 0 for no limit, so a release
+// before v0.47.0, which projects against it, projects the budget as its own
+// (the compat lane runs them). A refused update changes nothing stored.
+func TestUpdateProjectBudget_PeriodCarriesTheCostLimit(t *testing.T) {
+	store, _ := localTestStore(t)
+	hand := &config.BudgetPeriod{Type: config.BudgetPeriodMonthly, GrantName: "NSF-123", MaxBudget: 99}
+	writeLegacyStore(t, store, LedgerState{ProjectBudgets: map[string]config.ProjectBudget{
+		"hand": {ProjectID: "hand", MaxBudget: 10, BudgetPeriod: hand},
+	}})
+	m := testManager(t, store, nil)
+	v := func(f float64) *float64 { return &f }
+	limit := func(id string) float64 {
+		t.Helper()
+		p := m.config.ProjectBudgets[id].BudgetPeriod
+		require.NotNil(t, p, id)
+		return p.MaxBudget
+	}
+	for _, step := range []struct {
+		name, id string
+		u        BudgetLimitsUpdate
+		want     float64
+	}{
+		{"a new budget", "p", BudgetLimitsUpdate{MaxBudget: v(1000)}, 1000},
+		{"a volume-only change", "p", BudgetLimitsUpdate{MaxVolumeGB: v(5)}, 1000},
+		{"a new limit", "p", BudgetLimitsUpdate{MaxBudget: v(250)}, 250},
+		{"a new window", "p", BudgetLimitsUpdate{Window: &WindowSpec{Type: WindowQuarterly}}, 250},
+		{"no limit", "p", BudgetLimitsUpdate{MaxBudget: v(0)}, 0},
+		{"a new budget with no limit", "v", BudgetLimitsUpdate{MaxVolumeGB: v(5)}, 0},
+		{"a hand-stored period", "hand", BudgetLimitsUpdate{MaxVolumeGB: v(5)}, 10},
+	} {
+		_, err := m.UpdateProjectBudget(step.id, step.u)
+		require.NoError(t, err, step.name)
+		assert.Equal(t, step.want, limit(step.id), "%s: the period's max_budget is the cost limit", step.name)
+	}
+	assert.Equal(t, "NSF-123", m.config.ProjectBudgets["hand"].BudgetPeriod.GrantName, "the rest of a hand-stored period is kept")
+
+	_, err := m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: v(7), AlertThreshold: v(2)})
+	require.Error(t, err)
+	assert.Equal(t, 0.0, limit("p"), "a refused update changes nothing stored")
+
+	reloaded := testManager(t, store, nil)
+	assert.Equal(t, 10.0, reloaded.config.ProjectBudgets["hand"].BudgetPeriod.MaxBudget, "as stored")
 }
 
 // TestUpdateGlobalBudget_Window: the global budget's window is the accrual

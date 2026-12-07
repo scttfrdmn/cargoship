@@ -635,6 +635,14 @@ func (m *Manager) ListProjectBudgets() []config.ProjectBudget {
 	return budgets
 }
 
+// ProjectBudget returns projectID's budget, and whether it has one. Its
+// period is a copy.
+func (m *Manager) ProjectBudget(projectID string) (config.ProjectBudget, bool) {
+	b, ok := m.config.ProjectBudgets[projectID]
+	b.BudgetPeriod = clonePeriod(b.BudgetPeriod)
+	return b, ok
+}
+
 // Default alert thresholds of a budget created without its own (#1307).
 const (
 	// DefaultCostAlertThreshold is the cost alert fraction a new budget gets.
@@ -755,6 +763,7 @@ func (m *Manager) UpdateProjectBudget(projectID string, u BudgetLimitsUpdate) (c
 	case !exists:
 		b.BudgetPeriod = monthlyPeriod()
 	}
+	b.BudgetPeriod = withCostLimit(b.BudgetPeriod, b.MaxBudget)
 	if err := validateBudgetLimits(b.MaxBudget, b.MaxVolumeGB, b.AlertThreshold, b.VolumeAlertThreshold); err != nil {
 		return config.ProjectBudget{}, err
 	}

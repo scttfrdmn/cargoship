@@ -482,6 +482,12 @@ func runBudgetSet(ctx context.Context, store, projectID string, u cost.BudgetLim
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
 
+	// #1857 review nit 3: what --period lifetime drops of a stored period.
+	var dropped []string
+	if old, ok := manager.ProjectBudget(projectID); ok && u.Window != nil {
+		dropped = u.Window.Drops(old.BudgetPeriod)
+	}
+
 	// Set project budget
 	b, err := manager.UpdateProjectBudget(projectID, u)
 	if err != nil {
@@ -493,6 +499,10 @@ func runBudgetSet(ctx context.Context, store, projectID string, u cost.BudgetLim
 	// #1474: the window it applied (P2).
 	if status, err := manager.GetProjectBudgetStatus(projectID); err == nil {
 		printWindowApplied(status, projectMonthHint(projectID))
+	}
+	if len(dropped) > 0 {
+		fmt.Printf("   Dropped:          the stored period's %s (a lifetime window is stored as no period)\n",
+			strings.Join(dropped, " and "))
 	}
 	return nil
 }

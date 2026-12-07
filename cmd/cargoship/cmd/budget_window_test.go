@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,14 +73,19 @@ func assertPeriod(t *testing.T, want, got, msg string) {
 	}
 }
 
-// The periods `budget set` stores: max_budget and alert_threshold of 0, so a
-// release before windows sees no grant name and no threshold fallback.
+// The periods `budget set` stores, as formats of their max_budget: a
+// project's cost limit (#1857 review I1: a release before v0.47.0 projects
+// against it), and 0 in the global budget's, which no release reads. Their
+// alert_threshold is 0, so every release's threshold fallback sees nothing.
 const (
-	monthlyJSON   = `{"type":"monthly","max_budget":0,"alert_threshold":0}`
-	quarterlyJSON = `{"type":"quarterly","max_budget":0,"alert_threshold":0}`
-	yearlyJSON    = `{"type":"yearly","max_budget":0,"alert_threshold":0}`
-	grantJSON     = `{"type":"custom","start_date":"2026-07-01T00:00:00Z","end_date":"2027-06-30T00:00:00Z","max_budget":0,"alert_threshold":0}`
+	monthlyJSON   = `{"type":"monthly","max_budget":%v,"alert_threshold":0}`
+	quarterlyJSON = `{"type":"quarterly","max_budget":%v,"alert_threshold":0}`
+	yearlyJSON    = `{"type":"yearly","max_budget":%v,"alert_threshold":0}`
+	grantJSON     = `{"type":"custom","start_date":"2026-07-01T00:00:00Z","end_date":"2027-06-30T00:00:00Z","max_budget":%v,"alert_threshold":0}`
 )
+
+// withMax is period, one of the formats above, with maxBudget.
+func withMax(period string, maxBudget float64) string { return fmt.Sprintf(period, maxBudget) }
 
 // thisMonth is the calendar month at t, as `budget set` prints it, at the
 // command's start and end: a test that crosses a month's end takes either.
@@ -117,8 +123,7 @@ func TestBudgetSet_PeriodRefusals(t *testing.T) {
 		{"dates without a period", []string{"--start", "2026-07-01", "--end", "2027-06-30"}, "--start and --end set a fixed window: pass --period fixed with them"},
 		{"fixed without --end", []string{"--period", "fixed", "--start", "2026-07-01"}, "--period fixed needs both --start and --end (YYYY-MM-DD, UTC)"},
 		{"fixed without --start", []string{"--period", "fixed", "--end", "2027-06-30"}, "--period fixed needs both --start and --end (YYYY-MM-DD, UTC)"},
-		{"one day", []string{"--period", "fixed", "--start", "2027-06-30", "--end", "2027-06-30"}, "--start 2027-06-30 must be before --end 2027-06-30"},
-		{"reversed", []string{"--period", "fixed", "--start", "2027-07-01", "--end", "2027-06-30"}, "--start 2027-07-01 must be before --end 2027-06-30"},
+		{"reversed", []string{"--period", "fixed", "--start", "2027-07-01", "--end", "2027-06-30"}, "--start 2027-07-01 is after --end 2027-06-30"},
 		{"not a date", []string{"--period", "fixed", "--start", "2026-7-1", "--end", "2027-06-30"}, `--start "2026-7-1" is not a date (YYYY-MM-DD, UTC)`},
 		{"no such day", []string{"--period", "fixed", "--start", "2026-07-01", "--end", "2027-02-29"}, `--end "2027-02-29" is not a date (YYYY-MM-DD, UTC)`},
 		{"empty period", []string{"--period", ""}, "--period needs a value"},
@@ -149,13 +154,17 @@ func TestBudgetSet_StoresTheProjectsWindow(t *testing.T) {
 		stored string
 		prints string // "" for this month's line
 	}{
-		{"new budget", nil, monthlyJSON, ""},
-		{"monthly", []string{"--period", "monthly"}, monthlyJSON, ""},
-		{"quarterly", []string{"--period", "quarterly"}, quarterlyJSON, "$100.00 per calendar quarter (UTC); this quarter: "},
-		{"yearly", []string{"--period", "yearly"}, yearlyJSON, "$100.00 per calendar year (UTC); this year: "},
-		{"annual", []string{"--period", "Annual"}, yearlyJSON, "$100.00 per calendar year (UTC); this year: "},
-		{"fixed", []string{"--period", "fixed", "--start", "2026-07-01", "--end", "2027-06-30"}, grantJSON,
+		{"new budget", nil, withMax(monthlyJSON, 100), ""},
+		{"monthly", []string{"--period", "monthly"}, withMax(monthlyJSON, 100), ""},
+		{"quarterly", []string{"--period", "quarterly"}, withMax(quarterlyJSON, 100), "$100.00 per calendar quarter (UTC); this quarter: "},
+		{"yearly", []string{"--period", "yearly"}, withMax(yearlyJSON, 100), "$100.00 per calendar year (UTC); this year: "},
+		{"annual", []string{"--period", "Annual"}, withMax(yearlyJSON, 100), "$100.00 per calendar year (UTC); this year: "},
+		{"fixed", []string{"--period", "fixed", "--start", "2026-07-01", "--end", "2027-06-30"}, withMax(grantJSON, 100),
 			"Window:           $100.00 for 2026-07-01 to 2027-06-30 inclusive (UTC)"},
+		// #1857 review nit 2: both days are counted, so one day is a window.
+		{"one day", []string{"--period", "fixed", "--start", "2027-06-30", "--end", "2027-06-30"},
+			`{"type":"custom","start_date":"2027-06-30T00:00:00Z","end_date":"2027-06-30T00:00:00Z","max_budget":100,"alert_threshold":0}`,
+			"Window:           $100.00 for 2027-06-30 to 2027-06-30 inclusive (UTC)"},
 		{"lifetime", []string{"--period", "lifetime"}, "",
 			"Window:           $100.00 over its lifetime, nothing recorded yet; `budget set p1 --period monthly` to cap a month"},
 	} {
@@ -182,7 +191,7 @@ func TestBudgetSet_AnExistingBudgetKeepsItsWindow(t *testing.T) {
 	store, _ := windowStore(t)
 	runBudgetSetCmd(t, "set", "p1", "--cost", "100", "--period", "quarterly")
 	runBudgetSetCmd(t, "set", "p1", "--cost", "200")
-	assertPeriod(t, quarterlyJSON, storedProjectPeriod(t, store, "p1"), "kept")
+	assertPeriod(t, withMax(quarterlyJSON, 200), storedProjectPeriod(t, store, "p1"), "kept, with the new cost limit")
 	runBudgetSetCmd(t, "set", "p1", "--period", "lifetime")
 	assertPeriod(t, "", storedProjectPeriod(t, store, "p1"), "lifetime is no period")
 	out := runBudgetSetCmd(t, "set", "p1", "--volume", "5")
@@ -192,6 +201,51 @@ func TestBudgetSet_AnExistingBudgetKeepsItsWindow(t *testing.T) {
 	assert.Equal(t, budgetLimits{cost: 200, volume: 5, costAlert: 0.8, volumeAlert: 0.75}, limits, "--period changes no limit")
 }
 
+// TestBudgetSet_LifetimeSaysWhatItDrops is #1857's review nit 3: a lifetime
+// window is stored as no period (a release before v0.52.0 can't read a
+// period that says lifetime), so `--period lifetime` drops a hand-stored
+// period's grant name and alert threshold, which status reads, and says
+// exactly which. A period with neither drops nothing, and says nothing.
+func TestBudgetSet_LifetimeSaysWhatItDrops(t *testing.T) {
+	store, _ := windowStore(t)
+	doc, err := json.Marshal(cost.LedgerState{
+		Version: cost.StoreVersion,
+		ProjectBudgets: map[string]cargoconfig.ProjectBudget{
+			"hand": {ProjectID: "hand", MaxBudget: 100, AlertThreshold: 0.8, VolumeAlertThreshold: 0.75,
+				BudgetPeriod: &cargoconfig.BudgetPeriod{Type: cargoconfig.BudgetPeriodMonthly, GrantName: "NSF-123", AlertThreshold: 0.9}},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(store, doc, 0o600))
+	runBudgetSetCmd(t, "set", "plain", "--cost", "100")
+
+	out := runBudgetSetCmd(t, "set", "hand", "--period", "lifetime")
+	t.Log(out)
+	assert.Contains(t, out, `   Dropped:          the stored period's grant_name "NSF-123" and alert_threshold 0.9 (a lifetime window is stored as no period)`)
+	assertPeriod(t, "", storedProjectPeriod(t, store, "hand"), "lifetime is no period")
+
+	out = runBudgetSetCmd(t, "set", "plain", "--period", "lifetime")
+	assert.NotContains(t, out, "Dropped:", "a period with no grant name or threshold drops nothing it says")
+	out = runBudgetSetCmd(t, "set", "hand", "--period", "lifetime")
+	assert.NotContains(t, out, "Dropped:", "a lifetime budget has nothing to drop")
+}
+
+// TestGlobalWindowFailure_NumbersInDecimal is #1857's review nit 1: the
+// retry command gives each number in decimal, as typed, not as pflag prints
+// it (1e+06), so the command can be read and pasted as it is.
+func TestGlobalWindowFailure_NumbersInDecimal(t *testing.T) {
+	var store string
+	cmd := newBudgetSetCmd(&store)
+	require.NoError(t, cmd.ParseFlags([]string{"--global", "--cost", "1000000", "--volume", "2500000.5", "--cost-alert", "0.000001"}))
+	err := globalWindowFailure(cmd, &cost.GlobalWindowError{
+		Budget: cargoconfig.GlobalBudget{MaxBudget: 1000000, MaxVolumeGB: 2500000.5},
+		Window: cost.WindowSpec{Type: cost.WindowMonthly}, Err: errors.New("cargoship-test failure"),
+	}, nil)
+	assert.Contains(t, err.Error(),
+		"Retry with: cargoship budget set --global --period monthly --cost 1000000 --volume 2500000.5 --cost-alert 0.000001")
+	assert.Contains(t, err.Error(), "(cost $1000000.00, volume 2500000.50 GB)")
+}
+
 // TestBudgetSet_StoresTheGlobalWindow: the global budget's window is the
 // accrual ledger's global_period (R2: no new meaning in global.json). A new
 // global budget gets the month, which replaces a global_period no budget
@@ -199,10 +253,10 @@ func TestBudgetSet_AnExistingBudgetKeepsItsWindow(t *testing.T) {
 func TestBudgetSet_StoresTheGlobalWindow(t *testing.T) {
 	t.Run("new", func(t *testing.T) {
 		store, sibling := windowStore(t)
-		require.NoError(t, os.WriteFile(sibling, []byte(`{"format":1,"global_period":`+yearlyJSON+`}`), 0o600))
+		require.NoError(t, os.WriteFile(sibling, []byte(`{"format":1,"global_period":`+withMax(yearlyJSON, 0)+`}`), 0o600))
 		before := time.Now()
 		out := runBudgetSetCmd(t, "set", "--global", "--cost", "100")
-		assertPeriod(t, monthlyJSON, storedGlobalPeriod(t, sibling), "a new global budget's window replaces the one no budget had")
+		assertPeriod(t, withMax(monthlyJSON, 0), storedGlobalPeriod(t, sibling), "a new global budget's window replaces the one no budget had")
 		assertThisMonth(t, out, "Window:           $100.00 per calendar month (UTC); this month: ", before)
 		assert.Contains(t, out, "(not enforced yet: this budget caps all recorded spend, as before)")
 		data, err := os.ReadFile(store) //nolint:gosec // test-owned temp path
@@ -212,9 +266,9 @@ func TestBudgetSet_StoresTheGlobalWindow(t *testing.T) {
 	t.Run("set and kept", func(t *testing.T) {
 		_, sibling := windowStore(t)
 		runBudgetSetCmd(t, "set", "--global", "--cost", "100", "--period", "fixed", "--start", "2026-07-01", "--end", "2027-06-30")
-		assertPeriod(t, grantJSON, storedGlobalPeriod(t, sibling), "fixed")
+		assertPeriod(t, withMax(grantJSON, 0), storedGlobalPeriod(t, sibling), "fixed")
 		out := runBudgetSetCmd(t, "set", "--global", "--volume", "50")
-		assertPeriod(t, grantJSON, storedGlobalPeriod(t, sibling), "kept without --period")
+		assertPeriod(t, withMax(grantJSON, 0), storedGlobalPeriod(t, sibling), "kept without --period")
 		assert.Contains(t, out, "Window:           $100.00 for 2026-07-01 to 2027-06-30 inclusive (UTC)")
 		runBudgetSetCmd(t, "set", "--global", "--period", "lifetime")
 		assertPeriod(t, "", storedGlobalPeriod(t, sibling), "lifetime is no global_period")

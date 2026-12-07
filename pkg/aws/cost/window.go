@@ -14,6 +14,7 @@ package cost
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,10 +85,16 @@ const windowPeriods = "monthly, quarterly, yearly (or annual), fixed (with --sta
 // its window. The CLI's usage errors (#1474): an unknown period; one this
 // build doesn't support (daily, weekly, fiscal_year, grant, or custom, the
 // stored name of fixed; P12); --start or --end without fixed; fixed without
-// both; a date that isn't YYYY-MM-DD; and a start that isn't before the end.
+// both; a date that isn't YYYY-MM-DD; and a start after the end. A start
+// on the end's day is a one-day window, since both days are counted.
 func ParseWindowSpec(period, start, end string) (*WindowSpec, error) {
 	if period == "" && start == "" && end == "" {
 		return nil, nil
+	}
+	if period != "" && strings.TrimSpace(period) == "" {
+		// #1857 review nit 6: a library caller's blank period is named, not
+		// taken as dates without one.
+		return nil, fmt.Errorf("--period %q is empty; use %s", period, windowPeriods)
 	}
 	t := WindowType(strings.ToLower(strings.TrimSpace(period)))
 	switch t {
@@ -123,8 +130,8 @@ func ParseWindowSpec(period, start, end string) (*WindowSpec, error) {
 			return nil, fmt.Errorf("%s %q is not a date (YYYY-MM-DD, UTC)", d.flag, d.value)
 		}
 	}
-	if !s.First.Before(s.Last) {
-		return nil, fmt.Errorf("--start %s must be before --end %s", start, end)
+	if s.Last.Before(s.First) {
+		return nil, fmt.Errorf("--start %s is after --end %s", start, end)
 	}
 	return s, nil
 }
@@ -149,10 +156,11 @@ func (s WindowSpec) Args() []string {
 
 // budgetPeriod is s as a budget's stored period: nil for a lifetime window,
 // which is a budget with no period. A fixed window is stored as custom, with
-// its first and last days at 00:00 UTC. It is written with a max_budget and
-// alert_threshold of 0, so a release before windows, which reads a project's
-// period only for its grant name and its alert threshold's fallback
-// (projectBudgetStatusAt), sees nothing new.
+// its first and last days at 00:00 UTC. Its alert_threshold is 0, so the
+// threshold's fallback (projectBudgetStatusAt, and every release's) changes
+// nothing. Its max_budget is 0 here; UpdateProjectBudget writes the budget's
+// cost limit there (withCostLimit), which a release before v0.47.0 projects
+// against.
 func (s WindowSpec) budgetPeriod() *config.BudgetPeriod {
 	switch s.Type {
 	case WindowLifetime:
@@ -174,6 +182,45 @@ func (s WindowSpec) replacing(old *config.BudgetPeriod) *config.BudgetPeriod {
 		p.GrantName, p.AlertThreshold = old.GrantName, old.AlertThreshold
 	}
 	return p
+}
+
+// withCostLimit is a copy of p, a project's period, with its max_budget set
+// to maxBudget, the budget's cost limit (0 for none); nil for nil. #1857
+// review I1: a release before v0.47.0 projects a project's spend against
+// its period's max_budget, not the budget's (BudgetPeriod.WillExceedBudget),
+// so a period with 0 there read as "WILL EXCEED" on any spend, and its
+// `fleet monitor` alerted on every pass. With the cost limit there, it
+// projects the budget as one it created itself, which has no period and so
+// gets a monthly one with the budget's limit; with no limit, 0 is what it
+// gives its own. This build never reads a project period's max_budget for a
+// limit, and v0.47.0 and later project against the budget's own.
+func withCostLimit(p *config.BudgetPeriod, maxBudget float64) *config.BudgetPeriod {
+	p = clonePeriod(p)
+	if p != nil {
+		p.MaxBudget = maxBudget
+	}
+	return p
+}
+
+// Drops is what s, replacing old, a project's stored period, drops of what
+// a project's status reads (projectBudgetStatusAt): old's grant name and
+// alert threshold, as `grant_name "NSF-123"` and `alert_threshold 0.9`,
+// when s is lifetime; nil when it drops nothing. #1857 review nit 3: a
+// lifetime window is stored as no period, since no stored period says
+// lifetime to a release before v0.52.0: a type it doesn't know fails its
+// `budget status` and `fleet monitor` of the project (GetPeriodBounds).
+func (s WindowSpec) Drops(old *config.BudgetPeriod) []string {
+	if s.Type != WindowLifetime || old == nil {
+		return nil
+	}
+	var dropped []string
+	if old.GrantName != "" {
+		dropped = append(dropped, fmt.Sprintf("grant_name %q", old.GrantName))
+	}
+	if old.AlertThreshold != 0 {
+		dropped = append(dropped, "alert_threshold "+strconv.FormatFloat(old.AlertThreshold, 'f', -1, 64))
+	}
+	return dropped
 }
 
 // clonePeriod is a copy of p that shares nothing with it; nil for nil.

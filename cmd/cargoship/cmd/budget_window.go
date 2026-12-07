@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -198,7 +200,7 @@ func globalWindowFailure(cmd *cobra.Command, e *cost.GlobalWindowError, now *cos
 	}
 	for _, name := range []string{"period", "start", "end", "cost", "volume", "cost-alert", "volume-alert", "store"} {
 		if f := cmd.Flags().Lookup(name); f != nil && f.Changed {
-			args = append(args, "--"+name, f.Value.String())
+			args = append(args, "--"+name, flagArg(cmd, f))
 		}
 	}
 	for i := 4; i < len(args); i++ {
@@ -215,6 +217,18 @@ func globalWindowFailure(cmd *cobra.Command, e *cost.GlobalWindowError, now *cos
 	return fmt.Errorf("the global budget's limits were saved (%s), but its window, %s, wasn't: %w. "+
 		"Until it is, the global budget's window is %s. Retry with: %s",
 		limitsSummary(e.Budget.MaxBudget, e.Budget.MaxVolumeGB), e.Window, e.Err, meanwhile, strings.Join(args, " "))
+}
+
+// flagArg is f's value, cmd's, as a command line gives it: a number in
+// decimal, never in exponent notation (#1857 review nit 1: pflag prints
+// --cost 1000000 as 1e+06).
+func flagArg(cmd *cobra.Command, f *pflag.Flag) string {
+	if f.Value.Type() == "float64" {
+		if v, err := cmd.Flags().GetFloat64(f.Name); err == nil {
+			return strconv.FormatFloat(v, 'f', -1, 64)
+		}
+	}
+	return f.Value.String()
 }
 
 // limitsSummary is a budget's cost and volume limits, as an error names
