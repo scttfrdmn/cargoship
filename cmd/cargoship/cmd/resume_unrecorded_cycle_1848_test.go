@@ -11,8 +11,8 @@ import (
 
 // TestResume_AStateSavedBeforeV052IsNotTakenForAnUploads pins #1848 item 1.
 // A state records the command whose cycle it is since #1759, which no
-// release had before v0.52.0. A v0.51 cycle's state that recorded no
-// deletions read as an upload's, so a refusal of its resume named only
+// release had before v0.52.0. Before this fix, a v0.51 cycle's state that
+// recorded no deletions read as an upload's, so a refusal of its resume named only
 // `cargoship upload --incremental … --prev-manifest`, which records none of
 // the files the cycle found deleted, even for a ghostship writer. An
 // `upload --incremental` records --allow-mixed-roots since v0.52.0 (#1827),
@@ -45,6 +45,17 @@ func TestResume_AStateSavedBeforeV052IsNotTakenForAnUploads(t *testing.T) {
 	msg = refusal(&resume.UploadSettings{PreviousUploadID: "p", DeletedPaths: []string{"gone"}})
 	assert.Contains(t, msg, "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle",
 		"one with deletions is a cycle's, as before")
+	assert.NotContains(t, msg, "--prev-manifest")
+
+	// #1910 review round 2: a full version of a dataset, of a v0.51
+	// `sync --force` or a ghostship full re-upload, builds on no version and
+	// records no cycle. No upload saves such a state: an upload numbers a
+	// version only in incremental mode, on a parent. It read as an
+	// upload's, and its refusal named `upload --incremental`, which brings
+	// back on restore the files the full version left out.
+	msg = refusal(&resume.UploadSettings{DatasetID: "d", VersionOrdinal: 3})
+	assert.Contains(t, msg, "Run the same `cargoship sync` again, or, for a `cargoship ghostship run` agent's cycle",
+		"a full version of a dataset is a cycle's")
 	assert.NotContains(t, msg, "--prev-manifest")
 
 	// #1863's --allow-mixed-roots warning doesn't take such a state for a
