@@ -117,6 +117,34 @@ type Entry struct {
 	// v0.52.0 doesn't, until the writer's next full version. It is optional,
 	// so it needs no schema bump: a build that doesn't know it ignores it.
 	Chain []string `json:"chain,omitempty"`
+	// Stamps are the manifest objects of the versions of Chain, by upload
+	// ID, as S3 reported each when the writer stored it, or as the writer
+	// listed it when it re-validated the entry (#1830). A writer that can't
+	// read its manifests compares them with a listing, so a manifest
+	// replaced in place, by other bytes or by a copy of another version's
+	// manifest, isn't trusted. A version whose write didn't report its
+	// object has none. It is optional, as Chain is.
+	Stamps map[string]manifest.ObjectStamp `json:"stamps,omitempty"`
+}
+
+// Recorded is what an entry records of the dataset it describes, besides its
+// manifest: Entry.Chain and Entry.Stamps.
+type Recorded struct {
+	Chain  []string
+	Stamps map[string]manifest.ObjectStamp
+}
+
+// SaveOption changes what Save records.
+type SaveOption func(*saveOptions)
+
+type saveOptions struct {
+	stamp *manifest.ObjectStamp
+}
+
+// WithStamp records stamp, the manifest object of the version Save saves as
+// S3 reported it when the writer stored it (#1830).
+func WithStamp(stamp manifest.ObjectStamp) SaveOption {
+	return func(o *saveOptions) { o.stamp = &stamp }
 }
 
 // Store is a directory of cache entries.
@@ -172,8 +200,9 @@ func (s *Store) Dir() string { return s.dir }
 // The entry's Chain is m's alone for a full version (no PreviousManifestID), and m's
 // followed by the Chain of the entry it replaces when that entry is m's previous
 // version and recorded one (#1757). Otherwise the chain isn't known, and none is
-// recorded.
-func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) (err error) {
+// recorded. Its Stamps are those the entry it replaces recorded of that chain, and
+// m's own when WithStamp gives it (#1830).
+func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts ...SaveOption) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
 	}
@@ -186,6 +215,19 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) (err 
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
+	var o saveOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	before, beforeErr := s.entry(k)
+	chain := chainOf(before, beforeErr, m)
+	stamps := stampsOf(before, beforeErr, m, chain)
+	if o.stamp != nil && len(chain) > 0 {
+		if stamps == nil {
+			stamps = make(map[string]manifest.ObjectStamp, 1)
+		}
+		stamps[m.UploadID] = *o.stamp
+	}
 	e := Entry{
 		SchemaVersion:    SchemaVersion,
 		Key:              k,
@@ -194,17 +236,18 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string) (err 
 		UploadID:         m.UploadID,
 		ManifestSHA256:   sha256Hex(raw),
 		Manifest:         raw,
-		Chain:            s.chainOf(k, m),
+		Chain:            chain,
+		Stamps:           stamps,
 	}
 	return s.write(k, e)
 }
 
-// chainOf is the Chain of the entry Save writes for m under k (#1757).
-func (s *Store) chainOf(k Key, m *manifest.Manifest) []string {
+// chainOf is the Chain of the entry Save writes for m, given before, the entry
+// it replaces, and the error reading it (#1757).
+func chainOf(before Entry, err error, m *manifest.Manifest) []string {
 	if m.PreviousManifestID == "" {
 		return []string{m.UploadID}
 	}
-	before, err := s.entry(k)
 	switch {
 	case err != nil || len(before.Chain) == 0:
 		return nil
@@ -214,6 +257,32 @@ func (s *Store) chainOf(k Key, m *manifest.Manifest) []string {
 		return append([]string{m.UploadID}, before.Chain...)
 	}
 	return nil
+}
+
+// stampsOf is the Stamps of the entry Save writes for m with chain, before
+// m's own: those before, the entry it replaces, recorded of chain (#1830).
+func stampsOf(before Entry, err error, m *manifest.Manifest, chain []string) map[string]manifest.ObjectStamp {
+	if err != nil || m.PreviousManifestID == "" && before.UploadID != m.UploadID {
+		return nil
+	}
+	return stampsFor(before.Stamps, chain)
+}
+
+// stampsFor returns those of stamps of the versions of chain, or nil when
+// there are none.
+func stampsFor(stamps map[string]manifest.ObjectStamp, chain []string) map[string]manifest.ObjectStamp {
+	var out map[string]manifest.ObjectStamp
+	for _, id := range chain {
+		st, ok := stamps[id]
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]manifest.ObjectStamp, len(chain))
+		}
+		out[id] = st
+	}
+	return out
 }
 
 // write installs e as the entry for k.
@@ -270,12 +339,12 @@ func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
 // restore of its version reads, as still stored: that is what the age limit exists to
 // make it do. A caller that has then calls Refresh. An entry at an older schema is
 // refused, as Load refuses it.
-func (s *Store) LoadExpired(k Key) (*manifest.Manifest, []string, error) {
+func (s *Store) LoadExpired(k Key) (*manifest.Manifest, Recorded, error) {
 	m, e, err := s.load(k, 0, loadAnyAge)
 	if err != nil {
-		return nil, nil, err
+		return nil, Recorded{}, err
 	}
-	return m, e.Chain, nil
+	return m, Recorded{Chain: e.Chain, Stamps: e.Stamps}, nil
 }
 
 // Refresh records the entry for k as cached now (#1757): its caller has listed every
@@ -284,12 +353,15 @@ func (s *Store) LoadExpired(k Key) (*manifest.Manifest, []string, error) {
 // restore of the entry's version reads, newest (uploadID) first, as the caller found
 // them, and becomes the entry's Chain (#1757 round 2): a `dataset prune` that compacts
 // a version removes the manifests of the versions before it, so the chain the entry
-// recorded may name versions a restore no longer reads. Nothing else in it changes.
+// recorded may name versions a restore no longer reads. stamps are the manifest
+// objects of chain's versions the caller checked, or listed of a version it read or
+// found rewritten, and become the entry's Stamps, for chain's versions only (#1830).
+// Nothing else in it changes.
 // uploadID is the version the caller listed for: an entry that describes another
 // version now, as one a second cycle saved since does, isn't refreshed, nor is one
 // Load would refuse for anything but its age. Refresh holds k's entry lock, as Save
 // does, so a Save by another agent sharing the cache directory isn't written over.
-func (s *Store) Refresh(k Key, uploadID string, chain []string) (err error) {
+func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) (err error) {
 	if len(chain) == 0 || chain[0] != uploadID {
 		return fmt.Errorf("manifestcache: refresh: the chain %v doesn't start at upload %s", chain, uploadID)
 	}
@@ -307,6 +379,7 @@ func (s *Store) Refresh(k Key, uploadID string, chain []string) (err error) {
 	}
 	e.CachedAt = time.Now().UTC()
 	e.Chain = slices.Clone(chain)
+	e.Stamps = stampsFor(stamps, chain)
 	return s.write(k, e)
 }
 

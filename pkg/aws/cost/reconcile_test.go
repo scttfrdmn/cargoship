@@ -439,12 +439,47 @@ func TestPlanReconcile_Untracked(t *testing.T) {
 	assert.ErrorContains(t, err, "needs the project")
 }
 
+// TestPlanReconcile_DoesntAdoptWhatClosedRecently: an upload whose entries
+// were all closed within --min-age of the snapshot (or after it, by another
+// writer's clock) isn't adopted: the listing may predate the delete that
+// closed it, and adopting it would open a second entry and book its whole
+// minimum again. It is reported as recent (#1892 review, I1).
+func TestPlanReconcile_DoesntAdoptWhatClosedRecently(t *testing.T) {
+	for name, closedAt := range map[string]time.Time{
+		"after the snapshot":      reconcileAt.Add(time.Minute),
+		"within --min-age":        reconcileAt.Add(-5 * time.Minute),
+		"at the --min-age cutoff": reconcileAt.Add(-DefaultReconcileMinAge),
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+			e.Closes = []AccrualClose{{ID: "del", At: closedAt, Whole: true, Reason: CloseDelete}}
+			listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{
+				e.UploadID: storedUpload(dataIn("GLACIER_IR", gib, 1)),
+			})}
+			out, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true}, e)
+			assert.Empty(t, rep.Changes, "nothing adopted")
+			assert.Len(t, out.Entries, 1)
+			require.Len(t, rep.Untracked, 1)
+			assert.Equal(t, ReconcileRecent, rep.Untracked[0].Code)
+			assert.Equal(t, e.UploadID, rep.Untracked[0].UploadID)
+		})
+	}
+
+	// Closed before --min-age, its data is untracked, and adopted.
+	e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	e.Closes = []AccrualClose{{ID: "del", At: reconcileAt.Add(-time.Hour), Whole: true, Reason: CloseDelete}}
+	listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{e.UploadID: storedUpload(dataIn("GLACIER_IR", gib, 1))})}
+	_, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true}, e)
+	assert.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
+}
+
 // TestPlanReconcile_ProjectScope: with a project, only its entries change,
 // and another project's upload isn't untracked.
 func TestPlanReconcile_ProjectScope(t *testing.T) {
 	mine := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
 	theirs := locatedEntry("b", "q", config.StorageClassStandard, gib, gib, 1)
-	listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-b": storedUpload(dataIn("STANDARD", gib, 1))})}
+	// theirs is listed at another size, so judging it would resize it.
+	listing := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-b": storedUpload(dataIn("STANDARD", 2*gib, 2))})}
 	out, rep := planOf(t, ReconcileRequest{Project: "p", Listings: listing}, mine, theirs)
 	assert.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(rep))
 	assert.Equal(t, mine.ID, rep.Changes[0].EntryID)

@@ -717,7 +717,12 @@ cargoship budget reconcile --json
 ```
 
 It lists `<prefix>/uploads/` under the location of each open entry, and sums
-each upload's data objects (its chunks or its files) by storage class. What it
+each upload's data objects by storage class. Every object under
+`uploads/<id>/` is data except cargoship's manifests, partial manifests
+(`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
+covers a chunked upload's `shard-N/` chunks and a direct upload's files,
+wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
+and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
 finds is written as closes and new entries dated at the snapshot, the store's
 time when the listing began. Nothing already in the ledger is rewritten.
 Without `--apply` it only says what it would write; with it, it says exactly
@@ -764,8 +769,10 @@ with its code and the reason:
   `--min-age` (15 minutes) of the snapshot. Another machine's clock can be
   behind the store's, and the listing may have missed what it was storing.
   The next run judges it.
-- `manifest_only`: its manifest is stored, but no data object is under
-  `uploads/<id>/`. A direct upload before v0.31.0 stored its files outside it.
+- `manifest_only`: its manifest is stored, but nothing else is under
+  `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
+  `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
+  still there.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   `--location` given, or is under more than one. It is never closed for
   that, since it may be stored anywhere.
@@ -793,8 +800,23 @@ before `--min-age`:
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
 ```
 
-It doesn't see noncurrent versions in a versioned bucket, or incomplete
-multipart uploads. It doesn't re-price an entry whose data didn't change
+**Where it errs, and which way:**
+
+- **A versioned bucket errs low.** A delete there leaves a delete marker, and
+  the objects' noncurrent versions are still stored and billed until a
+  lifecycle rule expires them. Reconcile lists current objects only, so it
+  closes the upload as `gone`, and the ledger then undercounts what S3 bills
+  for those versions. Expire noncurrent versions with a lifecycle rule, or
+  budget for them separately.
+- **An S3-compatible endpoint that doesn't report storage classes errs
+  high.** One that lists every object as STANDARD, or with no class, makes
+  an entry in GLACIER, DEEP_ARCHIVE or another class look moved:
+  `class_closed` books the rest of its minimum storage duration, and
+  `class_opened` opens a STANDARD entry. Run reconcile against such an
+  endpoint only for entries in STANDARD.
+- It doesn't see incomplete multipart uploads.
+
+It doesn't re-price an entry whose data didn't change
 ([#1883](https://github.com/scttfrdmn/cargoship/issues/1883)).
 
 Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
