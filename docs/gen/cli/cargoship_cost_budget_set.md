@@ -16,6 +16,16 @@ Budget values:
 - Use 0 for unlimited: --cost 0 or --volume 0 removes that limit and keeps
   the other
 
+Budget windows (--period), in UTC:
+- monthly, quarterly or yearly (or annual): the calendar month, quarter or
+  year that holds now. A new budget gets monthly
+- fixed, with --start and --end: those days, both counted
+- lifetime: everything recorded, open-ended. A budget set before windows has
+  no window, which is lifetime, and keeps it until you pass --period
+Without --period an existing budget keeps its window. The command prints the
+window it applied. Windows aren't enforced yet: the limits are checked on the
+spend recorded since the first record, as before, and the command says so.
+
 Examples:
   # Set cost budget only
   cargoship budget set project1 --cost 1000
@@ -42,6 +52,15 @@ Examples:
   # Set the org/team-wide budget ceiling (across all projects)
   cargoship budget set --global --cost 10000 --volume 5000
 
+  # A cost budget per calendar quarter
+  cargoship budget set project1 --cost 3000 --period quarterly
+
+  # A grant's budget, for its fixed period
+  cargoship budget set project1 --cost 50000 --period fixed --start 2026-07-01 --end 2027-06-30
+
+  # Cap everything recorded, open-ended
+  cargoship budget set project1 --period lifetime
+
 
 ```
 cargoship cost budget set [project-id] [flags]
@@ -52,8 +71,11 @@ cargoship cost budget set [project-id] [flags]
 ```
       --cost float           Maximum cost budget in USD (0 = unlimited); unless passed, an existing budget keeps its own
       --cost-alert float     Cost alert threshold (0.0-1.0; 0 = no threshold alert); unless passed, an existing budget keeps its own (default 0.8)
+      --end string           Last day of a --period fixed window, counted (YYYY-MM-DD, UTC)
       --global               Set the org/team-wide budget ceiling (across all projects) instead of a per-project budget
   -h, --help                 help for set
+      --period string        Budget window: monthly, quarterly, yearly (or annual), fixed (with --start and --end) or lifetime, in UTC; unless passed, an existing budget keeps its own, and a new one gets monthly
+      --start string         First day of a --period fixed window (YYYY-MM-DD, UTC)
       --volume float         Maximum volume quota in GB (0 = unlimited); unless passed, an existing budget keeps its own
       --volume-alert float   Volume alert threshold (0.0-1.0; 0 = no threshold alert); unless passed, an existing budget keeps its own (default 0.75)
 ```

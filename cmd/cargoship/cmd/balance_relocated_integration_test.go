@@ -60,6 +60,7 @@ func TestBalanceExecute_RefusesACopyInAnotherBucket(t *testing.T) {
 	copyBucket := e.bucket + "-copy"
 	_, err := e.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(copyBucket)})
 	require.NoError(t, err)
+	dropBucketAtCleanup(t, e.s3, copyBucket)
 	const id = "20260101-xbucket"
 	newManifest := func(source string) *manifest.Manifest {
 		return &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: id, Bucket: e.bucket, Prefix: "data",
