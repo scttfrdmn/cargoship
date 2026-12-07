@@ -59,9 +59,11 @@ type RestoreStats struct {
 	// SupersededPaths names them, as "old (by new)", at most maxRecordedErrors.
 	SupersededPaths []string
 	// Slashed names each target no file is named as written, found with its
-	// `\` read as separators, as "target as path", at most maxRecordedErrors
-	// (#1886 review round 2): a POSIX name may hold a `\`, so the restore says
-	// which file it took the target for.
+	// `\` read as separators in a version whose `\` isn't one, at most
+	// maxRecordedErrors (#1886 review round 2): a POSIX name may hold a `\`,
+	// so the restore says which file it took the target for. Each is "target
+	// as path", path where the file is written under the destination
+	// (SlashedTargets).
 	Slashed []string
 }
 
@@ -987,7 +989,7 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		var slashed bool
 		entries[i], slashed, resolveErrs[i] = se.resolveTarget(target)
 		if slashed && len(stats.Slashed) < maxRecordedErrors {
-			stats.Slashed = append(stats.Slashed, target+" as "+entries[i].Path)
+			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, entries[i]))
 		}
 	}
 	// #908: refuse before writing anything if two different files would land on
@@ -1490,14 +1492,45 @@ func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error)
 // Windows writer, names the file a POSIX shell's `\` doesn't. It is read as
 // written first, since a POSIX name may hold a `\`, and only when nothing
 // matches it so is it read slashed. #1886 review round 2: restore then says
-// which file it took it for (RestoreStats.Slashed).
+// which file it took it for (RestoreStats.Slashed), unless the file is a
+// Windows writer's (windowsSource), whose `\` is a separator: the target
+// named it exactly (round 3).
 func (se *SelectiveExtractor) resolveTarget(target string) (e *FileEntry, slashed bool, err error) {
 	e, err = se.resolveAsWritten(target)
 	if e != nil || err != nil || !windowsPath(target) {
 		return e, false, err
 	}
 	e, err = se.resolveAsWritten(strings.ReplaceAll(target, `\`, "/"))
-	return e, e != nil, err
+	return e, e != nil && !se.windowsSource(e.Path), err
+}
+
+// SlashedTargets returns what RestoreStats.Slashed says of the targets of a
+// restore into destDir, which a dry run doesn't make, or a command that
+// resolves its targets before it restores them (download --files) doesn't
+// pass it (#1886 review round 3). A target that doesn't resolve is left out.
+func (se *SelectiveExtractor) SlashedTargets(targets []string, destDir string) []string {
+	var out []string
+	for _, target := range targets {
+		e, slashed, err := se.resolveTarget(target)
+		if err == nil && slashed && len(out) < maxRecordedErrors {
+			out = append(out, se.slashedNote(target, destDir, e))
+		}
+	}
+	return out
+}
+
+// slashedNote is the RestoreStats.Slashed entry of target, which names e
+// only with its `\` read as separators: "target as path", with path where a
+// restore into destDir writes e (#1886 review round 3). The path e records
+// is the uploading host's, and read as this host's it names another file.
+// An entry with no safe path component, which the restore refuses, is named
+// by the path it records.
+func (se *SelectiveExtractor) slashedNote(target, destDir string, e *FileEntry) string {
+	segs, err := se.restoreSegments(e.Path)
+	if err != nil {
+		return target + " as the file recorded as " + e.Path
+	}
+	return target + " as " + filepath.Join(append([]string{destDir}, segs...)...)
 }
 
 // resolveAsWritten is resolveEntryErr with target read as it is written.

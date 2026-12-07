@@ -14,10 +14,10 @@ import (
 // its `\` read as separators, and says nothing otherwise.
 func TestPrintSlashed(t *testing.T) {
 	var w bytes.Buffer
-	printSlashed(&w, &manifest.RestoreStats{})
+	printSlashed(&w, "Restored", (&manifest.RestoreStats{}).Slashed)
 	assert.Empty(t, w.String())
 
-	printSlashed(&w, &manifest.RestoreStats{Slashed: []string{`sub\y.txt as /home/u/data/sub/y.txt`}})
-	assert.Equal(t, "⚠️  Restored sub\\y.txt as /home/u/data/sub/y.txt: no file is named so as written, so its \\ "+
+	printSlashed(&w, "Would restore", []string{`sub\y.txt as out/sub/y.txt`})
+	assert.Equal(t, "⚠️  Would restore sub\\y.txt as out/sub/y.txt: no file is named so as written, so its \\ "+
 		"was read as a separator\n", w.String())
 }

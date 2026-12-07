@@ -356,7 +356,7 @@ with --allow-mixed-roots.`,
 			for _, n := range storage.Notes() {
 				fmt.Printf("⚠️  %s\n", n)
 			}
-			printSlashed(cmd.ErrOrStderr(), stats)
+			printSlashed(cmd.ErrOrStderr(), "Restored", stats.Slashed)
 			if serr := storage.Err(); serr != nil {
 				// Nothing was written from the refused manifest: the job stays
 				// ready, for a run with --trust-plaintext-manifest.

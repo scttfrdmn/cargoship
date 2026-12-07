@@ -173,6 +173,10 @@ Examples:
 			// Step 2: Determine which files to download based on filters
 			query := manifest.NewManifestQuery(m)
 			var filesToDownload []manifest.FileEntry
+			// #1886 review round 3: the files are restored by the paths
+			// they record, so the restore can't say which file it took a `\`
+			// target for, as restore --file does. It is said here.
+			var slashed []string
 
 			if len(files) > 0 {
 				// #1250: matched as restore --file matches, not by exact path.
@@ -180,6 +184,7 @@ Examples:
 				if err != nil {
 					return err
 				}
+				slashed = extractor.SlashedTargets(files, outputDir)
 				for _, p := range missing {
 					fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", p)
 				}
@@ -249,6 +254,7 @@ Examples:
 				fmt.Printf("🎯 Need to download %d chunks (out of %d total)\n\n", len(chunkFiles), m.TotalChunks)
 			}
 			if dryRun {
+				printSlashed(cmd.ErrOrStderr(), "Would download", slashed)
 				printDownloadPlan(m, bucket, chunkFiles, directFiles)
 				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 				return nil
@@ -269,6 +275,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
 			}
+			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
 			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
 				return err
 			}

@@ -153,7 +153,9 @@ func TestBatchRestore_ABackslashTargetIsTriedAsWrittenFirst(t *testing.T) {
 // TestBatchRestore_SaysWhenItReadATargetsBackslashAsASeparator (#1886 review
 // round 2): a `\` target no file is named as written, retried with its `\`
 // read as separators, is named in RestoreStats.Slashed, for restore to say
-// on stderr which file it restored.
+// on stderr which file it restored. Round 3: by where it is written under
+// the destination, not by the uploading host's path, and a dry run's
+// SlashedTargets says the same.
 func TestBatchRestore_SaysWhenItReadATargetsBackslashAsASeparator(t *testing.T) {
 	if filepath.Separator != '/' {
 		t.Skip(`on Windows, \ is a separator`)
@@ -164,5 +166,8 @@ func TestBatchRestore_SaysWhenItReadATargetsBackslashAsASeparator(t *testing.T) 
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, []string{"sub/y.txt"}, restoredTree(t, dest))
-	assert.Equal(t, []string{`sub\y.txt as /home/u/data/sub/y.txt`}, stats.Slashed)
+	want := []string{`sub\y.txt as ` + filepath.Join(dest, "sub", "y.txt")}
+	assert.Equal(t, want, stats.Slashed)
+	assert.Equal(t, want, NewSelectiveExtractor(m, client, 0).SlashedTargets([]string{`sub\y.txt`, "top.txt", "none.txt"}, dest),
+		"only the target read slashed")
 }

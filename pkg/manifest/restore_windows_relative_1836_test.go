@@ -24,6 +24,8 @@ var windowsWriterCases = []struct {
 	// #1886 review round 2: a "." root is judged by the whole version, and
 	// one whose paths hold no "/" is a Windows writer's.
 	{name: "relative ., before v0.45.0", root: ".", files: []string{"top.txt", `sub\y.txt`}},
+	// #1886 review round 3: so is a version that records no root.
+	{name: "no root, before v0.45.0", root: "", files: []string{"top.txt", `sub\y.txt`}},
 	{name: `relative data\`, root: `data\`, files: []string{`data\top.txt`, `data\sub\y.txt`}},
 	{name: "absolute, before v0.45.0", root: `C:\data`, files: []string{`C:\data\top.txt`, `C:\data\sub\y.txt`}},
 	{name: "UNC, before v0.45.0", root: `\\srv\share\data`,
@@ -80,6 +82,11 @@ func TestBatchRestore_AWindowsWritersRelativeRootRestoresItsTree(t *testing.T) {
 				require.NoError(t, err, target)
 				require.Zero(t, stats.Failed, "%s: %v", target, stats.Errors)
 				assert.Equal(t, []string{"sub/y.txt"}, restoredTree(t, dest), "restore --file %s", target)
+				// #1886 review round 3: the version's `\` is a separator, so
+				// `sub\y.txt` named the file exactly, and nothing is said.
+				assert.Empty(t, stats.Slashed, "restore --file %s", target)
+				assert.Empty(t, NewSelectiveExtractor(m, client, 0).SlashedTargets([]string{target}, dest),
+					"restore --dry-run --file %s", target)
 			}
 
 			for _, p := range tc.files {
