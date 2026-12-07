@@ -434,6 +434,40 @@ func MarkCompleted(uploadID string) error {
 	return SaveState(state)
 }
 
+// MarkFoundCompleted marks uploadID's local state completed (MarkCompleted)
+// when a resume of the upload finds its final manifest stored (#1756), so
+// there is nothing to resume. It returns what to say of the state, "" when
+// there is none on this machine, or, when the state couldn't be marked, an
+// error that names the files to delete. An upload killed between storing its
+// manifest and removing its state (kill -9, the OOM killer, a crash, a closed
+// SSH session) left a state not marked completed, which `resume clean
+// --completed` didn't remove, and which every run of the source offered to
+// resume, to be refused again.
+//
+// #1786 review round 2: the files named are the state file and the parent
+// snapshot beside it (ParentSnapshotExtension), which an incremental upload
+// saves; deleting the state file alone left that.
+func MarkFoundCompleted(uploadID string) (string, error) {
+	err := MarkCompleted(uploadID)
+	switch {
+	case err == nil:
+		return "Its local resume state is marked completed now, so nothing offers to resume it again, and " +
+			"`cargoship resume clean --completed` removes it", nil
+	case errors.Is(err, ErrStateNotFound):
+		return "", nil
+	}
+	where := "its state file, and the parent snapshot beside it if there is one"
+	if dir, derr := GetStateDir(); derr == nil {
+		p, perr := statePath(dir, uploadID)
+		snap, serr := parentSnapshotPath(dir, uploadID)
+		if perr == nil && serr == nil {
+			where = fmt.Sprintf("%s, and %s if it is there", p, snap)
+		}
+	}
+	return "", fmt.Errorf("the local resume state of upload %s couldn't be marked completed (%w), so `cargoship "+
+		"resume clean --completed` doesn't remove it: delete %s", uploadID, err, where)
+}
+
 // CleanupOldStates removes state files older than the specified duration
 func CleanupOldStates(maxAge time.Duration) (int, error) {
 	states, err := ListStates()

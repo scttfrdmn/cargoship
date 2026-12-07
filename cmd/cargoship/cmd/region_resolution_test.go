@@ -78,9 +78,11 @@ func (f *fakeRegionS3) seen() []string {
 }
 
 // regionEnv points the SDK at srv with static credentials and clears every
-// region source, so each test sets exactly the one it is about.
+// region source, so each test sets exactly the one it is about. The test gets
+// a data directory of its own (isolateDataHome).
 func regionEnv(t *testing.T, srv *httptest.Server) {
 	t.Helper()
+	isolateDataHome(t)
 	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDREGIONTEST")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
