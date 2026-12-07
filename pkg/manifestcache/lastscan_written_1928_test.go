@@ -82,11 +82,28 @@ func TestLastScanWritten(t *testing.T) {
 		assert.NoFileExists(t, s.LastScanPath(k))
 	})
 
-	t.Run("a delete that stops before the lock", func(t *testing.T) {
-		s, k := newKey(t)
-		require.NoError(t, s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) { return record, true }))
-		require.NoError(t, s.unmarkLastScan(k), "what Delete does first")
-		require.NoError(t, os.Remove(s.LastScanPath(k)), "and then the record")
-		assert.False(t, s.LastScanWritten(k), "a lock left behind doesn't read as a reset")
-	})
+	// #1928 review round 4 (N2): through Delete itself, which stops at the
+	// first file it can't remove. A non-empty directory in a file's place is
+	// one. Delete unmarks the lock first, then removes the record, and the lock
+	// last.
+	for _, c := range []struct {
+		name string
+		stop func(s *Store, k Key) string
+	}{
+		{"a delete that stops at the record", func(s *Store, k Key) string { return s.LastScanPath(k) }},
+		{"a delete that stops after the record", func(s *Store, k Key) string { return s.RewritesPath(k) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, k := newKey(t)
+			require.NoError(t, s.UpdateLastScan(k, func(LastScan, bool) (LastScan, bool) { return record, true }))
+			require.True(t, s.LastScanWritten(k))
+			stop := c.stop(s, k)
+			require.NoError(t, os.RemoveAll(stop))
+			require.NoError(t, os.MkdirAll(filepath.Join(stop, "in-the-way"), 0o700))
+
+			require.Error(t, s.Delete(k), "it stops at %s", stop)
+			assert.False(t, s.LastScanWritten(k), "a lock left behind doesn't read as a reset")
+			assert.FileExists(t, s.lastScanLockPath(k), "the lock goes last")
+		})
+	}
 }

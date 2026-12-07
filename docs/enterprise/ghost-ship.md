@@ -580,7 +580,10 @@ as a full version doesn't replace it, as with [no count recorded](#no-count-reco
 refusal names the record and how to
 delete it, after which the next cycle uploads the full version
 ([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). With the record deleted, the full
-version is checked only for an empty source. The exception is the one in place of a
+version is checked only for an empty source. That holds only where its lock is marked, as a
+cycle that saved the record marks it. With an unmarked lock, the writer reads as having
+[no count recorded](#no-count-recorded) once the record is deleted, so the refusal says to
+raise the cap for one cycle instead. The other exception is the full version in place of a
 [chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count): with no
 usable count it is always checked against the dataset, so its refusal doesn't name the record.
 A link at the record's path is never followed.

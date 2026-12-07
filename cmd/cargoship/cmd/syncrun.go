@@ -668,9 +668,16 @@ func (ws writerScan) checkFull(g manifest.DeletionGuard, root string, local []ma
 	case ws.ok:
 		return g.CheckScan(root, len(local), ws.last.Anchor, ws.last.AnchorAt, ws.store.LastScanPath(ws.key))
 	case ws.unusable:
+		// #1928 review round 4 (N3): deleting the record is a reset only
+		// where a record was marked written. Otherwise the writer then reads
+		// as never recorded, and the next cycle is refused again.
 		err := g.CheckFull(root, local, dataset)
 		if errors.As(err, &capErr) {
-			capErr.UnusableRecord = ws.store.LastScanPath(ws.key)
+			if ws.store.LastScanWritten(ws.key) {
+				capErr.UnusableRecord = ws.store.LastScanPath(ws.key)
+			} else {
+				capErr.CapOnce = unusableUnmarked
+			}
 		}
 		return err
 	case ws.reset:
@@ -718,14 +725,20 @@ func (ws writerScan) heldCountWarning() string {
 	if ws.scanned == 1 {
 		found = "1 file"
 	}
+	// #1928 review round 4 (N3): as the note beside it says, with a record
+	// that can't be used.
+	none := "This writer has recorded no count of the files its cycles found here, so none is recorded from this scan"
+	if ws.unusable {
+		none = "This writer's record of how many files its cycles found here can't be used, and this scan's count " +
+			"doesn't replace it"
+	}
 	return fmt.Sprintf("the scan of %s found %s, and %d of the %d files of the dataset as of upload %s aren't among "+
-		"them (%d%%, over the %d%% cap). This writer has recorded no count of the files its cycles found here, so none "+
-		"is recorded from this scan: the next full version is checked against the dataset, and refused until the "+
-		"files are back. Check that %s is fully mounted (in a container, that every bind mount's source exists), "+
+		"them (%d%%, over the %d%% cap). %s: the next full version is checked against the dataset, and refused until "+
+		"the files are back. Check that %s is fully mounted (in a container, that every bind mount's source exists), "+
 		"whether new exclude_patterns leave the files out, and, without track_deletes, whether the dataset still "+
 		"holds files deleted from the source long ago. If they are really gone, raise the cap with %s for one cycle, "+
 		"and put it back once the full version is written",
-		e.Root, found, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, e.Root, e.OptIn)
+		e.Root, found, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, none, e.Root, e.OptIn)
 }
 
 // noCountRecorded is why a refusal against the dataset of a writer with a
@@ -734,6 +747,13 @@ func (ws writerScan) heldCountWarning() string {
 const noCountRecorded = "this writer has recorded no count of the files its cycles found here, as on the first " +
 	"cycle after an upgrade from a release before v0.52.0, after the cache volume was recreated, or once the watch " +
 	"path's spelling changed, so there is no record to delete"
+
+// unusableUnmarked is why a refusal against the dataset of a writer whose
+// record of its count can't be used, and was never marked written, doesn't
+// name the record's removal (#1928 review round 4, N3): with it deleted, the
+// writer reads as never recorded, and is checked against the dataset again.
+const unusableUnmarked = "this writer's record of how many files its cycles found here can't be used, and no record " +
+	"was marked written here, so deleting it leaves no count to check against either"
 
 // raise records, before the cycle writes its version, that its scan of root
 // found scanned files, when that is more than the record's anchor (#1639
@@ -758,9 +778,20 @@ func (ws writerScan) raise(scanned int, now time.Time) string {
 		return cur, false
 	})
 	if err != nil {
-		return "record the count of files this cycle found before writing its version: " + err.Error()
+		return lastScanNote("record the count of files this cycle found before writing its version", err)
 	}
 	return ""
+}
+
+// lastScanNote is the cache note for err, UpdateLastScan's error when a cycle
+// records its count: what failed, or, when the count was saved and only its
+// mark wasn't written, that (#1928 review round 4).
+func lastScanNote(what string, err error) string {
+	if errors.Is(err, manifestcache.ErrLastScanNotMarked) {
+		return "the count of files this cycle found is saved, but not marked written, so a removal of the record " +
+			"would read as one never written here: " + err.Error()
+	}
+	return what + ": " + err.Error()
 }
 
 // recordScan records scanned, the count of a cycle of root that went ahead at
@@ -839,7 +870,7 @@ func (res *syncRunResult) recordScan(ws writerScan, g manifest.DeletionGuard, ro
 		res.ScanWarning = scanDropWarning(drop)
 	}
 	if err != nil {
-		note := "save the count of files this cycle found: " + err.Error()
+		note := lastScanNote("save the count of files this cycle found", err)
 		if res.CacheNote != "" {
 			note = res.CacheNote + "; " + note
 		}

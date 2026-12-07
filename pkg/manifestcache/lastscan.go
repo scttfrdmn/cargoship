@@ -58,7 +58,7 @@ const lastScanSuffix = ".lastscan"
 // LastScanPath is the file the store keeps k's LastScan in. Deleting it is
 // the way past a refusal for a source whose files really are gone: the next
 // full version is checked only for an empty source, and records the count it
-// finds. That holds while the record's lock file stays (LastScanWritten).
+// finds. That holds while the record's lock is marked (LastScanWritten).
 func (s *Store) LastScanPath(k Key) string {
 	return filepath.Join(s.dir, strings.TrimSuffix(k.filename(), ".json")+lastScanSuffix)
 }
@@ -220,10 +220,17 @@ func (s *Store) UpdateLastScan(k Key, update func(cur LastScan, ok bool) (LastSc
 		return err
 	}
 	if err := markLastScanWritten(lock, s.lastScanLockPath(k)); err != nil {
-		return fmt.Errorf("manifestcache: mark last scan written: %w", err)
+		return fmt.Errorf("%w: %w", ErrLastScanNotMarked, err)
 	}
 	return nil
 }
+
+// ErrLastScanNotMarked is returned, wrapped, by UpdateLastScan when it saved
+// the record but couldn't write the mark into its lock (LastScanWritten,
+// #1928 review round 4). The record is used as saved. A removal of it then
+// reads as a record never written here, not as a reset, so the next full
+// version is checked against the dataset.
+var ErrLastScanNotMarked = errors.New("manifestcache: the last scan is saved, but not marked written")
 
 // SaveLastScan records ls as its key's LastScan. It writes a new file, 0600
 // and created exclusively, then renames it into place, so a crash leaves the

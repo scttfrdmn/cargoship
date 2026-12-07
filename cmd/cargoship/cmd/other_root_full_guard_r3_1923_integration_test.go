@@ -29,11 +29,23 @@ import (
 // heartbeat, so (3) is checked against the dataset. A record that can't be
 // used, also checked against the dataset, isn't replaced by such a count
 // either.
+//
+// Review round 4 (N3): the held warning of a record that can't be used said
+// "This writer has recorded no count" beside the note that a record is
+// there, and the refusal named the record's removal, after which "the next
+// cycle uploads the full version and records the count it finds". That held
+// only with the lock marked: otherwise the writer then reads as never
+// recorded, and (4) is refused again. The refusal names the removal only with
+// the lock marked, and raising the cap for one cycle otherwise.
 func TestRunOneSync_ACycleWithNoCountRecordsNoneTheDatasetRefuses(t *testing.T) {
 	for _, c := range []struct {
-		name     string
-		unusable bool
-	}{{name: "never recorded"}, {name: "a record that can't be used", unusable: true}} {
+		name             string
+		unusable, marked bool
+	}{
+		{name: "never recorded"},
+		{name: "a record that can't be used", unusable: true},
+		{name: "a record that can't be used, marked written", unusable: true, marked: true},
+	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			ctx := context.Background()
@@ -45,6 +57,9 @@ func TestRunOneSync_ACycleWithNoCountRecordsNoneTheDatasetRefuses(t *testing.T) 
 			if c.unusable {
 				require.NoError(t, os.WriteFile(record, []byte("{cargoship-test 1928 r3"), 0o600))
 			}
+			if c.marked { // as a cycle that saved it marked it, before it was spoiled
+				require.NoError(t, os.WriteFile(record+".lock", []byte("1\n"), 0o600))
+			}
 
 			// (2) 3 files go missing: without track_deletes, no changes.
 			for _, rel := range []string{"a.txt", "sub/b.txt", "c.txt"} {
@@ -54,9 +69,18 @@ func TestRunOneSync_ACycleWithNoCountRecordsNoneTheDatasetRefuses(t *testing.T) 
 			require.NoError(t, err)
 			require.True(t, res.NoChanges)
 			t.Log(res.ScanWarning)
-			assert.Contains(t, res.ScanWarning, "found 1 file, and 3 of the 4 files of the dataset as of upload "+v1+
-				" aren't among them (75%, over the 50% cap). This writer has recorded no count of the files its cycles "+
-				"found here, so none is recorded from this scan")
+			held := "found 1 file, and 3 of the 4 files of the dataset as of upload " + v1 + " aren't among them (75%, " +
+				"over the 50% cap). "
+			if c.unusable {
+				assert.Contains(t, res.ScanWarning, "the record of how many files this writer's cycles found can't be used")
+				assert.Contains(t, res.ScanWarning, held+"This writer's record of how many files its cycles found here "+
+					"can't be used, and this scan's count doesn't replace it: the next full version is checked against "+
+					"the dataset")
+				assert.NotContains(t, res.ScanWarning, "recorded no count", "the warning agrees with the note beside it")
+			} else {
+				assert.Contains(t, res.ScanWarning, held+"This writer has recorded no count of the files its cycles "+
+					"found here, so none is recorded from this scan")
+			}
 			assert.Contains(t, res.ScanWarning, "raise the cap with max_delete_percent on this watch path in the config "+
 				"for one cycle")
 			if c.unusable {
@@ -78,6 +102,35 @@ func TestRunOneSync_ACycleWithNoCountRecordsNoneTheDatasetRefuses(t *testing.T) 
 			assert.Equal(t, 4, capErr.PreviousFiles, "checked against the dataset")
 			assert.Equal(t, 3, capErr.Deleted)
 			assert.Len(t, deletionTestVersions(t, e, p.prefix), 1, "no version is written")
+			if !c.unusable {
+				return
+			}
+			if !c.marked {
+				assert.Empty(t, capErr.UnusableRecord)
+				assert.NotContains(t, err.Error(), "docker compose exec", "deleting it isn't a reset")
+				assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full "+
+					"version is written: this writer's record of how many files its cycles found here can't be used, "+
+					"and no record was marked written here")
+			} else {
+				assert.Equal(t, record, capErr.UnusableRecord)
+				assert.ErrorContains(t, err, "with `docker compose exec ghostship rm '"+record+"'`")
+				assert.ErrorContains(t, err, "the next cycle uploads the full version and records the count it finds")
+			}
+
+			// (4) The record removed: a reset only where it was marked written.
+			require.NoError(t, os.Remove(record))
+			res, err = runOneSync(ctx, p)
+			if c.marked {
+				require.NoError(t, err, "as the refusal said")
+				assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
+				assert.Len(t, deletionTestVersions(t, e, p.prefix), 2)
+				assert.FileExists(t, record, "and it records the count it found")
+				return
+			}
+			require.ErrorAs(t, err, &capErr, "refused again: the writer reads as never recorded")
+			assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full version "+
+				"is written: this writer has recorded no count")
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), 1)
 		})
 	}
 }
@@ -110,4 +163,32 @@ func TestRunOneSync_ALockAloneMarksNoRecord(t *testing.T) {
 	assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full version is "+
 		"written: this writer has recorded no count")
 	assert.Len(t, deletionTestVersions(t, e, p.prefix), 1, "no version is written")
+}
+
+// TestRunOneSync_TheHoldOfAChainOfTwoRootsIsOfItsOwnRoot pins #1928 review
+// round 4's N1: with no count recorded, a cycle of a chain of two roots holds
+// its count against the dataset's files of its own root, as its full version
+// is checked (#1870 review round 2), not against the whole chain. A scan of B
+// never holds A's files. A's 5 and B's 4 make B's 4 a scan 5 of 9 short, over
+// the cap, so a hold against the chain kept a fully mounted B from recording
+// its count, and warned to check the mount, every cycle.
+func TestRunOneSync_TheHoldOfAChainOfTwoRootsIsOfItsOwnRoot(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "writers/w1"
+	filesA5 := map[string]string{"q.txt": "cargoship-test 1928 r4 q, of A\n", "r.txt": "cargoship-test 1928 r4 r, of A\n",
+		"s.txt": "cargoship-test 1928 r4 s, of A\n", "t.txt": "cargoship-test 1928 r4 t, of A\n",
+		"u.txt": "cargoship-test 1928 r4 u, of A\n"}
+	_, b, _, _ := mixedChainOf1870(t, e, prefix, filesA5, filesB4of1870)
+	p := fleetCycleParams(t, e, b, e.s3) // a manifest cache with no count recorded
+	record := p.manifestCache.LastScanPath(cacheKeyFor(p))
+	require.NoFileExists(t, record)
+
+	res, err := runOneSync(context.Background(), p)
+	require.NoError(t, err)
+	require.True(t, res.NoChanges, "B is fully mounted and unchanged")
+	assert.NotContains(t, res.ScanWarning, "fully mounted", "nothing of B's is missing")
+	ls, ok, err := p.manifestCache.LoadLastScan(cacheKeyFor(p))
+	require.NoError(t, err)
+	require.True(t, ok, "the count is recorded")
+	assert.Equal(t, 4, ls.Files, "B's 4 files")
 }

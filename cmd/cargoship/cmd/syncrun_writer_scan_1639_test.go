@@ -15,6 +15,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
+// TestLastScanNote pins #1928 review round 4's wording of a count that was
+// saved but whose mark wasn't written: it said the count wasn't saved.
+func TestLastScanNote(t *testing.T) {
+	unmarked := fmt.Errorf("%w: %w", manifestcache.ErrLastScanNotMarked, errors.New("cargoship-test 1928: no space left"))
+	assert.Equal(t, "the count of files this cycle found is saved, but not marked written, so a removal of the record "+
+		"would read as one never written here: manifestcache: the last scan is saved, but not marked written: "+
+		"cargoship-test 1928: no space left", lastScanNote("save the count of files this cycle found", unmarked))
+	assert.Equal(t, "save the count of files this cycle found: cargoship-test 1928: read-only",
+		lastScanNote("save the count of files this cycle found", errors.New("cargoship-test 1928: read-only")))
+}
+
 // scannedFiles is a scan that found n files, for checkFull.
 func scannedFiles(n int) []manifest.FileInfo {
 	files := make([]manifest.FileInfo, n)
@@ -114,6 +125,8 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		key := cacheKeyFor(p)
 		require.NoError(t, os.MkdirAll(p.manifestCache.Dir(), 0o700))
 		require.NoError(t, os.WriteFile(p.manifestCache.LastScanPath(key), []byte("{corrupt"), 0o600))
+		// A record a cycle wrote, which marked its lock (#1928 review round 3).
+		require.NoError(t, os.WriteFile(p.manifestCache.LastScanPath(key)+".lock", []byte("1\n"), 0o600))
 
 		ws := loadWriterScan(p)
 		assert.False(t, ws.ok)
@@ -140,6 +153,26 @@ func TestWriterScan_UnusableRecordIsNoRecord(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, 3, ls.Files, "the cycle replaced it")
+	})
+	// #1928 review round 4 (N3): with the lock not marked, the record's
+	// removal isn't a reset, so the refusal doesn't name it: with it deleted,
+	// the writer reads as never recorded, and the next cycle is refused again.
+	t.Run("corrupt, never marked written", func(t *testing.T) {
+		p := writerScanParams(t)
+		key := cacheKeyFor(p)
+		require.NoError(t, os.MkdirAll(p.manifestCache.Dir(), 0o700))
+		require.NoError(t, os.WriteFile(p.manifestCache.LastScanPath(key), []byte("{corrupt"), 0o600))
+
+		ws := loadWriterScan(p)
+		var capErr *manifest.DeletionCapError
+		err := ws.checkFull(g, p.sourcePath, scannedFiles(4), dataset)
+		require.True(t, errors.As(err, &capErr), "4 of the dataset's 10, over the cap: %v", err)
+		assert.Equal(t, 10, capErr.PreviousFiles, "checked against the dataset")
+		assert.Empty(t, capErr.UnusableRecord)
+		assert.NotContains(t, err.Error(), "docker compose exec", "deleting it isn't a reset")
+		assert.ErrorContains(t, err, "for this one cycle (100 turns it off), and put it back once the full version is "+
+			"written: this writer's record of how many files its cycles found here can't be used, and no record was "+
+			"marked written here, so deleting it leaves no count to check against either")
 	})
 	t.Run("can't be replaced", func(t *testing.T) {
 		p := writerScanParams(t)
