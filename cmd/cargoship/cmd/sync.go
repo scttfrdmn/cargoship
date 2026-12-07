@@ -352,6 +352,14 @@ version instead.
 					if err := parent.checkData(previousManifest); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #1934: a version a run of this sync stored, but lost the
+					// response to its manifest's write, so it recorded nothing.
+					if !dryRun {
+						recordBuiltOn(ctx, cmd.ErrOrStderr(), nil, store, previousManifest.UploadID, completedCost{
+							projectID: projectID, storageClass: storageClass,
+							region: cargoconfig.ClientBucketRegion(s3Client, bucket), location: cost.UploadLocation(bucket, prefix),
+						})
+					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,

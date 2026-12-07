@@ -105,7 +105,9 @@ type syncRunResult struct {
 	// had no entry yet.
 	CacheNote string
 	// CostNote carries a failure to record the cycle's cost against the writer's
-	// budget (#991), for the caller to log. The bytes are in S3 either way.
+	// budget (#991), or the cost of the version it builds on when nothing
+	// recorded that (#1934), for the caller to log. The bytes are in S3 either
+	// way.
 	CostNote string
 	// ParentWarning says, for the heartbeat, that the version this cycle
 	// would have built on was gone, so it uploaded a full version, or that
@@ -146,7 +148,7 @@ type syncRunResult struct {
 // performs, factored for reuse by the ghostship daemon. Unlike the sync command it
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
-func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
+func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr error) {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
@@ -236,6 +238,25 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			syncType = manifest.SyncTypeFull
 			deltaSource = deltaSourceNone
 		}
+	}
+	// #1934: a version an earlier cycle stored, but lost the response to its
+	// manifest's write, so it recorded nothing. Under the rule of the cycle's
+	// own record, below. A failure is the cycle's CostNote, as that one's is.
+	var builtOnNote string
+	if previousManifest != nil && !p.dryRun && p.costMgr != nil && budgetStoreExists() {
+		var note strings.Builder
+		recordBuiltOn(ctx, &note, p.costMgr, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
+			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
+		builtOnNote = noteText(note.String())
+	}
+	if builtOnNote != "" {
+		// #1951 review: a failed cycle returns no result to carry the note on,
+		// and the agent logs only its error, so the error carries it.
+		defer func() {
+			if rerr != nil {
+				rerr = withNote(rerr, builtOnNote)
+			}
+		}()
 	}
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are
@@ -427,7 +448,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// re-establish, which is the intended cost: a listing of what it names, and a
 		// full version only when that isn't all stored (#1757).
 		res := &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
-			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
+			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, CostNote: builtOnNote}
 		if !p.dryRun {
 			res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		}
@@ -462,7 +483,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		}
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: err == nil, UploadID: m.UploadID},
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
-			ParentWarning: parentWarning, ModeWarning: encWarning}
+			ParentWarning: parentWarning, ModeWarning: encWarning, CostNote: builtOnNote}
 		if err != nil {
 			// #1933: its manifest may be stored (#1622), so it returns the
 			// result a pipeline cycle's does then: the version failed, with
@@ -568,7 +589,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	if runErr == nil {
 		res = &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
 			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote,
-			ModeWarning: modeWarning}
+			ModeWarning: modeWarning, CostNote: builtOnNote}
 		// #1854: a failed cycle records no version, so it mixes nothing,
 		// unless its manifest may be stored (#1622). The next cycle may then
 		// build on that chunked version and say nothing, so the warning
@@ -597,7 +618,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
 			Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
-			res.CostNote = err.Error()
+			res.CostNote = joinWarnings(res.CostNote, err.Error())
 		}
 	}
 
