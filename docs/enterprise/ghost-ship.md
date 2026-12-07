@@ -383,7 +383,15 @@ before v0.52.0, and since then only when the entry
 with a change also uploads one when the version it would build on records a relative root, as
 an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
 deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
-goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
+goes ahead. Since v0.52.0 such a full version records the version it continues
+([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)): the one its cache entry
+names, the writer's own last version, or, when the cycle read its versions from S3, the
+version it replaces when that is the dataset's only head. So where two agents share a
+writer id, a delete one agent recorded after it doesn't excuse a copy on the other agent's
+fork. An entry an older CargoShip wrote names no version, and a forked dataset has more
+than one head: the full version then records none, and continues nothing, so a delete
+recorded after it excuses no copy before it. See
+[Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):

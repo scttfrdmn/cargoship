@@ -299,6 +299,9 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 			if config.TrackDeletes != nil {
 				builder.SetTrackDeletes(*config.TrackDeletes)
 			}
+			// #1890 review round 3: so prune knows which line a full
+			// version continues.
+			builder.SetReplaces(config.Replaces)
 
 			// #521: dataset-versioning identity. An explicit DatasetID (threaded
 			// from sync, inherited from the predecessor) is used as-is; otherwise

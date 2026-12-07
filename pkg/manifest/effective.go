@@ -286,6 +286,65 @@ func NextFullVersion(ctx context.Context, latest *Manifest, all []*Manifest) (da
 	return id, top + 1, true
 }
 
+// OnlyHead reports whether latest is the only head of its dataset among all
+// (#1890 review round 4): the one version of the dataset that no other
+// continues, as `dataset prune` links them (descendantIndex). all is every
+// manifest stored alongside latest, as for NextFullVersion. A full version
+// written in place of latest records it (ReplacesManifestID) only then. In
+// a forked dataset, latest, the highest-numbered head a `sync --force`
+// replaces, may be another writer's tip, as when two agents shared a writer
+// id: a full version recorded as continuing it would let a delete recorded
+// after it excuse that writer's only copy of a file. A version whose dataset
+// can't be told is taken for one of latest's, so the answer is no. latest is
+// read as all stores it, when all holds it: a caller's latest may be the
+// dataset as of it, merged.
+func OnlyHead(ctx context.Context, latest *Manifest, all []*Manifest) bool {
+	if latest == nil {
+		return false
+	}
+	byID := make(map[string]*Manifest, len(all)+1)
+	for _, m := range all {
+		byID[m.UploadID] = m
+	}
+	if stored, found := byID[latest.UploadID]; found {
+		latest = stored
+	} else {
+		byID[latest.UploadID] = latest
+	}
+	fetch := func(_ context.Context, id string) (*Manifest, error) {
+		if m, found := byID[id]; found {
+			return m, nil
+		}
+		return nil, fmt.Errorf("manifest %s is not among those listed", id)
+	}
+	id, err := DatasetIDOf(ctx, latest, fetch)
+	if err != nil {
+		return false
+	}
+	versions := []*Manifest{latest}
+	seen := map[string]bool{latest.UploadID: true}
+	for _, m := range all {
+		if seen[m.UploadID] {
+			continue
+		}
+		seen[m.UploadID] = true
+		mid, err := DatasetIDOf(ctx, m, fetch)
+		if err != nil {
+			return false
+		}
+		if mid == id {
+			versions = append(versions, m)
+		}
+	}
+	children, _ := descendantIndex(versions)
+	for i := range versions {
+		if (len(children[i]) == 0) != (i == 0) {
+			return false
+		}
+	}
+	return true
+}
+
 // MergeChain merges a newest-first chain (from ResolveChain) into one effective
 // manifest describing the full current dataset: files unioned newest-wins per
 // path, deletes tombstoned, chunks the union (by S3Key) of those a surviving
