@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -541,14 +540,11 @@ func (mq *ManifestQuery) matchesPattern(rd pathReading, pattern, p string) bool 
 	if ok, err := filepath.Match(pattern, filepath.Base(p)); err == nil && ok {
 		return true
 	}
-	// The path relative to the source, in slash form. A Windows source's
-	// paths are slashed first, as restore lays them out (#1047), judged as
-	// restore judges them (pathReading, #1836).
-	src, entry := mq.manifest.SourcePath, p
-	if rd.windowsFile(p) {
-		src, entry = strings.ReplaceAll(src, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
-	}
-	rel := filepath.ToSlash(relativeTo(src, entry, rd.folds(p))) // #1826
+	// The path relative to the source, in slash form, as restore lays it out
+	// (pathReading.relative): a Windows source's paths are slashed first
+	// (#1047), judged as restore judges them (#1836), and its root's case is
+	// folded (#1826).
+	rel := rd.relative(p)
 	slashPattern := filepath.ToSlash(pattern)
 	if ok, err := path.Match(slashPattern, rel); err == nil && ok {
 		return true

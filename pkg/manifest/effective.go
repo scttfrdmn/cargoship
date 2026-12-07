@@ -8,7 +8,6 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 )
 
 // maxChainDepth bounds how many versions ResolveEffective will walk. A dataset
@@ -491,9 +490,11 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 	respell := false
 	for d, r := range roots {
 		// same holds of two keys that differ only in case when either is a
-		// Windows writer's, and then both are (chainRootsOf). They are of
-		// one byte length then (sameButCase), so the respelling below lines
-		// up byte for byte: a Unicode case pair of two widths is two roots.
+		// Windows writer's, and then both are (chainRootsOf). Each rune of
+		// one is then of the width of the other's at that place
+		// (sameButCase), so the respelling below lines up byte for byte: a
+		// `\` it copies lands on a "/" of the newest root. A case pair of
+		// two widths is two roots.
 		if d > 0 && r.ok && r.key != to && r.same(roots[0]) {
 			from[d], respell = r.key, true
 		}
@@ -505,7 +506,7 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 		old := from[depth]
 		n := len(old)
 		if old == "" || len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' ||
-			!strings.EqualFold(slashed(true, p[:n]), old) {
+			!sameButCase(slashed(true, p[:n]), old) {
 			return filepath.ToSlash(p)
 		}
 		b := []byte(to)

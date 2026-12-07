@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // OutsideRoot is the files of a manifest that aren't under the source root
@@ -284,15 +285,27 @@ func (r rootOf) same(o rootOf) bool {
 	return r.key == o.key || (r.win || o.win) && sameButCase(r.key, o.key)
 }
 
-// sameButCase reports whether a and b are one name but for case: equal
-// under strings.EqualFold and of one byte length. EqualFold folds more than
-// NTFS does: the Kelvin sign (U+212A) folds to k, but NTFS's upcase table
-// keeps the two names apart (#1826 review round 2), and the root rule
-// (underFoldedRoot) compares a root's bytes, so such roots counted as one
-// for an upload and as two for a restore. A pair of one width also lets
-// MergeChain respell a root byte for byte (mergeKeys).
+// sameButCase reports whether a and b are one name but for case: rune by
+// rune, each pair of one UTF-8 width and equal under strings.EqualFold.
+// EqualFold folds more than NTFS does: the Kelvin sign (U+212A) folds to k,
+// and ſ (U+017F) to s, but NTFS's upcase table keeps each pair apart, and
+// the root rule (underFoldedRoot) compares a root's bytes, so such roots
+// counted as one for an upload and as two for a restore (#1826 review round
+// 2). One byte length isn't enough (round 3): `C:\Ks\s` and `C:\kſ\ſ` are
+// nine bytes each. Pairs of one width line the two names up byte for byte,
+// so MergeChain can respell a root in place (mergeKeys).
 func sameButCase(a, b string) bool {
-	return len(a) == len(b) && strings.EqualFold(a, b)
+	if len(a) != len(b) {
+		return false
+	}
+	for a != "" {
+		_, n := utf8.DecodeRuneInString(a)
+		if _, m := utf8.DecodeRuneInString(b); m != n || !strings.EqualFold(a[:n], b[:n]) {
+			return false
+		}
+		a, b = a[n:], b[n:]
+	}
+	return true
 }
 
 // chainRootsOf returns the root of each version of chain, as MixedSourceRoots
@@ -332,7 +345,7 @@ func chainRootsOf(chain []*Manifest) []rootOf {
 	return roots
 }
 
-// underFoldedRoot is underRoot with root's case folded (strings.EqualFold),
+// underFoldedRoot is underRoot with root's case folded (sameButCase),
 // as a Windows volume compares names (#1826): root and p are in cleanSlash
 // form, and only the part of p that is root is compared without case. A
 // root of "." or "/" has no case to fold.
@@ -341,7 +354,7 @@ func underFoldedRoot(root, p string) bool {
 		return false
 	}
 	n := len(root)
-	return len(p) >= n && strings.EqualFold(p[:n], root) && (len(p) == n || p[n] == '/')
+	return len(p) >= n && sameButCase(p[:n], root) && (len(p) == n || p[n] == '/')
 }
 
 // windowsPath reports whether p is spelled as only a Windows writer spells a
