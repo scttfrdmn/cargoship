@@ -246,7 +246,11 @@ resumes check it the same way
   agent saves one too
   ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A state saved
   before v0.52.0 has no snapshot, and neither has one whose upload or cycle
-  couldn't list the version; for a cycle's, the warning names the command. A snapshot that can't be read, or
+  couldn't list the version. For a cycle's state saved since v0.52.0, the
+  warning names the command. A state saved before then doesn't record which
+  command started it, so the warning names each that could have: `upload
+  --incremental`, `cargoship sync` and a ghostship cycle
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A snapshot that can't be read, or
   that is of another version, counts as none. For those the resume takes a
   snapshot when it starts, saves it for a resume after this one, and warns
   that it can't see a rewrite made before then. A later resume that compares
@@ -278,8 +282,12 @@ resumes check it the same way
   agent's, let the agent run its next cycle: a cycle builds on the dataset's
   current version and records the files the source no longer has, which an
   upload doesn't, so a restore would bring them back. A cycle's state saved
-  before v0.52.0 doesn't record which command started it, so the message
-  names both; one that recorded no deleted files reads as an upload's.
+  before v0.52.0 doesn't record which command started it. One that recorded
+  deleted files was a cycle's, so the message names both cycles. One that
+  recorded none may be an upload's too, so the message names all three ways
+  on. Before v0.52.0
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)) such a state
+  read as an upload's, and the message named only `upload --incremental`.
   `upload --resume` refused a deleted version sooner, as a `--prev-manifest`
   missing from the destination, and exited `2`.
 - **Changed while the resume runs.** The new version isn't recorded. What the

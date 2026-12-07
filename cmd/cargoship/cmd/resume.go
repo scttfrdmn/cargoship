@@ -781,6 +781,12 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	case saved != nil && saved.UploadID != id:
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on is of upload %s, not of upload %s",
 			state.UploadID, saved.UploadID, id)
+	case saved == nil && role.cycle == cycleUnrecorded:
+		// #1848 item 1: it read as an upload's, though a cycle of then saved
+		// such a state too.
+		why = fmt.Sprintf("upload %s's resume state, saved before v0.52.0, records no snapshot of the version it builds on "+
+			"(upload %s) as it was when the upload started: `cargoship upload --incremental`, `cargoship sync` and a "+
+			"`cargoship ghostship run` cycle saved none then, nor which of them started an upload", state.UploadID, id)
 	case saved == nil && role.cycle != "":
 		// #1625 review: it blamed a state saved before v0.52.0. #1773: a
 		// cycle saves its snapshot now; it said that one saves none.
@@ -1002,12 +1008,21 @@ func numberUnchecked(errs []error) error {
 // recorded, which can't tell `cargoship sync` from a ghostship agent.
 const cycleUnknown = "unknown"
 
+// cycleUnrecorded is cycleOf a state saved before v0.52.0 that builds on a
+// version and records no deletions (#1848 item 1): `upload --incremental`,
+// `cargoship sync` and a ghostship agent's cycle each saved such a state
+// then, and none recorded which it was.
+const cycleUnrecorded = "unrecorded"
+
 // cycleOf returns the command whose cycle state's upload is (#1625 review):
 // the one the state records (resume.CycleSync, resume.CycleGhostship), or,
 // for a state saved before that was recorded, cycleUnknown when it records
 // deletions, which only a cycle records (resumeIncremental); "" for an
-// upload's. A cycle saved before then that deleted nothing reads as an
-// upload's.
+// upload's. #1848 item 1: a state that builds on a version and records
+// neither a cycle nor --allow-mixed-roots, which every `upload
+// --incremental` records since v0.52.0 (#1827), was saved before then, by an
+// upload or a cycle: cycleUnrecorded. A v0.51 cycle that deleted nothing read
+// as an upload's. A state that builds on no version is an upload's.
 func cycleOf(state *resume.UploadState) string {
 	s := state.Settings
 	switch {
@@ -1017,6 +1032,8 @@ func cycleOf(state *resume.UploadState) string {
 		return s.Cycle
 	case len(s.DeletedPaths) > 0:
 		return cycleUnknown
+	case s.PreviousUploadID != "" && s.AllowMixedRoots == nil:
+		return cycleUnrecorded
 	}
 	return ""
 }
