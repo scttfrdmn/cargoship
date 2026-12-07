@@ -1,0 +1,155 @@
+//go:build integration
+
+package cmd
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
+)
+
+// createResumeWays are the two ways `create upload --resume` names the
+// upload it resumes: --upload-id, or the newest interrupted upload of the
+// source (autoDetectResumeUploadID).
+var createResumeWays = []struct {
+	name string
+	args func(u interruptedIncremental) []string
+}{
+	{"with --upload-id", func(u interruptedIncremental) []string {
+		return []string{u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id}
+	}},
+	{"auto-detected", func(u interruptedIncremental) []string {
+		return []string{u.src, "--prefix", u.prefix, "--resume"}
+	}},
+}
+
+// TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn pins #1740:
+// `create upload --resume` is a third resume path, and none of the resume
+// guards covered it. With the version an interrupted `upload --incremental`
+// builds on deleted, it recorded the version chained to it and exited 0, and
+// it stored the whole tree, not the change set, since it set no
+// IncludeOnlyFiles. It now runs the checks `cargoship resume` runs (#1625)
+// and resumes the upload with the settings it started with, its change set
+// among them.
+func TestCreateUploadResume_ChecksTheVersionAnIncrementalBuildsOn(t *testing.T) {
+	ctx := context.Background()
+	for i, way := range createResumeWays {
+		t.Run("a parent that is there, "+way.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			u := newInterruptedIncremental(t, e, []string{"create-resume-1740-ok", "create-resume-1740-ok-auto"}[i])
+			out, err := e.createUpload(t, way.args(u)...)
+			require.NoError(t, err, out)
+			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, u.prefix, u.id)
+			require.NoError(t, err)
+			assert.Equal(t, u.parent, m.PreviousManifestID)
+			assert.Equal(t, 3, m.VersionOrdinal)
+			assert.Equal(t, 2*interruptedFiles/3, len(m.Files), "the version records its change set, not the whole tree")
+		})
+
+		t.Run("the parent deleted before the resume, "+way.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			u := newInterruptedIncremental(t, e, []string{"create-resume-1740-gone", "create-resume-1740-gone-auto"}[i])
+			e.deleteKeys(t, e.keys(t, u.prefix+"/uploads/"+u.parent)...)
+			before := e.keys(t, u.prefix+"/uploads/"+u.id)
+
+			out, err := e.createUpload(t, way.args(u)...)
+			require.Error(t, err, "a resume must not record a version on a deleted parent: %s", out)
+			var changed *parentChangedError
+			assert.True(t, errors.As(err, &changed), "%v", err)
+			assert.ErrorContains(t, err, u.parent)
+			assert.ErrorContains(t, err, "cargoship delete s3://"+e.bucket+"/"+u.prefix+"/uploads/"+u.id)
+			assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
+			assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
+			_, serr := resume.LoadState(u.id)
+			assert.Error(t, serr, "nothing is left to resume, so the local state is removed")
+		})
+	}
+
+	t.Run("another upload took the version's number", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		u := newInterruptedIncremental(t, e, "create-resume-1740-taken")
+		_, err := e.upload(t, copySource(t, u.src), u.prefix, "--incremental",
+			"--prev-manifest", e.prevManifestFile(t, u.prefix, u.parent), "--direct-upload=false")
+		require.NoError(t, err)
+		taken := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
+		before := e.keys(t, u.prefix+"/uploads/"+u.id)
+
+		out, err := e.createUpload(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id)
+		require.Error(t, err, "a resume must not record a second version 3, a fork: %s", out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, taken)
+		assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
+		assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
+		_, serr := resume.LoadState(u.id)
+		assert.Error(t, serr, "it can't be resumed, so the local state is removed")
+	})
+
+	// From another host only the partial manifest is there: it records the
+	// version, but not the change set, nor what the version it builds on was.
+	t.Run("a version with no local resume state", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		u := newInterruptedIncremental(t, e, "create-resume-1740-nostate")
+		require.NoError(t, resume.DeleteState(u.id), "another host has no local state")
+		before := e.keys(t, u.prefix+"/uploads/"+u.id)
+
+		out, err := e.createUpload(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, u.parent)
+		assert.ErrorContains(t, err, "cargoship resume "+u.id)
+		assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "a refused resume stores nothing")
+		assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id)
+	})
+}
+
+// TestResumes_JudgeTheChainAnIncrementalBuildsOn pins #1740's second half:
+// `upload --resume` judges the version chain the upload builds on as a read
+// of the dataset judges it (judgeIncrementalParent, #1652), and `cargoship
+// resume` and `create upload --resume` judged none. Here an ancestor's
+// manifest was deleted by hand, so the chain doesn't resolve, and a version
+// built on it might not restore the files it doesn't change. All three now
+// refuse it before they upload anything, and keep the upload's resume state.
+func TestResumes_JudgeTheChainAnIncrementalBuildsOn(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		resume func(t *testing.T, e *uploadEmulator, u interruptedIncremental) (string, error)
+		way    string
+	}{
+		{"upload --resume", func(t *testing.T, e *uploadEmulator, u interruptedIncremental) (string, error) {
+			return e.upload(t, u.src, u.prefix, "--resume", "--incremental",
+				"--prev-manifest", e.prevManifestFile(t, u.prefix, u.parent))
+		}, "--force-restart without --incremental"},
+		{"cargoship resume", func(t *testing.T, _ *uploadEmulator, u interruptedIncremental) (string, error) {
+			return runResumeCmd(t, u.id)
+		}, "`cargoship upload --force-restart`"},
+		{"create upload --resume", func(t *testing.T, e *uploadEmulator, u interruptedIncremental) (string, error) {
+			return e.createUpload(t, u.src, "--prefix", u.prefix, "--resume", "--upload-id", u.id)
+		}, "without --resume"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			u := newInterruptedIncremental(t, e, "resume-chain-1740")
+			e.deleteKeys(t, manifest.UploadKey(u.prefix, u.root, manifest.ManifestFileNameGZ))
+			before := e.keys(t, u.prefix+"/uploads/"+u.id)
+
+			out, err := tc.resume(t, e, u)
+			require.Error(t, err, "a resume must not record a version on a chain that doesn't resolve: %s", out)
+			assert.ErrorContains(t, err, u.root)
+			assert.ErrorContains(t, err, "upload refused")
+			assert.ErrorContains(t, err, tc.way, "the way past is the command's")
+			if tc.name != "upload --resume" {
+				assert.NotContains(t, err.Error(), "(--prev-manifest)", "only upload takes a --prev-manifest")
+			}
+			assert.NotContains(t, versionsUnder(t, e, u.prefix), u.id, "no version is recorded")
+			assert.ElementsMatch(t, before, e.keys(t, u.prefix+"/uploads/"+u.id), "nothing is uploaded or deleted")
+			_, serr := resume.LoadState(u.id)
+			assert.NoError(t, serr, "a chain that can be fixed keeps the upload resumable")
+		})
+	}
+}
