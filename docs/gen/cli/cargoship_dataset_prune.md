@@ -13,6 +13,11 @@ the pruned versions' manifests can be removed without breaking it; the original
 is backed up to a ".pre-compact.bak" object first, and the rewrite is verified
 before anything is deleted.
 
+An interrupted upload (one with a partial manifest only) that builds on a
+version prune would remove, or names an object it would delete, stops the
+prune, in a dry run too: resume it, or delete it, first. So does one whose
+partial manifest can't be read; the refusal names the delete that removes it.
+
 WARNING: deletion is IRREVERSIBLE. Use --dry-run to preview. Encrypted-manifest
 datasets and mixed direct/chunked chains are not yet supported. A chain is mixed
 when some versions were stored as direct uploads and others packed into chunks:

@@ -32,6 +32,16 @@ running. It also refuses while anything else under uploads/&lt;id&gt;/ was writt
 in the last 5 minutes, since a running upload whose partial manifest can't be
 saved shows only by the chunks it stores.
 
+An interrupted upload whose partial manifest can't be read (it is corrupt, or
+under a KMS key you can't use) is refused, since that manifest says what the
+upload stored. If the upload is abandoned, --allow-unreadable deletes it
+anyway: every object under its uploads/&lt;id&gt;/, the partial manifest last,
+except one another upload's manifest names. Delete takes only the objects
+there from a readable partial manifest too, so nothing is missed. The other
+checks still apply. One whose partial manifest records another upload ID was
+copied or moved here; --allow-relocated deletes only the objects under its
+own uploads/&lt;id&gt;/.
+
 A run that stopped before it saved any manifest (a sync that was interrupted
 or crashed, a failed ghostship cycle) leaves only its objects under
 uploads/&lt;id&gt;/. Delete finds them by
@@ -93,7 +103,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ```
       --allow-dependents   Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
       --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
-      --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable)
+      --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
   -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
       --dry-run            Show what would be deleted without actually deleting
   -h, --help               help for delete
