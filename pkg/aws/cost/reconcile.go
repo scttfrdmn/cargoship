@@ -402,7 +402,13 @@ func (e *AccrualEntry) lastSeen() time.Time {
 
 // recentAt reports whether e was recorded, or closed, at or after cutoff.
 func (e *AccrualEntry) recentAt(cutoff time.Time) bool {
-	return !e.Start.Before(cutoff) || slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.At.Before(cutoff) })
+	return !e.Start.Before(cutoff) || e.closedSince(cutoff)
+}
+
+// closedSince reports whether e has a close, whole or partial, at or after
+// cutoff.
+func (e *AccrualEntry) closedSince(cutoff time.Time) bool {
+	return slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.At.Before(cutoff) })
 }
 
 // earlyDeletionAt is the early-deletion charge e books at at.
@@ -442,10 +448,14 @@ type reconcilePlan struct {
 	tracked map[[2]string]bool
 	// named is the uploads an open entry with no location names.
 	named map[string]bool
-	// closedRecent is the uploads under each listing none of whose entries is
-	// open, one of which was recorded or closed within MinAge of the
-	// snapshot: its data isn't adopted (untracked).
-	closedRecent map[[2]string]bool
+	// closedRecent is the uploads, by upload ID, whose data isn't adopted
+	// under any listing (untracked): those with an entry closed, whole or in
+	// part, within MinAge of the snapshot, or closed and recorded within it,
+	// whatever its location (none, another, or one that doesn't parse,
+	// #1903). The listing may predate the delete, prune or scuttle that
+	// closed it, and that entry may be the one that stood for the data;
+	// adopting it would book its minimum again (#1892 review).
+	closedRecent map[string]bool
 }
 
 // planReconcile returns l with req's listings reconciled into it at req.At,
@@ -463,7 +473,7 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		gone:         map[string]bool{},
 		tracked:      map[[2]string]bool{},
 		named:        map[string]bool{},
-		closedRecent: map[[2]string]bool{},
+		closedRecent: map[string]bool{},
 	}
 	for _, b := range req.BucketsGone {
 		p.gone[b] = true
@@ -499,6 +509,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 			continue // stands for trimmed records, not an upload
 		}
 		_, _, isOpen := e.openSize()
+		if e.closedSince(p.cutoff) || !isOpen && e.recentAt(p.cutoff) {
+			p.closedRecent[e.UploadID] = true
+		}
 		inScope := req.Project == "" || e.Project == req.Project
 		if e.Location != "" {
 			key, err := canonicalLocation(e.Location)
@@ -585,12 +598,8 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		}
 	}
 	if len(open) == 0 {
-		// What is listed is untracked, unless an entry of it was recorded or
-		// closed within MinAge: the listing may predate the delete that closed
-		// it, and adopting it would book its minimum again (#1892 review).
-		if recent {
-			p.closedRecent[[2]string{key, g.upload}] = true
-		}
+		// What is listed is untracked, and not adopted if an entry of it was
+		// recorded or closed within MinAge (closedRecent).
 		return nil
 	}
 	p.tracked[[2]string{key, g.upload}] = true
@@ -789,7 +798,7 @@ func (p *reconcilePlan) untracked() error {
 			}
 			x := ReconcileUntrackedData{Location: key, UploadID: upload, Data: u.Data, Bytes: bytes, Objects: objects}
 			switch {
-			case p.closedRecent[[2]string{key, upload}]:
+			case p.closedRecent[upload]:
 				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
 			case !p.req.Adopt:
 				x.Code, x.Reason = ReconcileUntracked, "no open entry stands for it; --adopt with a project opens it there"
