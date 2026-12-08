@@ -628,8 +628,16 @@ func TestPlanReconcile_DoesntAdoptWhatClosedRecentlyElsewhere(t *testing.T) {
 			assert.Empty(t, rep.Changes, "nothing adopted")
 			assert.Len(t, out.Entries, 2)
 			require.Len(t, rep.Untracked, 1)
-			assert.Equal(t, ReconcileRecent, rep.Untracked[0].Code)
 			assert.Equal(t, e.UploadID, rep.Untracked[0].UploadID)
+			if _, closed := e.ClosedAt(); !closed && tc.location != "" {
+				// Still open under a location the run doesn't list: that
+				// refusal, which no wait clears, is reported first (#2053
+				// review).
+				assert.Equal(t, ReconcileUntracked, rep.Untracked[0].Code)
+				assert.Contains(t, rep.Untracked[0].Reason, `its upload has an open entry under "`+tc.location+`", which this run doesn't list`)
+				return
+			}
+			assert.Equal(t, ReconcileRecent, rep.Untracked[0].Code)
 		})
 	}
 }
