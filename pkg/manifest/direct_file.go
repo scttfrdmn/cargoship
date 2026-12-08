@@ -6,39 +6,57 @@ import (
 	"time"
 )
 
-// RecordDirectFile records where a direct-upload file was stored and what was
-// sent: its S3 key and shard, the SHA-256 of the bytes sent (empty when
-// checksums are off), and the size and modification time of those bytes. A
-// file that changed after the scan is stored as it is at upload time, so its
-// entry must say so: restore checks a direct object's length against the
-// recorded size, and sync compares the recorded modification time (#1015).
-func (b *Builder) RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time) {
+// DirectFileRecord is what a direct upload stored for one file: its object,
+// and what was sent to it.
+type DirectFileRecord struct {
+	ShardID int
+	S3Key   string
+	// Checksum is the SHA-256 of the bytes sent, and ContentHash their MD5,
+	// for DVC (#987). Each is "" when checksums are off, which leaves the
+	// entry's as it was.
+	Checksum, ContentHash string
+	// Size and ModTime are the size and modification time of the bytes sent.
+	// A file that changed after the scan is stored as it is at upload time, so
+	// its entry must say so: restore checks a direct object's length against
+	// the recorded size, and sync compares the recorded modification time
+	// (#1015). The upload's byte total follows the size.
+	Size    int64
+	ModTime time.Time
+	// Mode is the file's Unix mode bits (UnixModeBits). A direct object has no
+	// tar header to carry them, so without them a restore had no mode to apply
+	// and gave every file 0644 (#1241).
+	Mode uint32
+}
+
+// RecordDirect records r, the object a direct upload stored for the file at
+// path, holding the builder's lock once for all of it (#1628). The uploader
+// recorded the key and checksum, then the MD5, then the mode, in three calls
+// each under the lock. A partial-manifest snapshot (SnapshotJSON) taken
+// between them listed the file as stored with no mode or MD5. A resume keeps
+// a stored file's entry as the partial manifest records it, so restore then
+// wrote the file 0644 whatever its mode had been. Those three calls are gone,
+// so nothing can record a direct file in parts again. Thread-safe.
+func (b *Builder) RecordDirect(path string, r DirectFileRecord) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	f := b.fileByPath(path)
 	if f == nil {
 		return
 	}
-	f.S3Key, f.ShardID, f.ChunkID = s3Key, shardID, 0 // direct mode: no chunking
-	if checksum != "" {
-		f.Checksum = checksum
+	f.S3Key, f.ShardID, f.ChunkID = r.S3Key, r.ShardID, 0 // direct mode: no chunking
+	if r.Checksum != "" {
+		f.Checksum = r.Checksum
 	}
-	if f.Size != size {
-		b.manifest.TotalBytes += size - f.Size
-		f.Size = size
+	if r.ContentHash != "" {
+		f.ContentHash = r.ContentHash
 	}
-	f.ModTime = modTime
-}
-
-// SetFileMode records the Unix mode bits of a direct-upload file at path
-// (#1241). A direct object has no tar header, so without this a restore had no
-// mode to apply and gave every file 0644. Thread-safe.
-func (b *Builder) SetFileMode(path string, mode uint32) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if f := b.fileByPath(path); f != nil {
-		f.Mode = &mode
+	if f.Size != r.Size {
+		b.manifest.TotalBytes += r.Size - f.Size
+		f.Size = r.Size
 	}
+	f.ModTime = r.ModTime
+	mode := r.Mode
+	f.Mode = &mode
 }
 
 // RecordedMode returns the Unix mode bits e records and whether it records

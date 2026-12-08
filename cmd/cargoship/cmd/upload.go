@@ -1436,7 +1436,7 @@ Examples:
 			// or 143. It used to run on a context nothing cancelled, so a signal
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
-			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
 			stopSignals()
 			sig := caughtSignal()
@@ -1447,9 +1447,9 @@ Examples:
 				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID}
 			}
 			if sig != nil {
-				// The run had already completed: the upload stands.
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
-					signalName(sig), pipelineConfig.UploadID)
+				// The run had already completed, and the upload stands; or it
+				// failed on its own, and that failure is reported (#2038 review).
+				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
 			}
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
@@ -1480,7 +1480,15 @@ Examples:
 				// wasn't recorded, and what it stored is removed. #1625 review: or
 				// another upload took the resumed version's number, or that
 				// couldn't be checked.
-				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
+				// #2050 review round 1: a cycle's leftovers are recorded as the
+				// upload is below (recordUploadCost).
+				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
+					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)}
+				if dvcProject != "" {
+					held.tags = uploadTagMap
+				}
+				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
+					heldRecorder(ctx, cmd.ErrOrStderr(), nil, held)); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -2295,45 +2303,53 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 
 // oneDirectoryNote says, of a version's recorded root and the root given,
 // when they are spelled the same but for case and name one directory on this
-// machine, that they do, and why a restore still counts two roots; "" when
-// they aren't (#1943). macOS's default volume compares names without case, so
-// `upload --incremental` of /Users/a/data on a version of /Users/a/Data was
-// refused as a version of one directory built on a version of another. A
-// POSIX root is compared with its case (rootOf.same), since a reader can't
-// tell the writer's volume from its manifest.
-//
-// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
-// compares them, so a recorded trailing slash still gets the note (N3). And
-// two that name one directory by a link, as a recorded Data renamed to data
-// with a link Data -> data left behind on a volume that compares names with
-// case, get none (L2): it said the volume compares names without case, and
-// its advice to give Data resolved back to data (ResolveSourceRoot). Nor do
-// two that differ by more than case, as the two Unicode forms of an accented
-// name, which macOS's default volume takes for one too.
+// machine (oneDirectoryButCase), that they do, and why a restore still counts
+// two roots; "" when they aren't (#1943). macOS's default volume compares
+// names without case, so `upload --incremental` of /Users/a/data on a version
+// of /Users/a/Data was refused as a version of one directory built on a
+// version of another. A POSIX root is compared with its case (rootOf.same),
+// since a reader can't tell the writer's volume from its manifest.
 func oneDirectoryNote(recorded, given string) string {
-	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
-	if recorded == given || !strings.EqualFold(recorded, given) {
-		return ""
-	}
-	ra, err := filepath.EvalSymlinks(recorded)
-	if err != nil {
-		return ""
-	}
-	rb, err := filepath.EvalSymlinks(given)
-	if err != nil || ra == rb {
-		return ""
-	}
-	a, err := os.Stat(ra)
-	if err != nil {
-		return ""
-	}
-	b, err := os.Stat(rb)
-	if err != nil || !os.SameFile(a, b) {
+	if !oneDirectoryButCase(recorded, given) {
 		return ""
 	}
 	return " On this machine the two are one directory, on a volume that compares names without case, as macOS's " +
 		"default does (#1943). But a version records its root with its case, and a restore compares the roots of a " +
 		"chain as recorded, so it would refuse this chain without --allow-mixed-roots."
+}
+
+// oneDirectoryButCase reports whether recorded, a root a version or a
+// manifest cache entry records, and given, the root given, are spelled the
+// same but for case and name one directory on this machine, as on a volume
+// that compares names without case (#1943, #1973).
+//
+// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
+// compares them, so a recorded trailing slash still counts (N3). And two
+// that name one directory by a link, as a recorded Data renamed to data with
+// a link Data -> data left behind on a volume that compares names with case,
+// don't (L2): the volume doesn't compare names without case, and advice to
+// give Data resolved back to data (ResolveSourceRoot). Nor do two that
+// differ by more than case, as the two Unicode forms of an accented name,
+// which macOS's default volume takes for one too.
+func oneDirectoryButCase(recorded, given string) bool {
+	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
+	if recorded == given || !strings.EqualFold(recorded, given) {
+		return false
+	}
+	ra, err := filepath.EvalSymlinks(recorded)
+	if err != nil {
+		return false
+	}
+	rb, err := filepath.EvalSymlinks(given)
+	if err != nil || ra == rb {
+		return false
+	}
+	a, err := os.Stat(ra)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(rb)
+	return err == nil && os.SameFile(a, b)
 }
 
 // loadPrevManifest reads --prev-manifest's file. One that records no upload
@@ -2831,10 +2847,13 @@ func (n *numberCheck) isManifest(key string) bool {
 // upload took its version number, so the upload can't be completed
 // (abandonResume), or that couldn't be checked, which keeps its local state
 // (#1625 review). It returns nil for any other failure. state is nil for a
-// new upload. Every resume shares it (#1740).
+// new upload. Every resume shares it (#1740). record records what a
+// refused run leaves under its own uploads/<id>/: a resume of a ghostship
+// cycle, which deletes nothing, or one whose delete failed (heldRecorder;
+// nil when no budget records it).
 func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole, state *resume.UploadState) error {
-	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role); refused != nil {
+	role parentRole, state *resume.UploadState, record func([]rootObject) bool) error {
+	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record); refused != nil {
 		return refused
 	}
 	if state == nil {
@@ -2857,8 +2876,15 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // its local state, and can run again. It deleted what every run of the upload
 // had stored. A new upload's run has no earlier runs, and its failure's
 // cleanup has removed what it stored, as for any failed upload.
+//
+// #2050 review round 1: a resume of a ghostship cycle deletes nothing
+// (refusedCycleResume), as the cycle doesn't (refusedCycleVersion), and
+// records what it leaves with record. Round 2: so does any other run whose
+// delete fails, as under a policy without s3:DeleteObject: what it leaves
+// stayed billed and uncounted, though a sync's own refusal counts it
+// (refusedVersion, leftCounted).
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole) error {
+	role parentRole, record func([]rootObject) bool) error {
 	var changed *parentChangedError
 	for _, err := range errs {
 		if errors.As(err, &changed) {
@@ -2872,9 +2898,13 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if changed.err != nil && role.resumed != "" {
 		return refused
 	}
+	if role.cycle == resume.CycleGhostship {
+		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, refused, record)
+	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %w",
-			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w",
+			refused, bucket, manifest.UploadsPrefix(prefix), uploadID,
+			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
 	}
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.
@@ -3552,22 +3582,12 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
 // records (#1472).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
-	mgr, err := loadCostManager(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
-		return
-	}
-	if err := mgr.RecordCompletedUploadByClass(
-		ctx,
-		result.UploadID,
-		locatedUsage(uploadClassUsage(storageClass, result, bytes), location),
-		region,
-		result.UploadID,
-		projectID,
-		tags,
-	); err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking failed: %v\n", err)
-	}
+	// #2043 review M1: a resume's, with the early deletion of what its sweep
+	// deleted (recordResumeCost). The callers record only with a project or
+	// into an existing budget store, as recordCompletedCost does.
+	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
+		region: region, uploadID: result.UploadID, bytes: bytes, objects: result.StoredObjects(),
+		usage: uploadClassUsage(storageClass, result, bytes), tags: tags, location: location}, result)
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:

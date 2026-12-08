@@ -20,10 +20,14 @@ A writer is HEALTHY NO when a source failed its last cycle, its heartbeat lists
 no sources, its last config pull was refused (a config_error: it runs the last
 config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
 first that applies of: the clock skew, a failing source's error ("source PATH
-failed" when it left none), the refused config pull, and a source's warning
-("warning: ...", for a writer that is still healthy). The table shows what a
-writer wrote with characters that don't print dropped; --json has it as
-written.
+failed" when it left none), the refused config pull, a source's warning
+("warning: ...", for a writer that is still healthy), and a source's note
+("note: ..."). A note is a standing condition that needs no action now, such
+as a manifest cache entry written before v0.52.0 that records no chain, until
+it expires: it never makes a writer HEALTHY NO, and 'fleet monitor' doesn't
+warn or alert on it. In --json a source's note is "note", kept beside its
+"warning". The table shows what a writer wrote with characters that don't
+print dropped; --json has it as written.
 
 AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m

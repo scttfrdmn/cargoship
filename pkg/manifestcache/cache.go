@@ -148,6 +148,14 @@ type Entry struct {
 	// its manifests finds a version whose manifest write it couldn't confirm
 	// by its size alone. It is optional, as Chain is.
 	KMS bool `json:"kms,omitempty"`
+	// ChainUnread is why the writer couldn't read the chain of the entry's
+	// version, an entry that records no Chain, when it tried: S3 or KMS
+	// refused it a manifest that is stored (#2016 review, N2). Set, the
+	// writer doesn't try again for this version, since a role that can't
+	// read its manifests is refused every time. The entry the next version's
+	// Save writes, and a recorded Chain, clear it. It is optional, as Chain
+	// is.
+	ChainUnread string `json:"chain_unread,omitempty"`
 	// Pruned are the versions the entry's dataset reads files from that a
 	// cycle found with objects under their roots but no final manifest, as a
 	// `dataset prune` leaves a version whose manifest it removed (#1984). A
@@ -161,20 +169,21 @@ type Entry struct {
 
 // Recorded is what an entry records of the dataset it describes, besides its
 // manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied,
-// Entry.KMS and Entry.Pruned.
+// Entry.KMS, Entry.ChainUnread and Entry.Pruned.
 type Recorded struct {
-	Chain   []string
-	Stamps  map[string]manifest.ObjectStamp
-	Listed  time.Time
-	Emptied []string
-	KMS     bool
-	Pruned  []string
+	Chain       []string
+	Stamps      map[string]manifest.ObjectStamp
+	Listed      time.Time
+	Emptied     []string
+	KMS         bool
+	ChainUnread string
+	Pruned      []string
 }
 
 // recorded returns what e records besides its manifest.
 func (e Entry) recorded() Recorded {
 	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS,
-		Pruned: e.Pruned}
+		ChainUnread: e.ChainUnread, Pruned: e.Pruned}
 }
 
 // SaveOption changes what Save records.
@@ -474,9 +483,66 @@ func (s *Store) LoadExpired(k Key) (*manifest.Manifest, Recorded, error) {
 // version now, as one a second cycle saved since does, isn't refreshed, nor is one
 // Load would refuse for anything but its age. Refresh holds k's entry lock, as Save
 // does, so a Save by another agent sharing the cache directory isn't written over.
-func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) (err error) {
+func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) error {
+	return s.setChain("refresh", k, uploadID, chain, stamps, true)
+}
+
+// RecordChain records chain and stamps as the entry for k's Chain and Stamps, as
+// Refresh does, but keeps the time it was cached, so it expires when it would have
+// (#2012 review). Its caller found the chain without listing the data objects the
+// entry names: the versions a `dataset prune` cut from the chain the entry recorded,
+// once it compacted one, or the chain of an entry that recorded none, as one written
+// before v0.52.0 doesn't, read from S3. An entry that describes another version
+// than uploadID now isn't changed, as Refresh changes none.
+func (s *Store) RecordChain(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) error {
+	return s.setChain("record chain", k, uploadID, chain, stamps, false)
+}
+
+// RecordChainUnread records reason, why the chain of uploadID, the version
+// the entry for k describes, couldn't be read, as the entry's ChainUnread,
+// so the writer doesn't try again for this version (#2016 review, N2). It
+// keeps the time the entry was cached, as RecordChain does, and changes
+// nothing else. An entry that describes another version than uploadID now,
+// or that records a chain, isn't changed.
+func (s *Store) RecordChainUnread(k Key, uploadID, reason string) (err error) {
+	if reason == "" {
+		return fmt.Errorf("manifestcache: record chain unread: no reason given for upload %s", uploadID)
+	}
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	e, err := s.entry(k)
+	if err != nil {
+		return err
+	}
+	switch {
+	case e.UploadID != uploadID:
+		return fmt.Errorf("manifestcache: record chain unread: the entry now describes upload %s, not %s", e.UploadID,
+			uploadID)
+	case len(e.Chain) > 0:
+		return fmt.Errorf("manifestcache: record chain unread: the entry records the chain of upload %s", uploadID)
+	}
+	e.ChainUnread = reason
+	return s.write(k, e)
+}
+
+// CachedAt returns when the entry for k was cached, with every check Load makes but
+// its age, so the caller can say when it expires (#2016 review).
+func (s *Store) CachedAt(k Key) (time.Time, error) {
+	e, err := s.entry(k)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return e.CachedAt, nil
+}
+
+// setChain is Refresh, as op, and with recache unset RecordChain.
+func (s *Store) setChain(op string, k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp,
+	recache bool) (err error) {
 	if len(chain) == 0 || chain[0] != uploadID {
-		return fmt.Errorf("manifestcache: refresh: the chain %v doesn't start at upload %s", chain, uploadID)
+		return fmt.Errorf("manifestcache: %s: the chain %v doesn't start at upload %s", op, chain, uploadID)
 	}
 	unlock, err := s.lockEntry(k)
 	if err != nil {
@@ -488,11 +554,14 @@ func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[strin
 		return err
 	}
 	if e.UploadID != uploadID {
-		return fmt.Errorf("manifestcache: refresh: the entry now describes upload %s, not %s", e.UploadID, uploadID)
+		return fmt.Errorf("manifestcache: %s: the entry now describes upload %s, not %s", op, e.UploadID, uploadID)
 	}
-	e.CachedAt = time.Now().UTC()
+	if recache {
+		e.CachedAt = time.Now().UTC()
+	}
 	e.Chain = slices.Clone(chain)
 	e.Stamps = stampsFor(stamps, chain)
+	e.ChainUnread = ""
 	return s.write(k, e)
 }
 

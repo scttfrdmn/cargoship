@@ -24,6 +24,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -331,8 +332,14 @@ version instead.
 						// a --force version does (#1454), and is guarded as one is
 						// against what it leaves out of it (#1639).
 						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
-					} else if !quiet {
-						fmt.Println("📝 No previous manifest found - performing full sync")
+					} else {
+						// #1973: the dataset of this directory under another spelling.
+						if w := listedCaseVariant(listed, bucket, prefix, absPath, "sync"); w != "" {
+							_, _ = fmt.Fprintf(os.Stderr, "⚠️  %s\n", w)
+						}
+						if !quiet {
+							fmt.Println("📝 No previous manifest found - performing full sync")
+						}
 					}
 					previousManifest = nil
 					syncType = manifest.SyncTypeFull
@@ -589,7 +596,7 @@ version instead.
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
-					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}); refused != nil {
+					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}, nil); refused != nil {
 						return refused
 					}
 					if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -736,8 +743,12 @@ version instead.
 			}
 			if err := syncResultError(result); err != nil {
 				// #1506: the parent changed, so the version wasn't recorded and
-				// what it stored is removed.
-				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors); refused != nil {
+				// what it stored is removed. #2039: what that delete leaves is
+				// recorded, as this sync would record what it stored.
+				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
+					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
+						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)})); refused != nil {
 					return refused
 				}
 				return err
@@ -1125,16 +1136,17 @@ type completedCost struct {
 // does, or when a budget store exists, so the global ceiling fills too; an
 // unbudgeted sync never creates a store. mgr is the manager the gate loaded,
 // nil when the gate was skipped; one is loaded if needed. Best-effort: a
-// failure is a warning on warn, since the bytes are already in S3.
-func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) {
+// failure is a warning on warn, since the bytes are already in S3. It
+// reports whether it recorded c, and saved it.
+func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) bool {
 	if c.projectID == "" && !budgetStoreExists() {
-		return
+		return false
 	}
 	if mgr == nil {
 		var err error
 		if mgr, err = loadCostManager(ctx); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return
+			return false
 		}
 	}
 	usage := c.usage
@@ -1143,7 +1155,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	}
 	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+		return false
 	}
+	return true
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
@@ -1172,6 +1186,9 @@ type syncParent struct {
 	// not this machine's (#1847 review round 2), and nil when the snapshot
 	// wasn't listed with times.
 	modified map[string]time.Time
+	// sizes are the sizes S3 listed each of objects with, and nil when the
+	// snapshot wasn't listed with them (#2005 review F2).
+	sizes map[string]int64
 	// unlisted is the ETag, by key, of each manifest object a read parsed
 	// and judged that objects holds with the "" of a listing that gave no
 	// ETag, as an S3-compatible store's may while its reads give one
@@ -1185,14 +1202,14 @@ type syncParent struct {
 // error verify would return.
 func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (*syncParent, error) {
 	p := &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID}
-	objects, modified, err := uploadRootListing(ctx, client, bucket, prefix, uploadID)
+	objects, modified, sizes, err := uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, fmt.Errorf("record the previous version (upload %s) this sync builds on: %w", uploadID, err)
 	}
 	if !hasFinalManifest(objects) {
 		return nil, &parentChangedError{uploadID: uploadID, what: "was deleted"}
 	}
-	p.objects, p.modified = objects, modified
+	p.objects, p.modified, p.sizes = objects, modified, sizes
 	return p, nil
 }
 
@@ -1451,6 +1468,114 @@ func (p *syncParent) isCompactionBackup(k string) bool {
 		}
 	}
 	return false
+}
+
+// finalManifestSizes returns the sizes S3 listed finalManifests with, by key,
+// and nil when it holds none or wasn't listed with sizes (#2005 review F2).
+func (p *syncParent) finalManifestSizes() map[string]int64 {
+	if p.sizes == nil {
+		return nil
+	}
+	var out map[string]int64
+	for k := range p.finalManifests() {
+		if out == nil {
+			out = make(map[string]int64)
+		}
+		out[k] = p.sizes[k]
+	}
+	return out
+}
+
+// unrecordedManifest returns the first final manifest the snapshot holds, in
+// the order a read tries them, that isn't one of manifests, by key and ETag
+// (manifestcache.Rewrite.Manifests), and "" when there is none (#1859).
+func (p *syncParent) unrecordedManifest(manifests map[string]string) string {
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		etag, ok := p.objects[k]
+		if !ok {
+			continue
+		}
+		if rec, ok := manifests[k]; !ok || strings.Trim(rec, `"`) != strings.Trim(etag, `"`) {
+			return k
+		}
+	}
+	return ""
+}
+
+// compactionOf reports whether every final manifest the snapshot holds that
+// isn't one r, a record of the version, lists is at a key r lists, beside the
+// backup a `dataset prune` that compacts the version stores of the manifest
+// it replaces (preCompactBackupSuffix), and that backup is the manifest r
+// lists there: of its size (r.ManifestSizes), or of its ETag when r records
+// no size (#2005 review F2). A compaction rewrites the manifest a balance
+// stored, so its own isn't the one recorded, and it isn't one written over
+// it. A manifest listed at the backup's size is a copy of the backup, as
+// expiredListing.rewrittenByCompaction judges one, and no compaction (#2057):
+// the backup put back with the backup kept has a new ETag under SSE-KMS or
+// as a multipart write. A manifest written over the compaction's otherwise
+// isn't told from it, as #1830 doesn't tell one written over a compaction
+// from the entry's stamp. A snapshot with no final manifest r doesn't list
+// reports false.
+func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
+	compacted := false
+	for k, etag := range p.finalManifests() {
+		rec, ok := r.Manifests[k]
+		if ok && strings.Trim(rec, `"`) == strings.Trim(etag, `"`) {
+			continue
+		}
+		bak, backed := p.objects[k+preCompactBackupSuffix]
+		if !ok || !backed {
+			return false
+		}
+		listed, listedSized := p.sizes[k]
+		if bakSize, bakSized := p.sizes[k+preCompactBackupSuffix]; listedSized && bakSized && listed == bakSize {
+			return false
+		}
+		if size, sized := r.ManifestSizes[k]; sized {
+			if p.sizes == nil || p.sizes[k+preCompactBackupSuffix] != size {
+				return false
+			}
+		} else if strings.Trim(bak, `"`) != strings.Trim(rec, `"`) {
+			return false
+		}
+		compacted = true
+	}
+	return compacted
+}
+
+// finalManifests returns the final manifests the snapshot holds, at the keys
+// a read of the version tries (manifest.ManifestReadOrder), with the ETag S3
+// listed each with, and nil when it holds none (#1859).
+func (p *syncParent) finalManifests() map[string]string {
+	var out map[string]string
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		if etag, ok := p.objects[k]; ok {
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[k] = etag
+		}
+	}
+	return out
+}
+
+// manifestReplacedSince reports whether a final manifest of the snapshot's
+// version was written over the ones a record of it lists, with no balance
+// since (#1859). manifests are the final manifests the record lists, by key
+// with their ETags (manifestcache.Rewrite.Manifests), and listed is the
+// record's S3 time. A final manifest the snapshot holds that isn't one of
+// manifests, by key and ETag, was written since, and it is a balance's only
+// when a chunk named as a balance names its chunks, that named doesn't hold,
+// is listed as written at listed or after (balancedSince, #1847's rule: a
+// tie is taken for a balance since). For a record that lists no manifest,
+// as a v0.52.0 build before #1859 writes it, it judges none replaced:
+// revalidateExpired checks such a version's manifest against the entry's
+// stamp instead.
+func (p *syncParent) manifestReplacedSince(listed time.Time, manifests map[string]string, named map[string]bool) bool {
+	if len(manifests) == 0 || p.unrecordedManifest(manifests) == "" {
+		return false
+	}
+	return !p.balancedSince(named, listed)
 }
 
 // checkData returns a *parentDataLostError when m, the dataset as of the
@@ -1881,22 +2006,31 @@ func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 // written (#1847 review round 2).
 func uploadRootListing(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (
 	objects map[string]string, modified map[string]time.Time, err error) {
-	objects, modified = make(map[string]string), make(map[string]time.Time)
+	objects, modified, _, err = uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
+	return objects, modified, err
+}
+
+// uploadRootListingSized is uploadRootListing, with the size S3 listed each
+// object with (#2005 review F2).
+func uploadRootListingSized(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (
+	objects map[string]string, modified map[string]time.Time, sizes map[string]int64, err error) {
+	objects, modified, sizes = make(map[string]string), make(map[string]time.Time), make(map[string]int64)
 	for _, root := range uploadRoots(prefix, uploadID) {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
-				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+				return nil, nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
 			for _, o := range page.Contents {
 				k := aws.ToString(o.Key)
 				objects[k] = aws.ToString(o.ETag)
 				modified[k] = aws.ToTime(o.LastModified)
+				sizes[k] = aws.ToInt64(o.Size)
 			}
 		}
 	}
-	return objects, modified, nil
+	return objects, modified, sizes, nil
 }
 
 // hasFinalManifest reports whether objects, listed under one upload, hold a
@@ -2075,17 +2209,30 @@ func (e *parentChangedError) Error() string {
 
 func (e *parentChangedError) Unwrap() error { return e.err }
 
+// refusedChange returns the *parentChangedError among errs, the parent
+// check's refusal of the version (#1506), or nil when there is none.
+func refusedChange(errs []error) *parentChangedError {
+	var changed *parentChangedError
+	for _, err := range errs {
+		if errors.As(err, &changed) {
+			return changed
+		}
+	}
+	return nil
+}
+
 // refusedVersion returns the sync's failure when its parent check refused
 // the version (one of errs is a *parentChangedError), after deleting what the
 // sync stored under its own uploads/<uploadID>/: no manifest names those
 // objects, so nothing else can need them. It returns nil for any other failure.
-func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error) error {
-	var changed *parentChangedError
-	for _, err := range errs {
-		if errors.As(err, &changed) {
-			break
-		}
-	}
+//
+// #2039: what a delete that fails leaves stays billed, and nothing else
+// counts it, so it is listed again and given to record, which records it in
+// the budget ledger and reports whether it did (heldRecorder). record is nil
+// when no budget records it.
+func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
+	record func([]rootObject) bool) error {
+	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
 	}
@@ -2093,10 +2240,129 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 		return fmt.Errorf("sync failed: %w", changed)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/, and nothing names them: %v",
-			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
+			changed, bucket, manifest.UploadsPrefix(prefix), uploadID,
+			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
 	}
 	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+}
+
+// leftCounted is what a sync's failure says of what upload uploadID left
+// once its delete failed (refusedVersion), which record records: their count
+// and bytes once the budget counts them. #2050 review round 1: a record that
+// failed said they were counted, and a listing that failed said nothing of
+// the budget; either says the budget doesn't count them now. "" when no
+// budget records them (record nil), or nothing is left.
+func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string,
+	record func([]rootObject) bool) string {
+	if record == nil {
+		return ""
+	}
+	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
+	switch {
+	case err != nil:
+		return fmt.Sprintf(" (they couldn't be listed again, so the budget doesn't count them: %v)", err)
+	case len(left) == 0:
+		return ""
+	case !record(left):
+		return fmt.Sprintf(" (%d, %s, which the budget doesn't count, as the warning above says)", len(left),
+			humanize.IBytes(uint64(heldBytes(left))))
+	}
+	return fmt.Sprintf(" (%d, %s, which the budget counts)", len(left), humanize.IBytes(uint64(heldBytes(left))))
+}
+
+// heldRecorder is the record a refused version's failure gives the objects
+// it leaves under its own uploads/<id>/ (#2039): it records them as c, with
+// heldUsage's usage, and reports whether it did (recordCompletedCost, which
+// warns on warn of a record that failed). It is nil when no budget records
+// them: c names no project, and no budget store exists.
+func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) func([]rootObject) bool {
+	if c.projectID == "" && !budgetStoreExists() {
+		return nil
+	}
+	return func(left []rootObject) bool {
+		c.usage = heldUsage(left, c.storageClass, c.location)
+		return recordCompletedCost(ctx, warn, mgr, c)
+	}
+}
+
+// rootObject is an object under an upload's own uploads/<id>/: its key, its
+// bytes, and the storage class S3 lists it in.
+type rootObject struct {
+	key   string
+	bytes int64
+	class string
+}
+
+// uploadRootHeld lists the objects under upload uploadID's own roots,
+// current and pre-#1012 (uploadRoots), sorted by key. #2050 review round 1:
+// each once, as uploadRootListing lists them. A store that folds "//" lists
+// the same objects under both roots, and each was counted, named and
+// recorded twice.
+func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) ([]rootObject, error) {
+	var held []rootObject
+	seen := map[string]bool{}
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				k := aws.ToString(o.Key)
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				held = append(held, rootObject{key: k, bytes: aws.ToInt64(o.Size), class: string(o.StorageClass)})
+			}
+		}
+	}
+	sort.Slice(held, func(i, j int) bool { return held[i].key < held[j].key })
+	return held, nil
+}
+
+// heldBytes is the bytes objects hold.
+func heldBytes(objects []rootObject) int64 {
+	var n int64
+	for _, o := range objects {
+		n += o.bytes
+	}
+	return n
+}
+
+// heldUsage is what the budget ledger records of objects, which no manifest
+// names, stored under location: their bytes and count in each class S3 lists
+// them in, storageClass for one it lists in none (#2039). Their bytes are
+// what S3 stores, so they are the stored bytes too (#1702).
+func heldUsage(objects []rootObject, storageClass, location string) []cost.ClassUsage {
+	byClass := map[cargoconfig.StorageClass]*cost.ClassUsage{}
+	var classes []cargoconfig.StorageClass
+	for _, o := range objects {
+		class := cargoconfig.StorageClass(o.class)
+		if class == "" {
+			class = cargoconfig.StorageClass(storageClass)
+		}
+		if class == "" {
+			class = cargoconfig.StorageClassStandard
+		}
+		u := byClass[class]
+		if u == nil {
+			u = &cost.ClassUsage{StorageClass: class, Location: location}
+			byClass[class] = u
+			classes = append(classes, class)
+		}
+		u.SizeBytes += o.bytes
+		u.StoredBytes += o.bytes
+		u.Objects++
+	}
+	slices.Sort(classes)
+	usage := make([]cost.ClassUsage, 0, len(classes))
+	for _, c := range classes {
+		usage = append(usage, *byClass[c])
+	}
+	return usage
 }
 
 // deleteUploadRoot deletes every object under upload uploadID's own
@@ -2273,9 +2539,12 @@ type syncPredecessor struct {
 
 // resolveSyncPredecessor returns what a sync of sourcePath builds on
 // (syncPredecessor). It returns errNoPreviousManifest when nothing is stored
-// yet. A chain that can't be resolved is an error of its own, never
-// errNoPreviousManifest, even when the missing ancestor reads as NoSuchKey.
-// On an error, the syncPredecessor is empty.
+// yet for sourcePath. A chain that can't be resolved is an error of its own,
+// never errNoPreviousManifest, even when the missing ancestor reads as
+// NoSuchKey. On an error, the syncPredecessor is empty, but for
+// errNoPreviousManifest's listed, every manifest stored under the prefix: a
+// dataset of the same directory under another spelling is among them
+// (#1973, caseVariantWarning).
 func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (syncPredecessor, error) {
 	root, err := manifest.DirectoryRoot(sourcePath)
 	if err != nil {
@@ -2286,6 +2555,9 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 		return syncPredecessor{}, err
 	}
 	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, sourcePath)
+	if errors.Is(err, errNoPreviousManifest) && v.Latest == nil {
+		return syncPredecessor{listed: listed}, err
+	}
 	if err != nil {
 		return syncPredecessor{}, err
 	}

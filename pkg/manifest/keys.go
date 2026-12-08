@@ -96,6 +96,20 @@ func ManifestObjectKeys(prefix, uploadID string) []string {
 	return keys
 }
 
+// PartialManifestObjectKeys is ManifestObjectKeys for upload uploadID's
+// partial manifests, plaintext and encrypted (#2004). A resume that can't
+// delete its partial manifest, as a ghostship cycle's can't, leaves it beside
+// the final one. Deleting the upload must remove it too, or its root would
+// hold only a partial manifest, which every reader takes for an upload still
+// in progress.
+func PartialManifestObjectKeys(prefix, uploadID string) []string {
+	var keys []string
+	for _, name := range []string{PartialManifestFileNameGZ, PartialEncryptedManifestFileNameGZ} {
+		keys = append(keys, uploadKeyCandidates(prefix, uploadID, name)...)
+	}
+	return keys
+}
+
 // UploadIDFromKey parses a key listed under listPrefix (one of UploadsPrefixes)
 // into its upload ID and the object name inside the upload. The ID is the first
 // segment after listPrefix, so a prefix that itself contains an "uploads"

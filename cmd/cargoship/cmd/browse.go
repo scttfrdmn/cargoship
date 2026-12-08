@@ -173,7 +173,18 @@ Examples:
 			se := oneCallExtractor(m, storage).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).
-				SetNewestNameWins(existing.newestNameWins) // #1433
+				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetKeepCopies(existing.keepCopies)          // #1972
+
+			// #2017 review round 2: as restore decides them, the copies are
+			// decided before a Glacier retrieval is requested.
+			copies, err := planCopies(se, result.SelectedPaths)
+			if err != nil {
+				return err
+			}
+			if copies.refusal != nil {
+				return copies.refusal
+			}
 
 			// Glacier pre-flight check on the chunks needed for selected files.
 			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)
@@ -216,6 +227,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}
+			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "restore", stats.Restored, destDir); err != nil {
 				return err
 			}

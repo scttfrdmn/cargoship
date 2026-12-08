@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"runtime"
 )
@@ -59,6 +60,48 @@ func EstimateWorkload(ctx context.Context, sourcePath string) (fileCount int64, 
 	})
 
 	return count, size, err
+}
+
+// workloadOf is the workload the upload of rootPath with cfg stores, as
+// EstimateWorkload counts it: the whole tree's, or, when cfg names the files
+// to store (IncludeOnlyFiles, an incremental run's change set, #148), those
+// files' only (#1628 item 6). An incremental run walked the whole tree a
+// second time, beside the scan, and sized its transfer mode, its progress
+// totals until the scan's, and the totals its resume state saves until then
+// (#1438) by files it doesn't store.
+func workloadOf(ctx context.Context, cfg *PipelineConfig, rootPath string) (fileCount, totalSize int64, err error) {
+	if len(cfg.IncludeOnlyFiles) == 0 {
+		return EstimateWorkload(ctx, rootPath)
+	}
+	return estimateIncluded(ctx, rootPath, cfg.IncludeOnlyFiles)
+}
+
+// estimateIncluded is EstimateWorkload of the files include names, relative
+// to root, each by its Lstat, without a walk: a regular file counts
+// (storedByScan), each name once, as the scan's include set takes it. One
+// that is gone, or can't be stat'ed, is passed over, as the walk passes it
+// over. A root that can't be stat'ed is the walk's error.
+func estimateIncluded(ctx context.Context, root string, include []string) (fileCount, totalSize int64, err error) {
+	if _, err := os.Lstat(root); err != nil {
+		return 0, 0, err
+	}
+	seen := make(map[string]bool, len(include))
+	for _, rel := range include {
+		if err := ctx.Err(); err != nil {
+			return fileCount, totalSize, err
+		}
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		info, err := os.Lstat(filepath.Join(root, rel))
+		if err != nil || !storedByScan(info.Mode()) {
+			continue
+		}
+		fileCount++
+		totalSize += info.Size()
+	}
+	return fileCount, totalSize, nil
 }
 
 // CalculateOptimalWorkers determines optimal worker counts based on workload size and CPU cores.

@@ -392,12 +392,30 @@ origin, with no permission beyond `s3:PutObject`: see
 
 When a step fails before the updated manifest is stored, such as writing a
 new chunk or the manifest itself, `--execute` deletes the new chunks it wrote,
-and the previous manifest stays as it was. So does an interrupt (Ctrl-C) while
-it writes chunks. A new chunk it can't delete is named in the error, so you can
-delete it by hand. Each run's new chunks have keys of their own, so the cleanup
-of a run that fails can't delete the chunks of another run of the same upload,
-such as an overlapping cron run, and a retry writes new keys rather than
-reusing the old ones.
+and the previous manifest stays as it was. A new chunk it can't delete is
+named in the error, so you can delete it by hand. Each run's new chunks have
+keys of their own, so the cleanup of a run that fails can't delete the chunks
+of another run of the same upload, such as an overlapping cron run, and a
+retry writes new keys rather than reusing the old ones.
+
+`SIGINT` (Ctrl-C) or `SIGTERM` stops `--execute` the same way, wherever it
+lands before the manifest's write: at the question, or while it writes
+chunks. It deletes the new chunks it wrote, leaves the manifest as it was, and
+exits `130` for `SIGINT`, `143` for `SIGTERM`. A signal while the manifest's
+write is in flight reads the manifest back, as a write with no answer does:
+when S3 stored it, the balance stands; when S3 refused the write, or it was
+never sent, the new chunks are deleted; otherwise S3 may still store it, so
+the new chunks are kept and named. Either way the manifest read back is as it
+was, and it exits `130` or `143`. Once the manifest is stored, the balance
+stands: it finishes removing the chunks it vacated, given up to a minute after
+the signal, warns that the signal arrived after the manifest was stored, and
+exits `0`, or `1` when what follows fails. A signal that arrives as the run
+fails on its own doesn't make that failure an interruption: it exits `1` with
+the run's own error, and says the signal arrived. A second signal ends it at
+once, which can leave the new chunks it wrote, named by nothing, or, once the
+manifest is stored, the chunks it vacated. Before v0.52.0 `balance` caught no
+signal: one ended it at once, and the new chunks it had written were left,
+billed, with nothing naming them.
 
 When the manifest's write fails, `balance` reads the manifest back first:
 

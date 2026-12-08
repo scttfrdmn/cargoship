@@ -217,7 +217,8 @@ Examples:
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
 				SetExisting(existing.policy()).
-				SetNewestNameWins(existing.newestNameWins) // #1433
+				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetKeepCopies(existing.keepCopies)          // #1972
 
 			// Resolve target paths/keys.
 			var targetPaths []string
@@ -245,13 +246,15 @@ Examples:
 				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
 			case dvcStage != "":
-				chunkKeys = se.ChunkKeysForDVCStage(dvcStage)
+				targetPaths = se.DVCStagePaths(dvcStage)
+				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 				if len(chunkKeys) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
-				chunkKeys = se.ChunkKeysForCommit(gitCommit)
+				targetPaths = se.CommitPaths(gitCommit)
+				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 				if len(chunkKeys) == 0 {
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
@@ -262,6 +265,20 @@ Examples:
 
 			default: // oneRestoreMode refused this before any AWS call
 				return errNoRestoreMode
+			}
+
+			// #2017 review round 2: the copies of a file that one version
+			// records under two spellings of its root (#1972) are decided
+			// before a Glacier retrieval, which is paid, is requested or a
+			// job saved. A bad --keep-copy is a usage error, and a restore
+			// that will be refused is refused now, not when the job is
+			// downloaded; a dry run says what the restore will do.
+			copies, err := planCopies(se, targetPaths)
+			if err != nil {
+				return err
+			}
+			if copies.refusal != nil && !dryRun {
+				return copies.refusal
 			}
 
 			// Glacier pre-flight check when a tier is requested or as a safety check.
@@ -289,6 +306,7 @@ Examples:
 				if !all {
 					printSlashed(cmd.ErrOrStderr(), "Would restore", se.SlashedTargets(filePaths, outputDir))
 				}
+				copies.print(cmd.ErrOrStderr())
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
@@ -311,6 +329,7 @@ Examples:
 					if free := retrievalNoFeeJSON(report); free != nil {
 						out["retrieval_no_fee"] = free // #1535
 					}
+					copies.addTo(out)
 					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
@@ -360,6 +379,7 @@ Examples:
 							job.Prefix, job.UploadID = prefix, uploadID
 							job.Flatten, job.NoVerify = flatten, noVerify
 							job.NewestNameWins = existing.newestNameWins // #1433
+							job.KeepCopies = existing.keepCopies         // #1972
 							job.AllowRelocated = allowRelocated          // #1619
 							job.AllowMixedRoots = allowMixed             // #1713 review
 							jobErr = jobStore.Save(job)
@@ -416,6 +436,7 @@ Examples:
 				_, _ = fmt.Fprintf(progress, "⚠️  %s\n", n)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Restored", stats.Slashed)
+			printCopies(cmd.ErrOrStderr(), stats)
 			if serr := storage.Err(); serr != nil {
 				written := ""
 				if stats.Restored > 0 {
@@ -442,8 +463,8 @@ Examples:
 					errs = []string{}
 				}
 				errJSON, _ := json.Marshal(errs)
-				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
-					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
+				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"copies_left_out":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
+					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.CopiesLeftOut, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
 				return restoreOutcomeError(stats)
 			}
 
@@ -539,6 +560,23 @@ func parseVersionFlags(datasetID string, version int, asOfStr string) (time.Time
 func printSlashed(w io.Writer, did string, slashed []string) {
 	for _, s := range slashed {
 		_, _ = fmt.Fprintf(w, "⚠️  %s %s: no file is named so as written, so its \\ was read as a separator\n", did, s)
+	}
+}
+
+// printCopies says, on w, which copies a restore left out of files that one
+// version records under two spellings of its source root, and which copy of
+// each it wrote instead (#1972). stats.Copies names a capped number of them.
+func printCopies(w io.Writer, stats *manifest.RestoreStats) {
+	if stats.CopiesLeftOut == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  Left out %d copy(ies) of files a version records under two spellings of its source root, "+
+		"writing one copy of each:\n", stats.CopiesLeftOut)
+	for _, c := range stats.Copies {
+		_, _ = fmt.Fprintf(w, "     %s\n", c)
+	}
+	if more := stats.CopiesLeftOut - int64(len(stats.Copies)); more > 0 {
+		_, _ = fmt.Fprintf(w, "     and %d more\n", more)
 	}
 }
 

@@ -24,17 +24,26 @@ import (
 // prefix with status and an S3 error of code, as a policy that denies
 // s3:ListBucket does (403 AccessDenied, every one), or a burst of 503
 // SlowDown that ends; n < 0 is every one. It returns how many listings of
-// those keys were made.
+// those keys were made before the upload's final manifest was written: those
+// that judge how it stores its files. The resume's sweep (#2004) lists them
+// once more after that write, for what a stopped run left, and judges no mode.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
 	t.Helper()
-	var listed atomic.Int64
+	var listed, all atomic.Int64
+	var written atomic.Bool
 	base := manifest.UploadKey(prefix, id, "")
 	proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
 		q := r.URL.Query()
+		if r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/"+base+manifest.ManifestFileNameGZ) {
+			written.Store(true)
+		}
 		if r.Method != http.MethodGet || q.Get("list-type") != "2" || q.Get("prefix") != base {
 			return false
 		}
-		if i := listed.Add(1); n >= 0 && i > int64(n) {
+		if !written.Load() {
+			listed.Add(1)
+		}
+		if i := all.Add(1); n >= 0 && i > int64(n) {
 			return false
 		}
 		w.Header().Set("Content-Type", "application/xml")

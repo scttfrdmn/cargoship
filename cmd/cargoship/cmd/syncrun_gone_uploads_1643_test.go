@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // delimitedLister answers a "/"-delimited listing with the upload roots it
@@ -67,7 +68,7 @@ func TestGoneUploads_ReadsEveryPage(t *testing.T) {
 		roots = append(roots, "p/uploads/"+id+"/")
 		cached.Files = append(cached.Files, manifest.FileEntry{Path: id + ".txt", S3Key: "uploads/" + id + "/files/" + id + ".txt"})
 	}
-	gone, err := goneUploads(context.Background(), delimitedLister{roots: roots, page: 2}, "b", "p", cached)
+	gone, _, err := goneUploads(context.Background(), delimitedLister{roots: roots, page: 2}, "b", "p", cached, manifestcache.Recorded{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, gone, "the uploads on the second and third pages are still there")
 }
@@ -85,7 +86,7 @@ func (deniedLister) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...fu
 func TestGoneUploads_DeniedIsNotGone(t *testing.T) {
 	cached := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "20261206-00000000000000ff", Prefix: "p",
 		Files: []manifest.FileEntry{{Path: "a", S3Key: "uploads/20261206-0000000000000001/files/a"}}}
-	gone, err := goneUploads(context.Background(), deniedLister{}, "b", "p", cached)
+	gone, _, err := goneUploads(context.Background(), deniedLister{}, "b", "p", cached, manifestcache.Recorded{}, nil)
 	require.Error(t, err)
 	assert.True(t, isAccessDenied(err), "%v", err)
 	assert.Empty(t, gone)
@@ -106,11 +107,12 @@ func TestGoneUploads(t *testing.T) {
 	}
 	cached.Files = append(cached.Files, manifest.FileEntry{Path: "x", S3Key: "uploads/" + deleted + "/files/x"})
 	l := delimitedLister{roots: []string{"p/uploads/" + head + "/", "p/uploads/" + kept + "/", "p//uploads/" + legacy + "/"}}
-	gone, err := goneUploads(context.Background(), l, "b", "p", cached)
+	gone, _, err := goneUploads(context.Background(), l, "b", "p", cached, manifestcache.Recorded{}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{deleted}, gone, "the head's own root is checked elsewhere; a pre-#1012 root still holds its objects")
 
-	gone, err = goneUploads(context.Background(), delimitedLister{}, "b", "p", &manifest.Manifest{UploadID: head, Prefix: "p"})
+	gone, _, err = goneUploads(context.Background(), delimitedLister{}, "b", "p", &manifest.Manifest{UploadID: head, Prefix: "p"},
+		manifestcache.Recorded{}, nil)
 	require.NoError(t, err)
 	assert.Empty(t, gone, "a dataset with no files reads no upload")
 	assert.Equal(t, "upload a", uploadList([]string{"a"}))

@@ -71,17 +71,16 @@ func TestRunOneSync_ARecordedBalanceChunkStaysEvidence(t *testing.T) {
 	assertDatasetRestores(t, e, p.prefix, want)
 }
 
-// TestRunOneSync_AnObjectStoredSinceTheRecordIsNoOwnChunk pins #1843's
-// review round 3 (R10): revalidateExpired judges a version whose manifest
-// was replaced by the record of it, as it judges one whose data objects are
-// gone. The record lists what was stored under the version's roots when a
-// cycle last found it rewritten. The version's own chunks were all stored
-// before then, so a chunk stored since isn't one of them, though it is named
-// as the pipeline names them. Without the record, any such name was taken
-// for one of the version's own chunks, and the entry was refreshed. The
-// version is v1, below the head: the head has no unnamed chunks of its own
-// (ownChunks).
-func TestRunOneSync_AnObjectStoredSinceTheRecordIsNoOwnChunk(t *testing.T) {
+// TestRunOneSync_ABalanceBelowTheHeadThatKeptEveryChunkIsAFullVersion pins
+// #1859 below the head. #1843's review round 3 (R10) judged a version whose
+// manifest was replaced, beside every object the entry names, by the record
+// of it, for an object stored since that is named as the version's own
+// chunks are. #1859 takes any such manifest for replaced, whatever is beside
+// it, as a balance stopped before its manifest write leaves the same, so the
+// first expiry after a balance that kept every chunk of v1, below the head,
+// uploads a full version. R10 still holds where data is gone
+// (TestRewrittenOrLost_AVersionsOwnChunkTheEntryDoesntNameIsNoLoss).
+func TestRunOneSync_ABalanceBelowTheHeadThatKeptEveryChunkIsAFullVersion(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	want := map[string]string{}
@@ -109,7 +108,7 @@ func TestRunOneSync_AnObjectStoredSinceTheRecordIsNoOwnChunk(t *testing.T) {
 
 	// The balance moves files out of a chunk it keeps, so every object the
 	// entry names is still stored, and v1's manifest is replaced
-	// (TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsRefreshed).
+	// (TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsAFullVersion).
 	out, err := e.balance(t, p.prefix, v1, nil, "--execute")
 	require.NoError(t, err, out)
 	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v1), "the balance stored chunks of its own:\n%s", out)
@@ -123,25 +122,9 @@ func TestRunOneSync_AnObjectStoredSinceTheRecordIsNoOwnChunk(t *testing.T) {
 	expireEntry(t, p)
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
-	require.Equal(t, deltaSourceCache, res.DeltaSource, "the balance rewrote v1: %s", heartbeatWarning(res))
-	require.Equal(t, []string{v1}, recordedRewrites(t, p))
-
-	// Suppose the refresh's save failed, as its note says one can ("so the
-	// next cycle lists it again"). Then the entry is as v2's cycle saved it,
-	// with v1's manifest from before the balance, and the record was saved.
-	// Then an object is stored under v1's root, named as v1's own chunks
-	// are. No current command writes one there.
-	require.NoError(t, p.manifestCache.Refresh(cacheKeyFor(p), v2, saved.Chain, saved.Stamps))
-	expireEntry(t, p)
-	e.putObject(t, p.prefix+"/uploads/"+v1+"/shard-9/chunk-0.tar.zst", "x")
-
-	res, err = runOneSync(ctx, p)
-	require.NoError(t, err)
-	w := heartbeatWarning(res)
-	t.Logf("warning: %s", w)
-	assert.Contains(t, w, "the manifest of upload "+v1+", which a restore of it reads, has been replaced")
+	requireFullVersionOver(t, e, p, res, v1, want)
 	vs := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs, 3, "a full version")
-	assert.Equal(t, manifest.SyncTypeFull, vs[2].SyncType)
-	assertDatasetRestores(t, e, p.prefix, want)
+	assert.NotEqual(t, v2, res.Result.UploadID)
+	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
 }

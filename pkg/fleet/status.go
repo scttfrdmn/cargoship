@@ -145,6 +145,15 @@ type SourceStatus struct {
 	// prune` refuses the dataset (#1854), which a failed cycle whose manifest
 	// may be stored (#1622) says too. Empty when there was none.
 	Warning string `json:"warning,omitempty"`
+	// Note is a standing condition of the source's last cycle that the
+	// operator should know of but needs no action now (#2016 review): its
+	// manifest cache entry, written before v0.52.0, records no chain, which
+	// a write-only writer can't read its manifests to find, so a version
+	// the chain runs through that is deleted isn't seen until the entry
+	// expires. It never makes the writer unhealthy, nor fleet monitor warn
+	// or alert, and it is kept beside a Warning. An agent before v0.52.0
+	// doesn't write it. Empty when there is none.
+	Note string `json:"note,omitempty"`
 }
 
 // WriterStatus is a ghostship writer's heartbeat, PUT to writers/<id>/status.json each

@@ -10,7 +10,10 @@ package cost
 //     some time before T, so closing at T counts its storage to T, erring
 //     high; before its class's minimum it makes no difference (§1.3). Not
 //     while another location listed holds it that none of its open entries
-//     is recorded under: it may have been moved there (moved);
+//     is recorded under: it may have been moved there (moved). With --adopt,
+//     a moved upload's entries are closed whole at T and its data adopted
+//     where it is now, at T, as S3 bills a move: a copy there, with its own
+//     minimum, and a delete here (#1979);
 //   - an entry none of whose upload is in its class now is closed whole at T,
 //     which books the rest of the class's minimum, as S3 bills a transition;
 //     and the upload's data in a class no entry of it has opens a reconcile
@@ -63,10 +66,17 @@ import (
 const DefaultReconcileMinAge = 15 * time.Minute
 
 // ListedClass is what a listing found of an upload in one storage class: the
-// bytes and the number of its data objects.
+// bytes and the number of its data objects, and when they were written.
 type ListedClass struct {
 	Bytes   int64 `json:"bytes"`
 	Objects int64 `json:"objects"`
+	// Oldest and Newest are the earliest and latest LastModified of its
+	// objects; zero where the listing gives none. Where an upload was moved
+	// to, they are when its copy there, in this class, began and ended: a
+	// move deletes each object once it is copied. A move is dated from those
+	// of the classes it adopts (planMoves, #1979 review, rounds 2 and 3).
+	Oldest time.Time `json:"oldest,omitzero"`
+	Newest time.Time `json:"newest,omitzero"`
 }
 
 // ListedUpload is what a listing of a location found under one upload's
@@ -131,13 +141,29 @@ type ReconcileRequest struct {
 	// exist closed.
 	BucketsGone []string
 	// Adopt opens entries in Project for the data found under a location
-	// that no open entry stands for (P9). It needs Project.
+	// that no open entry stands for (P9). It needs Project. It is also the
+	// confirmation that moves Project's moved uploads: their entries are
+	// closed, and their data adopted where it is now (ReconcileMovedClosed,
+	// ReconcileMovedOpened, #1979).
 	Adopt bool
+	// MovedAt dates, by upload ID, a move this run finds made by S3
+	// Replication (ReconcileReplica), which its listing can't date: TIME,
+	// when the copy where the upload is now was made (--moved-at
+	// UPLOAD=TIME, #1979 review, round 3). The data there is opened from
+	// TIME, and the entries the move closes are closed then, or where a later
+	// snapshot saw them stored. It needs Adopt. Each upload must be such a
+	// move that the run books, and each TIME no earlier than the latest Start
+	// of the entries the move closes, nor later than At (ErrMovedAt). Or the
+	// data may be such a copy of what entries of the upload elsewhere, all
+	// closed, stood for (closedReplicaOf): it is opened from TIME, which is
+	// then no earlier than their latest close, to which their storage is
+	// booked (point 3).
+	MovedAt map[string]time.Time
 	// Unlisted is the locations a run with Project couldn't list, S3
 	// denying it, where only other projects' open entries are recorded:
 	// one of its project's uploads may have been moved there, so none of
-	// its entries is closed as gone, or bucket_gone, while one is
-	// (ReconcileUnlisted, #1969 review, round 4). A run of every project,
+	// its entries is closed as gone, or bucket_gone, or in a move, while one
+	// is (ReconcileUnlisted, #1969 review, round 4). A run of every project,
 	// and one denied a location its project's entries name, lists it or
 	// stops.
 	Unlisted []string
@@ -174,6 +200,25 @@ const (
 	// ReconcileAdopted is an entry opened for data no open entry stood for
 	// (Adopt).
 	ReconcileAdopted ReconcileCode = "adopted"
+	// ReconcileMovedClosed is, in a run with Adopt, an entry of an upload
+	// moved outside CargoShip (ReconcileMoved) closed whole: S3 bills a move
+	// as a copy to the new location and a delete at the old one once each
+	// object is copied, so the entry is closed when the move ended, and the
+	// rest of its minimum is booked there (#1979, closeMoved). So is an
+	// entry of the upload with no location, when the new location is the
+	// one listed that holds any of it.
+	ReconcileMovedClosed ReconcileCode = "moved_closed"
+	// ReconcileMovedOpened is an entry opened, in the run's project, for a
+	// moved upload's data where it is now, in the run that closes its
+	// entries (ReconcileMovedClosed), at that location's region, from when
+	// its copy there in its class began (ListedClass.Oldest), with a minimum
+	// of its own. With the close, the move is counted high by at most the
+	// dearer of the two rates over it, and low only if the old copy outlived
+	// it and every snapshot that saw it (#1979 review, round 2). A move made
+	// by S3 Replication isn't dated so (ReconcileReplica). Where the upload's
+	// entries are in more than one project, only the data that is the run's
+	// project's by its class is opened (owner).
+	ReconcileMovedOpened ReconcileCode = "moved_opened"
 	// ReconcileRepriced is an entry whose data didn't change re-priced from
 	// the snapshot on (#1883): the AWS Price List, or a price override,
 	// prices it otherwise than the rate in force, or the contract pricing
@@ -208,22 +253,46 @@ const (
 	// untracked, naming it (#1969 review, round 4).
 	ReconcileAmbiguous ReconcileCode = "ambiguous"
 	// ReconcileMoved is an entry none of whose upload is stored where it is
-	// recorded, while another location listed holds the upload that none of
-	// its open entries is recorded under: it may have been moved there, so
-	// it isn't closed as gone (#1969 review). The data there isn't adopted
+	// recorded, while another location listed holds the upload in a class
+	// none of the open entries recorded there is in, and none of the
+	// upload's open entries in the entry's project is recorded there
+	// (movedCandidates): it may have been moved there, so it isn't closed
+	// as gone (#1969 review). The data there isn't adopted
 	// beside it when it is at one such location, and the entries count at
 	// least what is stored there, class by class; otherwise it is reported
-	// untracked, and adoptable (round 3).
+	// untracked, and adoptable (round 3). A run with Adopt moves it instead
+	// (ReconcileMovedClosed, ReconcileMovedOpened), unless the data there
+	// can't be adopted yet, or an entry of the upload with no location can't
+	// be closed with it, which the reason then names (#1979). It is also the
+	// data of such a move that waits for its upload's data elsewhere, which
+	// can't be adopted yet (moveWait): it isn't adopted while the move waits
+	// (#1979 review, round 4).
 	ReconcileMoved ReconcileCode = "moved"
 	// ReconcileUnlisted is an entry none of whose upload is stored where it
 	// is recorded, or in a bucket confirmed gone, that isn't closed while a
 	// location the run couldn't list (ReconcileRequest.Unlisted) may hold
 	// its upload, moved there (#1969 review, round 4).
 	ReconcileUnlisted ReconcileCode = "unlisted"
+	// ReconcileReplica is an entry of an upload moved where the data's
+	// LastModified there is no later than the ledger knows the data of the
+	// entries the move closes was written (written), and that data: S3
+	// Replication keeps the LastModified of what it copies, so the listing
+	// can't date the move (#1979 review, round 3). Nothing is booked, on any
+	// run: the entries stay open at their recorded rate, and the data there
+	// isn't adopted, until a run with --adopt dates the move
+	// (ReconcileRequest.MovedAt). Data that may be such a copy of what the
+	// upload's entries elsewhere, all closed, stood for is reported replica
+	// too, and isn't adopted (closedReplicaOf).
+	ReconcileReplica ReconcileCode = "replica"
 	// ReconcileMixedProjects is an upload whose open entries are in more than
 	// one project, with data listed, which can't be divided among them. One
 	// none of whose data is stored is closed all the same (ReconcileGone,
-	// ReconcileBucketGone).
+	// ReconcileBucketGone). It is also such an upload's data in a class that
+	// none of its open entries under that location is in, and that is no one
+	// project's (owner), which isn't adopted; and an entry under that
+	// location none, or less, of whose data is in its class there now, which
+	// isn't closed or corrected while its data may be in that class (#1979
+	// review, rounds 2 and 3).
 	ReconcileMixedProjects ReconcileCode = "mixed_projects"
 	// ReconcileSharedClass is an entry with another open entry of its upload
 	// in its class: which of the data listed is whose can't be told.
@@ -279,10 +348,16 @@ type ReconcileChange struct {
 	// snapshot.
 	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
 	// SeenAt is, for a whole close, the last time the ledger knows the data
-	// was stored: its record, or a correction's listing. It left between
-	// SeenAt and the snapshot, where it is closed, which counts its storage
-	// to the snapshot.
+	// was stored: its record, or the listing of a correction or a
+	// re-pricing. It left between SeenAt and the snapshot, where it is
+	// closed, which counts its storage to the snapshot; a move's close is
+	// dated otherwise (At).
 	SeenAt time.Time `json:"seen_at,omitzero"`
+	// At is when a move's close, or the entry it opens, is dated
+	// (ReconcileMovedClosed, ReconcileMovedOpened): when the move ended, or
+	// when its copy began, not the snapshot (#1979 review). It is zero for
+	// every other change, which is dated at the snapshot.
+	At time.Time `json:"at,omitzero"`
 	// Rate is what an entry opened is priced at, or one re-priced is priced
 	// at from the snapshot on.
 	Rate *AccrualRate `json:"rate,omitempty"`
@@ -316,6 +391,13 @@ type ReconcileUntrackedData struct {
 	Bytes    int64                  `json:"bytes"`
 	Objects  int64                  `json:"objects"`
 	Reason   string                 `json:"reason"`
+	// Rate and Uncounted are, for data no project's budget counts, since
+	// whose it is can't be told (a copy made by S3 Replication of closed
+	// entries of more than one project in its class), its class's rate
+	// there and a calendar month of it at that rate: what the ledger leaves
+	// out each month it is listed so (#1979 review, round 4, F4).
+	Rate      *AccrualRate      `json:"rate,omitempty"`
+	Uncounted *pricelist.Amount `json:"uncounted_monthly,omitempty"`
 }
 
 // ReconcileUnattributed is an upload's balance chunks that no open entry's
@@ -344,7 +426,8 @@ type ReconcileListed struct {
 // ReconcileReport is what a reconcile found, and what it changed or would
 // change.
 type ReconcileReport struct {
-	// At is the snapshot every close and entry is dated at.
+	// At is the snapshot every close and entry is dated at, but a move's
+	// (ReconcileChange.At).
 	At time.Time `json:"snapshot"`
 	// Apply is whether the ledger was to be written; Written whether it was
 	// (nothing to change writes nothing).
@@ -379,6 +462,13 @@ type ReconcileReport struct {
 	AdoptionsSaved int `json:"adoptions_saved,omitempty"`
 }
 
+// ErrMovedAt is a ReconcileRequest.MovedAt the run can't use: without
+// Adopt, for an upload whose move this run doesn't find made by S3
+// Replication, or doesn't book, or at a time outside its entries' records
+// and the snapshot. It is the caller's mistake, so `budget reconcile` exits
+// 2 on it.
+var ErrMovedAt = errors.New("reconcile: --moved-at")
+
 // validate reports why r can't be planned, or nil.
 func (r ReconcileRequest) validate() error {
 	switch {
@@ -388,6 +478,13 @@ func (r ReconcileRequest) validate() error {
 		return fmt.Errorf("reconcile: a negative minimum age (%s)", r.MinAge)
 	case r.Adopt && r.Project == "":
 		return errors.New("reconcile: adopting untracked data needs the project to open it in")
+	case len(r.MovedAt) > 0 && !r.Adopt:
+		return fmt.Errorf("%w dates a move that a run with --adopt books; give --adopt", ErrMovedAt)
+	}
+	for _, upload := range slices.Sorted(maps.Keys(r.MovedAt)) {
+		if upload == "" || r.MovedAt[upload].IsZero() {
+			return fmt.Errorf("%w %s=%s names no upload, or no time", ErrMovedAt, upload, r.MovedAt[upload].Format(time.RFC3339))
+		}
 	}
 	listed := make(map[string]ReconcileListing, len(r.Listings))
 	for _, l := range r.Listings {
@@ -507,7 +604,8 @@ func (e *AccrualEntry) measured() bool {
 }
 
 // lastSeen is the last time the ledger knows e's data was stored: its start,
-// or a partial close's listing.
+// or the listing of a partial close or a re-pricing, which a reconcile
+// writes only where it lists the data (resize, repriced).
 func (e *AccrualEntry) lastSeen() time.Time {
 	seen := e.Start.UTC()
 	for _, c := range e.Closes {
@@ -515,7 +613,34 @@ func (e *AccrualEntry) lastSeen() time.Time {
 			seen = c.At.UTC()
 		}
 	}
+	for _, r := range e.Repricings {
+		if r.At.After(seen) {
+			seen = r.At.UTC()
+		}
+	}
 	return seen
+}
+
+// written is the latest the ledger knows e's data was written: its Start,
+// since an upload, sync, balance or resume records its entries once their
+// data is stored, or a correction since that found more of it stored than e
+// counted, in objects, or in bytes where e was measured (resize). A
+// re-pricing, or a correction that found less, saw nothing new written
+// (#1979 review, round 3).
+func (e *AccrualEntry) written() time.Time {
+	at := e.Start.UTC()
+	bytes, objects, measured := e.PricedBytes(), e.Objects, e.StoredBytes > 0
+	for _, c := range e.orderedCloses() {
+		_, _, leftBytes, leftObjects, ok := c.split(bytes, objects)
+		if !ok {
+			continue
+		}
+		if !c.Whole && (objects > 0 && leftObjects > objects || measured && leftBytes > bytes) {
+			at = latest(at, c.At.UTC())
+		}
+		bytes, objects, measured = leftBytes, leftObjects, measured || !c.Whole
+	}
+	return at
 }
 
 // recentAt reports whether e was recorded, or closed, at or after cutoff.
@@ -597,6 +722,50 @@ type reconcilePlan struct {
 	// tracked is the uploads under each listing an open entry stands for,
 	// or that are left for a later run.
 	tracked map[[2]string]bool
+	// moves is, in a run with Adopt, each upload moved from where the run's
+	// project's open entries of it are recorded (movedElsewhere), by upload:
+	// the run closes them and adopts the data where it is now, as S3 bills
+	// a move, when it can (planMoves, #1979). moveOrder is their uploads in
+	// the order found.
+	moves     map[string][]*reconcileMove
+	moveOrder []string
+	// movedTo is, by location and upload, the moved uploads' data the run
+	// adopts in place of their entries (moved_opened).
+	movedTo map[[2]string]*movedData
+	// waiting is, by location and upload, and by project, the data of a
+	// move of that project's entries that waits for its upload's data
+	// elsewhere (moveWait), which isn't adopted then.
+	waiting map[[2]string]map[string]moveWait
+	// groups is every group, by canonical location and upload, and
+	// candidates each one's movedCandidates, found before any is reconciled.
+	groups     map[[2]string]*reconcileGroup
+	candidates map[[2]string][]string
+	// claims is, by location listed and upload, the open entries of the
+	// upload, in any project, recorded or matched where none of it is
+	// stored, that may have been moved there (movedCandidates): whose data
+	// there may be, class by class (owner, #1979 review, round 2).
+	claims map[[2]string][]standing
+	// claimed is, by location and upload, the data in a class none of the
+	// open entries recorded there is in, which a moved entry of another
+	// project may stand for (claims), so it isn't opened there
+	// (class_opened), but reported (untracked).
+	claimed map[[2]string]map[string]ListedClass
+	// here is, by location listed and upload, the open entries recorded or
+	// matched there none, or less, of whose data is in their class there
+	// now, found before any group is reconciled: each one's data may be in
+	// another class there now (claimants, #1979 review, rounds 2 and 3).
+	here map[[2]string]map[int]bool
+	// replicas is, by location and upload, and by class, why the data
+	// there of a move made by S3 Replication isn't adopted
+	// (ReconcileReplica).
+	replicas map[[2]string]map[string]string
+	// closedReps is, by location and upload, the data there that may be a
+	// copy made by S3 Replication of what the upload's entries elsewhere,
+	// all closed, stood for (closedReplicaOf), found before any group is
+	// reconciled; closedDated is when --moved-at dates such a copy, by
+	// upload, once planMoves has checked it.
+	closedReps  map[[2]string]*closedReplica
+	closedDated map[string]time.Time
 	// closedRecent is the uploads, by upload ID, whose data isn't adopted
 	// under any listing (untracked): those with an entry closed, whole or in
 	// part, within MinAge of the snapshot, or closed and recorded within it,
@@ -631,6 +800,16 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		others:       map[string]bool{},
 		tracked:      map[[2]string]bool{},
 		closedRecent: map[string]bool{},
+		moves:        map[string][]*reconcileMove{},
+		movedTo:      map[[2]string]*movedData{},
+		waiting:      map[[2]string]map[string]moveWait{},
+		claims:       map[[2]string][]standing{},
+		claimed:      map[[2]string]map[string]ListedClass{},
+		candidates:   map[[2]string][]string{},
+		here:         map[[2]string]map[int]bool{},
+		replicas:     map[[2]string]map[string]string{},
+		closedReps:   map[[2]string]*closedReplica{},
+		closedDated:  map[string]time.Time{},
 	}
 	for _, b := range req.BucketsGone {
 		p.gone[b] = true
@@ -772,10 +951,43 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 	keys := slices.SortedFunc(maps.Keys(groups), func(a, b [2]string) int {
 		return cmp.Or(cmp.Compare(byKey[a[0]], byKey[b[0]]), strings.Compare(a[1], b[1]))
 	})
+	// Where each upload may have been moved, and by whose entries, is known
+	// before any group is reconciled, whatever the run's project, so that a
+	// location's data is attributed alike in every run (#1979 review, round
+	// 2).
+	p.groups = groups
+	for _, k := range keys {
+		g := groups[k]
+		open := p.openOf(g)
+		p.here[k] = p.hereOf(g, open)
+		p.candidates[k] = p.movedCandidates(g, open)
+		for _, to := range p.candidates[k] {
+			for _, i := range open {
+				p.claims[[2]string{to, g.upload}] = append(p.claims[[2]string{to, g.upload}], standing{entry: i, at: k[0], moved: true})
+			}
+		}
+	}
+	// A copy made by S3 Replication isn't dated by its listing after its
+	// entries elsewhere are closed either, as a run that didn't list where it
+	// is now closes them (#1979 review, round 3, point 3).
+	byUpload := map[string][]int{}
+	for i := range p.out.Entries {
+		byUpload[p.out.Entries[i].UploadID] = append(byUpload[p.out.Entries[i].UploadID], i)
+	}
+	for li, ls := range req.Listings {
+		for _, upload := range slices.Sorted(maps.Keys(ls.Uploads)) {
+			if cr := p.closedReplicaOf(li, upload, byUpload[upload]); cr != nil {
+				p.closedReps[[2]string{p.keys[li], upload}] = cr
+			}
+		}
+	}
 	for _, k := range keys {
 		if err := p.reconcileUpload(groups[k]); err != nil {
 			return AccrualLedger{}, ReconcileReport{}, err
 		}
+	}
+	if err := p.planMoves(); err != nil {
+		return AccrualLedger{}, ReconcileReport{}, err
 	}
 	if err := p.untracked(); err != nil {
 		return AccrualLedger{}, ReconcileReport{}, err
@@ -854,7 +1066,9 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	// than one project, which would otherwise accrue for ever (#1913
 	// review). Not while a location this run lists holds it that none of its
 	// open entries is recorded under: it may have been moved there, and these
-	// entries stand for it (#1969 review, movedElsewhere).
+	// entries stand for it (#1969 review, movedElsewhere). A run with --adopt
+	// closes them and adopts the data there, as S3 bills a move, when it can
+	// (planMoves, #1979).
 	switch {
 	case ls.BucketMissing && !p.gone[bucket]:
 		for _, i := range scoped {
@@ -868,16 +1082,18 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		if ls.BucketMissing {
 			where += fmt.Sprintf(", whose bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
 		}
-		for _, i := range scoped {
-			e := &p.out.Entries[i]
-			why := "it counts at least what is stored there, class by class, so the data there isn't adopted beside it, " +
-				"and it is closed once no location listed holds its upload"
-			if !covered {
-				why = fmt.Sprintf("the data there is more than it counts (another class, more bytes or objects, or another copy), "+
-					"so it is reported untracked: budget reconcile %q --adopt opens entries for it beside this one, which the next run closes as gone", e.Project)
-			}
-			p.skip(e, key, ReconcileMoved, where+": it may have been moved there, so it stays open, counted at its recorded rate; "+why)
+		// A location the run couldn't list may hold the upload too, and
+		// these entries may stand for it there. Every run decides the move
+		// once every group is reconciled (planMoves): one with --adopt books
+		// it, and the others report it, as a move, or as one made by S3
+		// Replication, which a listing can't date (#1979 review, round 3).
+		if p.req.Adopt && p.heldUnlisted(scoped, key, where) {
+			return nil
 		}
+		if _, ok := p.moves[g.upload]; !ok {
+			p.moveOrder = append(p.moveOrder, g.upload)
+		}
+		p.moves[g.upload] = append(p.moves[g.upload], &reconcileMove{at: key, entries: scoped, to: elsewhere, where: where, covered: covered})
 		return nil
 	case ls.BucketMissing:
 		// An entry with no location isn't given one in a bucket S3 says is
@@ -954,6 +1170,8 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
 		byGroup[k] = append(byGroup[k], i)
 	}
+	held := p.heldClasses(key, g.upload)
+	here := p.here[[2]string{key, g.upload}]
 	for _, i := range open {
 		e := &p.out.Entries[i]
 		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
@@ -961,17 +1179,50 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", k))
 			continue
 		}
-		m, ok := data[k]
-		if !ok {
-			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
-			continue
+		// Its data may be in another class here now, which another
+		// project's entries may stand for (owner): closing or correcting it
+		// would leave its share to that project, or to no one (#1979 review,
+		// rounds 2 and 3).
+		if here[i] {
+			if classes, names := p.contested(key, g.upload, e.Project); len(classes) > 0 {
+				_, inClass := u.Data[k.class]
+				p.skip(e, key, ReconcileMixedProjects, heldOpen(k.class, inClass, classes, names))
+				continue
+			}
 		}
-		p.resize(i, m)
+		if m, ok := data[k]; ok {
+			p.resize(i, m)
+		} else {
+			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
+		}
 	}
 	region := cmp.Or(p.out.Entries[open[0]].Region, ls.Region)
 	for _, k := range slices.SortedFunc(maps.Keys(data), compareClassCohort) {
 		if _, ok := byGroup[k]; ok {
 			continue
+		}
+		// A copy made by S3 Replication of what the upload's closed entries
+		// elsewhere stood for isn't opened here as new (closedReplicaOf): it
+		// is reported, or dated by --moved-at (untracked).
+		if cr := p.closedReps[[2]string{key, g.upload}]; cr != nil && cr.classes[k.class] {
+			continue
+		}
+		// Data in a class none of the entries here is in may be another
+		// project's: moved here, which its moved entry stands for, or what
+		// its entry with no location stands for. Where the upload's entries
+		// are in more than one project, it is opened here only if it is this
+		// project's by its class (owner), and otherwise reported (#1979
+		// review, rounds 2 and 3).
+		if !held[k.class] {
+			if owner, _ := p.owner(key, g.upload, k.class); owner != project {
+				at := [2]string{key, g.upload}
+				if p.claimed[at] == nil {
+					p.claimed[at] = map[string]ListedClass{}
+				}
+				c := p.claimed[at][k.class]
+				p.claimed[at][k.class] = ListedClass{Bytes: c.Bytes + data[k].Bytes, Objects: c.Objects + data[k].Objects}
+				continue
+			}
 		}
 		detail := fmt.Sprintf("its upload's data in %q, which none of its entries is in", k.class)
 		if k.cohort != "" {
@@ -982,6 +1233,25 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		}
 	}
 	return nil
+}
+
+// heldOpen is why an entry in class, none or less of whose upload's data
+// there is in it now (inClass: less), isn't closed or corrected: its data
+// there in classes, which none of the entries there is in, may be what
+// entries of names (the projects) stand for. That data is no one project's
+// by its class, since the entry itself may stand for any of it (owner), so
+// no run books it, and no command closes an accrual entry: the entry stays
+// open while it is listed so (#1979 review, round 3, point 4).
+func heldOpen(class string, inClass bool, classes, names []string) string {
+	what := fmt.Sprintf("none of its upload's data here is in %q now", class)
+	if inClass {
+		what = fmt.Sprintf("less of its upload's data here is in %q now than it counts", class)
+	}
+	return fmt.Sprintf("%s, and its upload's data here in %s, which none of its entries here is in, may be what entries of %s stand for, "+
+		"so whether its data is in another class now can't be told, and no run books that data, which is no one project's by its class: "+
+		"it stays open, counted at its recorded rate, which errs high where a lifecycle rule moved its data into a colder class, as one "+
+		"does, and low where a copy moved it into a dearer one, for as long as that data is listed here so; no command closes "+
+		"an accrual entry", what, strings.Join(quoted(classes), ", "), strings.Join(quoted(names), ", "))
 }
 
 // classClosedDetail says why reconcile closes an entry of k whose data, as
@@ -1008,12 +1278,37 @@ func classClosedDetail(k classCohort, r *ChunkRange, data map[classCohort]Listed
 
 // closeWhole closes entry i whole at the snapshot.
 func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
+	p.closeAt(i, p.at, code, detail)
+}
+
+// closeMoved closes entry i, of an upload moved outside CargoShip, whole
+// where the move ended, as S3 bills it (#1979 review, round 2): at end, the
+// latest LastModified of the upload's data where it is now, since a move
+// deletes each object once it is copied; or later, where a snapshot the
+// ledger holds saw i's data stored (lastSeen); never after the snapshot.
+// The rest of its minimum is booked there. A close dated before the
+// entry's settled accrual is taken there (timeline), as any is.
+func (p *reconcilePlan) closeMoved(i int, end time.Time, detail string) {
+	at := latest(end, p.out.Entries[i].lastSeen())
+	if at.After(p.at) {
+		at = p.at
+	}
+	p.closeAt(i, at, ReconcileMovedClosed, detail)
+}
+
+// closeAt closes entry i whole at at, written at the snapshot. A move's
+// close (ReconcileMovedClosed) reports when it takes effect (At).
+func (p *reconcilePlan) closeAt(i int, at time.Time, code ReconcileCode, detail string) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
-	c := AccrualClose{ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Whole: true, Reason: CloseReconcile}
+	c := AccrualClose{ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: at, Whole: true, Reason: CloseReconcile}
 	e.Closes = append(e.Closes, c)
 	e.dropRepricingsPastClose() // one a later snapshot saved (#1962 review, F1)
-	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at), SeenAt: e.lastSeen()}
+	end, _ := e.ClosedAt()
+	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(end), SeenAt: e.lastSeen()}
+	if code == ReconcileMovedClosed {
+		ch.At = end
+	}
 	p.change(e, code, &ch, detail)
 }
 
@@ -1110,6 +1405,12 @@ func (p *reconcilePlan) repriced(e *AccrualEntry, bytes, objects int64) bool {
 // location, in project, at the snapshot: of a balance's chunks when chunks
 // names their range, else of the upload's own data.
 func (p *reconcilePlan) openEntry(project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
+	return p.openFrom(p.at, project, upload, location, region, class, m, code, detail, chunks)
+}
+
+// openFrom is openEntry, the entry starting at start, written at the
+// snapshot. A move's entry (ReconcileMovedOpened) reports its start (At).
+func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
 	c, recorded := config.StorageClassStandard, ""
 	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
 		c = parsed
@@ -1126,7 +1427,7 @@ func (p *reconcilePlan) openEntry(project, upload, location, region, class strin
 		Class: c, RecordedClass: recorded, Region: region,
 		StoredBytes: m.Bytes, Objects: m.Objects,
 		MinDays: pricingfallback.MinStorageDays(c),
-		Start:   p.at, AccrueFrom: p.at, Origin: AccrualReconciled, Chunks: chunks,
+		Start:   start, AccrueFrom: start, Origin: AccrualReconciled, Chunks: chunks,
 	}
 	p.open(&e)
 	if err := e.Validate(); err != nil {
@@ -1134,7 +1435,11 @@ func (p *reconcilePlan) openEntry(project, upload, location, region, class strin
 	}
 	p.out.Entries = append(p.out.Entries, e)
 	rate := e.Rate
-	p.change(&e, code, &ReconcileChange{ToBytes: m.Bytes, ToObjects: m.Objects, Rate: &rate}, detail)
+	ch := ReconcileChange{ToBytes: m.Bytes, ToObjects: m.Objects, Rate: &rate}
+	if code == ReconcileMovedOpened {
+		ch.At = start
+	}
+	p.change(&e, code, &ch, detail)
 	return nil
 }
 
@@ -1149,33 +1454,21 @@ func (p *reconcilePlan) change(e *AccrualEntry, code ReconcileCode, ch *Reconcil
 	p.rep.Changes = append(p.rep.Changes, c)
 }
 
-// movedElsewhere is the locations this run lists that hold g's upload,
-// where none of it is stored under g's location, and none of its open
-// entries is recorded: it may have been moved there, and g's open entries
-// (open) stand for it (#1969 review). They do when it is one location, and
-// they and the upload's loose entries count at least what it stores there,
-// class by class, in bytes and objects, so the ledger counts it no lower:
-// then the data there is tracked, and not adopted beside them. Otherwise it
-// is reported untracked, and adoptable, naming them (moved), which errs
-// high (round 3). It is decided before a run with a project leaves g, so
-// such a run doesn't adopt data another project's entries stand for. Not in
-// a bucket S3 says is missing unconfirmed (BucketsGone): the data may be
-// there still, and the copy elsewhere a second one, so it is adoptable.
+// movedElsewhere is the locations g's upload may have been moved to, where
+// none of it is stored under g's location (movedCandidates): g's open
+// entries (open) stand for it there (#1969 review). They do when it is one
+// location, and they and the upload's loose entries count at least what it
+// stores there in classes no open entry recorded there is in (free), class
+// by class, in bytes and objects, so the ledger counts it no lower: then
+// the data there is tracked, and not adopted beside them. Otherwise it is
+// reported untracked, and adoptable, naming them (moved), which errs high
+// (round 3). It is decided before a run with a project leaves g, so such a
+// run doesn't adopt data another project's entries stand for.
 func (p *reconcilePlan) movedElsewhere(g *reconcileGroup, open []int) (elsewhere []string, covered bool) {
-	ls := p.req.Listings[g.listing]
 	key := p.keys[g.listing]
-	bucket, _, _ := ParseLocation(key)
-	if _, listed := ls.Uploads[g.upload]; ls.BucketMissing && !p.gone[bucket] || !ls.BucketMissing && listed {
-		return nil, false
-	}
-	for _, k := range p.holders[g.upload] {
-		if k != key && !slices.Contains(p.sited[g.upload], k) {
-			elsewhere = append(elsewhere, k)
-		}
-	}
+	elsewhere = p.candidates[[2]string{key, g.upload}]
 	if len(elsewhere) == 1 {
-		at := p.req.Listings[p.byKey[elsewhere[0]]].Uploads[g.upload].Data
-		if p.counts(slices.Concat(open, p.loose[g.upload]), at) {
+		if p.counts(slices.Concat(open, p.loose[g.upload]), p.free(elsewhere[0], g.upload)) {
 			p.tracked[[2]string{elsewhere[0], g.upload}] = true
 			return elsewhere, true
 		}
@@ -1188,34 +1481,799 @@ func (p *reconcilePlan) movedElsewhere(g *reconcileGroup, open []int) (elsewhere
 	return elsewhere, false
 }
 
+// movedCandidates is the locations this run lists that g's upload may have
+// been moved to, when none of it is stored under g's location, or that is
+// in a bucket S3 says is gone, which you confirmed (BucketsGone). Each holds
+// data of the upload in a class no open entry recorded there is in (free),
+// and none of the open entries recorded there is in a project of g's open
+// entries (open). One that is knows the upload is there, so the data of g's
+// entries is gone, not moved there. Where only another project's entries
+// are recorded, the data they don't stand for may be g's: before the #1979
+// review's round 2 it wasn't, so once one project's move was booked, its
+// new entry where the upload is now closed the other project's entries as
+// gone. Not in a bucket S3 says is missing unconfirmed: the data may be
+// there still, and the copy elsewhere a second one, so it is adoptable.
+func (p *reconcilePlan) movedCandidates(g *reconcileGroup, open []int) []string {
+	if len(open) == 0 {
+		return nil
+	}
+	ls := p.req.Listings[g.listing]
+	key := p.keys[g.listing]
+	bucket, _, _ := ParseLocation(key)
+	if _, listed := ls.Uploads[g.upload]; ls.BucketMissing && !p.gone[bucket] || !ls.BucketMissing && listed {
+		return nil
+	}
+	projects := map[string]bool{}
+	for _, i := range open {
+		projects[p.out.Entries[i].Project] = true
+	}
+	var out []string
+	for _, k := range p.holders[g.upload] {
+		if k == key || len(p.free(k, g.upload)) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(p.openOf(p.groups[[2]string{k, g.upload}]), func(i int) bool { return projects[p.out.Entries[i].Project] }) {
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+// hereOf is g's open entries (open) none, or less, of whose data is in their
+// class under g's location now, where some of its upload is stored: in
+// bytes, where every entry of the class is measured, or in objects. Such an
+// entry's data may be in another class there now, a lifecycle rule's
+// transition of all or part of it (#1979 review, rounds 2 and 3).
+func (p *reconcilePlan) hereOf(g *reconcileGroup, open []int) map[int]bool {
+	ls := p.req.Listings[g.listing]
+	u, listed := ls.Uploads[g.upload]
+	if ls.BucketMissing || !listed || len(u.Data) == 0 {
+		return nil
+	}
+	type held struct {
+		bytes, objects int64
+		measured       bool
+		entries        []int
+	}
+	by := map[string]*held{}
+	for _, i := range open {
+		e := &p.out.Entries[i]
+		bytes, objects, _ := e.openSize()
+		h := by[e.listedClass()]
+		if h == nil {
+			h = &held{measured: true}
+			by[e.listedClass()] = h
+		}
+		h.bytes, h.objects, h.measured = h.bytes+bytes, h.objects+objects, h.measured && e.measured()
+		h.entries = append(h.entries, i)
+	}
+	out := map[int]bool{}
+	for class, h := range by {
+		m, ok := u.Data[class]
+		if ok && (h.objects <= 0 || m.Objects >= h.objects) && (!h.measured || m.Bytes >= h.bytes) {
+			continue
+		}
+		for _, i := range h.entries {
+			out[i] = true
+		}
+	}
+	return out
+}
+
+// openOf is g's open entries; none for no group.
+func (p *reconcilePlan) openOf(g *reconcileGroup) []int {
+	if g == nil {
+		return nil
+	}
+	var open []int
+	for _, i := range g.entries {
+		if _, _, ok := p.out.Entries[i].openSize(); ok {
+			open = append(open, i)
+		}
+	}
+	return open
+}
+
+// heldClasses is the classes of upload's open entries recorded, or
+// matched, under key.
+func (p *reconcilePlan) heldClasses(key, upload string) map[string]bool {
+	held := map[string]bool{}
+	for _, i := range p.openOf(p.groups[[2]string{key, upload}]) {
+		held[p.out.Entries[i].listedClass()] = true
+	}
+	return held
+}
+
+// free is upload's data under key in the classes none of its open entries
+// recorded, or matched, there is in: what they don't stand for, class by
+// class.
+func (p *reconcilePlan) free(key, upload string) map[string]ListedClass {
+	held := p.heldClasses(key, upload)
+	out := map[string]ListedClass{}
+	for class, m := range p.req.Listings[p.byKey[key]].Uploads[upload].Data {
+		if !held[class] {
+			out[class] = m
+		}
+	}
+	return out
+}
+
+// uploadProjects is the projects of upload's open entries, sorted.
+func (p *reconcilePlan) uploadProjects(upload string) []string {
+	set := map[string]bool{}
+	for _, o := range p.opened[upload] {
+		set[o[0]] = true
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// claimants is the open entries that may stand for upload's data under key
+// in a class none of its open entries recorded there is in (free): those
+// that may have been moved there (claims), the upload's loose entries, and
+// the entries recorded there none, or less, of whose data is in their class
+// there now (here, found before any group is reconciled), which may be in
+// another class. The loose entries count on every path (#1979 review, round
+// 3, F3).
+func (p *reconcilePlan) claimants(key, upload string) []standing {
+	out := slices.Clone(p.claims[[2]string{key, upload}])
+	for _, i := range p.loose[upload] {
+		out = append(out, standing{entry: i})
+	}
+	for _, i := range slices.Sorted(maps.Keys(p.here[[2]string{key, upload}])) {
+		out = append(out, standing{entry: i, at: key, here: true})
+	}
+	return out
+}
+
+// contested is the classes of upload's data under key, of those none of its
+// open entries recorded there is in (free), that aren't project's by their
+// class (owner), and the projects whose entries may stand for them: data an
+// entry of project's there, none or less of whose data is in its class now
+// (here), may have gone to, but which another project's entries may stand
+// for too (#1979 review, rounds 2 and 3).
+func (p *reconcilePlan) contested(key, upload, project string) (classes, names []string) {
+	set := map[string]bool{}
+	for _, class := range slices.Sorted(maps.Keys(p.free(key, upload))) {
+		if owner, who := p.owner(key, upload, class); owner != project {
+			classes = append(classes, class)
+			for _, n := range who {
+				set[n] = true
+			}
+		}
+	}
+	return classes, slices.Sorted(maps.Keys(set))
+}
+
+// owner is the project upload's data under key in class, a class none of
+// its open entries recorded there is in, is attributed to by its class, or
+// "" when it can't be told, and the projects whose entries may stand for it
+// (#1979 review, round 2). With every open entry of the upload in one
+// project, that project, as before. Otherwise the one project whose
+// claimants are in class, or whose entries recorded there may be in
+// another class now; "" when there are none (names is then empty), or
+// more than one. So a move of one project's entries adopts only its own
+// share where the upload is now, and the rest is reported, not booked to
+// it.
+func (p *reconcilePlan) owner(key, upload, class string) (owner string, names []string) {
+	switch all := p.uploadProjects(upload); len(all) {
+	case 0:
+		return "", nil
+	case 1:
+		return all[0], all
+	}
+	set := map[string]bool{}
+	for _, s := range p.claimants(key, upload) {
+		if e := &p.out.Entries[s.entry]; s.here || e.listedClass() == class {
+			set[e.Project] = true
+		}
+	}
+	names = slices.Sorted(maps.Keys(set))
+	if len(names) == 1 {
+		return names[0], names
+	}
+	return "", names
+}
+
+// unattributable is why upload's data under a location in class isn't
+// adopted into any project: the entries of names' projects may each stand
+// for it, or, with none, none of those that may is in class (owner).
+func (p *reconcilePlan) unattributable(upload, class string, names []string) string {
+	if len(names) == 0 {
+		return fmt.Sprintf("its upload's entries are in more than one project (%s), and none of those that may stand for its data here is in %q, "+
+			"as a copy, or a lifecycle rule, into another class leaves it, so whose it is can't be told by its class: it isn't adopted into any of them",
+			strings.Join(quoted(p.uploadProjects(upload)), ", "), class)
+	}
+	return fmt.Sprintf("its upload's entries are in more than one project, and entries of %s may each stand for its data here in %q, "+
+		"so whose it is can't be told by its class: it isn't adopted into any of them", strings.Join(quoted(names), ", "), class)
+}
+
 // heldUnlisted leaves the entries scoped open, as ReconcileUnlisted, and
 // reports whether it did: when a location this run couldn't list may hold
 // their upload, moved there, and so they would be closed (why) on what the
-// run couldn't see (#1969 review, round 4). That errs high.
+// run couldn't see (#1969 review, round 4). That errs high. The reason names
+// the remedy: the permission to list it, or a run by an identity that has
+// it. A --location adds nothing, since a run with a project lists every
+// location already (#1969 review, round 4, nit).
 func (p *reconcilePlan) heldUnlisted(scoped []int, key, why string) bool {
 	if len(p.unlisted) == 0 {
 		return false
 	}
-	flags := make([]string, len(p.unlisted))
-	for j, k := range p.unlisted {
-		flags[j] = "--location " + k
+	var buckets []string
+	for _, k := range p.unlisted {
+		if b, _, err := ParseLocation(k); err == nil && !slices.Contains(buckets, b) {
+			buckets = append(buckets, b)
+		}
+	}
+	slices.Sort(buckets)
+	which := "bucket " + strings.Join(quoted(buckets), ", ")
+	if len(buckets) > 1 {
+		which = "buckets " + strings.Join(quoted(buckets), ", ")
 	}
 	for _, i := range scoped {
 		p.skip(&p.out.Entries[i], key, ReconcileUnlisted, fmt.Sprintf(
 			"%s, but S3 denied listing %s, where only other projects' entries are recorded, and its upload may have been moved there; "+
-				"it stays open: a run with s3:ListBucket there (%s) checks", why, strings.Join(quoted(p.unlisted), ", "), strings.Join(flags, " ")))
+				"it stays open until a run that can list it checks there: grant these credentials s3:ListBucket on %s, "+
+				"or run reconcile as an identity that has it", why, strings.Join(quoted(p.unlisted), ", "), which))
 	}
 	return true
 }
 
+// movedReason is how a moved entry of project's reason ends, in a run
+// without --adopt: covered when it counts what the one location holding
+// its upload stores (movedElsewhere). It names the run that closes it and
+// adopts the data in its place (#1979). Before, an uncovered one's said that
+// --adopt opened the data beside it, "which the next run closes as gone",
+// which a run of the project never did while a location stayed denied
+// (#1969 review, round 4, L1).
+func movedReason(project string, covered bool) string {
+	what := "it counts at least what is stored there, class by class, so the data there isn't adopted beside it"
+	if !covered {
+		what = "the data there is more than it counts (another class, more bytes or objects, or another copy), so it is reported untracked"
+	}
+	return fmt.Sprintf("it may have been moved there, so it stays open, counted at its recorded rate; %s: "+
+		"budget reconcile %q --adopt closes it and adopts the data there, as S3 bills a move", what, project)
+}
+
+// reconcileMove is a moved upload's open entries of the run's project, or
+// of every project, under one location (ReconcileMoved), which a run with
+// --adopt closes, adopting the data where the upload is now (#1979).
+type reconcileMove struct {
+	at      string   // where they are recorded
+	entries []int    // the entries
+	to      []string // the locations listed holding the upload (movedElsewhere)
+	where   string   // the reason's lead, naming both
+	covered bool     // they count what it stores there (movedElsewhere)
+}
+
+// movedData is a moved upload's data under one location that the run that
+// closes its entries adopts (planMoves, untracked).
+type movedData struct {
+	from    []string  // where its entries were recorded
+	classes []string  // the classes adopted: the run's project's (owner)
+	at      time.Time // when --moved-at dates the copy; zero for its listing
+}
+
+// movePlan is how a run with --adopt books a moved upload (unmovable): the
+// classes it adopts at each location now holding it, and, where the listing
+// can't date the move, why (replica). A move refused for now says what it
+// waits for (waits).
+type movePlan struct {
+	classes     map[string][]string
+	replica     string
+	latestStart time.Time // the latest Start of the entries the move closes
+	waits       *moveWait
+}
+
+// moveWait is a move of project's entries that waits for its upload's data
+// under key, which can't be adopted yet (why): it has no final manifest, or
+// it, or an entry of its upload, was stored or recorded within --min-age.
+// The data at the other locations the move adopts isn't adopted while it
+// waits, so the moved entries count it once, and the run that can adopt
+// the data under key books the whole move, dated from the copies (#1979
+// review, round 4, the G8 decision). Adopting part of it would count it
+// twice beside them, or, closing them, err low by the data not yet read,
+// which a budget gate would let through. classes is, where markWaiting
+// marks a location, the classes of the data there the move would adopt
+// (the project's, by their class): the wait is theirs alone, not that of
+// another project's data there (#1979 review, round 5, W7).
+type moveWait struct {
+	project, key, why string
+	classes           []string
+}
+
+// planMoves closes, in a run with --adopt, each moved upload's open entries
+// of the run's project where the move ended (closeMoved), booking the rest
+// of each minimum as early deletion there (moved_closed), and marks the
+// data at each location now holding the upload for adoption into the
+// project from when its copy there began (movedTo, moved_opened): S3 has
+// no move, and bills one as a copy to the new location, with its own
+// minimum from the copy, and a delete at the old one once each object is
+// copied (#1979, and its review's round 2). The move is dated from the
+// classes it adopts alone (round 3, F2). The upload's entries with no
+// location (loose) are closed too: whatever they stood for is gone from
+// where its entries are recorded, or is the data adopted. Left open, their
+// class would be counted twice for good, found shared_class with the data
+// adopted on the next run.
+//
+// Where the upload's open entries are in more than one project, only the
+// data the run's project's entries stand for, by its class (owner), is
+// adopted; the rest is reported (untracked).
+//
+// It closes nothing of an upload, leaving its entries moved and naming why,
+// unless the data at every location now holding it can be adopted
+// (unadoptable), and its loose entries can be closed with it (unmovable):
+// closing one while its data went unadopted would leave it uncounted. While
+// it waits for data that can't be adopted yet (moveWait), the data at the
+// other locations isn't adopted either (markWaiting). Nor
+// of one moved by S3 Replication, which its listing can't date (replicaOf),
+// unless --moved-at dates it (ReconcileRequest.MovedAt): its entries stay
+// open, as replica, and the data there isn't adopted, on every run (round
+// 3, F1). A run without --adopt reports each move (reportMoves).
+func (p *reconcilePlan) planMoves() error {
+	for _, upload := range p.moveOrder {
+		moves := p.moves[upload]
+		if !p.req.Adopt {
+			p.reportMoves(upload, moves)
+			continue
+		}
+		at, dated := p.req.MovedAt[upload]
+		plan, why := p.unmovable(upload, moves, p.req.Project)
+		switch {
+		case why != "" && dated:
+			return fmt.Errorf("%w %s: this run doesn't book its move: %s", ErrMovedAt, movedAtArg(upload, at), why)
+		case why != "":
+			p.markWaiting(upload, moves, plan.waits)
+			for _, mv := range moves {
+				for _, i := range mv.entries {
+					p.skip(&p.out.Entries[i], mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, "+
+						"counted at its recorded rate, and isn't closed with the data there adopted in its place: "+why)
+				}
+			}
+			continue
+		case plan.replica != "" && !dated:
+			for _, mv := range moves {
+				for _, i := range mv.entries {
+					p.skip(&p.out.Entries[i], mv.at, ReconcileReplica, mv.where+": "+replicaReason(plan.replica, p.req.Project, upload, true))
+				}
+			}
+			p.markReplicas(upload, plan.classes, plan.replica)
+			continue
+		case plan.replica == "" && dated:
+			return fmt.Errorf("%w %s: its move isn't one made by S3 Replication: the data where it is now was written after its entries' data "+
+				"was, so its listing dates the move; book it without --moved-at", ErrMovedAt, movedAtArg(upload, at))
+		case dated && (at.Before(plan.latestStart) || at.After(p.at)):
+			return fmt.Errorf("%w %s: it isn't between %s, when the latest of the entries the move closes was recorded, and %s, the snapshot",
+				ErrMovedAt, movedAtArg(upload, at), plan.latestStart.UTC().Format(time.RFC3339), p.at.Format(time.RFC3339))
+		}
+		to := moves[0].to // every group of the upload has the same (unmovable)
+		end := at
+		closed := "it is closed when the move ended, as the last of its upload's data stored there in the classes adopted dates it, " +
+			"or when a later snapshot saw it here"
+		if !dated {
+			for _, k := range to {
+				u := p.req.Listings[p.byKey[k]].Uploads[upload]
+				for _, c := range plan.classes[k] {
+					end = latest(end, u.Data[c].Newest)
+				}
+			}
+		} else {
+			closed = "S3 Replication keeps the LastModified of what it copies, so it is closed when the copy there was made, as --moved-at dates it, " +
+				"or when a later snapshot saw it here"
+		}
+		var from []string
+		for _, mv := range moves {
+			from = append(from, mv.at)
+			for _, i := range mv.entries {
+				p.closeMoved(i, end, mv.where+": moved there, which S3 bills as a copy there and a delete here: "+closed+
+					fmt.Sprintf(", with the rest of its minimum, and the data there adopted into project %q (moved_opened)", p.req.Project))
+			}
+		}
+		slices.Sort(from)
+		for _, i := range p.loose[upload] {
+			e := &p.out.Entries[i]
+			p.closeMoved(i, end, fmt.Sprintf("it has no location, and its upload, moved, is stored only under %q, "+
+				"whose data is adopted into project %q (moved_opened): what it stood for is gone from %s, or is that data, "+
+				"so it is closed when the move ended, with the rest of its minimum", to[0], p.req.Project, strings.Join(quoted(from), ", ")))
+			p.rep.Skipped = slices.DeleteFunc(p.rep.Skipped, func(s ReconcileSkip) bool { return s.EntryID == e.ID }) // ambiguous before
+		}
+		for _, k := range to {
+			md := &movedData{from: from, classes: plan.classes[k]}
+			if dated {
+				md.at = at
+			}
+			p.movedTo[[2]string{k, upload}] = md
+		}
+	}
+	for _, upload := range slices.Sorted(maps.Keys(p.req.MovedAt)) {
+		if _, ok := p.moves[upload]; ok {
+			continue
+		}
+		if err := p.datesClosedReplica(upload, p.req.MovedAt[upload]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// movedAtArg is the --moved-at argument for upload at at.
+func movedAtArg(upload string, at time.Time) string {
+	return upload + "=" + at.UTC().Format(time.RFC3339)
+}
+
+// replicaReason is why a moved entry of project's, of upload, is left open
+// as replica: why its listing can't date the move (replicaOf), and the run
+// that books it. adopt is whether the run has --adopt.
+func replicaReason(why, project, upload string, adopt bool) string {
+	run := fmt.Sprintf("budget reconcile %q --adopt --moved-at %s=TIME", project, upload)
+	if adopt {
+		run = fmt.Sprintf("--moved-at %s=TIME", upload)
+	}
+	return fmt.Sprintf("it may have been moved there, so it stays open, counted at its recorded rate where it is recorded, and the data there "+
+		"isn't adopted, on this run or any later one: %s. %s, TIME being when the copy there was made, books the move then", why, run)
+}
+
+// reportMoves reports, in a run without --adopt, each of upload's moved
+// entries (moves), as a run of its project with --adopt would book its move
+// (unmovable): where that run would refuse it, as moved, giving the
+// refusal, and naming no run, since none books it (#1979 review, round 4,
+// F6); where the listing can't date the move, as made by S3 Replication
+// (replicaFor), whose data where the upload is now isn't adopted on any run
+// until one dates it (round 3); and otherwise as moved, naming that run
+// (movedReason). A move that waits (moveWait) is reported as one, and the
+// data it waits to adopt isn't reported adoptable (markWaiting).
+func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
+	type verdict struct {
+		refused, replica string
+		waits            bool
+	}
+	by := map[string]*verdict{} // by project
+	for _, mv := range moves {
+		for _, i := range mv.entries {
+			e := &p.out.Entries[i]
+			v := by[e.Project]
+			if v == nil {
+				v = &verdict{}
+				if plan, why := p.unmovable(upload, moves, e.Project); why != "" {
+					v.refused, v.waits = why, plan.waits != nil
+					p.markWaiting(upload, moves, plan.waits)
+				} else {
+					v.replica = p.replicaFor(upload, moves, e.Project)
+				}
+				by[e.Project] = v
+			}
+			switch {
+			case v.waits:
+				p.skip(e, mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, counted at its recorded rate, "+
+					"and its move isn't booked yet: "+v.refused)
+			case v.refused != "":
+				p.skip(e, mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, counted at its recorded rate, "+
+					"and its move can't be booked: "+v.refused)
+			case v.replica != "":
+				p.skip(e, mv.at, ReconcileReplica, mv.where+": "+replicaReason(v.replica, e.Project, upload, false))
+			default:
+				p.skip(e, mv.at, ReconcileMoved, mv.where+": "+movedReason(e.Project, mv.covered))
+			}
+		}
+	}
+}
+
+// markWaiting marks the data of upload's move of w.project's entries
+// (moves) at each location it would adopt but w.key, in the classes it
+// would adopt there (ownedClasses), as waiting for the data under w.key
+// (moveWait), which untrackedData then doesn't adopt. A nil w, a move
+// refused for good, marks nothing.
+func (p *reconcilePlan) markWaiting(upload string, moves []*reconcileMove, w *moveWait) {
+	if w == nil {
+		return
+	}
+	own := p.movesOf(moves, w.project)
+	if len(own) == 0 {
+		return
+	}
+	for _, k := range own[0].to {
+		if k == w.key {
+			continue
+		}
+		at := [2]string{k, upload}
+		if p.waiting[at] == nil {
+			p.waiting[at] = map[string]moveWait{}
+		}
+		mw := *w
+		mw.classes = p.ownedClasses(k, upload, w.project)
+		p.waiting[at][w.project] = mw
+	}
+}
+
+// waitFor is the wait (moveWait) for which data, upload's under key, isn't
+// adopted, if any: that of a move of one of owners' entries, the projects
+// whose entries may stand for it, that would adopt data there in one of its
+// classes. Another project's wait at the same location isn't its own (#1979
+// review, round 5, W7): its move adopts none of it.
+func (p *reconcilePlan) waitFor(key, upload string, owners []string, data map[string]ListedClass) (moveWait, bool) {
+	for _, o := range owners {
+		w, ok := p.waiting[[2]string{key, upload}][o]
+		if ok && slices.ContainsFunc(w.classes, func(c string) bool { _, in := data[c]; return in }) {
+			return w, true
+		}
+	}
+	return moveWait{}, false
+}
+
+// movesOf is moves with project's entries alone, without those left with
+// none.
+func (p *reconcilePlan) movesOf(moves []*reconcileMove, project string) []*reconcileMove {
+	var out []*reconcileMove
+	for _, mv := range moves {
+		own := slices.DeleteFunc(slices.Clone(mv.entries), func(i int) bool { return p.out.Entries[i].Project != project })
+		if len(own) == 0 {
+			continue
+		}
+		c := *mv
+		c.entries = own
+		out = append(out, &c)
+	}
+	return out
+}
+
+// replicaFor is why the listing can't date the move of project's entries
+// of upload (moves, and its loose entries), where the data at each location
+// they may have been moved to is project's by its class (ownedClasses), or
+// "" (replicaOf). The data is then marked replica (markReplicas).
+func (p *reconcilePlan) replicaFor(upload string, moves []*reconcileMove, project string) string {
+	var entries []int
+	to := map[string]bool{}
+	for _, mv := range moves {
+		for _, k := range mv.to {
+			to[k] = true
+		}
+		for _, i := range mv.entries {
+			if p.out.Entries[i].Project == project {
+				entries = append(entries, i)
+			}
+		}
+	}
+	for _, i := range p.loose[upload] {
+		if p.out.Entries[i].Project == project {
+			entries = append(entries, i)
+		}
+	}
+	classes := map[string][]string{}
+	for k := range to {
+		classes[k] = p.ownedClasses(k, upload, project)
+	}
+	why := p.replicaOf(upload, entries, classes)
+	if why != "" {
+		p.markReplicas(upload, classes, why)
+	}
+	return why
+}
+
+// replicaOf is why the listing can't date a move of upload's entries
+// (entries, those it would close) to where it is now, in the classes it
+// would adopt at each location (classes), or "". The earliest LastModified
+// of that data at one of them is no later than the latest the ledger knows
+// the entries' data was written (written): a copy made when the move was
+// can't be that old, but one made by S3 Replication is, since it keeps the
+// LastModified of what it copies (#1979 review, round 3, F1). Each entry is
+// recorded once its data is stored, and a later correction that found more
+// stored dates what was written since, so no object of the data a copy
+// copies is newer than that, as the ledger knows it. A copy made before a
+// later listing saw the old one, which the move then deleted, is still
+// dated from its LastModified (closeMoved).
+func (p *reconcilePlan) replicaOf(upload string, entries []int, classes map[string][]string) string {
+	var seen time.Time
+	for _, i := range entries {
+		seen = latest(seen, p.out.Entries[i].written())
+	}
+	for _, k := range slices.Sorted(maps.Keys(classes)) {
+		u := p.req.Listings[p.byKey[k]].Uploads[upload]
+		var oldest time.Time
+		for _, c := range classes[k] {
+			if t := u.Data[c].Oldest; !t.IsZero() && (oldest.IsZero() || t.Before(oldest)) {
+				oldest = t
+			}
+		}
+		if !oldest.IsZero() && !oldest.After(seen) {
+			return fmt.Sprintf("its data under %q was last modified as early as %s, no later than its entries' data was written where they "+
+				"are recorded, as the ledger knows it (%s): a copy made by S3 Replication keeps the LastModified of what it copies, so when it "+
+				"was moved can't be told from the listing", k, oldest.UTC().Format(time.RFC3339), seen.UTC().Format(time.RFC3339))
+		}
+	}
+	return ""
+}
+
+// markReplicas marks upload's data in classes, by location, as that of a
+// move made by S3 Replication, why: it isn't adopted (untracked).
+func (p *reconcilePlan) markReplicas(upload string, classes map[string][]string, why string) {
+	for k, cs := range classes {
+		at := [2]string{k, upload}
+		for _, c := range cs {
+			if p.replicas[at] == nil {
+				p.replicas[at] = map[string]string{}
+			}
+			p.replicas[at][c] = why
+		}
+	}
+}
+
+// ownedClasses is the classes of upload's data under key, of those none of
+// its open entries recorded there is in (free), that are project's by their
+// class (owner): every one, where its open entries are all project's.
+func (p *reconcilePlan) ownedClasses(key, upload, project string) []string {
+	var out []string
+	for _, class := range slices.Sorted(maps.Keys(p.free(key, upload))) {
+		if owner, _ := p.owner(key, upload, class); owner == project {
+			out = append(out, class)
+		}
+	}
+	return out
+}
+
+// unmovable is why the run can't close upload's moved entries (moves) and
+// adopt the data where it is now, or "" and how it books the move
+// (planMoves):
+//   - The entries of every location must have been moved to the same
+//     locations, or which data is theirs can't be told.
+//   - The data at each location holding it must be adoptable, as untracked
+//     data is, and its listing must give when the data in each class
+//     adopted was stored, which dates the move. Where it isn't ready yet,
+//     the move waits (moveWait), unless it is refused for good (refusedFor,
+//     looseRefusal), or by a later copy's data, which is ready: either is
+//     reported then, whatever the data's readiness (#2053, and #2059
+//     review, round 2).
+//   - Where the upload's open entries are in more than one project, each
+//     moved entry's class must be in the data at each location, and that
+//     data the run's project's by its class (owner, #1979 review, round 2).
+//     Only the data that is the project's is adopted.
+//   - Each of the upload's loose entries must be closable with them: the
+//     run's project's, recorded before --min-age, and the upload stored at
+//     one location listed, which is then the data it may stand for.
+//
+// The plan says, too, whether the listing can't date the move, the data
+// adopted being as old as the entries' records (replicaOf). It is the move
+// of project's entries alone (movesOf), as a run of project with --adopt
+// books it: a run without --adopt reports, by it, whether one would
+// (reportMoves, #1979 review, round 4, F6).
+func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project string) (movePlan, string) {
+	moves = p.movesOf(moves, project)
+	if len(moves) == 0 {
+		return movePlan{}, fmt.Sprintf("none of its moved entries is project %q's", project)
+	}
+	var s []standing
+	var ats []string
+	same := true
+	for _, mv := range moves {
+		ats = append(ats, mv.at)
+		same = same && slices.Equal(mv.to, moves[0].to)
+		for _, i := range mv.entries {
+			s = append(s, standing{entry: i, at: mv.at, moved: true})
+		}
+	}
+	if !same {
+		slices.Sort(ats)
+		return movePlan{}, fmt.Sprintf("its open entries under %s may have been moved to different locations listed, so which of the data there is theirs can't be told",
+			strings.Join(quoted(ats), ", "))
+	}
+	multi := len(p.uploadProjects(upload)) > 1
+	plan := movePlan{classes: map[string][]string{}}
+	var wait *moveWait // for the first copy whose data isn't ready yet
+	waitWhy := ""
+	for _, k := range moves[0].to {
+		all := slices.Clone(s)
+		for _, x := range p.standingFor(k, upload) {
+			if !slices.ContainsFunc(all, func(y standing) bool { return y.entry == x.entry }) {
+				all = append(all, x)
+			}
+		}
+		u := p.req.Listings[p.byKey[k]].Uploads[upload]
+		owners := p.owners(upload, all)
+		if code, why := p.unadoptableFor(project, upload, u, all, owners); code != "" {
+			if code != ReconcileNoFinalManifest && code != ReconcileRecent {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
+			}
+			// A move refused for good doesn't wait for data it can't read
+			// yet, so the refusal is reported on the first run (#2053).
+			if refused := p.refusedFor(project, upload, all, owners); refused != "" {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, refused)
+			}
+			if refused := p.looseRefusal(upload, project); refused != "" {
+				return movePlan{}, refused
+			}
+			// Its classes may change while its upload runs, so they aren't
+			// checked yet; a later copy's, which is ready, are final, and
+			// one that refuses the move for good is reported first (#2059
+			// review, round 2).
+			if wait == nil {
+				wait, waitWhy = &moveWait{project: project, key: k, why: why}, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
+			}
+			continue
+		}
+		free := p.free(k, upload)
+		for _, x := range s {
+			if !multi {
+				break
+			}
+			e := &p.out.Entries[x.entry]
+			c := e.listedClass()
+			if _, ok := free[c]; !ok {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: its upload's entries are in more than one project (%s), "+
+					"and none of its data there is in %q, the class of entry %q, so which of it is project %q's can't be told",
+					k, strings.Join(quoted(p.uploadProjects(upload)), ", "), c, e.ID, project)
+			}
+			if owner, names := p.owner(k, upload, c); owner != project {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: its upload's entries are in more than one project, "+
+					"and entries of %s may each stand for its data there in %q, so which of it is project %q's can't be told",
+					k, strings.Join(quoted(names), ", "), c, project)
+			}
+		}
+		plan.classes[k] = p.ownedClasses(k, upload, project)
+		for _, c := range plan.classes[k] {
+			if m := u.Data[c]; m.Oldest.IsZero() || m.Newest.IsZero() {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: its listing gives no time it was stored, so when it was moved can't be told", k)
+			}
+		}
+	}
+	if wait != nil {
+		return movePlan{waits: wait}, waitWhy
+	}
+	entries := make([]int, 0, len(s)+len(p.loose[upload]))
+	for _, x := range s {
+		entries = append(entries, x.entry)
+	}
+	if refused := p.looseRefusal(upload, project); refused != "" {
+		return movePlan{}, refused
+	}
+	for _, i := range p.loose[upload] {
+		e := &p.out.Entries[i]
+		if e.recentAt(p.cutoff) {
+			return movePlan{}, fmt.Sprintf("%s, and was recorded within %s of the snapshot, so the listing may not show all of it yet; reconcile it again later",
+				looseName(e), p.req.MinAge)
+		}
+		entries = append(entries, i)
+	}
+	for _, i := range entries {
+		plan.latestStart = latest(plan.latestStart, p.out.Entries[i].Start)
+	}
+	plan.replica = p.replicaOf(upload, entries, plan.classes)
+	return plan, ""
+}
+
+// looseRefusal is why upload's loose entries can't be closed in a move of
+// project's entries, for a reason no wait clears, or "": the upload is
+// stored under more than one location listed, so which of it they stand
+// for can't be told, or one is another project's. So unmovable reports it
+// before a wait for data that isn't ready, as it does a refusal (#2053
+// review).
+func (p *reconcilePlan) looseRefusal(upload, project string) string {
+	for _, i := range p.loose[upload] {
+		e := &p.out.Entries[i]
+		switch {
+		case len(p.holders[upload]) > 1:
+			return fmt.Sprintf("%s, which is stored under more than one location listed (%s), so it can't be closed in the move",
+				looseName(e), strings.Join(quoted(p.holders[upload]), ", "))
+		case e.Project != project:
+			return fmt.Sprintf("%s, and a run of project %q doesn't change it", looseName(e), project)
+		}
+	}
+	return ""
+}
+
+// looseName names e, a loose entry, in a reason a move isn't booked.
+func looseName(e *AccrualEntry) string {
+	return fmt.Sprintf("entry %q (project %q, with no location) may stand for part of its upload", e.ID, e.Project)
+}
+
 // standing is an open entry that may stand for part of an upload's data
 // listed somewhere, but counts less than it: one recorded, or matched,
-// where none of its upload is stored (moved), or one with no location
-// matched to no one location (loose).
+// where none of its upload is stored (moved); one with no location matched
+// to no one location (loose); or one recorded there none of whose data is
+// in its class there now (here).
 type standing struct {
 	entry int
 	at    string // where it is recorded, or matched; "" for none
 	moved bool
+	here  bool
 }
 
 // looseCover is the one location listed whose data of upload the
@@ -1259,6 +2317,14 @@ func (p *reconcilePlan) standingFor(key, upload string) []standing {
 // describe names the entries s, which may stand for part of some data,
 // for a reason.
 func (p *reconcilePlan) describe(s []standing) string {
+	if len(s) == 1 {
+		return p.named(s) + " may stand for part of it, and stays open"
+	}
+	return p.named(s) + " may each stand for part of it, and stay open"
+}
+
+// named names the entries s.
+func (p *reconcilePlan) named(s []standing) string {
 	var names []string
 	for _, x := range s {
 		e := &p.out.Entries[x.entry]
@@ -1266,12 +2332,13 @@ func (p *reconcilePlan) describe(s []standing) string {
 			names = append(names, fmt.Sprintf("entry %q (project %q, under %q, where none of its upload is stored: moved)", e.ID, e.Project, x.at))
 			continue
 		}
+		if x.here {
+			names = append(names, fmt.Sprintf("entry %q (project %q, under %q, where none, or less, of its upload is in its class now)", e.ID, e.Project, x.at))
+			continue
+		}
 		names = append(names, fmt.Sprintf("entry %q (project %q, with no location, matched to no one location)", e.ID, e.Project))
 	}
-	if len(names) == 1 {
-		return names[0] + " may stand for part of it, and stays open"
-	}
-	return strings.Join(names, ", ") + " may each stand for part of it, and stay open"
+	return strings.Join(names, ", ")
 }
 
 // owners is the projects whose open entries may stand for upload's data
@@ -1324,20 +2391,17 @@ func (p *reconcilePlan) counts(idx []int, data map[string]ListedClass) bool {
 	return true
 }
 
-// refused is why a run with a project doesn't adopt upload's data, or "":
+// refusedFor is why a run of project doesn't adopt upload's data, or "":
 // an open entry of it is under a location the run doesn't list, which may
 // stand for it; or its owners (the projects whose entries may stand for
-// it) don't include the run's project, and adopting it would count it
-// there, and close their entry as gone on the next run, so its spend moved
-// to this project (#1969 review, rounds 3 and 4).
-func (p *reconcilePlan) refused(upload string, s []standing, owners []string) string {
-	for _, o := range p.opened[upload] {
-		if _, listed := p.byKey[o[1]]; o[1] != "" && !listed {
-			return fmt.Sprintf("its upload has an open entry under %q, which this run doesn't list, and which may stand for it, so it isn't adopted: "+
-				"a run that lists it (--location %s) checks there", o[1], o[1])
-		}
+// it) don't include project, and adopting it would count it there, and
+// close their entry as gone on the next run, so its spend moved to project
+// (#1969 review, rounds 3 and 4).
+func (p *reconcilePlan) refusedFor(project, upload string, s []standing, owners []string) string {
+	if why := p.openUnlisted(upload); why != "" {
+		return why
 	}
-	if len(owners) == 0 || slices.Contains(owners, p.req.Project) {
+	if len(owners) == 0 || slices.Contains(owners, project) {
 		return ""
 	}
 	who := ""
@@ -1354,11 +2418,30 @@ func (p *reconcilePlan) refused(upload string, s []standing, owners []string) st
 		}
 		who = "its upload's open entries (" + strings.Join(names, "; ") + ") stand for another copy of it, and may stand for this one"
 	}
-	return fmt.Sprintf("%s, so a run of project %q doesn't adopt it: %s opens it there", who, p.req.Project, adoptAdvice(owners))
+	return fmt.Sprintf("%s, so a run of project %q doesn't adopt it: %s opens it there", who, project, adoptAdvice(owners))
+}
+
+// openUnlisted is why no run adopts upload's data, whoever's run it is, or
+// "": an open entry of it is under a location the run doesn't list, which
+// may stand for it (refusedFor). Only a run that lists that location clears
+// it, never waiting, so it is reported before data that isn't ready, or an
+// entry recorded or closed within --min-age (#2053 review).
+func (p *reconcilePlan) openUnlisted(upload string) string {
+	for _, o := range p.opened[upload] {
+		if _, listed := p.byKey[o[1]]; o[1] != "" && !listed {
+			return fmt.Sprintf("its upload has an open entry under %q, which this run doesn't list, and which may stand for it, so it isn't adopted: "+
+				"a run that lists it (--location %s) checks there", o[1], o[1])
+		}
+	}
+	return ""
 }
 
 // untracked reports, or with Adopt opens entries for, the data under each
-// location listed that no open entry stands for.
+// location listed that no open entry stands for, and the data of each
+// upload moved there whose entries the run closed (planMoves). Where the
+// upload's open entries are in more than one project, and some may have
+// been moved there, that data is divided by whose it is, by its class
+// (owned, #1979 review, round 2).
 func (p *reconcilePlan) untracked() error {
 	for li, ls := range p.req.Listings {
 		if ls.BucketMissing {
@@ -1367,53 +2450,707 @@ func (p *reconcilePlan) untracked() error {
 		key := p.keys[li]
 		for _, upload := range slices.Sorted(maps.Keys(ls.Uploads)) {
 			u := ls.Uploads[upload]
-			if len(u.Data) == 0 || p.tracked[[2]string{key, upload}] {
-				continue
-			}
-			if len(p.moved[[2]string{key, upload}]) == 0 && p.looseCover(upload) == key {
-				continue // its loose entries stand for it
-			}
-			s := p.standingFor(key, upload)
-			owners := p.owners(upload, s)
-			if p.others[key] && !slices.Contains(owners, p.req.Project) {
-				continue // another project's location, and not this project's data
-			}
-			var bytes, objects int64
-			for _, m := range u.Data {
-				bytes, objects = bytes+m.Bytes, objects+m.Objects
-			}
-			x := ReconcileUntrackedData{Location: key, UploadID: upload, Data: u.Data, Bytes: bytes, Objects: objects}
-			untracked := "no open entry stands for it; " + adoptAdvice(owners) + " opens it there"
-			adopted := fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project)
-			if len(s) > 0 {
-				untracked = "no open entry stands for all of it: " + p.describe(s) + "; " + adoptAdvice(owners) +
-					" opens entries for it beside them, which errs high"
-				adopted = fmt.Sprintf("data no open entry stood for in full, adopted into project %q: %s, so part of it may be counted twice, which errs high",
-					p.req.Project, p.describe(s))
-			}
-			switch why := p.refused(upload, s, owners); {
-			case p.closedRecent[upload]:
-				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
-			case !p.req.Adopt:
-				x.Code, x.Reason = ReconcileUntracked, untracked
-			case why != "":
-				x.Code, x.Reason = ReconcileUntracked, why
-			case !u.Manifest:
-				x.Code, x.Reason = ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
-			case !u.Newest.Before(p.cutoff):
-				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("it was stored within %s of the snapshot, and its upload may be recording it now; reconcile it again later", p.req.MinAge)
-			default:
-				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
-					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, adopted, nil); err != nil {
-						return err
-					}
+			at := [2]string{key, upload}
+			if md := p.movedTo[at]; md != nil {
+				if err := p.openMoved(li, upload, u, md); err != nil {
+					return err
 				}
 				continue
 			}
-			p.rep.Untracked = append(p.rep.Untracked, x)
+			if rs := p.replicas[at]; len(rs) > 0 {
+				if u = p.replicated(key, upload, u, rs); len(u.Data) == 0 {
+					continue
+				}
+			}
+			if cr := p.closedReps[at]; cr != nil {
+				var err error
+				if u, err = p.closedReplicated(li, upload, u, cr); err != nil {
+					return err
+				}
+				if len(u.Data) == 0 {
+					continue
+				}
+			}
+			if claimed := p.claimed[at]; len(claimed) > 0 {
+				if err := p.owned(li, upload, u, claimed); err != nil {
+					return err
+				}
+			}
+			if len(u.Data) == 0 || p.tracked[at] {
+				continue
+			}
+			if len(p.moved[at]) == 0 && p.looseCover(upload) == key {
+				continue // its loose entries stand for it
+			}
+			if len(p.claims[at]) > 0 && len(p.uploadProjects(upload)) > 1 {
+				if err := p.owned(li, upload, u, u.Data); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := p.untrackedData(li, upload, u, p.standingFor(key, upload)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// replicated reports upload's data u under key in the classes rs names, of a
+// move made by S3 Replication that no run has dated (ReconcileReplica): it
+// isn't adopted, on any run, while the moved entries stay open (#1979
+// review, round 3). It returns u without that data, which isn't claimed
+// either.
+func (p *reconcilePlan) replicated(key, upload string, u ListedUpload, rs map[string]string) ListedUpload {
+	rest := maps.Clone(u.Data)
+	x := ReconcileUntrackedData{Code: ReconcileReplica, Location: key, UploadID: upload, Data: map[string]ListedClass{}}
+	var why string
+	for _, class := range slices.Sorted(maps.Keys(rs)) {
+		m, ok := rest[class]
+		if !ok {
+			continue
+		}
+		x.Data[class], x.Bytes, x.Objects, why = m, x.Bytes+m.Bytes, x.Objects+m.Objects, rs[class]
+		delete(rest, class)
+		delete(p.claimed[[2]string{key, upload}], class)
+	}
+	if len(x.Data) > 0 {
+		x.Reason = "the data of an upload moved here, whose entries stay open where they are recorded: " + why +
+			"; it isn't adopted, on this run or any later one, until a run with --adopt dates the move (--moved-at " + upload + "=TIME)"
+		p.rep.Untracked = append(p.rep.Untracked, x)
+	}
+	u.Data = rest
+	return u
+}
+
+// closedReplica is upload's data under a location that may be a copy made
+// by S3 Replication of what its entries elsewhere, all closed there, stood
+// for (closedReplicaOf).
+type closedReplica struct {
+	classes  map[string]bool // the classes of that data
+	from     []string        // where those entries were recorded
+	projects []string        // their projects
+	// owners is the project each class's data is attributed to, "" where
+	// whose it is can't be told: with the upload's entries, open or closed,
+	// in one project, that project; otherwise the one project whose closed
+	// entries there, and whose open entries anywhere, were in the class
+	// (#1979 review, round 4, F4), where the data counts no more than they
+	// stood for, in objects, and in bytes where they were measured (F7).
+	owners map[string]string
+	// claimants is, by class whose owner can't be told, the projects whose
+	// entries were in it: more than one, none, or one whose entries stood
+	// for less than the data (over).
+	claimants map[string][]string
+	// over is, by class, the one project whose entries were in it, where
+	// the data counts more than they stood for (F7).
+	over map[string]string
+	// allProjects is the projects of those entries and of the upload's
+	// open entries.
+	allProjects []string
+	// closedBy is, by project, the latest close of its entries there, to
+	// which their storage is booked; startBy, by project, the latest Start
+	// of those entries. --moved-at is no earlier than either (F8).
+	closedBy map[string]time.Time
+	startBy  map[string]time.Time
+	why      string // why the listing can't date the copy
+}
+
+// classSize is what entries in a class stood for: their bytes and objects,
+// and whether all of their bytes were measured.
+type classSize struct {
+	bytes, objects int64
+	measured       bool
+}
+
+// add adds what e stands for in its last stored span: what it stood for
+// when it was closed, or stands for now, open.
+func (s *classSize) add(e *AccrualEntry) {
+	spans, _ := e.timeline()
+	if len(spans) == 0 {
+		return
+	}
+	last := spans[len(spans)-1]
+	s.bytes, s.objects, s.measured = s.bytes+last.bytes, s.objects+last.objects, s.measured && e.measured()
+}
+
+// counts reports whether s counts at least m: in objects, where it knows
+// them, and in bytes, where they were measured.
+func (s classSize) counts(m ListedClass) bool {
+	return (s.objects <= 0 || m.Objects <= s.objects) && (!s.measured || m.Bytes <= s.bytes)
+}
+
+// classesOf is the classes of cr's data attributed to project ("" for the
+// data whose owner can't be told), sorted.
+func (cr *closedReplica) classesOf(project string) []string {
+	var out []string
+	for class, owner := range cr.owners {
+		if owner == project {
+			out = append(out, class)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// advice is what books, or doesn't, upload's data in classes, which cr
+// attributes to project.
+func (cr *closedReplica) advice(upload, project string, classes []string) string {
+	by := ""
+	if len(cr.projects) > 1 {
+		by = fmt.Sprintf("its entries there are in projects %s, and only project %q's were in %s, so it is project %q's by its class: ",
+			strings.Join(quoted(cr.projects), ", "), project, strings.Join(quoted(classes), ", "), project)
+	}
+	return fmt.Sprintf("%sit isn't adopted, on this run or any later one, until a run with --adopt dates it: budget reconcile %q --adopt "+
+		"--moved-at %s=TIME, TIME being when the copy here was made, at or after %s, when their storage is booked to",
+		by, project, upload, cr.closedBy[project].UTC().Format(time.RFC3339))
+}
+
+// closedReplicaOf is upload's data under listing li that may be a copy made
+// by S3 Replication of what its entries elsewhere stood for, which are all
+// closed where they were recorded (of entries, upload's), or nil (#1979
+// review, round 3, point 3). A run that doesn't list where a replicated
+// upload is now closes its entries as gone, and the copy keeps their data's
+// LastModified, so a later run that lists it can't date it either: adopting
+// it, or opening it in a class none of the entries there is in, would book
+// the move another way. The data in each class that no open entry recorded
+// there is in is such a copy where its earliest LastModified is no later
+// than the latest the ledger knows those closed entries' data was written
+// (written), as replicaOf tells a move. Not where an entry there has less
+// of its data in its class now (here), since a lifecycle rule, which keeps
+// LastModified too, may have moved it into another class; nor where a moved
+// entry may stand for it (claims), which planMoves decides.
+func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *closedReplica {
+	ls := p.req.Listings[li]
+	key := p.keys[li]
+	at := [2]string{key, upload}
+	u := ls.Uploads[upload]
+	if ls.BucketMissing || len(u.Data) == 0 || len(p.claims[at]) > 0 || len(p.here[at]) > 0 {
+		return nil
+	}
+	open := map[string]bool{} // where the upload's open entries are recorded
+	for _, i := range entries {
+		if _, _, ok := p.out.Entries[i].openSize(); ok {
+			loc, _ := canonicalLocation(p.out.Entries[i].Location)
+			open[loc] = true
+		}
+	}
+	cr := &closedReplica{classes: map[string]bool{}, owners: map[string]string{}, claimants: map[string][]string{}, over: map[string]string{},
+		closedBy: map[string]time.Time{}, startBy: map[string]time.Time{}}
+	var written, closedAt time.Time
+	from, projects := map[string]bool{}, map[string]bool{}
+	inClass := map[string]map[string]bool{} // by class, the projects of the closed entries in it
+	openIn := map[string]map[string]bool{}  // by class, the projects of the upload's open entries in it
+	sizes := map[[2]string]*classSize{}     // by class and project, what those entries stood for
+	in := func(by map[string]map[string]bool, e *AccrualEntry) {
+		class := e.listedClass()
+		if by[class] == nil {
+			by[class] = map[string]bool{}
+		}
+		by[class][e.Project] = true
+		k := [2]string{class, e.Project}
+		if sizes[k] == nil {
+			sizes[k] = &classSize{measured: true}
+		}
+		sizes[k].add(e)
+	}
+	for _, i := range entries {
+		e := &p.out.Entries[i]
+		if _, _, ok := e.openSize(); ok {
+			in(openIn, e)
+			continue
+		}
+		loc, err := canonicalLocation(e.Location)
+		if err != nil || loc == "" || loc == key || open[loc] {
+			continue
+		}
+		end, closed := e.ClosedAt()
+		if !closed {
+			continue
+		}
+		written, closedAt = latest(written, e.written()), latest(closedAt, end)
+		cr.closedBy[e.Project] = latest(cr.closedBy[e.Project], end)
+		cr.startBy[e.Project] = latest(cr.startBy[e.Project], e.Start.UTC())
+		from[loc], projects[e.Project] = true, true
+		in(inClass, e)
+	}
+	if written.IsZero() {
+		return nil
+	}
+	data := u.Data
+	if len(p.openOf(p.groups[at])) > 0 {
+		data = p.free(key, upload)
+	}
+	var oldest time.Time
+	for class, m := range data {
+		if len(inClass[class]) == 0 && len(openIn[class]) > 0 {
+			continue // another copy of an open entry's data, not of closed entries' (F8)
+		}
+		if !m.Oldest.IsZero() && !m.Oldest.After(written) {
+			cr.classes[class] = true
+			if oldest.IsZero() || m.Oldest.Before(oldest) {
+				oldest = m.Oldest
+			}
+		}
+	}
+	if len(cr.classes) == 0 {
+		return nil
+	}
+	cr.from, cr.projects = slices.Sorted(maps.Keys(from)), slices.Sorted(maps.Keys(projects))
+	all := maps.Clone(projects)
+	for _, o := range p.uploadProjects(upload) {
+		all[o] = true
+	}
+	cr.allProjects = slices.Sorted(maps.Keys(all))
+	for class := range cr.classes {
+		cands := maps.Clone(inClass[class])
+		if cands == nil {
+			cands = map[string]bool{}
+		}
+		maps.Copy(cands, openIn[class])
+		switch {
+		case len(all) == 1:
+			cr.owners[class] = slices.Collect(maps.Keys(all))[0]
+		case len(cands) == 1:
+			o := slices.Collect(maps.Keys(cands))[0]
+			if !sizes[[2]string{class, o}].counts(data[class]) {
+				cr.owners[class], cr.claimants[class], cr.over[class] = "", []string{o}, o
+				continue
+			}
+			cr.owners[class] = o
+		default:
+			cr.owners[class] = ""
+			cr.claimants[class] = slices.Sorted(maps.Keys(cands))
+		}
+	}
+	cr.why = fmt.Sprintf("its data here was last modified as early as %s, no later than the data of its entries under %s was written, "+
+		"as the ledger knows it (%s), and those entries were closed there by %s: a copy made by S3 Replication keeps the LastModified of "+
+		"what it copies, so this may be a copy of what they stood for, and when it was made can't be told from the listing",
+		oldest.UTC().Format(time.RFC3339), strings.Join(quoted(cr.from), ", "), written.UTC().Format(time.RFC3339),
+		closedAt.UTC().Format(time.RFC3339))
+	return cr
+}
+
+// datesClosedReplica checks --moved-at UPLOAD=at for an upload this run
+// finds no move of (planMoves), which the run then books (closedReplicated):
+// its data under a location listed must be a copy made by S3 Replication of
+// what its closed entries elsewhere stood for (closedReps), in a class that
+// is the run's project's (owners); at no earlier than the latest close of
+// the project's entries there, to which their storage is booked, so the copy
+// doesn't overlap it, nor than their latest Start, so no project is booked
+// before its entry existed, and no later than the snapshot; and the data
+// adoptable, as untracked data is (#1979 review, round 3, point 3, and round
+// 4, F4). A project none of whose entries there is closed has nothing to
+// bound at, and is refused (F8).
+func (p *reconcilePlan) datesClosedReplica(upload string, at time.Time) error {
+	arg := movedAtArg(upload, at)
+	var keys []string
+	for k := range p.closedReps {
+		if k[1] == upload {
+			keys = append(keys, k[0])
+		}
+	}
+	if len(keys) == 0 {
+		return fmt.Errorf("%w %s: this run finds no move of upload %q by project %q's entries to book, nor a copy of it made by "+
+			"S3 Replication where its entries elsewhere are closed", ErrMovedAt, arg, upload, p.req.Project)
+	}
+	slices.Sort(keys)
+	dated := false
+	for _, k := range keys {
+		cr := p.closedReps[[2]string{k, upload}]
+		if len(cr.classesOf(p.req.Project)) == 0 {
+			continue
+		}
+		dated = true
+		closed := cr.closedBy[p.req.Project]
+		if closed.IsZero() {
+			return fmt.Errorf("%w %s: none of project %q's entries there is closed, so nothing bounds when the copy under %q was made, "+
+				"and this run doesn't book it", ErrMovedAt, arg, p.req.Project, k)
+		}
+		if lower := latest(closed, cr.startBy[p.req.Project]); at.Before(lower) || at.After(p.at) {
+			return fmt.Errorf("%w %s: it isn't between %s, when project %q's entries under %s were closed, which books their storage to then, and %s, the snapshot",
+				ErrMovedAt, arg, lower.UTC().Format(time.RFC3339), p.req.Project, strings.Join(quoted(cr.from), ", "), p.at.Format(time.RFC3339))
+		}
+		if code, why := p.unadoptable(upload, p.req.Listings[p.byKey[k]].Uploads[upload], nil, []string{p.req.Project}); code != "" {
+			return fmt.Errorf("%w %s: this run doesn't book it: the data under %q isn't adopted: %s", ErrMovedAt, arg, k, why)
+		}
+	}
+	if !dated {
+		var owners []string
+		for _, k := range keys {
+			for _, o := range p.closedReps[[2]string{k, upload}].owners {
+				if o != "" && !slices.Contains(owners, o) {
+					owners = append(owners, o)
+				}
+			}
+		}
+		slices.Sort(owners)
+		whose := "whose it is can't be told"
+		if len(owners) > 0 {
+			whose = "it is project " + strings.Join(quoted(owners), ", ") + "'s by its class"
+		}
+		return fmt.Errorf("%w %s: the data under %s may be a copy of what entries of other projects stood for, and %s, so this run of project %q doesn't adopt it",
+			ErrMovedAt, arg, strings.Join(quoted(keys), ", "), whose, p.req.Project)
+	}
+	p.closedDated[upload] = at
+	return nil
+}
+
+// closedReplicated reports upload's data u under listing li in the classes
+// cr names, which may be a copy made by S3 Replication of what its closed
+// entries elsewhere stood for (closedReplicaOf), as replica, not adopted, by
+// the project each class is attributed to (owners); or, where --moved-at
+// dates it (closedDated), opens the run's project's from then, no earlier
+// than its entries' close (datesClosedReplica), so the copy is counted once,
+// and not beside their booked storage (#1979 review, round 3, point 3). The
+// data whose owner can't be told is reported, on every run, as counted by
+// no project, with its rate and a month of it (uncounted, round 4, F4). It
+// returns u without that data.
+func (p *reconcilePlan) closedReplicated(li int, upload string, u ListedUpload, cr *closedReplica) (ListedUpload, error) {
+	ls := p.req.Listings[li]
+	key := p.keys[li]
+	rest := maps.Clone(u.Data)
+	data := map[string]ListedClass{}
+	for _, class := range slices.Sorted(maps.Keys(cr.classes)) {
+		if m, ok := rest[class]; ok {
+			data[class] = m
+			delete(rest, class)
+		}
+	}
+	u.Data = rest
+	owners := map[string][]string{} // the classes listed, by owner
+	for _, class := range slices.Sorted(maps.Keys(data)) {
+		owners[cr.owners[class]] = append(owners[cr.owners[class]], class)
+	}
+	for _, owner := range slices.Sorted(maps.Keys(owners)) {
+		classes := owners[owner]
+		if at, ok := p.closedDated[upload]; ok && owner != "" && owner == p.req.Project {
+			detail := fmt.Sprintf("a copy made here by S3 Replication of what project %q's entries under %s stood for, which were closed by %s, "+
+				"adopted into project %q from when the copy was made, as --moved-at dates it: no earlier than their close, so it isn't counted "+
+				"beside their storage", owner, strings.Join(quoted(cr.from), ", "), cr.closedBy[owner].UTC().Format(time.RFC3339), owner)
+			for _, class := range classes {
+				if err := p.openFrom(at, owner, upload, key, ls.Region, class, data[class], ReconcileMovedOpened, detail, nil); err != nil {
+					return u, err
+				}
+			}
+			continue
+		}
+		if owner == "" {
+			for _, class := range classes {
+				p.rep.Untracked = append(p.rep.Untracked, p.uncounted(key, ls.Region, upload, class, data[class], cr))
+			}
+			continue
+		}
+		x := ReconcileUntrackedData{Code: ReconcileReplica, Location: key, UploadID: upload, Data: map[string]ListedClass{},
+			Reason: cr.why + "; " + cr.advice(upload, owner, classes)}
+		for _, class := range classes {
+			m := data[class]
+			x.Data[class], x.Bytes, x.Objects = m, x.Bytes+m.Bytes, x.Objects+m.Objects
+		}
+		p.rep.Untracked = append(p.rep.Untracked, x)
+	}
+	return u, nil
+}
+
+// uncounted reports upload's data m under key, in region, in class: a copy
+// made by S3 Replication of what entries of more than one project, closed
+// elsewhere, stood for in class, whose it is can't be told (cr.owners). No
+// run adopts it, so no project's budget counts it, which errs low, and the
+// budget gate doesn't see it; the report gives its rate there and a month of
+// it at that rate, what is left out each month it is listed so (#1979
+// review, round 4, F4).
+func (p *reconcilePlan) uncounted(key, region, upload, class string, m ListedClass, cr *closedReplica) ReconcileUntrackedData {
+	c := config.StorageClassStandard
+	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
+		c = parsed
+	}
+	e := AccrualEntry{UploadID: upload, Location: key, Class: c, Region: region, StoredBytes: m.Bytes, Objects: m.Objects,
+		MinDays: pricingfallback.MinStorageDays(c), Start: p.at, AccrueFrom: p.at, Origin: AccrualReconciled}
+	p.open(&e)
+	rate, month := e.Rate, e.monthly(m.Bytes, m.Objects)
+	in := fmt.Sprintf("entries of %s were in %q", strings.Join(quoted(cr.claimants[class]), ", "), class)
+	switch {
+	case cr.over[class] != "":
+		in = fmt.Sprintf("its data here is more than entries of %q in %q stood for, so part of it may be a copy of another project's "+
+			"entries, which a replication rule's destination class puts in this class too", cr.over[class], class)
+	case len(cr.claimants[class]) == 0:
+		in = fmt.Sprintf("none of them was in %q, as a copy, or a lifecycle rule, into another class leaves it", class)
+	}
+	return ReconcileUntrackedData{
+		Code: ReconcileReplica, Location: key, UploadID: upload, Data: map[string]ListedClass{class: m}, Bytes: m.Bytes, Objects: m.Objects,
+		Rate: &rate, Uncounted: &month,
+		Reason: fmt.Sprintf("%s; the upload's entries are in projects %s, and %s, so whose it is can't be told: it isn't adopted into any "+
+			"of them, on this run or any later one, while it is listed here, so no project's budget counts it, which errs low, and the "+
+			"budget gate doesn't see it: about $%.2f a month (net) at its rate here, $%.4f a GB-month",
+			cr.why, strings.Join(quoted(cr.allProjects), ", "), in, month.NetCost, rate.Net),
+	}
+}
+
+// openMoved opens, in the run's project, the data of upload u, moved under
+// listing li, whose entries the run closed (md, planMoves): each class that
+// is the project's, from the earliest LastModified of its data there in
+// that class, when its copy there began, as S3 bills the copy (#1979
+// review, rounds 2 and 3), or from when --moved-at dates a move made by S3
+// Replication (md.at). That is before the snapshot: data stored within
+// MinAge of it isn't adopted (unadoptable), and --moved-at is no later. The
+// rest of the data there that no open entry recorded there stands for is
+// another project's, or no one's by its class, and is reported (owned).
+func (p *reconcilePlan) openMoved(li int, upload string, u ListedUpload, md *movedData) error {
+	ls := p.req.Listings[li]
+	key := p.keys[li]
+	detail := fmt.Sprintf("the data of an upload moved here from %s, where its entries are closed when the move ended (moved_closed), "+
+		"adopted into project %q from when the first of it in its class was stored here, as S3 bills the copy: the move is counted high "+
+		"by at most the dearer of the two rates over it, from the first copy here to the last, and low only if the old copy was deleted "+
+		"after the move ended, and after every snapshot that saw it", strings.Join(quoted(md.from), ", "), p.req.Project)
+	if !md.at.IsZero() {
+		detail = fmt.Sprintf("the data of an upload moved here by S3 Replication from %s, where its entries are closed when the copy here was "+
+			"made (moved_closed), adopted into project %q from then, as --moved-at dates it: S3 Replication keeps the LastModified of what it "+
+			"copies, so the listing can't date it, and the old copy's cost after then, past the last snapshot that saw it, isn't booked",
+			strings.Join(quoted(md.from), ", "), p.req.Project)
+	}
+	for _, class := range md.classes {
+		start := cmp.Or(md.at, u.Data[class].Oldest)
+		if err := p.openFrom(start, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileMovedOpened, detail, nil); err != nil {
+			return err
+		}
+	}
+	rest := p.free(key, upload)
+	for _, class := range md.classes {
+		delete(rest, class)
+	}
+	if len(rest) == 0 {
+		return nil
+	}
+	return p.owned(li, upload, u, rest)
+}
+
+// owned reports data, upload u's data under listing li in classes none of
+// its open entries recorded there is in, divided by whose it is, by its
+// class (owner, #1979 review, round 2). Each project's share is reported,
+// or adopted, as untracked data that project's entries may stand for
+// (untrackedData): a run adopts only its own project's, so a move of one
+// project's share doesn't book another's to it. The data that is no one
+// project's by its class is reported as mixed_projects, naming the
+// projects, and not adopted.
+func (p *reconcilePlan) owned(li int, upload string, u ListedUpload, data map[string]ListedClass) error {
+	key := p.keys[li]
+	parts := map[string]map[string]ListedClass{}
+	for class, m := range data {
+		owner, _ := p.owner(key, upload, class)
+		if parts[owner] == nil {
+			parts[owner] = map[string]ListedClass{}
+		}
+		parts[owner][class] = m
+	}
+	for _, owner := range slices.Sorted(maps.Keys(parts)) {
+		if owner == "" {
+			for _, class := range slices.Sorted(maps.Keys(parts[owner])) {
+				_, names := p.owner(key, upload, class)
+				m := parts[owner][class]
+				p.rep.Untracked = append(p.rep.Untracked, ReconcileUntrackedData{
+					Code: ReconcileMixedProjects, Location: key, UploadID: upload, Data: map[string]ListedClass{class: m},
+					Bytes: m.Bytes, Objects: m.Objects, Reason: p.unattributable(upload, class, names),
+				})
+			}
+			continue
+		}
+		var s []standing
+		for _, x := range p.claimants(key, upload) {
+			if p.out.Entries[x.entry].Project == owner {
+				s = append(s, x)
+			}
+		}
+		part := u
+		part.Data = parts[owner]
+		if err := p.untrackedData(li, upload, part, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// untrackedData reports, or with Adopt opens entries for, u, upload's data
+// under listing li that no open entry stands for in full, which the
+// entries s may stand for part of.
+func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s []standing) error {
+	ls := p.req.Listings[li]
+	key := p.keys[li]
+	owners := p.owners(upload, s)
+	if p.others[key] && !slices.Contains(owners, p.req.Project) {
+		return nil // another project's location, and not this project's data
+	}
+	var bytes, objects int64
+	for _, m := range u.Data {
+		bytes, objects = bytes+m.Bytes, objects+m.Objects
+	}
+	x := ReconcileUntrackedData{Location: key, UploadID: upload, Data: u.Data, Bytes: bytes, Objects: objects}
+	untracked := "no open entry stands for it; " + adoptAdvice(owners) + " opens it there"
+	adopted := fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project)
+	if len(s) > 0 {
+		untracked = "no open entry stands for all of it: " + p.describe(s) + "; " + adoptAdvice(owners) +
+			" opens entries for it beside them, which errs high"
+		if slices.ContainsFunc(s, func(x standing) bool { return x.moved }) {
+			untracked = "no open entry stands for all of it: " + p.describe(s) + "; " + adoptAdvice(owners) +
+				" adopts it, and closes the moved entries, as S3 bills a move"
+		}
+		adopted = fmt.Sprintf("data no open entry stood for in full, adopted into project %q: %s, so part of it may be counted twice, which errs high",
+			p.req.Project, p.describe(s))
+	}
+	w, waits := p.waitFor(key, upload, owners, u.Data)
+	switch {
+	case p.closedRecent[upload]:
+		x.Code, x.Reason = p.unadoptable(upload, u, s, owners)
+	case !p.req.Adopt:
+		// As the run with --adopt would report it (unadoptableFor), so the
+		// reason never names a run that adopts none of it (#1979 review,
+		// round 5: the F6 shape, for data): every run refuses it while an
+		// open entry of its upload is under a location the run doesn't list
+		// (#2053 review).
+		if why := p.openUnlisted(upload); why != "" {
+			x.Code, x.Reason = ReconcileUntracked, why
+			break
+		}
+		if x.Code, x.Reason = p.unready(u); x.Code != "" {
+			break
+		}
+		if waits {
+			x.Code, x.Reason = ReconcileMoved, p.waitReason(w, s)
+			break
+		}
+		x.Code, x.Reason = ReconcileUntracked, untracked
+	default:
+		if x.Code, x.Reason = p.unadoptable(upload, u, s, owners); x.Code != "" {
+			break
+		}
+		if waits {
+			x.Code, x.Reason = ReconcileMoved, p.waitReason(w, s)
+			break
+		}
+		covered := p.adoptedCover(u.Data, s)
+		if len(covered) > 0 {
+			left := slices.DeleteFunc(slices.Clone(s), func(x standing) bool {
+				return slices.ContainsFunc(covered, func(c standing) bool { return c.entry == x.entry })
+			})
+			adopted = fmt.Sprintf("data no open entry stood for, adopted into project %q in place of %s, closed as gone at the snapshot",
+				p.req.Project, p.named(covered))
+			if len(left) > 0 {
+				adopted += fmt.Sprintf("; %s, so part of it may be counted twice, which errs high", p.describe(left))
+			}
+		}
+		for _, class := range slices.Sorted(maps.Keys(u.Data)) {
+			if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, adopted, nil); err != nil {
+				return err
+			}
+		}
+		p.closeAdopted(key, covered)
+		return nil
+	}
+	p.rep.Untracked = append(p.rep.Untracked, x)
+	return nil
+}
+
+// waitReason is why data a move waits to adopt (w), which the entries s may
+// stand for, isn't adopted.
+func (p *reconcilePlan) waitReason(w moveWait, s []standing) string {
+	return fmt.Sprintf("it isn't adopted while the move here of %s waits for its upload's data under %q, which isn't adopted yet: %s. "+
+		"Until then it is counted as they count it, and the first run with --adopt that can adopt that data books the move, dated from the copies",
+		p.named(s), w.key, w.why)
+}
+
+// adoptedCover is the run's project's moved entries among s whose data, in
+// their class, the data adopted (data) counts all of: it is adopted in their
+// place, from the snapshot, so left open they would be counted beside it,
+// for good where a location they may have been moved to too holds data no
+// run can adopt, which keeps them moved (#1979 review, round 4, F3). Only
+// those the run leaves moved: one left open as unlisted may stand for data
+// where S3 denied the run a listing. Those the data adopted counts less
+// than stay open, and moved: they may stand for more than that data.
+func (p *reconcilePlan) adoptedCover(data map[string]ListedClass, s []standing) []standing {
+	moved := map[string]bool{}
+	for _, r := range p.rep.Skipped {
+		if r.Code == ReconcileMoved {
+			moved[r.EntryID] = true
+		}
+	}
+	by := map[string][]standing{}
+	for _, x := range s {
+		e := &p.out.Entries[x.entry]
+		if _, _, open := e.openSize(); x.moved && open && moved[e.ID] && e.Project == p.req.Project {
+			by[e.listedClass()] = append(by[e.listedClass()], x)
+		}
+	}
+	var out []standing
+	for _, class := range slices.Sorted(maps.Keys(by)) {
+		m, ok := data[class]
+		if !ok {
+			continue
+		}
+		var bytes, objects int64
+		measured := true
+		for _, x := range by[class] {
+			e := &p.out.Entries[x.entry]
+			b, o, _ := e.openSize()
+			bytes, objects, measured = bytes+b, objects+o, measured && e.measured()
+		}
+		if objects > 0 && m.Objects < objects || measured && m.Bytes < bytes {
+			continue
+		}
+		out = append(out, by[class]...)
+	}
+	return out
+}
+
+// closeAdopted closes the entries covered (adoptedCover) as gone, at the
+// snapshot, from when the data adopted under key in their place is counted.
+func (p *reconcilePlan) closeAdopted(key string, covered []standing) {
+	for _, x := range covered {
+		e := &p.out.Entries[x.entry]
+		p.closeWhole(x.entry, ReconcileGone, fmt.Sprintf("none of its upload's objects is stored under %q, where it is recorded, and its "+
+			"upload's data in %q under %q, which it may have been moved to and counts no more than, is adopted into project %q in its place "+
+			"(adopted), so it is closed at the snapshot, from when that data is counted: left open, it would be counted beside it",
+			x.at, e.listedClass(), key, p.req.Project))
+		p.rep.Skipped = slices.DeleteFunc(p.rep.Skipped, func(r ReconcileSkip) bool { return r.EntryID == e.ID })
+	}
+}
+
+// unadoptable is why a run with --adopt doesn't adopt upload's data u,
+// which the entries s may stand for part of, the projects owners' (owners):
+// an entry of the upload recorded or closed within --min-age; refused; no
+// final manifest; or stored within --min-age. "" when it adopts it.
+func (p *reconcilePlan) unadoptable(upload string, u ListedUpload, s []standing, owners []string) (ReconcileCode, string) {
+	return p.unadoptableFor(p.req.Project, upload, u, s, owners)
+}
+
+// unadoptableFor is unadoptable for a run of project. An open entry of the
+// upload under a location the run doesn't list refuses it first, since no
+// wait clears that (openUnlisted, #2053 review). Data that isn't ready
+// (unready) is reported so before a refusal that names another project's
+// run, which would adopt none of it either (#1979 review, round 6).
+func (p *reconcilePlan) unadoptableFor(project, upload string, u ListedUpload, s []standing, owners []string) (ReconcileCode, string) {
+	if why := p.openUnlisted(upload); why != "" {
+		return ReconcileUntracked, why
+	}
+	if p.closedRecent[upload] {
+		return ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
+	}
+	if code, why := p.unready(u); code != "" {
+		return code, why
+	}
+	if why := p.refusedFor(project, upload, s, owners); why != "" {
+		return ReconcileUntracked, why
+	}
+	return "", ""
+}
+
+// unready is why upload u's data can't be adopted yet, whichever run's it
+// is, or "": it has no final manifest, or it was stored within --min-age.
+func (p *reconcilePlan) unready(u ListedUpload) (ReconcileCode, string) {
+	switch {
+	case !u.Manifest:
+		return ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
+	case !u.Newest.Before(p.cutoff):
+		return ReconcileRecent, fmt.Sprintf("it was stored within %s of the snapshot, and its upload may be recording it now; reconcile it again later", p.req.MinAge)
+	}
+	return "", ""
 }
 
 // reconciled prices e, an entry reconcile opens, at at: as adoption prices a
