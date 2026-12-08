@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -390,12 +391,49 @@ func pathStyleObjectKey(key, bare, bucket string) (objectKey string, ok bool) {
 }
 
 // scopeUnder returns key under prefix (trimmed of slashes) unless it is
-// already there, or prefix is empty.
+// already there (scopedUnder), or prefix is empty.
 func scopeUnder(prefix, key string) string {
-	if prefix != "" && key != prefix && !strings.HasPrefix(key, prefix+"/") {
+	if prefix != "" && !scopedUnder(prefix, key) {
 		return prefix + "/" + key
 	}
 	return key
+}
+
+// scopedUnder reports whether key is already under prefix, a non-empty prefix
+// trimmed of slashes: prefix itself, or under it, or in the uploads/ tree of
+// the prefix as the direct uploader before #2052 joined it (joinedPrefix). A
+// prefix keeps an interior "//", or a "." or ".." segment, as typed, and that
+// uploader stored each file of x//y at x/y/uploads/<id>/files/<path>, beside
+// its manifest at x//y/uploads/<id>/, and recorded that key. Scoped under the
+// prefix again, it named x//y/x/y/uploads/…, which was never written: such an
+// upload couldn't be restored, verified or deleted. Only the uploads/ tree
+// counts: the uploader stored a file there since #591, and a key outside it
+// is scoped under the prefix as before.
+func scopedUnder(prefix, key string) bool {
+	_, joined := underJoinedPrefix(prefix, key)
+	return key == prefix || strings.HasPrefix(key, prefix+"/") || joined
+}
+
+// underJoinedPrefix returns joinedPrefix(prefix), and whether key is in its
+// uploads/ tree and it isn't prefix (scopedUnder).
+func underJoinedPrefix(prefix, key string) (joined string, ok bool) {
+	joined = joinedPrefix(prefix)
+	return joined, joined != prefix && joined != "" && strings.HasPrefix(key, joined+"/"+uploadsDir)
+}
+
+// joinedPrefix is prefix, trimmed of slashes, as path.Join cleaned it into
+// the direct uploader's keys before #2052: "x//y" and "x/./y" are "x/y", and
+// "x/../y" is "y". A prefix that cleans to the bucket root, such as "." or
+// "x/..", is "": its files' keys are a bucket-root upload's, which scopedUnder
+// can't tell from a key relative to the prefix.
+func joinedPrefix(prefix string) string {
+	if prefix == "" {
+		return ""
+	}
+	if joined := path.Clean(prefix); joined != "." {
+		return joined
+	}
+	return ""
 }
 
 // uploadsDir is the first segment of every upload's keys under a prefix.
@@ -452,7 +490,7 @@ func resolveScopedKey(prefix, bucket, key string) string {
 	// otherwise a resolved key whose leading segment happens to equal the bucket
 	// name would have that segment stripped on a second pass, silently dropping a
 	// path component. Found by FuzzResolveObjectKey.
-	if prefix != "" && (key == prefix || strings.HasPrefix(key, prefix+"/")) {
+	if prefix != "" && scopedUnder(prefix, key) {
 		return key
 	}
 
@@ -482,7 +520,9 @@ func ResolveObjectKeyAt(recordedPrefix, readPrefix, bucket, s3Key string) string
 	return rerootKey(recordedPrefix, readPrefix, ResolveObjectKey(recordedPrefix, bucket, s3Key))
 }
 
-// rerootKey moves key, resolved under recordedPrefix, to readPrefix.
+// rerootKey moves key, resolved under recordedPrefix, to readPrefix. #2052: a
+// key under the recorded prefix as the direct uploader before #2052 joined it
+// (scopedUnder) moves as one under the prefix as recorded does.
 func rerootKey(recordedPrefix, readPrefix, key string) string {
 	rec := strings.Trim(recordedPrefix, "/")
 	at := strings.Trim(readPrefix, "/")
@@ -490,7 +530,11 @@ func rerootKey(recordedPrefix, readPrefix, key string) string {
 		return key
 	}
 	if rec != "" {
-		key = strings.TrimPrefix(key, rec+"/")
+		if rest, ok := strings.CutPrefix(key, rec+"/"); ok {
+			key = rest
+		} else if joined, ok := underJoinedPrefix(rec, key); ok {
+			key = strings.TrimPrefix(key, joined+"/")
+		}
 	}
 	return joinPrefix(at, key)
 }
