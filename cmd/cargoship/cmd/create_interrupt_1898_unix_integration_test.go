@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -116,6 +117,12 @@ func requestProxy(t *testing.T, match func(*http.Request) bool,
 // receives, then calls release, and returns the run's output and error.
 func (e *uploadEmulator) interruptWhenHeld(t *testing.T, held <-chan struct{}, release func(), args ...string) (string, error) {
 	t.Helper()
+	return interruptRunWhenHeld(t, held, release, func() (string, error) { return e.createUpload(t, args...) })
+}
+
+// interruptRunWhenHeld is interruptWhenHeld for any run.
+func interruptRunWhenHeld(t *testing.T, held <-chan struct{}, release func(), run func() (string, error)) (string, error) {
+	t.Helper()
 	// Without this, a SIGINT that nothing else handles ends the test binary.
 	keep := make(chan os.Signal, 1)
 	signal.Notify(keep, syscall.SIGINT)
@@ -126,7 +133,7 @@ func (e *uploadEmulator) interruptWhenHeld(t *testing.T, held <-chan struct{}, r
 	}
 	done := make(chan ran, 1)
 	go func() {
-		out, err := e.createUpload(t, args...)
+		out, err := run()
 		done <- ran{out, err}
 	}()
 	select {
@@ -233,6 +240,8 @@ func TestCreateUpload_ASignalAfterTheManifestIsStoredCompletes(t *testing.T) {
 	require.Len(t, ms, 1)
 	id := ms[0].UploadID
 	assert.Contains(t, out, "⚠️  SIGINT arrived after upload "+id+" completed; the upload is complete")
+	// #1977 review round 3: once, not again after the loop.
+	assert.Equal(t, 1, strings.Count(out, "arrived after upload"), "once")
 	_, err = resume.LoadState(id)
 	assert.Error(t, err, "the completed upload's resume state is removed")
 }
@@ -285,4 +294,107 @@ func TestCreateUpload_StoppedBeforeItRecordsAChunkResumes(t *testing.T) {
 	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
 	require.NoError(t, err, "upload %s is complete: %s", id, out)
 	assert.Len(t, m.Files, interruptedFiles)
+}
+
+// TestCreateUpload_ASignalBeforeAResumedRunStartsKeepsTheResume pins #1977
+// review round 3 (F1). A signal caught before a directory's run starts stops
+// the run there; for a `--resume` run, as its pipeline read the partial
+// manifest again (pipeline.NewPipeline), it said to upload the directory
+// without --resume, which starts another upload and leaves the resumed one's
+// stored chunks behind, and named no upload. It says to run the command again
+// with --resume, names the upload, and that resume completes it.
+func TestCreateUpload_ASignalBeforeAResumedRunStartsKeepsTheResume(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := interruptedSource(t)
+	const prefix = "create-signal-resume-start-1977"
+	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(*pipeline.PipelineConfig) {})
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	var mu sync.Mutex
+	reads := 0
+	useEndpoint(t, requestProxy(t, func(r *http.Request) bool {
+		return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/"+manifest.PartialManifestFileNameGZ)
+	}, func(w http.ResponseWriter, r *http.Request, forward http.Handler) {
+		mu.Lock()
+		reads++
+		n := reads
+		mu.Unlock()
+		if n == 2 { // NewPipeline's; the first is the resume's own (findCreateResume)
+			held <- struct{}{}
+			select {
+			case <-release:
+			case <-time.After(20 * time.Second):
+			}
+		}
+		forward.ServeHTTP(w, r)
+	}))
+
+	out, err := e.interruptWhenHeld(t, held, func() { close(release) }, src, "--prefix", prefix, "--resume", "--upload-id", id)
+	require.Error(t, err, out)
+	assert.Equal(t, ExitInterrupted, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "upload "+id+" interrupted by SIGINT: the chunks stored so far and the resume state are "+
+		"kept; run the same command with --resume to continue it")
+	assert.NotContains(t, err.Error(), "without --resume")
+	var stopped *InterruptedError
+	require.True(t, errors.As(err, &stopped), "%v", err)
+	assert.Equal(t, id, stopped.UploadID, "a --json error names the upload")
+	_, lerr := resume.LoadState(id)
+	require.NoError(t, lerr, "the upload's resume state is kept")
+
+	useEndpoint(t, substrateURL)
+	out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+	require.NoError(t, err, "the --resume it names completes the upload: %s", out)
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	assert.Len(t, m.Files, interruptedFiles)
+}
+
+// heldLine is a command's stdout that holds the write of a line holding
+// marker until release closes, and closes held as it does.
+type heldLine struct {
+	lockedBuffer
+	marker  string
+	held    chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (h *heldLine) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), h.marker) {
+		h.once.Do(func() {
+			close(h.held)
+			<-h.release
+		})
+	}
+	return h.lockedBuffer.Write(p)
+}
+
+// TestCreateUpload_ASignalAfterTheLastDirectoryIsWarnedOf pins #1977 review
+// round 3's low: a signal after the last directory's run, as the run
+// recorded its cost and printed its result, came after every check, and was
+// taken in silence: exit 0, and not a word. The upload stands, so it still
+// exits 0, and says the signal came after it. Here it lands as the run writes
+// the directory's --progress-format json line, its last step.
+func TestCreateUpload_ASignalAfterTheLastDirectoryIsWarnedOf(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := smallTree(t)
+	const prefix = "create-signal-last-1977"
+	stdout := &heldLine{marker: `"status":"success"`, held: make(chan struct{}), release: make(chan struct{})}
+	var stderr lockedBuffer
+	out, err := interruptRunWhenHeld(t, stdout.held, func() { close(stdout.release) }, func() (string, error) {
+		c := NewCreatePipelineCmd()
+		c.SetArgs([]string{src, "--prefix", prefix, "--bucket", e.bucket, "--region", testRegion,
+			"--progress-format", "json", "--workers", "2"})
+		c.SetOut(stdout)
+		c.SetErr(&stderr)
+		c.SilenceUsage = true
+		err := c.Execute()
+		return stderr.String(), err
+	})
+	require.NoError(t, err, "the upload completed before the signal: %s", out)
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1)
+	assert.Contains(t, out, "⚠️  SIGINT arrived after upload "+ms[0].UploadID+" completed; the upload is complete")
+	assert.Equal(t, 1, strings.Count(out, "arrived after upload"), "once")
+	assert.Contains(t, stdout.String(), `"upload_id":"`+ms[0].UploadID+`"`)
 }

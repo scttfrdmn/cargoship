@@ -7,7 +7,10 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -217,4 +220,39 @@ func TestCreateUpload_StopsWhenItsContextIsCancelled(t *testing.T) {
 	e.assertResumable(t, prefix, s)
 
 	e.resumeCreate(t, prefix, s, args...)
+}
+
+// TestCreateUploadResume_WarnsOfTheStatesItCantRead pins #1977 review round
+// 3 (L2a). `create upload --resume` without --upload-id looks for the
+// source's local resume state (round 2, Low 2), and dropped what that look
+// skipped: a state file it couldn't read, which may be the upload's, was
+// passed over in silence. It warns of each, as upload does (#1906), and of a
+// state directory it can't read at all.
+func TestCreateUploadResume_WarnsOfTheStatesItCantRead(t *testing.T) {
+	t.Run("a state it can't read", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		bad := stateDirWithACorruptState(t)
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1977 a\n"})
+		out, err := e.createUpload(t, src, "--prefix", "create-skipped-1977", "--resume")
+		require.Error(t, err, "nothing to resume: %s", out)
+		assert.ErrorContains(t, err, "no interrupted upload of")
+		assert.Equal(t, 1, strings.Count(out, "upload "+bad+" can't be read, so it is skipped"), "once:\n%s", out)
+	})
+
+	t.Run("a state directory it can't read", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		dir, err := resume.GetStateDir()
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o700))
+		require.NoError(t, os.WriteFile(dir, []byte("not a directory"), 0o600)) // on any OS
+		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 1977 a\n"})
+		out, err := e.createUpload(t, src, "--prefix", "create-statedir-1977", "--resume")
+		require.Error(t, err, "nothing to resume: %s", out)
+		assert.ErrorContains(t, err, "no interrupted upload of")
+		assert.Contains(t, out, "⚠️  The local resume states couldn't be read (")
+		assert.Contains(t, out, "only the partial manifests in S3 are considered")
+	})
 }

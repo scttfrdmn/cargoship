@@ -114,9 +114,11 @@ restore again later. See
   (`130` for `SIGINT`, `143` for `SIGTERM`). `upload` catches both, saves its
   resume state and then exits with that code, as `create upload` and
   `cargoship resume` do since v0.52.0; other commands are simply ended by the
-  signal. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`. A console close,
-  logoff or shutdown is `SIGTERM`, but Windows ends the process within
-  seconds, so the save is best effort.
+  signal. A second signal, or systemd's `SIGKILL` after its stop timeout,
+  ends the command at once. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`,
+  and closing the console is `SIGTERM`, with about 5 seconds to save; a
+  logoff or shutdown usually ends the process without a signal, unless it
+  runs as a service.
 
 ::: warning Changed in v0.51.0
 Several mistakes in the command line exited `1`, and some only after an AWS

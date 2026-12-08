@@ -140,10 +140,13 @@ func TestAutoDetectResumeUploadID(t *testing.T) {
 			want:  "20261201-ffff0006",
 		},
 		{
-			name:  "a local state newer than a partial manifest",
-			keys:  map[string]time.Time{partial("20261201-aaaa0001"): t0},
-			local: localState("20261201-ffff0006", t0.Add(time.Minute)),
-			want:  "20261201-ffff0006",
+			// #1977 review round 3: started before the partial manifest was
+			// saved, so the row tells the save from the start.
+			name: "a local state newer than a partial manifest",
+			keys: map[string]time.Time{partial("20261201-aaaa0001"): t0},
+			local: localState("20261201-ffff0006", t0.Add(time.Minute),
+				func(st *resume.UploadState) { st.StartTime = t0.Add(-time.Hour) }),
+			want: "20261201-ffff0006",
 		},
 		{
 			name:  "a partial manifest newer than a local state",

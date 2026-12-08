@@ -73,7 +73,7 @@ func TestNotStartedDir(t *testing.T) {
 				"Not started (upload without --resume): b, c"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := notStartedDir(syscall.SIGINT, tc.args, tc.i)
+			err := notStartedDir(syscall.SIGINT, tc.args, tc.i, "")
 			require.Error(t, err)
 			assert.Equal(t, tc.want, err.Error())
 			assert.NotContains(t, err.Error(), "--resume and", "it names no upload to resume")
@@ -83,4 +83,23 @@ func TestNotStartedDir(t *testing.T) {
 			assert.Empty(t, interrupted.UploadID, "a --json error names no upload")
 		})
 	}
+}
+
+// TestNotStartedDir_AResume pins #1977 review round 3 (F1): a signal before a
+// --resume run's pipeline started, as NewPipeline read the partial manifest
+// again, said to upload the directory without --resume, which starts another
+// upload and leaves the resumed one's stored chunks behind, and named no
+// upload. The upload is as it was, so the error is a stop's: it says to run
+// the command again with --resume, and names the upload.
+func TestNotStartedDir_AResume(t *testing.T) {
+	const id = "20261207-0123456789abcdef"
+	err := notStartedDir(syscall.SIGINT, []string{"a"}, 0, id)
+	require.Error(t, err)
+	assert.Equal(t, "upload "+id+" interrupted by SIGINT: the chunks stored so far and the resume state are kept; "+
+		"run the same command with --resume to continue it", err.Error())
+	assert.NotContains(t, err.Error(), "without --resume")
+	assert.Equal(t, ExitInterrupted, ExitCode(err))
+	var interrupted *InterruptedError
+	require.True(t, errors.As(err, &interrupted))
+	assert.Equal(t, id, interrupted.UploadID, "a --json error names the upload")
 }

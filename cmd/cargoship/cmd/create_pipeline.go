@@ -479,7 +479,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 		// #1977 review round 2 (Low 2): and the upload's local resume state,
 		// as upload --resume finds it.
-		local, _, lerr := resume.DetectInterruptedUpload(sourceDirs[0], bucket, prefix)
+		local, skipped, lerr := resume.DetectInterruptedUpload(sourceDirs[0], bucket, prefix)
+		// #1977 review round 3 (L2a): and of each state it couldn't read,
+		// which may be the upload's (#1906).
+		warnSkippedStates(cmd.ErrOrStderr(), skipped)
 		if lerr != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  The local resume states couldn't be read (%v); only the partial "+
 				"manifests in S3 are considered\n", lerr)
@@ -755,6 +758,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// between them had none.
 	runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
 	defer stopSignals()
+	// lastID is the upload of the last directory the run finished, and warned
+	// whether a signal was said to arrive after it (#1977 review round 3).
+	lastID, warned := "", false
 	for i, sourceDir := range sourceDirs {
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
@@ -778,6 +784,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if err := printCompletedJSON(results, progressFormat, sourceDir, done); err != nil {
 				return err
 			}
+			lastID = done.UploadID
 			continue
 		}
 		if err != nil {
@@ -788,7 +795,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 
 		if sig := caughtSignal(); sig != nil {
-			return notStartedDir(sig, args, i)
+			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
 		}
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
@@ -797,8 +804,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 		if sig != nil {
 			// The run had already completed: the upload stands.
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
-				signalName(sig), dirConfig.UploadID)
+			warnLateSignal(cmd.ErrOrStderr(), sig, dirConfig.UploadID)
+			warned = true
 		}
 		if err != nil {
 			return fmt.Errorf("pipeline failed for %s: %w", sourceDir, err)
@@ -947,9 +954,22 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return err
 			}
 		}
+		lastID = result.UploadID
+	}
+	// #1977 review round 3: and one after the last directory's run, as it
+	// recorded the cost and printed the result, which the check before the
+	// next directory's run never saw. It was taken in silence, exit 0.
+	if sig := caughtSignal(); sig != nil && !warned {
+		warnLateSignal(cmd.ErrOrStderr(), sig, lastID)
 	}
 
 	return nil
+}
+
+// warnLateSignal warns on w that sig arrived once upload id was complete,
+// which it stands (#1898).
+func warnLateSignal(w io.Writer, sig os.Signal, id string) {
+	_, _ = fmt.Fprintf(w, "⚠️  %s arrived after upload %s completed; the upload is complete\n", signalName(sig), id)
 }
 
 // interruptedDir is the error for a run of args[i], one of create upload's
@@ -963,8 +983,16 @@ func interruptedDir(stopped *InterruptedError, args []string, i int) error {
 
 // notStartedDir is the error for a run of create upload's SOURCE_DIRs that a
 // signal stopped before args[i]'s upload started (#1977 review round 2): it
-// stopped no upload, so it names none to resume.
-func notStartedDir(sig os.Signal, args []string, i int) error {
+// stopped no upload, so it names none to resume. resumeID is the upload a
+// `--resume` run was to continue, "" for a new upload: round 3 (F1), that
+// upload is as it was, so the error is the one a stop of its run gives, which
+// says to run the command again with --resume and names it, in a --json
+// error too. It said to upload the directory without --resume, which starts
+// another upload and leaves that one's stored chunks behind.
+func notStartedDir(sig os.Signal, args []string, i int, resumeID string) error {
+	if resumeID != "" {
+		return interruptedDir(&InterruptedError{Signal: sig, UploadID: resumeID}, args, i)
+	}
 	return &createInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, done: args[:i], left: args[i:]}
 }
 

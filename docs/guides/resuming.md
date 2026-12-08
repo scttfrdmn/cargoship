@@ -60,12 +60,17 @@ saves no partial manifest, is found. Before v0.52.0 a signal killed `create
 upload` mid-run without saving either checkpoint, so its resume started from
 the last periodic save.
 
+A second Ctrl-C or `SIGTERM` gets the default action and ends the command at
+once, as systemd's `SIGKILL` does once its stop timeout passes. Either can cut
+short the save of the checkpoint, or the cost record of an upload that
+completed.
+
 On Windows, Ctrl-C and Ctrl-Break stop `upload`, `create upload` and
-`cargoship resume` the same way, and exit `130`. Closing the console window,
-logging off or shutting down reaches them as `SIGTERM`, but Windows ends the
-process within seconds whatever it is doing, so the checkpoint is saved then
-only if there is time: best effort. Stop a long upload with Ctrl-C or
-Ctrl-Break first.
+`cargoship resume` the same way, and exit `130`. Closing the console window
+reaches them as `SIGTERM`, with about 5 seconds to save the checkpoint before
+Windows ends the process. A logoff or a shutdown usually ends the process
+without a signal, unless it runs as a service, so stop a long upload with
+Ctrl-C or Ctrl-Break first.
 
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
