@@ -134,7 +134,7 @@ func TestBatchRestore_ManyLargeChunksStayUnderTheBufferCap(t *testing.T) {
 	require.Equal(t, DefaultRestoreConcurrency, se.poolSize())
 	var stats *RestoreStats
 	var err error
-	peak := heapPeak(func() { stats, err = se.BatchRestore(context.Background(), targets, t.TempDir()) })
+	peak := heapPeak(func() { stats, err = se.BatchRestore(heapCtx(t), targets, t.TempDir()) })
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(chunks), stats.Restored)

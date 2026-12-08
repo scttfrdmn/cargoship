@@ -147,7 +147,7 @@ func TestBatchRestore_FramedChunksStayUnderTheBufferCap(t *testing.T) {
 			require.Equal(t, DefaultRestoreConcurrency, se.poolSize())
 			var stats *RestoreStats
 			var err error
-			peak := heapPeak(func() { stats, err = se.BatchRestore(context.Background(), targets, t.TempDir()) })
+			peak := heapPeak(func() { stats, err = se.BatchRestore(heapCtx(t), targets, t.TempDir()) })
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)
 			assert.Equal(t, int64(len(targets)), stats.Restored)
@@ -195,7 +195,7 @@ func TestBatchRestore_AFrameGroupReservesItsFrame(t *testing.T) {
 		m, store, targets := framedChunks2033(t, 4, 1, 256<<10, true)
 		store.noLength = true
 		se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetConcurrency(1)
-		stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+		stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 		require.NoError(t, err)
 		require.Zero(t, stats.Failed, "%v", stats.Errors)
 		var most int64
@@ -296,7 +296,7 @@ func TestBatchRestore_AFrameGroupGivesBackItsReservation(t *testing.T) {
 			}
 			return nil
 		}
-		stats := restore(t, NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket"), context.Background(), targets)
+		stats := restore(t, NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket"), restoreCtx(t), targets)
 		assert.Equal(t, int64(2), stats.Failed)
 	})
 
@@ -306,7 +306,7 @@ func TestBatchRestore_AFrameGroupGivesBackItsReservation(t *testing.T) {
 			obj[len(obj)/3] ^= 0xff
 			break
 		}
-		stats := restore(t, NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket"), context.Background(), targets)
+		stats := restore(t, NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket"), restoreCtx(t), targets)
 		assert.Equal(t, int64(1), stats.Failed)
 		assert.True(t, hasReason(stats, "frame checksum mismatch"), "%v", stats.Errors)
 	})
@@ -316,7 +316,7 @@ func TestBatchRestore_AFrameGroupGivesBackItsReservation(t *testing.T) {
 		for k, obj := range store.objects {
 			store.objects[k] = obj[:len(obj)/2]
 		}
-		stats := restore(t, NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket"), context.Background(), targets)
+		stats := restore(t, NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket"), restoreCtx(t), targets)
 		assert.Equal(t, int64(4), stats.Failed)
 	})
 
@@ -396,7 +396,7 @@ func TestBatchRestore_TheWholeChunkFallbackRunsWithTheFrameGivenBack(t *testing.
 	m.Chunks[0].Frames[1].UncompressedOffset += 512
 	se := NewSelectiveExtractor(m, &rangeDownloader{object: chunk, honorRange: true}, 0)
 	se.bufferCap = maxBufferedObject + 1 // what an object of unreported size reserves
-	stats, err := se.BatchRestore(context.Background(), []string{files[1].name}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{files[1].name}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
 	assert.Equal(t, int64(maxBufferedObject+1), se.bufferedPeak.Load(), "the whole chunk was read whole")

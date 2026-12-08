@@ -115,7 +115,7 @@ func TestBatchRestore_ChunkKeyUnderUploads(t *testing.T) {
 			assert.Equal(t, []string{at}, se.ChunkKeysForPaths([]string{"data/a.txt"}))
 
 			dest := t.TempDir()
-			stats, err := se.BatchRestore(context.Background(), []string{"data/a.txt", "data/b.txt"}, dest)
+			stats, err := se.BatchRestore(restoreCtx(t), []string{"data/a.txt", "data/b.txt"}, dest)
 			require.NoError(t, err)
 			require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
 			assert.Equal(t, int64(2), stats.Restored)
@@ -356,7 +356,7 @@ func TestRestoreVerify_PriorObjectKey(t *testing.T) {
 				assert.Contains(t, se.AlternateObjectKeys(resolved[0]), at, "the Glacier pre-flight looks there too")
 			}
 
-			stats, err := se.BatchRestore(context.Background(), paths, t.TempDir())
+			stats, err := se.BatchRestore(restoreCtx(t), paths, t.TempDir())
 			require.NoError(t, err)
 			require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
 			assert.Equal(t, int64(len(paths)), stats.Restored)
@@ -397,7 +397,7 @@ func TestRestoreVerify_PriorObjectKeyWithoutListBucket(t *testing.T) {
 			for i := range m.Files {
 				paths[i] = m.Files[i].Path
 			}
-			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), paths, t.TempDir())
+			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), paths, t.TempDir())
 			require.NoError(t, err)
 			require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
 			assert.Equal(t, int64(len(paths)), stats.Restored)
@@ -418,7 +418,7 @@ func TestRestoreVerify_PriorObjectKeyWithoutListBucket(t *testing.T) {
 		m, store, at := chunkedArchive1637(t, "b", "uploads")
 		store.objects = map[string][]byte{}
 		store.err = denied
-		stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt"}, t.TempDir())
+		stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), []string{"data/a.txt"}, t.TempDir())
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Failed)
 		require.NotEmpty(t, stats.Errors)
@@ -446,7 +446,7 @@ func TestRestoreVerify_BucketQualifiedKeyAtBucketRoot(t *testing.T) {
 		paths[i] = m.Files[i].Path
 	}
 
-	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), paths, t.TempDir())
+	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), paths, t.TempDir())
 	require.NoError(t, err)
 	require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
 	assert.Equal(t, int64(len(paths)), stats.Restored)
@@ -505,7 +505,7 @@ func TestRestore_AlternatesPastAnError(t *testing.T) {
 				paths[i] = m.Files[i].Path
 			}
 
-			stats, err := NewSelectiveExtractor(m, s, 0).BatchRestore(context.Background(), paths, t.TempDir())
+			stats, err := NewSelectiveExtractor(m, s, 0).BatchRestore(restoreCtx(t), paths, t.TempDir())
 			require.NoError(t, err)
 			asked := store.askedFor()
 			require.GreaterOrEqual(t, len(asked), 3, "every location is tried: asked for %v", asked)
@@ -537,7 +537,7 @@ func TestRestore_ChunkKeyUnderUploadsMissingEverywhere(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m, store, at := tt.archive(t, "b", "uploads")
 			store.objects = map[string][]byte{}
-			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt"}, t.TempDir())
+			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), []string{"data/a.txt"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), stats.Failed)
 			require.NotEmpty(t, stats.Errors)

@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -34,7 +33,7 @@ func TestBatchRestore_ChunkedMode0000(t *testing.T) {
 			client := &mockS3Client{chunks: map[string][]byte{"p/chunk-0.tar.zst": modedTarZst(t, files)}}
 			dest := t.TempDir()
 			se := NewSelectiveExtractor(modedManifest(files, checksummed), client, 0)
-			stats, err := se.BatchRestore(context.Background(), []string{"/src/shadow", "/src/notes.txt"}, dest)
+			stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/shadow", "/src/notes.txt"}, dest)
 			require.NoError(t, err)
 			require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
 			assert.Equal(t, os.FileMode(0), fileMode(t, filepath.Join(dest, "shadow")).Perm(), "a recorded 0000 must restore as 0000")
@@ -58,7 +57,7 @@ func TestBatchRestore_FrameRestoreMode0000(t *testing.T) {
 	dl := &rangeDownloader{object: chunkBytes, honorRange: true}
 
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, dl, 0).BatchRestore(context.Background(), []string{"etc/shadow", "etc/hosts"}, dest)
+	stats, err := NewSelectiveExtractor(m, dl, 0).BatchRestore(restoreCtx(t), []string{"etc/shadow", "etc/hosts"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
 	assert.Equal(t, os.FileMode(0), fileMode(t, filepath.Join(dest, "etc", "shadow")).Perm(), "a recorded 0000 must restore as 0000")
@@ -90,7 +89,7 @@ func TestBatchRestore_DuplicatesOfMode0000File(t *testing.T) {
 		t.Run(filepath.Base(targets[0])+"+"+filepath.Base(targets[1]), func(t *testing.T) {
 			client := &mockS3Client{chunks: map[string][]byte{"p/chunk-0.tar.zst": modedTarZst(t, files)}}
 			dest := t.TempDir()
-			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), targets, dest)
+			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), targets, dest)
 			require.NoError(t, err)
 			require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
 			for _, p := range targets {
@@ -133,7 +132,7 @@ func TestBatchRestore_DirectObjectMode0000(t *testing.T) {
 	require.NoError(t, os.WriteFile(kept, []byte("old"), 0o600))
 
 	se := NewSelectiveExtractor(&m, client, 0).SetExisting(ExistingOverwrite)
-	stats, err := se.BatchRestore(context.Background(), []string{"/src/shadow", "/src/old.txt", "/src/kept.pem"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/shadow", "/src/old.txt", "/src/kept.pem"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), stats.Restored, "reasons: %v", stats.Errors)
 	assert.Equal(t, os.FileMode(0), fileMode(t, filepath.Join(dest, "shadow")).Perm(), `"mode": 0 must restore as 0000`)
@@ -161,7 +160,7 @@ func TestBatchRestore_DirectDuplicatesOfMode0000File(t *testing.T) {
 
 	client := &mockS3Client{chunks: map[string][]byte{"p/files/shadow": content}}
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(&m, client, 0).BatchRestore(context.Background(), []string{"/src/shadow", "/src/shadow-"}, dest)
+	stats, err := NewSelectiveExtractor(&m, client, 0).BatchRestore(restoreCtx(t), []string{"/src/shadow", "/src/shadow-"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
 	for _, base := range []string{"shadow", "shadow-"} {

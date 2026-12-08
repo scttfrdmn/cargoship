@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,7 +36,7 @@ func TestBatchRestore_RefusesNormalizationCollisions(t *testing.T) {
 
 	dest := t.TempDir()
 	insensitive := destIgnoresNormalization(t, dest)
-	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), []string{nfc, nfd}, dest)
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{nfc, nfd}, dest)
 	if !insensitive {
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), stats.Restored, "a normalization-sensitive destination keeps both")

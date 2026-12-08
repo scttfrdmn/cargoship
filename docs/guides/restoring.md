@@ -458,9 +458,15 @@ capped at 256 MiB in all, so a restore fits on a small host
 
 - **A chunk read whole** counts its size. A chunk that would take the restore
   past the cap streams instead, as a chunk over 64 MiB always has.
-- **A frame** counts its compressed and its decoded bytes. A frame can't stream,
-  because its checksum is checked before it is decoded, so it waits for room. A
-  frame larger than the cap is restored on its own.
+- **A frame** counts its compressed and its decoded bytes, and is decoded into
+  one buffer of its size. A frame can't stream, because its checksum is checked
+  before it is decoded, so it waits for room.
+- **A frame larger than the cap** is restored on its own. Only frames of more
+  than about 128 MiB can be, so only uploads with an `upload --frame-size` over
+  128 MiB have them. The manifest records a frame's size, so its decode buffer
+  starts at 64 MiB and grows as it decodes, rather than trusting a size that
+  large at once. While it decodes, the restore can hold several times the
+  frame's size.
 
 So for framed chunks the cap, not the 16, sets how many frames are restored at
 once. With the default 16 MiB frames of data that doesn't compress, such as
@@ -478,7 +484,8 @@ The cap isn't a setting: it is fixed at 256 MiB. What you can change:
 - **`download --workers`**, which lowers the number of chunks and frames at once.
   Raising it doesn't restore more frames at once than the cap allows.
 
-The cap covers the bytes the restore reads and decodes into. It doesn't cover
+The cap covers the bytes the restore reads and decodes into, except while a
+frame larger than the cap decodes, as above. It doesn't cover
 the zstd decoder's own buffers, the S3 SDK's, or memory the Go runtime hasn't
 reclaimed yet, so a restore's heap runs somewhat above 256 MiB. In tests at 16
 at once, it peaked under 400 MiB above where it started.

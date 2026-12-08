@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -56,7 +55,7 @@ func TestBatchRestore_CaseOnlyRenameAcrossVersions(t *testing.T) {
 	dest := t.TempDir()
 	insensitive := destIgnoresCase(t, dest)
 	// #1433: the newer name wins only when asked for (TestBatchRestore_CaseOnlyPairIsRefusedByDefault).
-	stats, err := NewSelectiveExtractor(eff, client, 0).SetNewestNameWins(true).BatchRestore(context.Background(), targets, dest)
+	stats, err := NewSelectiveExtractor(eff, client, 0).SetNewestNameWins(true).BatchRestore(restoreCtx(t), targets, dest)
 	require.NoError(t, err, "a case-only rename across versions must not block the restore")
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	entries, err := os.ReadDir(dest)
@@ -82,7 +81,7 @@ func TestBatchRestore_CaseOnlyRenameReportsSuperseded(t *testing.T) {
 		t.Skip("the destination filesystem is case-sensitive")
 	}
 	stats, err := NewSelectiveExtractor(eff, client, 0).SetNewestNameWins(true).
-		BatchRestore(context.Background(), []string{"/src/Readme.md", "/src/README.md"}, dest)
+		BatchRestore(restoreCtx(t), []string{"/src/Readme.md", "/src/README.md"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Superseded)
 	assert.Equal(t, int64(1), stats.Restored)
@@ -105,7 +104,7 @@ func TestBatchRestore_CaseOnlyPairIsRefusedByDefault(t *testing.T) {
 	if !destIgnoresCase(t, dest) {
 		t.Skip("the destination filesystem is case-sensitive")
 	}
-	_, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(context.Background(), []string{"/src/Readme.md", "/src/README.md"}, dest)
+	_, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(restoreCtx(t), []string{"/src/Readme.md", "/src/README.md"}, dest)
 	require.Error(t, err, "a restore that leaves a file out exited 0")
 	assert.ErrorIs(t, err, ErrSupersededNames)
 	assert.Contains(t, err.Error(), "/src/Readme.md")

@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,7 +49,7 @@ func TestBatchRestore_FlattenCollisionIsRefused(t *testing.T) {
 	dest := t.TempDir()
 	se := NewSelectiveExtractor(m, client, 0).SetFlatten(true)
 
-	_, err := se.BatchRestore(context.Background(), []string{"src/a/config.txt", "src/b/config.txt"}, dest)
+	_, err := se.BatchRestore(restoreCtx(t), []string{"src/a/config.txt", "src/b/config.txt"}, dest)
 	require.Error(t, err, "two files restoring to one path must be refused")
 	assert.Contains(t, err.Error(), "src/a/config.txt")
 	assert.Contains(t, err.Error(), "src/b/config.txt")
@@ -62,7 +61,7 @@ func TestBatchRestore_SameBasenameWithoutFlattenRestoresBoth(t *testing.T) {
 	m, client := sameBasenameManifest(t, "src/a/config.txt", "src/b/config.txt")
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"src/a/config.txt", "src/b/config.txt", "src/a/config.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"src/a/config.txt", "src/b/config.txt", "src/a/config.txt"}, dest)
 	require.NoError(t, err, "distinct output paths (and a repeated target) are not collisions")
 	assert.Zero(t, stats.Failed, "reasons: %v", stats.Errors)
 	assert.Len(t, dirEntries(t, dest), 2)
@@ -80,7 +79,7 @@ func TestBatchRestore_CaseOnlyCollision(t *testing.T) {
 	_ = root.Close()
 
 	_, err = NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"docs/README", "docs/readme"}, dest)
+		BatchRestore(restoreCtx(t), []string{"docs/README", "docs/readme"}, dest)
 	if fold {
 		require.Error(t, err, "a case-only collision must be refused on a case-insensitive filesystem")
 		assert.Contains(t, err.Error(), "ignores case")

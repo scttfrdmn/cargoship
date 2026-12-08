@@ -1452,10 +1452,7 @@ const maxBufferedBytes = 4 * maxBufferedObject
 // memory (maxBufferedBytes, #2024), and reports whether it could; a group
 // that can't streams its object instead. releaseBuffer gives them back.
 func (se *SelectiveExtractor) reserveBuffer(n int64) bool {
-	limit := int64(maxBufferedBytes)
-	if se.bufferCap > 0 {
-		limit = se.bufferCap
-	}
+	limit := se.bufferLimit()
 	for {
 		cur := se.buffered.Load()
 		if cur+n > limit {
@@ -1466,6 +1463,29 @@ func (se *SelectiveExtractor) reserveBuffer(n int64) bool {
 			return true
 		}
 	}
+}
+
+// bufferLimit is the cap on the bytes the extractor's groups hold in memory
+// at once: maxBufferedBytes, or bufferCap when a test sets one.
+func (se *SelectiveExtractor) bufferLimit() int64 {
+	if se.bufferCap > 0 {
+		return se.bufferCap
+	}
+	return maxBufferedBytes
+}
+
+// decodeStart is how much of a frame's recorded decoded size, size, its
+// decode allocates at once, with reserved bytes of the cap, limit, held for
+// the frame (#2033 review round 2, Low 2). A reservation within the cap
+// bounds the recorded size, so all of it is allocated at once, the one
+// buffer the frame needs. A frame reserved alone, past the cap, records a
+// size nothing bounds, and a crafted manifest sets it (#1430), so its buffer
+// starts at maxBufferedObject and grows as the decode goes.
+func decodeStart(size, reserved, limit int64) int64 {
+	if reserved <= limit {
+		return size
+	}
+	return min(size, maxBufferedObject)
 }
 
 // reserveAlone reserves n when nothing else is reserved, however much it is
@@ -2258,7 +2278,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 
 	// #1430: the decode is bounded by what the frame records it decodes to.
 	// comp is the frame alone even when the Range was ignored (#1429).
-	raw, err := decodeZstdFrame(comp, fr.UncompressedSize)
+	raw, err := decodeZstdFrameFrom(comp, fr.UncompressedSize, decodeStart(fr.UncompressedSize, reserved, se.bufferLimit()))
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
@@ -2399,6 +2419,17 @@ const frameDecodeFloor = 8 << 20
 // bounded by size plus frameDecodeSlack (at least frameDecodeFloor), and a
 // frame that decodes to any other length than size is refused.
 func decodeZstdFrame(compressed []byte, size int64) ([]byte, error) {
+	return decodeZstdFrameFrom(compressed, size, min(size, maxBufferedObject))
+}
+
+// decodeZstdFrameFrom is decodeZstdFrame into a buffer that starts with room
+// for start bytes, at most size (decodeStart). #2033 review round 2: DecodeAll,
+// for a frame that doesn't declare its size, as the archiver's streamed frames
+// don't, grew its buffer as it decoded. A buffer started at the recorded size
+// is the one buffer the frame needs. decodeZstdFrame starts at most at
+// maxBufferedObject, so a recorded size nothing else bounds isn't allocated
+// before the decode has checked it.
+func decodeZstdFrameFrom(compressed []byte, size, start int64) ([]byte, error) {
 	if size <= 0 {
 		return nil, fmt.Errorf("decode zstd frame: the frame index records %d uncompressed bytes", size)
 	}
@@ -2408,13 +2439,9 @@ func decodeZstdFrame(compressed []byte, size int64) ([]byte, error) {
 		return nil, fmt.Errorf("zstd decoder: %w", err)
 	}
 	defer dec.Close()
-	// #2033 review round 2: into one buffer of the recorded size, where
-	// DecodeAll, for a frame that doesn't declare its size, as the archiver's
-	// streamed frames don't, grew its buffer as it decoded. A recorded size
-	// past maxBufferedObject isn't trusted with one allocation before the
-	// decode has checked it: the buffer starts there and grows. The slack is
-	// the 32 bytes the decoder may write past the end of what it decodes.
-	raw, err := dec.DecodeAll(compressed, make([]byte, 0, min(size, maxBufferedObject)+32))
+	// The slack is the 32 bytes the decoder may write past the end of what it
+	// decodes.
+	raw, err := dec.DecodeAll(compressed, make([]byte, 0, min(start, size)+32))
 	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
 		return nil, fmt.Errorf("decode zstd frame: it decodes to more than the %d bytes the frame index records", size)
 	}

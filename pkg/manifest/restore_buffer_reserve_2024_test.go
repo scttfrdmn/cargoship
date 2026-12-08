@@ -20,7 +20,7 @@ func TestBatchRestore_BufferedBytesStayUnderTheCap(t *testing.T) {
 	m, store, targets := tarChunks2024(t, objects, size)
 	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetPrefix("p")
 	se.bufferCap = 3*size + size/2
-	stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(objects), stats.Restored)
@@ -32,7 +32,7 @@ func TestBatchRestore_BufferedBytesStayUnderTheCap(t *testing.T) {
 	// One cached, as shell caches: the bytes are the cache's, and what the
 	// read reserved is given back.
 	shell := NewSelectiveExtractor(m, store, 1<<30).SetBucket("test-bucket").SetPrefix("p")
-	_, err = shell.BatchRestore(context.Background(), targets[:2], t.TempDir())
+	_, err = shell.BatchRestore(restoreCtx(t), targets[:2], t.TempDir())
 	require.NoError(t, err)
 	assert.Zero(t, shell.buffered.Load())
 	assert.Positive(t, shell.cache.Size(), "shell keeps its cache")
@@ -60,7 +60,7 @@ func TestBatchRestore_AFailedReadGivesBackItsReservation(t *testing.T) {
 		store.heads[k] = store.heads[k][:100] // the body ends short of the size reported
 	}
 	se := NewSelectiveExtractor(m, &shortBodyStore{store}, 0).SetBucket("test-bucket").SetPrefix("p")
-	stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), stats.Failed)
 	assert.Positive(t, se.bufferedPeak.Load())
@@ -88,7 +88,7 @@ func TestBatchRestore_AnObjectOfUnreportedSizeReservesTheMostItCanBuffer(t *test
 	m, store, targets := tarChunks2024(t, 40, 4096)
 	se := NewSelectiveExtractor(m, &noLengthStore{store}, 0).SetBucket("test-bucket").SetPrefix("p")
 	se.bufferCap = 2 * (maxBufferedObject + 1)
-	stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(40), stats.Restored)
@@ -106,7 +106,7 @@ func TestBatchRestore_AnObjectOfUnreportedSizeReservesTheMostItCanBuffer(t *test
 func TestBatchRestore_AnObjectOfUnreportedSizeThatStreamsGivesBackItsReservation(t *testing.T) {
 	m, store, targets := tarChunks2024(t, 1, maxBufferedObject+4096)
 	se := NewSelectiveExtractor(m, &noLengthStore{store}, 0).SetBucket("test-bucket").SetPrefix("p")
-	stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(1), stats.Restored)

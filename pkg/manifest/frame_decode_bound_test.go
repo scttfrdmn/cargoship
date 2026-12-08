@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"os"
 	"runtime"
 	"testing"
@@ -53,7 +52,7 @@ func TestBatchRestore_FrameDecodeIsBoundedByItsRecordedSize(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&before)
 	stats, err := NewSelectiveExtractor(m, &rangeDownloader{object: chunk, honorRange: true}, 0).
-		BatchRestore(context.Background(), []string{small.name}, dest)
+		BatchRestore(restoreCtx(t), []string{small.name}, dest)
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
 
