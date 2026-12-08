@@ -41,6 +41,16 @@ was stored before the signal, the upload is complete. Before v0.51.0 such a sign
 ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
+A signal that lands as a run ends on its own doesn't change how it ended. An
+upload that completed is complete: the command warns that the signal arrived
+after it, and exits `0`. One that failed on its own reports its own error and
+exits `1`, with a line saying the signal arrived too, and keeps what that
+failure keeps without a signal. This holds for `upload`, `cargoship resume`,
+`create upload` and `balance --execute`. Before v0.52.0 only `upload` caught a
+signal, and such a signal could go unreported there, or turn its failure into
+an interruption: exit `130` or `143`, saying the resume state was kept and to
+run `--resume`. The other three caught none, so a signal ended them at once.
+
 Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
 upload does. It saves the partial manifest and the upload's local resume state,
 exits `130` or `143`, and names the command that continues it. A resume that

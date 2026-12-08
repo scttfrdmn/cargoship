@@ -1446,6 +1446,34 @@ lifecycle rule so failed multipart uploads don't accrue cost forever:
 `cargoship lifecycle --bucket BUCKET --import bucket-lifecycle.json`, which merges it into
 the bucket's lifecycle configuration and keeps every other rule.
 
+A cycle whose version is refused doesn't clean up either
+([#2039](https://github.com/scttfrdmn/cargoship/issues/2039)). Just before it writes its
+manifest, a cycle checks that the version it builds on is unchanged. If a `cargoship
+delete` or a `dataset prune` changed that version meanwhile, the cycle records no version
+and fails ([Sync](/guides/sync)). A `cargoship sync` then deletes what it stored. The
+writer's role can't, by design, so since v0.52.0 the cycle sends no delete. Before, its
+delete was refused, and what it stored stayed billed, with nothing counting it. Its
+failure, which the agent logs and the heartbeat carries, names what it leaves:
+
+```text
+sync failed: the previous version this sync builds on (upload <parent-id>) was rewritten (as a dataset prune compacts a version) while the sync ran; … Run sync again: it builds on the dataset as it is now. This writer's role can't delete, by design, the 2 objects (4.9 KiB) this cycle stored under s3://<bucket>/<prefix>/uploads/<upload-id>/, which no manifest names. They stay billed, and the budget counts them; a role with s3:DeleteObject can delete them: s3://<bucket>/<key>, s3://<bucket>/<key>
+```
+
+It names the first 20, then `, and <n> more`. The budget records them under the cycle's
+upload ID, so the record errs high, not low. No manifest names them, so nothing needs them:
+delete them with an operator role, for example `aws s3 rm --recursive
+s3://<bucket>/<prefix>/uploads/<upload-id>/`. A `cargoship budget reconcile --apply` then
+closes their record, as it closes any upload's that is gone. If the cycle can't list what it
+stored, its failure says so, and that the budget doesn't count it. The next cycle builds on
+the dataset as it is then, and backs up as usual.
+
+The same holds for a `cargoship resume` of an interrupted cycle whose version is refused
+while it runs: it sends no delete, names what the upload stored, and records it in the
+budget, as the resume would have recorded the completed upload. It keeps the upload's local
+resume state. On the agent's host the agent retires it as it does a failed cycle's, and
+lists the upload as unfinished; elsewhere, once what it stored is deleted, `cargoship resume
+clean <upload-id>` removes it.
+
 ::: danger Don't apply it with the AWS CLI on a shared bucket
 `aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the
 bucket, deleting other teams' rules (the class of bug CargoShip's own `lifecycle` command

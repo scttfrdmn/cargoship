@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"sync"
@@ -11,13 +13,52 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
-// interruptedRun reports whether a run that caught sig (nil if none) ended as
-// an interruption: a signal arrived and the run did not complete. A signal that
-// lands after the final manifest is written, before the handler is released,
-// doesn't undo the upload. Reporting it as interrupted exited 130 and told the
-// user to --resume an upload that had completed, which the resume then refused.
+// interruptedRun reports whether a run that caught sig (nil if none) stopped
+// for it: an interruption, which keeps what it stored for --resume. A signal
+// that lands after the final manifest is written, before the handler is
+// released, doesn't undo the upload. Reporting it as interrupted exited 130
+// and told the user to --resume an upload that had completed, which the
+// resume then refused.
+//
+// #2038 review, Low 1: nor does one that lands as a run that failed on its
+// own ends. Every run that didn't succeed was taken as interrupted: it exited
+// 130, said its resume state was kept and to --resume, though the failure's
+// cleanup may have removed what it stored, and its own error went unsaid. A
+// run stopped for the signal when the pipeline found its context cancelled
+// (Result.Interrupted, which an unconfirmed final manifest sets too, with
+// the context live), or, with no result, when it failed with the cancellation.
 func interruptedRun(sig os.Signal, result *pipeline.Result, err error) bool {
-	return sig != nil && (err != nil || result == nil || !result.Success)
+	if result == nil {
+		return stoppedBySignal(sig, err)
+	}
+	return sig != nil && result.Interrupted && unconfirmedManifest(result) == nil
+}
+
+// stoppedBySignal reports whether work that caught sig (nil if none), and
+// failed with err, stopped for it: err is the cancellation sig made. Work
+// that failed on its own as sig arrived didn't (#2038 review).
+func stoppedBySignal(sig os.Signal, err error) bool {
+	return sig != nil && errors.Is(err, context.Canceled)
+}
+
+// warnSignalOnFailure warns on w that sig arrived as what, a run, failed on
+// its own (#2038 review). The command reports that failure, with its exit
+// code, not an interruption, which says to resume what the failure may have
+// removed.
+func warnSignalOnFailure(w io.Writer, sig os.Signal, what string) {
+	_, _ = fmt.Fprintf(w, "⚠️  %s arrived as %s failed on its own; its error is reported, not an interruption\n",
+		signalName(sig), what)
+}
+
+// warnRunSignal warns on w of sig, which reached the run of upload id, ended
+// with result and err, without stopping it (interruptedRun): after the upload
+// completed, which stands, or as the run failed on its own.
+func warnRunSignal(w io.Writer, sig os.Signal, id string, result *pipeline.Result, err error) {
+	if err == nil && result != nil && result.Success {
+		warnLateSignal(w, sig, id)
+		return
+	}
+	warnSignalOnFailure(w, sig, "upload "+id)
 }
 
 // InterruptedError reports an upload that SIGINT or SIGTERM stopped (#1244).
@@ -59,36 +100,68 @@ func signalName(sig os.Signal) string {
 	return sig.String()
 }
 
+// signalHandler is how upload, resume, create upload and balance --execute
+// catch SIGINT and SIGTERM: cancelOnSignal, which a test swaps for a handler
+// whose signal it delivers when it chooses (#2038 review).
+var signalHandler = cancelOnSignal
+
 // cancelOnSignal returns a context that SIGINT or SIGTERM cancels, a function
 // that reports the signal that did (nil if none), and a stop function that
 // releases the signals. After the first signal the default handling is back,
 // so a second Ctrl-C ends the process at once if saving the resume state
-// hangs.
+// hangs. A signal delivered before stop is caught, though the handler hadn't
+// taken it yet (#2038), so a caller that reads caught after stop misses none.
 func cancelOnSignal(parent context.Context) (ctx context.Context, caught func() os.Signal, stop func()) {
-	ctx, cancel := context.WithCancel(parent)
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	return cancelOnSignals(parent, ch, func() { signal.Stop(ch) })
+}
+
+// cancelOnSignals is cancelOnSignal for the signals delivered to ch, which
+// release stops delivering: signal.Stop for cancelOnSignal, and a test's own
+// channel for a test.
+func cancelOnSignals(parent context.Context, ch chan os.Signal, release func()) (ctx context.Context,
+	caught func() os.Signal, stop func()) {
+	ctx, cancel := context.WithCancel(parent)
 
 	var mu sync.Mutex
 	var got os.Signal
-	done := make(chan struct{})
+	record := func(sig os.Signal) {
+		mu.Lock()
+		defer mu.Unlock()
+		if got == nil {
+			got = sig
+		}
+	}
+	done, exited := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(exited)
 		select {
 		case sig := <-ch:
-			signal.Stop(ch)
-			mu.Lock()
-			got = sig
-			mu.Unlock()
+			release()
+			record(sig)
 			cancel()
 		case <-done:
 		}
 	}()
 
+	// #2038: stop waits for the goroutine, then keeps a signal still in ch.
+	// One delivered before the release but not yet taken was lost when the
+	// goroutine's select picked done, or was recorded only after the caller
+	// read caught, and the command exited 0 saying nothing of it. Once
+	// release returns, nothing more is delivered to ch, so the drain can't
+	// miss one.
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
-			signal.Stop(ch)
+			release()
 			close(done)
+			<-exited
+			select {
+			case sig := <-ch:
+				record(sig)
+			default:
+			}
 			cancel()
 		})
 	}

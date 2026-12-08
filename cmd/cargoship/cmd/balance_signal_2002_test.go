@@ -17,7 +17,8 @@ import (
 // that reached a balance once its updated manifest was stored said "this run
 // finished what followed first" also when what followed returned an error,
 // or its grace ran out before it finished. It says so only when the run
-// returned no error and its grace context is live.
+// returned no error and its grace context is live. #2038: and as a sentence,
+// "the balance stands, and this run …"; it read "stands; and this run …".
 func TestLateSignalWarning(t *testing.T) {
 	live := context.Background()
 	gone, cancel := context.WithCancel(context.Background())
@@ -29,7 +30,9 @@ func TestLateSignalWarning(t *testing.T) {
 		grace context.Context
 		want  string
 	}{
-		{"what followed ran to its end", nil, live, stands + "and this run finished what followed first"},
+		{"what followed ran to its end", nil, live,
+			"⚠️  SIGINT arrived after the updated manifest of u1 was stored; the balance stands, and this run finished " +
+				"what followed first"},
 		{"what followed failed", errors.New("a pre-#1012 manifest could not be removed"), live,
 			stands + "see above for what followed"},
 		{"the grace ran out", nil, gone, stands + "see above for what followed"},
