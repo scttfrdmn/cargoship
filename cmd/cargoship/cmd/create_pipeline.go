@@ -622,6 +622,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount
 			}
+			// #1968: and the chunk size, which ApplyUploadSettings doesn't
+			// apply: it is outside the state's settings.
+			pipelineConfig.ForceChunkSizeMB = kept.chunkSizeMB
 		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -1206,9 +1209,10 @@ func createResumeAsked(cmd *cobra.Command, local *resume.UploadState, enc encryp
 	if cmd.Flags().Changed("shards") {
 		shards, _ = cmd.Flags().GetInt("shards")
 	}
+	chunkSizeMB, _ := cmd.Flags().GetInt64("chunk-size-mb")
 	return resumeAsked{by: resumeByCreate, encryption: enc, storageClass: storageClass,
 		autoTier: local != nil && local.Settings != nil && local.Settings.Tier != nil,
-		changed:  cmd.Flags().Changed, shardCount: shards}
+		changed:  cmd.Flags().Changed, shardCount: shards, chunkSizeMB: int(chunkSizeMB), noLocalState: local == nil}
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

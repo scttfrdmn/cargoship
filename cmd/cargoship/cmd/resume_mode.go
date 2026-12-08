@@ -59,3 +59,36 @@ func resumeShardCount(st *resume.UploadState, flag int, name, restart string) (i
 	}
 	return st.ShardCount, nil
 }
+
+// resumeChunkSize returns the fixed chunk size, in MB, a resume of the
+// interrupted upload st packs the files it hasn't stored into, 0 for adaptive
+// sizes (#1968): the one the upload was started with, which its state records
+// (#1492), as `cargoship resume` applies it. A resume finds the chunks the
+// upload stored by packing its files as the upload did, so `create upload
+// --resume` and `upload --resume`, which sized them adaptively, matched none,
+// and stored every file again. A state saved before v0.51.0 records create
+// upload's --chunk-size-mb, which nothing applied (ChunkSizeFixed), so its
+// upload was adaptive.
+//
+// flag is create upload's --chunk-size-mb, 0 for adaptive, and flagSet
+// whether it was passed (upload has none): one that names another size exits
+// 2, and restart is how the command starts a new upload instead. recorded is
+// false for a state that isn't the upload's local resume state, as create
+// upload's of an upload it found by its partial manifest alone, which records
+// no size: flag is taken then, as before.
+func resumeChunkSize(st *resume.UploadState, flag int, flagSet, recorded bool, restart string) (int, error) {
+	if st == nil || !recorded {
+		return flag, nil
+	}
+	started, was, keep := 0, "adaptive chunk sizes", ""
+	if st.ChunkSizeFixed {
+		started = st.ChunkSizeMB
+		was = fmt.Sprintf("--chunk-size-mb %d", started)
+		keep = ", or with " + was
+	}
+	if flagSet && flag != started {
+		return 0, fmt.Errorf("%w: upload %s was started with %s, and --chunk-size-mb is %d; resume it without "+
+			"--chunk-size-mb%s, %s", ErrUsage, st.UploadID, was, flag, keep, restart)
+	}
+	return started, nil
+}
