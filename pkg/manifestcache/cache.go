@@ -165,11 +165,21 @@ type Entry struct {
 	// through RecordPruned, and Save keeps them for a version built on the
 	// entry's. It is optional, as Chain is.
 	Pruned []string `json:"pruned,omitempty"`
+	// Compacted is the version Chain ends at when the writer cut the chain
+	// there because a `dataset prune` compacted it, so it builds on nothing,
+	// and its stamp is the compaction's (#2078). A manifest written over the
+	// compaction, as a put-back of the backup the prune keeps beside it is,
+	// builds on the versions the prune removed, which Chain no longer names,
+	// so the writer holds that version's manifest to its stamp at every
+	// cycle. Refresh and RecordChain set it (CompactedAt), and keep it while
+	// Chain ends at it, and so does Save. A full version clears it. It is
+	// optional, as Chain is: an entry without it is checked as before.
+	Compacted string `json:"compacted,omitempty"`
 }
 
 // Recorded is what an entry records of the dataset it describes, besides its
 // manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied,
-// Entry.KMS, Entry.ChainUnread and Entry.Pruned.
+// Entry.KMS, Entry.ChainUnread, Entry.Pruned and Entry.Compacted.
 type Recorded struct {
 	Chain       []string
 	Stamps      map[string]manifest.ObjectStamp
@@ -178,12 +188,29 @@ type Recorded struct {
 	KMS         bool
 	ChainUnread string
 	Pruned      []string
+	Compacted   string
 }
 
 // recorded returns what e records besides its manifest.
 func (e Entry) recorded() Recorded {
 	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS,
-		ChainUnread: e.ChainUnread, Pruned: e.Pruned}
+		ChainUnread: e.ChainUnread, Pruned: e.Pruned, Compacted: e.Compacted}
+}
+
+// CompactedOf is the Compacted of an entry whose Chain becomes chain, given
+// set, a version the caller found compacted, which chain ends at, or "", and
+// was, the Compacted of the entry before (#2078): set, or else was while
+// chain still ends at it.
+func CompactedOf(chain []string, set, was string) string {
+	switch {
+	case len(chain) == 0:
+		return ""
+	case set != "" && chain[len(chain)-1] == set:
+		return set
+	case set == "" && chain[len(chain)-1] == was:
+		return was
+	}
+	return ""
 }
 
 // SaveOption changes what Save records.
@@ -286,8 +313,9 @@ func (s *Store) Dir() string { return s.dir }
 // m's own when WithStamp gives it (#1830). Its Listed and Emptied are what WithListed
 // and WithEmptied give, and none otherwise (#1861), and its KMS what WithKMS gives
 // (#1952 review G3). Its Pruned are those of the entry it replaces when m is that
-// entry's version or built on it, and none otherwise (#1984). It is cached now,
-// unless KeepCachedAt keeps the time of the entry it replaces.
+// entry's version or built on it, and none otherwise (#1984). Its Compacted is the
+// entry's while its Chain ends at it (#2078). It is cached now, unless KeepCachedAt
+// keeps the time of the entry it replaces.
 func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts ...SaveOption) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
@@ -331,6 +359,9 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Listed:           o.listed.UTC(),
 		KMS:              o.kms,
 		Pruned:           prunedOf(before, beforeErr, m),
+	}
+	if beforeErr == nil {
+		e.Compacted = CompactedOf(chain, "", before.Compacted) // #2078
 	}
 	if len(o.emptied) > 0 {
 		e.Emptied = slices.Sorted(slices.Values(o.emptied))
@@ -478,13 +509,29 @@ func (s *Store) LoadExpired(k Key) (*manifest.Manifest, Recorded, error) {
 // recorded may name versions a restore no longer reads. stamps are the manifest
 // objects of chain's versions the caller checked, or listed of a version it read or
 // found rewritten, and become the entry's Stamps, for chain's versions only (#1830).
-// Nothing else in it changes.
+// Its Compacted is the version CompactedAt gives, or else the entry's while chain
+// ends at it (#2078). Nothing else in it changes.
 // uploadID is the version the caller listed for: an entry that describes another
 // version now, as one a second cycle saved since does, isn't refreshed, nor is one
 // Load would refuse for anything but its age. Refresh holds k's entry lock, as Save
 // does, so a Save by another agent sharing the cache directory isn't written over.
-func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) error {
-	return s.setChain("refresh", k, uploadID, chain, stamps, true)
+func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp,
+	opts ...ChainOption) error {
+	return s.setChain("refresh", k, uploadID, chain, stamps, true, opts)
+}
+
+// ChainOption changes what Refresh and RecordChain record.
+type ChainOption func(*chainOptions)
+
+type chainOptions struct {
+	compacted string
+}
+
+// CompactedAt records id, the version the chain ends at, as one the caller
+// found a `dataset prune` compacted, as the entry's Compacted (#2078). An id
+// the chain doesn't end at is refused.
+func CompactedAt(id string) ChainOption {
+	return func(o *chainOptions) { o.compacted = id }
 }
 
 // RecordChain records chain and stamps as the entry for k's Chain and Stamps, as
@@ -494,8 +541,9 @@ func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[strin
 // once it compacted one, or the chain of an entry that recorded none, as one written
 // before v0.52.0 doesn't, read from S3. An entry that describes another version
 // than uploadID now isn't changed, as Refresh changes none.
-func (s *Store) RecordChain(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) error {
-	return s.setChain("record chain", k, uploadID, chain, stamps, false)
+func (s *Store) RecordChain(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp,
+	opts ...ChainOption) error {
+	return s.setChain("record chain", k, uploadID, chain, stamps, false, opts)
 }
 
 // RecordChainUnread records reason, why the chain of uploadID, the version
@@ -540,9 +588,17 @@ func (s *Store) CachedAt(k Key) (time.Time, error) {
 
 // setChain is Refresh, as op, and with recache unset RecordChain.
 func (s *Store) setChain(op string, k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp,
-	recache bool) (err error) {
+	recache bool, opts []ChainOption) (err error) {
 	if len(chain) == 0 || chain[0] != uploadID {
 		return fmt.Errorf("manifestcache: %s: the chain %v doesn't start at upload %s", op, chain, uploadID)
+	}
+	var o chainOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if o.compacted != "" && chain[len(chain)-1] != o.compacted {
+		return fmt.Errorf("manifestcache: %s: the chain %v doesn't end at upload %s, the version compacted", op, chain,
+			o.compacted)
 	}
 	unlock, err := s.lockEntry(k)
 	if err != nil {
@@ -561,6 +617,7 @@ func (s *Store) setChain(op string, k Key, uploadID string, chain []string, stam
 	}
 	e.Chain = slices.Clone(chain)
 	e.Stamps = stampsFor(stamps, chain)
+	e.Compacted = CompactedOf(chain, o.compacted, e.Compacted)
 	e.ChainUnread = ""
 	return s.write(k, e)
 }

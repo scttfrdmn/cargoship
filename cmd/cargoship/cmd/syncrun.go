@@ -1181,7 +1181,8 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// is a version its chain runs through, which a restore reads the
 		// manifest of though the dataset reads no file from it.
 		var warning, chainNote string
-		gone, links, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec, rewriteRecords(p))
+		records := rewriteRecords(p)
+		gone, links, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec, records)
 		// #1861: or emptied by a balance since the entry.
 		emptied, emptiedNote := rec.Emptied, ""
 		if err == nil {
@@ -1242,6 +1243,18 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			if warning != "" {
 				cp.warning = warning + "; " + cp.warning
 			}
+		}
+		// #2078: the compaction the chain was cut at is held to what this
+		// writer recorded of it at every cycle, not only at an expiry.
+		if err == nil {
+			full, cutWarning, cerr := checkCutCompaction(ctx, p, cached, rec, records, parent, cp.rewritten)
+			if cerr != nil {
+				return cachedParentCheck{}, cerr
+			}
+			if full != nil {
+				return *full, nil
+			}
+			cp.warning = joinWarnings(cp.warning, cutWarning)
 		}
 		cp, err = checkRewrites(ctx, p, cached, cp, found)
 		cp.emptied = emptied
@@ -2080,6 +2093,10 @@ type chainLinks struct {
 	// left it, up to that version, for the entry to record in place of the
 	// one it records (#2016 review, item 1); nil when none was found.
 	cut []string
+	// compacted is that version, and stamp its manifest object as listed,
+	// the compaction's, for the entry to record as its stamp (#2078).
+	compacted string
+	stamp     manifest.ObjectStamp
 	// err is the failure of a listing of a version's roots.
 	err error
 }
@@ -2124,6 +2141,13 @@ type chainLinks struct {
 // vouch for a manifest stored over the compaction since, its backup kept,
 // as prune's failed undo or a put-back of the backup leaves it, which builds
 // on the versions the prune removed. The check fails closed on it.
+//
+// #2078: the cut carries the compacted version's manifest as listed, the
+// compaction, for the entry to record as its stamp. The cut was recorded with
+// the entry's stamp of it, from before the prune: the manifest the prune
+// backed up, which a put-back of the backup is, so an expiry took the
+// put-back for the manifest stamped, and refreshed a dataset that didn't
+// restore.
 func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
 	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite, present, reads map[string]bool) chainLinks {
 	chain := rec.Chain
@@ -2153,7 +2177,7 @@ func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 	// before it (#2054 review).
 	through, compacted, judged := l.throughCompaction(chain, rec.Stamps, records)
 	if compacted != "" && (judged || l.heldToRecord(compacted, records[compacted])) {
-		return chainLinks{cut: through}
+		return chainLinks{cut: through, compacted: compacted, stamp: l.stamps([]string{compacted}, rec.Stamps)[compacted]}
 	}
 	sort.Strings(unchained)
 	return chainLinks{unchained: unchained}
@@ -2277,10 +2301,24 @@ func fullVersionInstead(cause string) *cachedParentCheck {
 // cached (manifestcache.Store.RecordChain), except in a dry run: the chain
 // as a `dataset prune` left it once it compacted a version of it (links.cut,
 // #2016 review, item 1), or the chain read from S3. A failure to record it
-// warns: the next cycle finds it again.
+// warns: the next cycle finds it again. #2078: a cut records the compacted
+// version's stamp as listed, the compaction's, and the version as the one
+// the chain ends at compacted (manifestcache.CompactedAt), which each cycle
+// after holds to that stamp (checkCutCompaction).
 func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	links chainLinks) (full *cachedParentCheck, warning, note string, err error) {
 	record, stamps := links.cut, rec.Stamps
+	var opts []manifestcache.ChainOption
+	if links.compacted != "" {
+		stamps = maps.Clone(stamps)
+		if stamps == nil {
+			stamps = make(map[string]manifest.ObjectStamp, 1)
+		}
+		if links.stamp.Key != "" {
+			stamps[links.compacted] = links.stamp
+		}
+		opts = append(opts, manifestcache.CompactedAt(links.compacted))
+	}
 	switch {
 	case isAccessDenied(links.err):
 		return nil, fmt.Sprintf("can't confirm that the versions upload %s, the version this cycle builds on, chains "+
@@ -2328,12 +2366,96 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 	if len(record) == 0 || p.dryRun {
 		return nil, "", "", nil
 	}
-	if err := p.manifestCache.RecordChain(cacheKeyFor(p), cached.UploadID, record, stamps); err != nil {
+	if err := p.manifestCache.RecordChain(cacheKeyFor(p), cached.UploadID, record, stamps, opts...); err != nil {
 		return nil, fmt.Sprintf("the chain of versions upload %s, the version this cycle builds on, runs through "+
 			"couldn't be recorded in this source's manifest cache entry (%v), so the next cycle finds it again",
 			cached.UploadID, err), "", nil
 	}
 	return nil, "", "", nil
+}
+
+// checkCutCompaction holds the version the chain of cached's dataset ends
+// at, when the cache entry records it as one a `dataset prune` compacted
+// (Recorded.Compacted), to what the writer recorded of its manifest (#2078):
+// the record of it as rewritten, when one is held (heldToRecord), or else the
+// entry's stamp of it, the compaction's. The chain ends there because the
+// compaction builds on nothing, and once it is cut there the chain check
+// (unchainedVersions) lists nothing of it. A manifest written over the
+// compaction since, as a put-back of the backup the prune keeps beside it
+// (prune's failed undo leaves one) is, builds on the versions the prune
+// removed, which the chain no longer names: the cycles built on a dataset
+// that didn't restore ("fetch ancestor … NoSuchKey"), with no warning, until
+// an expiry, and the expiry, given the stamp a cut recorded before #2078, the
+// manifest the prune backed up, took a put-back of the backup for the
+// manifest stamped, and refreshed. It returns the check of a cycle that
+// uploads a full version instead, or a warning when S3 denies the listing.
+//
+// Of the parent, cached's own version, the cycle's listing of it (parent)
+// is used, and only when no record of it is held and it wasn't found
+// rewritten (rewritten): checkRewrites holds it to its record, and judges a
+// `cargoship balance --execute` that rewrote it. Of a version below it, the
+// root its stamp's key is under is listed, one request a cycle, or each of
+// its roots when a record of it is held. An entry that doesn't record the
+// version compacted, as one written before #2078 or saved again by a build
+// before it doesn't, is checked as before.
+func checkCutCompaction(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
+	records map[string]manifestcache.Rewrite, parent *syncParent, rewritten bool) (full *cachedParentCheck,
+	warning string, err error) {
+	id, n := rec.Compacted, len(rec.Chain)
+	if id == "" || n == 0 || rec.Chain[0] != cached.UploadID || rec.Chain[n-1] != id {
+		return nil, "", nil
+	}
+	st, stamped := rec.Stamps[id]
+	r, recorded := records[id]
+	var held bool
+	switch {
+	case id == cached.UploadID:
+		if recorded || rewritten || !stamped {
+			return nil, "", nil
+		}
+		etag, listed := parent.objects[st.Key]
+		held = listed && manifest.ObjectStamp{Key: st.Key, Size: parent.sizes[st.Key], ETag: etag}.SameObject(st)
+	case recorded || stamped:
+		roots := uploadRoots(p.prefix, id)
+		if root := st.Key[:strings.LastIndex(st.Key, "/")+1]; !recorded && slices.Contains(roots, root) {
+			roots = []string{root}
+		}
+		l := newChainListing()
+		for _, root := range roots {
+			switch err := listRootManifests(ctx, p.s3Client, p.bucket, root, id, l); {
+			case isAccessDenied(err):
+				return nil, fmt.Sprintf("can't confirm that upload %s, the version the chain of upload %s, the version "+
+					"this cycle builds on, ends at, as a `dataset prune` compacted it, still holds the compaction: listing "+
+					"its uploads/%s/ was denied (%v). A manifest written over the compaction isn't seen, and the next "+
+					"version would chain to it and not restore. Give this writer's role the policy `cargoship ghostship "+
+					"iam-policy --write-only` prints, as `ghostship init --mint` does, which lists its own prefix", id,
+					cached.UploadID, id, err), nil
+			case err != nil:
+				return nil, "", fmt.Errorf("check upload %s, the version the chain of upload %s ends at: %w", id,
+					cached.UploadID, err)
+			}
+		}
+		if recorded {
+			held = l.heldToRecord(id, r)
+		} else {
+			cur, listed := l.objects[st.Key]
+			held = listed && cur.SameObject(st)
+		}
+	default:
+		return nil, "", nil
+	}
+	if held {
+		return nil, "", nil
+	}
+	what := fmt.Sprintf("upload %s, the version the chain of upload %s, the version this source's manifest cache "+
+		"builds on, ends at", id, cached.UploadID)
+	if id == cached.UploadID {
+		what = fmt.Sprintf("upload %s, the version this source's manifest cache builds on", id)
+	}
+	return fullVersionInstead(fmt.Sprintf("%s, as a `dataset prune` compacted it, no longer holds the manifest this "+
+		"writer recorded of the compaction: another object, by size or ETag, or none, is at its key in s3://%s/%s. A "+
+		"put-back of the %s backup the prune keeps beside it leaves this, and builds on the versions the prune removed, "+
+		"so the dataset as cached may not restore", what, p.bucket, p.prefix, preCompactBackupSuffix)), "", nil
 }
 
 // chainlessNote is checkEntryChain's note for a writer that can't read its
@@ -2366,25 +2488,34 @@ func chainlessNote(p syncRunParams, cached *manifest.Manifest, unread string) st
 // prune` keeps of one it compacts, as listExpired notes them (#2012).
 func listVersionManifests(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, id string, l *expiredListing) error {
 	for _, root := range uploadRoots(prefix, id) {
-		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
-			Prefix: aws.String(root), Delimiter: aws.String("/")})
-		for pages.HasMorePages() {
-			page, err := pages.NextPage(ctx)
-			if err != nil {
-				return fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
-			}
-			for _, o := range page.Contents {
-				k := aws.ToString(o.Key)
-				name := strings.TrimPrefix(k, root)
-				stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
-				if isFinalManifestName(name) {
-					l.manifests[id] = true
-					l.objects[k] = stamp
-					l.finals[id] = append(l.finals[id], k)
-				} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
-					l.compacted[id] = true
-					l.objects[k] = stamp
-				}
+		if err := listRootManifests(ctx, client, bucket, root, id, l); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// listRootManifests is listVersionManifests of root, one of upload id's
+// roots, alone.
+func listRootManifests(ctx context.Context, client s3ListObjectsAPI, bucket, root, id string, l *expiredListing) error {
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		Prefix: aws.String(root), Delimiter: aws.String("/")})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+		}
+		for _, o := range page.Contents {
+			k := aws.ToString(o.Key)
+			name := strings.TrimPrefix(k, root)
+			stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
+			if isFinalManifestName(name) {
+				l.manifests[id] = true
+				l.objects[k] = stamp
+				l.finals[id] = append(l.finals[id], k)
+			} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
+				l.compacted[id] = true
+				l.objects[k] = stamp
 			}
 		}
 	}
@@ -2598,8 +2729,17 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 	// (rewrittenByCompaction), and took any manifest written over it since,
 	// of any size but the backup's, for it. A dry run's check judges what a
 	// cycle that isn't one would.
+	//
+	// #2078: and records a version compacted as the one the chain ends at
+	// compacted (manifestcache.CompactedAt), which each cycle holds to the
+	// stamp the refresh records of it, the compaction's (checkCutCompaction).
+	var opts []manifestcache.ChainOption
+	if compacted != "" {
+		opts = append(opts, manifestcache.CompactedAt(compacted))
+	}
 	recorded := prev.recorded
 	recorded.Chain, recorded.Stamps, recorded.ChainUnread = slices.Clone(chain), stamps, ""
+	recorded.Compacted = manifestcache.CompactedOf(chain, compacted, recorded.Compacted)
 	if !p.dryRun {
 		// #2005 review F3: a version found rewritten is recorded before the
 		// refresh, as listed now, so a writer stopped between the refresh
@@ -2609,7 +2749,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		if err := recordFirstSight(p, entry, found, compacted); err != nil {
 			note += fmt.Sprintf("; the versions it found rewritten couldn't be recorded (%v), so it wasn't saved "+
 				"refreshed, and the next cycle lists it again", err)
-		} else if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain, stamps); err != nil {
+		} else if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain, stamps, opts...); err != nil {
 			note += fmt.Sprintf("; it couldn't be saved refreshed (%v), so the next cycle lists it again", err)
 		}
 	}

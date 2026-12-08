@@ -755,9 +755,15 @@ sees the compaction there too
 of the chain is gone, the cycle lists what each newer version holds directly,
 two requests each, from the gone version up to the first newer one that still
 has a manifest. A cycle whose chain is whole makes no extra requests. Once a
-cycle finds the compaction, it records the chain as the prune left it, so the
-cycles after it make no extra requests. The entry still expires when it would
-have: the record doesn't count as a re-validation. A version gone with no
+cycle finds the compaction, it records the chain as the prune left it, with the
+compaction's manifest as it listed it, so the cycles after it list nothing of
+the versions the prune removed. Each of them checks that the compacted version
+still holds that manifest
+([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)). When the
+compacted version is the one the cycle builds on, the listing of it every cycle
+makes shows that. For a version below it, that's one more request a cycle: a
+listing of the `uploads/<id>/` its manifest is under. The entry still expires
+when it would have: the record doesn't count as a re-validation. A version gone with no
 compaction the listing shows gets a full version, and the heartbeat says that
 no compaction this writer can tell from a listing explains it. A
 `delete --allow-dependents` leaves that listing, but so does a `dataset prune`
@@ -770,7 +776,14 @@ SSE-KMS or for a multipart write
 ([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
 backup again, as prune's error says to when a version was rewritten meanwhile,
 leaves that. The copy builds on the versions the prune removed, so once one of
-them is gone the cycle gets this warning and a full version.
+them is gone the cycle gets this warning and a full version. Once the chain is
+recorded as the prune left it, a copy stored over the compaction, or any other
+manifest written over it, gets a full version on the next cycle, and the
+heartbeat says the version no longer holds the manifest this writer recorded of
+the compaction ([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)).
+Before, the cycles built on a dataset that didn't restore, with no warning. The
+next expiry refreshed the entry when the copy was of the manifest the writer
+had stored, so it never healed.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a
