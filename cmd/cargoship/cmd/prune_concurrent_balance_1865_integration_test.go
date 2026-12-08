@@ -288,6 +288,40 @@ func TestPrune_SaysWhatItSweptUnderARootItCouldntListBeforeThePlan(t *testing.T)
 	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }
 
+// TestPrune_SaysHowManyChunksItsSweepCouldntDelete pins the #2035 review
+// round 2's H8: the sweep's warning counts the chunks S3 didn't delete, of
+// those it tried. Two a failed balance left under a pruned root, which the
+// plan couldn't list; S3 refuses one.
+func TestPrune_SaysHowManyChunksItsSweepCouldntDelete(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-sweep-refused-2035"
+	_, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	pruned := ids[0]
+	root := prefix + "/uploads/" + pruned + "/shard-1/"
+	deleted, refused := root+"chunk-rebalance-2035.tar.zst", root+"chunk-rebalance-2036.tar.zst"
+	for _, k := range []string{deleted, refused} {
+		_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k),
+			Body: strings.NewReader("cargoship-test #2035 a failed balance's chunk")})
+		require.NoError(t, err)
+	}
+	deny := &raceStep{status: http.StatusForbidden, match: isListOf(prefix + "/uploads/" + pruned + "/")}
+	pd := &partialDeleteEndpoint{}
+	refuse := &raceStep{match: isObjectsDelete, every: true, serve: func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
+		pd.deleteObjects(w, r, e, map[string]string{refused: "AccessDenied"})
+	}}
+	raceProxy(t, deny, refuse)
+
+	out, _ := e.pruneKeeping(t, prefix, dataset, 1)
+	deny.off.Store(true)
+	refuse.off.Store(true)
+	require.True(t, deny.fired.Load(), "the listing before the plan was denied: %s", out)
+	assert.Contains(t, out, "  Also deleted 1 chunk(s) under the pruned versions that a balance wrote and no manifest names")
+	assert.Contains(t, out, "Warning: couldn't delete 1 of those chunk(s); nothing names them")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+refused)
+	assert.NotContains(t, e.keys(t, prefix), deleted)
+	assert.Contains(t, e.keys(t, prefix), refused)
+}
+
 // TestPrune_SweepsEachRootWhoseManifestItDeleted pins the #1981 review
 // round 3's N1. A balance of a pruned version, v1, lands just before the
 // deletes, and S3 refuses one planned key, as Object Lock does. Prune swept

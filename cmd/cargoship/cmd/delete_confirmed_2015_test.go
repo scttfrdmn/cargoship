@@ -3,9 +3,11 @@ package cmd
 import (
 	"context"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -90,6 +92,7 @@ func TestDeleteKeyBatches_CountsOnlyWhatTheAnswerListsDeleted(t *testing.T) {
 				got[aws.ToString(e.Key)] = aws.ToString(e.Code)
 			}
 			assert.Equal(t, tc.wantFailed, got)
+			assert.Len(t, failed, len(tc.wantFailed), "one error a key: %v", failed)
 			want := tc.wantDeleted
 			if want == nil {
 				want = []string{}
@@ -104,7 +107,9 @@ func TestDeleteKeyBatches_CountsOnlyWhatTheAnswerListsDeleted(t *testing.T) {
 // a key in gone, 500 for one in failing, and 200 otherwise.
 type deleteEndpoint struct {
 	answer        func(keys []string) string
-	status        int // of each DeleteObjects answer, 200 when unset
+	status        int                     // of each DeleteObjects answer, 200 when unset
+	statusOf      func(keys []string) int // when set, the status of the answer to keys
+	cut           bool                    // each answer stops halfway, short of its Content-Length
 	gone, failing map[string]bool
 	mu            sync.Mutex
 	heads         []string
@@ -129,12 +134,24 @@ func (d *deleteEndpoint) client(t *testing.T) *s3.Client {
 			for _, o := range req.Objects {
 				keys = append(keys, o.Key)
 			}
-			w.Header().Set("Content-Type", "application/xml")
-			if d.status != 0 {
-				w.WriteHeader(d.status)
+			body := `<?xml version="1.0" encoding="UTF-8"?>` +
+				`<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` + d.answer(keys) + `</DeleteResult>`
+			status := d.status
+			if d.statusOf != nil {
+				status = d.statusOf(keys)
 			}
-			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+
-				`<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`+d.answer(keys)+`</DeleteResult>`)
+			w.Header().Set("Content-Type", "application/xml")
+			if d.cut {
+				// Half of it is sent, and the server closes the connection
+				// once the handler returns short of its Content-Length, as an
+				// answer cut off ends.
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				body = body[:len(body)/2]
+			}
+			if status != 0 {
+				w.WriteHeader(status)
+			}
+			_, _ = io.WriteString(w, body)
 		case r.Method == http.MethodHead:
 			d.mu.Lock()
 			d.heads = append(d.heads, key)
@@ -181,6 +198,7 @@ func TestDeleteKeyBatches_HeadsAKeyItsAnswerDoesntConfirm(t *testing.T) {
 		keys          []string
 		answer        func(keys []string) string
 		status        int
+		cut           bool
 		gone, failing []string
 		wantErr       string
 		wantDeleted   int
@@ -208,6 +226,14 @@ func TestDeleteKeyBatches_HeadsAKeyItsAnswerDoesntConfirm(t *testing.T) {
 		{name: "an error answer that can't be read stops the batch, as one that can does",
 			keys: []string{"p/uploads/u/files/a"}, status: http.StatusInternalServerError,
 			answer: func([]string) string { return "<Code>&#x1;</Code>" }, wantErr: "delete batch 0-1"},
+		// #2035 review round 2, L1: the SDK gives a DeserializationError for
+		// an error answer cut short too, so a throttled batch was HEADed key
+		// by key, up to 1,000 HEADs, and the run went on.
+		{name: "an error answer cut short stops the batch", keys: []string{"p/uploads/u/files/a"},
+			status: http.StatusServiceUnavailable, cut: true, gone: []string{"p/uploads/u/files/a"},
+			answer: func([]string) string { return "" }, wantErr: "delete batch 0-1"},
+		{name: "a 200 answer cut short stops the batch: the SDK reads it as a failed request", keys: []string{"p/uploads/u/files/a"},
+			cut: true, gone: []string{"p/uploads/u/files/a"}, answer: rawDeleted, wantErr: "delete batch 0-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := func(ks []string) map[string]bool {
@@ -217,7 +243,7 @@ func TestDeleteKeyBatches_HeadsAKeyItsAnswerDoesntConfirm(t *testing.T) {
 				}
 				return m
 			}
-			d := &deleteEndpoint{answer: tc.answer, status: tc.status, gone: set(tc.gone), failing: set(tc.failing)}
+			d := &deleteEndpoint{answer: tc.answer, status: tc.status, cut: tc.cut, gone: set(tc.gone), failing: set(tc.failing)}
 			n, failed, err := deleteKeyBatches(context.Background(), d.client(t), "b", tc.keys, 0, nil)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
@@ -232,6 +258,7 @@ func TestDeleteKeyBatches_HeadsAKeyItsAnswerDoesntConfirm(t *testing.T) {
 				got[aws.ToString(e.Key)] = aws.ToString(e.Message)
 			}
 			require.Len(t, got, len(tc.wantFailed), "%v", got)
+			assert.Len(t, failed, len(tc.wantFailed), "one error a key: %v", failed)
 			for k, msg := range tc.wantFailed {
 				assert.Contains(t, got[k], msg, "%q", k)
 			}
@@ -257,5 +284,82 @@ func TestDeleteKeyBatches_NamesARefusalOfAKeyAsXMLReadsIt(t *testing.T) {
 		got[aws.ToString(e.Key)] = aws.ToString(e.Code)
 	}
 	assert.Equal(t, map[string]string{icon: "NotConfirmed", "p/uploads/u/files/Icon\n": "AccessDenied"}, got)
+	assert.Len(t, failed, 2, "the key sent, and the refusal as it came: %v", failed)
 	assert.Equal(t, []string{icon}, d.heads)
+}
+
+// TestDeleteKeyBatches_ConfirmsEachKeyOnceAcrossBatches pins the #2035
+// review round 2's L2. A refusal of "Icon\r" that XML read as "Icon\n" puts
+// two errors in failed for one key, by design, and confirmedKeys took
+// deleted plus len(failed) as the number of keys sent. So when a later
+// batch failed outright, its first key, never deleted, was returned as
+// confirmed, and the budget store closed it. The keys confirmed are those
+// the answers confirmed, and each key not confirmed is counted once.
+func TestDeleteKeyBatches_ConfirmsEachKeyOnceAcrossBatches(t *testing.T) {
+	icon := "p/uploads/u/files/Icon\r"
+	keys := []string{icon}
+	for i := range 1000 {
+		keys = append(keys, fmt.Sprintf("p/uploads/u/files/f%04d", i))
+	}
+	d := &deleteEndpoint{
+		answer: func(sent []string) string {
+			if sent[0] != icon {
+				return ""
+			}
+			return "<Error><Key>" + icon + "</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error>" +
+				rawDeleted(sent[1:])
+		},
+		statusOf: func(sent []string) int {
+			if sent[0] != icon {
+				return http.StatusInternalServerError // the second batch fails outright
+			}
+			return http.StatusOK
+		},
+	}
+	n, failed, err := deleteKeyBatches(context.Background(), d.client(t), "b", keys, 0, nil)
+	require.ErrorContains(t, err, "delete batch 1000-1001")
+	assert.Equal(t, 999, n)
+	assert.Len(t, failed, 2, "the key sent, and the refusal as it came: %v", failed)
+	assert.Equal(t, keys[1:1000], confirmedKeys(keys, n, failed), "the second batch's key isn't confirmed")
+	assert.Equal(t, 1, unconfirmedCount(keys, failed), "one key isn't deleted")
+}
+
+// TestDeleteS3ObjectsConfirmed_CountsEachKeyItCouldntDeleteOnce: the two
+// errors of a refusal XML misread are one key, so the error says "1
+// object(s)", and names both.
+func TestDeleteS3ObjectsConfirmed_CountsEachKeyItCouldntDeleteOnce(t *testing.T) {
+	icon := "p/uploads/u/files/Icon\r"
+	d := &deleteEndpoint{answer: func(sent []string) string {
+		return "<Error><Key>" + icon + "</Key><Code>AccessDenied</Code><Message>Access Denied</Message></Error>" +
+			rawDeleted(sent[1:])
+	}}
+	keys := []string{icon, "p/uploads/u/files/a"}
+	n, confirmed, err := deleteS3ObjectsConfirmed(context.Background(), d.client(t), "b", keys)
+	require.Error(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, keys[1:], confirmed)
+	assert.Contains(t, err.Error(), "1 object(s) failed to delete: ")
+	assert.Contains(t, err.Error(), "Icon\n: Access Denied", "the refusal as it came is named")
+}
+
+// TestUnconfirmedCount: each key sent that failed holds an error of is
+// counted once, and an error of a key not sent, as XML misread one, isn't
+// counted (#2035 review round 2, L2).
+func TestUnconfirmedCount(t *testing.T) {
+	keyErr := func(k string) types.Error { return types.Error{Key: aws.String(k)} }
+	for _, tc := range []struct {
+		name   string
+		keys   []string
+		failed []types.Error
+		want   int
+	}{
+		{name: "none", keys: []string{"a"}, want: 0},
+		{name: "one error a key", keys: []string{"a", "b", "c"}, failed: []types.Error{keyErr("a"), keyErr("c")}, want: 2},
+		{name: "two errors of one key", keys: []string{"a", "b"}, failed: []types.Error{keyErr("a"), keyErr("a")}, want: 1},
+		{name: "a refusal of a key XML misread", keys: []string{"Icon\r"}, failed: []types.Error{keyErr("Icon\r"), keyErr("Icon\n")}, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, unconfirmedCount(tc.keys, tc.failed))
+		})
+	}
 }
