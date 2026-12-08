@@ -120,7 +120,9 @@ func peakCached(se *SelectiveExtractor, restore func()) (peak, after int64) {
 // until it ended, memory that grew with the restore. On a NAS of 2 to 4 GB
 // restoring a photo library, whose chunks are uncompressed and unframed, that
 // is an out-of-memory kill partway through. An extractor made with 0 now keeps
-// none, so the most a restore holds is what its groups are reading.
+// none, so a restore holds only what its groups in flight are reading: at most
+// 16 groups, each holding about twice one object of 64 MiB or less. That bound
+// can still exceed a 2 GB host; #2024 caps it.
 func TestBatchRestore_KeepsNoObjectItRead(t *testing.T) {
 	const objects = 40
 	for _, shape := range []string{"tar", "zstd", "direct"} {
