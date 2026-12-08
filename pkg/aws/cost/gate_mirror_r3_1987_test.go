@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // TestCheckProjectVolumeQuota_BudgetsFromTheMirror (#1987 review, round 3,
@@ -23,16 +25,29 @@ import (
 // reload once S3 can be read lets the upload through again.
 func TestCheckProjectVolumeQuota_BudgetsFromTheMirror(t *testing.T) {
 	ctx := context.Background()
+	none := func(*testing.T, *Manager) {}
 	for _, tc := range []struct {
-		name    string
-		set     func(t *testing.T, m *Manager)
-		refused bool
+		name string
+		set  func(t *testing.T, m *Manager)
+		// reloaded, when set, changes m once the mirror is read: a
+		// library's budget periods are its config's, not the store's.
+		reloaded func(m *Manager)
+		refused  bool
 	}{
-		{"a project volume quota", func(t *testing.T, m *Manager) { require.NoError(t, m.SetProjectBudget("p", 0, 500, 0.8, 0.8)) }, true},
-		{"a global volume quota", func(t *testing.T, m *Manager) { require.NoError(t, m.SetGlobalBudget(0, 500, 0.8, 0.8)) }, true},
-		{"a project cost budget alone", func(t *testing.T, m *Manager) { require.NoError(t, m.SetProjectBudget("p", 1000, 0, 0.8, 0.8)) }, false},
-		{"another project's volume quota", func(t *testing.T, m *Manager) { require.NoError(t, m.SetProjectBudget("q", 0, 500, 0.8, 0.8)) }, false},
-		{"no budget", func(*testing.T, *Manager) {}, false},
+		{"a project volume quota", func(t *testing.T, m *Manager) { require.NoError(t, m.SetProjectBudget("p", 0, 500, 0.8, 0.8)) }, nil, true},
+		{"a global volume quota", func(t *testing.T, m *Manager) { require.NoError(t, m.SetGlobalBudget(0, 500, 0.8, 0.8)) }, nil, true},
+		// Round 3b, L-b: VolumeQuotasApply's budget period clause.
+		{"the active budget period's volume quota", none, func(m *Manager) {
+			m.config.BudgetPeriods = []config.BudgetPeriod{{Type: config.BudgetPeriodMonthly}, {Type: config.BudgetPeriodMonthly, MaxVolumeGB: 500}}
+			m.config.ActiveBudgetPeriodIndex = 1
+		}, true},
+		{"an inactive budget period's volume quota", none, func(m *Manager) {
+			m.config.BudgetPeriods = []config.BudgetPeriod{{Type: config.BudgetPeriodMonthly}, {Type: config.BudgetPeriodMonthly, MaxVolumeGB: 500}}
+			m.config.ActiveBudgetPeriodIndex = 0
+		}, false},
+		{"a project cost budget alone", func(t *testing.T, m *Manager) { require.NoError(t, m.SetProjectBudget("p", 1000, 0, 0.8, 0.8)) }, nil, false},
+		{"another project's volume quota", func(t *testing.T, m *Manager) { require.NoError(t, m.SetProjectBudget("q", 0, 500, 0.8, 0.8)) }, nil, false},
+		{"no budget", none, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateBudgetStore(t)
@@ -46,6 +61,9 @@ func TestCheckProjectVolumeQuota_BudgetsFromTheMirror(t *testing.T) {
 
 			down = accessDenied()
 			require.NoError(t, m.Reload(), "the mirror is served")
+			if tc.reloaded != nil {
+				tc.reloaded(m)
+			}
 			err := m.CheckProjectVolumeQuota("p", 200)
 			if !tc.refused {
 				assert.NoError(t, err)
@@ -102,4 +120,34 @@ func TestAccrualBook_ASaveThatFailsOnAnUnusableLedger(t *testing.T) {
 		"(put accrual/ledger.json: access to the accrual ledger is denied), so a cost budget can't be enforced")
 	assert.Contains(t, log.String(), "is refused until a load reads it")
 	assert.NotContains(t, log.String(), "the last read of it failed")
+}
+
+// TestRecordOperationCost_AGlobalQuotaOnTheMirrorsBudgets (#1987 review,
+// round 3b, L-a): RecordOperationCost with no project checks the global
+// volume quota alone. With the budgets read from the mirror, it refuses as
+// CheckProjectVolumeQuota does, before it prices or records anything; with
+// them read from S3, the same call is under the quota.
+func TestRecordOperationCost_AGlobalQuotaOnTheMirrorsBudgets(t *testing.T) {
+	isolateBudgetStore(t)
+	ctx := context.Background()
+	var down error
+	client := budgetsDownS3{s3API: newFakeS3(), err: &down}
+	mirror := localStore{path: filepath.Join(t.TempDir(), "budgets.json")}
+	m := testManager(t, newS3Store(ctx, client, "test-bucket", ".cargoship/", &mirror), &bytes.Buffer{})
+	require.NoError(t, m.SetGlobalBudget(0, 500, 0.8, 0.8))
+	record := func() error {
+		return m.RecordOperationCost(ctx, "upload", "f.dat", 200<<30, 1, config.StorageClassStandard, "us-east-1", "j1987", "", nil)
+	}
+
+	down = accessDenied()
+	err := record()
+	var unenforceable *BudgetUnenforceableError
+	require.True(t, errors.As(err, &unenforceable), "got %v", err)
+	assert.True(t, unenforceable.VolumeQuota)
+	assert.ErrorIs(t, err, errBudgetsFromMirror)
+	assert.Contains(t, err.Error(), "volume quota enforcement: the volume quota can't be enforced: the budgets were read from the budget store's local mirror")
+	assert.Empty(t, m.GetReporter().SnapshotRecords(), "nothing is recorded")
+
+	down = nil
+	assert.NoError(t, record(), "budgets read from S3: 200 GB is under the quota")
 }
