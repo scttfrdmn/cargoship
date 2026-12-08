@@ -2581,23 +2581,31 @@ func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[stri
 // is (an unauthenticated one beside KMS data is refused), not trusted for the
 // encrypted one a restore would read.
 func (s syncManifestStore) readVersion(ctx context.Context, id string, encryptedFirst bool) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return s.readVersionWith(ctx, id, encryptedFirst, manifest.DownloadOptions{})
+}
+
+// readVersionWith is readVersion with opts, for each read it makes (#1796:
+// opts.ETag, so the source names the ETag of the object whose bytes it
+// parsed).
+func (s syncManifestStore) readVersionWith(ctx context.Context, id string, encryptedFirst bool,
+	opts manifest.DownloadOptions) (*manifest.Manifest, manifest.ManifestSource, error) {
 	if encryptedFirst {
-		m, src, err := manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id, opts)
 		if err == nil || !s3Refused(err) {
 			return m, src, err
 		}
-		pm, psrc, perr := manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+		pm, psrc, perr := manifest.DownloadPlaintextWithOptions(ctx, s.s3, s.bucket, s.prefix, id, opts)
 		if perr == nil && !claimsManifestEncryption(pm) {
 			return pm, psrc, nil
 		}
 		return nil, src, err
 	}
-	m, src, err := manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+	m, src, err := manifest.DownloadPlaintextWithOptions(ctx, s.s3, s.bucket, s.prefix, id, opts)
 	switch {
 	case err == nil && !claimsManifestEncryption(m):
 		return m, src, nil
 	case err == nil, manifest.IsNotFound(err), s3Refused(err):
-		return manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		return manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id, opts)
 	}
 	return nil, src, err
 }
