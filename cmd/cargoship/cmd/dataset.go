@@ -782,8 +782,8 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 // of chain, the chain of the upload uploadID it compacts, as stored, read
 // from bucket and prefix (#1940 design, §6). A check costs requests only for
 // a version with files a balance before v0.52.0 moved: HEADs of the
-// compaction backups beside the uploads their chunks are under, the GET of
-// the version's own, and a HEAD of each chunk the order doesn't clear. One
+// compaction backups beside the uploads their chunks are under, a GET of
+// each one stored, and a HEAD of each chunk the order doesn't clear. One
 // that fails warns on warn, and leaves the merge unmarked, as before.
 func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID string,
 	chain []*manifest.Manifest) []*manifest.MemberRebalanceCheck {
