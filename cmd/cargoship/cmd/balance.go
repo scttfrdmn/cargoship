@@ -333,7 +333,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		Confirm: func(class types.StorageClass, sources []pipeline.SourceChunk) error {
 			// #1994: a signal at the question stops the run; waiting on the
 			// answer, it waited on.
-			confirmErr = unlessStopped(ctx, func() error {
+			confirmErr = unlessStopped(ctx, out, func(out io.Writer) error {
 				return confirmRebalance(cmd.InOrStdin(), out, class, sources, balanceYes, time.Now())
 			})
 			return confirmErr
@@ -783,18 +783,46 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, buck
 	}
 }
 
-// unlessStopped returns what confirm returns, or, once ctx is done first,
-// an error saying so (#1994): confirm may wait on an answer nobody gives,
-// and is left to it.
-func unlessStopped(ctx context.Context, confirm func() error) error {
+// unlessStopped returns what confirm, printing on out, returns, or, once ctx
+// is done first, an error saying so (#1994): confirm may wait on an answer
+// nobody gives, and is left to it. Once ctx is done, what it prints is
+// dropped, so it doesn't write on out as the run goes on to.
+func unlessStopped(ctx context.Context, out io.Writer, confirm func(out io.Writer) error) error {
+	w := &stoppableWriter{w: out}
 	done := make(chan error, 1)
-	go func() { done <- confirm() }()
+	go func() { done <- confirm(w) }()
 	select {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
+		w.stop()
 		return fmt.Errorf("stopped at the question, before anything was written: %w", ctx.Err())
 	}
+}
+
+// stoppableWriter writes to w until stop is called, and drops what it is
+// given after (unlessStopped).
+type stoppableWriter struct {
+	mu      sync.Mutex
+	w       io.Writer
+	stopped bool
+}
+
+// Write writes p to w, or drops it once the writer is stopped.
+func (s *stoppableWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return len(p), nil
+	}
+	return s.w.Write(p)
+}
+
+// stop drops every later write, once any write under way is done.
+func (s *stoppableWriter) stop() {
+	s.mu.Lock()
+	s.stopped = true
+	s.mu.Unlock()
 }
 
 // balanceInterruptedError is a balance --execute that SIGINT or SIGTERM
