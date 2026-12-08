@@ -67,8 +67,36 @@ func TestNewStoreForSpec_EachS3LocationHasAMirrorOfItsOwn(t *testing.T) {
 			assert.NotEqual(t, a, mirror("s3://bkt-b/team"), "another bucket's")
 			assert.NotEqual(t, a, mirror("s3://bkt-a/other"), "another prefix's")
 			assert.Equal(t, a, mirror("s3://bkt-a/team/"), "the same location")
+			// #2018 review, N1: the bucket and prefix are told apart where
+			// one ends and the other begins.
+			assert.NotEqual(t, mirror("s3://ab/c"), mirror("s3://a/bc"), "s3://ab/c isn't s3://a/bc")
 		})
 	}
+}
+
+// TestNewStoreForSpec_NoDataDirectoryNoMirror (#2018 review, N2): with
+// neither HOME nor XDG_DATA_HOME set there is no data directory, so an S3
+// store has no mirror. It never falls back to the default local store's
+// file, here a CARGOSHIP_BUDGET_STORE file, which each save to the S3 store
+// would then replace, as before #1776.
+func TestNewStoreForSpec_NoDataDirectoryNoMirror(t *testing.T) {
+	isolateBudgetStore(t)
+	t.Setenv(budgetStoreEnvOverride, filepath.Join(t.TempDir(), "budgets.json"))
+	require.NoError(t, localStore{}.Save(budgetOf("local", 5), ""))
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("XDG_DATA_HOME", "")
+
+	s := specStore(t, "s3://bkt-a/team", newFakeS3())
+	assert.Nil(t, s.mirror, "no data directory, so no mirror")
+	_, tok, err := s.Load()
+	require.NoError(t, err)
+	require.NoError(t, s.Save(budgetOf("a", 7), tok))
+
+	own, _, err := localStore{}.Load()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]config.ProjectBudget{"local": {ProjectID: "local", MaxBudget: 5}}, own.ProjectBudgets,
+		"the CARGOSHIP_BUDGET_STORE file isn't the S3 store's mirror")
 }
 
 // TestS3Store_ServesOnlyItsOwnMirror: store A, reachable, saves a budget,
