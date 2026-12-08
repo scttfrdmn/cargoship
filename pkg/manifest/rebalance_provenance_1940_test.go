@@ -48,6 +48,12 @@ func TestIsRebalanceChunkKey(t *testing.T) {
 		{"p", "p/mirror/uploads/x/shard-1/chunk-rebalance-2.tar", false},
 		// Under another prefix than the manifest's.
 		{"p", "q/uploads/A/shard-0/chunk-rebalance-12.tar.zst", false},
+		// #1966 r2, N-a: a balance from v0.9 to v0.41 run as
+		// `balance s3://bk/a/b//uploads/U` recorded its keys under "a/b//".
+		{"a/b/", "a/b//uploads/U/shard-1/chunk-rebalance-2.tar", true},
+		{"p", "p//uploads/U1/files/mirror/uploads/x/shard-1/chunk-rebalance-2.tar", false},
+		// N-b: exactly four segments.
+		{"p", "uploads/A/shard-0/chunk-rebalance-1.tar/x", false},
 	} {
 		assert.Equal(t, tc.want, IsRebalanceChunkKey(tc.prefix, "bkt", tc.key), "prefix %q, key %q", tc.prefix, tc.key)
 	}

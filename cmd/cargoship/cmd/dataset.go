@@ -769,7 +769,7 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 // it rewrites, beside it. A writer that can't read its manifests takes one
 // for a compaction when it re-validates its expired cache entry (#1757
 // round 2, expiredListing.throughCompaction).
-const preCompactBackupSuffix = ".pre-compact.bak"
+const preCompactBackupSuffix = manifest.CompactionBackupSuffix
 
 // compactVersion rewrites the upload's manifest as a self-contained (full)
 // manifest — the merged effective view of its chain — so pruning its ancestors

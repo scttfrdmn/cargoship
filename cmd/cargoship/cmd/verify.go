@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
@@ -61,6 +62,35 @@ against it.
 
 For a version written by sync, verify validates each version of the chain, and
 --deep verifies the merged dataset that version restores.
+
+--deep also checks the files a balance of a release from v0.31.0 to v0.51.1
+moved, in each version's manifest as stored (#1940). Such a balance of a
+version prune compacted could store another version's bytes under a file's
+name (#1930), under a digest of the chunk it built, so with no per-file
+checksum the checks above pass it. Each such file is judged first by when it
+was balanced against the compaction, from the backup prune leaves beside the
+version it compacts, its manifest from before: when the backup names the
+file's chunk, the balance came first, while the version was plain, and the
+file is clean. A merged version's balance is judged by that version's backup.
+Then by the mark
+a balance of v0.52.0 or later stores on its chunks, then by its content: its
+per-file checksum, or its copy in the chunk it came from. A file whose bytes
+aren't its own is MISBALANCED, and one at risk that nothing vouches for is
+UNRESOLVED: either fails --deep. Don't prune, delete or balance such a
+version. If the source still holds the files, sync --force stores a full
+version with their own bytes; if the bucket has S3 Versioning, the manifest's
+noncurrent version from before the balance names the original chunks. One
+whose order can't be told (the backup is gone, archived, or can't be read)
+and that nothing vouches for is a warning; an archived backup is named, to
+restore with S3 RestoreObject. An incremental version that names only its
+own chunks costs no request. Else this costs two HEADs, and a GET of each one
+stored, of the backup of each upload such a file's chunk is under: one at
+<prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
+where a prune before v0.52.0 left the backup of a version a release before
+v0.44.0 stored there. It also costs a HEAD of each such chunk the order
+doesn't clear, and a GET of the chunks a file the mark doesn't clear either is
+compared in. Chunks are read where restore reads them; one at a
+<prefix>//uploads/ key is asked for at <prefix>/uploads/ first.
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key
@@ -277,11 +307,15 @@ Exit Codes:
 						// version's data is stored, as the data is read; #1615:
 						// each of the chain's, the one read above all.
 						storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
-						if err := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose); err != nil {
-							if errors.Is(err, manifest.ErrManifestDowngrade) {
-								return errors.Join(ErrSilent, err)
-							}
-
+						derr := runDeepVerify(ctx, storage, storage, m, bucket, prefix, verbose)
+						if errors.Is(derr, manifest.ErrManifestDowngrade) {
+							return errors.Join(ErrSilent, derr)
+						}
+						// #1940: and the files a balance before v0.52.0 moved,
+						// in each version's manifest as stored, whatever the
+						// checks above found.
+						misbalanced := checkRebalancedFiles(ctx, s3Client, chain, bucket, prefix, verbose)
+						if derr != nil || misbalanced {
 							// runDeepVerify prints its own per-file diagnostics, so
 							// report failure by exit code alone. Returning instead of
 							// calling os.Exit lets PersistentPostRun close the CPU
@@ -757,4 +791,86 @@ func validateChainDataset(chain []*manifest.Manifest, merged *manifest.Manifest)
 	}
 	res.Checks["dataset-completeness"] = complete
 	return res
+}
+
+// checkRebalancedFiles runs manifest.CheckRebalancedFiles on each manifest of
+// chain, as stored, read from bucket and prefix, and prints what it found
+// (#1940). It reports whether the check failed: a file holds bytes that
+// aren't its own (MISBALANCED, #1930), a file at risk can't be vouched for
+// (UNRESOLVED), or the check couldn't run. A file whose order can't be told
+// and that nothing vouches for is a warning only.
+func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, chain []*manifest.Manifest,
+	bucket, prefix string, verbose bool) bool {
+	var results []*manifest.RebalanceCheckResult
+	failed := false
+	for _, v := range chain {
+		r, err := manifest.CheckRebalancedFiles(ctx, c, v, bucket, prefix)
+		if err != nil {
+			fmt.Printf("\n❌ The check of the files a balance before v0.52.0 moved in %s couldn't run: %v\n", v.UploadID, err)
+			failed = true
+			continue
+		}
+		results = append(results, r)
+	}
+	moved := 0
+	for _, r := range results {
+		moved += r.Unrecorded
+	}
+	if moved == 0 {
+		return failed
+	}
+	fmt.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
+	var unknown []string
+	for _, r := range results {
+		if r.Unrecorded == 0 {
+			continue
+		}
+		fmt.Printf("   %s: %d cleared by when they were balanced, %d by their chunk's mark, %d by their content\n",
+			r.UploadID, r.ByOrder, r.ByMark, r.ByContent)
+		for _, f := range r.Misbalanced {
+			fmt.Printf("   ✗ %s MISBALANCED: %s (%s%s)\n", f.Path, f.Why, f.Key, originOf(f))
+		}
+		for _, f := range r.Unresolved {
+			fmt.Printf("   ✗ %s UNRESOLVED: %s (%s)\n", f.Path, f.Why, f.Key)
+		}
+		for _, f := range r.OrderUnknown {
+			unknown = append(unknown, f.Path)
+			if verbose {
+				fmt.Printf("   ⚠ %s ORDER UNKNOWN: %s (%s)\n", f.Path, f.Why, f.Key)
+			}
+		}
+		for _, a := range r.ArchivedBackups {
+			fmt.Printf("   ⚠ %s\n", a)
+		}
+		if r.Failed() {
+			failed = true
+		}
+	}
+	if failed {
+		fmt.Printf("❌ Balanced files FAIL: a balance of a release from v0.31.0 to v0.51.1 of a compacted version could " +
+			"store another version's bytes under a file's name (#1930), and these files hold them, or can't be " +
+			"vouched for. Restoring a MISBALANCED file restores those bytes. Don't prune, delete or balance this " +
+			"version, which can remove the chunks that hold their own bytes (#1940). If the source still holds " +
+			"these files, `cargoship sync --force` stores a full version with their own bytes. If the bucket has " +
+			"S3 Versioning, the manifest's noncurrent version from before the balance names the original chunks.\n")
+	} else {
+		fmt.Printf("✅ Balanced files PASS\n")
+	}
+	if len(unknown) > 0 {
+		fmt.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
+			"be told (the compaction's backup is gone, archived, or can't be read), and no per-file checksum "+
+			"or original chunk vouches for them. If the source still holds them, `cargoship sync --force` stores a "+
+			"full version with their own bytes; if the bucket has S3 Versioning, the manifest's noncurrent version "+
+			"from before the balance names the original chunks (#1940).\n",
+			len(unknown), strings.Join(unknown, ", "))
+	}
+	return failed
+}
+
+// originOf names the chunk a moved file was compared with, if any.
+func originOf(f manifest.MovedFile) string {
+	if f.Original == "" {
+		return ""
+	}
+	return "; original " + f.Original
 }
