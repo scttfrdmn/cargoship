@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +67,16 @@ type RestoreStats struct {
 	// as path", path where the file is written under the destination
 	// (SlashedTargets).
 	Slashed []string
+	// CopiesLeftOut is the number of copies a restore didn't write of files
+	// that one version records under two or more spellings of a Windows
+	// source root, as a v0.51.1 dataset prune compacted a chain whose root
+	// changed case, because it wrote another copy of each at its place: a
+	// newer version's, one of the same bytes, or the one --keep-copy names
+	// (#1972).
+	CopiesLeftOut int64
+	// Copies names them, at most maxRecordedErrors, each as "path: left out
+	// for the copy written, and why".
+	Copies []string
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -194,6 +205,10 @@ type SelectiveExtractor struct {
 	// SetConcurrency.
 	concurrency int
 
+	// sawWholeChunks, when set (by a test), is given each BatchRestore call's
+	// wholeChunks once the call's groups are done.
+	sawWholeChunks func(*wholeChunks)
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -223,6 +238,11 @@ type SelectiveExtractor struct {
 	// destination can't tell them apart (#1043). Off, such a restore is
 	// refused (#1433). Set with SetNewestNameWins(true).
 	newestNameWins bool
+
+	// keepCopies are the recorded paths of the copies to write of files one
+	// version records under two spellings of its source root (#1972). Set
+	// with SetKeepCopies.
+	keepCopies []string
 
 	// bucket overrides the bucket objects are fetched from. Empty means use
 	// manifest.Bucket, which is the historical behavior.
@@ -842,22 +862,34 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
 func (se *SelectiveExtractor) ChunkKeysForDVCStage(stage string) []string {
-	entries := se.query.FindFilesByDVCStage(stage)
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
-	}
-	return se.ChunkKeysForPaths(paths)
+	return se.ChunkKeysForPaths(se.DVCStagePaths(stage))
 }
 
 // ChunkKeysForCommit returns the S3 chunk keys for all files in a git commit.
 func (se *SelectiveExtractor) ChunkKeysForCommit(commit string) []string {
-	entries := se.query.FindFilesByCommit(commit)
+	return se.ChunkKeysForPaths(se.CommitPaths(commit))
+}
+
+// DVCStagePaths returns the recorded paths of the files in a DVC stage, the
+// targets BatchRestoreByDVCStage restores, so a restore can check them
+// (CheckKeepCopies) before it requests or writes anything.
+func (se *SelectiveExtractor) DVCStagePaths(stage string) []string {
+	return entryPaths(se.query.FindFilesByDVCStage(stage))
+}
+
+// CommitPaths returns the recorded paths of the files of a git commit, the
+// targets BatchRestoreByCommit restores.
+func (se *SelectiveExtractor) CommitPaths(commit string) []string {
+	return entryPaths(se.query.FindFilesByCommit(commit))
+}
+
+// entryPaths returns the path of each of entries.
+func entryPaths(entries []*FileEntry) []string {
 	paths := make([]string, len(entries))
 	for i, e := range entries {
 		paths[i] = e.Path
 	}
-	return se.ChunkKeysForPaths(paths)
+	return paths
 }
 
 // AllChunkKeys returns the resolved S3 object keys for every chunk in the
@@ -1027,13 +1059,26 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
-	superseded, err := se.checkOutputCollisions(root, destDir, entries)
+	// #1972: of one file under two spellings of the root, one copy is written.
+	superseded, copies, err := se.checkOutputCollisions(root, destDir, entries)
 	if err != nil {
 		return nil, err
 	}
 	if len(superseded) > 0 && !se.newestNameWins {
 		return nil, supersededError(superseded)
 	}
+	var leftOut map[string]bool
+	for _, c := range copies {
+		if leftOut == nil {
+			leftOut = make(map[string]bool, len(copies))
+		}
+		leftOut[c.path] = true
+		stats.CopiesLeftOut++
+		if len(stats.Copies) < maxRecordedErrors {
+			stats.Copies = append(stats.Copies, c.note)
+		}
+	}
+	// A copy left out is at the place of the one written, which is checked.
 	active := entries
 	if len(superseded) > 0 {
 		active = make([]*FileEntry, len(entries))
@@ -1057,6 +1102,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 				stats.SupersededPaths = append(stats.SupersededPaths, fmt.Sprintf("%s (by %s)", entry.Path, superseded[entry.Path]))
 			}
 			continue
+		}
+		if entry != nil && leftOut[entry.Path] {
+			continue // #1972: counted in CopiesLeftOut
 		}
 		if skip[i] {
 			stats.Skipped++
@@ -1107,14 +1155,32 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	sem := make(chan struct{}, se.poolSize())
 	var wg sync.WaitGroup
 	// Frame groups share the pool: each is one ranged GET for its own files.
+	// #1621: in chunk order, so a chunk that a Range-ignoring endpoint
+	// returned whole is held only while its own frames are restored (see
+	// wholeChunks).
+	sort.SliceStable(frameGroups, func(i, j int) bool {
+		a, b := frameGroups[i], frameGroups[j]
+		if a.chunk.S3Key != b.chunk.S3Key {
+			return a.chunk.S3Key < b.chunk.S3Key
+		}
+		return a.frame.CompressedOffset < b.frame.CompressedOffset
+	})
+	shared := newWholeChunks(frameGroups)
 	for _, g := range frameGroups {
 		g := g
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
+			// Deferred calls run last first, so the group lets go of its
+			// chunk (shared.done) before it frees its slot. That keeps the
+			// chunks held to one more than the groups in flight
+			// (wholeChunks). In the other order, a group started in the slot
+			// could hold its chunk while this one's is still held, two more
+			// than the groups in flight.
 			defer func() { <-sem }()
-			se.restoreFrameGroup(ctx, g, root, destDir, stats)
+			defer shared.done(g.chunk.S3Key)
+			se.restoreFrameGroup(ctx, g, shared, root, destDir, stats)
 		}()
 	}
 	for _, grp := range groups {
@@ -1128,6 +1194,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		}()
 	}
 	wg.Wait()
+	if se.sawWholeChunks != nil {
+		se.sawWholeChunks(shared)
+	}
 
 	return stats, nil
 }
@@ -1241,16 +1310,55 @@ func supersededError(superseded map[string]string) error {
 // resolves one path, and the older is returned as superseded, mapped to the
 // name that replaced it. Two such names from one version are two files on the
 // source and still a collision.
-func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string, err error) {
-	fold := caseInsensitive(root)
-	foldNorm := normalizationInsensitive(root)
-	type claim struct {
-		path, out string
-		depth     int
+//
+// #1972: but two paths at one place under two spellings of a Windows root
+// (fileOf), `//SRV/share/x.txt` and `//srv/share/x.txt`, are one file, as
+// a v0.51.1 dataset prune compacted a chain whose root changed case into a
+// version that holds it twice. They restore to one path on every
+// destination, and were refused as two files, with a hint that didn't help.
+// decideCopies writes one copy, or refuses with ErrTwoCopies, and copies are
+// the ones the restore leaves out.
+func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
+	copies []leftOutCopy, err error) {
+	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
+}
+
+// outputCollisions is checkOutputCollisions for a destination that ignores
+// case when fold, and Unicode normalization when foldNorm.
+//
+// #2017 review round 3: each entry was compared with the first to claim its
+// path on the destination. On one that ignores case, a copy of x.txt was
+// compared with X.txt, another file recorded before x.txt's copies, so the
+// copies weren't found. The restore then said a --keep-copy of one named no
+// copy, which wasn't so, counted a collision for each copy, and exited 2:
+// with X.txt recorded last, it exited 1 for the one collision. Each file is
+// now found first, by its path under the destination as the source records
+// it (fileAt), as placesOfCopies finds a file's copies, and the paths are
+// folded only between files. The copies decided are placesOfCopies', so a
+// restore refuses a --keep-copy only as CheckKeepCopies does.
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool) (superseded map[string]string,
+	copies []leftOutCopy, err error) {
+	type file struct {
+		out   string
+		paths []string // its entries' recorded paths, each once: its copies
+		depth int      // the newest chain depth among its entries
 	}
-	owner := make(map[string]claim, len(entries))
+	var files []*file
+	byFile := make(map[fileAt]*file, len(entries))
 	var collisions []string
 	n := 0
+	var byCase, byNorm bool // whether the destination's folding made a pair one path
+	collide := func(a, b, aOut, bOut string) {
+		n++
+		if len(collisions) < maxListedCollisions {
+			rel, _ := filepath.Rel(destDir, bOut)
+			collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", a, b, rel))
+		}
+		// #1993 review round 2: the destination is named only for a pair it
+		// makes one path, not one that a root's case or --flatten does.
+		byCase = byCase || fold && outputKey(aOut, false, foldNorm) != outputKey(bOut, false, foldNorm)
+		byNorm = byNorm || foldNorm && outputKey(aOut, fold, false) != outputKey(bOut, fold, false)
+	}
 	for _, e := range entries {
 		if e == nil {
 			continue
@@ -1259,30 +1367,47 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		if err != nil {
 			continue // fails on its own later, with its own reason
 		}
-		key := outputKey(out, fold, foldNorm)
+		k := fileAt{out, se.fileOf(e.Path)}
+		f := byFile[k]
+		if f == nil {
+			f = &file{out: out, paths: []string{e.Path}, depth: e.chainDepth}
+			byFile[k] = f
+			files = append(files, f)
+			continue
+		}
+		if slices.Contains(f.paths, e.Path) {
+			continue // parts of one split file, or one file named twice
+		}
+		s := slashed(true, e.Path)
+		if i := slices.IndexFunc(f.paths, func(p string) bool { return slashed(true, p) == s }); i >= 0 {
+			collide(f.paths[i], e.Path, out, out) // a separator variant of one path (#1004): two files
+			continue
+		}
+		f.paths = append(f.paths, e.Path) // #1972: a copy under another spelling of the root
+		f.depth = min(f.depth, e.chainDepth)
+	}
+	owner := make(map[string]*file, len(files))
+	for _, f := range files {
+		key := outputKey(f.out, fold, foldNorm)
 		prev, seen := owner[key]
 		switch {
 		case !seen:
-			owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
-		case prev.path == e.Path:
-			// Parts of one split file, or one file named twice.
-		case prev.out != out && prev.depth != e.chainDepth:
+			owner[key] = f
+		case prev.out != f.out && prev.depth != f.depth:
 			// A rename across versions: the newer name wins.
+			older, newer := f, prev
+			if f.depth < prev.depth {
+				older, newer = prev, f
+				owner[key] = f
+			}
 			if superseded == nil {
 				superseded = make(map[string]string)
 			}
-			if e.chainDepth < prev.depth {
-				superseded[prev.path] = e.Path
-				owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
-			} else {
-				superseded[e.Path] = prev.path
+			for _, p := range older.paths {
+				superseded[p] = newer.paths[0]
 			}
 		default:
-			n++
-			if len(collisions) < maxListedCollisions {
-				rel, _ := filepath.Rel(destDir, out)
-				collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", prev.path, e.Path, rel))
-			}
+			collide(prev.paths[0], f.paths[0], prev.out, f.out)
 		}
 	}
 	// A name superseded by one that was itself superseded points at the winner.
@@ -1292,18 +1417,26 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		}
 		superseded[old] = by
 	}
-	if n == 0 {
-		return superseded, nil
+	copies, copiesErr := se.decideCopies(se.placesOfCopies(entries))
+	if n == 0 && copiesErr == nil {
+		return superseded, copies, nil
 	}
-	hint := "restore them to separate directories or without --flatten"
-	if fold {
-		hint += "; the destination filesystem ignores case"
+	var collided error
+	if n > 0 {
+		hint := "restore them to separate directories"
+		if se.flatten {
+			hint += " or without --flatten"
+		}
+		if byCase {
+			hint += "; the destination filesystem ignores case"
+		}
+		if byNorm {
+			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+		}
+		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
+			n, hint, strings.Join(collisions, "; "))
 	}
-	if foldNorm {
-		hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
-	}
-	return nil, fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
-		n, hint, strings.Join(collisions, "; "))
+	return nil, nil, errors.Join(copiesErr, collided)
 }
 
 // outputKey is the form in which checkOutputCollisions compares output paths:
@@ -1731,13 +1864,9 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 // BatchRestoreByDVCStage restores all files tagged with the given DVC pipeline
 // stage name. Returns an error when the stage is not present in the manifest.
 func (se *SelectiveExtractor) BatchRestoreByDVCStage(ctx context.Context, stage, destDir string) (*RestoreStats, error) {
-	entries := se.query.FindFilesByDVCStage(stage)
-	if len(entries) == 0 {
+	paths := se.DVCStagePaths(stage)
+	if len(paths) == 0 {
 		return &RestoreStats{}, fmt.Errorf("no files found for DVC stage %q", stage)
-	}
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
 	}
 	return se.BatchRestore(ctx, paths, destDir)
 }
@@ -1745,13 +1874,9 @@ func (se *SelectiveExtractor) BatchRestoreByDVCStage(ctx context.Context, stage,
 // BatchRestoreByCommit restores all files associated with a git commit SHA.
 // Returns an error when the commit is not recorded in the manifest.
 func (se *SelectiveExtractor) BatchRestoreByCommit(ctx context.Context, commit, destDir string) (*RestoreStats, error) {
-	entries := se.query.FindFilesByCommit(commit)
-	if len(entries) == 0 {
+	paths := se.CommitPaths(commit)
+	if len(paths) == 0 {
 		return &RestoreStats{}, fmt.Errorf("no files found for git commit %q", commit)
-	}
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
 	}
 	return se.BatchRestore(ctx, paths, destDir)
 }
@@ -1954,6 +2079,134 @@ type frameKey struct {
 	offset int64 // the frame's CompressedOffset
 }
 
+// wholeChunks shares a chunk that an endpoint returned whole, in answer to a
+// ranged GET of one of its frames, with the BatchRestore call's other frame
+// groups of that chunk (#1621). An endpoint that ignores Range answers every
+// frame's GET with the whole chunk, and nothing kept it for the chunk's other
+// frames, so a chunk was downloaded once for each frame that held a requested
+// file: egress and time that grew with its frame count.
+//
+// Memory stays bounded by the work in flight (#2008). A chunk is held only
+// while it has frame groups left to restore, and BatchRestore starts the
+// groups in chunk order. Every chunk held then has a group in flight, or is
+// the chunk whose groups are being started, so at most one more chunk is held
+// than there are groups in flight.
+//
+// Until the call has an answer that shows the endpoint honors Range, a
+// group waits for the first answer for its chunk instead of sending its own
+// GET. Once an answer is partial, no group waits. A failed first GET is
+// handed on to one more group, and when that one fails too, none of the
+// chunk's groups waits.
+type wholeChunks struct {
+	mu      sync.Mutex
+	honored bool // an answer in this call was partial: the endpoint honors Range
+	chunks  map[string]*wholeChunk
+	held    int // chunks whose whole object is held
+	peak    int // the most held at once
+}
+
+// wholeChunk is one chunk's frame groups in a BatchRestore call.
+type wholeChunk struct {
+	groups   int           // frame groups of the chunk not yet done
+	answered chan struct{} // closed when the chunk's first GET has answered; nil until it is sent
+	retried  bool          // the chunk's first GET failed and was handed on to another group
+	body     []byte        // the whole object, once an answer returned it
+}
+
+// newWholeChunks counts groups' frame groups by chunk.
+func newWholeChunks(groups []*frameGroup) *wholeChunks {
+	w := &wholeChunks{chunks: make(map[string]*wholeChunk)}
+	for _, g := range groups {
+		c := w.chunks[g.chunk.S3Key]
+		if c == nil {
+			c = &wholeChunk{}
+			w.chunks[g.chunk.S3Key] = c
+		}
+		c.groups++
+	}
+	return w
+}
+
+// frame returns the bytes of the chunk at key that hold a frame: fetch's
+// answer, partial when the endpoint honored the Range, or the whole object
+// another of the chunk's groups was answered with. fetched is false for the
+// latter, which sent no GET.
+func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byte, bool, error)) (body []byte, partial, fetched bool, err error) {
+	w.mu.Lock()
+	c := w.chunks[key]
+	// Wait while another group's GET is the chunk's first and the call
+	// doesn't yet know the endpoint honors Range.
+	for c.body == nil && c.answered != nil && !w.honored {
+		answered := c.answered
+		w.mu.Unlock()
+		select {
+		case <-answered:
+		case <-ctx.Done():
+			return nil, false, false, ctx.Err()
+		}
+		w.mu.Lock()
+		if c.answered == answered && c.body == nil && !w.honored {
+			break // answered, and left nothing to go on: this group sends its own
+		}
+	}
+	if c.body != nil {
+		body = c.body
+		w.mu.Unlock()
+		return body, false, false, nil
+	}
+	first := c.answered == nil
+	if first {
+		c.answered = make(chan struct{})
+	}
+	w.mu.Unlock()
+
+	body, partial, err = fetch()
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil {
+		if partial {
+			w.honored = true
+		} else if c.body == nil && c.groups > 1 {
+			c.body = body
+			w.held++
+			w.peak = max(w.peak, w.held)
+		}
+	}
+	if first {
+		close(c.answered)
+		if err != nil && !c.retried {
+			// The next group to ask sends the chunk's first GET again, and
+			// the rest wait for it, rather than each sending one.
+			//
+			// #2028 review round 2: only once. Handed on each time, the GETs
+			// of a chunk that an endpoint kept failing ran one at a time,
+			// while the chunk's other groups held their pool slots waiting.
+			// When the GET handed on fails too, c.answered stays closed, and
+			// the chunk's groups send their own GETs at once.
+			c.retried = true
+			c.answered = nil
+		}
+	}
+	return body, partial, true, err
+}
+
+// done records that one of the frame groups of the chunk at key is done, and
+// lets go of the chunk after its last.
+func (w *wholeChunks) done(key string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.chunks[key]
+	c.groups--
+	if c.groups > 0 {
+		return
+	}
+	if c.body != nil {
+		w.held--
+	}
+	delete(w.chunks, key)
+}
+
 // frameFor returns the frame of chunk that holds all of entry, for restoring
 // it by fetching and decoding only that frame instead of the whole chunk
 // (#436). It returns nil when the file is not eligible for random access — a
@@ -1987,21 +2240,26 @@ func frameGroupLabel(files []*FileEntry) string {
 
 // restoreFrameGroup restores a frame group's files by fetching and decoding
 // their frame once (#436, #1036), recording each success or failure in stats.
-// Safe to call concurrently across distinct groups.
+// Safe to call concurrently across distinct groups. shared is the call's
+// shared chunks (#1621).
 //
 // It used to run once per file, so N small files sharing a frame fetched and
 // decoded that frame N times: 1500 8 KiB files fetched 10.2 GB for 12 MB.
-func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, root *os.Root, destDir string, stats *RestoreStats) {
+func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, shared *wholeChunks, root *os.Root, destDir string, stats *RestoreStats) {
 	fr, key := g.frame, g.chunk.S3Key
 	all := int64(len(g.files))
 	label := frameGroupLabel(g.files)
 
-	comp, partial, err := se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
+	comp, partial, fetched, err := shared.frame(ctx, key, func() ([]byte, bool, error) {
+		return se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
+	})
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
 	}
-	atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	if fetched {
+		atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	}
 
 	// #1429: a backend that ignores the Range returns the whole object. The
 	// frame is cut out of it, so its checksum is still verified and only it is

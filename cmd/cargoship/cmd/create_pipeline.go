@@ -228,9 +228,13 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	return runCreateUpload(cmd, args, results)
 }
 
+// newDirPipeline is how create upload sets up each directory's pipeline:
+// pipeline.NewPipeline, which a test swaps to fail one (#2038 review round 2).
+var newDirPipeline = pipeline.NewPipeline
+
 // runCreateUpload is create upload, writing each directory's JSON result
 // line, under --progress-format json, to results.
-func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error {
+func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retErr error) {
 	// #1898: the command's context, which each directory's run (below) is
 	// cancelled through. It was context.Background(), with no signal handling.
 	ctx := cmd.Context()
@@ -535,16 +539,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		// another host, or `resume clean` removed it), the final manifest is
 		// looked for here too. The pipeline found it, so a changed directory
 		// was an error that said to run the command again, and every run said
-		// the same. It is a new upload now, as with a state.
-		check := found.local
-		if check == nil {
-			check = &resume.UploadState{UploadID: found.id, Bucket: bucket, Prefix: prefix}
-		}
-		if cerr := refuseCompletedResume(ctx, s3Client, check); cerr != nil {
-			var done *pipeline.CompletedUploadError
-			if !errors.As(cerr, &done) {
-				return cerr
-			}
+		// the same. It is a new upload now, as with a state. findCreateResume
+		// finds it (#2004).
+		if done := found.done; done != nil {
 			store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
 			local := found.local
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
@@ -784,16 +781,29 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// next. A handler for each pipeline run caught one that landed as its
 	// upload completed, and the run uploaded the rest and exited 0; one
 	// between them had none.
-	runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
-	defer stopSignals()
+	runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 	// lastID is the upload of the last directory the run finished, and warned
 	// whether a signal was said to arrive after it (#1977 review round 3).
-	lastID, warned := "", false
+	// running is the upload the run was at, as a warning names it.
+	lastID, warned, running := "", false, "create upload"
+	defer func() {
+		stopSignals()
+		// #2038 review, Low 2: a signal delivered as a directory's upload
+		// failed on its own, after the check below, is caught by this stop.
+		// It was never read, so the failure said nothing of it. It is said,
+		// as upload says it, and the failure is the run's own.
+		if sig := caughtSignal(); sig != nil && !warned && retErr != nil && !errors.As(retErr, new(*InterruptedError)) {
+			warnSignalOnFailure(cmd.ErrOrStderr(), sig, running)
+		}
+	}()
 	for i, sourceDir := range sourceDirs {
+		// #2038 review round 2: the previous directory's upload completed, so
+		// a failure before this one's run names neither.
+		running = "create upload"
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
 		dirConfig.SourceLink = sourceLinks[i]
-		pipe, err := pipeline.NewPipeline(&dirConfig)
+		pipe, err := newDirPipeline(&dirConfig)
 		if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
 			// #1786 review round 4: the upload completed after resumeGuards'
 			// check, as another run of it can complete it. The run is set up
@@ -825,14 +835,16 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if sig := caughtSignal(); sig != nil {
 			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
 		}
+		running = "upload " + dirConfig.UploadID
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
 			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
 		}
 		if sig != nil {
-			// The run had already completed: the upload stands.
-			warnLateSignal(cmd.ErrOrStderr(), sig, dirConfig.UploadID)
+			// The run had already completed, and the upload stands; or it
+			// failed on its own, and that failure is reported (#2038 review).
+			warnRunSignal(cmd.ErrOrStderr(), sig, dirConfig.UploadID, result, err)
 			warned = true
 		}
 		if err != nil {
@@ -842,7 +854,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if !result.Success {
 			// #1740: a check just before the manifest was written refused the
 			// version, as for any resume.
-			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
+			// #2050 review round 1: a cycle's leftovers are recorded as the
+			// upload is below.
+			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
+				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
+					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
+					tags: pipelineConfig.Tags})); refused != nil {
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and
@@ -945,7 +962,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if resumeMode {
 			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 		}
-		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+		// #2043 review M1: with the early deletion of what a resume's sweep
+		// deleted (recordResumeCost).
+		recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
 			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
@@ -954,7 +973,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// records them: the state's, which a resume applies; none for a new
 			// upload, which create upload takes none for.
 			tags: pipelineConfig.Tags,
-		})
+		}, result)
 
 		// Print newline after progress display (if TUI mode was active)
 		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -987,6 +1006,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// #1977 review round 3: and one after the last directory's run, as it
 	// recorded the cost and printed the result, which the check before the
 	// next directory's run never saw. It was taken in silence, exit 0.
+	// #2038: the handler is stopped first, so one that arrives after the
+	// check isn't caught unsaid, and one delivered as it stops is caught.
+	stopSignals()
 	if sig := caughtSignal(); sig != nil && !warned {
 		warnLateSignal(cmd.ErrOrStderr(), sig, lastID)
 	}
@@ -1201,11 +1223,14 @@ func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
 // upload it resumes: its local resume state, nil when none is saved, and its
 // plaintext partial manifest, nil when none is stored (findCreateResume).
 // #1795 review round 2: each is read once. The check of the upload's
-// encryption and the state it resumes with each read both.
+// encryption and the state it resumes with each read both. done is set when
+// the upload already completed, its final manifest stored
+// (refuseCompletedResume); partial is nil then.
 type createResumeFound struct {
 	id      string
 	local   *resume.UploadState
 	partial *manifest.Manifest
+	done    *pipeline.CompletedUploadError
 }
 
 // findCreateResume reads upload id's local resume state and plaintext partial
@@ -1214,6 +1239,13 @@ type createResumeFound struct {
 // (pipeline.ResumeTargetMismatch, #1435); either that can't be read is an
 // error, not "none". The local state is saved at once (keepResumedState),
 // with a failure warned of on warn.
+//
+// #2004: an upload that already completed is found so first, and its partial
+// manifest isn't read. A resume that can't delete its partial manifest, as a
+// ghostship cycle's can't, leaves it beside the final one, which supersedes
+// it. A run from another directory was refused for the partial's source,
+// "resuming it would add this run's files to it", where the same upload with
+// no partial manifest left is settled as completed (settleCompleted).
 func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
 	local, err := localResumeState(id, source, bucket, prefix)
 	if err != nil {
@@ -1223,6 +1255,17 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 		if err := keepResumedState(warn, local); err != nil { // #1924 review rounds 3 and 4
 			return nil, err
 		}
+	}
+	check := local
+	if check == nil {
+		check = &resume.UploadState{UploadID: id, Bucket: bucket, Prefix: prefix}
+	}
+	if err := refuseCompletedResume(ctx, client, check); err != nil {
+		var done *pipeline.CompletedUploadError
+		if !errors.As(err, &done) {
+			return nil, err
+		}
+		return &createResumeFound{id: id, local: local, done: done}, nil
 	}
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {

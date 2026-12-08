@@ -250,7 +250,11 @@ type HandReport struct {
 	// an earlier run wrote, when the entry is closed where that is after At:
 	// its accrual settled, or a close measured it, past At since, or another
 	// change closed it then. Both projects count its data from At to then,
-	// which errs high (#2058 review, M2). Zero otherwise.
+	// which errs high (#2058 review, M2). For a close that finishes one an
+	// earlier run wrote under way (Closing), and not its close, it is when
+	// the entry is closed where its accrual settled, or a close measured it,
+	// past At since: its storage is counted to then, which errs high (round
+	// 3). Zero otherwise.
 	ClosesAt time.Time `json:"closes_at,omitzero"`
 	// ClosedOtherwise is whether, for such a re-attribute, another change
 	// closed the entry, so there is no close to write: a listing's, a
@@ -382,8 +386,11 @@ func validateReattributing(rs []AccrualReattributing) error {
 // shard after. So a re-attribute of the entry, or another close of it, run
 // at once, fails its own PUT of meta.json, or reads this one: either way it
 // is refused while the entry is open, having written nothing. It stays
-// until a later save finds its entry closed (doneClosing), or a settlement
-// does.
+// until a later change by hand finds its entry closed or gone
+// (doneClosing): a settlement keeps it, as the close's own save settles a
+// ledger whose entry it has closed already (round 3). While its entry is
+// open, the same close run again finishes it, whatever became of the entry
+// since.
 type AccrualClosing struct {
 	// Entry is the entry closed, and Project its project.
 	Entry   string `json:"entry"`
@@ -635,10 +642,14 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 	// A re-attribute whose first save was made finishes whatever became of
 	// its entry since: a later month's settlement, or a close, may have taken
 	// it past At, and checking At against it now would refuse the only
-	// command that ends the double count (#2058 review, M2).
-	finishing := rep.Opened || mark >= 0
+	// command that ends the double count (#2058 review, M2). So does a close
+	// whose save wrote it under way, and not its close: every other change
+	// of the entry is refused, naming it (round 3).
+	reFinishing := rep.Opened || mark >= 0
+	closing := req.Op == HandClose && slices.ContainsFunc(out.Closing, func(c AccrualClosing) bool { return c.Entry == x.ID && c.Close == closeID })
+	finishing := reFinishing || closing
 	if !rep.Closed {
-		if why := underWay(out, x.ID, yID, closeID, finishing); why != "" {
+		if why := underWay(out, x.ID, yID, closeID, reFinishing); why != "" {
 			return AccrualLedger{}, HandReport{}, false, refuseHand("%s", why)
 		}
 		// The continuation as the ledger holds it: one settled into its
@@ -713,7 +724,7 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 			if end.After(at) {
 				rep.ClosesAt = end
 			}
-			if req.Op == HandClose && !slices.ContainsFunc(out.Closing, func(c AccrualClosing) bool { return c.Entry == x.ID && c.Close == closeID }) {
+			if req.Op == HandClose && !closing {
 				// Under way, in meta.json, which an S3 store writes before
 				// the entry's shard, until a later save finds it closed
 				// (#2058 review, round 2).
@@ -728,13 +739,18 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 		changed = true
 	}
 	if changed {
-		// A save drops each close under way whose entry was closed before
-		// it: its close was written. Its own stays, as its entry's shard may
-		// be written after meta.json.
+		// A change by hand drops each close under way whose entry was closed,
+		// or gone, before it: its close was written. Its own stays, as its
+		// entry's shard may be written after meta.json; a settle keeps every
+		// one (round 3).
 		out.Closing = doneClosing(l, out.Closing)
 	}
 	if req.Op == HandClose {
-		rep.EarlyDeletion = x.earlyDeletionAt(at)
+		end := at
+		if j := slices.IndexFunc(x.Closes, func(c AccrualClose) bool { return c.ID == closeID }); j >= 0 {
+			end = x.Closes[j].At // past At where it finished (round 3)
+		}
+		rep.EarlyDeletion = x.earlyDeletionAt(end)
 	}
 	if changed {
 		if err := out.Validate(); err != nil {

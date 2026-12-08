@@ -1436,7 +1436,7 @@ Examples:
 			// or 143. It used to run on a context nothing cancelled, so a signal
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
-			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
 			stopSignals()
 			sig := caughtSignal()
@@ -1447,9 +1447,9 @@ Examples:
 				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID}
 			}
 			if sig != nil {
-				// The run had already completed: the upload stands.
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
-					signalName(sig), pipelineConfig.UploadID)
+				// The run had already completed, and the upload stands; or it
+				// failed on its own, and that failure is reported (#2038 review).
+				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
 			}
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the
@@ -1480,7 +1480,15 @@ Examples:
 				// wasn't recorded, and what it stored is removed. #1625 review: or
 				// another upload took the resumed version's number, or that
 				// couldn't be checked.
-				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
+				// #2050 review round 1: a cycle's leftovers are recorded as the
+				// upload is below (recordUploadCost).
+				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
+					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)}
+				if dvcProject != "" {
+					held.tags = uploadTagMap
+				}
+				if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
+					heldRecorder(ctx, cmd.ErrOrStderr(), nil, held)); refused != nil {
 					return refused
 				}
 				// #1622, #1651: the final manifest may be stored. Nothing was
@@ -2839,10 +2847,13 @@ func (n *numberCheck) isManifest(key string) bool {
 // upload took its version number, so the upload can't be completed
 // (abandonResume), or that couldn't be checked, which keeps its local state
 // (#1625 review). It returns nil for any other failure. state is nil for a
-// new upload. Every resume shares it (#1740).
+// new upload. Every resume shares it (#1740). record records what a
+// refused run leaves under its own uploads/<id>/: a resume of a ghostship
+// cycle, which deletes nothing, or one whose delete failed (heldRecorder;
+// nil when no budget records it).
 func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole, state *resume.UploadState) error {
-	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role); refused != nil {
+	role parentRole, state *resume.UploadState, record func([]rootObject) bool) error {
+	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record); refused != nil {
 		return refused
 	}
 	if state == nil {
@@ -2865,8 +2876,15 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // its local state, and can run again. It deleted what every run of the upload
 // had stored. A new upload's run has no earlier runs, and its failure's
 // cleanup has removed what it stored, as for any failed upload.
+//
+// #2050 review round 1: a resume of a ghostship cycle deletes nothing
+// (refusedCycleResume), as the cycle doesn't (refusedCycleVersion), and
+// records what it leaves with record. Round 2: so does any other run whose
+// delete fails, as under a policy without s3:DeleteObject: what it leaves
+// stayed billed and uncounted, though a sync's own refusal counts it
+// (refusedVersion, leftCounted).
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
-	role parentRole) error {
+	role parentRole, record func([]rootObject) bool) error {
 	var changed *parentChangedError
 	for _, err := range errs {
 		if errors.As(err, &changed) {
@@ -2880,9 +2898,13 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if changed.err != nil && role.resumed != "" {
 		return refused
 	}
+	if role.cycle == resume.CycleGhostship {
+		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, refused, record)
+	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %w",
-			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w",
+			refused, bucket, manifest.UploadsPrefix(prefix), uploadID,
+			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
 	}
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.
@@ -3511,22 +3533,12 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
 // records (#1472).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
-	mgr, err := loadCostManager(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
-		return
-	}
-	if err := mgr.RecordCompletedUploadByClass(
-		ctx,
-		result.UploadID,
-		locatedUsage(uploadClassUsage(storageClass, result, bytes), location),
-		region,
-		result.UploadID,
-		projectID,
-		tags,
-	); err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking failed: %v\n", err)
-	}
+	// #2043 review M1: a resume's, with the early deletion of what its sweep
+	// deleted (recordResumeCost). The callers record only with a project or
+	// into an existing budget store, as recordCompletedCost does.
+	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
+		region: region, uploadID: result.UploadID, bytes: bytes, objects: result.StoredObjects(),
+		usage: uploadClassUsage(storageClass, result, bytes), tags: tags, location: location}, result)
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:

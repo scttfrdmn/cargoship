@@ -1190,8 +1190,9 @@ adopts only the data in its own project's classes
 ([moves](#an-upload-moved-outside-cargoship)).
 
 A run doesn't adopt data whose upload has an open entry under a location the
-run doesn't list, since that entry may stand for it. Nor is a copy under
-another location marked `moved` while its entries' bucket is
+run doesn't list, since that entry may stand for it. It says so first, before
+any wait, because only a run that lists that location changes it. Nor is a
+copy under another location marked `moved` while its entries' bucket is
 `bucket_not_found`. That copy is reported untracked and adoptable, which
 errs high until `--bucket-gone` closes the entries in the missing bucket.
 
@@ -1389,7 +1390,25 @@ budget gate would let through. A move waits only for its own data: another
 project's data at the same location, in a class that is that project's, is
 reported as that project's run would book it. An upload that never completes leaves the
 move waiting, its entries counted at their recorded rate, until its data is
-deleted.
+deleted. A move refused for good doesn't wait, whether that data is ready or
+not, and the first run reports that refusal
+([#2053](https://github.com/scttfrdmn/cargoship/issues/2053)). That covers an
+entry of its upload under a location the run doesn't list. It also covers an
+entry of its upload with no location that can't be closed in the move: either
+the upload is stored under more than one location listed, or the entry is
+another project's. And it covers a copy whose data is ready, where the
+upload's entries are in more than one project and which of that data is the
+project's can't be told: a ready copy's classes are final, so another copy
+that isn't ready yet doesn't hold that refusal back. A wait holds back the
+adoption of the upload's other copies, and a refusal doesn't, so a ready
+copy that is the project's is adopted on the first run, as the next
+paragraph says, not on the run after the other copy is ready.
+
+While an entry of its upload is under a location the run doesn't list, no
+run adopts its data anywhere. Every run, with `--adopt` or
+without, reports that first for each copy of it, before the data isn't
+ready or an entry was recorded or closed within `--min-age`. Only a run that
+lists that location changes it.
 
 The data where the upload is now may still be adopted when the move is
 refused for good, not waiting: when it is the project's, by its class, and
@@ -1872,12 +1891,22 @@ mark is dropped when the ledger is next settled, so the entry can be
 changed again.
 
 **Changes by hand are serialized.** A close by hand marks itself under way
-too (`closing`, also in `meta.json`), in its one save, and a later save
-clears the mark once the entry is closed. On an S3 store every change by
-hand so writes `meta.json` first, before the entries' shards, so two run at
-once from different hosts, a close and a re-attribute of one entry, say,
-don't both succeed: the second to save re-reads the ledger and is refused,
-naming the command that finishes the first if it is still under way.
+too (`closing`, also in `meta.json`), in its one save. The mark stays until
+a later change by hand finds the entry closed or gone; a settlement keeps
+it. On an S3 store a change by hand that marks or clears one so writes
+`meta.json` first, before the entries' shards, so two run at once from
+different hosts, a close and a re-attribute of one entry, say, don't both
+succeed: the second to save re-reads the ledger and is refused, naming the
+command that finishes the first if it is still under way.
+
+Where a close's save wrote its mark but not the entry's close (a failed
+write of the entry's shard, say), the entry stays open, and every other
+change of it is refused, naming the command that finishes it: the same
+close, run again. As for a re-attribute, that finishes it whatever became
+of the entry since. Where a later month's settlement, or a reconcile's
+close, took the entry past `--at`, its close is at the latest of them, and
+the command says when (`closes_at`): its storage is counted from `--at` to
+then, which errs high.
 
 It exits 2, changing nothing, when:
 
@@ -1886,7 +1915,9 @@ It exits 2, changing nothing, when:
 - `--at` is missing or malformed, after now (the budget store's time), or
   before the entry was recorded, before a continuation took its data over,
   before where the ledger has settled its accrual into the project's digest,
-  or before a close a reconcile listing made of it;
+  or before a close a reconcile listing made of it (the command that
+  finishes a re-attribute or a close under way is exempt from these last
+  two, as above);
 - `--note` is missing or invalid, or `--to` is missing or the entry's own
   project;
 - the entry is a carried entry, which stands for trimmed records' totals,

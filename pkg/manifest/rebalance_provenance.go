@@ -24,6 +24,9 @@ func IsRebalanceChunkKey(prefix, bucket, key string) bool {
 			return false
 		}
 	}
+	// #1966 r2, N-a: and the slash of a pre-#1012 "p//uploads/" key, as
+	// resolveFullKey drops it.
+	rel = strings.TrimLeft(rel, "/")
 	seg := strings.Split(rel, "/")
 	if len(seg) != 4 || seg[0] != "uploads" || seg[1] == "" {
 		return false

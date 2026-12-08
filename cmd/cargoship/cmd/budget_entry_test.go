@@ -281,3 +281,22 @@ func TestPrintEntry_AFinishedReattributeSaysWhereItsEntryCloses(t *testing.T) {
 		})
 	}
 }
+
+// TestPrintEntry_AFinishedCloseSaysWhereItCloses (#2058 review, round 3):
+// the text of a close that finishes one an earlier run began says when the
+// entry's close is, where that isn't --at, since its storage is counted to
+// then; one at --at says nothing of it.
+func TestPrintEntry_AFinishedCloseSaysWhereItCloses(t *testing.T) {
+	at := time.Date(2027, 2, 9, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
+	rep := cost.HandReport{Op: cost.HandClose, Project: "p", UploadID: "up-x", Location: "s3://b/p", Class: "GLACIER_IR",
+		At: at, Ran: end, Note: "gone", EntryID: "x"}
+	var out bytes.Buffer
+	printEntry(&out, rep)
+	assert.NotContains(t, out.String(), "not --at")
+	rep.ClosesAt = end
+	out.Reset()
+	printEntry(&out, rep)
+	assert.Contains(t, out.String(), "its close is at 2027-03-01T00:00:00Z, not --at")
+	assert.Contains(t, out.String(), "counts its storage from --at to then, which errs high")
+}

@@ -135,6 +135,41 @@ Linux filesystem) to keep both, or pass `--newest-name-wins` to restore the newe
 version's file and leave the older one out. The summary then lists every name
 that was left out.
 
+A version can hold one file twice, under two spellings of a Windows source root
+(`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
+chain whose root changed case
+([#1972](https://github.com/scttfrdmn/cargoship/issues/1972)). Both copies
+restore to `x.txt`. If they hold the same bytes, the restore writes one and
+says on stderr which it left out. A newer version's copy wins over an older
+one's. If one version's copies aren't recorded as the same bytes, nothing it
+records says which is newer, so the restore is refused before anything is
+written, naming each copy with its size and modification time. Pass
+`--keep-copy` with the recorded path of the copy to restore, once for each
+file. The slash form needs no quotes, and every shell passes it as it is:
+
+```bash
+cargoship restore s3://my-bucket/archives/uploads/<id> ./restored --all \
+  --keep-copy c:/data/x.txt
+```
+
+The refusal's example double-quotes a path that holds a space or a character
+such as `&` or `(`, which every shell then passes as it is. For a path that
+holds `$`, a backtick, `!`, `%` or a curly quote (such as `$RECYCLE.BIN`), it
+asks you to quote the path for your shell, since some shell reads each of
+those even in double quotes. In sh, bash, zsh and PowerShell, single quotes do it:
+`--keep-copy 'C:/$RECYCLE.BIN/x.txt'`.
+
+Of copies with the same bytes, `--keep-copy` chooses the copy that is read. A
+`--keep-copy` that names no such copy, or two copies of one file, is a usage
+error (exit 2). The copies are decided before anything is requested: a version
+in Glacier whose copies need a `--keep-copy` is refused before any retrieval is
+requested or a job saved, and `--dry-run` says whether the restore would refuse
+or which copies it would leave out. A restore that waits on Glacier saves
+`--keep-copy` with its job, and `restore jobs download --keep-copy` replaces it.
+`download` and `browse` take the flag as well. `list` and `verify` name each
+such file on stderr and say what a restore does with it, and `list --json`
+reports them as `root_spelling_copies`.
+
 ## Integrity: verified as it restores
 
 Restore verifies content **as it writes**. Each file's SHA-256 is recomputed

@@ -215,10 +215,14 @@ newer version stores replaces the older version's. A deletion that a
 ([#1982](https://github.com/scttfrdmn/cargoship/issues/1982)). A version can
 hold one file under both spellings, as a v0.51.1 `dataset prune` of such a
 chain writes one. If both copies hold the same bytes, a restore writes one of
-them. If they don't, nothing records which copy is newer, so a restore refuses
-rather than guess, naming both, and the next `sync` or `upload --incremental`
-of the source stores the file again. Where the source is gone, restore each
-copy by the path it records (`restore --file`) into a destination of its own.
+them. If they aren't recorded as the same bytes, nothing records which copy is
+newer, so a restore refuses rather than guess, naming both, and the next `sync`
+or `upload --incremental` of the source stores the file again. `list` and
+`verify` name such files on stderr. Where the source is gone, choose the copy
+to restore with `--keep-copy` and its recorded path, which the slash form
+(`--keep-copy c:/data/x.txt`) gives with no quotes in any shell
+([#1972](https://github.com/scttfrdmn/cargoship/issues/1972)), or restore each
+copy by that path (`restore --file`) into a destination of its own.
 The names under the root keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
 Linux root is compared with its case, even on a case-insensitive volume such as
 macOS's default, so spell it as the version records it. When the two spellings

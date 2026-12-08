@@ -172,56 +172,61 @@ func TestPlanReconcile_MovedAtIsBoundedByACloseWhereTheCopyIs(t *testing.T) {
 // close by hand. Before, a close made just before the re-attribute's first
 // write wasn't seen, since a close by hand didn't write meta.json: both were
 // made, and the continuation counted the data on beside the closed entry.
+// It runs on the fake S3, on one whose every response carries S3's Date, as
+// S3's do, so each save settles, and on the Substrate emulator (#2058
+// review, round 3): at 3f07057d, the close's own save's settle dropped its
+// mark, so where saves settle, it wrote no meta.json again.
 func TestS3Manager_AHandCloseAndAReattributeSerialize(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now().UTC().Truncate(time.Second).AddDate(0, 0, -1)
-	for _, inside := range []HandOp{HandClose, HandReattribute} {
-		for n := 1; n <= 5; n++ {
-			t.Run(fmt.Sprintf("the %s before write %d of the other", inside, n), func(t *testing.T) {
-				isolateBudgetStore(t)
-				f := newFakeS3()
-				x := girEntry()
-				x.Start, x.AccrueFrom = at.AddDate(0, 0, -3), at.AddDate(0, 0, -3)
-				seedAccrual(t, newTestS3Store(f), x)
-				cl, re := handReq(HandClose), handReq(HandReattribute)
-				cl.At, re.At = at, at
-				inner, outer := cl, re
-				if inside == HandReattribute {
-					inner, outer = re, cl
-				}
-				var innerErr error
-				ran := false
-				hook := &putHook{s3API: f, n: n, before: func() {
-					ran = true
-					_, innerErr = testManager(t, newTestS3Store(f), nil).ChangeEntry(ctx, inner, true)
-				}}
-				_, outerErr := testManager(t, newS3Store(ctx, hook, "test-bucket", ".cargoship/", nil), nil).ChangeEntry(ctx, outer, true)
-				if !ran {
-					_, innerErr = testManager(t, newTestS3Store(f), nil).ChangeEntry(ctx, inner, true)
-				}
-				errs := map[HandOp]error{inner.Op: innerErr, outer.Op: outerErr}
-
-				r, err := newTestS3Store(f).accrualStore().loadAccrual()
-				require.NoError(t, err, "the ledger reads")
-				var open []AccrualEntry
-				for _, e := range r.ledger.Entries {
-					if _, _, ok := e.openSize(); ok && e.Origin == AccrualByHand && e.Hand.Entry == "x" {
-						open = append(open, e)
+	for store, mk := range serializeStores() {
+		for _, inside := range []HandOp{HandClose, HandReattribute} {
+			for n := 1; n <= 5; n++ {
+				t.Run(fmt.Sprintf("%s: the %s before write %d of the other", store, inside, n), func(t *testing.T) {
+					f := mk(t)
+					x := girEntry()
+					x.Start, x.AccrueFrom = at.AddDate(0, 0, -3), at.AddDate(0, 0, -3)
+					seedAccrual(t, f.store(f.api), x)
+					cl, re := handReq(HandClose), handReq(HandReattribute)
+					cl.At, re.At = at, at
+					inner, outer := cl, re
+					if inside == HandReattribute {
+						inner, outer = re, cl
 					}
-				}
-				xs := entryByID(t, r.ledger, "x")
-				require.Len(t, xs.Closes, 1, "closed once")
-				won, lost := HandClose, HandReattribute
-				if xs.Closes[0].transfers() {
-					won, lost = HandReattribute, HandClose
-					assert.Len(t, open, 1, "the re-attribute's continuation")
-				} else {
-					assert.Empty(t, open, "no continuation counts the data beside the close by hand")
-				}
-				assert.NoError(t, errs[won], "the %s is made", won)
-				assert.True(t, errors.Is(errs[lost], ErrHandChange), "the %s is refused: %v", lost, errs[lost])
-				assert.Empty(t, r.ledger.Reattributing, "no re-attribute is left under way")
-			})
+					var innerErr error
+					ran := false
+					hook := &putHook{s3API: f.api, n: n, before: func() {
+						ran = true
+						_, innerErr = testManager(t, f.store(f.api), nil).ChangeEntry(ctx, inner, true)
+					}}
+					_, outerErr := testManager(t, f.store(hook), nil).ChangeEntry(ctx, outer, true)
+					if !ran {
+						_, innerErr = testManager(t, f.store(f.api), nil).ChangeEntry(ctx, inner, true)
+					}
+					errs := map[HandOp]error{inner.Op: innerErr, outer.Op: outerErr}
+
+					r, err := f.store(f.api).accrualStore().loadAccrual()
+					require.NoError(t, err, "the ledger reads")
+					var open []AccrualEntry
+					for _, e := range r.ledger.Entries {
+						if _, _, ok := e.openSize(); ok && e.Origin == AccrualByHand && e.Hand.Entry == "x" {
+							open = append(open, e)
+						}
+					}
+					xs := entryByID(t, r.ledger, "x")
+					require.Len(t, xs.Closes, 1, "closed once")
+					won, lost := HandClose, HandReattribute
+					if xs.Closes[0].transfers() {
+						won, lost = HandReattribute, HandClose
+						assert.Len(t, open, 1, "the re-attribute's continuation")
+					} else {
+						assert.Empty(t, open, "no continuation counts the data beside the close by hand")
+					}
+					assert.NoError(t, errs[won], "the %s is made", won)
+					assert.True(t, errors.Is(errs[lost], ErrHandChange), "the %s is refused: %v", lost, errs[lost])
+					assert.Empty(t, r.ledger.Reattributing, "no re-attribute is left under way")
+				})
+			}
 		}
 	}
 }
@@ -310,8 +315,10 @@ func TestAccrualLedger_ValidatesClosing(t *testing.T) {
 }
 
 // TestAccrualLedger_KeepsClosing (4): a clone holds the ledger's closes
-// under way and shares none of them; a settle keeps each whose entry is
-// open, and drops one whose entry is closed or gone.
+// under way and shares none of them; a settle keeps each, whether its entry
+// is open, closed or gone (#2058 review, round 3): a close's own save
+// settles a ledger whose entry is closed already, and must keep its mark
+// to write meta.json. A later change by hand drops it (doneClosing).
 func TestAccrualLedger_KeepsClosing(t *testing.T) {
 	l := AccrualLedger{Entries: []AccrualEntry{girEntry()}, Closing: testClosing()}
 	c := l.clone()
@@ -327,10 +334,10 @@ func TestAccrualLedger_KeepsClosing(t *testing.T) {
 	closed.Entries[0] = goneAt(closed.Entries[0], handTime.AddDate(0, 0, 1))
 	settled, err = closed.Settle(day(2027, 2, 1), handRan)
 	require.NoError(t, err)
-	assert.Empty(t, settled.Closing, "its entry is closed")
+	assert.Equal(t, testClosing(), settled.Closing, "its entry is closed")
 	settled, err = AccrualLedger{Closing: testClosing()}.Settle(day(2027, 2, 1), handRan)
 	require.NoError(t, err)
-	assert.Empty(t, settled.Closing, "its entry is gone")
+	assert.Equal(t, testClosing(), settled.Closing, "its entry is gone")
 }
 
 // TestAccrualStores_KeepClosing (4): a local store's ledger file holds the

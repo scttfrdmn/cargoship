@@ -103,7 +103,7 @@ func TestCheckOutputCollisions_SplitPartsAndLimits(t *testing.T) {
 		{Path: "big.bin", PartIndex: 1, TotalParts: 2},
 		nil, // unresolved target
 	}
-	superseded, err := se.checkOutputCollisions(root, dest, parts)
+	superseded, _, err := se.checkOutputCollisions(root, dest, parts)
 	assert.NoError(t, err, "parts of one file share a path legitimately")
 	assert.Empty(t, superseded)
 
@@ -111,7 +111,7 @@ func TestCheckOutputCollisions_SplitPartsAndLimits(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		many = append(many, &FileEntry{Path: filepath.Join("d", string(rune('a'+i)), "same.txt")})
 	}
-	_, err = se.checkOutputCollisions(root, dest, many)
+	_, _, err = se.checkOutputCollisions(root, dest, many)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "14 output path collision(s)")
 	assert.Equal(t, maxListedCollisions, strings.Count(err.Error(), "both restore to"), "the list is capped")

@@ -247,6 +247,10 @@ func printEntry(w io.Writer, rep cost.HandReport) {
 				rep.ClosesAt.UTC().Format(time.RFC3339))
 		}
 	} else {
+		if !rep.ClosesAt.IsZero() {
+			p("  its close is at %s, not --at: this close was under way, and its accrual was settled, or a close measured it, to then since, "+
+				"which counts its storage from --at to then, which errs high\n", rep.ClosesAt.UTC().Format(time.RFC3339))
+		}
 		p("  its storage counted to then, and the rest of its minimum booked then as early deletion: %s list / %s net\n",
 			dollars(rep.EarlyDeletion.ListCost), dollars(rep.EarlyDeletion.NetCost))
 	}

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -36,11 +37,18 @@ func TestInterruptedError_ExitCode(t *testing.T) {
 // TestInterruptedRun: a signal makes the run an interruption only if the run
 // did not complete. One that arrived after the final manifest was written used
 // to report "interrupted … run with --resume" and exit 130, and the next
-// --resume then found a completed upload.
+// --resume then found a completed upload. #2038 review, Low 1: and only if the
+// run stopped for it. One that failed on its own as the signal arrived was an
+// interruption too, so it exited 130 and said to --resume what its cleanup
+// may have removed.
 func TestInterruptedRun(t *testing.T) {
 	ok := &pipeline.Result{Success: true}
 	failed := &pipeline.Result{Success: false}
-	interrupted := &pipeline.Result{Success: false, Interrupted: true}
+	interrupted := &pipeline.Result{Success: false, Interrupted: true,
+		Errors: []error{fmt.Errorf("upload interrupted: %w", context.Canceled)}}
+	unconfirmed := &pipeline.Result{Success: false, Interrupted: true,
+		Errors: []error{&pipeline.ManifestUnconfirmedError{WriteErr: errors.New("timeout"), ReadErr: errors.New("timeout")}}}
+	canceled := fmt.Errorf("failed to start stages: %w", context.Canceled)
 	for _, tc := range []struct {
 		name   string
 		sig    os.Signal
@@ -51,11 +59,16 @@ func TestInterruptedRun(t *testing.T) {
 		{"signal after a completed run", syscall.SIGINT, ok, nil, false},
 		{"SIGTERM after a completed run", syscall.SIGTERM, ok, nil, false},
 		{"signal, run interrupted", syscall.SIGINT, interrupted, nil, true},
-		{"signal, run failed", syscall.SIGTERM, failed, nil, true},
-		{"signal, run returned an error", syscall.SIGINT, failed, errors.New("context canceled"), true},
-		{"signal, no result", syscall.SIGINT, nil, errors.New("failed to start stages"), true},
+		{"signal, run interrupted, with an error", syscall.SIGINT, interrupted, errors.New("scan failed"), true},
+		{"signal, run failed on its own", syscall.SIGTERM, failed, nil, false},
+		{"signal, run failed on its own with an error", syscall.SIGINT, failed, errors.New("scan failed"), false},
+		{"signal, the manifest unconfirmed on its own", syscall.SIGINT, unconfirmed, nil, false},
+		{"signal, no result, cancelled", syscall.SIGINT, nil, canceled, true},
+		{"signal, no result, failed on its own", syscall.SIGINT, nil, errors.New("failed to start stages"), false},
 		{"no signal, completed", nil, ok, nil, false},
 		{"no signal, failed", nil, failed, nil, false},
+		{"no signal, interrupted", nil, interrupted, nil, false},
+		{"no signal, cancelled", nil, nil, canceled, false},
 		{"no signal, error", nil, nil, errors.New("boom"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
