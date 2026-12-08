@@ -360,8 +360,14 @@ type Pipeline struct {
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
 	// #1440: stored chunks a resume uploaded again, left out of the final
-	// manifest and deleted once it is stored. Set and read on Run's goroutine.
+	// manifest and deleted once it is stored. #1959: and those holding only
+	// files the source no longer has, and the direct files' entries it left
+	// out (replacedFiles), whose objects are deleted too. undeleted is what
+	// of them couldn't be deleted (Result.Undeleted). Set and read on Run's
+	// goroutine.
 	replacedChunks []manifest.ChunkEntry
+	replacedFiles  []manifest.FileEntry
+	undeleted      map[types.StorageClass]ClassTotal
 
 	// #1497: the classes of the objects a resume skips, listed once.
 	resumed resumedClasses
@@ -668,17 +674,25 @@ type Result struct {
 	// direct objects, land in different classes, and the budget ledger records
 	// each class at its own rate. Empty when no S3 uploader stored anything.
 	StoredByClass map[types.StorageClass]ClassTotal
+	// Undeleted is what a resume left out of its final manifest and couldn't
+	// delete (#1959): stored chunks whose files it stored again, or which
+	// hold only files the source no longer has, and the objects of direct
+	// files the source no longer has. No manifest lists them and they stay
+	// billed, so the budget ledger counts them: StoredObjects and
+	// StoredByClass include them, and a resume's recorded bytes add Bytes.
+	Undeleted ClassTotal
 }
 
 // StoredObjects returns how many data objects the upload stored: one per file
 // in direct mode, one per chunk otherwise, counting the chunks a resume found
-// already stored. The budget recorder prices each one (#1294): S3 bills every
-// object at least its class's minimum size, and each is a PUT.
+// already stored, and those it couldn't delete (Undeleted, #1959). The budget
+// recorder prices each one (#1294): S3 bills every object at least its
+// class's minimum size, and each is a PUT.
 func (r *Result) StoredObjects() int64 {
 	if r.DirectUpload {
-		return r.TotalFiles
+		return r.TotalFiles + r.Undeleted.Objects
 	}
-	return int64(r.TotalChunks)
+	return int64(r.TotalChunks) + r.Undeleted.Objects
 }
 
 // ScannerConfig configures the scanner stage

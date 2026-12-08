@@ -220,7 +220,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// is recorded whole, as upload would have. #1607: per class, as upload
 			// records it (#1497): the state restores --auto-tier, and result counts
 			// the chunks the interrupted runs stored too. And with its --tag values.
-			bytes := resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes))
+			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
@@ -1368,6 +1368,18 @@ func resumedUploadBytes(m *manifest.Manifest, fallback int64) int64 {
 		}
 	}
 	return stored
+}
+
+// resumeRecordedBytes is resumedUploadBytes for a resume whose run returned
+// result, with the bytes of what it left out of its manifest and couldn't
+// delete (Result.Undeleted, #1959): those objects stay billed, so the budget
+// errs high rather than low.
+func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback int64) int64 {
+	n := resumedUploadBytes(m, fallback)
+	if result != nil {
+		n += result.Undeleted.Bytes
+	}
+	return n
 }
 
 // makeProgressBar creates a text-based progress bar

@@ -1501,7 +1501,7 @@ Examples:
 			// #1438: a resume records the whole upload, not only what it sent.
 			uploadedBytes := result.TotalBytes
 			if resumeUploadID != "" {
-				uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+				uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 			}
 			location := cost.UploadLocation(bucket, prefix)
 			if dvcProject != "" {

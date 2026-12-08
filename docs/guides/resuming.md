@@ -52,6 +52,31 @@ Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
 
+A resume that completes stores what an uninterrupted run of the source as it is
+then would store. A stored chunk whose files changed is uploaded again. Since
+v0.52.0 a file deleted from the source before the resume is left out of the
+version, though the interrupted run stored it
+([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)):
+
+- The chunk that held it isn't skipped, so its other files are uploaded again
+  in new chunks. Once the final manifest is stored, the old chunk is deleted;
+  in direct mode, the file's own object is. Before v0.52.0 the version listed
+  the deleted file and kept the chunk, so its other files were stored, and
+  billed, twice.
+- A version built on another (`upload --incremental`, or a sync resumed with
+  `cargoship resume`) leaves it out too. If the sync tracks deletes
+  (`--track-deletes`), the version records the file deleted, as a sync of the
+  source would, so the dataset no longer has it. Otherwise the dataset keeps
+  the copy of the version it builds on, as after an incremental run, which
+  records no deletions. Before v0.52.0 the dataset had the deleted copy.
+- An object the resume can't delete stays billed, and no manifest lists it.
+  The resume names it on stderr,
+  `⚠️  Could not delete s3://<bucket>/<key>, …: … it stays billed until you
+  delete it; the budget counts it`, and the budget records it with the
+  upload, so the record errs high, not low. Delete it with
+  `aws s3 rm s3://<bucket>/<key>`. Before v0.52.0 the line was on stdout, and
+  the budget didn't count the object.
+
 ## Re-run the same command
 
 Run the **same** `cargoship upload` command again (same source, same destination).

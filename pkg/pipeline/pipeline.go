@@ -1270,6 +1270,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.storedManifest = sent
 			p.manifestMu.Unlock()
 		}
+		p.addUndeleted(result) // #1959
 	}
 
 	return result
@@ -1323,10 +1324,21 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 	// Finalize the manifest
 	p.manifestMu.Lock()
 	manifestData := builder.Finalize()
+	// #1959: a file the interrupted run stored that this resume's scan didn't
+	// find is one the source no longer has. A resume that succeeds stores
+	// what an uninterrupted run of the source would: the version leaves the
+	// file out, or records it deleted for a sync that tracks deletes.
+	var dropped []manifest.FileEntry
+	if p.resumeIdx != nil {
+		manifestData, dropped = manifestData.WithoutEntries(builder.Unscanned())
+		manifestData = manifestData.WithTombstones(dropped)
+	}
 	// #1440: a stored chunk this resume uploaded again holds no file the
 	// manifest restores. The builder keeps it, so a partial manifest saved if
-	// this write fails still records it for the next resume.
+	// this write fails still records it for the next resume. #1959: nor does
+	// one whose files the source no longer has, or a direct file's object.
 	manifestData, p.replacedChunks = manifestData.WithoutUnboundChunks(p.resumeIdx.storedChunkKeys())
+	p.replacedFiles = p.replacedDirectFiles(manifestData, dropped)
 	p.finalManifest = manifestData // expose via GetManifest()
 	p.manifestMu.Unlock()
 
@@ -1386,7 +1398,7 @@ func (p *Pipeline) finishManifestWrite(ctx context.Context) {
 	defer cancel()
 	p.deletePartialManifest(cctx)
 	p.deleteLocalState()
-	p.deleteReplacedChunks(cctx)
+	p.deleteReplaced(cctx)
 }
 
 // storedChunkKeys returns the keys of the chunks the interrupted upload had
@@ -1402,28 +1414,41 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 	return keys
 }
 
-// deleteReplacedChunks deletes the objects of the stored chunks this resume
-// uploaded again and left out of the final manifest (#1440). It runs once the
-// final manifest is stored, when nothing can still point at them: before
-// that, a partial manifest saved earlier in the run still did. Each object it
-// can't delete is reported, since no manifest lists it and it stays billed.
-func (p *Pipeline) deleteReplacedChunks(ctx context.Context) {
-	if len(p.replacedChunks) == 0 || !p.config.UseRealS3 {
+// deleteReplaced deletes the stored objects this resume left out of the final
+// manifest: the chunks whose files it uploaded again (#1440), or which hold
+// only files the source no longer has, and the objects of such direct files
+// (#1959). It runs once the final manifest is stored, when nothing can still
+// point at them: before that, a partial manifest saved earlier in the run
+// still did. Each object it can't delete is said on stderr, since no manifest
+// lists it and it stays billed, and counted in the run's result (Undeleted),
+// so the budget ledger records it. #1959: it was said on stdout, and not
+// counted.
+func (p *Pipeline) deleteReplaced(ctx context.Context) {
+	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
 		return
 	}
 	client, ok := p.config.S3Client.(*s3.Client)
 	if !ok || client == nil {
 		return
 	}
-	objects := make([]types.ObjectIdentifier, 0, len(p.replacedChunks))
-	for _, c := range p.replacedChunks {
-		objects = append(objects, types.ObjectIdentifier{Key: aws.String(objectKeyFor(p.config.S3Prefix, c.S3Key))})
+	left := p.replacedObjects()
+	objects := make([]types.ObjectIdentifier, 0, len(left))
+	for _, o := range left {
+		objects = append(objects, types.ObjectIdentifier{Key: aws.String(o.key)})
 	}
 	failed := 0
 	warn := func(key, why string) {
 		failed++
-		fmt.Printf("⚠️  Could not delete s3://%s/%s, a chunk this resume uploaded again: %s. No manifest lists it, "+
-			"and it stays billed until you delete it\n", p.config.S3Bucket, key, why)
+		o, ok := left[key]
+		what := "a stored object this resume left out of the manifest"
+		if ok {
+			what = o.what
+		}
+		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it stays billed "+
+			"until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
+		if ok {
+			p.noteUndeleted(ctx, o)
+		}
 	}
 	for i := 0; i < len(objects); i += 1000 {
 		batch := objects[i:min(i+1000, len(objects))]
@@ -1442,7 +1467,8 @@ func (p *Pipeline) deleteReplacedChunks(ctx context.Context) {
 		}
 	}
 	if deleted := len(objects) - failed; deleted > 0 {
-		p.infof("🧹 Deleted %d stored chunks this resume uploaded again\n", deleted)
+		p.infof("🧹 Deleted %d stored %s this resume left out of the manifest\n", deleted,
+			plural(deleted, "object", "objects"))
 	}
 }
 

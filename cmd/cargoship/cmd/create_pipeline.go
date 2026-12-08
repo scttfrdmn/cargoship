@@ -874,7 +874,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		// upload in --storage-class's class.
 		uploadedBytes := result.TotalBytes
 		if resumeMode {
-			uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 		}
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
