@@ -447,8 +447,8 @@ func TestBuilder_SetFileContentHashes(t *testing.T) {
 
 	b.SetFileContentHashes(1, nil) // nothing captured: no-op
 	b.SetFileContentHashes(1, map[string]string{"/src/a": "aa", "/src/b": "bb", "/src/big": "xx"})
-	b.SetFileContentHash("/src/d", "dd")
-	b.SetFileContentHash("/src/missing", "zz") // no entry: no-op
+	b.RecordDirect("/src/d", DirectFileRecord{ContentHash: "dd"})
+	b.RecordDirect("/src/missing", DirectFileRecord{ContentHash: "zz"}) // no entry: no-op
 
 	got := map[string]string{}
 	for _, f := range b.Build().Files {

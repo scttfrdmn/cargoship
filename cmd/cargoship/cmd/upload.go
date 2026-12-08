@@ -1035,10 +1035,28 @@ Examples:
 					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
 				}
-				// #1623 review; #1889: after the counts and notes, as a run with
-				// no changes prints them.
+				// #1959 review round 2: with none of the files the interrupted
+				// run was storing in the source either, which is what a volume
+				// that isn't mounted looks like, the resume is refused and keeps
+				// its state, as `cargoship resume` refuses it (replanResume).
+				// It removed the state, saying nothing had changed.
+				// Round 3: with them there, as the version it builds on has them,
+				// there is nothing to upload, and storing them would only copy
+				// that version's.
 				if noChanges && resumeUploadID != "" {
-					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
+					var planned, present int
+					if resumed != nil && resumed.Settings != nil {
+						before := resumed.Settings.IncludeOnlyFiles
+						planned, present = len(before), len(keptPlanned(nil, before, absPath))
+					}
+					if planned > 0 && present == 0 {
+						return &nothingLeftError{uploadID: resumeUploadID, prevUploadID: prevUploadID, root: absPath,
+							planned: planned, upload: uploadURL(bucket, prefix, resumeUploadID),
+							again: incrementalWay{resumed: resumeUploadID}.again(resumeUploadID)}
+					}
+					// #1623 review; #1889: after the counts and notes, as a run
+					// with no changes prints them.
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID, planned-present)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
@@ -1501,7 +1519,7 @@ Examples:
 			// #1438: a resume records the whole upload, not only what it sent.
 			uploadedBytes := result.TotalBytes
 			if resumeUploadID != "" {
-				uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+				uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 			}
 			location := cost.UploadLocation(bucket, prefix)
 			if dvcProject != "" {
@@ -2277,45 +2295,53 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 
 // oneDirectoryNote says, of a version's recorded root and the root given,
 // when they are spelled the same but for case and name one directory on this
-// machine, that they do, and why a restore still counts two roots; "" when
-// they aren't (#1943). macOS's default volume compares names without case, so
-// `upload --incremental` of /Users/a/data on a version of /Users/a/Data was
-// refused as a version of one directory built on a version of another. A
-// POSIX root is compared with its case (rootOf.same), since a reader can't
-// tell the writer's volume from its manifest.
-//
-// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
-// compares them, so a recorded trailing slash still gets the note (N3). And
-// two that name one directory by a link, as a recorded Data renamed to data
-// with a link Data -> data left behind on a volume that compares names with
-// case, get none (L2): it said the volume compares names without case, and
-// its advice to give Data resolved back to data (ResolveSourceRoot). Nor do
-// two that differ by more than case, as the two Unicode forms of an accented
-// name, which macOS's default volume takes for one too.
+// machine (oneDirectoryButCase), that they do, and why a restore still counts
+// two roots; "" when they aren't (#1943). macOS's default volume compares
+// names without case, so `upload --incremental` of /Users/a/data on a version
+// of /Users/a/Data was refused as a version of one directory built on a
+// version of another. A POSIX root is compared with its case (rootOf.same),
+// since a reader can't tell the writer's volume from its manifest.
 func oneDirectoryNote(recorded, given string) string {
-	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
-	if recorded == given || !strings.EqualFold(recorded, given) {
-		return ""
-	}
-	ra, err := filepath.EvalSymlinks(recorded)
-	if err != nil {
-		return ""
-	}
-	rb, err := filepath.EvalSymlinks(given)
-	if err != nil || ra == rb {
-		return ""
-	}
-	a, err := os.Stat(ra)
-	if err != nil {
-		return ""
-	}
-	b, err := os.Stat(rb)
-	if err != nil || !os.SameFile(a, b) {
+	if !oneDirectoryButCase(recorded, given) {
 		return ""
 	}
 	return " On this machine the two are one directory, on a volume that compares names without case, as macOS's " +
 		"default does (#1943). But a version records its root with its case, and a restore compares the roots of a " +
 		"chain as recorded, so it would refuse this chain without --allow-mixed-roots."
+}
+
+// oneDirectoryButCase reports whether recorded, a root a version or a
+// manifest cache entry records, and given, the root given, are spelled the
+// same but for case and name one directory on this machine, as on a volume
+// that compares names without case (#1943, #1973).
+//
+// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
+// compares them, so a recorded trailing slash still counts (N3). And two
+// that name one directory by a link, as a recorded Data renamed to data with
+// a link Data -> data left behind on a volume that compares names with case,
+// don't (L2): the volume doesn't compare names without case, and advice to
+// give Data resolved back to data (ResolveSourceRoot). Nor do two that
+// differ by more than case, as the two Unicode forms of an accented name,
+// which macOS's default volume takes for one too.
+func oneDirectoryButCase(recorded, given string) bool {
+	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
+	if recorded == given || !strings.EqualFold(recorded, given) {
+		return false
+	}
+	ra, err := filepath.EvalSymlinks(recorded)
+	if err != nil {
+		return false
+	}
+	rb, err := filepath.EvalSymlinks(given)
+	if err != nil || ra == rb {
+		return false
+	}
+	a, err := os.Stat(ra)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(rb)
+	return err == nil && os.SameFile(a, b)
 }
 
 // loadPrevManifest reads --prev-manifest's file. One that records no upload
@@ -3001,7 +3027,9 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 // now. In the snapshot, the check at the write took it for the manifest
 // judged and refused nothing; out of it, that check sees it (compare). One
 // the first listing held, as an encrypted manifest beside the plaintext one
-// a plaintext-first read judged, stays.
+// a plaintext-first read judged, stays. One first didn't hold was stored
+// since, though a listing that gives no ETags lists it with the "" a
+// missing key reads as (#2014 review L1); a nil first held none.
 func dropStoredSinceTheRead(now, first map[string]string, order []string, read string) {
 	if !slices.Contains(order, read) {
 		return
@@ -3010,7 +3038,8 @@ func dropStoredSinceTheRead(now, first map[string]string, order []string, read s
 		if k == read {
 			return
 		}
-		if etag, ok := now[k]; ok && first[k] != etag {
+		etag, ok := now[k]
+		if was, held := first[k]; ok && (!held || was != etag) {
 			delete(now, k)
 		}
 	}
@@ -3814,12 +3843,19 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 // it again. Its state is removed; its objects are named for `cargoship
 // delete`, which refuses an upload that stored something too recently to be
 // told from a running one, so the message says how long to wait (#1628
-// review).
-func nothingToResume(bucket, prefix, uploadID, prevUploadID string) error {
+// review). gone is how many of the files it was uploading the source no
+// longer has (#1959 review round 3): an incremental upload records no
+// deletion, so they are no change either, and the message says so. With
+// none of them there the resume is refused instead (nothingLeftError).
+func nothingToResume(bucket, prefix, uploadID, prevUploadID string, gone int) error {
 	root := fmt.Sprintf("s3://%s/%s%s", bucket, manifest.UploadsPrefix(prefix), uploadID)
+	as := "the files it was uploading are as they were"
+	if gone > 0 {
+		as = fmt.Sprintf("the files it was uploading that the source still has are as they were, and an incremental "+
+			"upload records no deletion of the %d %s the source no longer has", gone, plural(gone, "file", "files"))
+	}
 	what := fmt.Sprintf("upload %s, the upload this run resumes, has nothing left to upload: nothing has changed since "+
-		"upload %s, the version it builds on, so the files it was uploading are as they were. It isn't recorded as a "+
-		"version", uploadID, prevUploadID)
+		"upload %s, the version it builds on, so %s. It isn't recorded as a version", uploadID, prevUploadID, as)
 	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
 		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
 		"be running", root, int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))

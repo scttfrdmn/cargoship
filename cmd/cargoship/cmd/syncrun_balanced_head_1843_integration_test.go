@@ -24,53 +24,31 @@ import (
 // and the entry doesn't name. It was taken for one of the head's own chunks,
 // so the head was found balanced; as for the parent, it is lost data. The
 // objects are stored by hand, as in
-// TestRewrittenOrLost_AVersionsOwnChunkTheEntryDoesntNameIsNoLoss.
+// TestRewrittenOrLost_AVersionsOwnChunkTheEntryDoesntNameIsNoLoss. A head
+// whose manifest was replaced beside every chunk the entry names was judged
+// so too (balancedReplacements), until #1859 took any such manifest for
+// replaced.
 func TestRewrittenOrLost_TheHeadHasNoUnnamedOwnChunk(t *testing.T) {
 	const head = "20261207-00000000000000c3"
 	prefix := "writers/w1"
 	root := prefix + "/uploads/" + head + "/"
-	for _, c := range []struct {
-		name string
-		// stored says whether chunk-0, which the entry names, is still
-		// stored: a balance that moves files out of a chunk it keeps leaves
-		// it, so only the head's manifest says it was rewritten
-		// (balancedReplacements).
-		stored bool
-	}{
-		{"its data objects are gone (rewrittenOrLost)", false},
-		{"its manifest was replaced (balancedReplacements)", true},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newUploadEmulator(t)
-			ctx := context.Background()
-			keys := []string{manifest.ManifestFileNameGZ, "shard-1/chunk-rebalance-5.tar.zst", "shard-0/chunk-3.tar.zst"}
-			if c.stored {
-				keys = append(keys, "shard-0/chunk-0.tar.zst")
-			}
-			for _, k := range keys {
-				_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(root + k),
-					Body: strings.NewReader("x")})
-				require.NoError(t, err)
-			}
-			entry := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: head, Bucket: e.bucket, Prefix: prefix,
-				Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
-				Chunks: []manifest.ChunkEntry{{ID: 0, ShardID: 0, S3Key: "uploads/" + head + "/shard-0/chunk-0.tar.zst"}},
-				Files:  []manifest.FileEntry{{Path: "a.dat", ChunkID: 0, S3Key: "uploads/" + head + "/shard-0/chunk-0.tar.zst"}}}
-			p := syncRunParams{s3Client: e.s3, bucket: e.bucket, prefix: prefix}
-
-			if !c.stored {
-				missing := []string{root + "shard-0/chunk-0.tar.zst"}
-				lost, unjudged, found, err := rewrittenOrLost(ctx, p, entry, missing, nil)
-				require.NoError(t, err)
-				assert.Equal(t, missing, lost, "chunk-3 isn't one of the head's own chunks")
-				assert.Empty(t, unjudged)
-				assert.Empty(t, found)
-				return
-			}
-			still, found, err := balancedReplacements(ctx, p, entry, []string{head}, nil)
-			require.NoError(t, err)
-			assert.Equal(t, []string{head}, still, "chunk-3 isn't one of the head's own chunks")
-			assert.Empty(t, found)
-		})
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	for _, k := range []string{manifest.ManifestFileNameGZ, "shard-1/chunk-rebalance-5.tar.zst", "shard-0/chunk-3.tar.zst"} {
+		_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(root + k),
+			Body: strings.NewReader("x")})
+		require.NoError(t, err)
 	}
+	entry := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: head, Bucket: e.bucket, Prefix: prefix,
+		Shards: []manifest.ShardEntry{{ID: 0}, {ID: 1}},
+		Chunks: []manifest.ChunkEntry{{ID: 0, ShardID: 0, S3Key: "uploads/" + head + "/shard-0/chunk-0.tar.zst"}},
+		Files:  []manifest.FileEntry{{Path: "a.dat", ChunkID: 0, S3Key: "uploads/" + head + "/shard-0/chunk-0.tar.zst"}}}
+	p := syncRunParams{s3Client: e.s3, bucket: e.bucket, prefix: prefix}
+
+	missing := []string{root + "shard-0/chunk-0.tar.zst"}
+	lost, unjudged, found, err := rewrittenOrLost(ctx, p, entry, missing, nil)
+	require.NoError(t, err)
+	assert.Equal(t, missing, lost, "chunk-3 isn't one of the head's own chunks")
+	assert.Empty(t, unjudged)
+	assert.Empty(t, found)
 }

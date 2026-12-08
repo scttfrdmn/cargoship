@@ -208,6 +208,10 @@ type SelectiveExtractor struct {
 	bufMu    sync.Mutex
 	bufFreed chan struct{}
 
+	// sawWholeChunks, when set (by a test), is given each BatchRestore call's
+	// wholeChunks once the call's groups are done.
+	sawWholeChunks func(*wholeChunks)
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -1121,14 +1125,32 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	sem := make(chan struct{}, se.poolSize())
 	var wg sync.WaitGroup
 	// Frame groups share the pool: each is one ranged GET for its own files.
+	// #1621: in chunk order, so a chunk that a Range-ignoring endpoint
+	// returned whole is held only while its own frames are restored (see
+	// wholeChunks).
+	sort.SliceStable(frameGroups, func(i, j int) bool {
+		a, b := frameGroups[i], frameGroups[j]
+		if a.chunk.S3Key != b.chunk.S3Key {
+			return a.chunk.S3Key < b.chunk.S3Key
+		}
+		return a.frame.CompressedOffset < b.frame.CompressedOffset
+	})
+	shared := newWholeChunks(frameGroups, se.releaseBuffer)
 	for _, g := range frameGroups {
 		g := g
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
+			// Deferred calls run last first, so the group lets go of its
+			// chunk (shared.done) before it frees its slot. That keeps the
+			// chunks held to one more than the groups in flight
+			// (wholeChunks). In the other order, a group started in the slot
+			// could hold its chunk while this one's is still held, two more
+			// than the groups in flight.
 			defer func() { <-sem }()
-			se.restoreFrameGroup(ctx, g, root, destDir, stats)
+			defer shared.done(g.chunk.S3Key)
+			se.restoreFrameGroup(ctx, g, shared, root, destDir, stats)
 		}()
 	}
 	for _, grp := range groups {
@@ -1142,6 +1164,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		}()
 	}
 	wg.Wait()
+	if se.sawWholeChunks != nil {
+		se.sawWholeChunks(shared)
+	}
 
 	return stats, nil
 }
@@ -2163,6 +2188,206 @@ type frameKey struct {
 	offset int64 // the frame's CompressedOffset
 }
 
+// wholeChunks shares a chunk that an endpoint returned whole, in answer to a
+// ranged GET of one of its frames, with the BatchRestore call's other frame
+// groups of that chunk (#1621). An endpoint that ignores Range answers every
+// frame's GET with the whole chunk, and nothing kept it for the chunk's other
+// frames, so a chunk was downloaded once for each frame that held a requested
+// file: egress and time that grew with its frame count.
+//
+// Memory stays bounded by the work in flight (#2008). A chunk is held only
+// while it has frame groups left to restore, and BatchRestore starts the
+// groups in chunk order. Every chunk held then has a group in flight, or is
+// the chunk whose groups are being started, so at most one more chunk is held
+// than there are groups in flight.
+//
+// Until the call has an answer that shows the endpoint honors Range, a
+// group waits for the first answer for its chunk instead of sending its own
+// GET. Once an answer is partial, no group waits. A failed first GET is
+// handed on to one more group, and when that one fails too, none of the
+// chunk's groups waits.
+//
+// #2033: a held chunk counts against the restore's cap on the bytes its
+// groups hold (maxBufferedBytes). The group whose answer is held hands it the
+// bytes it reserved for it: the whole object, and room to decode the chunk's
+// largest frame, its decode slot. The hold gives them back once the chunk's
+// last group is done. A group that cuts its frame from the hold reserves
+// room for its frame's decoded bytes when there is some, and otherwise
+// decodes in the slot, one group at a time, so the hold never keeps its own
+// chunk's groups from finishing, which would keep it held for good. For the
+// same reason an answer is held only when no other group of its chunk is
+// fetching: one that was would wait for room the hold takes, and the hold is
+// given back only once that group is done. Each such group decodes its own
+// answer instead, within its own reservation. Once a chunk is held, none of
+// its groups fetches.
+type wholeChunks struct {
+	mu      sync.Mutex
+	honored bool // an answer in this call was partial: the endpoint honors Range
+	chunks  map[string]*wholeChunk
+	held    int // chunks whose whole object is held
+	peak    int // the most held at once
+	// release gives back the bytes a hold reserved, once its chunk is done.
+	release func(int64)
+}
+
+// wholeChunk is one chunk's frame groups in a BatchRestore call.
+type wholeChunk struct {
+	groups   int           // frame groups of the chunk not yet done
+	answered chan struct{} // closed when the chunk's first GET has answered; nil until it is sent
+	retried  bool          // the chunk's first GET failed and was handed on to another group
+	body     []byte        // the whole object, once an answer returned it
+	fetching int           // groups of the chunk whose GET is out (#2033)
+	// slot is the decoded size of the chunk's largest frame, the room a
+	// hold keeps for decoding one of its frames; decode is held by the group
+	// decoding in it.
+	slot   int64
+	decode chan struct{}
+	// reserved is the bytes the hold owns: body's and slot's.
+	reserved int64
+}
+
+// newWholeChunks counts groups' frame groups by chunk, and the decoded size
+// of each chunk's largest frame. release gives back a hold's bytes.
+func newWholeChunks(groups []*frameGroup, release func(int64)) *wholeChunks {
+	w := &wholeChunks{chunks: make(map[string]*wholeChunk), release: release}
+	for _, g := range groups {
+		c := w.chunks[g.chunk.S3Key]
+		if c == nil {
+			c = &wholeChunk{decode: make(chan struct{}, 1)}
+			w.chunks[g.chunk.S3Key] = c
+		}
+		c.groups++
+		c.slot = max(c.slot, g.frame.UncompressedSize)
+	}
+	return w
+}
+
+// slot is the decoded size of the largest frame of the chunk at key: the
+// room a group whose answer may be held reserves to decode with, so the hold
+// can keep it for the chunk's other groups.
+func (w *wholeChunks) slot(key string) int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.chunks[key].slot
+}
+
+// inSlot waits for the decode slot of the chunk at key, which a group cutting
+// its frame from the chunk's hold decodes in when it can't reserve room of its
+// own, and returns a func that gives it back, and the bytes the hold reserved.
+// It holds no reservation while it waits: the slot's holder decodes and writes
+// its files, then lets go. When ctx ends first, it returns ctx's error.
+func (w *wholeChunks) inSlot(ctx context.Context, key string) (func(), int64, error) {
+	w.mu.Lock()
+	c := w.chunks[key]
+	w.mu.Unlock()
+	select {
+	case c.decode <- struct{}{}:
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	}
+	w.mu.Lock()
+	reserved := c.reserved
+	w.mu.Unlock()
+	return func() { <-c.decode }, reserved, nil
+}
+
+// frame returns the bytes of the chunk at key that hold a frame: fetch's
+// answer, partial when the endpoint honored the Range, or the whole object
+// another of the chunk's groups was answered with. fetched is false for the
+// latter, which sent no GET. held is true when fetch's answer became the
+// chunk's hold, which then owns the bytes keep returns: those the group
+// reserved for it (#2033).
+func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byte, bool, error),
+	keep func() int64) (body []byte, partial, fetched, held bool, err error) {
+	w.mu.Lock()
+	c := w.chunks[key]
+	// Wait while another group's GET is the chunk's first and the call
+	// doesn't yet know the endpoint honors Range.
+	for c.body == nil && c.answered != nil && !w.honored {
+		answered := c.answered
+		w.mu.Unlock()
+		select {
+		case <-answered:
+		case <-ctx.Done():
+			return nil, false, false, false, ctx.Err()
+		}
+		w.mu.Lock()
+		if c.answered == answered && c.body == nil && !w.honored {
+			break // answered, and left nothing to go on: this group sends its own
+		}
+	}
+	if c.body != nil {
+		body = c.body
+		w.mu.Unlock()
+		return body, false, false, false, nil
+	}
+	first := c.answered == nil
+	if first {
+		c.answered = make(chan struct{})
+	}
+	c.fetching++
+	w.mu.Unlock()
+
+	body, partial, err = fetch()
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c.fetching--
+	if err == nil {
+		if partial {
+			w.honored = true
+		} else if c.body == nil && c.groups > 1 && c.fetching == 0 {
+			c.body = body
+			if keep != nil {
+				c.reserved = keep()
+			}
+			held = true
+			w.held++
+			w.peak = max(w.peak, w.held)
+		}
+	}
+	if first {
+		close(c.answered)
+		if err != nil && !c.retried {
+			// The next group to ask sends the chunk's first GET again, and
+			// the rest wait for it, rather than each sending one.
+			//
+			// #2028 review round 2: only once. Handed on each time, the GETs
+			// of a chunk that an endpoint kept failing ran one at a time,
+			// while the chunk's other groups held their pool slots waiting.
+			// When the GET handed on fails too, c.answered stays closed, and
+			// the chunk's groups send their own GETs at once.
+			c.retried = true
+			c.answered = nil
+		}
+	}
+	return body, partial, true, held, err
+}
+
+// done records that one of the frame groups of the chunk at key is done, and
+// lets go of the chunk after its last, giving back the bytes its hold
+// reserved (#2033).
+func (w *wholeChunks) done(key string) {
+	w.mu.Lock()
+	c := w.chunks[key]
+	c.groups--
+	if c.groups > 0 {
+		w.mu.Unlock()
+		return
+	}
+	var reserved int64
+	if c.body != nil {
+		w.held--
+		reserved, c.reserved = c.reserved, 0
+		c.body = nil
+	}
+	delete(w.chunks, key)
+	w.mu.Unlock()
+	if reserved > 0 && w.release != nil {
+		w.release(reserved) // wakes waiters, so not under w.mu
+	}
+}
+
 // frameFor returns the frame of chunk that holds all of entry, for restoring
 // it by fetching and decoding only that frame instead of the whole chunk
 // (#436). It returns nil when the file is not eligible for random access — a
@@ -2196,11 +2421,12 @@ func frameGroupLabel(files []*FileEntry) string {
 
 // restoreFrameGroup restores a frame group's files by fetching and decoding
 // their frame once (#436, #1036), recording each success or failure in stats.
-// Safe to call concurrently across distinct groups.
+// Safe to call concurrently across distinct groups. shared is the call's
+// shared chunks (#1621).
 //
 // It used to run once per file, so N small files sharing a frame fetched and
 // decoded that frame N times: 1500 8 KiB files fetched 10.2 GB for 12 MB.
-func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, root *os.Root, destDir string, stats *RestoreStats) {
+func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, shared *wholeChunks, root *os.Root, destDir string, stats *RestoreStats) {
 	fr, key := g.frame, g.chunk.S3Key
 	all := int64(len(g.files))
 	label := frameGroupLabel(g.files)
@@ -2211,43 +2437,90 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	// held 1.6 GB. It now reserves both against the restore's cap before it
 	// asks for them, waiting for room, and gives them back once its files are
 	// written, or when it fails.
-	reserved := fr.CompressedSize + fr.UncompressedSize
-	if err := se.waitBuffer(ctx, reserved); err != nil {
-		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
-		return
-	}
+	//
+	// It reserves in its fetch, the one place its GET is sent (#2028's shared
+	// chunks), so it holds nothing while it waits in shared.frame for its
+	// chunk's first answer.
+	var reserved int64
 	release := func() {
 		se.releaseBuffer(reserved)
 		reserved = 0
 	}
-	defer release()
-	// An endpoint that ignores Range answers with the whole chunk, which the
-	// group then holds instead of its frame. It grows its reservation when
-	// there is room, and otherwise gives back what it holds before it waits
-	// for the whole, so it never waits holding a reservation.
-	room := func(n int64) error {
-		need := n + fr.UncompressedSize
-		if need <= reserved {
-			return nil
+	leaveSlot := func() {}
+	free := func() {
+		release()
+		leaveSlot()
+		leaveSlot = func() {}
+	}
+	defer free()
+	fetch := func() ([]byte, bool, error) {
+		reserved = fr.CompressedSize + fr.UncompressedSize
+		if err := se.waitBuffer(ctx, reserved); err != nil {
+			reserved = 0
+			return nil, false, err
 		}
-		if se.reserveBuffer(need - reserved) {
+		// An endpoint that ignores Range answers with the whole chunk, which
+		// the group then holds instead of its frame, with room to decode the
+		// chunk's largest frame, which a hold of the answer keeps for the
+		// chunk's other groups (wholeChunks). Every whole answer counts so,
+		// held or not: after a failed first GET, each of a chunk's groups can
+		// be answered whole at once (#2028 review round 2). The group grows its
+		// reservation when there is room, and otherwise gives back what it
+		// holds before it waits for the whole, so it never waits holding a
+		// reservation.
+		room := func(n int64) error {
+			if n <= fr.CompressedSize {
+				return nil // the frame alone, which is reserved
+			}
+			need := n + max(fr.UncompressedSize, shared.slot(key))
+			if need <= reserved {
+				return nil
+			}
+			if se.reserveBuffer(need - reserved) {
+				reserved = need
+				return nil
+			}
+			release()
+			if err := se.waitBuffer(ctx, need); err != nil {
+				return err
+			}
 			reserved = need
 			return nil
 		}
-		release()
-		if err := se.waitBuffer(ctx, need); err != nil {
-			return err
-		}
-		reserved = need
-		return nil
+		return se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize, room)
 	}
-
-	comp, partial, err := se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize, room)
+	// A held answer takes the bytes reserved for it.
+	keep := func() int64 {
+		n := reserved
+		reserved = 0
+		return n
+	}
+	comp, partial, fetched, held, err := shared.frame(ctx, key, fetch, keep)
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
 	}
-	atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	if fetched {
+		atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	}
+	// #2033: a frame cut from its chunk's hold, this group's answer or
+	// another's, holds only its decoded bytes beyond the hold's. The group
+	// reserves room for them when there is some, and otherwise decodes in the
+	// hold's slot.
+	decodeReserved := reserved
+	if !fetched || held {
+		if se.reserveBuffer(fr.UncompressedSize) {
+			reserved = fr.UncompressedSize
+			decodeReserved = reserved
+		} else {
+			leave, holdReserved, err := shared.inSlot(ctx, key)
+			if err != nil {
+				se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+				return
+			}
+			leaveSlot, decodeReserved = leave, holdReserved
+		}
+	}
 
 	// #1429: a backend that ignores the Range returns the whole object. The
 	// frame is cut out of it, so its checksum is still verified and only it is
@@ -2278,7 +2551,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 
 	// #1430: the decode is bounded by what the frame records it decodes to.
 	// comp is the frame alone even when the Range was ignored (#1429).
-	raw, err := decodeZstdFrameFrom(comp, fr.UncompressedSize, decodeStart(fr.UncompressedSize, reserved, se.bufferLimit()))
+	raw, err := decodeZstdFrameFrom(comp, fr.UncompressedSize, decodeStart(fr.UncompressedSize, decodeReserved, se.bufferLimit()))
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
@@ -2299,7 +2572,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		atomic.AddInt64(&stats.Restored, 1)
 		atomic.AddInt64(&stats.Bytes, n)
 	}
-	release() // the frame's bytes are done with
+	free() // the frame's bytes are done with
 	// #1427: a file the frame doesn't hold where the index says is restored
 	// from the whole chunk, which finds its member by name.
 	if len(whole) > 0 {

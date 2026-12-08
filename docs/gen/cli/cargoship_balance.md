@@ -34,13 +34,26 @@ records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.
 
 When --execute fails before the updated manifest is stored, it deletes the
-new chunks it wrote, and the previous manifest stays as it was. So does an
-interrupt while it writes chunks. Each run's new chunks have keys of their own,
-so its cleanup can't delete another run's, and a retry writes new ones. When
-the manifest's write fails but S3 may still store it (no answer, a timeout, or
-a 5xx), or the manifest can't be read back, the new chunks are kept. A new
-chunk it keeps, or can't delete, is named in the error: once the upload's
-manifest doesn't name it, delete it.
+new chunks it wrote, and the previous manifest stays as it was. Each run's
+new chunks have keys of their own, so its cleanup can't delete another run's,
+and a retry writes new ones. When the manifest's write fails but S3 may still
+store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
+the new chunks are kept. A new chunk it keeps, or can't delete, is named in
+the error: once the upload's manifest doesn't name it, delete it.
+
+SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
+write, at the question or while it writes chunks, it deletes the new chunks it
+wrote, leaves the manifest as it was, and exits 130 for SIGINT or 143 for
+SIGTERM. A signal while the write is in flight reads the manifest back, as a
+write with no answer does: when S3 stored it, the balance stands, as below;
+when S3 refused the write, or it was never sent, the new chunks are deleted;
+otherwise S3 may still store it, so the new chunks are kept and named. Either
+way the manifest is as it was, and it exits 130 or 143. Once the manifest is
+stored, the balance stands: it finishes removing the chunks it vacated (given
+up to a minute after the signal), warns that the signal arrived after the
+manifest was stored, and exits 0. A second signal ends it at once, which can
+leave the new chunks it wrote, named by nothing, or, once the manifest is
+stored, the chunks it vacated.
 
 --execute stores the updated manifest only if it is still the one the run
 read (an S3 conditional write), so of two overlapping runs on one upload only

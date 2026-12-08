@@ -461,6 +461,12 @@ capped at 256 MiB in all, so a restore fits on a small host
 - **A frame** counts its compressed and its decoded bytes, and is decoded into
   one buffer of its size. A frame can't stream, because its checksum is checked
   before it is decoded, so it waits for room.
+- **A whole chunk, from an endpoint that ignores Range,** counts its size and
+  room to decode its largest frame. Some S3-compatible endpoints answer a frame's
+  request with the whole chunk. The restore keeps it for the chunk's other
+  frames until they are done, so the chunk is downloaded once, and it counts
+  against the cap all that time. Two such chunks that don't fit together are
+  restored one after the other.
 - **A frame larger than the cap** is restored on its own. Only frames of more
   than about 128 MiB can be, so only uploads with an `upload --frame-size` over
   128 MiB have them. The manifest records a frame's size, so its decode buffer

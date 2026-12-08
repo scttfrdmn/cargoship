@@ -729,6 +729,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				pipelineConfig.Tags = keptTags
 				pipeline.KeepRecordedAccesses(pipelineConfig.TierSelector, resumed) // #1825, #1835 review round 4
 				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
+				// #1959 review round 1 (F1): what the source holds now, as
+				// `cargoship resume` stores it.
+				if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, resumed, pipelineConfig, sourceDirs[0],
+					incrementalWay{resumed: id, by: resumeByCreate}); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -937,7 +943,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		// upload in --storage-class's class.
 		uploadedBytes := result.TotalBytes
 		if resumeMode {
-			uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
+			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 		}
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,

@@ -18,9 +18,9 @@ func directBenchEntries(n int) []FileEntry {
 }
 
 // BenchmarkDirectFileRecording measures what a direct upload costs the
-// manifest builder: for each stored file, the uploader records its key and
-// checksum (RecordDirectFile), its MD5 (SetFileContentHash) and its mode
-// (SetFileMode). Each call used to scan every entry for the path, so a
+// manifest builder: for each stored file, the uploader records its key,
+// checksum, MD5 and mode (RecordDirect; three calls before #1628). Each call
+// used to scan every entry for the path, so a
 // --force-direct-upload of n files did O(n²) work under the builder's lock
 // (#1342). ns/file should stay flat as n grows.
 func BenchmarkDirectFileRecording(b *testing.B) {
@@ -39,9 +39,8 @@ func BenchmarkDirectFileRecording(b *testing.B) {
 				b.StartTimer()
 				for i := range entries {
 					p := entries[i].Path
-					builder.RecordDirectFile(p, 0, "p/uploads/u/files"+p, "sha", 4096, sent)
-					builder.SetFileContentHash(p, "md5")
-					builder.SetFileMode(p, 0o640)
+					builder.RecordDirect(p, DirectFileRecord{S3Key: "p/uploads/u/files" + p, Checksum: "sha",
+						ContentHash: "md5", Size: 4096, ModTime: sent, Mode: 0o640})
 				}
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*n), "ns/file")

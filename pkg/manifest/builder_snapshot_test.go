@@ -9,7 +9,6 @@ import (
 	"io"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -90,7 +89,7 @@ func TestBuilderStoredFileCount(t *testing.T) {
 	b.AddFileBatch([]FileEntry{{Path: "/src/a", Size: 3}, {Path: "/src/b", Size: 4}})
 	assert.Zero(t, b.StoredFileCount(), "scanned but not stored")
 
-	b.RecordDirectFile("/src/a", 0, "prefix/uploads/u-1/files/a", "", 3, time.Time{})
+	b.RecordDirect("/src/a", DirectFileRecord{S3Key: "prefix/uploads/u-1/files/a", Size: 3})
 	assert.Equal(t, 1, b.StoredFileCount())
 	assert.Zero(t, b.ChunkCount(), "a direct file is stored without a chunk")
 }

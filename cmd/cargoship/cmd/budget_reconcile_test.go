@@ -402,7 +402,7 @@ func TestBudgetReconcile_QuotesWhatItNames(t *testing.T) {
 			found, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{loc}, apply: true})
 			require.NoError(t, err, found)
 			assert.Contains(t, found, "located")
-			assert.Contains(t, found, "untracked")
+			assert.Contains(t, found, "no_final_manifest", "the upload with no final manifest, as --adopt would report it (#1979 review, round 5)")
 			assert.Contains(t, found, "class_opened")
 
 			f.missing = map[string]bool{bucket: true}
@@ -602,13 +602,15 @@ func TestBudgetReconcile_Usage(t *testing.T) {
 
 // TestListReconcileLocation: the listing sums each upload's data objects by
 // class, under both roots, and tells its final manifest from the rest; an
-// object with no class is STANDARD.
+// object with no class is STANDARD. It gives the latest LastModified of an
+// upload's objects, and the earliest and latest of its data objects alone,
+// which date a move (#1979 review, round 2).
 func TestListReconcileLocation(t *testing.T) {
 	at := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 	f := &fakeBuckets{pageSize: 2}
-	f.put("b", "p/uploads/u1/shard-0/chunk-0.tar.zst", 10, "", at)
+	f.put("b", "p/uploads/u1/shard-0/chunk-0.tar.zst", 10, "", at.Add(30*time.Minute))
 	f.put("b", "p/uploads/u1/shard-1/chunk-1.tar.zst", 20, s3types.ObjectStorageClassGlacier, at.Add(time.Hour))
-	f.put("b", "p/uploads/u1/manifest.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u1/manifest.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at.Add(-time.Hour))
 	f.put("b", "p//uploads/u1/shard-2/chunk-2.tar.zst", 30, s3types.ObjectStorageClassGlacier, at)
 	f.put("b", "p/uploads/u2/files/a/b.txt", 5, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u2/manifest.partial.json.gz", 1, s3types.ObjectStorageClassStandard, at)
@@ -622,7 +624,7 @@ func TestListReconcileLocation(t *testing.T) {
 	f.put("b", "p/uploads/u4/docs/manifest.json.gz", 7, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/docs/manifest.partial.json.gz", 3, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/docs/manifest.json.gz.pre-compact.bak", 11, s3types.ObjectStorageClassStandard, at)
-	f.put("b", "p/uploads/u4/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at)
+	f.put("b", "p/uploads/u4/manifest.json.gz", 1, s3types.ObjectStorageClassStandard, at.Add(2*time.Hour))
 	f.put("b", "p/uploads/u4/manifest.json.gz.pre-compact.bak", 1, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/manifest.partial.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at)
 
@@ -630,11 +632,14 @@ func TestListReconcileLocation(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, missing)
 	assert.Equal(t, map[string]cost.ListedUpload{
-		"u1": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 10, Objects: 1}, "GLACIER": {Bytes: 50, Objects: 2}},
-			Manifest: true, Newest: at.Add(time.Hour)},
-		"u2": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 5, Objects: 1}}, Other: 1, Newest: at},
-		"u4": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 1021, Objects: 6}}, Manifest: true, Other: 2, Newest: at},
-	}, got, "a control object is one only at the upload's root")
+		"u1": {Data: map[string]cost.ListedClass{
+			"STANDARD": {Bytes: 10, Objects: 1, Oldest: at.Add(30 * time.Minute), Newest: at.Add(30 * time.Minute)},
+			"GLACIER":  {Bytes: 50, Objects: 2, Oldest: at, Newest: at.Add(time.Hour)},
+		}, Manifest: true, Newest: at.Add(time.Hour)},
+		"u2": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 5, Objects: 1, Oldest: at, Newest: at}}, Other: 1, Newest: at},
+		"u4": {Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 1021, Objects: 6, Oldest: at, Newest: at}}, Manifest: true, Other: 2,
+			Newest: at.Add(2 * time.Hour)},
+	}, got, "each class dated by its own data; a control object is one only at the upload's root, and dates only Newest")
 
 	f.missing = map[string]bool{"b": true}
 	got, missing, err = listReconcileLocation(context.Background(), f, "b", "p")

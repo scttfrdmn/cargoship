@@ -54,7 +54,8 @@ func TestBudgetReconcile_ADeniedListingOfAnotherProjectsLocation(t *testing.T) {
 	assert.Contains(t, out, `"s3://qb/q": not listed, S3 denied it`)
 	assert.Contains(t, out, "unlisted")
 	assert.Contains(t, out, `S3 denied listing "s3://qb/q", where only other projects' entries are recorded`)
-	assert.Contains(t, out, "--location s3://qb/q")
+	assert.Contains(t, out, `grant these credentials s3:ListBucket on bucket "qb", or run reconcile as an identity that has it`)
+	assert.NotContains(t, out, "--location s3://qb/q", "a --location adds nothing to a run that lists every location")
 	assert.Contains(t, stderr.String(), `warning: S3 denied listing "s3://qb/q"`)
 	assert.True(t, openOf(t, "up-1"), "not closed as gone: it may have been moved to s3://qb/q")
 

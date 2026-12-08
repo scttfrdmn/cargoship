@@ -50,14 +50,14 @@ func TestUnixModeBits_Windows(t *testing.T) {
 	assert.Equal(t, uint32(0o666), unixModeBits(0o666, "linux"), "a Unix file's mode is recorded as it is")
 }
 
-// TestBuilder_SetFileMode records the mode on the file's entry only.
-func TestBuilder_SetFileMode(t *testing.T) {
+// TestBuilder_RecordDirectMode records the mode on the file's entry only.
+func TestBuilder_RecordDirectMode(t *testing.T) {
 	b, err := NewBuilder("u", "/src", "b", "p", "r")
 	require.NoError(t, err)
 	b.AddFile(FileEntry{Path: "/src/a", Size: 1, ModTime: time.Now()})
 	b.AddFile(FileEntry{Path: "/src/b", Size: 1, ModTime: time.Now()})
-	b.SetFileMode("/src/a", 0o600)
-	b.SetFileMode("/src/missing", 0o755) // no entry: no-op
+	b.RecordDirect("/src/a", DirectFileRecord{S3Key: "p/uploads/u/files/a", Size: 1, Mode: 0o600})
+	b.RecordDirect("/src/missing", DirectFileRecord{S3Key: "k", Size: 1, Mode: 0o755}) // no entry: no-op
 	m := b.Build()
 	mode, ok := m.Files[0].RecordedMode()
 	assert.True(t, ok)
