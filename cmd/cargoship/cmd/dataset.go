@@ -24,6 +24,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -95,6 +96,18 @@ nothing. Prune reads the HEAD of the backup at each of the two keys a
 self-contained kept version's manifest may have, and its GET only when it
 records no check. A version another prune compacted meanwhile
 isn't compacted again.
+
+The compaction also checks, in each version it merges, as stored, the files a
+balance of a release from v0.31.0 to v0.51.1 moved (#1940), by when each was
+balanced against its version's compaction and by its chunk's mark, reading no
+chunk's data. When each such file the rewrite keeps is cleared, or is in a
+version already marked checked, the rewrite is marked checked
+(rebalance_check), so verify --deep doesn't check those files again. For a
+version with such files, this costs two HEADs, and a GET of each one stored,
+of the backup beside each upload their chunks are under (none for an
+incremental version that names only its own chunks), and a HEAD of each such
+chunk the order doesn't clear. A check that can't run warns on stderr, and the
+rewrite isn't marked.
 
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
@@ -591,6 +604,28 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 		"same flag", strings.Join(mixed, "; "))
 }
 
+// rebalanceChecksOf is manifest.CheckMemberRebalanced's check of each version
+// of chain, the chain of the upload uploadID it compacts, as stored, read
+// from bucket and prefix (#1940 design, §6). A check costs requests only for
+// a version with files a balance before v0.52.0 moved: HEADs of the
+// compaction backups beside the uploads their chunks are under, the GET of
+// the version's own, and a HEAD of each chunk the order doesn't clear. One
+// that fails warns on warn, and leaves the merge unmarked, as before.
+func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID string,
+	chain []*manifest.Manifest) []*manifest.MemberRebalanceCheck {
+	checks := make([]*manifest.MemberRebalanceCheck, len(chain))
+	for i, m := range chain {
+		c, err := manifest.CheckMemberRebalanced(ctx, s3Client, m, bucket, prefix)
+		if err != nil {
+			_, _ = fmt.Fprintf(warn, "Warning: couldn't check the files a balance before v0.52.0 moved in upload %s, so the "+
+				"compaction of %s isn't marked checked, and verify --deep checks them (#1940): %v\n", m.UploadID, uploadID, err)
+			return nil
+		}
+		checks[i] = c
+	}
+	return checks
+}
+
 // preCompactBackupSuffix names the copy compactVersion keeps of a manifest
 // it rewrites, beside it. A writer that can't read its manifests takes one
 // for a compaction when it re-validates its expired cache entry (#1757
@@ -664,6 +699,9 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if err != nil {
 		return false, fmt.Errorf("resolve chain of %s: %w", uploadID, err)
 	}
+	// #1940 design, §6: each version's files a balance before v0.52.0 moved
+	// are judged as stored, before the merge, to mark the merge checked.
+	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain)
 	merged := manifest.MergeChain(chain)
 	// #1637: a direct upload before v0.31.0 recorded full keys, which only
 	// its own format reads as such; written into this one, some would name
@@ -679,6 +717,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 	merged.DatasetID = datasetID
+	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
 	src := reads[uploadID]
 	// #1852: a store that gave no ETag leaves nothing to check against: the
 	// write is a plain one, and the ancestor isn't checked again.

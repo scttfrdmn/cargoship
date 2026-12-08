@@ -211,6 +211,22 @@ prune deletes nothing and exits `1`, saying to run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
 
+Since v0.52.0 the compaction also checks, in each version it merges, as stored,
+the files a balance of a release from v0.31.0 to v0.51.1 moved
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). It judges them
+as [`verify --deep`](/guides/verifying#files-an-old-balance-moved) does, by
+when each was balanced against its version's compaction and by its chunk's
+mark, but reads no chunk's data. When each such file the self-contained
+manifest keeps is cleared, or is in a version already marked checked, prune
+marks the manifest checked (`rebalance_check`), so `verify --deep` doesn't
+check those files again. Otherwise the manifest isn't marked, and `verify
+--deep` checks them, as before. The check costs requests only for a version
+with such files: two HEADs, and a GET of each one stored, of the
+`.pre-compact.bak` beside each upload such a file's chunk is under (none for an
+incremental version that names only its own chunks), and a HEAD of each such
+chunk the order doesn't clear. A check that can't run, such as one S3 denies a
+HEAD, warns on stderr, and the compaction goes on, unmarked.
+
 The compaction is stored at `<prefix>/uploads/<id>/`, with its
 `.pre-compact.bak` beside it. A version that a release before v0.44.0 stored
 at the legacy `<prefix>//uploads/<id>/`, for a prefix given with a trailing
