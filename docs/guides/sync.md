@@ -734,18 +734,30 @@ A `dataset prune` also removes such versions, along with the manifests of the
 versions before the one it compacts. That isn't a delete: the compacted version
 builds on nothing. The writer tells the two apart by the backup the prune keeps
 beside the manifest it rewrites, as it does when it re-validates an expired
-entry. When a version of the chain is gone, the cycle lists what each newer
-version holds directly, two requests each, from the gone version up to the
-first newer one that still has a manifest. A cycle whose chain is whole makes
-no extra requests. Once a cycle finds the compaction, it records the chain as
-the prune left it, so the cycles after it make no extra requests. The entry
-still expires when it would have: the record doesn't count as a re-validation.
-A version gone with no compaction the listing shows gets a full version, and
-the heartbeat says that no compaction this writer can tell from a listing
-explains it. A `delete --allow-dependents` leaves that listing, but so does a
-`dataset prune` after a `cargoship balance --execute` the writer didn't record,
-after which the dataset may still restore. The full version is the safe choice
-in both cases.
+entry. When the compacted version is one a `cargoship balance --execute`
+rewrote, and this writer recorded the rewrite, the backup is the balance's
+manifest. The writer matches it against its record of that manifest, so it
+sees the compaction there too
+([#2051](https://github.com/scttfrdmn/cargoship/issues/2051)). When a version
+of the chain is gone, the cycle lists what each newer version holds directly,
+two requests each, from the gone version up to the first newer one that still
+has a manifest. A cycle whose chain is whole makes no extra requests. Once a
+cycle finds the compaction, it records the chain as the prune left it, so the
+cycles after it make no extra requests. The entry still expires when it would
+have: the record doesn't count as a re-validation. A version gone with no
+compaction the listing shows gets a full version, and the heartbeat says that
+no compaction this writer can tell from a listing explains it. A
+`delete --allow-dependents` leaves that listing, but so does a `dataset prune`
+after a `cargoship balance --execute` the writer didn't record, after which the
+dataset may still restore. The full version is the safe choice in both cases.
+
+A copy of the backup stored over the compaction, with the backup kept, isn't
+taken for the compaction, even when S3 gives the copy a new ETag, as under
+SSE-KMS or for a multipart write
+([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
+backup again, as prune's error says to when a version was rewritten meanwhile,
+leaves that. The copy builds on the versions the prune removed, so once one of
+them is gone the cycle gets this warning and a full version.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a
