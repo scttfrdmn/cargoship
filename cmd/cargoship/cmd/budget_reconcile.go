@@ -134,7 +134,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  it there. It is never closed for that: it may be stored
                  anywhere.
   ambiguous      it has no location, and its upload is under, or recorded
-                 under, more than one location.
+                 under, more than one location. Such an entry stands for its
+                 upload's data only at one location no other entry stands
+                 for, where it counts at least what is stored, class by
+                 class; otherwise the data is reported untracked, naming it.
   moved          none of the upload is where its entry is recorded, or its
                  bucket is gone, but another location listed holds it, which
                  none of its open entries is recorded under: it may have been
@@ -148,9 +151,10 @@ It leaves an entry as it is, and says why, when it can't tell:
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
-(untracked, no_final_manifest, recent). A run with a project doesn't adopt
-data whose upload has an open entry in another project, or under a location
-it doesn't list: that entry may stand for it.
+(untracked, no_final_manifest, recent). --adopt opens it only in a project
+whose entries may stand for it, or whose entries are under its location
+when none of its upload has an open entry; otherwise the reason names the
+run that adopts it, so its spend doesn't move to another project.
 
 It lists the locations of the open entries, and each --location: under each
 it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
@@ -158,9 +162,9 @@ it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
 Every object under uploads/<id>/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
 accrual ledger (accrual/*), and only with --apply. With a project it lists
-only that project's locations and each --location, so an upload moved to a
-location only another project's entries are recorded under is closed as gone,
-which errs low: a run without a project checks there.
+every project's locations too, so it judges that project's entries as a run
+of every project does (an upload moved to another project's location is
+moved there, not gone), and changes only them.
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
@@ -255,18 +259,27 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
-	locations := slices.Sorted(maps.Keys(setOf(append(mgr.ReconcileLocations(o.project), given...))))
+	// Every project's locations, with a project too: one of its uploads
+	// moved to where only another project's entries are recorded is judged
+	// there as a run of every project judges it, moved and not gone, and the
+	// run adopts only its own project's data there (#1969 review, round 4).
+	mine := setOf(append(mgr.ReconcileLocations(o.project), given...))
+	locations := slices.Sorted(maps.Keys(setOf(append(mgr.ReconcileLocations(""), given...))))
 	at := mgr.ReconcileSnapshot()
 	listings := make([]cost.ReconcileListing, 0, len(locations))
 	for _, loc := range locations {
 		bucket, prefix, _ := cost.ParseLocation(loc) // each is one ParseLocation made
+		why := ""
+		if !mine[loc] {
+			why = fmt.Sprintf(" (only another project's entries are recorded there, but project %q's uploads may have been moved there)", o.project)
+		}
 		c, region, err := list(ctx, bucket)
 		if err != nil {
-			return fmt.Errorf("list %q, so nothing was changed: %w", loc, err)
+			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
 		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix)
 		if err != nil {
-			return fmt.Errorf("%w; nothing was changed", err)
+			return fmt.Errorf("%w%s; nothing was changed", err, why)
 		}
 		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
 	}

@@ -382,7 +382,13 @@ func TestPlanReconcile_NoLocation(t *testing.T) {
 			Given: []string{testLocation, other}}, unlocated("a"))
 		assert.Empty(t, rep.Changes)
 		assert.Equal(t, []ReconcileCode{ReconcileAmbiguous}, skipCodes(rep))
-		assert.Empty(t, rep.Untracked, "an open entry names it")
+		// It may stand for one copy, but not for both (#1969 review, round
+		// 4): each is reported, naming it.
+		require.Len(t, rep.Untracked, 2)
+		for _, x := range rep.Untracked {
+			assert.Equal(t, ReconcileUntracked, x.Code)
+			assert.Contains(t, x.Reason, `entry "a" (project "p", with no location, matched to no one location) may stand for part of it`)
+		}
 	})
 	t.Run("no location given", func(t *testing.T) {
 		_, rep := planOf(t, ReconcileRequest{}, unlocated("a"))

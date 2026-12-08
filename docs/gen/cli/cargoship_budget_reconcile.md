@@ -84,7 +84,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  it there. It is never closed for that: it may be stored
                  anywhere.
   ambiguous      it has no location, and its upload is under, or recorded
-                 under, more than one location.
+                 under, more than one location. Such an entry stands for its
+                 upload's data only at one location no other entry stands
+                 for, where it counts at least what is stored, class by
+                 class; otherwise the data is reported untracked, naming it.
   moved          none of the upload is where its entry is recorded, or its
                  bucket is gone, but another location listed holds it, which
                  none of its open entries is recorded under: it may have been
@@ -98,9 +101,10 @@ It leaves an entry as it is, and says why, when it can't tell:
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
-(untracked, no_final_manifest, recent). A run with a project doesn't adopt
-data whose upload has an open entry in another project, or under a location
-it doesn't list: that entry may stand for it.
+(untracked, no_final_manifest, recent). --adopt opens it only in a project
+whose entries may stand for it, or whose entries are under its location
+when none of its upload has an open entry; otherwise the reason names the
+run that adopts it, so its spend doesn't move to another project.
 
 It lists the locations of the open entries, and each --location: under each
 it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release before
@@ -108,9 +112,9 @@ it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release 
 Every object under uploads/&lt;id&gt;/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
 accrual ledger (accrual/*), and only with --apply. With a project it lists
-only that project's locations and each --location, so an upload moved to a
-location only another project's entries are recorded under is closed as gone,
-which errs low: a run without a project checks there.
+every project's locations too, so it judges that project's entries as a run
+of every project does (an upload moved to another project's location is
+moved there, not gone), and changes only them.
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent

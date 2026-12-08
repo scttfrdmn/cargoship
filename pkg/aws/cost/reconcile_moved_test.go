@@ -31,8 +31,8 @@ const movedCovered = "it may have been moved there, so it stays open, counted at
 // data elsewhere is more than it counts (#1969 review, round 3).
 func movedUncovered(p string) string {
 	return "it may have been moved there, so it stays open, counted at its recorded rate; the data there is more than it counts " +
-		"(another class, more bytes or objects, or another copy), so it is reported untracked: --adopt --project " + p +
-		" opens entries for it beside this one, which the next run closes as gone"
+		"(another class, more bytes or objects, or another copy), so it is reported untracked: budget reconcile \"" + p +
+		"\" --adopt opens entries for it beside this one, which the next run closes as gone"
 }
 
 // movedListings is testLocation, listing nothing of "up-a", and movedTo,
@@ -138,7 +138,7 @@ func TestPlanReconcile_ALocatedEntryOfAnUploadMovedElsewhere(t *testing.T) {
 		e := movedEntries("p")
 		return []AccrualEntry{e[0], e[2], e[3]}
 	}
-	const named = `entry "a" (project "p", under "` + testLocation + `"), where none of its upload is stored, stays open (moved): it may stand for part of this, but counts less`
+	const named = `entry "a" (project "p", under "` + testLocation + `", where none of its upload is stored: moved) may stand for part of it, and stays open`
 	t.Run("moved", func(t *testing.T) {
 		out, rep := planOf(t, ReconcileRequest{Project: "p", Listings: movedListings()}, entries()...)
 		assert.Empty(t, rep.Changes)
@@ -152,14 +152,14 @@ func TestPlanReconcile_ALocatedEntryOfAnUploadMovedElsewhere(t *testing.T) {
 		assert.Equal(t, movedTo, x.Location)
 		assert.Equal(t, "up-a", x.UploadID)
 		assert.Equal(t, int64(2*gib), x.Bytes)
-		assert.Equal(t, "no open entry stands for it; --adopt with a project opens it there; "+named, x.Reason)
+		assert.Equal(t, "no open entry stands for all of it: "+named+`; budget reconcile "p" --adopt opens entries for it beside them, which errs high`, x.Reason)
 	})
 	t.Run("adopted beside it", func(t *testing.T) {
 		out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: movedListings()}, entries()...)
 		require.Equal(t, []ReconcileCode{ReconcileAdopted, ReconcileAdopted}, codesOf(rep))
 		for _, c := range rep.Changes {
 			assert.Equal(t, movedTo, c.Location)
-			assert.Equal(t, `data no open entry stood for, adopted into project "p"; `+named, c.Detail)
+			assert.Equal(t, `data no open entry stood for in full, adopted into project "p": `+named+`, so part of it may be counted twice, which errs high`, c.Detail)
 		}
 		assert.Len(t, out.Entries, 5)
 		assert.Empty(t, entryByID(t, out, "a").Closes, "it stays open")
@@ -277,10 +277,11 @@ func TestPlanReconcile_AMovedEntryDoesntHideMoreThanItCounts(t *testing.T) {
 
 // TestPlanReconcile_AScopedRunDoesntAdoptAnotherProjectsMovedUpload is the
 // #1969 review's round-3 F2: "up-a" is project "p"'s, recorded at
-// testLocation and moved to movedTo, and a run with --project q --adopt
-// lists q's locations. It doesn't adopt "up-a" into q beside "a": the next
-// run without a project would then close "a" as gone, its copy at movedTo
-// now sited, so the upload's spend moved to q.
+// testLocation and moved to movedTo, and a run of project q with --adopt
+// lists every location. It doesn't adopt "up-a" into q beside "a": the
+// next run would then close "a" as gone, its copy at movedTo now sited, so
+// the upload's spend moved to q. The reason names the run that adopts it
+// (round 4: `budget reconcile "p" --adopt`, which lists movedTo too).
 func TestPlanReconcile_AScopedRunDoesntAdoptAnotherProjectsMovedUpload(t *testing.T) {
 	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
 	z := locatedEntry("z", "q", config.StorageClassStandard, gib, gib, 1)
@@ -304,14 +305,13 @@ func TestPlanReconcile_AScopedRunDoesntAdoptAnotherProjectsMovedUpload(t *testin
 			listingAt(testLocation, map[string]ListedUpload{"up-z": storedUpload(dataIn("STANDARD", gib, 1))}),
 			listingAt(movedTo, map[string]ListedUpload{"up-a": more, "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
 		}, []AccrualEntry{a, z, c},
-			`its upload has an open entry in project "p", under "` + testLocation + `", which may stand for it, so a run with --project "q" doesn't adopt it: ` +
-				`--adopt --project p adopts it there; entry "a" (project "p", under "` + testLocation + `"), where none of its upload is stored, stays open (moved): ` +
-				`it may stand for part of this, but counts less`},
-		{"q not at testLocation, which isn't listed", []ReconcileListing{
+			`entry "a" (project "p", under "` + testLocation + `", where none of its upload is stored: moved) may stand for part of it, and stays open, ` +
+				`so a run of project "q" doesn't adopt it: budget reconcile "p" --adopt opens it there`},
+		{"testLocation not listed", []ReconcileListing{
 			listingAt(movedTo, map[string]ListedUpload{"up-a": covered, "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
 		}, []AccrualEntry{a, c},
-			`its upload has an open entry in project "p", under "` + testLocation + `", which may stand for it, so a run with --project "q" doesn't adopt it: ` +
-				`--adopt --project p adopts it there`},
+			`its upload has an open entry under "` + testLocation + `", which this run doesn't list, and which may stand for it, so it isn't adopted: ` +
+				`a run that lists it (--location ` + testLocation + `) checks there`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, rep := planOf(t, ReconcileRequest{Project: "q", Adopt: true, Listings: tc.listings}, tc.entries...)
@@ -387,21 +387,25 @@ func TestPlanReconcile_AManifestAloneIsntTheUploadStored(t *testing.T) {
 	}
 }
 
-// TestPlanReconcile_AScopedRunsGoneSaysWhatItDidntList: a run with --project
-// lists only its project's locations, so where it closes an entry as gone,
-// a location of another project's the upload may have been moved to wasn't
-// checked, and the reason says so (#1969 review, round 3).
-func TestPlanReconcile_AScopedRunsGoneSaysWhatItDidntList(t *testing.T) {
-	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
-	listings := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{})}
-	_, scoped := planOf(t, ReconcileRequest{Project: "p", Listings: listings}, a)
+// TestPlanReconcile_AScopedRunJudgesAsAnUnscopedOne: a run with a project
+// lists every location, as one of every project does (#1969 review, round
+// 4), so it judges its project's entries as that run does: on the same
+// listings, the same changes and skips, with the same reasons. (Round 3's
+// L2 note, that a scoped run didn't check another project's locations, is
+// gone with the divergence.)
+func TestPlanReconcile_AScopedRunJudgesAsAnUnscopedOne(t *testing.T) {
+	gone := locatedEntry("g", "p", config.StorageClassStandard, gib, gib, 1)
+	theirs := locatedEntry("q1", "q", config.StorageClassStandard, gib, gib, 1)
+	theirs.Location = movedTo
+	entries := append(movedEntries("p"), gone, theirs)
+	listings := movedListings()
+	listings[1].Uploads["up-q1"] = storedUpload(dataIn("STANDARD", gib, 1))
+	_, scoped := planOf(t, ReconcileRequest{Project: "p", Listings: listings}, entries...)
+	_, every := planOf(t, ReconcileRequest{Listings: listings}, entries...)
 	require.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(scoped))
-	assert.Equal(t, `none of its upload's objects is stored under "`+testLocation+`"; a run with --project lists only project "p"'s locations, `+
-		`and those --location names, so another project's location the upload may have been moved to isn't checked: `+
-		`a run without --project, or --location naming it, checks there`, scoped.Changes[0].Detail)
-
-	_, every := planOf(t, ReconcileRequest{Listings: listings}, a)
-	assert.Equal(t, `none of its upload's objects is stored under "`+testLocation+`"`, every.Changes[0].Detail)
+	assert.Equal(t, every.Changes, scoped.Changes)
+	assert.Equal(t, every.Skipped, scoped.Skipped)
+	assert.Equal(t, `none of its upload's objects is stored under "`+testLocation+`"`, scoped.Changes[0].Detail)
 }
 
 // TestPlanReconcile_AScopedRunReportsOnlyItsProjectsMovedEntries: of an
@@ -477,4 +481,181 @@ func TestReconcile_AMovedEntryIsntRepriced(t *testing.T) {
 		ids = append(ids, s.EntryID)
 	}
 	assert.ElementsMatch(t, []string{"c", "z"}, ids, "only the entries matched to a listing")
+}
+
+// TestPlanReconcile_AScopedRunAdoptsOnlyItsProjectsData is the #1969
+// review's round-4 N1, as the plan sees it once a run with a project lists
+// every location: "up-a" is project "p"'s, recorded at testLocation, and
+// moved to movedTo, where q's entry "c" is recorded, with more data than
+// "a" counts; "up-x", there too, no entry stands for. A run of p with
+// --adopt adopts "up-a" into p, and not "up-x", which is under q's
+// location and isn't p's; it doesn't report it either. A run of q adopts
+// "up-x" and not "up-a", naming the run that does. Once p's run has
+// adopted it, the next run closes "a" as gone: the upload's spend stays in
+// p. (Round 3's scoped run listed testLocation alone, and closed "a" as
+// gone, and q's run then adopted "up-a": its spend moved to q.)
+func TestPlanReconcile_AScopedRunAdoptsOnlyItsProjectsData(t *testing.T) {
+	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+	c := locatedEntry("c", "q", config.StorageClassStandard, gib, gib, 1)
+	c.Location = movedTo
+	listings := []ReconcileListing{
+		listingAt(testLocation, map[string]ListedUpload{}),
+		listingAt(movedTo, map[string]ListedUpload{
+			"up-a": storedUpload(dataIn("STANDARD", 2*gib, 2)),
+			"up-c": storedUpload(dataIn("STANDARD", gib, 1)),
+			"up-x": storedUpload(dataIn("STANDARD", gib, 1)),
+		}),
+	}
+	out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, a, c)
+	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep), "up-a, into p")
+	assert.Equal(t, "p", rep.Changes[0].Project)
+	assert.Equal(t, "up-a", rep.Changes[0].UploadID)
+	assert.Empty(t, rep.Untracked, "up-x is under q's location, and isn't p's")
+	require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep))
+
+	_, next := planOf(t, ReconcileRequest{Project: "p", Listings: listings}, out.Entries...)
+	require.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(next))
+	assert.Equal(t, "a", next.Changes[0].EntryID)
+
+	_, theirs := planOf(t, ReconcileRequest{Project: "q", Adopt: true, Listings: listings}, a, c)
+	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(theirs))
+	assert.Equal(t, "up-x", theirs.Changes[0].UploadID)
+	assert.Equal(t, "q", theirs.Changes[0].Project)
+	require.Len(t, theirs.Untracked, 1)
+	assert.Equal(t, "up-a", theirs.Untracked[0].UploadID)
+	assert.Equal(t, `entry "a" (project "p", under "`+testLocation+`", where none of its upload is stored: moved) may stand for part of it, `+
+		`and stays open, so a run of project "q" doesn't adopt it: budget reconcile "p" --adopt opens it there`, theirs.Untracked[0].Reason)
+}
+
+// TestPlanReconcile_AnotherCopysEntryOwnsTheUpload: "up-a" is q's, its
+// entry "b" recorded at s3://n/x, where it is stored; another copy of it is
+// under movedTo, p's location, which no entry stands for. A run of p with
+// --adopt doesn't adopt it, naming q's run, which does (#1969 review, round
+// 4: round 3 named "--adopt --project q", which isn't a flag).
+func TestPlanReconcile_AnotherCopysEntryOwnsTheUpload(t *testing.T) {
+	const n = "s3://n/x"
+	b := locatedEntry("b", "q", config.StorageClassStandard, gib, gib, 1)
+	b.UploadID, b.Location = "up-a", n
+	c := locatedEntry("c", "p", config.StorageClassStandard, gib, gib, 1)
+	c.Location = movedTo
+	listings := []ReconcileListing{
+		listingAt(n, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", gib, 1))}),
+		listingAt(movedTo, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", gib, 1)), "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
+	}
+	_, mine := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, b, c)
+	assert.Empty(t, mine.Changes)
+	require.Len(t, mine.Untracked, 1)
+	assert.Equal(t, `its upload's open entries (project "q", under "`+n+`") stand for another copy of it, and may stand for this one, `+
+		`so a run of project "p" doesn't adopt it: budget reconcile "q" --adopt opens it there`, mine.Untracked[0].Reason)
+
+	_, unscoped := planOf(t, ReconcileRequest{Listings: listings}, b, c)
+	require.Len(t, unscoped.Untracked, 1)
+	assert.Equal(t, `no open entry stands for it; budget reconcile "q" --adopt opens it there`, unscoped.Untracked[0].Reason)
+
+	_, theirs := planOf(t, ReconcileRequest{Project: "q", Adopt: true, Listings: listings}, b, c)
+	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(theirs))
+	assert.Equal(t, movedTo, theirs.Changes[0].Location)
+	assert.Equal(t, "q", theirs.Changes[0].Project)
+}
+
+// TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedIntoEither: "up-a"
+// has an entry in p and one in q at testLocation, where none of it is
+// stored, and more than they count is under movedTo. Either project's run
+// adopts it, beside its moved entries: whose it is can't be told, as with
+// mixed_projects, and refusing both would leave what they don't count
+// uncounted for good, which errs low (#1969 review, round 4).
+func TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedIntoEither(t *testing.T) {
+	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+	g := locatedEntry("g", "q", config.StorageClassGlacier, gib, gib, 1)
+	g.UploadID = "up-a"
+	c := locatedEntry("c", "p", config.StorageClassStandard, gib, gib, 1)
+	c.Location = movedTo
+	listings := []ReconcileListing{
+		listingAt(testLocation, map[string]ListedUpload{}),
+		listingAt(movedTo, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", 3*gib, 3)), "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
+	}
+	for _, project := range []string{"p", "q"} {
+		_, rep := planOf(t, ReconcileRequest{Project: project, Adopt: true, Listings: listings}, a, g, c)
+		require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep), project)
+		assert.Equal(t, project, rep.Changes[0].Project)
+		assert.Equal(t, "up-a", rep.Changes[0].UploadID)
+	}
+	_, every := planOf(t, ReconcileRequest{Listings: listings}, a, g, c)
+	require.Len(t, every.Untracked, 1)
+	assert.Contains(t, every.Untracked[0].Reason, `budget reconcile PROJECT --adopt, for one of "p", "q", opens entries for it beside them`)
+}
+
+// TestPlanReconcile_AnAmbiguousEntryDoesntHideMoreThanItCounts is the
+// #1969 review's round-4 N2: "a" counts the GiB of "up-a" at testLocation,
+// and a 10 GiB copy is under movedTo; "u0", with no location, is ambiguous
+// between them. It may stand for the copy, but counts 1 GiB of it, so the
+// copy is reported untracked, naming it, and --adopt opens it beside it,
+// which errs high. Before, an open entry with no location hid its upload's
+// data everywhere: 2 GiB counted for 11 GiB stored, for good. A copy it
+// counts at least, class by class, it stands for, and isn't adopted.
+func TestPlanReconcile_AnAmbiguousEntryDoesntHideMoreThanItCounts(t *testing.T) {
+	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+	u0 := siblingOf("u0", "p", config.StorageClassStandard)
+	c := locatedEntry("c", "p", config.StorageClassStandard, gib, gib, 1)
+	c.Location = movedTo
+	listed := func(copyOf map[string]ListedClass) []ReconcileListing {
+		return []ReconcileListing{
+			listingAt(testLocation, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", gib, 1))}),
+			listingAt(movedTo, map[string]ListedUpload{"up-a": storedUpload(copyOf), "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
+		}
+	}
+	const named = `entry "u0" (project "p", with no location, matched to no one location) may stand for part of it, and stays open`
+	for name, copyOf := range map[string]map[string]ListedClass{
+		"more bytes":    dataIn("STANDARD", 10*gib, 1),
+		"more objects":  dataIn("STANDARD", gib, 10),
+		"another class": dataIn("GLACIER", gib, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, rep := planOf(t, ReconcileRequest{Listings: listed(copyOf)}, a, u0, c)
+			assert.Equal(t, []ReconcileCode{ReconcileAmbiguous}, skipCodes(rep))
+			require.Len(t, rep.Untracked, 1)
+			x := rep.Untracked[0]
+			assert.Equal(t, movedTo, x.Location)
+			assert.Equal(t, "up-a", x.UploadID)
+			assert.Equal(t, "no open entry stands for all of it: "+named+`; budget reconcile "p" --adopt opens entries for it beside them, which errs high`, x.Reason)
+
+			out, adopted := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listed(copyOf)}, a, u0, c)
+			require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(adopted))
+			assert.Equal(t, `data no open entry stood for in full, adopted into project "p": `+named+`, so part of it may be counted twice, which errs high`,
+				adopted.Changes[0].Detail)
+			assert.Empty(t, entryByID(t, out, "u0").Closes, "it stays open")
+		})
+	}
+	t.Run("a copy it counts", func(t *testing.T) {
+		_, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listed(dataIn("STANDARD", gib, 1))}, a, u0, c)
+		assert.Empty(t, rep.Changes)
+		assert.Empty(t, rep.Untracked)
+	})
+}
+
+// TestPlanReconcile_AMovedEntryOwnsTheDataItMayStandFor: "up-a"'s entry
+// "a", p's, is recorded at testLocation, where none of it is stored, and
+// q's entry "b" at s3://n/x, where its GiB is; more than "a" counts is
+// under movedTo. The entry that may stand for that copy is "a", so p's run
+// adopts it, and q's doesn't, though q has an entry of the upload too
+// (#1969 review, round 4).
+func TestPlanReconcile_AMovedEntryOwnsTheDataItMayStandFor(t *testing.T) {
+	const n = "s3://n/x"
+	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+	b := locatedEntry("b", "q", config.StorageClassStandard, gib, gib, 1)
+	b.UploadID, b.Location = "up-a", n
+	c := locatedEntry("c", "p", config.StorageClassStandard, gib, gib, 1)
+	c.Location = movedTo
+	listings := []ReconcileListing{
+		listingAt(testLocation, map[string]ListedUpload{}),
+		listingAt(n, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", gib, 1))}),
+		listingAt(movedTo, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", 2*gib, 2)), "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
+	}
+	_, theirs := planOf(t, ReconcileRequest{Project: "q", Adopt: true, Listings: listings}, a, b, c)
+	assert.Empty(t, theirs.Changes)
+	assert.Empty(t, theirs.Untracked, "p's data under p's location isn't q's to report")
+
+	_, mine := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, a, b, c)
+	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(mine))
+	assert.Equal(t, movedTo, mine.Changes[0].Location)
 }

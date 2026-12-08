@@ -878,7 +878,12 @@ with its code and the reason:
   location. It is never closed for that, since it may be stored anywhere.
   One matched only by where its upload's other entries are recorded names
   that location, and `--location` with it checks it there: it is closed with
-  them if none of the upload is stored.
+  them if none of the upload is stored. Such an entry stands for its
+  upload's data at a location listed only if the upload is at one location
+  no other open entry stands for, and it counts at least what is stored
+  there, class by class, in bytes and in objects. Otherwise the data is
+  reported untracked, naming the entry, and `--adopt` opens entries for it
+  beside it, which errs high.
 - `moved`: none of the upload is stored where the entry is recorded, or its
   bucket is gone, but another location this run lists holds the upload, and
   none of the upload's open entries is recorded there. It may have been moved
@@ -938,8 +943,8 @@ it, the entry stays open (`ambiguous`).
 
 Entries in more than one project leave the upload as `mixed_projects`, as a
 deletion leaves it, and two open entries of it in one class and cohort
-leave it as `shared_class`: they are reported, not merged, since which of the data
-listed is whose can't be told. An `ambiguous` entry doesn't stop its
+leave it as `shared_class`: they are reported, not merged, since which of
+the data listed is whose can't be told. An `ambiguous` entry doesn't stop its
 upload's other entries from being reconciled where they are recorded, and a
 class none of them is in from opening there. Each errs high: the entries
 left open accrue as before, beside any opened.
@@ -954,13 +959,29 @@ project, was closed within it:
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
 ```
 
-A run with a project doesn't adopt data whose upload has an open entry in
-another project, or under a location the run doesn't list: that entry may
-stand for it. The data is reported untracked, and the reason names the entry,
-and the run that adopts it or checks there. Nor is a copy under another
-location marked `moved` while its entries' bucket is `bucket_not_found`: it
-is reported untracked and adoptable, which errs high until `--bucket-gone`
-closes the entries in the missing bucket.
+**A run with a project lists every project's locations**, not only its own
+([#1969](https://github.com/scttfrdmn/cargoship/issues/1969)). So it judges
+its project's entries on what every location holds, as a run of every
+project does: an upload moved to a location where only another project's
+entries are recorded is `moved` there, not `gone`. It changes only its own
+project's entries.
+
+It adopts data only into a project whose entries may stand for it. Those
+are the entries the reason names (a `moved` entry, or one with no
+location), or else the upload's other open entries, whose data this is
+another copy of. Data none of whose upload has an open entry anywhere is
+adopted by a run of a project with entries under that location, or one that
+`--location` names. Otherwise the data is reported untracked, naming the run
+that adopts it (`budget reconcile "p" --adopt`). So adopting doesn't move an
+upload's spend from one project to another. An upload with entries in more
+than one project is adopted by a run of either, since whose it is can't be
+told.
+
+A run doesn't adopt data whose upload has an open entry under a location the
+run doesn't list, since that entry may stand for it. Nor is a copy under
+another location marked `moved` while its entries' bucket is
+`bucket_not_found`. That copy is reported untracked and adoptable, which
+errs high until `--bucket-gone` closes the entries in the missing bucket.
 
 **Where it errs, and which way:**
 
@@ -996,16 +1017,13 @@ closes the entries in the missing bucket.
   closes the entry, which stood for the original, still stored. Once
   `--min-age` has passed, `budget reconcile <project> --location <original>
   --adopt --apply` opens it again.
-- **A run with a project can err low on data moved to another project's
-  location.** It lists only that project's locations and those `--location`
-  names. An upload moved outside CargoShip to a location that only another
-  project's entries are recorded under isn't seen there, so its entry is
-  closed as `gone`. The reason says so: a run without a project, or
-  `--location` naming that location, checks there.
 - It doesn't see incomplete multipart uploads.
 
-Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
-the store's `accrual/*` permissions above:
+Reconcile needs `s3:ListBucket` on each bucket it lists, with or without a
+project: every bucket an open entry of any project is recorded in, and each
+`--location`'s. With `--apply` it also needs the store's `accrual/*`
+permissions above. A listing that fails stops the run before it writes
+anything, and names the location:
 
 ```json
 {
@@ -1014,6 +1032,10 @@ the store's `accrual/*` permissions above:
   "Resource": "arn:aws:s3:::research-data"
 }
 ```
+
+A run with a project costs what a run of every project does: one
+`ListObjectsV2` request per 1,000 objects under each location's `uploads/`,
+billed at the LIST request price (in us-east-1, $0.005 per 1,000 requests).
 
 #### Re-pricing
 
