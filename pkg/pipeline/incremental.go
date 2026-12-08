@@ -133,13 +133,12 @@ func NewIncrementalScanner(prev *manifest.Manifest, cacheFile string) (*Incremen
 	// Build O(1) path index from previous manifest entries, keyed by the
 	// source-relative path so lookups by relPath match; FileEntry.Path is stored as
 	// the full (source-prefixed) walked path (#624). Keys are slash-separated on
-	// every OS, as ShouldUpload looks them up: RelativeToSource returns the
-	// entry's path unchanged when there is no SourcePath or the entry lies
-	// outside it, and on Windows that path carries backslashes.
-	fileIndex := make(map[string]manifest.FileEntry, len(prev.Files))
-	for _, f := range prev.Files {
-		fileIndex[filepath.ToSlash(manifest.RelativeToSource(prev.SourcePath, f.Path))] = f
-	}
+	// every OS, as ShouldUpload looks them up: PlacedFiles keys an entry by
+	// its path whole, in slash form, when there is no SourcePath or the entry
+	// lies outside it. #1943: it places each as a restore of prev does, so a
+	// UNC root in slash form, `//srv/share`, keeps no case, and of two
+	// spellings of one file, the newer wins.
+	fileIndex := manifest.PlacedFiles(prev)
 
 	return &IncrementalScanner{
 		prev:      prev,

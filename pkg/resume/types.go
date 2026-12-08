@@ -152,23 +152,31 @@ type TierSettings struct {
 	DefaultClass    string `json:"default_class,omitempty"`
 	FallbackToMtime bool   `json:"fallback_to_mtime"`
 
-	// AccessRecords are the access times the upload's first run tiered its
-	// files by, keyed by each file's slash-separated path relative to
-	// SourceDir (#1825), each with the file the run read (#1835 review). A
-	// read between the interrupted run and the resume (Spotlight, a backup
-	// tool, an antivirus scan) can refresh a file's access time, and a resume
-	// that tiered the files it hadn't stored by their access times then stored
+	// AccessRecords are the access times the upload's runs tiered its files
+	// by, keyed by each file's slash-separated path relative to SourceDir
+	// (#1825), each with the file the run read (#1835 review). A read between
+	// the interrupted run and the resume (Spotlight, a backup tool, an
+	// antivirus scan) can refresh a file's access time, and a resume that
+	// tiered the files it hadn't stored by their access times then stored
 	// cold files as STANDARD, which the first run's tier plan didn't.
+	//
+	// They are of the files scanned that no saved partial manifest records as
+	// stored yet (#1851): a record goes once one does. A resumed run keeps the
+	// records of the files its scan hasn't reached, and its own replace the
+	// rest (#1729 review F1). A stored file that a resume uploads again, once
+	// a change to the source breaks its stored chunk, is tiered in the class
+	// it was stored in (#1955 review round 2).
 	//
 	// Each is "ATIME MTIME SIZE ID": the access time in Unix seconds, the
 	// modification time in Unix nanoseconds and the size in bytes, in
 	// decimal, and then the scan's identity of the file (its device and inode
 	// number, and its birth time where the file system keeps one that no call
-	// changes). One string keeps the indented state to a line per file. A
-	// resume tiers a file by its recorded access time only while its
-	// modification time, size and identity are the recorded ones, and any
-	// other file by its own. Nil in a state saved before they were recorded,
-	// or before the scan reached any file.
+	// changes). One string per file keeps the state, which is compact JSON
+	// (#1851), small. A resume tiers a file by its recorded access time only
+	// while its modification time, size and identity are the recorded ones,
+	// and any other file by its own. Nil in a state saved before they were
+	// recorded, before the scan reached any file, or once every file recorded
+	// is stored.
 	AccessRecords map[string]string `json:"access_records,omitempty"`
 }
 

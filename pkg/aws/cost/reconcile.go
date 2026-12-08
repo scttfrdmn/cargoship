@@ -4,7 +4,8 @@ package cost
 // an S3 listing of where its uploads are stored, so deletions, lifecycle
 // transitions and stored sizes that changed outside CargoShip show up in it.
 // It writes what it finds at T, the snapshot (the store's time before the
-// listing began), as closes and new entries, never as a rewrite of history:
+// listing began), as closes, re-pricings and new entries, never as a
+// rewrite of history:
 //   - an upload whose objects are all gone is closed whole at T. It left at
 //     some time before T, so closing at T counts its storage to T, erring
 //     high; before its class's minimum it makes no difference (§1.3);
@@ -17,14 +18,16 @@ package cost
 //     booked as deleted, early deletion with it; a raw-basis entry (#1702)
 //     is measured from T on, its past left as recorded;
 //   - an entry with no location that is found under a location given by
-//     hand, by its upload ID, is given that location.
+//     hand, by its upload ID, is given that location;
+//   - an entry whose data didn't change, priced otherwise at T by the AWS
+//     Price List or a price override, is re-priced from T on (#1883,
+//     accrual_reprice.go): one entry with a dated rate, not a close and a
+//     new entry, which would charge its minimum twice. The fallback table
+//     never re-prices one.
 //
 // The plan is a pure function of the ledger and the listings (planReconcile),
 // so a save re-plans on each fresh read of the store: a concurrent reconcile
 // or delete is seen, never counted twice.
-//
-// Re-pricing an entry whose data didn't change is #1883: closing and
-// reopening it before its minimum ends would charge the minimum twice.
 
 import (
 	"cmp"
@@ -73,6 +76,11 @@ type ListedUpload struct {
 	Other int64 `json:"other,omitempty"`
 	// Newest is the latest LastModified of its objects.
 	Newest time.Time `json:"newest,omitzero"`
+	// Rebalance is its data objects named as `balance --execute` names the
+	// chunks it writes, a subset of Data: each is counted in the cohort of
+	// the open entry whose range holds it, and the rest in its upload's own
+	// entry (cohort.go).
+	Rebalance []ListedChunk `json:"rebalance,omitempty"`
 }
 
 // ReconcileListing is what a listing of one location found.
@@ -140,6 +148,11 @@ const (
 	// ReconcileAdopted is an entry opened for data no open entry stood for
 	// (Adopt).
 	ReconcileAdopted ReconcileCode = "adopted"
+	// ReconcileRepriced is an entry whose data didn't change re-priced from
+	// the snapshot on (#1883): the AWS Price List, or a price override,
+	// prices it otherwise than the rate in force, or the contract pricing
+	// changed its net price. Its past keeps the rate it accrued at.
+	ReconcileRepriced ReconcileCode = "repriced"
 )
 
 // Why reconcile leaves an entry, or an upload, as it is.
@@ -182,6 +195,12 @@ const (
 	// ReconcileNoFinalManifest is untracked data with no final manifest (an
 	// upload still running, or interrupted), which Adopt doesn't open.
 	ReconcileNoFinalManifest ReconcileCode = "no_final_manifest"
+	// ReconcileFallbackPrice is an entry whose data didn't change, not
+	// re-priced (#1883) since only CargoShip's fallback table could price
+	// it at the snapshot: the AWS Price List gave no price for its region
+	// and class, and no price override applies. A dated table isn't a price
+	// change, so reconcile never re-prices to it.
+	ReconcileFallbackPrice ReconcileCode = "fallback_price"
 )
 
 // ReconcileChange is one change reconcile makes, or would make, to the
@@ -217,8 +236,14 @@ type ReconcileChange struct {
 	// SeenAt and the snapshot, where it is closed, which counts its storage
 	// to the snapshot.
 	SeenAt time.Time `json:"seen_at,omitzero"`
-	// Rate is what an entry opened is priced at.
+	// Rate is what an entry opened is priced at, or one re-priced is priced
+	// at from the snapshot on.
 	Rate *AccrualRate `json:"rate,omitempty"`
+	// FromRate is the rate a re-priced entry accrued at before the
+	// snapshot.
+	FromRate *AccrualRate `json:"from_rate,omitempty"`
+	// RepricingID is the re-pricing written (AccrualRepricing).
+	RepricingID string `json:"repricing_id,omitempty"`
 	// Detail says more, in words.
 	Detail string `json:"detail,omitempty"`
 }
@@ -246,6 +271,19 @@ type ReconcileUntrackedData struct {
 	Reason   string                 `json:"reason"`
 }
 
+// ReconcileUnattributed is an upload's balance chunks that no open entry's
+// range holds (cohort.go): a balance that recorded no entry (one before
+// v0.52.0, or one with no budget store), or one whose manifest wasn't
+// stored, whose chunks nothing names. They are counted in the upload's
+// entry of its own data.
+type ReconcileUnattributed struct {
+	Location string `json:"location"`
+	UploadID string `json:"upload_id"`
+	Bytes    int64  `json:"bytes"`
+	Objects  int64  `json:"objects"`
+	Reason   string `json:"reason"`
+}
+
 // ReconcileListed is a summary of one location's listing.
 type ReconcileListed struct {
 	Location      string `json:"location"`
@@ -270,8 +308,15 @@ type ReconcileReport struct {
 	Unchanged int `json:"unchanged"`
 	// Skipped is the entries left as they are, and why.
 	Skipped []ReconcileSkip `json:"skipped"`
+	// NotRepriced is the entries whose data didn't change that weren't
+	// re-priced, and why (ReconcileFallbackPrice). They are counted in
+	// Unchanged too.
+	NotRepriced []ReconcileSkip `json:"not_repriced"`
 	// Untracked is the data no open entry stands for, not adopted.
 	Untracked []ReconcileUntrackedData `json:"untracked"`
+	// Unattributed is the balance chunks of the uploads it judged that no
+	// open entry's range holds, counted in their upload's own entry.
+	Unattributed []ReconcileUnattributed `json:"unattributed"`
 	// Unlocated counts the open entries (in scope) with no location that no
 	// location was given for, which aren't checked.
 	Unlocated int `json:"unlocated"`
@@ -304,6 +349,11 @@ func (r ReconcileRequest) validate() error {
 		}
 		if _, dup := listed[key]; dup {
 			return fmt.Errorf("reconcile: location %q is listed twice", key)
+		}
+		for _, id := range slices.Sorted(maps.Keys(l.Uploads)) {
+			if why := chunksWithin(l.Uploads[id].Data, l.Uploads[id].Rebalance); why != "" {
+				return fmt.Errorf("reconcile: upload %q under %q: %s", id, key, why)
+			}
 		}
 		listed[key] = l
 	}
@@ -443,8 +493,12 @@ type reconcilePlan struct {
 	out    AccrualLedger
 	rep    ReconcileReport
 	open   func(*AccrualEntry)
-	keys   []string // each listing's canonical location
-	gone   map[string]bool
+	// reprice is the rate an entry whose data didn't change accrues at from
+	// the snapshot (accrualPricer.repricing), or why it can't be re-priced;
+	// nil re-prices nothing.
+	reprice func(*AccrualEntry, time.Time) (AccrualRate, string)
+	keys    []string // each listing's canonical location
+	gone    map[string]bool
 	// tracked is the uploads under each listing an open entry stands for,
 	// or that are left for a later run.
 	tracked map[[2]string]bool
@@ -462,16 +516,19 @@ type reconcilePlan struct {
 
 // planReconcile returns l with req's listings reconciled into it at req.At,
 // and the report of what changed. open prices an entry reconcile opens
-// (accrualPricer.reconciled). It changes nothing in l.
-func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntry)) (AccrualLedger, ReconcileReport, error) {
+// (accrualPricer.reconciled), and reprice an entry it re-prices
+// (accrualPricer.repricing; nil re-prices none). It changes nothing in l.
+func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntry),
+	reprice func(*AccrualEntry, time.Time) (AccrualRate, string)) (AccrualLedger, ReconcileReport, error) {
 	if err := req.validate(); err != nil {
 		return AccrualLedger{}, ReconcileReport{}, err
 	}
 	at := req.At.UTC()
 	p := &reconcilePlan{
-		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open,
+		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open, reprice: reprice,
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
-			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}},
+			Skipped: []ReconcileSkip{}, NotRepriced: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{},
+			Unattributed: []ReconcileUnattributed{}},
 		gone:         map[string]bool{},
 		tracked:      map[[2]string]bool{},
 		named:        map[string]bool{},
@@ -667,36 +724,78 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		return nil
 	}
 	project := slices.Collect(maps.Keys(projects))[0]
-	byClass := map[string][]int{}
+	// What is listed is divided by class and cohort (cohort.go): a balance's
+	// chunks are its entry's, the rest the upload's own.
+	entries := make([]*AccrualEntry, 0, len(open))
 	for _, i := range open {
-		c := p.out.Entries[i].listedClass()
-		byClass[c] = append(byClass[c], i)
+		entries = append(entries, &p.out.Entries[i])
+	}
+	ranges := cohortRanges(entries)
+	data, unattributed := splitListed(u.Data, u.Rebalance, ranges)
+	if unattributed.Objects > 0 {
+		p.rep.Unattributed = append(p.rep.Unattributed, ReconcileUnattributed{
+			Location: key, UploadID: g.upload, Bytes: unattributed.Bytes, Objects: unattributed.Objects,
+			Reason: "chunk-rebalance objects no balance entry's range holds: a balance that recorded none (one before v0.52.0, " +
+				"or one with no budget store), or one whose manifest wasn't stored, whose chunks no manifest names; they are " +
+				"counted in the upload's entry of its own data",
+		})
+	}
+	byGroup := map[classCohort][]int{}
+	for _, i := range open {
+		e := &p.out.Entries[i]
+		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
+		byGroup[k] = append(byGroup[k], i)
 	}
 	for _, i := range open {
 		e := &p.out.Entries[i]
-		class := e.listedClass()
-		if len(byClass[class]) > 1 {
-			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", class))
+		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
+		if len(byGroup[k]) > 1 {
+			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", k))
 			continue
 		}
-		m, ok := u.Data[class]
+		m, ok := data[k]
 		if !ok {
-			p.closeWhole(i, ReconcileClassClosed, fmt.Sprintf("none of its upload is in %q now; it is in %s", class, strings.Join(quoted(slices.Sorted(maps.Keys(u.Data))), ", ")))
+			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
 			continue
 		}
 		p.resize(i, m)
 	}
 	region := cmp.Or(p.out.Entries[open[0]].Region, ls.Region)
-	for _, class := range slices.Sorted(maps.Keys(u.Data)) {
-		if _, ok := byClass[class]; ok {
+	for _, k := range slices.SortedFunc(maps.Keys(data), compareClassCohort) {
+		if _, ok := byGroup[k]; ok {
 			continue
 		}
-		if err := p.openEntry(project, g.upload, key, region, class, u.Data[class], ReconcileClassOpened,
-			fmt.Sprintf("its upload's data in %q, which none of its entries is in", class)); err != nil {
+		detail := fmt.Sprintf("its upload's data in %q, which none of its entries is in", k.class)
+		if k.cohort != "" {
+			detail = fmt.Sprintf("its balance chunks %s in %q, which none of that balance's entries is in", rangeOf(ranges, k.cohort), k.class)
+		}
+		if err := p.openEntry(project, g.upload, key, region, k.class, data[k], ReconcileClassOpened, detail, rangeOf(ranges, k.cohort)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// classClosedDetail says why reconcile closes an entry of k whose data, as
+// split by cohort, isn't listed in its class now: of the upload's own data,
+// where the upload's data is; of a balance's chunks (r), where those are.
+func classClosedDetail(k classCohort, r *ChunkRange, data map[classCohort]ListedClass) string {
+	var where []string
+	for d := range data {
+		if d.cohort == k.cohort {
+			where = append(where, d.class)
+		}
+	}
+	slices.Sort(where)
+	switch {
+	case k.cohort == "" && len(where) == 0:
+		return fmt.Sprintf("none of its upload's own data is in %q now; what is stored is balance chunks", k.class)
+	case k.cohort == "":
+		return fmt.Sprintf("none of its upload is in %q now; it is in %s", k.class, strings.Join(quoted(where), ", "))
+	case len(where) == 0:
+		return fmt.Sprintf("none of its balance chunks %s is stored now", r)
+	}
+	return fmt.Sprintf("none of its balance chunks %s is in %q now; they are in %s", r, k.class, strings.Join(quoted(where), ", "))
 }
 
 // closeWhole closes entry i whole at the snapshot.
@@ -705,6 +804,7 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 	bytes, objects, _ := e.openSize()
 	c := AccrualClose{ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Whole: true, Reason: CloseReconcile}
 	e.Closes = append(e.Closes, c)
+	e.dropRepricingsPastClose() // one a later snapshot saved (#1962 review, F1)
 	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at), SeenAt: e.lastSeen()}
 	p.change(e, code, &ch, detail)
 }
@@ -721,7 +821,9 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	if bytes == m.Bytes && objects == m.Objects {
-		p.rep.Unchanged++
+		if !p.repriced(e, bytes, objects) {
+			p.rep.Unchanged++
+		}
 		return
 	}
 	var dBytes, dObjects int64
@@ -753,22 +855,70 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 	}, detail)
 }
 
+// repriced re-prices e, whose data didn't change (it stores bytes as
+// objects objects, as listed), at the snapshot (#1883), and reports whether
+// it did. It re-prices an entry recorded, adopted for good, or opened by
+// reconcile or a balance (a cohort keeps its range), with no close or
+// re-pricing at or after the snapshot, whose price there (reprice) differs
+// from the rate in force; it reports an entry
+// only the fallback table could price (ReconcileFallbackPrice). A
+// provisional adoption is left to the save that re-prices it from its
+// start. A raw-basis entry whose size the listing corrects (resize) is
+// re-priced by the run after the one that measures it; one whose raw size
+// is the size listed, as a direct upload's is, is re-priced as it is. A
+// carried entry stands for no upload, so reconcile never matches one to a
+// listing, and Validate refuses a re-pricing of one.
+func (p *reconcilePlan) repriced(e *AccrualEntry, bytes, objects int64) bool {
+	switch {
+	case p.reprice == nil || e.Provisional != nil:
+		return false
+	case slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.At.Before(p.at) }),
+		slices.ContainsFunc(e.Repricings, func(r AccrualRepricing) bool { return !r.At.Before(p.at) }):
+		return false // a later write than this snapshot knows of
+	}
+	rate, why := p.reprice(e, p.at)
+	if why != "" {
+		p.rep.NotRepriced = append(p.rep.NotRepriced, ReconcileSkip{
+			Code: ReconcileFallbackPrice, Project: e.Project, UploadID: e.UploadID, Location: e.Location,
+			Class: e.listedClass(), EntryID: e.ID, Reason: why,
+		})
+		return false
+	}
+	in := *e.rateAt(p.at)
+	if repricedLike(&in, &rate) {
+		return false
+	}
+	r := AccrualRepricing{ID: reconcileID("reprice", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Rate: rate}
+	e.Repricings = append(e.Repricings, r)
+	to := r.Rate
+	p.change(e, ReconcileRepriced, &ReconcileChange{
+		FromBytes: bytes, FromObjects: objects, ToBytes: bytes, ToObjects: objects,
+		Rate: &to, FromRate: &in, RepricingID: r.ID,
+	}, repricedDetail(&in, &to))
+	return true
+}
+
 // openEntry opens an entry of upload's data m in class (as S3 lists it) at
-// location, in project, at the snapshot.
-func (p *reconcilePlan) openEntry(project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string) error {
+// location, in project, at the snapshot: of a balance's chunks when chunks
+// names their range, else of the upload's own data.
+func (p *reconcilePlan) openEntry(project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
 	c, recorded := config.StorageClassStandard, ""
 	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
 		c = parsed
 	} else {
 		recorded = class
 	}
+	parts := []string{"entry", location, upload, class, p.at.Format(time.RFC3339Nano)}
+	if chunks != nil {
+		parts = append(parts, chunks.key())
+	}
 	e := AccrualEntry{
-		ID:      reconcileID("entry", location, upload, class, p.at.Format(time.RFC3339Nano)),
+		ID:      reconcileID(parts...),
 		Project: project, UploadID: upload, Location: location,
 		Class: c, RecordedClass: recorded, Region: region,
 		StoredBytes: m.Bytes, Objects: m.Objects,
 		MinDays: pricingfallback.MinStorageDays(c),
-		Start:   p.at, AccrueFrom: p.at, Origin: AccrualReconciled,
+		Start:   p.at, AccrueFrom: p.at, Origin: AccrualReconciled, Chunks: chunks,
 	}
 	p.open(&e)
 	if err := e.Validate(); err != nil {
@@ -821,7 +971,7 @@ func (p *reconcilePlan) untracked() error {
 			default:
 				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
 					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted,
-						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project)); err != nil {
+						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project), nil); err != nil {
 						return err
 					}
 				}
@@ -938,7 +1088,7 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	var rep ReconcileReport
 	plan := func(l AccrualLedger) (AccrualLedger, bool, error) {
 		prem := observedPremiums(l.Entries)
-		planned, r, err := planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) })
+		planned, r, err := planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) }, pricer.repricing)
 		rep = r
 		return planned, len(r.Changes) > 0, err
 	}

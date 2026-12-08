@@ -1,9 +1,10 @@
 package cost
 
 // A delete's closes (#1473, #1444 §1.3): `delete`, `dataset prune`,
-// `scuttle` and `ghostship scuttle --purge-data` record what S3 confirmed
-// they deleted of an upload as closes of the upload's accrual entries, dated
-// at the store's clock (cmd/cargoship/cmd/deletion_accrual.go):
+// `scuttle`, `ghostship scuttle --purge-data`, and `balance --execute` for
+// the chunks it vacated (rebalance.go), record what S3 confirmed they deleted
+// of an upload as closes of the upload's accrual entries, dated at the
+// store's clock (cmd/cargoship/cmd/deletion_accrual.go):
 //   - a deletion S3 confirmed of every object of the upload under its
 //     location closes each of the upload's open entries there whole, in any
 //     class or project, whatever a reconcile measured of them: nothing of
@@ -24,19 +25,21 @@ package cost
 // at once each report the objects deleted, since S3's DeleteObjects reports
 // a key already gone as deleted). Closing what the deletion gives as deleted
 // again would count it twice, booking its early deletion again. An entry a
-// reconcile opened at or after the deletion is left too: the listing it was
-// opened from saw what the deletion left. An entry on its raw size, which no
+// reconcile or a balance opened at or after the deletion is left too: the
+// listing it was opened from saw what the deletion left. An entry on its raw size, which no
 // listing or deletion has measured yet, is closed as the deletion gives.
 //
 // Entries are matched by the upload's ID only. An entry recorded under
 // another location is another copy's, and is left, and then so is an entry
 // that records no location, since which copy it stands for can't be told.
-// A partial deletion closes only entries it can tell apart: when two open
-// entries of the upload are in one class, or its open entries are in more
+// A partial deletion closes only entries it can tell apart, dividing what it
+// deleted and left by class and cohort (cohort.go): a balance's chunks are
+// its entry's, the rest the upload's own. When two open entries of the
+// upload are in one class and cohort, or its open entries are in more
 // than one project, which of them stands for the data deleted can't be told,
 // so none of them is closed. An entry left open errs high. A later `budget
 // reconcile` corrects one with no location once a --location finds it, but
-// not the entries a partial deletion left as ambiguous, for sharing a class,
+// not the entries a partial deletion left as ambiguous, for sharing a cohort,
 // or as mixed_projects: reconcile can't tell them apart either (shared_class,
 // mixed_projects). While any of the upload's data is listed there they stay
 // open, erring high, until a deletion of all of it closes them, or a
@@ -65,7 +68,8 @@ type AccrualDeletion struct {
 	// (UploadLocation). An entry recorded under another location isn't
 	// closed.
 	Location string `json:"location"`
-	// Reason is what deleted it: CloseDelete, ClosePrune or CloseScuttle.
+	// Reason is what deleted it: CloseDelete, ClosePrune, CloseScuttle or
+	// CloseRebalance.
 	Reason CloseReason `json:"reason"`
 	// By names the writer that deleted it.
 	By string `json:"by,omitempty"`
@@ -82,6 +86,19 @@ type AccrualDeletion struct {
 	// (*.pre-compact.bak), at the upload's root. A count with them in would
 	// leave the entry open on objects its listing doesn't count.
 	Classes map[string]DeletedClass `json:"classes,omitempty"`
+	// Chunks is, for a deletion that isn't whole, the upload's data objects
+	// named as `balance --execute` names the chunks it writes, in a class
+	// Classes gives: each it deleted, and each still stored, as a subset of
+	// what Classes counts. Those of a balance's cohort are closed against
+	// its entry (AccrualEntry.Chunks), and the rest against the upload's
+	// entry of its own data (cohort.go).
+	Chunks []DeletedChunk `json:"chunks,omitempty"`
+}
+
+// DeletedChunk is a balance chunk a deletion deleted (Deleted), or left.
+type DeletedChunk struct {
+	ListedChunk
+	Deleted bool `json:"deleted,omitempty"`
 }
 
 // DeletedClass is what a deletion confirmed deleted of an upload's data
@@ -187,7 +204,7 @@ func (d AccrualDeletion) validate() (string, map[string]DeletedClass, error) {
 		return "", nil, fmt.Errorf("record the deletion of upload %q: no location", d.UploadID)
 	}
 	switch d.Reason {
-	case CloseDelete, ClosePrune, CloseScuttle:
+	case CloseDelete, ClosePrune, CloseScuttle, CloseRebalance:
 	default:
 		return "", nil, fmt.Errorf("record the deletion of upload %q: %q isn't a reason a deletion closes for", d.UploadID, d.Reason)
 	}
@@ -210,7 +227,44 @@ func (d AccrualDeletion) validate() (string, map[string]DeletedClass, error) {
 		}
 		classes[class] = c
 	}
+	if d.Whole && len(d.Chunks) > 0 {
+		return "", nil, fmt.Errorf("record the deletion of upload %q: a whole deletion gives no chunks", d.UploadID)
+	}
+	if why := d.chunksWithin(classes); why != "" {
+		return "", nil, fmt.Errorf("record the deletion of upload %q: %s", d.UploadID, why)
+	}
 	return loc, classes, nil
+}
+
+// chunksWithin reports why d's chunks aren't a subset of classes, what it
+// deleted and left by class, or "".
+func (d AccrualDeletion) chunksWithin(classes map[string]DeletedClass) string {
+	deleted, left := map[string]ListedClass{}, map[string]ListedClass{}
+	var gone, kept []ListedChunk
+	for _, c := range d.Chunks {
+		class := normClass(c.Class)
+		if _, ok := classes[class]; !ok {
+			return fmt.Sprintf("balance chunk %d is in %s, which the deletion gives nothing of", c.ID, class)
+		}
+		lc := c.ListedChunk
+		lc.Class = class
+		if c.Deleted {
+			gone = append(gone, lc)
+		} else {
+			kept = append(kept, lc)
+		}
+	}
+	for class, c := range classes {
+		deleted[class] = ListedClass{Bytes: c.DeletedBytes, Objects: c.DeletedObjects}
+		left[class] = ListedClass{Bytes: c.RemainingBytes, Objects: c.RemainingObjects}
+	}
+	if why := chunksWithin(deleted, gone); why != "" {
+		return "of what it deleted, " + why
+	}
+	if why := chunksWithin(left, kept); why != "" {
+		return "of what it left, " + why
+	}
+	return ""
 }
 
 // deletionID is the id of a close a deletion writes: a hash of what it
@@ -220,9 +274,10 @@ func deletionID(parts ...string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// openedSince reports whether a reconcile opened e at or after at.
+// openedSince reports whether a reconcile or a balance opened e at or after
+// at, from a listing made then.
 func (e *AccrualEntry) openedSince(at time.Time) bool {
-	return e.Origin == AccrualReconciled && !e.Start.Before(at)
+	return (e.Origin == AccrualReconciled || e.Origin == AccrualRebalanced) && !e.Start.Before(at)
 }
 
 // deletedOf is what a partial deletion that says c of e's class closes of
@@ -330,26 +385,35 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		return out, rep, nil
 	}
 
-	byClass := map[string][]int{}
+	// What was deleted is divided among the entries by class and cohort
+	// (cohort.go): a balance's chunks are its entry's, the rest the upload's
+	// own.
+	entries := make([]*AccrualEntry, 0, len(matched))
 	for _, i := range matched {
-		c := out.Entries[i].listedClass()
-		byClass[c] = append(byClass[c], i)
+		entries = append(entries, &out.Entries[i])
 	}
-	for _, class := range slices.Sorted(maps.Keys(byClass)) {
-		is := byClass[class]
+	parts := splitDeletion(classes, d.Chunks, cohortRanges(entries))
+	byGroup := map[classCohort][]int{}
+	for _, i := range matched {
+		e := &out.Entries[i]
+		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
+		byGroup[k] = append(byGroup[k], i)
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(byGroup), compareClassCohort) {
+		is := byGroup[k]
 		if len(is) > 1 {
 			for _, i := range is {
-				skip(&out.Entries[i], DeletionAmbiguous, fmt.Sprintf("%d open entries of the upload are in %s, so which stands for the data deleted can't be told", len(is), class))
+				skip(&out.Entries[i], DeletionAmbiguous, fmt.Sprintf("%d open entries of the upload are in %s, so which stands for the data deleted can't be told", len(is), k))
 			}
 			continue
 		}
 		e := &out.Entries[is[0]]
-		given, deleted := classes[class]
+		given, deleted := parts[k]
 		if !deleted {
 			continue
 		}
 		if e.openedSince(at) {
-			skip(e, DeletionMeasured, fmt.Sprintf("a reconcile opened it at %s, at or after this deletion, from a listing that saw what the deletion left", e.Start.UTC().Format(time.RFC3339)))
+			skip(e, DeletionMeasured, fmt.Sprintf("a %s opened it at %s, at or after this deletion, from a listing that saw what the deletion left", e.Origin, e.Start.UTC().Format(time.RFC3339)))
 			continue
 		}
 		c, none := e.deletedOf(given)
@@ -368,9 +432,9 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 			})
 		}
 	}
-	for _, class := range slices.Sorted(maps.Keys(classes)) {
-		if _, ok := byClass[class]; !ok {
-			rep.Untracked = append(rep.Untracked, class)
+	for _, k := range slices.SortedFunc(maps.Keys(parts), compareClassCohort) {
+		if _, ok := byGroup[k]; !ok && !slices.Contains(rep.Untracked, k.class) {
+			rep.Untracked = append(rep.Untracked, k.class)
 		}
 	}
 	if err := out.Validate(); err != nil {
@@ -379,13 +443,48 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 	return out, rep, nil
 }
 
+// splitDeletion divides classes, what a deletion gives by class, by cohort:
+// chunks, the balance chunks among it, that a range of rs holds are their
+// cohort's, deleted or left, and the rest the upload's own. A part nothing
+// was deleted of is left out.
+func splitDeletion(classes map[string]DeletedClass, chunks []DeletedChunk, rs []ChunkRange) map[classCohort]DeletedClass {
+	parts := make(map[classCohort]DeletedClass, len(classes))
+	for class, c := range classes {
+		parts[classCohort{class: class}] = c
+	}
+	for _, ch := range chunks {
+		class := normClass(ch.Class)
+		k := cohortOf(rs, ch.ID)
+		if _, given := classes[class]; !given || k == "" {
+			continue
+		}
+		mine, theirs := parts[classCohort{class: class}], parts[classCohort{class: class, cohort: k}]
+		if ch.Deleted {
+			mine.DeletedBytes, mine.DeletedObjects = mine.DeletedBytes-ch.Bytes, mine.DeletedObjects-1
+			theirs.DeletedBytes, theirs.DeletedObjects = theirs.DeletedBytes+ch.Bytes, theirs.DeletedObjects+1
+		} else {
+			mine.RemainingBytes, mine.RemainingObjects = mine.RemainingBytes-ch.Bytes, mine.RemainingObjects-1
+			theirs.RemainingBytes, theirs.RemainingObjects = theirs.RemainingBytes+ch.Bytes, theirs.RemainingObjects+1
+		}
+		parts[classCohort{class: class}], parts[classCohort{class: class, cohort: k}] = mine, theirs
+	}
+	for k, c := range parts {
+		if c.DeletedBytes <= 0 && c.DeletedObjects <= 0 {
+			delete(parts, k)
+		}
+	}
+	return parts
+}
+
 // closeEntry appends c, a close of e for d at at, to e, and reports it as
-// ch.
+// ch. A re-pricing at or after a close that ends e is dropped
+// (dropRepricingsPastClose).
 func closeEntry(e *AccrualEntry, d AccrualDeletion, loc string, at time.Time, c AccrualClose, rep *DeletionReport, ch DeletionClose) {
 	before := e.earlyDeletionBooked()
 	c.ID = deletionID(e.ID, loc, string(d.Reason), at.Format(time.RFC3339Nano))
 	c.At, c.Reason, c.By = at, d.Reason, d.By
 	e.Closes = append(e.Closes, c)
+	e.dropRepricingsPastClose()
 	after := e.earlyDeletionBooked()
 	ch.Project, ch.UploadID, ch.Class, ch.EntryID, ch.CloseID = e.Project, e.UploadID, e.listedClass(), e.ID, c.ID
 	ch.EarlyDeletion = pricelist.NewAmount(after.ListCost-before.ListCost, after.NetCost-before.NetCost)

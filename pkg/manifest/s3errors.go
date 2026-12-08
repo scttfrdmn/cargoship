@@ -53,3 +53,12 @@ func isAccessDenied(err error) bool {
 	var respErr *awshttp.ResponseError
 	return errors.As(err, &respErr) && respErr.HTTPStatusCode() == http.StatusForbidden
 }
+
+// isKMSAccessDenied reports whether err is KMS refusing a request for want of
+// permission, as it refuses a Decrypt to a caller without kms:Decrypt on the
+// key (#1937 review). KMS's other errors, InvalidCiphertextException
+// included, are not denials.
+func isKMSAccessDenied(err error) bool {
+	var apiErr smithy.APIError
+	return errors.As(err, &apiErr) && apiErr.ErrorCode() == "AccessDeniedException"
+}

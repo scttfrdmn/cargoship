@@ -293,6 +293,9 @@ type Pipeline struct {
 	manifestBuilder interface{} // *manifest.Builder for tracking files/chunks (type: *github.com/scttfrdmn/cargoship/pkg/manifest.Builder)
 	finalManifest   interface{} // *manifest.Manifest set after upload completes (type: *github.com/scttfrdmn/cargoship/pkg/manifest.Manifest)
 	manifestMu      sync.Mutex  // Protects manifest updates
+	// storedManifest is the final manifest object Run stored, as it sent it
+	// (StoredManifest, #1853).
+	storedManifest manifest.SentObject
 
 	// Deduplication tracking (Issue #108)
 	dedupIndex   interface{} // *manifest.FileDeduplicationIndex for cross-shard deduplication (type: *github.com/scttfrdmn/cargoship/pkg/manifest.FileDeduplicationIndex)
@@ -306,8 +309,33 @@ type Pipeline struct {
 	// and as RecordedAccess.String encodes them, for the local resume state
 	// to record (#1825, #1835 review). Only a run that keeps a state records
 	// them.
+	//
+	// #1851: a record goes once a partial manifest that records its file as
+	// stored is saved. They grew with the source, and every state save wrote
+	// them all. A resume that uploads such a file again, once a change to the
+	// source breaks its stored chunk, tiers it in the class it was stored in
+	// (storedTier, #1955 review round 2).
 	accessRecords   map[string]string
 	accessRecordsMu sync.Mutex
+	// storedUnsaved are the accessRecords keys of the files stored since the
+	// partial-manifest save that last took them, which the next save to
+	// succeed drops (#1851). accessRecordsMu guards it.
+	storedUnsaved []string
+	// droppedRecords are the accessRecords keys the partial-manifest saves
+	// dropped since the last local-state save, which drops them from the
+	// state's records too, since it merges accessRecords over them (#1851,
+	// #1729 review). Every local-state save takes them (#1955 review round 2,
+	// L1). accessRecordsMu guards it.
+	droppedRecords []string
+	// saveUnsure is set once a partial-manifest save failed after its request
+	// was sent. S3 may still store it, as one abandoned at the interrupt
+	// (periodicSave), after a later save: an older snapshot, which records
+	// fewer files. From then on no record is dropped (#1851).
+	// accessRecordsMu guards it.
+	saveUnsure bool
+	// scanRoot is the source the run scans, which accessRecords' keys are
+	// relative to (#1851).
+	scanRoot string
 
 	// firstStored closes when the first chunk (or direct file) is stored, so the
 	// resume state is saved then, not first at the 30 s tick (#1244).

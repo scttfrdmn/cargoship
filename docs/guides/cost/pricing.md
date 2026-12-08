@@ -260,7 +260,9 @@ full schema.
   they count.
 - **Set your EDP or PPA** under `discounts` or `price_overrides` to budget on what
   you actually pay. Changing them later doesn't reprice records already written:
-  each keeps the prices it was recorded at.
+  each keeps the prices it was recorded at. The accrual ledger's open entries
+  take the change from the next `budget reconcile --apply` on, never before it
+  ([re-pricing](/guides/cost/budgets#re-pricing)).
 - **GDEW changes only the restore and browse data-transfer estimate,** because
   budgets never count egress or retrieval. The credit lands on the payer account,
   a month later.

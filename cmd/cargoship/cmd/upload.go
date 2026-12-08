@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -226,19 +228,6 @@ Examples:
 			// message said 4-32 while 1-3 were accepted, and a bad value exited 1.
 			if shardCount < 0 || shardCount > 32 {
 				return fmt.Errorf("%w: --shard-count must be 0 (automatic) or 1-32, got %d", ErrUsage, shardCount)
-			}
-
-			// #1044: --tag labels the cost record --project writes, and nothing
-			// else; without --project it was accepted and silently dropped. It
-			// warns rather than refuses (#1191): the tags are only a label, so
-			// the upload still stores everything it was asked to, and refusing
-			// would fail that upload over a label. dvc-cargoship passes --tag
-			// only with a project since #1181, but it is installed from a
-			// checkout, so an older copy that tags every push can outlive a CLI
-			// upgrade.
-			if len(uploadTags) > 0 && dvcProject == "" {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "⚠️  --tag has no effect without --project: tags label the project's cost "+
-					"record, and are not stored in the manifest or on the objects")
 			}
 
 			// #1044: --bucket is deprecated, since DESTINATION names the bucket; one
@@ -517,7 +506,7 @@ Examples:
 						max: tierMax, strategy: tierStrategy},
 					changed:      cmd.Flags().Changed,
 					directUpload: directUpload, forceDirectUpload: forceDirectUpload, noDirectUpload: noDirectUpload,
-					chunkFlags: chunkFlags, shardCount: shardCount,
+					chunkFlags: chunkFlags, shardCount: shardCount, project: dvcProject, tags: uploadTagMap,
 					incremental: incrementalMode, prev: prevLoaded,
 				}
 				if derr != nil {
@@ -550,6 +539,9 @@ Examples:
 						if nothing {
 							_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   To upload %s again, as a new upload, run the command "+
 								"without --resume.\n", absPath)
+							// #1957 review round 4: #1044's warning, as a run
+							// that uploads gives it, for the record made here.
+							warnTagsWithoutProject(cmd.ErrOrStderr(), uploadTags, recordedProject(detectedState, dvcProject))
 							jsonRes.setCompleted(done)
 							return nil
 						}
@@ -594,6 +586,7 @@ Examples:
 								return serr
 							}
 							if nothing {
+								warnTagsWithoutProject(cmd.ErrOrStderr(), uploadTags, recordedProject(detectedState, dvcProject))
 								jsonRes.setCompleted(done)
 								return nil
 							}
@@ -608,7 +601,8 @@ Examples:
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
-						resumeMode, shardCount = kept.mode, kept.shardCount
+						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
+						uploadTagMap = kept.tags // #1957 review round 3
 						resumeChunkSizeMB = kept.chunkSizeMB
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
@@ -628,6 +622,17 @@ Examples:
 						"starting a new upload\n", absPath, bucket, prefix)
 				}
 			}
+			// #1044: --tag labels the cost record --project writes, and nothing
+			// else; without --project it was accepted and silently dropped. It
+			// warns rather than refuses (#1191): the tags are only a label, so
+			// the upload still stores everything it was asked to, and refusing
+			// would fail that upload over a label. dvc-cargoship passes --tag
+			// only with a project since #1181, but it is installed from a
+			// checkout, so an older copy that tags every push can outlive a CLI
+			// upgrade. #1957 review round 3: after the resume is settled, since
+			// a resume records under the project its state records (#1896),
+			// which --project needn't name.
+			warnTagsWithoutProject(cmd.ErrOrStderr(), uploadTags, dvcProject)
 			// #1624 review round 3: a new upload, with its own key. The check
 			// above was skipped if an interrupted upload could be resumed.
 			if resumeUploadID == "" {
@@ -1510,6 +1515,7 @@ Examples:
 			// cargoship dvc stages / restore --dvc-stage work correctly.
 			if dvcAuto && result.Success {
 				if m := pipe.GetManifest(); m != nil {
+					stored, _ := pipe.StoredManifest()
 					manifest.AnnotateFilesWithDVCStages(m.Files, absPath)
 					// #1001: rewrite through the same encrypt-or-fail rule as the
 					// pipeline's own manifest upload; this used the plaintext
@@ -1519,7 +1525,7 @@ Examples:
 					if kmsClient != nil {
 						mk = kmsClient
 					}
-					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest); rerr != nil {
+					if rerr := rewriteFinalManifest(ctx, cmd.ErrOrStderr(), s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
@@ -1884,6 +1890,8 @@ type resumeAsked struct {
 	shardCount                                      int                // --shard-count, 0 for automatic
 	incremental                                     bool               // --incremental
 	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
+	project                                         string             // --project
+	tags                                            map[string]string  // --tag, parsed
 
 	// chunkSizeMB is create upload's --chunk-size-mb, 0 for adaptive; upload
 	// has none. noLocalState is create upload's resume of an upload it found
@@ -1900,7 +1908,9 @@ type resumeKept struct {
 	tiers           tierSettings
 	mode            string // the transfer mode, "" when the state records none
 	shardCount      int
-	chunkSizeMB     int // the fixed chunk size, 0 for adaptive (#1968)
+	project         string            // the project its cost is recorded under
+	tags            map[string]string // the --tag values recorded with it
+	chunkSizeMB     int               // the fixed chunk size, 0 for adaptive (#1968)
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -1960,6 +1970,14 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 		restart); err != nil {
 		return resumeKept{}, err
 	}
+	// #1896: and under the project it started under. #1957 review round 3:
+	// with the --tag values it started with.
+	if k.project, err = resumeProject(state, asked.project, asked.changed("project"), restart); err != nil {
+		return resumeKept{}, err
+	}
+	if k.tags, err = resumeTags(state, asked.tags, asked.changed("tag"), restart); err != nil {
+		return resumeKept{}, err
+	}
 	// #1623: and as the version it started as. create upload resumes it so
 	// from the state's settings (#1740), and takes no --incremental.
 	if asked.by == resumeByCreate {
@@ -1969,6 +1987,91 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 		return resumeKept{}, err
 	}
 	return k, nil
+}
+
+// resumeProject returns the project a resume of state records the upload's
+// cost under, and checks its budget against (#1896): the one the upload was
+// started under, which its state records, as `cargoship resume` takes it.
+// project is --project, and projectSet whether it was passed. An upload's cost
+// is recorded once, whole, by the run that completes it (#991, #1438), so a
+// resume under another project, or none, recorded all of it there. A
+// --project that names another exits 2. A state that records none can't be
+// told apart: an upload started without --project, one a `create upload`
+// saved before it recorded it, or a `sync` cycle's, which records none until
+// #1897. So the flag's is taken.
+func resumeProject(state *resume.UploadState, project string, projectSet bool, restart string) (string, error) {
+	if state.Settings == nil || state.Settings.ProjectID == "" {
+		return project, nil
+	}
+	started := state.Settings.ProjectID
+	if projectSet && project != started {
+		is := project
+		if is == "" {
+			is = "empty"
+		}
+		return "", fmt.Errorf("%w: upload %s was started with --project %s, and --project is %s; "+
+			"resume it without --project, or with %s, %s", ErrUsage, state.UploadID, started, is, started, restart)
+	}
+	return started, nil
+}
+
+// warnTagsWithoutProject warns on w that tags, the --tag flags, have no effect
+// when the run records its cost under no project (#1044).
+func warnTagsWithoutProject(w io.Writer, tags []string, project string) {
+	if len(tags) > 0 && project == "" {
+		_, _ = fmt.Fprintln(w, "⚠️  --tag has no effect without --project: tags label the project's cost "+
+			"record, and are not stored in the manifest or on the objects")
+	}
+}
+
+// recordedProject is the project a run that found state's upload completed
+// records it under (recordFoundCompleted): the one the state records, or else
+// project, --project's (#1957 review round 4).
+func recordedProject(state *resume.UploadState, project string) string {
+	if state != nil && state.Settings != nil && state.Settings.ProjectID != "" {
+		return state.Settings.ProjectID
+	}
+	return project
+}
+
+// resumeTags returns the --tag values a resume of state records the upload's
+// cost with (#1957 review round 3): the ones the upload was started with,
+// which its state records, while the state records the project they label,
+// as resumeProject keeps the project. tags are the run's --tag values, and
+// tagsSet whether --tag was passed. Values that differ exit 2, as another
+// --project does: the upload is recorded once, whole, so they would label all
+// of it. A state that records no project takes the run's, as resumeProject
+// takes its --project.
+func resumeTags(state *resume.UploadState, tags map[string]string, tagsSet bool, restart string) (map[string]string, error) {
+	if state.Settings == nil || state.Settings.ProjectID == "" {
+		return tags, nil
+	}
+	started := state.Settings.Tags
+	if tagsSet && !maps.Equal(tags, started) {
+		was, keep := "no --tag", ""
+		if len(started) > 0 {
+			was = tagFlags(started)
+			keep = ", or with " + was
+		}
+		return nil, fmt.Errorf("%w: upload %s was started with %s, and --tag is %s; resume it without --tag%s, %s",
+			ErrUsage, state.UploadID, was, strings.Join(tagPairs(tags), ", "), keep, restart)
+	}
+	return maps.Clone(started), nil
+}
+
+// tagPairs returns tags as "key=value" pairs, sorted.
+func tagPairs(tags map[string]string) []string {
+	pairs := make([]string, 0, len(tags))
+	for k, v := range tags {
+		pairs = append(pairs, k+"="+v)
+	}
+	slices.Sort(pairs)
+	return pairs
+}
+
+// tagFlags returns tags as the --tag flags that give them: "--tag a=1 --tag b=2".
+func tagFlags(tags map[string]string) string {
+	return "--tag " + strings.Join(tagPairs(tags), " --tag ")
 }
 
 // transporterS3Config is the S3 config the --transporter is built with. It
@@ -2140,12 +2243,22 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 	}
 	switch {
 	case !rule.allowed && way.resumed == "":
+		if one := oneDirectoryNote(prev.SourcePath, absPath); one != "" {
+			return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s.%s Give the source as "+
+				"%s, as upload %s records it, to build on it; --allow-mixed-roots records the chain anyway", ErrUsage,
+				prev.UploadID, prev.SourcePath, roots[1].SourcePath, one, prev.SourcePath, prev.UploadID)
+		}
 		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
 			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
 			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
 			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
 			roots[1].SourcePath, roots[1].SourcePath)
 	case !rule.allowed:
+		if one := oneDirectoryNote(prev.SourcePath, absPath); one != "" {
+			return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
+				"--allow-mixed-roots.%s %s", ErrUsage, way.resumed, roots[1].SourcePath, prev.UploadID, prev.SourcePath, one,
+				way.mixedRootsWay())
+		}
 		return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
 			"--allow-mixed-roots: a version of one directory built on a version of another keeps the files it replaced, "+
 			"and a restore refuses the chain without --allow-mixed-roots (#1713, #1827). %s", ErrUsage, way.resumed,
@@ -2160,6 +2273,49 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 		"has two source roots: a file this version replaced under the other root stays in the dataset, and restore "+
 		"refuses the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
 	return nil
+}
+
+// oneDirectoryNote says, of a version's recorded root and the root given,
+// when they are spelled the same but for case and name one directory on this
+// machine, that they do, and why a restore still counts two roots; "" when
+// they aren't (#1943). macOS's default volume compares names without case, so
+// `upload --incremental` of /Users/a/data on a version of /Users/a/Data was
+// refused as a version of one directory built on a version of another. A
+// POSIX root is compared with its case (rootOf.same), since a reader can't
+// tell the writer's volume from its manifest.
+//
+// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
+// compares them, so a recorded trailing slash still gets the note (N3). And
+// two that name one directory by a link, as a recorded Data renamed to data
+// with a link Data -> data left behind on a volume that compares names with
+// case, get none (L2): it said the volume compares names without case, and
+// its advice to give Data resolved back to data (ResolveSourceRoot). Nor do
+// two that differ by more than case, as the two Unicode forms of an accented
+// name, which macOS's default volume takes for one too.
+func oneDirectoryNote(recorded, given string) string {
+	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
+	if recorded == given || !strings.EqualFold(recorded, given) {
+		return ""
+	}
+	ra, err := filepath.EvalSymlinks(recorded)
+	if err != nil {
+		return ""
+	}
+	rb, err := filepath.EvalSymlinks(given)
+	if err != nil || ra == rb {
+		return ""
+	}
+	a, err := os.Stat(ra)
+	if err != nil {
+		return ""
+	}
+	b, err := os.Stat(rb)
+	if err != nil || !os.SameFile(a, b) {
+		return ""
+	}
+	return " On this machine the two are one directory, on a volume that compares names without case, as macOS's " +
+		"default does (#1943). But a version records its root with its case, and a restore compares the roots of a " +
+		"chain as recorded, so it would refuse this chain without --allow-mixed-roots."
 }
 
 // loadPrevManifest reads --prev-manifest's file. One that records no upload
@@ -2577,12 +2733,16 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 			version = fmt.Sprintf("the version this cycle builds on (upload %s)", p.uploadID)
 			run = fmt.Sprintf("this cycle (upload %s)", uploadID)
 		}
+		// #1906: a resume without it still sees the version deleted, and
+		// its data objects gone (#1746); a rewrite before it goes unseen.
 		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of %s doesn't see "+
-			"a change to it made before the resume\n", version, err, run)
+			"a rewrite of it made before the resume, by `dataset prune` or `balance --execute`\n", version, err, run)
 		return func() {}
 	}
 	return func() {
-		if resume.StateExists(uploadID) {
+		// #1965 review N3: only a state a resume takes up keeps it, not one
+		// marked completed (#1438), nor one that can't be read.
+		if resumableState(uploadID) {
 			return
 		}
 		if err := resume.DeleteParentSnapshot(uploadID); err != nil {
@@ -2737,11 +2897,11 @@ func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
 
 // storedVersion returns the read of upload id's final manifest in store's
 // destination, as a restore reads it (readVersion), the encrypted form first
-// when encrypted.
-func storedVersion(store syncManifestStore, id string, encrypted bool) func(context.Context) (*manifest.Manifest, error) {
-	return func(ctx context.Context) (*manifest.Manifest, error) {
-		m, _, err := store.readVersion(ctx, id, encrypted)
-		return m, err
+// when encrypted. #1796: the source names the ETag of the object read.
+func storedVersion(store syncManifestStore, id string,
+	encrypted bool) func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return func(ctx context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+		return store.readVersionWith(ctx, id, encrypted, manifest.DownloadOptions{ETag: true})
 	}
 }
 
@@ -2770,12 +2930,19 @@ func storedVersion(store syncManifestStore, id string, encrypted bool) func(cont
 // lost, refused the version, and deleted everything the upload stored (for
 // a resume, every run's). The second listing was taken after m was read, so
 // it holds every object m names, and a change after it is still seen then.
+//
+// #1796: but not a rewrite of m itself between the read and that listing,
+// which holds the rewritten manifest. So the snapshot holds the ETag of the
+// manifest object read, as stored reports it, and the check at the write
+// sees such a rewrite as one after the judgment (#1562). #1796 review: a
+// read that reports no ETag, as from a proxy or an S3-compatible store, is
+// refused. It left the listing's, so the rewrite was adopted.
 func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
-	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, error)) error {
+	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error)) error {
 	if p == nil {
 		return nil
 	}
-	m, err := stored(ctx)
+	m, src, err := stored(ctx)
 	var unread error
 	switch {
 	case isAccessDenied(err) && local == nil:
@@ -2808,12 +2975,58 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
 		if err := again.checkData(m); !errors.As(err, &lost) {
 			if err == nil {
+				if src.ETag == "" {
+					return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to "+
+						"check that its data objects are stored, so a rewrite of it after the read can't be told (#1796). "+
+						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
+						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
+				}
+				now[src.Key] = readETag(now[src.Key], src.ETag)
+				dropStoredSinceTheRead(now, p.objects, manifest.ManifestReadOrder(p.prefix, p.uploadID), src.Key)
 				p.objects = now
 			}
 			return err
 		}
 	}
 	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
+}
+
+// dropStoredSinceTheRead leaves out of now, a listing taken after the read
+// of the manifest at key read, each final manifest at a key a read tries
+// before it (order, manifest.ManifestReadOrder) that first, the listing
+// taken before the read, didn't hold as it is now (#1971 review). One stored
+// between the read and the listing, as a balance or a prune of a
+// legacy-root version that writes the current key and stops before
+// RemoveLegacyManifests stores one, is what a reader resolves the version by
+// now. In the snapshot, the check at the write took it for the manifest
+// judged and refused nothing; out of it, that check sees it (compare). One
+// the first listing held, as an encrypted manifest beside the plaintext one
+// a plaintext-first read judged, stays.
+func dropStoredSinceTheRead(now, first map[string]string, order []string, read string) {
+	if !slices.Contains(order, read) {
+		return
+	}
+	for _, k := range order {
+		if k == read {
+			return
+		}
+		if etag, ok := now[k]; ok && first[k] != etag {
+			delete(now, k)
+		}
+	}
+}
+
+// readETag is the ETag the snapshot holds for the manifest object a read
+// parsed (#1796): read, as the read reported it, or listed, as a listing
+// after it reported it, when the two are one ETag but for the quotes around
+// it, which a proxy or an S3-compatible store may drop from one and not the
+// other (manifest.ObjectStamp.SameObject). The check at the write compares
+// listings, so a rewrite between the read and the listing is seen there.
+func readETag(listed, read string) string {
+	if strings.Trim(listed, `"`) == strings.Trim(read, `"`) {
+		return listed
+	}
+	return read
 }
 
 // incrementalParentDataError is an incremental upload refusing to build on a
@@ -3390,17 +3603,64 @@ func formatDuration(d time.Duration) string {
 // (--dvc-auto) with the rule the pipeline's own manifest upload follows (#913):
 // an --encrypt-manifest upload's manifest is written encrypted, or the rewrite
 // fails; it is never written in plaintext (#1001).
-func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, m *manifest.Manifest, encryptManifest bool) error {
-	if !encryptManifest {
-		return m.UploadToS3(ctx, s3Client, true)
+//
+// #1853: stored is the manifest object the upload stored (the pipeline's
+// StoredManifest), and the rewrite is stored only if that object is still
+// there. It was written whatever was stored by then, so a balance of the
+// upload in between, which stores its rebalanced manifest and deletes the
+// chunks it vacated, was overwritten by a manifest that named them. When
+// another command changed it, the manifest is left as that command stored
+// it, and the error says so. warn gets the warning that the read gave no
+// ETag, which leaves the rewrite a plain one.
+func rewriteFinalManifest(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	m *manifest.Manifest, encryptManifest bool, stored manifest.SentObject) error {
+	if encryptManifest {
+		if kmsClient == nil {
+			return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+		}
+		if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
+			return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+		}
 	}
-	if kmsClient == nil {
-		return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+	if stored.Key == "" {
+		return fmt.Errorf("the object this upload stored as manifest %s isn't known, so it was not rewritten", m.UploadID)
 	}
-	if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
-		return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+	src, ours, err := stored.Source(ctx, s3Client)
+	if err != nil {
+		return fmt.Errorf("read manifest %s back before rewriting it, so it was not rewritten: %w", m.UploadID, err)
 	}
-	return m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true)
+	if !ours {
+		return manifestRewrittenSince(m.UploadID, nil)
+	}
+	// #1858 review round 2: as balance and prune say, a read that gave no
+	// ETag leaves the rewrite nothing to condition on, so it is a plain one.
+	if !src.GuardsWriteOf(m, encryptManifest) {
+		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so the --dvc-auto rewrite can't "+
+			"check that no other command, such as balance, changed it since this upload stored it\n", src.Bucket, src.Key)
+	}
+	var write error
+	if encryptManifest {
+		write = m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.IfUnchanged(src))
+	} else {
+		write = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src))
+	}
+	if errors.Is(write, manifest.ErrManifestChanged) {
+		return manifestRewrittenSince(m.UploadID, write)
+	}
+	return write
+}
+
+// manifestRewrittenSince is the error of a --dvc-auto rewrite of upload id's
+// manifest that another command changed after the upload stored it (#1853),
+// cause saying how the rewrite found it.
+func manifestRewrittenSince(id string, cause error) error {
+	err := fmt.Errorf("the manifest of upload %s changed after this upload stored it (another command, such as balance, "+
+		"rewrote it), so it was not rewritten with the DVC stage annotations and is as that command left it; "+
+		"run the upload again with --dvc-auto to store an annotated version", id)
+	if cause != nil {
+		err = fmt.Errorf("%w: %w", err, cause)
+	}
+	return err
 }
 
 // encryptionFlags are the encryption settings a resuming `upload` was given.

@@ -80,7 +80,9 @@ type ChunkingConfig struct {
 	MultipartPartSize int64
 
 	// EnableFileSplitting enables splitting large files across multiple chunks (Phase 5)
-	// When true, files larger than chunk size will be split into multiple parts
+	// When true, files larger than chunk size will be split into multiple parts.
+	// The upload pipeline doesn't support it: pipeline.NewPipeline refuses a
+	// config that sets it (#1628), since an upload stores each file whole.
 	EnableFileSplitting bool
 
 	// MaxFileChunkSize defines the maximum size for a single file part when splitting

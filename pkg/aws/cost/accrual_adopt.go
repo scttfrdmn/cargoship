@@ -683,6 +683,7 @@ func (l AccrualLedger) clone() AccrualLedger {
 	for i, e := range l.Entries {
 		e.Closes = slices.Clone(e.Closes)
 		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)
+		e.Repricings = cloneRepricings(e.Repricings)
 		out.Entries[i] = e
 	}
 	if l.Digests != nil {

@@ -679,6 +679,7 @@ Examples:
 					}
 					logger.Info("pinned a symbolic-link watch path to its directory", "source", p.sourcePath, "directory", dir)
 				}
+				asWritten := cacheKeyPathAsWritten(p.sourcePath, dir) // #1939
 				if dir != p.sourcePath {
 					// Followed: the manifest records the watch path as source_link
 					// and the directory as source_path, as sync does.
@@ -708,6 +709,9 @@ Examples:
 					}
 				}
 				p.sourcePath = dir
+				if asWritten != dir {
+					p.cacheKeyAsWritten = asWritten // the cycle moves that entry to dir's key
+				}
 				return p, nil
 			}
 
@@ -761,6 +765,11 @@ Examples:
 							// and with it a version that mixes the dataset.
 							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
 						}
+						if res != nil && res.SnapshotNote != "" {
+							// #1965 review N2: the cycle left no state either, so
+							// the state directory may be broken.
+							srcLog.Warn("parent snapshot", "note", res.SnapshotNote)
+						}
 						if firstErr == nil {
 							firstErr = rerr
 						}
@@ -784,6 +793,10 @@ Examples:
 					if res.ModeNote != "" {
 						// #1798 review round 1: the chunk flags wait for a full version.
 						srcLog.Info("chunk flags", "note", res.ModeNote)
+					}
+					if res.SnapshotNote != "" {
+						// #1906: the state directory may be broken; nothing is left to resume.
+						srcLog.Info("parent snapshot", "note", res.SnapshotNote)
 					}
 					if res.ModeWarning != "" {
 						// #1854: the version mixes its dataset's transfer modes, so

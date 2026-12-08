@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -186,7 +187,7 @@ func TestBudgetReconcile_OutOfBandDelete(t *testing.T) {
 
 	out, err = reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Written to the accrual ledger: closes 0, corrections 0, entries opened 0, locations given 1.")
+	assert.Contains(t, out, "Written to the accrual ledger: closes 0, corrections 0, entries opened 0, locations given 1, re-pricings 0.")
 	entries := accrualEntryOf(t, "up-1")
 	require.Len(t, entries, 1)
 	assert.Equal(t, "s3://b/p", entries[0].Location)
@@ -433,6 +434,113 @@ func TestBudgetReconcile_DirectUploadWithoutFiles(t *testing.T) {
 	entries := accrualEntryOf(t, "up-d")
 	require.Len(t, entries, 1)
 	assert.Empty(t, entries[0].Closes, "nothing deleted, nothing corrected")
+}
+
+// TestBudgetReconcile_CountsTheEntriesNotRepricedByReason (#1883): with the
+// Price List down, every unchanged entry is one not re-priced, so the text
+// counts them under each reason, the most first, and names no entry;
+// --verbose lists each, and --json gives them all.
+func TestBudgetReconcile_CountsTheEntriesNotRepricedByReason(t *testing.T) {
+	reconcileStore(t)
+	f := &fakeBuckets{pageSize: 1000}
+	for id, class := range map[string]cargoconfig.StorageClass{
+		"up-1": cargoconfig.StorageClassGlacierIR, "up-2": cargoconfig.StorageClassGlacierIR, "up-3": cargoconfig.StorageClassStandard,
+	} {
+		recordUpload(t, "p", id, class, 1000, 2)
+		storeUpload(f, id, 1000, s3types.ObjectStorageClass(class))
+	}
+	_, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err)
+
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p"})
+	require.NoError(t, err, out)
+	gir := "fallback_price 2 entries: the AWS Price List didn't answer for GLACIER_IR in us-east-1"
+	std := "fallback_price 1 entry: the AWS Price List didn't answer for STANDARD in us-east-1"
+	assert.Contains(t, out, "Not re-priced: 3 entries keep their rate")
+	require.Contains(t, out, gir)
+	require.Contains(t, out, std)
+	assert.Less(t, strings.Index(out, gir), strings.Index(out, std), "the most first")
+	assert.Contains(t, out, "--verbose lists each entry; --json gives them all")
+	for _, id := range []string{"up-1", "up-2", "up-3"} {
+		assert.NotContains(t, out, strconv.Quote(id), "no entry is named")
+	}
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", verbose: true})
+	require.NoError(t, err, out)
+	for _, id := range []string{"up-1", "up-2", "up-3"} {
+		assert.Contains(t, out, "fallback_price "+strconv.Quote(id)+` (project "p", `, "--verbose names each")
+	}
+	assert.NotContains(t, out, "entries: the AWS Price List")
+	assert.NotContains(t, out, "entry: the AWS Price List")
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", jsonOutput: true})
+	require.NoError(t, err, out)
+	var rep cost.ReconcileReport
+	require.NoError(t, json.Unmarshal([]byte(out), &rep), out)
+	assert.Len(t, rep.NotRepriced, 3)
+}
+
+// TestBudgetReconcile_RepricesToAnOverrideNeverTheTable (#1883): an entry
+// whose data didn't change keeps its rate, and is counted as not re-priced
+// under the reason, while only the fallback table could price it. Once a
+// price override applies, the dry run shows the re-pricing, --apply writes
+// it, from the snapshot on, and the next run changes nothing.
+func TestBudgetReconcile_RepricesToAnOverrideNeverTheTable(t *testing.T) {
+	reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassGlacierIR, 1000, 2)
+	f := &fakeBuckets{pageSize: 1000}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassGlacierIr)
+	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Not re-priced: 1 entry keeps its rate")
+	assert.Contains(t, out, "fallback_price 1 entry: the AWS Price List didn't answer for GLACIER_IR in us-east-1")
+	assert.Contains(t, out, "re-pricings 0.")
+	before := accrualEntryOf(t, "up-1")
+	require.Len(t, before, 1)
+	assert.Empty(t, before[0].Repricings)
+	assert.Equal(t, cost.RateTable, before[0].Rate.Source)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
+		[]byte("cost_control:\n  pricing:\n    price_overrides:\n      GLACIER_IR:\n        storage_per_gb_month: 0.003\n"), 0o600))
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p"})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `repriced      "up-1" (project "p", "GLACIER_IR", entry `)
+	assert.Contains(t, out, "$0.004 list / $0.004 net per GB-month, now $0.004 list / $0.003 net (custom)")
+	assert.Contains(t, out, "(a price override prices it now; it accrues at it from the snapshot on)")
+	assert.Contains(t, out, "Nothing written (dry run). --apply writes closes 0, corrections 0, entries opened 0, locations given 0, re-pricings 1.")
+	assert.NotContains(t, out, "Not re-priced")
+	assert.Empty(t, accrualEntryOf(t, "up-1")[0].Repricings, "a dry run writes nothing")
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true, jsonOutput: true})
+	require.NoError(t, err, out)
+	var rep cost.ReconcileReport
+	require.NoError(t, json.Unmarshal([]byte(out), &rep), out)
+	require.Len(t, rep.Changes, 1)
+	c := rep.Changes[0]
+	assert.Equal(t, cost.ReconcileRepriced, c.Code)
+	require.NotNil(t, c.FromRate)
+	require.NotNil(t, c.Rate)
+	assert.Equal(t, cost.RateTable, c.FromRate.Source)
+	assert.Equal(t, cost.RateCustom, c.Rate.Source)
+	assert.InDelta(t, 0.003, c.Rate.Net, 1e-12)
+	assert.Equal(t, c.FromRate.List, c.Rate.List, "the list price in force stays beside the override")
+	assert.True(t, rep.Written)
+	after := accrualEntryOf(t, "up-1")
+	require.Len(t, after, 1)
+	require.Len(t, after[0].Repricings, 1)
+	r := after[0].Repricings[0]
+	assert.Equal(t, c.RepricingID, r.ID)
+	assert.Equal(t, rep.At, r.At, "from the snapshot on")
+	assert.Equal(t, before[0].Start, after[0].Start, "its minimum still counts from its start")
+	assert.Equal(t, before[0].Rate, after[0].Rate, "its past keeps the rate it accrued at")
+
+	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Nothing to change, so nothing was written.")
+	assert.Len(t, accrualEntryOf(t, "up-1")[0].Repricings, 1)
 }
 
 // TestListReconcileLocation_RefusesABrokenPagination: a truncated page with

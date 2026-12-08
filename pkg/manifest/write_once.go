@@ -139,6 +139,33 @@ func (s *SentObject) Stored(ctx context.Context, client ObjectGetter) (bool, err
 	return ours, err
 }
 
+// Source reads the object at s's key back and reports whether it is the one
+// the write sent, byte for byte, with the source of that object and its
+// ETag, so a rewrite of the manifest can be stored only if no other writer
+// has replaced it since (IfUnchanged, #1853). ok is false when another object
+// is there. An error IsNotFound accepts means none is.
+func (s *SentObject) Source(ctx context.Context, client ObjectGetter) (src ManifestSource, ok bool, err error) {
+	ours, etag, err := storedBody(ctx, client, &s3.PutObjectInput{Bucket: aws.String(s.Bucket), Key: aws.String(s.Key)}, s.Body)
+	if err != nil || !ours {
+		return ManifestSource{}, false, err
+	}
+	return ManifestSource{Bucket: s.Bucket, Key: s.Key, ETag: etag}, true, nil
+}
+
+// GuardsWriteOf reports whether IfUnchanged(src) makes a write of m's
+// compressed manifest, encrypted or not, conditional: false when src read
+// the key the write stores and the store gave no ETag, or src read another
+// bucket (#1852). Such a write is a plain one, and replaces a manifest
+// another writer stored since the read, so a caller says so.
+func (src ManifestSource) GuardsWriteOf(m *Manifest, encrypted bool) bool {
+	name := ManifestFileNameGZ
+	if encrypted {
+		name = EncryptedManifestFileNameGZ
+	}
+	cond := &s3.PutObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(UploadKey(m.Prefix, m.UploadID, name))}
+	return unchangedCondition(cond, src, manifestReadOrder(m.Prefix, m.UploadID))
+}
+
 // unchangedCondition sets cond's precondition for an IfUnchanged(src) write
 // (see IfUnchanged). order is the keys a read of the manifest tries, in turn
 // (manifestReadOrder). It reports false when there's no condition to set. An
