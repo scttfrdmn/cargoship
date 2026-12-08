@@ -244,7 +244,7 @@ func (u *boundUpload) removeStored(t *testing.T, stored map[string]bool) {
 // read since refreshed, so they went to STANDARD. Each now takes the class
 // its stored chunk is in, as tier-aware's #1516 did. Under youngest-file a
 // chunk's class is its warmest file's, so that class is never colder than
-// the file's own.
+// the file's own, unless a lifecycle rule has moved the chunk since.
 func TestResume_KeepsTheStoredClassOfAStoredFileItUploadsAgain(t *testing.T) {
 	for _, strategy := range []string{"youngest-file", "tier-aware"} {
 		t.Run(strategy, func(t *testing.T) {
