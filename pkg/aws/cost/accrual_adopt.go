@@ -693,7 +693,8 @@ func carriedBytes(c CarriedTotals) int64 {
 
 // clone is a copy of l that shares nothing with it.
 func (l AccrualLedger) clone() AccrualLedger {
-	out := AccrualLedger{Entries: make([]AccrualEntry, len(l.Entries)), GlobalPeriod: clonePeriod(l.GlobalPeriod), Sightings: slices.Clone(l.Sightings)}
+	out := AccrualLedger{Entries: make([]AccrualEntry, len(l.Entries)), GlobalPeriod: clonePeriod(l.GlobalPeriod), Sightings: slices.Clone(l.Sightings),
+		Reattributing: slices.Clone(l.Reattributing)}
 	for i, e := range l.Entries {
 		e.Closes = slices.Clone(e.Closes)
 		e.Rate.Discounts = slices.Clone(e.Rate.Discounts)

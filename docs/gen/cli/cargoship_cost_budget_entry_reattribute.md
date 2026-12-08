@@ -14,10 +14,16 @@ books the rest of it in the project whose data it is then. It is a dry run
 unless --apply is given.
 
 --at is bounded as budget entry close's is. --to may name a project with no
-budget set. On an S3 store the two projects' entries may be in different
-objects, so it is two saves, the continuation first: if the second fails,
-both count the data from --at, which errs high, and the same command, run
-again, writes only the close.
+budget set. It is two saves, the continuation first, on either store, since
+on an S3 store the two projects' entries may be in different objects: if
+the second fails, both count the data from --at, which errs high, and every
+other change of the entry is refused until the same command, run again,
+writes the close. That finishes it whatever became of the entry since: where
+a later settlement, or a close, took the entry past --at, its close is at
+the latest of them, and both projects count the data to then, which errs
+high; where another change closed it, there is no close to write. One
+re-attribute of an entry is under way at a time: another, begun meanwhile,
+is refused.
 
 It settles a reconcile's mixed_projects hold, where an entry's data is
 another project's now: that project's next reconcile books it.

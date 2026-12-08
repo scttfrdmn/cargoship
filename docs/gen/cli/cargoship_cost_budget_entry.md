@@ -30,10 +30,10 @@ matches.
                entry's start, so its minimum still counts from the upload,
                and its rate and re-pricings from then. The two projects count
                what the entry counted alone: its own project to --at, the
-               other from it. On an S3 store it is two saves, the
-               continuation first; if the second fails, both count the data
-               from --at, which errs high, until the same command is run
-               again.
+               other from it. It is two saves, the continuation first; if
+               the second fails, both count the data from --at, which errs
+               high, until the same command is run again, which finishes it
+               whatever became of the entry since.
 
 A change the ledger holds already writes nothing again. Volume quotas count
 the legacy records, which keep their project, so they don't change: only

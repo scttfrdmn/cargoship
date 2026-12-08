@@ -508,9 +508,18 @@ type AccrualLedger struct {
 	// Sightings is when an --apply reconcile first listed each upload's
 	// data under a location, in a class, that no project's budget counted
 	// (#2036): sorted by location, upload and class, each once. It bounds
-	// --attribute's TIME. It is no project's, so an S3 store keeps it in
+	// --attribute's TIME, and dates an --adopt of that data, once it is
+	// plain untracked. It is kept until the data is gone from there, or
+	// counted there. It is no project's, so an S3 store keeps it in
 	// meta.json, as it does GlobalPeriod.
 	Sightings []AccrualSighting
+	// Reattributing is each re-attribute under way (#2036, #2058 review,
+	// M1): its first save was made, and its second, which closes its entry,
+	// wasn't. Sorted by entry and continuation, each once. An S3 store keeps
+	// it in meta.json, which every save writes first, so two re-attributes
+	// of one entry run at once can't both make their first save. A settle
+	// drops one whose entry is closed or gone, which nothing finishes.
+	Reattributing []AccrualReattributing
 }
 
 // AccrualID returns the id of the entry for legacy record r: a hash of its
@@ -1228,6 +1237,9 @@ func (l AccrualLedger) Validate() error {
 	if err := validateSightings(l.Sightings); err != nil {
 		return err
 	}
+	if err := validateReattributing(l.Reattributing); err != nil {
+		return err
+	}
 	for _, p := range slices.Sorted(maps.Keys(l.Digests)) {
 		d := l.Digests[p]
 		if err := d.Validate(); err != nil {
@@ -1351,6 +1363,19 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 			out.Entries = append(out.Entries, e)
 		}
 		out.Digests[e.Project] = d
+	}
+	// A re-attribute under way is kept while its entry is open: closed, or
+	// settled away, there is nothing for it to finish.
+	open := map[string]bool{}
+	for i := range out.Entries {
+		if _, _, ok := out.Entries[i].openSize(); ok {
+			open[out.Entries[i].ID] = true
+		}
+	}
+	for _, r := range l.Reattributing {
+		if open[r.Entry] {
+			out.Reattributing = append(out.Reattributing, r)
+		}
 	}
 	return out
 }

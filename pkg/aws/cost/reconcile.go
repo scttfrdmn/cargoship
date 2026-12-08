@@ -498,8 +498,9 @@ type ReconcileReport struct {
 	// SightingsRecorded counts the first sightings the run records, of data
 	// it reports counted by no project's budget, listed so for the first
 	// time; SightingsRemoved, those it removes, of data it lists the
-	// location of and doesn't report so: gone from there, or counted, by
-	// --attribute or otherwise (AccrualLedger.Sightings).
+	// location of that is gone from there, or counted: an open entry of its
+	// upload is recorded there in its class, which --attribute, --adopt or
+	// a move opened (AccrualLedger.Sightings).
 	SightingsRecorded int `json:"sightings_recorded,omitempty"`
 	SightingsRemoved  int `json:"sightings_removed,omitempty"`
 }
@@ -865,10 +866,6 @@ type reconcilePlan struct {
 	// and attrUsed those the run found data to attribute (#2036).
 	attrs    map[[2]string]ReconcileAttribute
 	attrUsed map[[2]string]bool
-	// uncountedSeen is, by location, upload and class, the data the run
-	// reports counted by no project's budget, whose first sighting it keeps
-	// (sweepSightings).
-	uncountedSeen map[[3]string]bool
 }
 
 // planReconcile returns l with req's listings reconciled into it at req.At,
@@ -886,28 +883,27 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
 			Skipped: []ReconcileSkip{}, NotRepriced: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{},
 			Unattributed: []ReconcileUnattributed{}},
-		gone:          map[string]bool{},
-		holders:       map[string][]string{},
-		sited:         map[string][]string{},
-		loose:         map[string][]int{},
-		opened:        map[string][][2]string{},
-		moved:         map[[2]string][]standing{},
-		others:        map[string]bool{},
-		tracked:       map[[2]string]bool{},
-		closedRecent:  map[string]bool{},
-		moves:         map[string][]*reconcileMove{},
-		movedTo:       map[[2]string]*movedData{},
-		waiting:       map[[2]string]map[string]moveWait{},
-		claims:        map[[2]string][]standing{},
-		claimed:       map[[2]string]map[string]ListedClass{},
-		candidates:    map[[2]string][]string{},
-		here:          map[[2]string]map[int]bool{},
-		replicas:      map[[2]string]map[string]string{},
-		closedReps:    map[[2]string]*closedReplica{},
-		closedDated:   map[string]time.Time{},
-		attrs:         map[[2]string]ReconcileAttribute{},
-		attrUsed:      map[[2]string]bool{},
-		uncountedSeen: map[[3]string]bool{},
+		gone:         map[string]bool{},
+		holders:      map[string][]string{},
+		sited:        map[string][]string{},
+		loose:        map[string][]int{},
+		opened:       map[string][][2]string{},
+		moved:        map[[2]string][]standing{},
+		others:       map[string]bool{},
+		tracked:      map[[2]string]bool{},
+		closedRecent: map[string]bool{},
+		moves:        map[string][]*reconcileMove{},
+		movedTo:      map[[2]string]*movedData{},
+		waiting:      map[[2]string]map[string]moveWait{},
+		claims:       map[[2]string][]standing{},
+		claimed:      map[[2]string]map[string]ListedClass{},
+		candidates:   map[[2]string][]string{},
+		here:         map[[2]string]map[int]bool{},
+		replicas:     map[[2]string]map[string]string{},
+		closedReps:   map[[2]string]*closedReplica{},
+		closedDated:  map[string]time.Time{},
+		attrs:        map[[2]string]ReconcileAttribute{},
+		attrUsed:     map[[2]string]bool{},
 	}
 	for _, a := range req.Attribute {
 		a.Class, a.At = normClass(a.Class), a.At.UTC()
@@ -1521,8 +1517,9 @@ func (p *reconcilePlan) openEntry(project, upload, location, region, class strin
 }
 
 // openFrom is openEntry, the entry starting at start, written at the
-// snapshot. A move's entry (ReconcileMovedOpened), and an attribution's
-// (ReconcileAttributed), reports its start (At).
+// snapshot. A move's entry (ReconcileMovedOpened), an attribution's
+// (ReconcileAttributed), and any other that doesn't start at the snapshot,
+// such as an adoption dated from its first sighting, reports its start (At).
 func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
 	c, recorded := config.StorageClassStandard, ""
 	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
@@ -1549,7 +1546,7 @@ func (p *reconcilePlan) openFrom(start time.Time, project, upload, location, reg
 	p.out.Entries = append(p.out.Entries, e)
 	rate := e.Rate
 	ch := ReconcileChange{ToBytes: m.Bytes, ToObjects: m.Objects, Rate: &rate}
-	if code == ReconcileMovedOpened || code == ReconcileAttributed {
+	if code == ReconcileMovedOpened || code == ReconcileAttributed || !start.Equal(p.at) {
 		ch.At = start
 	}
 	p.change(&e, code, &ch, detail)
@@ -2944,6 +2941,32 @@ func (cr *closedReplica) booked() time.Time {
 	return t
 }
 
+// attributeFrom is the earliest --attribute may date upload's data under key
+// in class from, which cr leaves counted by no project's budget, and what
+// that time is: the latest close, or record, of the entries it may be a copy
+// of (booked), or the latest close of the upload's entries there in class,
+// whichever is later. Their storage is booked to then, so data attributed
+// from no earlier than it isn't counted beside either (#2058 review, L1).
+func (p *reconcilePlan) attributeFrom(key, upload, class string, cr *closedReplica) (time.Time, string) {
+	lower := cr.booked()
+	why := fmt.Sprintf("the latest close, or record, of the entries under %s it may be a copy of, to which their storage is booked",
+		strings.Join(quoted(cr.from), ", "))
+	for i := range p.out.Entries {
+		e := &p.out.Entries[i]
+		if e.UploadID != upload || e.listedClass() != class {
+			continue
+		}
+		if loc, err := canonicalLocation(e.Location); err != nil || loc != key {
+			continue
+		}
+		if end, closed := e.ClosedAt(); closed && end.After(lower) {
+			lower = end
+			why = fmt.Sprintf("the latest close of its upload's entries here in %q, to which their storage here is booked", class)
+		}
+	}
+	return lower.UTC(), why
+}
+
 // sighting is the ledger's first sighting of upload's data under key in
 // class, and whether there is one.
 func (p *reconcilePlan) sighting(key, upload, class string) (AccrualSighting, bool) {
@@ -2960,7 +2983,6 @@ func (p *reconcilePlan) sighting(key, upload, class string) (AccrualSighting, bo
 // sighting, or at the snapshot, whichever is earlier; with none recorded,
 // the run records the snapshot as its first sighting (#2036).
 func (p *reconcilePlan) sight(key, upload, class string) time.Time {
-	p.uncountedSeen[[3]string{key, upload, class}] = true
 	if s, ok := p.sighting(key, upload, class); ok {
 		if s.At.Before(p.at) {
 			return s.At.UTC()
@@ -2973,17 +2995,33 @@ func (p *reconcilePlan) sight(key, upload, class string) time.Time {
 }
 
 // sweepSightings removes each first sighting of data under a location the
-// run listed, its bucket there, that the run doesn't report counted by no
-// project's budget: it is gone from there, or counted, by --attribute or
-// otherwise. One under a location the run didn't list, or whose bucket S3
-// says is missing, is kept. The rest are sorted.
+// run listed, its bucket there, that is gone from there, or counted: an open
+// entry of its upload is recorded there in its class, which --attribute,
+// --adopt or a move opened. The rest are kept, whatever the run reports
+// the data as: once the entries it may be a copy of settle away, it is plain
+// untracked, and still counted by no project's budget, and an adoption of it
+// is dated from its sighting (#2058 review, L2). One under a location the
+// run didn't list, or whose bucket S3 says is missing, is kept. They are
+// sorted.
 func (p *reconcilePlan) sweepSightings() {
+	counted := map[[3]string]bool{} // by location, upload and class
+	for i := range p.out.Entries {
+		e := &p.out.Entries[i]
+		if _, _, open := e.openSize(); !open {
+			continue
+		}
+		if loc, err := canonicalLocation(e.Location); err == nil && loc != "" {
+			counted[[3]string{loc, e.UploadID, e.listedClass()}] = true
+		}
+	}
 	var kept []AccrualSighting
 	for _, s := range p.out.Sightings {
-		li, listed := p.byKey[s.Location]
-		if listed && !p.req.Listings[li].BucketMissing && !p.uncountedSeen[[3]string{s.Location, s.UploadID, s.Class}] {
-			p.rep.SightingsRemoved++
-			continue
+		if li, listed := p.byKey[s.Location]; listed && !p.req.Listings[li].BucketMissing {
+			_, there := p.req.Listings[li].Uploads[s.UploadID].Data[s.Class]
+			if !there || counted[[3]string{s.Location, s.UploadID, s.Class}] {
+				p.rep.SightingsRemoved++
+				continue
+			}
 		}
 		kept = append(kept, s)
 	}
@@ -2995,21 +3033,21 @@ func (p *reconcilePlan) sweepSightings() {
 // counted by no project's budget (uncounted), in the run's project from
 // a.At, by hand (--attribute, #2036): its origin hand, recording the
 // snapshot and the run's note. a.At is no earlier than the latest close, or
-// record, of the entries it may be a copy of (booked), to which their
-// storage is booked, so it isn't counted beside it, and no later than when
-// it was first listed so (sight), so the operator's wait isn't left out;
-// and the data is adoptable, as untracked data is.
+// record, of the entries it may be a copy of, or of the latest close of its
+// upload's entries there in class (attributeFrom), to which their storage is
+// booked, so it isn't counted beside it, and no later than when it was
+// first listed so (sight), so the operator's wait isn't left out; and the
+// data is adoptable, as untracked data is.
 func (p *reconcilePlan) attribute(li int, upload string, u ListedUpload, class string, m ListedClass, cr *closedReplica, a ReconcileAttribute) error {
 	key, region := p.keys[li], p.req.Listings[li].Region
 	p.attrUsed[[2]string{upload, class}] = true
-	lower, upper := cr.booked(), p.at
-	until := "the snapshot"
+	lower, why := p.attributeFrom(key, upload, class, cr)
+	upper, until := p.at, "the snapshot"
 	if s, ok := p.sighting(key, upload, class); ok && s.At.Before(p.at) {
 		upper, until = s.At.UTC(), "when an --apply run first listed it here counted by no project's budget"
 	}
 	if a.At.Before(lower) || a.At.After(upper) {
-		return fmt.Errorf("%w %s: it isn't between %s, the latest close, or record, of the entries under %s it may be a copy of, to which "+
-			"their storage is booked, and %s, %s", ErrAttribute, a.arg(), lower.UTC().Format(time.RFC3339), strings.Join(quoted(cr.from), ", "),
+		return fmt.Errorf("%w %s: it isn't between %s, %s, and %s, %s", ErrAttribute, a.arg(), lower.Format(time.RFC3339), why,
 			upper.Format(time.RFC3339), until)
 	}
 	if code, why := p.unadoptableFor(p.req.Project, upload, u, nil, []string{p.req.Project}); code != "" {
@@ -3017,8 +3055,9 @@ func (p *reconcilePlan) attribute(li int, upload string, u ListedUpload, class s
 	}
 	detail := fmt.Sprintf("counted by no project's budget, since whose it is can't be told (entries of %s under %s, closed by %s, may each "+
 		"have stood for it), and attributed by hand to project %q from %s, as --attribute dates it: no earlier than their latest close, or "+
-		"record, so it isn't counted beside their storage", strings.Join(quoted(cr.allProjects), ", "), strings.Join(quoted(cr.from), ", "),
-		lower.UTC().Format(time.RFC3339), p.req.Project, a.At.Format(time.RFC3339))
+		"record, or any close of its upload's entries here in its class, so it isn't counted beside their storage",
+		strings.Join(quoted(cr.allProjects), ", "), strings.Join(quoted(cr.from), ", "), cr.booked().UTC().Format(time.RFC3339),
+		p.req.Project, a.At.Format(time.RFC3339))
 	if err := p.openFrom(a.At, p.req.Project, upload, key, region, class, m, ReconcileAttributed, detail, nil); err != nil {
 		return err
 	}
@@ -3070,6 +3109,7 @@ func (p *reconcilePlan) uncounted(key, region, upload, class string, m ListedCla
 	p.open(&e)
 	rate, month := e.Rate, e.monthly(m.Bytes, m.Objects)
 	first := p.sight(key, upload, class)
+	from, _ := p.attributeFrom(key, upload, class, cr)
 	in := fmt.Sprintf("entries of %s were in %q", strings.Join(quoted(cr.claimants[class]), ", "), class)
 	switch {
 	case cr.over[class] != "":
@@ -3087,7 +3127,7 @@ func (p *reconcilePlan) uncounted(key, region, upload, class string, m ListedCla
 			"and a run of the project whose it is attributes it by hand: budget reconcile PROJECT --adopt --attribute %s:%s=TIME --note TEXT, "+
 			"TIME being when the copy here was made, between %s and %s",
 			cr.why, strings.Join(quoted(cr.allProjects), ", "), in, month.NetCost, rate.Net, first.Format(time.RFC3339),
-			upload, class, cr.booked().UTC().Format(time.RFC3339), first.Format(time.RFC3339)),
+			upload, class, from.Format(time.RFC3339), first.Format(time.RFC3339)),
 	}
 }
 
@@ -3236,8 +3276,23 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 				adopted += fmt.Sprintf("; %s, so part of it may be counted twice, which errs high", p.describe(left))
 			}
 		}
+		coveredIn := map[string]bool{} // the classes of the entries it is adopted in place of
+		for _, c := range covered {
+			coveredIn[p.out.Entries[c.entry].listedClass()] = true
+		}
 		for _, class := range slices.Sorted(maps.Keys(u.Data)) {
-			if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, adopted, nil); err != nil {
+			// Data an --apply run listed here counted by no project's budget is
+			// adopted from its first sighting, the earliest it is known to have
+			// been here, so the wait isn't left out (#2058 review, L2); not
+			// where it is adopted in place of entries that counted it to the
+			// snapshot.
+			start, detail := p.at, adopted
+			if sg, ok := p.sighting(key, upload, class); ok && sg.At.Before(p.at) && !coveredIn[class] {
+				start = sg.At.UTC()
+				detail = adopted + fmt.Sprintf(", from when it was first listed here at %s by an --apply run, counted by no project's "+
+					"budget then (its first sighting): the earliest it is known to have been here", start.Format(time.RFC3339))
+			}
+			if err := p.openFrom(start, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, detail, nil); err != nil {
 				return err
 			}
 		}

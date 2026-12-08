@@ -70,10 +70,10 @@ matches.
                entry's start, so its minimum still counts from the upload,
                and its rate and re-pricings from then. The two projects count
                what the entry counted alone: its own project to --at, the
-               other from it. On an S3 store it is two saves, the
-               continuation first; if the second fails, both count the data
-               from --at, which errs high, until the same command is run
-               again.
+               other from it. It is two saves, the continuation first; if
+               the second fails, both count the data from --at, which errs
+               high, until the same command is run again, which finishes it
+               whatever became of the entry since.
 
 A change the ledger holds already writes nothing again. Volume quotas count
 the legacy records, which keep their project, so they don't change: only
@@ -144,10 +144,16 @@ books the rest of it in the project whose data it is then. It is a dry run
 unless --apply is given.
 
 --at is bounded as budget entry close's is. --to may name a project with no
-budget set. On an S3 store the two projects' entries may be in different
-objects, so it is two saves, the continuation first: if the second fails,
-both count the data from --at, which errs high, and the same command, run
-again, writes only the close.
+budget set. It is two saves, the continuation first, on either store, since
+on an S3 store the two projects' entries may be in different objects: if
+the second fails, both count the data from --at, which errs high, and every
+other change of the entry is refused until the same command, run again,
+writes the close. That finishes it whatever became of the entry since: where
+a later settlement, or a close, took the entry past --at, its close is at
+the latest of them, and both projects count the data to then, which errs
+high; where another change closed it, there is no close to write. One
+re-attribute of an entry is under way at a time: another, begun meanwhile,
+is refused.
 
 It settles a reconcile's mixed_projects hold, where an entry's data is
 another project's now: that project's next reconcile books it.`
@@ -230,6 +236,16 @@ func printEntry(w io.Writer, rep cost.HandReport) {
 	if rep.Op == cost.HandReattribute {
 		p("  closed then, with no early deletion; its continuation, entry %s, is project %q's from then, keeping its start and minimum\n",
 			shortID(rep.ContinuationID), rep.To)
+		switch {
+		case rep.ClosedOtherwise && !rep.ClosesAt.IsZero():
+			p("  another change closed the entry at %s, since its continuation was written, so both projects count its data from --at to then, which errs high\n",
+				rep.ClosesAt.UTC().Format(time.RFC3339))
+		case rep.ClosedOtherwise:
+			p("  another change closed the entry since its continuation was written\n")
+		case !rep.ClosesAt.IsZero():
+			p("  its close is at %s, not --at: its accrual was settled, or a close measured it, to then since its continuation was written, so both projects count its data from --at to then, which errs high\n",
+				rep.ClosesAt.UTC().Format(time.RFC3339))
+		}
 	} else {
 		p("  its storage counted to then, and the rest of its minimum booked then as early deletion: %s list / %s net\n",
 			dollars(rep.EarlyDeletion.ListCost), dollars(rep.EarlyDeletion.NetCost))
@@ -259,6 +275,12 @@ func printEntry(w io.Writer, rep cost.HandReport) {
 		p("The ledger holds this change already, so nothing was written.\n")
 	case done:
 		p("The ledger holds this change already, so --apply writes nothing.\n")
+	case rep.ClosedOtherwise && !rep.Apply:
+		p("Dry run: nothing is written. The entry is closed already, so --apply writes no close of it.\n")
+	case rep.ClosedOtherwise && rep.Written:
+		p("Written to the accrual ledger: the re-attribute is no longer under way. The entry was closed already, so no close of it was written.\n")
+	case rep.ClosedOtherwise:
+		p("The entry is closed already, so there was no close of it to write, and nothing was written.\n")
 	case rep.Op == cost.HandReattribute && rep.Opened && !rep.Apply:
 		p("Its continuation was written by an earlier run whose second save didn't complete, so both count the data from %s, which errs high; --apply writes the entry's close.\n", at)
 	case !rep.Apply:

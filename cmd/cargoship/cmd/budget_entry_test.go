@@ -240,3 +240,43 @@ func TestBudgetEntry_TextAndTheBudgetWarning(t *testing.T) {
 	assert.Contains(t, stderr, `warning: project "q"'s monthly budget window total is now`)
 	assert.Contains(t, stderr, "so the budget gate refuses its uploads")
 }
+
+// TestPrintEntry_AFinishedReattributeSaysWhereItsEntryCloses (#2058 review,
+// M2): the text of a re-attribute that finishes one an earlier run began
+// says when the entry's close is, where that isn't --at, since both projects
+// count the data to then; and where another change closed the entry, that
+// no close of it is written, not that --apply writes one.
+func TestPrintEntry_AFinishedReattributeSaysWhereItsEntryCloses(t *testing.T) {
+	at := time.Date(2027, 2, 9, 0, 0, 0, 0, time.UTC)
+	end := at.AddDate(0, 0, 5)
+	base := cost.HandReport{Op: cost.HandReattribute, Project: "p", To: "q", UploadID: "up-x", Location: "s3://b/p", Class: "GLACIER_IR",
+		At: at, Ran: end, Note: "counted by hand", EntryID: "x", ContinuationID: "y", Opened: true}
+	for name, tc := range map[string]struct {
+		f       func(*cost.HandReport)
+		want    []string
+		notWant string
+	}{
+		"settled past --at": {func(r *cost.HandReport) { r.ClosesAt = end }, []string{
+			"its close is at 2027-02-14T00:00:00Z, not --at", "both projects count its data from --at to then, which errs high",
+			"--apply writes the entry's close."}, ""},
+		"closed otherwise": {func(r *cost.HandReport) { r.ClosesAt, r.ClosedOtherwise = end, true }, []string{
+			"another change closed the entry at 2027-02-14T00:00:00Z", "--apply writes no close of it."}, "--apply writes the entry's close"},
+		"closed otherwise, written": {func(r *cost.HandReport) { r.ClosedOtherwise, r.Apply, r.Written = true, true, true }, []string{
+			"another change closed the entry since its continuation was written", "the re-attribute is no longer under way"}, ""},
+		"closed otherwise, nothing written": {func(r *cost.HandReport) { r.ClosedOtherwise, r.Apply = true, true }, []string{
+			"there was no close of it to write, and nothing was written"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rep := base
+			tc.f(&rep)
+			var out bytes.Buffer
+			printEntry(&out, rep)
+			for _, w := range tc.want {
+				assert.Contains(t, out.String(), w)
+			}
+			if tc.notWant != "" {
+				assert.NotContains(t, out.String(), tc.notWant)
+			}
+		})
+	}
+}

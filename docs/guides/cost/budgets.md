@@ -710,7 +710,7 @@ records.
 | Store | The accrual ledger |
 |---|---|
 | a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
-| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)) and the re-attributes under way ([changing an entry by hand](#changing-an-accrual-entry-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
 
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
@@ -1156,7 +1156,9 @@ left open accrue as before, beside any opened.
 
 **Untracked data.** An upload under a listed location that no open entry
 stands for is reported as untracked. `--adopt` opens entries for it in the
-project named, from the snapshot, once it has a final manifest, was stored
+project named, from the snapshot (or from when a run first listed it counted
+by no project's budget, where one did: [its first
+sighting](#attributing-uncounted-data-by-hand)), once it has a final manifest, was stored
 before `--min-age`, and no entry of its upload, under any location or
 project, was closed within it. Until then a run reports it as
 `no_final_manifest` or `recent`, with or without `--adopt`, and whichever
@@ -1567,8 +1569,11 @@ TIME is when the copy there was made, as RFC 3339 or a date (midnight UTC).
 It is bounded on both sides:
 
 - **No earlier than the latest close, or record, of the entries it may be a
-  copy of,** in every project, since their storage is booked to there. So
-  the old copy and the new one are never both counted at once.
+  copy of,** in every project, nor than the latest close of the upload's
+  entries at that location in CLASS (an earlier attribution closed by hand,
+  say), since their storage is booked to there. So the old copy and the new
+  one are never both counted at once, nor two entries there. The report
+  gives the bound, and so does the refusal.
 - **No later than when it was first listed so.** A run with `--apply` that
   reports data as counted by no project's budget records the snapshot that
   first listed it there, for its upload, location and class, unless one is
@@ -1578,9 +1583,15 @@ It is bounded on both sides:
 
 So a TIME after the copy was really made errs low by at most the time from
 the copy to the first run with `--apply` that listed it. The record is
-removed when the data is attributed, or counted another way, or when a run
-that lists that location finds it gone. One at a location the run doesn't
-list, or in a bucket S3 says is missing, is kept.
+removed when a run that lists that location finds the data gone, or counted
+there: an open entry of its upload there in its class, which `--attribute`,
+`--adopt` or a move opened. It is kept otherwise, whatever the run reports
+the data as. Once the entries it may be a copy of settle away, the data is
+plain `untracked`, and the first run with `--adopt` adopts it from that
+record, the earliest it is known to have been there, not from its own
+snapshot, so the time it was counted by no project's budget isn't left out;
+the reason says so. One at a location the run doesn't list, or in a bucket
+S3 says is missing, is kept.
 
 `--attribute` exits 2, changing nothing, when it isn't given with `--adopt`
 and a project, or without `--note`, when `--note` is given without it, when
@@ -1717,8 +1728,12 @@ to run twice.
   delete. It is for data that is gone, or counted by another entry, where
   no reconcile closes it. Where the data wasn't deleted, that errs high. Data that is still listed is untracked once its entry is
   closed, so the next reconcile with `--adopt` adopts it into that run's
-  project, from the snapshot. Where the data is another project's, use
-  `reattribute` instead.
+  project, from the snapshot. Where the upload's entries elsewhere are
+  closed in more than one project, as for data [attributed by
+  hand](#attributing-uncounted-data-by-hand), it is reported counted by no
+  project's budget again instead, and is attributed again from no earlier
+  than this close. Where the data is another project's, use `reattribute`
+  instead.
 - **`reattribute PROJECT --to OTHER`** closes the entry at `--at` with no
   early deletion, and opens a continuation of it in OTHER. The continuation
   keeps the entry's start, so its minimum still counts from the upload, and
@@ -1735,10 +1750,25 @@ their project, so a re-attribute doesn't change either project's volume.
 With `--apply`, a change that puts a project over its cost budget is warned
 of on stderr, since the budget gate then refuses its uploads.
 
-**On an S3 store a re-attribute is two saves**, the continuation first,
-since the two projects may be in different shards. If the second fails,
-both projects count the data from `--at`, which errs high, until the same
-command is run again, which completes it; the command says so.
+**A re-attribute is two saves**, the continuation first, on either store,
+since on an S3 store the two projects may be in different shards. If the
+second fails, both projects count the data from `--at`, which errs high,
+and every other change of the entry is refused, naming the command that
+finishes it: the same command, run again. That finishes it whatever became
+of the entry since. Where a later month's settlement, or a reconcile's
+close, took the entry past `--at`, its close is at the latest of them, and
+the command says when: both projects count the data from `--at` to then,
+which errs high. Where another change closed the entry, there is no close
+to write. Where the continuation was closed since, the command is refused,
+since closing the entry too would leave the data counted by neither
+project.
+
+**One re-attribute of an entry is under way at a time.** The first save
+marks it under way in the ledger (`reattributing`, which an S3 store keeps
+in `meta.json`), and the second clears it. A re-attribute of the same entry
+begun meanwhile, from another host, say, with another `--to`, is refused
+and writes nothing, so the ledger never holds two continuations of one
+entry, which would count its data twice from `--at`.
 
 It exits 2, changing nothing, when:
 
@@ -1753,9 +1783,11 @@ It exits 2, changing nothing, when:
 - the entry is a carried entry, which stands for trimmed records' totals,
   not an upload, or, for a re-attribute, a provisional adoption the Price
   List hasn't priced yet;
-- the entry's re-attribute is done, or half done, with another `--to` or
-  `--at` (for a half-done one, the message names the command that
-  finishes it).
+- the entry's re-attribute is done, or half done, or under way, with
+  another `--to` or `--at` (for a half-done one, the message names the
+  command that finishes it);
+- for the command that finishes a half-done re-attribute, its continuation
+  was closed since.
 
 Reconcile treats a hand close as any other close: it never reopens,
 corrects or re-dates it. One dated within `--min-age` holds adoption of its

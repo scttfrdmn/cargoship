@@ -86,6 +86,10 @@ type accrualDoc struct {
 	// Sightings is the ledger's first sightings of uncounted data
 	// (AccrualLedger.Sightings), which only meta.json holds of an S3 store's.
 	Sightings []AccrualSighting `json:"sightings,omitempty"`
+	// Reattributing is the ledger's re-attributes under way
+	// (AccrualLedger.Reattributing), which only meta.json holds of an S3
+	// store's.
+	Reattributing []AccrualReattributing `json:"reattributing,omitempty"`
 	// MirrorOf is the S3 location (s3://bucket/prefix) a local file mirrors,
 	// when an S3 store's mirror wrote it; empty for a local store's own.
 	MirrorOf string `json:"mirror_of,omitempty"`
@@ -256,7 +260,7 @@ func readAccrualFile(path string) (AccrualLedger, string, Token, error) {
 	}
 	d, err := decodeAccrualDoc(data)
 	if err == nil {
-		l := AccrualLedger{Entries: d.Entries, Digests: d.Digests, GlobalPeriod: d.GlobalPeriod, Sightings: d.Sightings}
+		l := AccrualLedger{Entries: d.Entries, Digests: d.Digests, GlobalPeriod: d.GlobalPeriod, Sightings: d.Sightings, Reattributing: d.Reattributing}
 		if err = l.Validate(); err == nil {
 			return l, d.MirrorOf, localToken(data), nil
 		}
@@ -281,7 +285,8 @@ func (s *localAccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 	if err != nil {
 		return err
 	}
-	data, err := encodeDoc(accrualDoc{Entries: l.Entries, Digests: l.Digests, GlobalPeriod: l.GlobalPeriod, Sightings: l.Sightings, MirrorOf: s.mirrorOf})
+	data, err := encodeDoc(accrualDoc{Entries: l.Entries, Digests: l.Digests, GlobalPeriod: l.GlobalPeriod, Sightings: l.Sightings,
+		Reattributing: l.Reattributing, MirrorOf: s.mirrorOf})
 	if err != nil {
 		return fmt.Errorf("encode accrual ledger: %w", err)
 	}
@@ -401,6 +406,8 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 			err = errors.New("it holds the global budget's window (global_period), which only meta.json holds")
 		case i > 0 && len(d.Sightings) > 0:
 			err = errors.New("it holds first sightings (sightings), which only meta.json holds")
+		case i > 0 && len(d.Reattributing) > 0:
+			err = errors.New("it holds re-attributes under way (reattributing), which only meta.json holds")
 		case i > 0:
 			if err = misplaced(d, i-1); err == nil {
 				err = AccrualLedger{Entries: d.Entries, Digests: d.Digests}.Validate()
@@ -410,7 +417,7 @@ func (s *s3AccrualStore) loadAccrual() (accrualRead, error) {
 			return accrualRead{}, accrualDocError("s3://"+s.bucket+"/"+key, err)
 		}
 		if i == 0 {
-			l.GlobalPeriod, l.Sightings = d.GlobalPeriod, d.Sightings
+			l.GlobalPeriod, l.Sightings, l.Reattributing = d.GlobalPeriod, d.Sightings, d.Reattributing
 		}
 		l.Entries = append(l.Entries, d.Entries...)
 		for p, dg := range d.Digests {
@@ -489,7 +496,7 @@ func (s *s3AccrualStore) saveAccrual(l AccrualLedger, tok Token) error {
 		shards[i].Digests[p] = l.Digests[p]
 	}
 	for i, key := range s.keys() {
-		d := accrualDoc{GlobalPeriod: l.GlobalPeriod, Sightings: l.Sightings}
+		d := accrualDoc{GlobalPeriod: l.GlobalPeriod, Sightings: l.Sightings, Reattributing: l.Reattributing}
 		if i > 0 {
 			d = shards[i-1]
 		}
