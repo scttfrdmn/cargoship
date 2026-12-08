@@ -172,23 +172,32 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 // to the prefix, as the uploaders take it (objectKeyFor); a direct file's is
 // full.
 //
-// #2043 review L2: each key is kept as it lists under base, the prefix
-// normalized (manifest.NormalizePrefix), as base is. A resume state saved
-// before #1012 can carry a prefix such as "p/", so its chunks are stored at
-// p//uploads/<id>/…. S3 lists those under another root than base, but a store
-// that maps keys onto a filesystem, as MinIO in FS mode does, lists them under
-// base, as p/uploads/<id>/…, and the sweep took them for a stopped run's.
+// #2043 review L2: each key is kept in two forms: as stored, and as a store
+// that maps keys onto a filesystem, MinIO in FS mode for one, lists it
+// (listedKey). A resume state saved before #1012 can carry a prefix such as
+// "p/", so its chunks are stored at p//uploads/<id>/…. S3 lists those under
+// another root than base, but such a store lists them under base, as
+// p/uploads/<id>/…, and the sweep took them for a stopped run's.
+//
+// Round 1 delta (issuecomment-7515563377): it kept the second form only. A
+// prefix can hold an interior "//", s3://b/x//y giving x//y, which
+// NormalizePrefix keeps, so S3 lists x//y/uploads/<id>/… as stored, which
+// matched nothing kept, and the sweep deleted every object the manifest
+// names. Whether a key is full or relative to the prefix is now decided on
+// the key as stored. The sweep takes an object for a stopped run's only when
+// neither form of its key is kept (unnamedObjects), so one that only
+// collapses onto a kept key is kept too, which errs on the side of keeping.
 func (p *Pipeline) sweepKeeps(m *manifest.Manifest, base string) map[string]bool {
-	keep := make(map[string]bool, len(m.Chunks)+len(m.Files))
-	prefix := manifest.NormalizePrefix(p.config.S3Prefix)
+	keep := make(map[string]bool, 2*(len(m.Chunks)+len(m.Files)))
 	add := func(key string) {
-		switch key = listedKey(key); {
+		switch {
 		case key == "":
-		case strings.HasPrefix(key, base):
-			keep[key] = true
-		default:
-			keep[listedKey(objectKeyFor(prefix, key))] = true
+			return
+		case !strings.HasPrefix(key, base) && !strings.HasPrefix(listedKey(key), base):
+			key = objectKeyFor(p.config.S3Prefix, key)
 		}
+		keep[key] = true
+		keep[listedKey(key)] = true
 	}
 	for _, c := range m.Chunks {
 		add(c.S3Key)
@@ -230,8 +239,9 @@ type sweptObject struct {
 	class types.StorageClass
 }
 
-// unnamedObjects lists the data objects under base that keep doesn't hold
-// and S3 dates before cutoff, and the keys of the partial manifests there. A
+// unnamedObjects lists the data objects under base that keep (sweepKeeps)
+// holds in neither form, as listed nor collapsed (listedKey), and that S3
+// dates before cutoff, and the keys of the partial manifests there. A
 // listing that fails returns its error, with those listed before it.
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
 	keep map[string]bool) (left []sweptObject, partials []string, err error) {
@@ -250,7 +260,8 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 				continue
 			}
 			data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
-			if !under || !data || keep[key] || o.LastModified == nil || !o.LastModified.Before(cutoff) {
+			named := keep[key] || keep[listedKey(key)]
+			if !under || !data || named || o.LastModified == nil || !o.LastModified.Before(cutoff) {
 				continue
 			}
 			left = append(left, sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)})

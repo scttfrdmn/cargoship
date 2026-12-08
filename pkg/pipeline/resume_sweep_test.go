@@ -570,6 +570,50 @@ func TestSweepObjects_AStateWithAnUnnormalizedPrefix(t *testing.T) {
 	assert.Equal(t, []string{"p/uploads/u/shard-1/chunk-999.tar.zst"}, f.deleted)
 }
 
+// TestSweepWith_APrefixWithAnInnerDoubleSlash pins #2043's round-1 delta
+// review (issuecomment-7515563377). s3://b/x//y gives the prefix x//y, which
+// NormalizePrefix keeps, and S3 lists the upload's objects as stored, under
+// x//y/uploads/<id>/. Round 1 kept each named key only collapsed, x/y/…, so
+// none matched: an upload's sweep deleted the manifest's chunk and direct
+// file and this run's chunk, and a cycle's named them as a stopped cycle's
+// and counted them. Only the stopped run's object is taken now.
+func TestSweepWith_APrefixWithAnInnerDoubleSlash(t *testing.T) {
+	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	m := &manifest.Manifest{
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
+		Files:  []manifest.FileEntry{{Path: "a.txt", S3Key: "x//y/uploads/u/files/a.txt"}},
+	}
+	for _, cycle := range []string{"", resume.CycleGhostship} {
+		t.Run("cycle "+cycle, func(t *testing.T) {
+			f := &fakeSweep{objects: []types.Object{
+				object("x//y/uploads/u/shard-0/chunk-0.tar.zst", 10, before),   // the manifest's chunk
+				object("x//y/uploads/u/files/a.txt", 11, before),               // the manifest's direct file
+				object("x//y/uploads/u/shard-1/chunk-1.tar.zst", 13, before),   // this run's
+				object("x//y/uploads/u/shard-1/chunk-999.tar.zst", 12, before), // a stopped run's
+			}}
+			p := sweepPipeline(started)
+			p.config.S3Prefix, p.config.SyncCycle = "x//y", cycle
+			p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+			p.multiPrefixUploader.noteSent("uploads/u/shard-1/chunk-1.tar.zst")
+			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+			if cycle == "" {
+				assert.Equal(t, []string{"x//y/uploads/u/shard-1/chunk-999.tar.zst"}, f.deleted)
+				return
+			}
+			assert.Empty(t, f.deleted)
+			assert.Contains(t, stderr, "1 object (12 B) a stopped cycle stored that no manifest names, which the "+
+				"budget counts")
+			assert.Contains(t, stderr, "s3://b/x//y/uploads/u/shard-1/chunk-999.tar.zst")
+			for _, k := range []string{"chunk-0", "a.txt", "chunk-1."} {
+				assert.NotContains(t, stderr, k)
+			}
+			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 12, Objects: 1}},
+				p.undeleted, "only the stopped cycle's object is counted")
+		})
+	}
+}
+
 func TestSweptBytes(t *testing.T) {
 	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 5000: "4.9 KiB",
 		3 << 20: "3.0 MiB", 5 << 30: "5.0 GiB"} {

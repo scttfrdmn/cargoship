@@ -447,6 +447,73 @@ func TestResume_AStateWithATrailingSlashKeepsItsChunks(t *testing.T) {
 	assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id), "the version restores the source")
 }
 
+// TestResume_APrefixWithAnInnerDoubleSlashKeepsItsObjects pins #2043's
+// round-1 delta review (issuecomment-7515563377). s3://b/x//y gives the
+// prefix x//y, which NormalizePrefix keeps, and the emulator, as S3 does,
+// lists the upload's objects as stored, under x//y/uploads/<id>/. Round 1
+// kept each named key only collapsed, so none matched: a resume deleted every
+// chunk the manifest names, this run's too, and said it removed what a
+// stopped run left, and the version restored nothing. A cycle's resume named
+// them as a stopped cycle's, counted them twice in the budget, and said a
+// role that may delete can. Each is kept now, and nothing is named.
+func TestResume_APrefixWithAnInnerDoubleSlashKeepsItsObjects(t *testing.T) {
+	for i, tc := range []struct {
+		name  string
+		cycle string
+		deny  func(*http.Request) bool
+	}{
+		{"an upload", "", func(*http.Request) bool { return false }},
+		{"a ghostship cycle", resume.CycleGhostship, writerRoleDenies},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			src := interruptedSource(t)
+			prefix := fmt.Sprintf("resume-sweep-inner-2004-%d-%d//inner", i, time.Now().UnixNano())
+			id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
+			e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+				cfg.ProjectID, cfg.SyncCycle = "innerproj", tc.cycle
+			})
+			runBudgetCmd(t, "set", "innerproj", "--volume", "1")
+			// Every object dated before the resume, as the sweep takes one a
+			// stopped run left.
+			denied := sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", tc.deny)
+
+			out, err := resumeOut(t, id)
+			require.NoError(t, err, out)
+			assert.Empty(t, denied.list(), "a call the role refuses")
+			assert.NotContains(t, out, "🧹 Removed")
+			assert.NotContains(t, out, "which a stopped run stored and no manifest names")
+			assert.NotContains(t, out, "a stopped cycle stored that no manifest names")
+
+			t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+			cargoconfig.ClearGlobalCache()
+			ctx := context.Background()
+			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+			require.NoError(t, err)
+			require.NotEmpty(t, m.Chunks)
+			for _, c := range m.Chunks {
+				_, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+					Key: aws.String(prefix + "/" + c.S3Key)})
+				assert.NoError(t, err, "chunk %s is stored", c.S3Key)
+			}
+			assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id), "the version restores the source")
+			var files, raw, recorded int64
+			for _, f := range m.Files {
+				if !f.IsDuplicate {
+					files += f.Size
+				}
+			}
+			for _, en := range ledgerEntriesOf(t, id) {
+				raw += en.RawBytes
+				recorded += en.Objects
+			}
+			assert.Equal(t, files, raw, "the budget counts the files once")
+			assert.Equal(t, int64(len(m.Chunks)), recorded, "and each chunk once")
+		})
+	}
+}
+
 // TestResume_TheSweepLeavesWhatIsNewerThanTheRun pins #2004's bound: an
 // object, or a multipart upload, that S3 dates after the resume started is
 // another run's, and stays, unnamed in what the resume says.

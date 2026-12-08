@@ -129,7 +129,9 @@ whole upload:
   ([Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
   A cycle's state saved before v0.52.0 doesn't record that it is a cycle's,
   so its resume sweeps as an upload's does. The writer's role refuses each
-  delete, and the resume warns of each object it leaves and counts it.
+  delete, and the resume warns of each object it leaves and counts it. The
+  role can't list the open multipart uploads either, so they are neither
+  named nor counted; the bucket's lifecycle rule aborts them.
 
 A resume that completes stores what an uninterrupted run of the source as it is
 then would store. A stored chunk whose files changed is uploaded again. Since
