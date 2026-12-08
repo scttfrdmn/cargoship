@@ -325,6 +325,17 @@ func TestPrune_AnUncheckedCompactionKeepsItsBackup(t *testing.T) {
 			assert.Contains(t, err.Error(), "the compaction and its backup")
 			assert.Contains(t, err.Error(), "are kept")
 			assert.Contains(t, err.Error(), "nothing is deleted")
+			// #1852 follow-up: a balance of the compaction may have stored a
+			// manifest at v2's key since, so the error says to check that
+			// the compaction is still there, by its ETag, before storing the
+			// backup over it.
+			key := prefix + "/uploads/" + kept + "/" + manifest.ManifestFileNameGZ
+			head, herr := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+			require.NoError(t, herr)
+			assert.Contains(t, err.Error(), "first check that the manifest at s3://"+e.bucket+"/"+key+" is still this compaction")
+			assert.Contains(t, err.Error(), "aws s3api head-object --bucket "+e.bucket+" --key "+key)
+			assert.Contains(t, err.Error(), "its ETag is "+aws.ToString(head.ETag))
+			assert.NotContains(t, err.Error(), "If one was rewritten while prune ran, store that backup")
 			assert.Empty(t, e.manifestOf(t, prefix, kept).PreviousManifestID, "the compaction is kept")
 			after := e.keys(t, prefix)
 			for _, k := range before {
