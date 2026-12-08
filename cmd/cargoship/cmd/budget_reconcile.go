@@ -41,6 +41,10 @@ type reconcileOptions struct {
 	verbose     bool // list each entry not re-priced, not just their count
 	minAge      time.Duration
 	region      string
+	// stderr is where a warning goes: a location only other projects'
+	// entries name that S3 denied listing. nil discards it; the report
+	// names it either way.
+	stderr io.Writer
 }
 
 // reconcileLister makes the client bucket is listed with, and says the
@@ -148,6 +152,11 @@ It leaves an entry as it is, and says why, when it can't tell:
                  data there isn't adopted beside them. Otherwise it is
                  reported untracked, and --adopt opens entries for it beside
                  them, which errs high until the next run closes these.
+  unlisted       with a project: none of the upload is where its entry is
+                 recorded, or its bucket is gone, but S3 denied listing a
+                 location only other projects' entries are recorded under,
+                 where it may have been moved: it stays open, and the
+                 reason names the location.
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
@@ -164,7 +173,10 @@ compaction backups is the upload's data. It writes only the budget store's
 accrual ledger (accrual/*), and only with --apply. With a project it lists
 every project's locations too, so it judges that project's entries as a run
 of every project does (an upload moved to another project's location is
-moved there, not gone), and changes only them.
+moved there, not gone), and changes only them. A listing that fails stops
+the run before it writes anything, but for one: with a project, S3 denying
+a location only other projects' entries are recorded under is a warning,
+and that run closes none of the project's entries as gone (unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
@@ -196,6 +208,7 @@ Examples:
 			if len(args) == 1 {
 				o.project = args[0]
 			}
+			o.stderr = cmd.ErrOrStderr()
 			return runBudgetReconcile(cmd.Context(), cmd.OutOrStdout(), *store, o, s3ReconcileLister(o.region))
 		},
 	}
@@ -263,29 +276,51 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// moved to where only another project's entries are recorded is judged
 	// there as a run of every project judges it, moved and not gone, and the
 	// run adopts only its own project's data there (#1969 review, round 4).
+	// S3 denying a listing of such a location doesn't stop the run, where
+	// each project's identity may list its own buckets alone: it closes none
+	// of its project's entries as gone while one is unlisted. Any other
+	// failure, and a denied listing of its project's own locations, stops it.
 	mine := setOf(append(mgr.ReconcileLocations(o.project), given...))
 	locations := slices.Sorted(maps.Keys(setOf(append(mgr.ReconcileLocations(""), given...))))
 	at := mgr.ReconcileSnapshot()
 	listings := make([]cost.ReconcileListing, 0, len(locations))
+	var unlisted []string
 	for _, loc := range locations {
 		bucket, prefix, _ := cost.ParseLocation(loc) // each is one ParseLocation made
 		why := ""
 		if !mine[loc] {
 			why = fmt.Sprintf(" (only another project's entries are recorded there, but project %q's uploads may have been moved there)", o.project)
 		}
+		denied := func(err error) bool {
+			if mine[loc] || !isAccessDenied(err) {
+				return false
+			}
+			unlisted = append(unlisted, loc)
+			if o.stderr != nil {
+				_, _ = fmt.Fprintf(o.stderr, "warning: S3 denied listing %q%s, so no entry of project %q is closed as gone on this run: %v\n",
+					loc, why, o.project, err)
+			}
+			return true
+		}
 		c, region, err := list(ctx, bucket)
 		if err != nil {
+			if denied(err) {
+				continue
+			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
 		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix)
 		if err != nil {
+			if denied(err) {
+				continue
+			}
 			return fmt.Errorf("%w%s; nothing was changed", err, why)
 		}
 		listings = append(listings, cost.ReconcileListing{Location: loc, Region: region(), BucketMissing: missing, Uploads: uploads})
 	}
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
-		BucketsGone: o.bucketsGone, Adopt: o.adopt,
+		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted,
 	}, o.apply)
 	if err != nil {
 		return err
@@ -472,6 +507,10 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 		p("  nothing: no open entry has a location; give --location s3://bucket/prefix\n")
 	}
 	for _, l := range rep.Listed {
+		if l.Denied {
+			p("  %q: not listed, S3 denied it (only other projects' entries are recorded there); no entry is closed as gone on this run\n", l.Location)
+			continue
+		}
 		if l.BucketMissing {
 			p("  %q: bucket not found\n", l.Location)
 			continue

@@ -659,3 +659,41 @@ func TestPlanReconcile_AMovedEntryOwnsTheDataItMayStandFor(t *testing.T) {
 	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(mine))
 	assert.Equal(t, movedTo, mine.Changes[0].Location)
 }
+
+// TestPlanReconcile_AnUnlistedLocationClosesNothingAsGone: a run of p that
+// S3 denied listing s3://q/x, where only q's entries are recorded, closes
+// none of p's entries as gone, or bucket_gone, since their upload may have
+// been moved there: they stay open as unlisted, naming the location and
+// the --location that checks it (#1969 review, round 4). What a listing
+// shows is still reconciled: an entry whose size changed is corrected.
+func TestPlanReconcile_AnUnlistedLocationClosesNothingAsGone(t *testing.T) {
+	const q = "s3://q/x"
+	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
+	z := locatedEntry("z", "p", config.StorageClassStandard, gib, gib, 1)
+	why := `none of its upload's objects is stored under "` + testLocation + `", but S3 denied listing "` + q +
+		`", where only other projects' entries are recorded, and its upload may have been moved there; ` +
+		`it stays open: a run with s3:ListBucket there (--location ` + q + `) checks`
+	listed := []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-z": storedUpload(dataIn("STANDARD", 2*gib, 2))})}
+	out, rep := planOf(t, ReconcileRequest{Project: "p", Listings: listed, Unlisted: []string{q + "/"}}, a, z)
+	assert.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rep))
+	require.Equal(t, []ReconcileCode{ReconcileUnlisted}, skipCodes(rep))
+	assert.Equal(t, "a", rep.Skipped[0].EntryID)
+	assert.Equal(t, why, rep.Skipped[0].Reason)
+	assert.Empty(t, entryByID(t, out, "a").Closes)
+	assert.Contains(t, rep.Listed, ReconcileListed{Location: q, Denied: true})
+
+	missing := []ReconcileListing{{Location: testLocation, Region: "us-east-1", BucketMissing: true}}
+	_, gone := planOf(t, ReconcileRequest{Project: "p", Listings: missing, BucketsGone: []string{"b"}, Unlisted: []string{q}}, a)
+	assert.Empty(t, gone.Changes)
+	require.Equal(t, []ReconcileCode{ReconcileUnlisted}, skipCodes(gone))
+	assert.Contains(t, gone.Skipped[0].Reason, `bucket "b" is gone, as S3 answered and you confirmed (--bucket-gone), but S3 denied listing "`+q+`"`)
+
+	for name, req := range map[string]ReconcileRequest{
+		"a run of every project": {At: reconcileAt, Listings: listed, Unlisted: []string{q}},
+		"listed and not":         {At: reconcileAt, Project: "p", Listings: listed, Unlisted: []string{testLocation}},
+		"not a location":         {At: reconcileAt, Project: "p", Listings: listed, Unlisted: []string{"q/x"}},
+	} {
+		_, _, err := planReconcile(AccrualLedger{Entries: []AccrualEntry{a}}, req, testOpen, nil)
+		assert.Error(t, err, name)
+	}
+}

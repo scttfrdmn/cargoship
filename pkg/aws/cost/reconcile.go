@@ -133,6 +133,14 @@ type ReconcileRequest struct {
 	// Adopt opens entries in Project for the data found under a location
 	// that no open entry stands for (P9). It needs Project.
 	Adopt bool
+	// Unlisted is the locations a run with Project couldn't list, S3
+	// denying it, where only other projects' open entries are recorded:
+	// one of its project's uploads may have been moved there, so none of
+	// its entries is closed as gone, or bucket_gone, while one is
+	// (ReconcileUnlisted, #1969 review, round 4). A run of every project,
+	// and one denied a location its project's entries name, lists it or
+	// stops.
+	Unlisted []string
 }
 
 // ReconcileCode says what reconcile did, or would do, with an entry or an
@@ -207,6 +215,11 @@ const (
 	// least what is stored there, class by class; otherwise it is reported
 	// untracked, and adoptable (round 3).
 	ReconcileMoved ReconcileCode = "moved"
+	// ReconcileUnlisted is an entry none of whose upload is stored where it
+	// is recorded, or in a bucket confirmed gone, that isn't closed while a
+	// location the run couldn't list (ReconcileRequest.Unlisted) may hold
+	// its upload, moved there (#1969 review, round 4).
+	ReconcileUnlisted ReconcileCode = "unlisted"
 	// ReconcileMixedProjects is an upload whose open entries are in more than
 	// one project, with data listed, which can't be divided among them. One
 	// none of whose data is stored is closed all the same (ReconcileGone,
@@ -323,6 +336,9 @@ type ReconcileListed struct {
 	Location      string `json:"location"`
 	Uploads       int    `json:"uploads"`
 	BucketMissing bool   `json:"bucket_missing,omitempty"`
+	// Denied is a location the run couldn't list, S3 denying it
+	// (ReconcileRequest.Unlisted).
+	Denied bool `json:"denied,omitempty"`
 }
 
 // ReconcileReport is what a reconcile found, and what it changed or would
@@ -402,6 +418,21 @@ func (r ReconcileRequest) validate() error {
 		}
 		if _, ok := listed[key]; !ok {
 			return fmt.Errorf("reconcile: location %q was given but not listed", key)
+		}
+	}
+	if len(r.Unlisted) > 0 && r.Project == "" {
+		return errors.New("reconcile: a run of every project lists every location, or stops")
+	}
+	for _, u := range r.Unlisted {
+		key, err := canonicalLocation(u)
+		switch {
+		case err != nil:
+			return fmt.Errorf("reconcile: %w", err)
+		case key == "":
+			return errors.New("reconcile: a location not listed is empty")
+		}
+		if _, ok := listed[key]; ok {
+			return fmt.Errorf("reconcile: location %q is listed, and named not listed", key)
 		}
 	}
 	for _, b := range r.BucketsGone {
@@ -534,6 +565,9 @@ type reconcilePlan struct {
 	reprice func(*AccrualEntry, time.Time) (AccrualRate, string)
 	keys    []string // each listing's canonical location
 	gone    map[string]bool
+	// unlisted is the locations not listed (ReconcileRequest.Unlisted),
+	// sorted.
+	unlisted []string
 	// given is the listings of the locations given (--location).
 	given map[int]bool
 	// holders is, for each upload, the locations listed that hold any of
@@ -619,6 +653,15 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 	p.byKey = byKey
 	for _, h := range p.holders {
 		slices.Sort(h)
+	}
+	for _, u := range req.Unlisted {
+		key, _ := canonicalLocation(u)
+		p.unlisted = append(p.unlisted, key)
+	}
+	slices.Sort(p.unlisted)
+	p.unlisted = slices.Compact(p.unlisted)
+	for _, key := range p.unlisted {
+		p.rep.Listed = append(p.rep.Listed, ReconcileListed{Location: key, Denied: true})
 	}
 	p.given = map[int]bool{}
 	for _, g := range req.Given {
@@ -839,6 +882,9 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	case ls.BucketMissing:
 		// An entry with no location isn't given one in a bucket S3 says is
 		// missing: it is closed as recorded.
+		if p.heldUnlisted(scoped, key, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)) {
+			return nil
+		}
 		for _, i := range scoped {
 			p.closeWhole(i, ReconcileBucketGone, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket))
 			if c := &p.rep.Changes[len(p.rep.Changes)-1]; c.Location == "" {
@@ -868,6 +914,9 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			return nil
 		}
 		why := fmt.Sprintf("none of its upload's objects is stored under %q", key)
+		if p.heldUnlisted(scoped, key, why) {
+			return nil
+		}
 		for _, i := range scoped {
 			p.closeWhole(i, ReconcileGone, why)
 		}
@@ -1137,6 +1186,26 @@ func (p *reconcilePlan) movedElsewhere(g *reconcileGroup, open []int) (elsewhere
 		}
 	}
 	return elsewhere, false
+}
+
+// heldUnlisted leaves the entries scoped open, as ReconcileUnlisted, and
+// reports whether it did: when a location this run couldn't list may hold
+// their upload, moved there, and so they would be closed (why) on what the
+// run couldn't see (#1969 review, round 4). That errs high.
+func (p *reconcilePlan) heldUnlisted(scoped []int, key, why string) bool {
+	if len(p.unlisted) == 0 {
+		return false
+	}
+	flags := make([]string, len(p.unlisted))
+	for j, k := range p.unlisted {
+		flags[j] = "--location " + k
+	}
+	for _, i := range scoped {
+		p.skip(&p.out.Entries[i], key, ReconcileUnlisted, fmt.Sprintf(
+			"%s, but S3 denied listing %s, where only other projects' entries are recorded, and its upload may have been moved there; "+
+				"it stays open: a run with s3:ListBucket there (%s) checks", why, strings.Join(quoted(p.unlisted), ", "), strings.Join(flags, " ")))
+	}
+	return true
 }
 
 // standing is an open entry that may stand for part of an upload's data

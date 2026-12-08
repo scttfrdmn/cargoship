@@ -904,13 +904,21 @@ with its code and the reason:
 
   Moving them to where the upload is listed is
   [#1979](https://github.com/scttfrdmn/cargoship/issues/1979).
+- `unlisted`: in a run with a project, none of the upload is stored where
+  the entry is recorded, or its bucket is gone, but S3 denied listing a
+  location where only other projects' entries are recorded. The upload may
+  have been moved there, so the entry stays open, and the reason names the
+  location. A run that can list it (`--location`, with `s3:ListBucket` on
+  its bucket) checks there.
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
   upload can't be matched to one entry, or its location can't be listed. An
   upload whose entries are in more than one project is still closed, `gone`
   or `bucket_gone`, when none of it is stored.
 
 Any other listing failure, such as access denied, stops the reconcile before
-it writes anything.
+it writes anything. The one exception is a run with a project that S3
+denies listing another project's location: it carries on, as `unlisted`
+above ([permissions](#reconcile-permissions)).
 
 **Entries with no location.** An entry adopted from a release before v0.52.0
 has none: that release's records don't say where an upload is stored.
@@ -1019,11 +1027,25 @@ errs high until `--bucket-gone` closes the entries in the missing bucket.
   --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 
-Reconcile needs `s3:ListBucket` on each bucket it lists, with or without a
-project: every bucket an open entry of any project is recorded in, and each
-`--location`'s. With `--apply` it also needs the store's `accrual/*`
-permissions above. A listing that fails stops the run before it writes
-anything, and names the location:
+#### Reconcile permissions
+
+Reconcile needs `s3:ListBucket` on each bucket it lists. With `--apply` it
+also needs the store's `accrual/*` permissions above. Which buckets it must
+list depends on the run:
+
+- **A run of every project** lists every bucket an open entry is recorded
+  in, and each `--location`'s. A listing that fails stops it before it
+  writes anything, and the error names the location.
+- **A run with a project** must list its own project's buckets and each
+  `--location`'s, under the same rule. It needs another project's buckets
+  only to close its entries as `gone`. If S3 denies listing a location
+  where only other projects' entries are recorded, the run warns, names
+  that location, and carries on. On that run it closes none of its
+  project's entries as `gone` or `bucket_gone`, since their uploads may
+  have been moved there. Each is left open as `unlisted`, and the reason
+  names the location and the `--location` that checks it. That errs high.
+  So a project's operator who can list only that project's buckets can
+  still reconcile it. Any other failure there stops the run, as above.
 
 ```json
 {

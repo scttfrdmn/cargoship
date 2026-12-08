@@ -98,6 +98,11 @@ It leaves an entry as it is, and says why, when it can't tell:
                  data there isn't adopted beside them. Otherwise it is
                  reported untracked, and --adopt opens entries for it beside
                  them, which errs high until the next run closes these.
+  unlisted       with a project: none of the upload is where its entry is
+                 recorded, or its bucket is gone, but S3 denied listing a
+                 location only other projects' entries are recorded under,
+                 where it may have been moved: it stays open, and the
+                 reason names the location.
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
@@ -114,7 +119,10 @@ compaction backups is the upload's data. It writes only the budget store's
 accrual ledger (accrual/*), and only with --apply. With a project it lists
 every project's locations too, so it judges that project's entries as a run
 of every project does (an upload moved to another project's location is
-moved there, not gone), and changes only them.
+moved there, not gone), and changes only them. A listing that fails stops
+the run before it writes anything, but for one: with a project, S3 denying
+a location only other projects' entries are recorded under is a warning,
+and that run closes none of the project's entries as gone (unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
