@@ -435,7 +435,14 @@ records neither, so it only warns.`,
 			}
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys)
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
-			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
+			// #2015: and when a delete failed, or its answer didn't confirm
+			// it, it doesn't say the versions are pruned.
+			if err != nil {
+				_, _ = fmt.Fprintf(out, "⚠️  Prune incomplete: deleted %d of %d object(s); the error names the rest.\n",
+					deleted, len(deletionKeys))
+			} else {
+				_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
+			}
 			// #1865: and the chunks a balance of a pruned version stored
 			// under its root while prune ran. Prune deleted the version's
 			// manifest, the only one that names them, and left them, billed.

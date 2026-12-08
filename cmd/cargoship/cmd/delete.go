@@ -649,6 +649,13 @@ Examples:
 // returns how many were deleted and the per-key errors S3 reported. A request
 // that fails outright stops it with err. progress, when set, is called after
 // each batch with offset plus the count deleted so far.
+//
+// #2015: each key's result is asked for, and a key counts as deleted only
+// when the answer lists it so. In Quiet mode the answer listed only the keys
+// S3 couldn't delete, so a key in neither list read as deleted: an endpoint
+// that answered 200 with nothing, and deleted nothing, had delete and prune
+// say every key was. A key the answer doesn't list is a per-key error
+// (errNotConfirmed), as a refused one is.
 func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int, progress func(int)) (int, []types.Error, error) {
 	const batchSize = 1000 // the DeleteObjects limit
 	deleted := 0
@@ -661,19 +668,41 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 		}
 		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: aws.String(bucket),
-			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)}, // only errors come back
+			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(false)}, // each key's result comes back
 		})
 		if err != nil {
 			return deleted, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
 		}
-		deleted += len(objects) - len(out.Errors)
+		gone := make(map[string]bool, len(out.Deleted))
+		for _, d := range out.Deleted {
+			gone[aws.ToString(d.Key)] = true
+		}
+		refused := make(map[string]bool, len(out.Errors))
+		for _, e := range out.Errors {
+			refused[aws.ToString(e.Key)] = true
+		}
 		failed = append(failed, out.Errors...)
+		for _, key := range keys[i:end] {
+			switch {
+			case refused[key]:
+			case gone[key]:
+				deleted++
+			default:
+				failed = append(failed, types.Error{Key: aws.String(key), Code: aws.String(errNotConfirmed),
+					Message: aws.String("the answer to its DeleteObjects doesn't list it as deleted, so its delete isn't confirmed")})
+			}
+		}
 		if progress != nil {
 			progress(offset + deleted)
 		}
 	}
 	return deleted, failed, nil
 }
+
+// errNotConfirmed is the code of a per-key error deleteKeyBatches reports for
+// a key the DeleteObjects answer lists neither as deleted nor as refused
+// (#2015).
+const errNotConfirmed = "NotConfirmed"
 
 // s3DeleteObjectsAPI is the DeleteObjects call; *s3.Client satisfies it.
 type s3DeleteObjectsAPI interface {

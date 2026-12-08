@@ -113,6 +113,7 @@ func newPartialDeleteEndpoint(t *testing.T, e *uploadEmulator, putSuffix string,
 
 func (pd *partialDeleteEndpoint) deleteObjects(w http.ResponseWriter, r *http.Request, e *uploadEmulator, fail map[string]string) {
 	var req struct {
+		Quiet   bool `xml:"Quiet"`
 		Objects []struct {
 			Key string `xml:"Key"`
 		} `xml:"Object"`
@@ -137,6 +138,11 @@ func (pd *partialDeleteEndpoint) deleteObjects(w http.ResponseWriter, r *http.Re
 			_, err := e.s3.DeleteObject(r.Context(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(o.Key)})
 			if err == nil {
 				pd.deleted = append(pd.deleted, o.Key)
+				if !req.Quiet { // as S3 does, each deleted key is listed unless the request is quiet
+					body.WriteString("<Deleted><Key>")
+					_ = xml.EscapeText(&body, []byte(o.Key))
+					body.WriteString("</Key></Deleted>")
+				}
 				continue
 			}
 			code = "InternalError"
