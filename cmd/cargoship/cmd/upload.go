@@ -1436,7 +1436,7 @@ Examples:
 			// or 143. It used to run on a context nothing cancelled, so a signal
 			// killed it mid-run and saved nothing. Only the run is covered: Ctrl-C
 			// at a prompt still ends the process at once.
-			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, absPath)
 			stopSignals()
 			sig := caughtSignal()
@@ -1447,9 +1447,9 @@ Examples:
 				return &InterruptedError{Signal: sig, UploadID: pipelineConfig.UploadID}
 			}
 			if sig != nil {
-				// The run had already completed: the upload stands.
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
-					signalName(sig), pipelineConfig.UploadID)
+				// The run had already completed, and the upload stands; or it
+				// failed on its own, and that failure is reported (#2038 review).
+				warnRunSignal(cmd.ErrOrStderr(), sig, pipelineConfig.UploadID, result, err)
 			}
 			if err != nil {
 				// Record error metrics if enabled. result may be nil when the

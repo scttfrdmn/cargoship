@@ -230,7 +230,7 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 
 // runCreateUpload is create upload, writing each directory's JSON result
 // line, under --progress-format json, to results.
-func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error {
+func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retErr error) {
 	// #1898: the command's context, which each directory's run (below) is
 	// cancelled through. It was context.Background(), with no signal handling.
 	ctx := cmd.Context()
@@ -784,11 +784,21 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// next. A handler for each pipeline run caught one that landed as its
 	// upload completed, and the run uploaded the rest and exited 0; one
 	// between them had none.
-	runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
-	defer stopSignals()
+	runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 	// lastID is the upload of the last directory the run finished, and warned
 	// whether a signal was said to arrive after it (#1977 review round 3).
-	lastID, warned := "", false
+	// running is the upload the run was at, as a warning names it.
+	lastID, warned, running := "", false, "create upload"
+	defer func() {
+		stopSignals()
+		// #2038 review, Low 2: a signal delivered as a directory's upload
+		// failed on its own, after the check below, is caught by this stop.
+		// It was never read, so the failure said nothing of it. It is said,
+		// as upload says it, and the failure is the run's own.
+		if sig := caughtSignal(); sig != nil && !warned && retErr != nil && !errors.As(retErr, new(*InterruptedError)) {
+			warnSignalOnFailure(cmd.ErrOrStderr(), sig, running)
+		}
+	}()
 	for i, sourceDir := range sourceDirs {
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
@@ -825,14 +835,16 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if sig := caughtSignal(); sig != nil {
 			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
 		}
+		running = "upload " + dirConfig.UploadID
 		result, err := pipe.Run(runCtx, sourceDir)
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
 			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
 		}
 		if sig != nil {
-			// The run had already completed: the upload stands.
-			warnLateSignal(cmd.ErrOrStderr(), sig, dirConfig.UploadID)
+			// The run had already completed, and the upload stands; or it
+			// failed on its own, and that failure is reported (#2038 review).
+			warnRunSignal(cmd.ErrOrStderr(), sig, dirConfig.UploadID, result, err)
 			warned = true
 		}
 		if err != nil {

@@ -194,7 +194,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
 			// it keeps what it stored and saves the partial manifest. It ran on a
 			// context nothing cancelled, so a signal killed it mid-run.
-			runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+			runCtx, caughtSignal, stopSignals := signalHandler(ctx)
 			result, err := pipe.Run(runCtx, state.SourceDir)
 			stopSignals()
 			sig := caughtSignal()
@@ -202,8 +202,9 @@ Each state file contains upload progress, configuration, and file hashes.
 				return &resumeInterruptedError{&InterruptedError{Signal: sig, UploadID: state.UploadID}}
 			}
 			if sig != nil {
-				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s arrived after upload %s completed; the upload is complete\n",
-					signalName(sig), state.UploadID)
+				// After the upload completed, or as the run failed on its own
+				// (#2038 review), as upload says it.
+				warnRunSignal(cmd.ErrOrStderr(), sig, state.UploadID, result, err)
 			}
 			if err != nil {
 				return fmt.Errorf("resume failed: %w", err)

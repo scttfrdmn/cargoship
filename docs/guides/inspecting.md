@@ -409,10 +409,13 @@ the new chunks are kept and named. Either way the manifest read back is as it
 was, and it exits `130` or `143`. Once the manifest is stored, the balance
 stands: it finishes removing the chunks it vacated, given up to a minute after
 the signal, warns that the signal arrived after the manifest was stored, and
-exits `0`. A second signal ends it at once, which can leave the new chunks it
-wrote, named by nothing, or, once the manifest is stored, the chunks it
-vacated. Before v0.52.0 `balance` caught no signal: one ended it at once, and
-the new chunks it had written were left, billed, with nothing naming them.
+exits `0`, or `1` when what follows fails. A signal that arrives as the run
+fails on its own doesn't make that failure an interruption: it exits `1` with
+the run's own error, and says the signal arrived. A second signal ends it at
+once, which can leave the new chunks it wrote, named by nothing, or, once the
+manifest is stored, the chunks it vacated. Before v0.52.0 `balance` caught no
+signal: one ended it at once, and the new chunks it had written were left,
+billed, with nothing naming them.
 
 When the manifest's write fails, `balance` reads the manifest back first:
 
