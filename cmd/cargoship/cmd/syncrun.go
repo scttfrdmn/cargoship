@@ -2259,16 +2259,20 @@ func (l *expiredListing) goneManifests(chain []string) []string {
 // compaction records it (Rewrite.Compacted), and the backup, a copy of the
 // manifest recorded before, then tells neither: a version so recorded, its
 // backup still listed, builds on nothing too, but its manifest is held to
-// the record, not judged by the backup, so judged isn't set.
+// the record, not judged by the backup, so judged isn't set. Round 4: the
+// mark is checked first. The record is newer than the stamp, which an
+// expiry before a cycle within the entry's age recorded the compaction
+// leaves from before the balance, so the stamp, the backup of its size and
+// a manifest put over the compaction judged the put-back a compaction.
 func (l *expiredListing) throughCompaction(chain []string, stamps map[string]manifest.ObjectStamp,
 	records map[string]manifestcache.Rewrite) (through []string, compacted string, judged bool) {
 	for i, id := range chain {
 		switch {
 		case !l.compacted[id]:
-		case l.rewrittenByCompaction(id, stamps) || l.compactedRecorded(id, records[id]):
-			return chain[:i+1], id, true
 		case records[id].Compacted:
 			return chain[:i+1], id, false
+		case l.rewrittenByCompaction(id, stamps) || l.compactedRecorded(id, records[id]):
+			return chain[:i+1], id, true
 		}
 	}
 	return chain, "", false

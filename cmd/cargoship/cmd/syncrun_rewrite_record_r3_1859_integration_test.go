@@ -39,22 +39,32 @@ func etagOf(t *testing.T, e *uploadEmulator, key string) string {
 // gone). A compaction the writer judges is recorded as listed, the new first
 // sight, so a manifest put over it isn't one recorded, and the backup isn't
 // of the size of the one that is.
+//
+// Round 4 (#1859 issuecomment-7509350629): the cadences mixed. An expiry
+// records the balance with the entry's stamp of v2's manifest from before
+// it, a cycle within the entry's age records the compaction, and at the
+// next expiry, the stamp, the backup of its size and a manifest that isn't
+// the one stamped judged the put-back a compaction, by the stamp. The
+// record's mark of the compaction is newer, so it is checked first.
 func TestRunOneSync_AManifestPutOverARecordedCompactionIsAFullVersion(t *testing.T) {
 	for _, c := range []struct {
 		name    string
-		expired bool // each cycle re-validates an expired entry
+		expired [3]bool // which of the three cycles re-validate an expired entry
 	}{
-		{"within the entry's age", false},
-		{"at the expiry", true},
+		{"within the entry's age", [3]bool{}},
+		{"at the expiry", [3]bool{true, true, true}},
+		{"an expiry, a cycle within the entry's age, an expiry", [3]bool{true, false, true}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			p, want, v2, before := balancedSecondVersion(t, e)
+			n := 0
 			cycle := func() *syncRunResult {
 				t.Helper()
-				if c.expired {
+				if c.expired[n] {
 					expireEntry(t, p)
 				}
+				n++
 				res, err := runOneSync(context.Background(), p)
 				require.NoError(t, err)
 				return res

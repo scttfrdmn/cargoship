@@ -478,7 +478,9 @@ as before it expired, when both of these hold:
     one recorded nor beside a backup of its size, and gets a full version. The record also
     marks the manifests as a compaction's: with the record's size now the compaction's and
     the entry's stamp from before the balance, the mark is what tells a later expiry that
-    the version's chain ends there.
+    the version's chain ends there. That expiry checks the mark before the stamp, as the
+    newer of the two, so a manifest put over the compaction is held to the record, whichever
+    cycles, within the entry's age or at an expiry, recorded the balance and the compaction.
 
   What it can't see:
   - A record vouches for the manifest as the writer first saw it. A manifest written over
