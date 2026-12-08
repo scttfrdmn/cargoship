@@ -165,8 +165,9 @@ func TestNewSelectiveExtractor(t *testing.T) {
 	client := buildMockChunksForManifest(t, m)
 	se := NewSelectiveExtractor(m, client, 0)
 	require.NotNil(t, se)
-	assert.NotNil(t, se.cache)
+	assert.Nil(t, se.cache, "0 keeps no cache (#2008)")
 	assert.NotNil(t, se.query)
+	assert.NotNil(t, NewSelectiveExtractor(m, client, 1<<20).cache, "a size keeps one")
 }
 
 // ---------------------------------------------------------------------------
@@ -237,25 +238,35 @@ func TestBatchRestore_MinimizesDownloads(t *testing.T) {
 	}
 }
 
+// TestBatchRestore_CacheEliminatesRedundantDownloads: an extractor made with
+// a cache, as shell makes one, serves a later call's chunk from it; one made
+// with 0, as a one-call restore makes it, reads the chunk again (#2008).
 func TestBatchRestore_CacheEliminatesRedundantDownloads(t *testing.T) {
-	m := build100FileManifest()
-	client := buildMockChunksForManifest(t, m)
-	se := NewSelectiveExtractor(m, client, 0)
+	tests := []struct {
+		name      string
+		cacheSize int64
+		wantGets  int64
+	}{
+		{"a cache, as shell keeps", DefaultChunkCacheSize, 0},
+		{"no cache, as a one-call restore keeps", 0, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := build100FileManifest()
+			se := NewSelectiveExtractor(m, buildMockChunksForManifest(t, m), tt.cacheSize)
 
-	destDir := t.TempDir()
+			// First call restores file from chunk 0.
+			stats1, err := se.BatchRestore(context.Background(), []string{"data/file-000.bin"}, t.TempDir())
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), stats1.ChunksDownloaded)
 
-	// First call restores file from chunk 0.
-	stats1, err := se.BatchRestore(context.Background(), []string{"data/file-000.bin"}, destDir)
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), stats1.ChunksDownloaded)
-
-	// Second call restores another file from the same chunk.
-	// Cache must absorb the download — ChunksDownloaded must be 0.
-	destDir2 := t.TempDir()
-	stats2, err := se.BatchRestore(context.Background(), []string{"data/file-001.bin"}, destDir2)
-	require.NoError(t, err)
-	assert.Equal(t, int64(0), stats2.ChunksDownloaded, "chunk should come from cache")
-	assert.Equal(t, int64(1), stats2.Restored)
+			// Second call restores another file from the same chunk.
+			stats2, err := se.BatchRestore(context.Background(), []string{"data/file-001.bin"}, t.TempDir())
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantGets, stats2.ChunksDownloaded, "downloads of the chunk the first call read")
+			assert.Equal(t, int64(1), stats2.Restored)
+		})
+	}
 }
 
 func TestBatchRestore_UnknownTarget_IncrementsFailed(t *testing.T) {
