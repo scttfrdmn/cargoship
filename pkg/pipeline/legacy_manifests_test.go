@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -23,6 +24,7 @@ type foldingStore struct {
 	foldKeys   bool
 	foldBodies bool
 	deleted    []string
+	modified   map[string]time.Time // each key's LastModified, when S3 gives one
 }
 
 func (f *foldingStore) fold(key string) string {
@@ -58,7 +60,11 @@ func (f *foldingStore) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ .
 	if !ok {
 		return nil, &types.NotFound{}
 	}
-	return &s3.HeadObjectOutput{ETag: aws.String(etag), ContentLength: aws.Int64(int64(len(f.bodies[f.bodyKey(aws.ToString(in.Key))])))}, nil
+	out := &s3.HeadObjectOutput{ETag: aws.String(etag), ContentLength: aws.Int64(int64(len(f.bodies[f.bodyKey(aws.ToString(in.Key))])))}
+	if at, ok := f.modified[f.metaKey(aws.ToString(in.Key))]; ok {
+		out.LastModified = aws.Time(at)
+	}
+	return out, nil
 }
 
 func (f *foldingStore) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
@@ -167,4 +173,69 @@ func TestRemoveLegacyManifests(t *testing.T) {
 			t.Errorf("deleted %v", f.deleted)
 		}
 	})
+}
+
+// TestRemoveLegacyManifests_KeepsACopyStoredAfterTheManifest pins #2063
+// review round 2, R4: with KeepLegacyCopiesStoredAfter, a legacy copy S3
+// stored after the current manifest, or gave no LastModified for, is kept,
+// as a release before v0.44.0 may have stored it since, naming chunks no
+// other manifest names. One stored before it, or in the same second, is
+// removed. Without the option, each is removed, as before.
+func TestRemoveLegacyManifests_KeepsACopyStoredAfterTheManifest(t *testing.T) {
+	const (
+		current = "backups/uploads/u1/manifest.json.gz"
+		legacy  = "backups//uploads/u1/manifest.json.gz"
+	)
+	stored := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		copyAt   *time.Time // nil: S3 gives no LastModified for the copy
+		keepOpt  bool
+		wantKept bool
+	}{
+		{name: "stored after the manifest: kept", copyAt: aws.Time(stored.Add(time.Second)), keepOpt: true, wantKept: true},
+		{name: "stored in the same second: removed", copyAt: aws.Time(stored), keepOpt: true},
+		{name: "stored before the manifest: removed", copyAt: aws.Time(stored.Add(-time.Hour)), keepOpt: true},
+		{name: "no LastModified: kept", keepOpt: true, wantKept: true},
+		{name: "stored after the manifest, without the option: removed", copyAt: aws.Time(stored.Add(time.Hour))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &foldingStore{etags: map[string]string{}, bodies: map[string][]byte{},
+				modified: map[string]time.Time{current: stored}}
+			f.put(legacy, "old", []byte("the old manifest"))
+			f.put(current, "new", []byte("the repaired manifest"))
+			if tc.copyAt != nil {
+				f.modified[legacy] = *tc.copyAt
+			}
+			var kept []KeptLegacyManifest
+			var opts []LegacyRemoveOption
+			if tc.keepOpt {
+				opts = append(opts, KeepLegacyCopiesStoredAfter(&kept))
+			}
+			removed, err := RemoveLegacyManifests(context.Background(), f, "b", "backups/", "u1", current,
+				func(context.Context) error { return nil }, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantKept {
+				want := KeptLegacyManifest{Key: legacy, CurrentStored: stored}
+				if tc.copyAt != nil {
+					want.Stored = *tc.copyAt
+				}
+				if len(removed) != 0 || len(f.deleted) != 0 {
+					t.Errorf("removed %v, deleted %v: the copy is kept", removed, f.deleted)
+				}
+				if len(kept) != 1 || kept[0] != want {
+					t.Errorf("kept = %+v, want [%+v]", kept, want)
+				}
+				return
+			}
+			if len(removed) != 1 || removed[0] != legacy {
+				t.Errorf("removed = %v, want [%s]", removed, legacy)
+			}
+			if len(kept) != 0 {
+				t.Errorf("kept = %+v, want none", kept)
+			}
+		})
+	}
 }

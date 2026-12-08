@@ -1239,44 +1239,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 	m.TotalChunks = len(m.Chunks)
 
 	// Step 6: Update shard statistics
-	for i := range m.Shards {
-		shardID := m.Shards[i].ID
-
-		// Recalculate statistics for this shard
-		var fileCount int64
-		var uncompressedSize int64
-		var compressedSize int64
-		var chunkCount int
-		chunkKeys := make(map[string]bool)
-
-		for _, file := range m.Files {
-			if file.ShardID == shardID && !file.IsDuplicate {
-				fileCount++
-				uncompressedSize += file.Size
-			}
-		}
-
-		for _, chunk := range m.Chunks {
-			if chunk.ShardID == shardID {
-				chunkCount++
-				compressedSize += chunk.CompressedSize
-				chunkKeys[chunk.S3Key] = true
-			}
-		}
-
-		// Update shard entry
-		m.Shards[i].FileCount = fileCount
-		m.Shards[i].UncompressedSize = uncompressedSize
-		m.Shards[i].CompressedSize = compressedSize
-		m.Shards[i].ChunkCount = chunkCount
-
-		// Update chunk keys list
-		keys := make([]string, 0, len(chunkKeys))
-		for key := range chunkKeys {
-			keys = append(keys, key)
-		}
-		m.Shards[i].ChunkKeys = keys
-	}
+	m.RecomputeShardStats()
 
 	return nil
 }
