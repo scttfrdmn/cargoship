@@ -352,6 +352,14 @@ version instead.
 					if err := parent.checkData(previousManifest); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #1934: a version a run of this sync stored, but lost the
+					// response to its manifest's write, so it recorded nothing.
+					if !dryRun {
+						recordBuiltOn(ctx, cmd.ErrOrStderr(), nil, store, previousManifest.UploadID, completedCost{
+							projectID: projectID, storageClass: storageClass,
+							region: cargoconfig.ClientBucketRegion(s3Client, bucket), location: cost.UploadLocation(bucket, prefix),
+						})
+					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
@@ -1317,7 +1325,7 @@ func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *paren
 	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed, nil) {
 		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed, cacheBuildsOn), rewritten: true}
 	}
-	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
+	return cachedParentCheck{gone: true, warning: lost.cacheWarning(), cause: lost.cacheCause()}
 }
 
 // balanced reports whether lost, the data objects m names that are gone
@@ -1533,9 +1541,15 @@ func (e *parentDataLostError) Error() string {
 // cacheWarning is the heartbeat warning of a cycle that builds a full
 // version instead, as a write-only writer does (checkCachedParent).
 func (e *parentDataLostError) cacheWarning() string {
+	return fmt.Sprintf("%s, so this cycle uploads every file again as a full version of the dataset instead of "+
+		"chaining to it. %s %s", e.cacheCause(), lostDataCauses, sentence(e.ifInterrupted()))
+}
+
+// cacheCause is what cacheWarning says of the version before what the cycle
+// does, for cachedParentCheck.cause (#1929 review).
+func (e *parentDataLostError) cacheCause() string {
 	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and what is stored there "+
-		"isn't what `cargoship balance --execute` leaves, so this cycle uploads every file again as a full version of "+
-		"the dataset instead of chaining to it. %s %s", e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
+		"isn't what `cargoship balance --execute` leaves", e.uploadID, e.what())
 }
 
 // rewrittenWarning is the heartbeat warning of a cycle that builds on a

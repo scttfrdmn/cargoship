@@ -493,6 +493,13 @@ Examples:
 				// #1786 review round 3: the upload's final manifest, to compare
 				// the source with when a resume finds the upload completed.
 				completedStore := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+				// #1934: and its record, when nothing recorded it, as this run
+				// records an upload (recordUploadCost).
+				completedRecord := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
+					location: cost.UploadLocation(bucket, prefix)}
+				if dvcProject != "" {
+					completedRecord.tags = uploadTagMap
+				}
 				superseded := false // a completed upload's state, removed for this new upload
 				// #1628 review: with --resume, what a resume keeps is settled
 				// before anything else. In a terminal the prompt comes first,
@@ -532,8 +539,10 @@ Examples:
 					var done *pipeline.CompletedUploadError
 					switch {
 					case errors.As(cerr, &done):
+						holds := uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, false)
+						holds.record = recordCompleted(ctx, cmd.ErrOrStderr(), nil, done, completedRecord)
 						nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
-							uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, false))
+							holds)
 						if serr != nil {
 							return serr
 						}
@@ -568,13 +577,18 @@ Examples:
 					// class and --tier-* settings (completedKept). Its layout
 					// flags write nothing, so they don't matter.
 					if resumeThis {
+						if err := keepResumedState(cmd.ErrOrStderr(), detectedState); err != nil { // #1924 review rounds 3 and 4
+							return err
+						}
 						if cerr := refuseCompletedResume(ctx, s3Client, detectedState); cerr != nil {
 							var done *pipeline.CompletedUploadError
 							if !errors.As(cerr, &done) {
 								return cerr
 							}
+							holds := uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, !resumeFlag)
+							holds.record = recordCompleted(ctx, cmd.ErrOrStderr(), nil, done, completedRecord)
 							nothing, serr := settleCompleted(ctx, cmd.OutOrStdout(), cmd.ErrOrStderr(), completedStore, done, detectedState, absPath,
-								uploadCompletedHolds(settings, done, detectedState, asked, prefix, absPath, !resumeFlag))
+								holds)
 							if serr != nil {
 								return serr
 							}
