@@ -28,8 +28,10 @@ func parentData1746() (parent string, m *manifest.Manifest, p *syncParent) {
 }
 
 // readAs returns a read of the stored manifest that returns m and err.
-func readAs(m *manifest.Manifest, err error) func(context.Context) (*manifest.Manifest, error) {
-	return func(context.Context) (*manifest.Manifest, error) { return m, err }
+func readAs(m *manifest.Manifest, err error) func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+		return m, manifest.ManifestSource{}, err
+	}
 }
 
 // TestIncrementalParentDataError: an `upload --incremental` refuses a version

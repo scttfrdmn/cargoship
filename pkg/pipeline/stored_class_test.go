@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -137,6 +139,103 @@ func TestResumedClass(t *testing.T) {
 	assert.Equal(t, types.StorageClassGlacier, p.resumedClass(ctx, "p/uploads/u/shard-0/chunk-0.tar.zst", types.StorageClassGlacier))
 	assert.Equal(t, types.StorageClassGlacier, p.resumedClass(ctx, "p/uploads/u/shard-0/chunk-0.tar.zst", types.StorageClassGlacier))
 	assert.Equal(t, 1, failing.calls, "a failed listing isn't retried for every object")
+}
+
+// TestStoredTier_UnderEachStrategy pins the scan's half of #1955 review round
+// 2, F1: a file the resumed upload stored, unchanged since, takes the class
+// its stored chunk is in under tier-aware (#1516) and, with no record of its
+// first run's access time, under youngest-file too. Under youngest-file a file
+// with a record is tiered by it, its own tier: its stored chunk's class is its
+// warmest file's.
+func TestStoredTier_UnderEachStrategy(t *testing.T) {
+	ctx := context.Background()
+	sel := &StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard, HotDays: 30, ColdDays: 90, ArchiveDays: 180}
+	for _, tc := range []struct {
+		name     string
+		strategy string
+		recorded bool
+		changed  bool
+		want     types.StorageClass
+	}{
+		{"tier-aware", "tier-aware", false, false, types.StorageClassDeepArchive},
+		{"tier-aware, with a record", "tier-aware", true, false, types.StorageClassDeepArchive},
+		{"youngest-file", "youngest-file", false, false, types.StorageClassDeepArchive},
+		{"youngest-file, with a record", "youngest-file", true, false, ""},
+		{"no strategy set", "", false, false, types.StorageClassDeepArchive},
+		{"youngest-file, changed since", "youngest-file", false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lister := &fakeClassLister{pages: [][]types.Object{
+				{{Key: aws.String("p/uploads/u/shard-0/chunk-0.tar.zst"), StorageClass: types.ObjectStorageClassDeepArchive}},
+			}}
+			p, f := resumedPipeline(lister, sel)
+			s := &ScannerStage{config: &ScannerConfig{TierSelector: sel, TierChunkingStrategy: tc.strategy}, pipeline: p}
+			if tc.changed {
+				f.ModTime = f.ModTime.Add(time.Second)
+			}
+			class, ok := s.storedTier(ctx, f.Path, f.Size, f.ModTime, tc.recorded)
+			assert.Equal(t, tc.want, class)
+			assert.Equal(t, tc.want != "", ok)
+		})
+	}
+}
+
+// TestYoungestFileScan_TiersARecordedStoredFileByItsRecord is the scan's
+// side of TestStoredTier_UnderEachStrategy: a file the resumed upload stored
+// in a chunk that went to STANDARD_IA, by a warmer file of it, and that a
+// record says was last read 400 days ago. A youngest-file resume's scan tiers
+// it by the record, its own tier, and gives it no stored class. Without the
+// record it takes the stored class.
+func TestYoungestFileScan_TiersARecordedStoredFileByItsRecord(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "a.dat")
+	old := time.Now().Add(-400 * 24 * time.Hour)
+	require.NoError(t, os.WriteFile(file, []byte("cargoship-test resume-1955 a.dat"), 0o600))
+	require.NoError(t, os.Chtimes(file, old, old))
+	info, err := os.Stat(file)
+	require.NoError(t, err)
+	records := firstScan(t, root, NewStorageTierSelector(true, types.StorageClassStandard))
+	require.Contains(t, records, "a.dat")
+
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		want     string
+	}{
+		{"recorded", true, ""},
+		{"not recorded", false, string(types.StorageClassStandardIa)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := NewStorageTierSelector(true, types.StorageClassStandard)
+			if tc.recorded {
+				sel.RecordedAccessTimes, sel.RecordedSince = RecordedAccessesFrom(records), time.Now()
+			}
+			m := &manifest.Manifest{
+				Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
+				Files: []manifest.FileEntry{{Path: filepath.ToSlash(file), Size: info.Size(), ModTime: info.ModTime(),
+					S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
+			}
+			lister := &fakeClassLister{pages: [][]types.Object{
+				{{Key: aws.String("p/uploads/u/shard-0/chunk-0.tar.zst"), StorageClass: types.ObjectStorageClassStandardIa}},
+			}}
+			p := &Pipeline{config: &PipelineConfig{S3Client: lister, S3Bucket: "b", S3Prefix: "p", UploadID: "u",
+				TierSelector: sel, Quiet: true}, resumeIdx: newResumeIndex(m)}
+			out := make(chan *Job, 10)
+			s, err := NewScannerStage(&ScannerConfig{RootPath: root, Workers: 1,
+				TierSelector: sel, TierChunkingStrategy: "youngest-file"}, out, p)
+			require.NoError(t, err)
+			require.NoError(t, s.Start(context.Background()))
+			var got []string
+			for job := range out {
+				for _, f := range job.Chunk.Files {
+					got = append(got, f.Metadata[chunking.StoredTierKey])
+				}
+			}
+			require.NoError(t, s.Stop())
+			require.NoError(t, s.Error())
+			assert.Equal(t, []string{tc.want}, got)
+		})
+	}
 }
 
 // TestDirectStoreFile_SkippedFileReportsItsStoredClass: a direct file a resume

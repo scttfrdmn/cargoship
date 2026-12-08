@@ -119,9 +119,9 @@ cargoship dataset diff s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b0
 
 ```
 Dataset 20261203-9f3a6c2e1b0d4f57 — 2 version(s):
-VER    UPLOAD ID                    TYPE          FILES       SIZE  CREATED
-v2     20260722-5118bfdd            incremental       1        4 B  now
-v1     20261203-9f3a6c2e1b0d4f57            full              4       37 B  1 day ago
+VER    UPLOAD ID                    TYPE          FILES       SIZE  CREATED           MANIFEST
+v2     20261204-5118bfdd0c2e7a41    incremental       1        4 B  now               plain
+v1     20261203-9f3a6c2e1b0d4f57    full              4       37 B  1 day ago         encrypted
 ```
 
 The dataset ID is the upload ID of its first version. A plain upload is a dataset
@@ -130,6 +130,30 @@ didn't note. In `dataset versions`, each version's `FILES` and `SIZE` count what
 that version uploaded, not the whole dataset. In `dataset list` they are the
 whole dataset, every version merged (since v0.47.0; they used to be the newest
 version's own counts).
+
+Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
+`manifest_encrypted` and `readable` fields
+([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
+versions have an encrypted manifest (`--encrypt-manifest`), which
+`dataset prune` refuses a dataset for. Only its own manifest names a version's
+dataset, so without `kms:Decrypt` on the key of an encrypted one, the command
+can't tell which dataset it belongs to. It lists such a version, as
+`encrypted, unreadable` (`"readable": false`), only when its dataset is known
+without it: the dataset's first version, whose upload ID is the dataset ID, or
+one that a version it read builds on. Its version, type, files, size and time
+are then unknown, shown as `—` (zero or empty in `--json`), and a warning on
+stderr names it with its error. Another warning names each of the other
+encrypted manifests under the prefix that it couldn't decrypt, since any of
+them could be a version of the dataset. Only a denial counts: S3 denying the
+manifest's GET, or KMS denying the Decrypt of its data key. An encrypted
+manifest that can't be read for any other reason (a throttle, a KMS error, or
+an `InvalidCiphertextException` from its binding to its upload, which a
+manifest copied from another upload fails) isn't listed, and the warning for
+manifests that couldn't be read names it with its error. A key policy that
+allows `kms:Decrypt` only for a given encryption context also denies a
+manifest that isn't this upload's, so there a substitution reads as a denial,
+and the version is listed as `encrypted, unreadable`. The warning that names
+it still gives KMS's error.
 
 `list` and `info` on an incremental version's upload show the whole dataset as of
 that version, as `restore` and `download` do (since v0.51.0; they used to show
