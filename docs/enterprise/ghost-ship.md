@@ -1364,6 +1364,25 @@ if you followed it, check the bucket's rules with
 `aws s3api get-bucket-lifecycle-configuration --bucket BUCKET`.
 :::
 
+A `cargoship resume` of a cycle doesn't clean up either
+([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). A cycle that was stopped
+(SIGKILL, a crash, a power loss) can leave chunks it stored after its last save, which no
+manifest names, and the multipart uploads it had open. A resume of any other upload
+deletes such chunks and aborts such uploads ([Resuming](/guides/resuming)). The writer's
+role can do neither, by design, so since v0.52.0 a resume of a cycle sends no delete and
+no multipart call for them. The lifecycle rule above aborts the multipart uploads. The
+resume lists the cycle's `uploads/<upload-id>/`, which the role may, and says on stderr,
+in one line, what it found there:
+
+```text
+⚠️  A stopped cycle left 2 objects (4.9 KiB) under upload <upload-id> that no manifest names. This writer's role can't delete them, by design: they stay billed, and the budget counts them. A role with s3:DeleteObject can delete them: s3://<bucket>/<key>, s3://<bucket>/<key>
+```
+
+It names the first 20 objects, then `, and <n> more`. Delete them with an operator role,
+for example `aws s3 rm s3://<bucket>/<key>`. The budget records them with the upload, so
+the record errs high, not low. A listing that fails is one warning, and the resume still
+completes.
+
 ### Immutability backstop (versioning + Object Lock)
 
 Enable **S3 Versioning + Object Lock (governance mode)** on the fleet bucket so that even a

@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // sweepQuietPeriod is how long a multipart upload under a resumed upload must
@@ -73,6 +74,9 @@ type sweepAPI interface {
 // same upload that starts meanwhile keeps what it writes. Nothing else guards
 // two runs resuming one upload at once.
 //
+// A ghostship cycle's resume deletes and aborts nothing; it says what it
+// found instead (reportUnnamed).
+//
 // Only a run whose manifest names what it stored sweeps: one with the
 // multi-prefix or the direct uploader. The single-prefix uploader's chunks
 // are never recorded by the manifest builder (noteStored), so the sweep would
@@ -97,7 +101,12 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 	// A listing dates an object to the second, so one this run stored in the
 	// second it started lists as from the second before.
 	cutoff := p.runStarted.Truncate(time.Second)
-	p.sweepObjects(ctx, client, base, cutoff, p.sweepKeeps(m, base))
+	keep := p.sweepKeeps(m, base)
+	if p.config.SyncCycle == resume.CycleGhostship {
+		p.reportUnnamed(ctx, client, base, cutoff, keep)
+		return
+	}
+	p.sweepObjects(ctx, client, base, cutoff, keep)
 	p.sweepUploads(ctx, client, base, cutoff)
 	s := p.swept
 	var what []string
@@ -162,19 +171,18 @@ type sweptObject struct {
 	class types.StorageClass
 }
 
-// sweepObjects deletes the data objects under base that keep doesn't hold
-// and S3 dates before cutoff.
-func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base string, cutoff time.Time, keep map[string]bool) {
+// unnamedObjects lists the data objects under base that keep doesn't hold
+// and S3 dates before cutoff. A listing that fails returns its error, with
+// those listed before it.
+func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
+	keep map[string]bool) ([]sweptObject, error) {
 	var left []sweptObject
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 		Prefix: aws.String(base)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
-				"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
-				p.config.S3Bucket, base, err)
-			break
+			return left, err
 		}
 		for _, o := range page.Contents {
 			key := aws.ToString(o.Key)
@@ -185,6 +193,18 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base strin
 			}
 			left = append(left, sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)})
 		}
+	}
+	return left, nil
+}
+
+// sweepObjects deletes the data objects under base that keep doesn't hold
+// and S3 dates before cutoff.
+func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base string, cutoff time.Time, keep map[string]bool) {
+	left, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
+			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
+			p.config.S3Bucket, base, err)
 	}
 	for i := 0; i < len(left); i += 1000 {
 		batch := left[i:min(i+1000, len(left))]
@@ -216,6 +236,50 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base strin
 			p.noteUndeletedIn(o.class, o.bytes, 1)
 		}
 	}
+}
+
+// unnamedShown is how many keys reportUnnamed names.
+const unnamedShown = 20
+
+// reportUnnamed is the sweep of a resumed ghostship cycle (#2004 design call,
+// issuecomment-7510809024). A fleet writer's role is delete-free by design
+// (fleet.WriterIAMPolicy): it may not delete an object, nor list or abort a
+// multipart upload, which the bucket's AbortIncompleteMultipartUpload rule
+// that `ghostship init` writes removes. So it sends none of those calls,
+// which would warn on every resume of a cycle of what the writer can never
+// do. It lists the upload, which the role may, and says in one line on
+// stderr what a stopped cycle left there that no manifest names: the count,
+// the bytes, the first unnamedShown keys, and that a role with
+// s3:DeleteObject can delete them. They are counted in Result.Undeleted, so
+// the budget ledger errs high. A listing that fails is one warning.
+func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
+	keep map[string]bool) {
+	left, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to find what a stopped cycle left there: %v. Any "+
+			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it\n",
+			p.config.S3Bucket, base, err)
+	}
+	if len(left) == 0 {
+		return
+	}
+	var bytes int64
+	keys := make([]string, 0, min(len(left), unnamedShown))
+	for _, o := range left {
+		bytes += o.bytes
+		p.noteUndeletedIn(o.class, o.bytes, 1)
+		if len(keys) < unnamedShown {
+			keys = append(keys, "s3://"+p.config.S3Bucket+"/"+o.key)
+		}
+	}
+	more := ""
+	if n := len(left) - len(keys); n > 0 {
+		more = fmt.Sprintf(", and %d more", n)
+	}
+	fmt.Fprintf(os.Stderr, "⚠️  A stopped cycle left %d %s (%s) under upload %s that no manifest names. This "+
+		"writer's role can't delete them, by design: they stay billed, and the budget counts them. A role with "+
+		"s3:DeleteObject can delete them: %s%s\n", len(left), plural(len(left), "object", "objects"),
+		sweptBytes(bytes), p.config.UploadID, strings.Join(keys, ", "), more)
 }
 
 // sweepUploads aborts the multipart uploads under base initiated before

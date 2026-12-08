@@ -104,6 +104,10 @@ whole upload:
   open: …`). The budget records it with the upload, as it does an open
   multipart upload left because it is still receiving parts, so the record
   errs high, not low.
+- A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
+  since the writer's role can't, by design. It names what it found in one
+  line, `⚠️  A stopped cycle left <n> objects …`, and the budget records them
+  ([Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
 
 A resume that completes stores what an uninterrupted run of the source as it is
 then would store. A stored chunk whose files changed is uploaded again. Since

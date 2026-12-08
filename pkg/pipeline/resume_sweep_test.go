@@ -3,10 +3,12 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // fakeSweep is the S3 the sweep sees (sweepAPI): one page of objects and one
@@ -35,10 +38,12 @@ type fakeSweep struct {
 	abortErr   map[string]error  // by upload ID
 
 	deleted, aborted []string
+	calls            []string // each call's name, in order
 }
 
 func (f *fakeSweep) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
 	*s3.ListObjectsV2Output, error) {
+	f.calls = append(f.calls, "ListObjectsV2")
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -47,6 +52,7 @@ func (f *fakeSweep) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _
 
 func (f *fakeSweep) ListMultipartUploads(_ context.Context, _ *s3.ListMultipartUploadsInput, _ ...func(*s3.Options)) (
 	*s3.ListMultipartUploadsOutput, error) {
+	f.calls = append(f.calls, "ListMultipartUploads")
 	if f.uploadsErr != nil {
 		return nil, f.uploadsErr
 	}
@@ -54,6 +60,7 @@ func (f *fakeSweep) ListMultipartUploads(_ context.Context, _ *s3.ListMultipartU
 }
 
 func (f *fakeSweep) ListParts(_ context.Context, in *s3.ListPartsInput, _ ...func(*s3.Options)) (*s3.ListPartsOutput, error) {
+	f.calls = append(f.calls, "ListParts")
 	if err := f.partsErr[aws.ToString(in.UploadId)]; err != nil {
 		return nil, err
 	}
@@ -62,6 +69,7 @@ func (f *fakeSweep) ListParts(_ context.Context, in *s3.ListPartsInput, _ ...fun
 
 func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, _ ...func(*s3.Options)) (
 	*s3.DeleteObjectsOutput, error) {
+	f.calls = append(f.calls, "DeleteObjects")
 	if f.deleteErr != nil {
 		return nil, f.deleteErr
 	}
@@ -79,6 +87,7 @@ func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, 
 
 func (f *fakeSweep) AbortMultipartUpload(_ context.Context, in *s3.AbortMultipartUploadInput, _ ...func(*s3.Options)) (
 	*s3.AbortMultipartUploadOutput, error) {
+	f.calls = append(f.calls, "AbortMultipartUpload")
 	if err := f.abortErr[aws.ToString(in.UploadId)]; err != nil {
 		return nil, err
 	}
@@ -252,6 +261,60 @@ func TestSweepWith_SaysWhatItRemoved(t *testing.T) {
 	p = sweepPipeline(now)
 	p.config.Quiet = false
 	assert.Empty(t, captureStdout2004(t, func() { p.sweepWith(context.Background(), &fakeSweep{}, &manifest.Manifest{}) }))
+}
+
+// TestSweepWith_AGhostshipCycleSaysWhatItLeft pins #2004's design call
+// (issuecomment-7510809024). A resumed ghostship cycle's writer role is
+// delete-free by design, so its sweep sends no delete, and no multipart
+// listing, parts listing or abort: the bucket's lifecycle rule aborts the
+// uploads. It lists the upload, says in one line on stderr what a stopped
+// cycle left that no manifest names, the first 20 keys and how many more,
+// and counts them in Result.Undeleted. A listing that fails is one warning.
+func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
+	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	var objects []types.Object
+	var named []string
+	for i := 900; i < 922; i++ {
+		key := fmt.Sprintf("p/uploads/u/shard-0/chunk-%d.tar.zst", i)
+		objects = append(objects, object(key, 100, before))
+		if i < 920 {
+			named = append(named, "s3://b/"+key)
+		}
+	}
+	objects = append(objects, object("p/uploads/u/shard-0/chunk-0.tar.zst", 7, before)) // the manifest's
+	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
+	cycle := func() *Pipeline {
+		p := sweepPipeline(started)
+		p.config.SyncCycle, p.config.Quiet = resume.CycleGhostship, false
+		p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+		return p
+	}
+
+	f := &fakeSweep{objects: objects, uploads: []types.MultipartUpload{mpu("p/uploads/u/shard-0/chunk-997.tar.zst",
+		"open", before)}, parts: map[string][]types.Part{"open": {part(24, before)}}}
+	p := cycle()
+	var stdout string
+	stderr := captureStderr(t, func() {
+		stdout = captureStdout2004(t, func() { p.sweepWith(context.Background(), f, m) })
+	})
+	assert.Equal(t, []string{"ListObjectsV2"}, f.calls, "no delete, and no multipart call")
+	assert.Equal(t, "⚠️  A stopped cycle left 22 objects (2.1 KiB) under upload u that no manifest names. This "+
+		"writer's role can't delete them, by design: they stay billed, and the budget counts them. A role with "+
+		"s3:DeleteObject can delete them: "+strings.Join(named, ", ")+", and 2 more\n", stderr)
+	assert.Empty(t, stdout, "nothing was removed")
+	assert.Zero(t, p.swept)
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 22, Bytes: 2200}},
+		p.undeleted, "the ledger counts them")
+
+	f = &fakeSweep{listErr: errors.New("AccessDenied: no list")}
+	p = cycle()
+	stderr = captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+	assert.Equal(t, []string{"ListObjectsV2"}, f.calls)
+	assert.Equal(t, 1, strings.Count(stderr, "\n"), "one warning: %s", stderr)
+	assert.Contains(t, stderr, "Could not list s3://b/p/uploads/u/ to find what a stopped cycle left there: "+
+		"AccessDenied: no list")
+	assert.Empty(t, p.undeleted)
 }
 
 // TestSweepResumed_OnlyAResumeWhoseManifestNamesWhatItStored: the sweep runs

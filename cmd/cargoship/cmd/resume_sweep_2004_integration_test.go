@@ -13,6 +13,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // sweepEndpoint points the CLI at a proxy in front of the emulator that dates
@@ -32,6 +35,47 @@ import (
 // refuses every DeleteObjects and denyAbort every AbortMultipartUpload, as a
 // policy without s3:DeleteObject or s3:AbortMultipartUpload answers.
 func sweepEndpoint(t *testing.T, when string, denyDelete, denyAbort bool) {
+	t.Helper()
+	sweepEndpointDenying(t, when, func(r *http.Request) bool {
+		q := r.URL.Query()
+		return denyDelete && r.Method == http.MethodPost && q.Has("delete") ||
+			denyAbort && r.Method == http.MethodDelete && q.Has("uploadId")
+	})
+}
+
+// deniedCalls is the requests a sweepEndpointDenying refused, each as
+// "METHOD /bucket/key?query".
+type deniedCalls struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (d *deniedCalls) list() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.calls...)
+}
+
+// writerRoleDenies is what a fleet writer's minted policy refuses
+// (fleet.WriterIAMPolicy) of the calls a resume could make: every delete,
+// and listing multipart uploads or their parts. The policy also refuses an
+// abort, as decided for a cycle (#2004 issuecomment-7510809024).
+func writerRoleDenies(r *http.Request) bool {
+	q := r.URL.Query()
+	switch r.Method {
+	case http.MethodDelete: // DeleteObject, AbortMultipartUpload
+		return true
+	case http.MethodPost: // DeleteObjects
+		return q.Has("delete")
+	case http.MethodGet: // ListMultipartUploads, ListParts
+		return q.Has("uploads") || q.Has("uploadId")
+	}
+	return false
+}
+
+// sweepEndpointDenying is sweepEndpoint refusing each request deny takes,
+// with AccessDenied, which it records.
+func sweepEndpointDenying(t *testing.T, when string, deny func(*http.Request) bool) *deniedCalls {
 	t.Helper()
 	target, err := url.Parse(substrateURL)
 	require.NoError(t, err)
@@ -54,27 +98,25 @@ func sweepEndpoint(t *testing.T, when string, denyDelete, denyAbort bool) {
 		resp.Header.Set("Content-Length", strconv.Itoa(len(body)))
 		return nil
 	}
-	deny := func(w http.ResponseWriter) {
+	denied := &deniedCalls{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !deny(r) {
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		denied.mu.Lock()
+		denied.calls = append(denied.calls, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		denied.mu.Unlock()
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
 			`<Message>cargoship-test 2004 denied</Message></Error>`))
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		switch {
-		case denyDelete && r.Method == http.MethodPost && q.Has("delete"):
-			deny(w)
-		case denyAbort && r.Method == http.MethodDelete && q.Has("uploadId"):
-			deny(w)
-		default:
-			proxy.ServeHTTP(w, r)
-		}
 	}))
 	t.Cleanup(srv.Close)
 	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
 	cargoconfig.ClearGlobalCache()
 	t.Cleanup(cargoconfig.ClearGlobalCache)
+	return denied
 }
 
 // leftovers is what a run killed while it stored chunks leaves under its
@@ -286,4 +328,76 @@ func TestResume_TheSweepLeavesWhatIsNewerThanTheRun(t *testing.T) {
 		assert.NotContains(t, out, key)
 	}
 	assert.NotContains(t, out, l.mpu)
+}
+
+// TestResume_AGhostshipCycleDeletesNothing pins #2004's design call
+// (issuecomment-7510809024). A fleet writer's role is delete-free by design,
+// and may not list multipart uploads, so a sweep of a resumed cycle would
+// warn on every resume of what that writer can never do. The resume of a
+// cycle sends no delete, and no multipart listing or abort, for what a
+// stopped cycle left; the bucket's lifecycle rule aborts the uploads. It
+// says in one line what it found, naming each object, the ledger counts
+// them, and it succeeds.
+func TestResume_AGhostshipCycleDeletesNothing(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "fleetproj", "--volume", "1") // a budget store, which the resume records into
+	p := fleetCycleParams(t, e, interruptedSource(t), e.s3)
+	id := e.interruptedCycle(t, p.prefix, func(ctx context.Context, endpoint string) error {
+		held := p
+		held.s3Client = s3.New(e.s3.Options(), func(o *s3.Options) { o.BaseEndpoint = aws.String(endpoint) })
+		_, err := runOneSync(ctx, held)
+		return err
+	})
+	st, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.Equal(t, resume.CycleGhostship, st.Settings.Cycle)
+	l := e.plantLeftovers(t, p.prefix, id)
+	denied := sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", writerRoleDenies)
+
+	out, err := resumeOut(t, id)
+	require.NoError(t, err, out)
+	// The one delete a resume sends besides the sweep's is of its partial
+	// manifest, once the final manifest is stored, which this role refuses
+	// too (deletePartialManifest, before #2004).
+	partial := []string{manifest.UploadKey(p.prefix, id, manifest.PartialManifestFileNameGZ),
+		manifest.UploadKey(p.prefix, id, manifest.PartialEncryptedManifestFileNameGZ)}
+	t.Logf("the writer role refused: %q", denied.list())
+	for _, c := range denied.list() {
+		path, _, _ := strings.Cut(c, "?")
+		assert.True(t, strings.HasPrefix(c, "DELETE ") && (strings.HasSuffix(path, "/"+partial[0]) ||
+			strings.HasSuffix(path, "/"+partial[1])), "a call the sweep of a cycle mustn't send: %s", c)
+	}
+	assert.NotContains(t, out, "Could not list the multipart uploads")
+	assert.NotContains(t, out, "Could not delete")
+	assert.Equal(t, 1, strings.Count(out, "A stopped cycle left"), out)
+	assert.Contains(t, out, "⚠️  A stopped cycle left 2 objects (4.9 KiB) under upload "+id+" that no manifest "+
+		"names. This writer's role can't delete them, by design: they stay billed, and the budget counts them. A "+
+		"role with s3:DeleteObject can delete them: ")
+	for key := range l.objects {
+		assert.Contains(t, out, "s3://"+e.bucket+"/"+key)
+	}
+	assert.NotContains(t, out, l.mpu, "the lifecycle rule aborts it")
+	assert.NotContains(t, out, "🧹 Removed")
+	left, open := e.present(t, p.prefix, l)
+	assert.Len(t, left, 2, "nothing is deleted")
+	assert.True(t, open, "nor aborted")
+
+	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	cargoconfig.ClearGlobalCache()
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, p.prefix, id)
+	require.NoError(t, err)
+	var files int64
+	for _, f := range m.Files {
+		if !f.IsDuplicate {
+			files += f.Size
+		}
+	}
+	var raw, recorded int64
+	for _, en := range ledgerEntriesOf(t, id) {
+		raw += en.RawBytes
+		recorded += en.Objects
+	}
+	assert.Equal(t, files+3000+2000, raw, "the files and the objects left")
+	assert.Equal(t, int64(len(m.Chunks)+2), recorded, "the chunks and the objects left")
 }
