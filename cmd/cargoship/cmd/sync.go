@@ -1676,6 +1676,11 @@ func (p *syncParent) verify(ctx context.Context) error {
 
 // compare returns nil when now, the parent's objects as listed again, holds
 // every object the snapshot recorded, unchanged, and what changed otherwise.
+//
+// #1848 item 3: a `cargoship balance --execute` of the parent stores new
+// chunks under its root, rewrites its manifest, and deletes the chunks it
+// vacated, which read as a delete. A balance chunk the snapshot doesn't hold
+// says it was a balance: a delete stores nothing.
 func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
@@ -1689,10 +1694,23 @@ func (p *syncParent) compare(now map[string]string) *parentChangedError {
 			rewritten++
 		}
 	}
+	balanced := false
+	for k := range now {
+		if _, held := p.objects[k]; !held && p.isBalanceChunk(k) {
+			balanced = true
+			break
+		}
+	}
+	const balance = "was rewritten by a `cargoship balance --execute`, which "
 	switch {
+	case gone > 0 && balanced:
+		return &parentChangedError{uploadID: p.uploadID,
+			what: fmt.Sprintf(balance+"moved the files of %d of its %d objects into new chunks", gone, len(p.objects))}
 	case gone > 0:
 		return &parentChangedError{uploadID: p.uploadID,
 			what: fmt.Sprintf("lost %d of its %d objects (a delete removes them before the manifest)", gone, len(p.objects))}
+	case rewritten > 0 && balanced:
+		return &parentChangedError{uploadID: p.uploadID, what: balance + "stored new chunks under it"}
 	case rewritten > 0:
 		return &parentChangedError{uploadID: p.uploadID, what: "was rewritten (as a dataset prune compacts a version)"}
 	}

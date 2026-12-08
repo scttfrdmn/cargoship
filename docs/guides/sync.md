@@ -628,6 +628,22 @@ its cache entry expires and
 [is checked against what is stored](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated),
 and, for a version a balance rewrote, through the record described below.
 
+A `cargoship balance --execute` can leave a version with nothing under its
+`uploads/<id>/` too ([#1861](https://github.com/scttfrdmn/cargoship/issues/1861)).
+Once a `dataset prune` has removed a version's manifest, keeping the chunks the
+versions it kept still read, a balance of one of those can move every one of them
+into chunks under its own root, and the dataset still restores. So when the writer
+also finds a balance chunk that its cache entry doesn't name, under a root the
+dataset reads, stored at or after the time S3 lists the entry's version's manifest
+at, it takes that for a balance since the entry, not for a delete. The cycle then
+builds on the dataset as before, with no warning. The entry records that judgment,
+so the version isn't judged again once that balance is older than the entry.
+Recording the time costs one more listing request in each cycle that writes a
+version on another. The writer can't tell such a balance from a delete since the
+entry, so a `delete --allow-dependents` of a version after a balance, and before the
+next cycle, isn't seen. An entry written before the time was kept, as by v0.51.1,
+keeps the rule above until a cycle with a change saves it again.
+
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all
 ([#1638](https://github.com/scttfrdmn/cargoship/issues/1638)). `cargoship delete`
@@ -740,7 +756,9 @@ Once the dataset reads fewer, as after a later version replaced one of those
 files, an object holding only replaced files is the prune's to remove. So the
 version is dropped from the record and judged as any version whose manifest is
 gone is, only by whether any object at all is still stored under its
-`uploads/<id>/` ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)).
+`uploads/<id>/` ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)), or
+a balance since the cache entry emptied it
+([#1861](https://github.com/scttfrdmn/cargoship/issues/1861)).
 The same goes for a version first recorded when an expired cache entry was
 re-validated, rather than as the version a cycle built on: some of its files may
 have been replaced already, so it records no count. A full version clears the

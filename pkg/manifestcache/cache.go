@@ -125,26 +125,63 @@ type Entry struct {
 	// manifest, isn't trusted. A version whose write didn't report its
 	// object has none. It is optional, as Chain is.
 	Stamps map[string]manifest.ObjectStamp `json:"stamps,omitempty"`
+	// Listed is the time S3 listed the manifest of the entry's version as
+	// written, as the writer listed it once it stored it (#1861). A writer
+	// that can't read its manifests takes a `cargoship balance --execute`
+	// chunk stored at that time or after for a balance since the entry. It
+	// is zero when the writer couldn't list it, for a full version, and for
+	// an entry written before it was kept. It is optional, as Chain is.
+	Listed time.Time `json:"listed,omitzero"`
+	// Emptied are the versions the entry's dataset reads files from whose
+	// roots the writer found empty after a balance since the entry, which
+	// it took for one that moved their objects into a later version's root,
+	// not for a delete (#1861). The writer can't read the manifest the
+	// balance rewrote, so its dataset still names the objects where they
+	// were: it judges each such version once, not again at every cycle,
+	// when the balance is no longer since the entry. It is optional, as
+	// Chain is.
+	Emptied []string `json:"emptied,omitempty"`
 }
 
 // Recorded is what an entry records of the dataset it describes, besides its
-// manifest: Entry.Chain and Entry.Stamps.
+// manifest: Entry.Chain, Entry.Stamps, Entry.Listed and Entry.Emptied.
 type Recorded struct {
-	Chain  []string
-	Stamps map[string]manifest.ObjectStamp
+	Chain   []string
+	Stamps  map[string]manifest.ObjectStamp
+	Listed  time.Time
+	Emptied []string
+}
+
+// recorded returns what e records besides its manifest.
+func (e Entry) recorded() Recorded {
+	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied}
 }
 
 // SaveOption changes what Save records.
 type SaveOption func(*saveOptions)
 
 type saveOptions struct {
-	stamp *manifest.ObjectStamp
+	stamp   *manifest.ObjectStamp
+	listed  time.Time
+	emptied []string
 }
 
 // WithStamp records stamp, the manifest object of the version Save saves as
 // S3 reported it when the writer stored it (#1830).
 func WithStamp(stamp manifest.ObjectStamp) SaveOption {
 	return func(o *saveOptions) { o.stamp = &stamp }
+}
+
+// WithListed records listed as the entry's Listed: the time S3 listed the
+// manifest of the version Save saves as written (#1861).
+func WithListed(listed time.Time) SaveOption {
+	return func(o *saveOptions) { o.listed = listed }
+}
+
+// WithEmptied records ids as the entry's Emptied (#1861). Save keeps none of
+// the entry it replaces: the caller passes those still to be recorded.
+func WithEmptied(ids []string) SaveOption {
+	return func(o *saveOptions) { o.emptied = ids }
 }
 
 // Store is a directory of cache entries.
@@ -201,7 +238,8 @@ func (s *Store) Dir() string { return s.dir }
 // followed by the Chain of the entry it replaces when that entry is m's previous
 // version and recorded one (#1757). Otherwise the chain isn't known, and none is
 // recorded. Its Stamps are those the entry it replaces recorded of that chain, and
-// m's own when WithStamp gives it (#1830).
+// m's own when WithStamp gives it (#1830). Its Listed and Emptied are what WithListed
+// and WithEmptied give, and none otherwise (#1861).
 func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts ...SaveOption) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
@@ -238,6 +276,10 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Manifest:         raw,
 		Chain:            chain,
 		Stamps:           stamps,
+		Listed:           o.listed.UTC(),
+	}
+	if len(o.emptied) > 0 {
+		e.Emptied = slices.Sorted(slices.Values(o.emptied))
 	}
 	return s.write(k, e)
 }
@@ -325,11 +367,21 @@ func (s *Store) write(k Key, e Entry) error {
 // current schema, carry the requested key, be within maxAge, and have a manifest whose
 // SHA-256 matches the digest recorded when it was written.
 func (s *Store) Load(k Key, maxAge time.Duration) (*manifest.Manifest, error) {
+	m, _, err := s.LoadRecorded(k, maxAge)
+	return m, err
+}
+
+// LoadRecorded is Load, with what the entry records besides its manifest
+// (#1861).
+func (s *Store) LoadRecorded(k Key, maxAge time.Duration) (*manifest.Manifest, Recorded, error) {
 	if maxAge <= 0 {
 		maxAge = DefaultMaxAge
 	}
-	m, _, err := s.load(k, maxAge, loadFresh)
-	return m, err
+	m, e, err := s.load(k, maxAge, loadFresh)
+	if err != nil {
+		return nil, Recorded{}, err
+	}
+	return m, e.recorded(), nil
 }
 
 // LoadExpired returns the cached manifest for k, and the Chain its entry records,
@@ -344,7 +396,7 @@ func (s *Store) LoadExpired(k Key) (*manifest.Manifest, Recorded, error) {
 	if err != nil {
 		return nil, Recorded{}, err
 	}
-	return m, Recorded{Chain: e.Chain, Stamps: e.Stamps}, nil
+	return m, e.recorded(), nil
 }
 
 // Refresh records the entry for k as cached now (#1757): its caller has listed every

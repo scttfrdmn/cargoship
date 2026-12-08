@@ -203,6 +203,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	// see whether the version is still stored; when it isn't, the cycle
 	// uploads a full version in the same dataset instead of chaining to it.
 	var parent *syncParent
+	var emptied []string // #1861: what the entry this cycle saves records as emptied by a balance
 	parentWarning := dropWarning
 	switch {
 	case previousManifest != nil && deltaSource == deltaSourceS3:
@@ -217,11 +218,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 			return nil, fleetDataLost(p, err)
 		}
 	case previousManifest != nil && deltaSource == deltaSourceCache:
-		cp, err := checkCachedParent(ctx, p, previousManifest, prev.rewritten)
+		cp, err := checkCachedParent(ctx, p, previousManifest, prev.recorded, prev.rewritten)
 		if err != nil {
 			return nil, err
 		}
-		parent, parentWarning = cp.parent, cp.warning
+		parent, parentWarning, emptied = cp.parent, cp.warning, cp.emptied
 		if cp.gone {
 			// The cached manifest is the dataset as the deleted version left
 			// it: diffed against, it would leave out what only that version
@@ -486,7 +487,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 			res.Result.Errors = []error{err}
 			return res, err
 		}
-		cacheEffective(p, res, m, previousManifest, stamp)
+		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied)
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
@@ -628,7 +629,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	// not fail a cycle whose bytes are already safely in S3.
 	if p.manifestCache != nil {
 		if m := pipe.GetManifest(); m != nil {
-			cacheEffective(p, res, m, previousManifest, result.ManifestStamp)
+			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied)
 		} else {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
@@ -953,7 +954,17 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 // stamp is m's manifest object as S3 reported it when this cycle stored it,
 // which the entry records so that the next expiry can see in a listing that
 // it was replaced (#1830); nil when the write didn't say.
-func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest, stamp *manifest.ObjectStamp) {
+//
+// #1861: the entry of a version built on another records the time S3 lists
+// stamp's object at, its manifest's (manifestListed), which the next cycle
+// takes a balance chunk stored at or after for a balance since the entry
+// (emptiedByBalance). It costs a listing of the one key. A full version reads
+// no other version's root, so it needs none. emptied are the versions the
+// cycle judged emptied by a balance, or that the entry before recorded so
+// (cachedParentCheck.emptied); the entry records those the dataset as of m
+// still reads files from.
+func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest,
+	stamp *manifest.ObjectStamp, emptied []string) {
 	if p.manifestCache == nil {
 		return
 	}
@@ -964,6 +975,14 @@ func cacheEffective(p syncRunParams, res *syncRunResult, m, previous *manifest.M
 	var opts []manifestcache.SaveOption
 	if stamp != nil {
 		opts = append(opts, manifestcache.WithStamp(*stamp))
+		if previous != nil {
+			opts = append(opts, manifestcache.WithListed(manifestListed(ctx, p.s3Client, p.bucket, stamp.Key)))
+		}
+	}
+	if len(emptied) > 0 {
+		reads := readUploads(effective, p.prefix)
+		opts = append(opts, manifestcache.WithEmptied(slices.DeleteFunc(slices.Clone(emptied),
+			func(id string) bool { return !reads[id] })))
 	}
 	if sErr := p.manifestCache.Save(cacheKeyFor(p), effective, versionpkg.Version, opts...); sErr != nil {
 		res.CacheNote = sErr.Error()
@@ -1003,6 +1022,11 @@ type cachedParentCheck struct {
 	// rewritten is set when parent was rewritten since it was cached, and
 	// is built on as stored (lostCachedParent).
 	rewritten bool
+	// emptied are the versions the dataset as cached reads files from that
+	// hold nothing under their roots, which this cycle or one before took
+	// for emptied by a balance, not deleted (#1861, emptiedByBalance), for
+	// the entry the cycle saves.
+	emptied []string
 }
 
 // checkCachedParent lists the upload cached, the manifest cache's entry for
@@ -1021,8 +1045,10 @@ type cachedParentCheck struct {
 //
 // found are the versions the cycle found rewritten when it re-validated its
 // expired entry (#1757 round 2, rewrittenOrLost), for checkRewrites to
-// record; nil otherwise.
-func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Manifest,
+// record; nil otherwise. rec is what the entry records besides cached: its
+// S3 time and the versions it judged emptied by a balance are #1861's
+// (emptiedByBalance).
+func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	found []*syncParent) (cachedParentCheck, error) {
 	parent, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, cached.UploadID)
 	var changed *parentChangedError
@@ -1049,6 +1075,14 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// the version itself does: it is never read as a delete.
 		var warning string
 		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
+		// #1861: or emptied by a balance since the entry.
+		emptied := rec.Emptied
+		if err == nil {
+			var bErr error
+			if gone, emptied, bErr = emptiedByBalance(ctx, p, cached, rec, parent, gone); bErr != nil {
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, bErr)
+			}
+		}
 		switch {
 		case isAccessDenied(err):
 			warning = fmt.Sprintf("can't confirm that the versions upload %s, the version this cycle builds on, reads "+
@@ -1083,7 +1117,9 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 				cp.warning = warning + "; " + cp.warning
 			}
 		}
-		return checkRewrites(ctx, p, cached, cp, found)
+		cp, err = checkRewrites(ctx, p, cached, cp, found)
+		cp.emptied = emptied
+		return cp, err
 	case errors.As(err, &changed):
 		cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, is no longer in "+
 			"s3://%s/%s (it was deleted)", cached.UploadID, p.bucket, p.prefix)
@@ -1093,7 +1129,8 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		return cachedParentCheck{warning: fmt.Sprintf("can't confirm that upload %s, the version this cycle builds on, "+
 			"is still in s3://%s/%s: listing it was denied (%v). A delete of it isn't seen, and the next version would "+
 			"chain to it and not restore. Give this writer's role the policy `cargoship ghostship iam-policy --write-only` "+
-			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err)}, nil
+			"prints, as `ghostship init --mint` does, which lists its own prefix", cached.UploadID, p.bucket, p.prefix, err),
+			emptied: rec.Emptied}, nil // #1861: unchecked, so kept
 	}
 	return cachedParentCheck{}, err
 }
@@ -1206,7 +1243,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 			if pruned {
 				// #1847 review round 2: or a balance since the record moved
 				// it, as one of the version the prune compacted does.
-				since, err := balancedSince(ctx, p, cached, reads, r, rewrites, roots)
+				since, err := balancedSince(ctx, p, cached, reads, r.Listed, rewrites, roots)
 				if err != nil {
 					return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten and "+
 						"the dataset chains through: %w", r.UploadID, err)
@@ -1400,16 +1437,16 @@ func prunedRewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []s
 }
 
 // balancedSince reports whether a `cargoship balance --execute` may have run
-// since r's version was recorded (#1847 review round 2): whether a root the
-// dataset reads, cached's own or one of reads (readUploads), holds a balance
-// chunk that cached doesn't name, that no record of recorded lists, and that
-// S3 listed as written at r.Listed or after (syncParent.balancedSince). A
-// balance of a version that reads the pruned version's objects, as the
-// version the prune compacted does, can move them into chunks under its own
-// root and delete them, while the dataset still reads as many files from
-// under the pruned version. A record without an S3 time, from a build before
-// it kept one, counts every such chunk. Each root roots doesn't hold is
-// listed.
+// since since, the S3 time of a version's record (#1847 review round 2) or of
+// the manifest cache entry (#1861): whether a root the dataset reads,
+// cached's own or one of reads (readUploads), holds a balance chunk that
+// cached doesn't name, that no record of recorded lists, and that S3 listed
+// as written at since or after (syncParent.balancedSince). A balance of a
+// version that reads the pruned version's objects, as the version the prune
+// compacted does, can move them into chunks under its own root and delete
+// them, while the dataset still reads as many files from under the pruned
+// version. A record without an S3 time, from a build before it kept one,
+// counts every such chunk. Each root roots doesn't hold is listed.
 //
 // #1847 review round 3: a chunk a record lists, r's or another version's,
 // was stored when that version was recorded, so it doesn't say a balance
@@ -1421,7 +1458,7 @@ func prunedRewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []s
 // removes one of r's, that is taken for a loss: a full version, the safe
 // way to be wrong.
 func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manifest, reads map[string]bool,
-	r manifestcache.Rewrite, recorded []manifestcache.Rewrite, roots map[string]*syncParent) (bool, error) {
+	since time.Time, recorded []manifestcache.Rewrite, roots map[string]*syncParent) (bool, error) {
 	named := namedObjects(cached, p.prefix)
 	for _, rr := range recorded {
 		for _, k := range rr.Objects {
@@ -1439,11 +1476,66 @@ func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manife
 			}
 			v = &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: id, objects: objects, modified: modified}
 		}
-		if v.balancedSince(named, r.Listed) {
+		if v.balancedSince(named, since) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// emptiedByBalance splits gone, the versions the dataset as cached reads
+// files from that hold nothing under their roots now (goneUploads), into
+// those deleted, as `cargoship delete --allow-dependents` deletes one, and
+// emptied: those rec, the cache entry, records as emptied by a balance, and
+// those a balance since the entry may have emptied (#1861). A balance of a
+// version that reads a pruned version's objects, as the version the prune
+// compacted does, moves them into chunks under its own root and deletes
+// them, so a pruned version whose every object it moved holds nothing, as a
+// deleted one does, while the dataset restores. Its sign is a balance chunk
+// stored since the entry that the entry doesn't name, under a root the
+// dataset reads (balancedSince, since rec.Listed). The chunks a rewrites
+// record lists aren't counted out: the record's are listed as stored, and
+// one stored since the entry is a balance since the entry, whichever
+// version's record lists it.
+//
+// The entry records each version judged emptied (cacheEffective), so that it
+// isn't judged again once the balance is older than the entry, or under a
+// root the dataset no longer reads, and taken for a delete then. Any balance
+// since the entry stands the check down for every version gone, so a delete
+// after one, before the next cycle, isn't seen. An entry without an S3 time,
+// from a build before it kept one, keeps #1643's rule: as the judgment is
+// kept, a balance it can't place in time would stand the check down for
+// good.
+func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
+	parent *syncParent, gone []string) (deleted, emptied []string, err error) {
+	emptied = rec.Emptied
+	for _, id := range gone {
+		if !slices.Contains(rec.Emptied, id) {
+			deleted = append(deleted, id)
+		}
+	}
+	if len(deleted) == 0 || rec.Listed.IsZero() {
+		return deleted, emptied, nil
+	}
+	since, err := balancedSince(ctx, p, cached, readUploads(cached, p.prefix), rec.Listed, nil,
+		map[string]*syncParent{parent.uploadID: parent})
+	if err != nil || !since {
+		return deleted, emptied, err
+	}
+	return nil, append(slices.Clone(emptied), deleted...), nil
+}
+
+// manifestListed returns the time S3 lists key, a manifest a cycle just
+// stored, as written at (#1861): S3's clock, which a balance's chunks are
+// listed by. It is zero when the listing fails or doesn't hold key, which
+// leaves the next cycle on #1643's rule (emptiedByBalance).
+func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key string) time.Time {
+	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(key),
+		MaxKeys: aws.Int32(1)})
+	if err != nil || len(out.Contents) == 0 || aws.ToString(out.Contents[0].Key) != key {
+		return time.Time{}
+	}
+	return aws.ToTime(out.Contents[0].LastModified)
 }
 
 // goneUploads returns, sorted, the uploads other than cached's own that hold
@@ -1632,7 +1724,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		}
 	}
 	return previousManifestResolution{manifest: entry, source: deltaSourceCache, note: note, refreshed: true,
-		rewritten: found}, expiredCheck{}, nil
+		rewritten: found, recorded: prev.recorded}, expiredCheck{}, nil
 }
 
 // expiredWalk is the chain of an expired entry's version as a restore
@@ -2359,6 +2451,10 @@ type previousManifestResolution struct {
 	// expiredStamps are the manifest objects the expired entry records of
 	// the versions of expiredChain (#1830).
 	expiredStamps map[string]manifest.ObjectStamp
+	// recorded is what the entry of a manifest read from the cache, or of
+	// expired, records besides it: its S3 time and the versions it judged
+	// emptied by a balance are checkCachedParent's (#1861).
+	recorded manifestcache.Recorded
 	// refreshed is set when expired was listed as stored and is the manifest
 	// diffed against (#1757).
 	refreshed bool
@@ -2434,10 +2530,10 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone}
 	}
-	pm, err = p.manifestCache.Load(cacheKeyFor(p), p.manifestCacheMaxAge)
+	pm, rec, err := p.manifestCache.LoadRecorded(cacheKeyFor(p), p.manifestCacheMaxAge)
 	switch {
 	case err == nil:
-		return previousManifestResolution{manifest: pm, source: deltaSourceCache}
+		return previousManifestResolution{manifest: pm, source: deltaSourceCache, recorded: rec}
 	case errors.Is(err, manifestcache.ErrNotFound):
 		// First cycle for this source: a full sync is correct, not a problem.
 		return previousManifestResolution{source: deltaSourceNone}
@@ -2453,7 +2549,7 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// #1757: an entry refused only for its age is re-validated.
 		if errors.Is(err, manifestcache.ErrExpired) {
 			if m, rec, xErr := p.manifestCache.LoadExpired(cacheKeyFor(p)); xErr == nil {
-				res.expired, res.expiredChain, res.expiredStamps = m, rec.Chain, rec.Stamps
+				res.expired, res.expiredChain, res.expiredStamps, res.recorded = m, rec.Chain, rec.Stamps, rec
 			}
 		}
 		// #1582: so does an entry a newer cargoship wrote, but this build can't
