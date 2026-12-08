@@ -13,18 +13,20 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsRefreshed pins
-// #1843's review round 2. A balance rewrites the manifest of the version it
-// balances, so the listing no longer shows the object the entry records. It
-// was judged a balance's rewrite only when a data object the entry names was
-// gone, as a balance that vacates a chunk and deletes it leaves it. One that
-// moves files out of a chunk it keeps, or whose delete of a vacated chunk
-// failed, leaves every object the entry names, so the version was judged
-// replaced: the cycle uploaded a full version, warning that its manifest
-// "has been replaced". It is now judged as balanced or not in both cases:
-// by the chunk-rebalance chunks under the version's root the entry doesn't
-// name.
-func TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsRefreshed(t *testing.T) {
+// TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsAFullVersion
+// pins #1859 on #1843's review round 2. A balance rewrites the manifest of
+// the version it balances, so the listing no longer shows the object the
+// entry records. It is judged a balance's rewrite only when a data object
+// the entry names is gone, as a balance that vacates a chunk and deletes it
+// leaves it. One that moves files out of a chunk it keeps, or whose delete of
+// a vacated chunk failed, leaves every object the entry names. Round 2
+// judged it by the chunk-rebalance chunks under the version's root the entry
+// doesn't name, and refreshed. But a balance stopped before its manifest
+// write leaves those chunks too, and a manifest then written over outside
+// CargoShip lists the same (#1859 case 2), so the version is judged
+// replaced: the cycle uploads a full version, whose warning says a balance
+// leaves that too.
+func TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsAFullVersion(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		files int
@@ -76,12 +78,8 @@ func TestRunOneSync_AnExpiryAfterABalanceThatLeftTheCachedChunksIsRefreshed(t *t
 
 			res, err := runOneSync(ctx, p)
 			require.NoError(t, err)
-			t.Logf("warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
-			assert.Empty(t, heartbeatWarning(res))
-			assert.Equal(t, deltaSourceCache, res.DeltaSource, "a balance rewrote the version: the entry is refreshed")
-			assert.True(t, res.NoChanges)
-			assert.Len(t, deletionTestVersions(t, e, p.prefix), 1, "no full version")
-			assert.Equal(t, []string{v1}, recordedRewrites(t, p), "the rewrite is recorded, as one found by its missing objects is")
+			requireFullVersionOver(t, e, p, res, v1, want)
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "one full version")
 		})
 	}
 }

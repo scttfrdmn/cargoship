@@ -193,8 +193,17 @@ func TestUpload_CleanupReportsObjectsItCouldNotDelete(t *testing.T) {
 	assert.Contains(t, msg, "InternalError")
 
 	// The output counts the real deletions and names each refused object.
+	// f6.txt, whose PUT was refused, was never stored: its delete is a no-op,
+	// and isn't counted (#2004).
 	assert.NotContains(t, out, "Cleanup complete", "objects were left behind")
-	assert.Contains(t, out, fmt.Sprintf("deleted %d of %d objects", len(pd.deleted), len(pd.requested)))
+	never := 0
+	for _, k := range pd.deleted {
+		if strings.HasSuffix(k, "/files/f6.txt") {
+			never++
+		}
+	}
+	require.Equal(t, 1, never, "cleanup still deletes the key it never stored: %v", pd.deleted)
+	assert.Contains(t, out, fmt.Sprintf("deleted %d of %d objects", len(pd.deleted)-never, len(pd.requested)-never))
 	for _, k := range pd.refused {
 		assert.Contains(t, out, k, "each object cleanup couldn't delete is named")
 	}

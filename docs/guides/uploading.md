@@ -225,7 +225,11 @@ macOS's default, so spell it as the version records it. When the two spellings
 are one directory on such a volume, the refusal says so
 ([#1943](https://github.com/scttfrdmn/cargoship/issues/1943)). An
 `upload --incremental` names the spelling to give. A resume keeps the spelling
-its upload was started with, so it gives its usual advice.
+its upload was started with, so it gives its usual advice. A `sync` or
+`ghostship` cycle of the other spelling isn't refused: it starts a new dataset
+of the directory, and since v0.52.0 says so and names the spelling to give
+([#1973](https://github.com/scttfrdmn/cargoship/issues/1973), see
+[How sync finds the previous version](/guides/sync#how-sync-finds-the-previous-version)).
 
 Since v0.52.0 the same holds for a `--prev-manifest` whose chain already doesn't
 share one root, even when it is a version of the directory being uploaded

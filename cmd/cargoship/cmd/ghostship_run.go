@@ -802,6 +802,11 @@ Examples:
 						// #1798 review round 1: the chunk flags wait for a full version.
 						srcLog.Info("chunk flags", "note", res.ModeNote)
 					}
+					if res.ParentNote != "" {
+						// #2016 review: what the cycle can't check until the entry
+						// expires; the heartbeat carries it as a note.
+						srcLog.Info("previous version", "note", res.ParentNote, "delta_source", res.DeltaSource)
+					}
 					if res.PendingNote != "" {
 						// #1952 review: it builds on the version, or stores the
 						// changes again; neither is a problem.
@@ -1264,6 +1269,7 @@ func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	ss.OK = false
 	ss.LastError = err.Error()
 	ss.Warning = ""
+	ss.Note = "" // #2016 review: the latest cycle's, as the warning is
 	if res != nil {
 		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
 	}
@@ -1286,6 +1292,7 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 		ss.Warning += res.ScanWarning
 	}
 	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
+	ss.Note = res.ParentNote                               // #2016 review: kept beside a warning
 	if res.Result != nil {
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles
