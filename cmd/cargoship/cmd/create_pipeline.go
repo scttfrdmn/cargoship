@@ -504,7 +504,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		return key, err
 	}
 	if resumeMode {
-		if found, err = findCreateResume(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
+		if found, err = findCreateResume(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
 			return err
 		}
 		// #1786 review round 6: an upload that already completed is settled
@@ -531,6 +531,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
 			local := found.local
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
+				// #1934: as this run records an upload, when nothing did.
+				record: recordCompleted(ctx, cmd.ErrOrStderr(), costMgr, done, completedCost{projectID: projectID,
+					storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)}),
 				unchanged: func(stored *manifest.Manifest) error {
 					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
 						cmd.Flags().Changed("storage-class"), projectID, cmd.Flags().Changed("project"), s3Client, bucket, prefix)
@@ -1057,11 +1060,17 @@ type createResumeFound struct {
 // manifest under bucket/prefix. Either of another source or destination than
 // source to bucket/prefix is refused, as the pipeline would refuse it
 // (pipeline.ResumeTargetMismatch, #1435); either that can't be read is an
-// error, not "none".
-func findCreateResume(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
+// error, not "none". The local state is saved at once (keepResumedState),
+// with a failure warned of on warn.
+func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
 	local, err := localResumeState(id, source, bucket, prefix)
 	if err != nil {
 		return nil, err
+	}
+	if local != nil && !local.IsComplete() {
+		if err := keepResumedState(warn, local); err != nil { // #1924 review rounds 3 and 4
+			return nil, err
+		}
 	}
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {

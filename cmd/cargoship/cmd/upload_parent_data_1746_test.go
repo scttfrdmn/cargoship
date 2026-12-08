@@ -85,6 +85,7 @@ func TestIncrementalParentDataError(t *testing.T) {
 // which may predate a `cargoship balance --execute` that moved its chunks.
 // One S3 or KMS refuses to read is judged by the file, and a refusal then
 // doesn't say to delete the version: it can't tell a rebalance from a delete.
+// #1802: it names the delete only to finish one the user ran.
 func TestCheckIncrementalParentData_JudgesTheStoredManifest(t *testing.T) {
 	ctx := context.Background()
 	parent, local, p := parentData1746()
@@ -112,7 +113,15 @@ func TestCheckIncrementalParentData_JudgesTheStoredManifest(t *testing.T) {
 		assert.Contains(t, err.Error(), "`cargoship balance --execute`", "it names the other explanation")
 		assert.Contains(t, err.Error(), "download its manifest again")
 		assert.Contains(t, err.Error(), "without --incremental")
-		assert.NotContains(t, err.Error(), "cargoship delete s3://", "it doesn't say to delete a version that may be healthy")
+		// #1802: no unconditional delete of a version that may be healthy:
+		// only one to finish a delete the user ran, and not otherwise.
+		msg := err.Error()
+		ran := strings.Index(msg, "If you ran `cargoship delete` of upload "+parent+" and it was interrupted, finish it "+
+			"with `cargoship delete s3://b/p/uploads/"+parent+"`.")
+		require.GreaterOrEqual(t, ran, 0, "the delete is one the user ran")
+		assert.Equal(t, 1, strings.Count(msg, "cargoship delete s3://"), "no other delete")
+		assert.Contains(t, msg[ran:], "Don't run it otherwise: the version may be healthy, and only rebalanced since "+
+			"this file was saved")
 		assert.Equal(t, ExitError, ExitCode(err))
 	})
 

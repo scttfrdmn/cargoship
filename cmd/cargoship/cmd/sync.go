@@ -352,6 +352,14 @@ version instead.
 					if err := parent.checkData(previousManifest); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #1934: a version a run of this sync stored, but lost the
+					// response to its manifest's write, so it recorded nothing.
+					if !dryRun {
+						recordBuiltOn(ctx, cmd.ErrOrStderr(), nil, store, previousManifest.UploadID, completedCost{
+							projectID: projectID, storageClass: storageClass,
+							region: cargoconfig.ClientBucketRegion(s3Client, bucket), location: cost.UploadLocation(bucket, prefix),
+						})
+					}
 					if !quiet {
 						fmt.Printf("✅ Found previous manifest: %s (%d files, %s)\n",
 							previousManifest.UploadID,
@@ -452,6 +460,7 @@ version instead.
 			// --track-deletes it used to record every file deleted, and a later
 			// prune then deleted all of the data.
 			guard := manifest.DeletionGuard{AllowEmptySource: allowEmptySource, MaxDeletePercent: maxDeletePercent}
+			var otherRootsWarning string // printed once the guards pass (#1923)
 			switch {
 			case mixedFull:
 				// A refusal says why the version is a full one (#1870 review
@@ -473,13 +482,18 @@ version instead.
 				// find of the dataset it replaces, with or without
 				// --track-deletes. #1870 review round 2: of the files of its
 				// own root, which a scan can find; it names the rest.
-				err = guard.CheckFull(absPath, localFiles, ownRootOfReplaced(cmd.ErrOrStderr(), replacedDataset, dryRun))
+				var own *manifest.Manifest
+				own, otherRootsWarning = ownRootOfReplaced(replacedDataset, dryRun)
+				err = guard.CheckFull(absPath, localFiles, own)
 			}
 			if err != nil {
 				return err
 			}
 			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset); err != nil {
 				return err
+			}
+			if otherRootsWarning != "" {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  %s\n", otherRootsWarning)
 			}
 			if mixedFull {
 				// --quiet doesn't hide it: the dataset's next version leaves out
@@ -572,13 +586,23 @@ version instead.
 					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}); refused != nil {
 						return refused
 					}
-					return fmt.Errorf("sync failed: %w", err)
+					if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
+						return fmt.Errorf("sync failed: %w", err)
+					}
+				}
+				// #1933: its manifest may be stored, as a pipeline version's may
+				// (#1622), and then the next sync builds on it, so --json names
+				// it, as it names a failed pipeline version (#1279).
+				jsonRes.UploadID = m.UploadID
+				if err != nil {
+					return fmt.Errorf("sync failed: %w. Run sync again: if the manifest is stored, it finds upload %s as "+
+						"the newest version; if not, it records the deletions again", err, jsonRes.UploadID)
 				}
 				if !quiet {
 					fmt.Printf("✅ Sync complete: recorded %d deletion(s) as upload %s (nothing to upload)\n",
 						len(delta.Deleted), m.UploadID)
 				}
-				jsonRes.UploadID, jsonRes.ManifestKey = m.UploadID, finalManifestKey(prefix, m.UploadID, encryptManifest)
+				jsonRes.ManifestKey = finalManifestKey(prefix, m.UploadID, encryptManifest)
 				jsonRes.DatasetID, jsonRes.Version, jsonRes.Deleted = datasetID, versionOrdinal, len(delta.Deleted)
 				return nil
 			}
@@ -1301,7 +1325,7 @@ func lostCachedParent(parent *syncParent, cached *manifest.Manifest, lost *paren
 	if unnamed := parent.unnamedData(cached); parent.balanced(cached, lost.lost, unnamed, nil) {
 		return cachedParentCheck{parent: parent, warning: lost.rewrittenWarning(unnamed, cacheBuildsOn), rewritten: true}
 	}
-	return cachedParentCheck{gone: true, warning: lost.cacheWarning()}
+	return cachedParentCheck{gone: true, warning: lost.cacheWarning(), cause: lost.cacheCause()}
 }
 
 // balanced reports whether lost, the data objects m names that are gone
@@ -1517,9 +1541,15 @@ func (e *parentDataLostError) Error() string {
 // cacheWarning is the heartbeat warning of a cycle that builds a full
 // version instead, as a write-only writer does (checkCachedParent).
 func (e *parentDataLostError) cacheWarning() string {
+	return fmt.Sprintf("%s, so this cycle uploads every file again as a full version of the dataset instead of "+
+		"chaining to it. %s %s", e.cacheCause(), lostDataCauses, sentence(e.ifInterrupted()))
+}
+
+// cacheCause is what cacheWarning says of the version before what the cycle
+// does, for cachedParentCheck.cause (#1929 review).
+func (e *parentDataLostError) cacheCause() string {
 	return fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, and what is stored there "+
-		"isn't what `cargoship balance --execute` leaves, so this cycle uploads every file again as a full version of "+
-		"the dataset instead of chaining to it. %s %s", e.uploadID, e.what(), lostDataCauses, sentence(e.ifInterrupted()))
+		"isn't what `cargoship balance --execute` leaves", e.uploadID, e.what())
 }
 
 // rewrittenWarning is the heartbeat warning of a cycle that builds on a
@@ -1976,11 +2006,13 @@ func mergedDataset(chain []*manifest.Manifest) *manifest.Manifest {
 // with only the files of the source root it records (splitByRoot), for the
 // deletion guard (#1870 review round 2). A scan of the root never holds the
 // files of another, as a chain of two roots does (#1713), so a guard that
-// counted them refused the full version; it names them on w instead (dryRun
-// for a dry run). nil for a nil dataset.
-func ownRootOfReplaced(w io.Writer, dataset *manifest.Manifest, dryRun bool) *manifest.Manifest {
+// counted them refused the full version; warning names them instead (dryRun
+// for a dry run), "" when there are none. nil for a nil dataset. #1923: the
+// caller prints the warning once the guards pass; it was printed before
+// them, so a sync they refused said what its full version left out.
+func ownRootOfReplaced(dataset *manifest.Manifest, dryRun bool) (own *manifest.Manifest, warning string) {
 	if dataset == nil {
-		return nil
+		return nil, ""
 	}
 	s := splitByRoot(dataset)
 	if len(s.other) > 0 {
@@ -1988,10 +2020,10 @@ func ownRootOfReplaced(w io.Writer, dataset *manifest.Manifest, dryRun bool) *ma
 		if dryRun {
 			leaves = "This full version would leave out"
 		}
-		_, _ = fmt.Fprintf(w, "⚠️  The dataset as of upload %s holds files of another directory than its source root, %s "+
-			"(#1713).%s\n", dataset.UploadID, dataset.SourcePath, otherRootsLeftOut(leaves, "sync", dataset, s))
+		warning = fmt.Sprintf("The dataset as of upload %s holds files of another directory than its source root, %s "+
+			"(#1713).%s", dataset.UploadID, dataset.SourcePath, otherRootsLeftOut(leaves, "sync", dataset, s))
 	}
-	return s.own
+	return s.own, warning
 }
 
 // refuseEmptyForce refuses a full version of root whose scan, local, is

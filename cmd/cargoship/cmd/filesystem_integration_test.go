@@ -373,7 +373,11 @@ func (s *IntegrationTestSuite) UploadToS3(localPath, s3Key string) string {
 	return s3Key
 }
 
-// DownloadFromS3 downloads a file from S3 and returns the local path
+// DownloadFromS3 downloads a file from S3 and returns the local path. It is
+// saved under TempDir/downloads, not TestDataDir: an archive made of
+// TestDataDir held every archive downloaded before it, so the round trip's
+// fourth archive was eight times its first, and its upload was the one that
+// failed under load (#1946).
 func (s *IntegrationTestSuite) DownloadFromS3(s3Key, localName string) string {
 	ctx := context.Background()
 
@@ -384,7 +388,9 @@ func (s *IntegrationTestSuite) DownloadFromS3(s3Key, localName string) string {
 	require.NoError(s.t, err, "Failed to download from S3: %s", s3Key)
 	defer output.Body.Close()
 
-	localPath := filepath.Join(s.TestDataDir, localName)
+	dir := filepath.Join(s.TempDir, "downloads")
+	require.NoError(s.t, os.MkdirAll(dir, 0755))
+	localPath := filepath.Join(dir, localName)
 	file, err := os.Create(localPath)
 	require.NoError(s.t, err, "Failed to create local file: %s", localPath)
 	defer file.Close()
@@ -737,6 +743,19 @@ func testRoundTrip(t *testing.T, suite *IntegrationTestSuite, format string, tes
 
 	// Extract archive
 	extractDir := suite.ExtractArchive(downloadedPath)
+
+	// The archive holds the test files and nothing else (#1946).
+	entries, err := os.ReadDir(extractDir)
+	require.NoError(t, err)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	var want []string
+	for _, tf := range testFiles {
+		want = append(want, tf.name)
+	}
+	require.ElementsMatch(t, want, names, "the %s archive holds only the test files", format)
 
 	// Verify all files with checksums
 	for _, tf := range testFiles {
