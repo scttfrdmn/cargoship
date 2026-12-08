@@ -1257,7 +1257,21 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		if err != nil {
 			return err
 		}
-		err = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours), manifest.RecordSent(&undo))
+		// #2062: the undo is the backup's bytes, so it is of the backup's size
+		// (and of its ETag but under SSE-KMS), as a writer that can't read its
+		// manifests holds a copy of the backup to (#2057). This release's
+		// encoding of the manifest read can be another size: of one a later
+		// release stored, with a field this one doesn't know. When nothing of
+		// that write was sent, as the backup can't be read or isn't the
+		// manifest read, the undo is that encoding, as before.
+		err = m.UploadObjectToS3(ctx, s3Client, bucket, bakKey, manifest.IfUnchanged(ours), manifest.RecordSent(&undo))
+		if err != nil && undo.Key == "" {
+			_, _ = fmt.Fprintf(warn, "Warning: the undo of the compaction of %s stores the manifest prune read as this "+
+				"release encodes it, not the bytes of its backup s3://%s/%s (%v), so it may be another size than the "+
+				"backup: while the backup is kept, a writer that can't read its manifests may take it for the compaction\n",
+				id, bucket, bakKey, err)
+			err = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours), manifest.RecordSent(&undo))
+		}
 		other = errors.Is(err, manifest.ErrManifestChanged) && !manifest.IsNotFound(err)
 		return err
 	}()

@@ -769,8 +769,17 @@ taken for the compaction, even when S3 gives the copy a new ETag, as under
 SSE-KMS or for a multipart write
 ([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
 backup again, as prune's error says to when a version was rewritten meanwhile,
-leaves that. The copy builds on the versions the prune removed, so once one of
-them is gone the cycle gets this warning and a full version.
+leaves that. So does prune's own undo of a compaction when a version it merges
+was rewritten meanwhile: the undo stores the backup's bytes, not the manifest
+re-encoded, which can be another size, as for a manifest a later release stored
+([#2062](https://github.com/scttfrdmn/cargoship/issues/2062)). The copy builds
+on the versions the prune removed, so once one of them is gone the cycle gets
+this warning and a full version.
+
+A manifest of another size stored over a compaction this writer hasn't recorded
+yet, not a copy of the backup, still passes for the compaction: a listing can't
+tell the two apart. Once a cycle has recorded the compaction, the manifest there
+is held to that record.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a
