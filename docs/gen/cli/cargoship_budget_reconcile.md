@@ -46,7 +46,19 @@ For each upload it finds one of these, each with a code that --json gives:
                  entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
-  repriced       its data didn't change, but its price did: the AWS Price
+  moved_closed   with --adopt, an upload moved outside CargoShip (moved,
+                 below) is reconciled as S3 bills a move, a copy to the new
+                 location and a delete at the old one: its entries are closed
+                 at the snapshot, which charges the rest of each one's
+                 minimum, and
+  moved_opened   its data is opened in the project named where it is now,
+                 per class, from the snapshot, at that location's region. Its
+                 minimum counts from the snapshot, later than S3 counts it,
+                 which errs high. Its entries with no location are closed too,
+                 when that is the one location listed that holds any of it.
+                 Restoring an archived object to copy it, and the requests,
+                 aren't counted.
+  repriced      its data didn't change, but its price did: the AWS Price
                  List, or a price override, prices it otherwise than the
                  rate in force, or the contract pricing changed its net
                  price. It accrues at the new rate from the snapshot on, and
@@ -91,18 +103,22 @@ It leaves an entry as it is, and says why, when it can't tell:
   moved          none of the upload is where its entry is recorded, or its
                  bucket is gone, but another location listed holds it, which
                  none of its open entries is recorded under: it may have been
-                 moved there, so its entries stay open, counted at their
-                 recorded rates, and close once no location listed holds it.
-                 If it is at one such location, and they count at least what
-                 is stored there, class by class, in bytes and objects, the
-                 data there isn't adopted beside them. Otherwise it is
-                 reported untracked, and --adopt opens entries for it beside
-                 them, which errs high until the next run closes these.
+                 moved there. Without --adopt its entries stay open, counted
+                 at their recorded rates, and close once no location listed
+                 holds it. If it is at one such location, and they count at
+                 least what is stored there, class by class, in bytes and
+                 objects, the data there isn't reported; otherwise it is
+                 reported untracked. With --adopt they are moved
+                 (moved_closed, moved_opened), unless the data there can't
+                 be adopted yet, or an entry of the upload with no location
+                 can't be closed with them: then they stay, and the reason
+                 says why.
   unlisted       with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
-                 where it may have been moved: it stays open, and the
-                 reason names the location.
+                 where it may have been moved: it stays open, and the reason
+                 names the location and the permission a run needs to list
+                 it.
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
@@ -122,7 +138,8 @@ of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops
 the run before it writes anything, but for one: with a project, S3 denying
 a location only other projects' entries are recorded under is a warning,
-and that run closes none of the project's entries as gone (unlisted).
+and that run closes none of the project's entries as gone, or in a move
+(unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent

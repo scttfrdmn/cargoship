@@ -10,7 +10,10 @@ package cost
 //     some time before T, so closing at T counts its storage to T, erring
 //     high; before its class's minimum it makes no difference (§1.3). Not
 //     while another location listed holds it that none of its open entries
-//     is recorded under: it may have been moved there (moved);
+//     is recorded under: it may have been moved there (moved). With --adopt,
+//     a moved upload's entries are closed whole at T and its data adopted
+//     where it is now, at T, as S3 bills a move: a copy there, with its own
+//     minimum, and a delete here (#1979);
 //   - an entry none of whose upload is in its class now is closed whole at T,
 //     which books the rest of the class's minimum, as S3 bills a transition;
 //     and the upload's data in a class no entry of it has opens a reconcile
@@ -131,13 +134,16 @@ type ReconcileRequest struct {
 	// exist closed.
 	BucketsGone []string
 	// Adopt opens entries in Project for the data found under a location
-	// that no open entry stands for (P9). It needs Project.
+	// that no open entry stands for (P9). It needs Project. It is also the
+	// confirmation that moves Project's moved uploads: their entries are
+	// closed, and their data adopted where it is now (ReconcileMovedClosed,
+	// ReconcileMovedOpened, #1979).
 	Adopt bool
 	// Unlisted is the locations a run with Project couldn't list, S3
 	// denying it, where only other projects' open entries are recorded:
 	// one of its project's uploads may have been moved there, so none of
-	// its entries is closed as gone, or bucket_gone, while one is
-	// (ReconcileUnlisted, #1969 review, round 4). A run of every project,
+	// its entries is closed as gone, or bucket_gone, or in a move, while one
+	// is (ReconcileUnlisted, #1969 review, round 4). A run of every project,
 	// and one denied a location its project's entries name, lists it or
 	// stops.
 	Unlisted []string
@@ -174,6 +180,18 @@ const (
 	// ReconcileAdopted is an entry opened for data no open entry stood for
 	// (Adopt).
 	ReconcileAdopted ReconcileCode = "adopted"
+	// ReconcileMovedClosed is, in a run with Adopt, an entry of an upload
+	// moved outside CargoShip (ReconcileMoved) closed whole: S3 bills a move
+	// as a copy to the new location and a delete at the old one, so the rest
+	// of the entry's minimum is booked (#1979). So is an entry of the upload
+	// with no location, when the new location is the one listed that holds
+	// any of it.
+	ReconcileMovedClosed ReconcileCode = "moved_closed"
+	// ReconcileMovedOpened is an entry opened, in the run's project, for a
+	// moved upload's data where it is now, in the run that closes its
+	// entries (ReconcileMovedClosed), at that location's region. Its minimum
+	// counts from the snapshot, later than S3 counts it, which errs high.
+	ReconcileMovedOpened ReconcileCode = "moved_opened"
 	// ReconcileRepriced is an entry whose data didn't change re-priced from
 	// the snapshot on (#1883): the AWS Price List, or a price override,
 	// prices it otherwise than the rate in force, or the contract pricing
@@ -213,7 +231,10 @@ const (
 	// it isn't closed as gone (#1969 review). The data there isn't adopted
 	// beside it when it is at one such location, and the entries count at
 	// least what is stored there, class by class; otherwise it is reported
-	// untracked, and adoptable (round 3).
+	// untracked, and adoptable (round 3). A run with Adopt moves it instead
+	// (ReconcileMovedClosed, ReconcileMovedOpened), unless the data there
+	// can't be adopted yet, or an entry of the upload with no location can't
+	// be closed with it, which the reason then names (#1979).
 	ReconcileMoved ReconcileCode = "moved"
 	// ReconcileUnlisted is an entry none of whose upload is stored where it
 	// is recorded, or in a bucket confirmed gone, that isn't closed while a
@@ -597,6 +618,17 @@ type reconcilePlan struct {
 	// tracked is the uploads under each listing an open entry stands for,
 	// or that are left for a later run.
 	tracked map[[2]string]bool
+	// moves is, in a run with Adopt, each upload moved from where the run's
+	// project's open entries of it are recorded (movedElsewhere), by upload:
+	// the run closes them and adopts the data where it is now, as S3 bills
+	// a move, when it can (planMoves, #1979). moveOrder is their uploads in
+	// the order found.
+	moves     map[string][]*reconcileMove
+	moveOrder []string
+	// movedTo is, by location and upload, the moved uploads' data the run
+	// adopts in place of their entries (moved_opened): the locations they
+	// were moved from.
+	movedTo map[[2]string][]string
 	// closedRecent is the uploads, by upload ID, whose data isn't adopted
 	// under any listing (untracked): those with an entry closed, whole or in
 	// part, within MinAge of the snapshot, or closed and recorded within it,
@@ -631,6 +663,8 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		others:       map[string]bool{},
 		tracked:      map[[2]string]bool{},
 		closedRecent: map[string]bool{},
+		moves:        map[string][]*reconcileMove{},
+		movedTo:      map[[2]string][]string{},
 	}
 	for _, b := range req.BucketsGone {
 		p.gone[b] = true
@@ -777,6 +811,7 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 			return AccrualLedger{}, ReconcileReport{}, err
 		}
 	}
+	p.planMoves()
 	if err := p.untracked(); err != nil {
 		return AccrualLedger{}, ReconcileReport{}, err
 	}
@@ -854,7 +889,9 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	// than one project, which would otherwise accrue for ever (#1913
 	// review). Not while a location this run lists holds it that none of its
 	// open entries is recorded under: it may have been moved there, and these
-	// entries stand for it (#1969 review, movedElsewhere).
+	// entries stand for it (#1969 review, movedElsewhere). A run with --adopt
+	// closes them and adopts the data there, as S3 bills a move, when it can
+	// (planMoves, #1979).
 	switch {
 	case ls.BucketMissing && !p.gone[bucket]:
 		for _, i := range scoped {
@@ -868,15 +905,20 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		if ls.BucketMissing {
 			where += fmt.Sprintf(", whose bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
 		}
+		if p.req.Adopt {
+			// A location the run couldn't list may hold the upload too, and
+			// these entries may stand for it there.
+			if !p.heldUnlisted(scoped, key, where) {
+				if _, ok := p.moves[g.upload]; !ok {
+					p.moveOrder = append(p.moveOrder, g.upload)
+				}
+				p.moves[g.upload] = append(p.moves[g.upload], &reconcileMove{at: key, entries: scoped, to: elsewhere, where: where})
+			}
+			return nil
+		}
 		for _, i := range scoped {
 			e := &p.out.Entries[i]
-			why := "it counts at least what is stored there, class by class, so the data there isn't adopted beside it, " +
-				"and it is closed once no location listed holds its upload"
-			if !covered {
-				why = fmt.Sprintf("the data there is more than it counts (another class, more bytes or objects, or another copy), "+
-					"so it is reported untracked: budget reconcile %q --adopt opens entries for it beside this one, which the next run closes as gone", e.Project)
-			}
-			p.skip(e, key, ReconcileMoved, where+": it may have been moved there, so it stays open, counted at its recorded rate; "+why)
+			p.skip(e, key, ReconcileMoved, where+": "+movedReason(e.Project, covered))
 		}
 		return nil
 	case ls.BucketMissing:
@@ -1191,21 +1233,149 @@ func (p *reconcilePlan) movedElsewhere(g *reconcileGroup, open []int) (elsewhere
 // heldUnlisted leaves the entries scoped open, as ReconcileUnlisted, and
 // reports whether it did: when a location this run couldn't list may hold
 // their upload, moved there, and so they would be closed (why) on what the
-// run couldn't see (#1969 review, round 4). That errs high.
+// run couldn't see (#1969 review, round 4). That errs high. The reason names
+// the remedy: the permission to list it, or a run by an identity that has
+// it. A --location adds nothing, since a run with a project lists every
+// location already (#1969 review, round 4, nit).
 func (p *reconcilePlan) heldUnlisted(scoped []int, key, why string) bool {
 	if len(p.unlisted) == 0 {
 		return false
 	}
-	flags := make([]string, len(p.unlisted))
-	for j, k := range p.unlisted {
-		flags[j] = "--location " + k
+	var buckets []string
+	for _, k := range p.unlisted {
+		if b, _, err := ParseLocation(k); err == nil && !slices.Contains(buckets, b) {
+			buckets = append(buckets, b)
+		}
+	}
+	slices.Sort(buckets)
+	which := "bucket " + strings.Join(quoted(buckets), ", ")
+	if len(buckets) > 1 {
+		which = "buckets " + strings.Join(quoted(buckets), ", ")
 	}
 	for _, i := range scoped {
 		p.skip(&p.out.Entries[i], key, ReconcileUnlisted, fmt.Sprintf(
 			"%s, but S3 denied listing %s, where only other projects' entries are recorded, and its upload may have been moved there; "+
-				"it stays open: a run with s3:ListBucket there (%s) checks", why, strings.Join(quoted(p.unlisted), ", "), strings.Join(flags, " ")))
+				"it stays open until a run that can list it checks there: grant these credentials s3:ListBucket on %s, "+
+				"or run reconcile as an identity that has it", why, strings.Join(quoted(p.unlisted), ", "), which))
 	}
 	return true
+}
+
+// movedReason is how a moved entry of project's reason ends, in a run
+// without --adopt: covered when it counts what the one location holding
+// its upload stores (movedElsewhere). It names the run that closes it and
+// adopts the data in its place (#1979). Before, an uncovered one's said that
+// --adopt opened the data beside it, "which the next run closes as gone",
+// which a run of the project never did while a location stayed denied
+// (#1969 review, round 4, L1).
+func movedReason(project string, covered bool) string {
+	what := "it counts at least what is stored there, class by class, so the data there isn't adopted beside it"
+	if !covered {
+		what = "the data there is more than it counts (another class, more bytes or objects, or another copy), so it is reported untracked"
+	}
+	return fmt.Sprintf("it may have been moved there, so it stays open, counted at its recorded rate; %s: "+
+		"budget reconcile %q --adopt closes it and adopts the data there, as S3 bills a move", what, project)
+}
+
+// reconcileMove is a moved upload's open entries of the run's project
+// under one location (ReconcileMoved), which a run with --adopt closes,
+// adopting the data where the upload is now (#1979).
+type reconcileMove struct {
+	at      string   // where they are recorded
+	entries []int    // the entries
+	to      []string // the locations listed holding the upload (movedElsewhere)
+	where   string   // the reason's lead, naming both
+}
+
+// planMoves closes, in a run with --adopt, each moved upload's open entries
+// of the run's project at the snapshot, booking the rest of each minimum as
+// early deletion (moved_closed), and marks the data at each location now
+// holding the upload for adoption into the project (movedTo, moved_opened):
+// S3 has no move, and bills one as a copy to the new location, with its own
+// minimum, and a delete at the old one (#1979). The upload's entries with
+// no location (loose) are closed too: whatever they stood for is gone from
+// where its entries are recorded, or is the data adopted. Left open, their
+// class would be counted twice for good, found shared_class with the data
+// adopted on the next run.
+//
+// It closes nothing of an upload, leaving its entries moved and naming why,
+// unless the data at every location now holding it can be adopted
+// (unadoptable), and its loose entries can be closed with it (unmovable):
+// closing one while its data went unadopted would leave it uncounted.
+func (p *reconcilePlan) planMoves() {
+	for _, upload := range p.moveOrder {
+		moves := p.moves[upload]
+		if why := p.unmovable(upload, moves); why != "" {
+			for _, mv := range moves {
+				for _, i := range mv.entries {
+					p.skip(&p.out.Entries[i], mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, "+
+						"counted at its recorded rate, and isn't closed with the data there adopted in its place: "+why)
+				}
+			}
+			continue
+		}
+		var from []string
+		for _, mv := range moves {
+			from = append(from, mv.at)
+			for _, i := range mv.entries {
+				p.closeWhole(i, ReconcileMovedClosed, mv.where+": moved there, which S3 bills as a copy there and a delete here, "+
+					fmt.Sprintf("so it is closed at the snapshot, and the data there adopted into project %q (moved_opened)", p.req.Project))
+			}
+		}
+		slices.Sort(from)
+		to := moves[0].to // every group of the upload has the same (movedElsewhere)
+		for _, i := range p.loose[upload] {
+			e := &p.out.Entries[i]
+			p.closeWhole(i, ReconcileMovedClosed, fmt.Sprintf("it has no location, and its upload, moved, is stored only under %q, "+
+				"whose data is adopted into project %q (moved_opened): what it stood for is gone from %s, or is that data, so it is closed at the snapshot",
+				to[0], p.req.Project, strings.Join(quoted(from), ", ")))
+			p.rep.Skipped = slices.DeleteFunc(p.rep.Skipped, func(s ReconcileSkip) bool { return s.EntryID == e.ID }) // ambiguous before
+		}
+		for _, k := range to {
+			p.movedTo[[2]string{k, upload}] = from
+		}
+	}
+}
+
+// unmovable is why the run can't close upload's moved entries (moves) and
+// adopt the data where it is now, or "" when it can (planMoves). The data at
+// each location holding it must be adoptable, as untracked data is. And
+// each of the upload's loose entries must be closable with them: the run's
+// project's, recorded before --min-age, and the upload stored at one
+// location listed, which is then the data it may stand for.
+func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove) string {
+	var s []standing
+	for _, mv := range moves {
+		for _, i := range mv.entries {
+			s = append(s, standing{entry: i, at: mv.at, moved: true})
+		}
+	}
+	for _, k := range moves[0].to {
+		all := slices.Clone(s)
+		for _, x := range p.standingFor(k, upload) {
+			if !slices.ContainsFunc(all, func(y standing) bool { return y.entry == x.entry }) {
+				all = append(all, x)
+			}
+		}
+		u := p.req.Listings[p.byKey[k]].Uploads[upload]
+		if code, why := p.unadoptable(upload, u, all, p.owners(upload, all)); code != "" {
+			return fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
+		}
+	}
+	for _, i := range p.loose[upload] {
+		e := &p.out.Entries[i]
+		name := fmt.Sprintf("entry %q (project %q, with no location) may stand for part of its upload", e.ID, e.Project)
+		switch {
+		case len(p.holders[upload]) > 1:
+			return fmt.Sprintf("%s, which is stored under more than one location listed (%s), so it can't be closed in the move",
+				name, strings.Join(quoted(p.holders[upload]), ", "))
+		case e.Project != p.req.Project:
+			return fmt.Sprintf("%s, and a run of project %q doesn't change it", name, p.req.Project)
+		case e.recentAt(p.cutoff):
+			return fmt.Sprintf("%s, and was recorded within %s of the snapshot, so the listing may not show all of it yet; reconcile it again later", name, p.req.MinAge)
+		}
+	}
+	return ""
 }
 
 // standing is an open entry that may stand for part of an upload's data
@@ -1358,7 +1528,8 @@ func (p *reconcilePlan) refused(upload string, s []standing, owners []string) st
 }
 
 // untracked reports, or with Adopt opens entries for, the data under each
-// location listed that no open entry stands for.
+// location listed that no open entry stands for, and the data of each
+// upload moved there whose entries the run closed (planMoves).
 func (p *reconcilePlan) untracked() error {
 	for li, ls := range p.req.Listings {
 		if ls.BucketMissing {
@@ -1367,6 +1538,17 @@ func (p *reconcilePlan) untracked() error {
 		key := p.keys[li]
 		for _, upload := range slices.Sorted(maps.Keys(ls.Uploads)) {
 			u := ls.Uploads[upload]
+			if from := p.movedTo[[2]string{key, upload}]; from != nil {
+				detail := fmt.Sprintf("the data of an upload moved here from %s, where its entries are closed (moved_closed), adopted into project %q: "+
+					"S3 bills a move as a copy here and a delete there, and its minimum here is counted from the snapshot, not the copy, which errs high",
+					strings.Join(quoted(from), ", "), p.req.Project)
+				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
+					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileMovedOpened, detail, nil); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if len(u.Data) == 0 || p.tracked[[2]string{key, upload}] {
 				continue
 			}
@@ -1388,21 +1570,22 @@ func (p *reconcilePlan) untracked() error {
 			if len(s) > 0 {
 				untracked = "no open entry stands for all of it: " + p.describe(s) + "; " + adoptAdvice(owners) +
 					" opens entries for it beside them, which errs high"
+				if slices.ContainsFunc(s, func(x standing) bool { return x.moved }) {
+					untracked = "no open entry stands for all of it: " + p.describe(s) + "; " + adoptAdvice(owners) +
+						" adopts it, and closes the moved entries, as S3 bills a move"
+				}
 				adopted = fmt.Sprintf("data no open entry stood for in full, adopted into project %q: %s, so part of it may be counted twice, which errs high",
 					p.req.Project, p.describe(s))
 			}
-			switch why := p.refused(upload, s, owners); {
+			switch {
 			case p.closedRecent[upload]:
-				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
+				x.Code, x.Reason = p.unadoptable(upload, u, s, owners)
 			case !p.req.Adopt:
 				x.Code, x.Reason = ReconcileUntracked, untracked
-			case why != "":
-				x.Code, x.Reason = ReconcileUntracked, why
-			case !u.Manifest:
-				x.Code, x.Reason = ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
-			case !u.Newest.Before(p.cutoff):
-				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("it was stored within %s of the snapshot, and its upload may be recording it now; reconcile it again later", p.req.MinAge)
 			default:
+				if x.Code, x.Reason = p.unadoptable(upload, u, s, owners); x.Code != "" {
+					break
+				}
 				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
 					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted, adopted, nil); err != nil {
 						return err
@@ -1414,6 +1597,24 @@ func (p *reconcilePlan) untracked() error {
 		}
 	}
 	return nil
+}
+
+// unadoptable is why a run with --adopt doesn't adopt upload's data u,
+// which the entries s may stand for part of, the projects owners' (owners):
+// an entry of the upload recorded or closed within --min-age; refused; no
+// final manifest; or stored within --min-age. "" when it adopts it.
+func (p *reconcilePlan) unadoptable(upload string, u ListedUpload, s []standing, owners []string) (ReconcileCode, string) {
+	switch why := p.refused(upload, s, owners); {
+	case p.closedRecent[upload]:
+		return ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
+	case why != "":
+		return ReconcileUntracked, why
+	case !u.Manifest:
+		return ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
+	case !u.Newest.Before(p.cutoff):
+		return ReconcileRecent, fmt.Sprintf("it was stored within %s of the snapshot, and its upload may be recording it now; reconcile it again later", p.req.MinAge)
+	}
+	return "", ""
 }
 
 // reconciled prices e, an entry reconcile opens, at at: as adoption prices a
