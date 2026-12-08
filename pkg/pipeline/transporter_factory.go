@@ -127,6 +127,20 @@ type TransporterConfig struct {
 // - Graceful degradation if optional components are unavailable
 // - Returning a BasicTransporter interface that works with all implementations
 //
+// The staging, adaptive and optimized transporters it returns are also an
+// io.Closer. The staging and adaptive ones start background goroutines as
+// they are built, and Close ends them (#1991). A Pipeline's Run closes a
+// transporter this function made, in PipelineConfig.Transporter, as it
+// returns. The transporter still uploads after that, so another run can use
+// it. A caller that never runs a pipeline with it, including one whose
+// NewPipeline fails, must close it itself (#1742):
+//
+//	if c, ok := transporter.(io.Closer); ok {
+//	    _ = c.Close()
+//	}
+//
+// Close can be called more than once.
+//
 // Example usage:
 //
 //	config := TransporterConfig{

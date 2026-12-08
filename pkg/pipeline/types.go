@@ -408,7 +408,11 @@ type PipelineConfig struct {
 
 	// Advanced transporter configuration (v0.6.2)
 	// If set, uses advanced S3 transporters (staging, adaptive, optimized) instead of basic SDK transfer manager
-	// Set via NewPipelineTransporter() factory
+	// Set via NewPipelineTransporter() factory. Run closes a transporter that
+	// factory made as it returns, ending its background goroutines (#1991):
+	// it is an io.Closer, and still uploads after Close. If Run is never
+	// called, the caller must close it (#1742). Run leaves a transporter the
+	// caller built some other way open, even an io.Closer.
 	Transporter interface{} // s3transport.BasicTransporter for advanced uploads (type: github.com/scttfrdmn/cargoship/pkg/aws/s3.BasicTransporter)
 
 	// Multi-prefix optimization (Phase 3)

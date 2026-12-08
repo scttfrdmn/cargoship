@@ -30,8 +30,15 @@ func NewStagingBufferManager(config *StagingConfig) *StagingBufferManager {
 // Start begins the staging buffer manager operations. They end when ctx
 // does, or at Shutdown. #1991: ctx was ignored, so a stager's Stop, which
 // cancels the context it starts its subsystems on, left these running.
+// Start after the manager has ended starts nothing.
 func (sbm *StagingBufferManager) Start(ctx context.Context) {
-	context.AfterFunc(ctx, sbm.cancel)
+	// #1742: under mu, so the end's Wait counts these goroutines, or they
+	// aren't started after it.
+	sbm.mu.Lock()
+	defer sbm.mu.Unlock()
+	if sbm.stopped {
+		return
+	}
 
 	// Start staging workers
 	for i := 0; i < sbm.config.MaxConcurrentStaging; i++ {
@@ -55,12 +62,30 @@ func (sbm *StagingBufferManager) Start(ctx context.Context) {
 		defer sbm.wg.Done()
 		sbm.cleanupLoop(sbm.ctx)
 	}()
+
+	// Last: a ctx that has already ended runs stop at once.
+	context.AfterFunc(ctx, sbm.stop)
 }
 
-// StageChunk stages a chunk with the given boundary.
+// StageChunk stages a chunk with the given boundary. It never waits: a full
+// queue is an error. Once the manager has ended, by Shutdown or by the end
+// of Start's context, it refuses the request with a shut_down StagingError.
+// A request it queues has its Callback called once: by a worker, or, if no
+// worker took it before the end, by the end, with a shut_down StagingError
+// (#1742).
 func (sbm *StagingBufferManager) StageChunk(req *StagingRequest, boundary ChunkBoundary) error {
 	sbm.mu.Lock()
 	defer sbm.mu.Unlock()
+
+	// #1742: the end sets stopped under mu, so a request is either queued
+	// before it, and then taken or failed, or refused here. The queue is
+	// never closed: a send on it after Shutdown had closed it panicked.
+	if sbm.stopped {
+		return &StagingError{
+			Type:    "shut_down",
+			Message: "staging buffer manager is shut down",
+		}
+	}
 
 	// Check memory pressure
 	if sbm.memoryMonitor.IsUnderPressure() {
@@ -207,18 +232,15 @@ func (sbm *StagingBufferManager) AdjustBufferSizes() {
 	}
 }
 
-// stagingWorker processes staging requests until ctx ends or the queue is
-// closed. #1991: Shutdown cancels ctx and closes the queue at once, and a
-// worker that took the closed queue's zero value, a nil request, panicked.
+// stagingWorker processes staging requests until ctx ends. The queue is
+// never closed (#1742), so a request it takes is never nil; the end fails
+// each request no worker took.
 func (sbm *StagingBufferManager) stagingWorker(ctx context.Context, workerID int) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case req, ok := <-sbm.stagingQueue:
-			if !ok {
-				return
-			}
+		case req := <-sbm.stagingQueue:
 			sbm.processStagingRequest(req, workerID)
 		}
 	}
@@ -727,15 +749,42 @@ func (sbm *StagingBufferManager) ClearCompressionHistory() {
 }
 
 // Shutdown gracefully shuts down the staging buffer manager (Issue #142).
+// When it returns, the manager's goroutines have ended, and each request no
+// worker took has had its Callback called with a shut_down StagingError.
+// StageChunk then refuses new requests (#1742). Shutdown can be called more
+// than once, and after Start's context has ended. A request's Callback must
+// not call it.
 func (sbm *StagingBufferManager) Shutdown() error {
-	// Cancel context to signal all goroutines to stop
-	sbm.cancel()
-
-	// Close staging queue to unblock workers waiting on channel
-	close(sbm.stagingQueue)
-
-	// Wait for all goroutines to complete
-	sbm.wg.Wait()
-
+	sbm.stop()
 	return nil
+}
+
+// stop ends the manager, once, for Shutdown or for the end of Start's
+// context. #1742: Shutdown closed the queue, so a StageChunk after it, or a
+// second Shutdown, panicked. A request queued after Start's context ended
+// was never taken, so its Callback was never called.
+func (sbm *StagingBufferManager) stop() {
+	sbm.stopOnce.Do(func() {
+		sbm.mu.Lock()
+		sbm.stopped = true
+		sbm.mu.Unlock()
+
+		sbm.cancel()
+		sbm.wg.Wait()
+
+		// No worker is left, and StageChunk queues no more.
+		for {
+			select {
+			case req := <-sbm.stagingQueue:
+				if req.Callback != nil {
+					req.Callback(nil, &StagingError{
+						Type:    "shut_down",
+						Message: "staging buffer manager shut down before staging the chunk",
+					})
+				}
+			default:
+				return
+			}
+		}
+	})
 }
