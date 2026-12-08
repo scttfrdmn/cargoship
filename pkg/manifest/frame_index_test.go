@@ -203,7 +203,7 @@ func TestSelectiveExtractorFrameRestore(t *testing.T) {
 	se := NewSelectiveExtractor(m, dl, 0).SetBucket("test-bucket")
 
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"data/c.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/c.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 	assert.Equal(t, int64(0), stats.Failed)
@@ -312,7 +312,7 @@ func TestFrameChecksumCatchesTamperedRange(t *testing.T) {
 	se := NewSelectiveExtractor(m, dl, 0).SetBucket("test-bucket")
 
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"d/c"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"d/c"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), stats.Restored, "tampered frame must not be restored")
 	assert.Equal(t, int64(1), stats.Failed)
@@ -337,7 +337,7 @@ func TestSelectiveExtractorFrameRestoreRangeIgnored(t *testing.T) {
 	se := NewSelectiveExtractor(m, dl, 0).SetBucket("test-bucket")
 
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"x/two"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"x/two"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 

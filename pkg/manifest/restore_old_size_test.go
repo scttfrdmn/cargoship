@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,7 +55,7 @@ func TestBatchRestore_OldPlainTarChunkOfSmallFiles(t *testing.T) {
 			targets := []string{"/src/tiny/f-0000.txt", "/src/tiny/f-0777.txt", "/src/tiny/f-1499.txt"}
 			se := NewSelectiveExtractor(m, &sizedObject{key: m.Chunks[0].S3Key, data: obj}, 0)
 			dest := t.TempDir()
-			stats, err := se.BatchRestore(context.Background(), targets, dest)
+			stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)
 			assert.Equal(t, int64(len(targets)), stats.Restored)

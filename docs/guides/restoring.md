@@ -495,6 +495,54 @@ deleted the local copy with nothing restored
 ([#979](https://github.com/scttfrdmn/cargoship/issues/979)).
 :::
 
+## Memory and concurrency {#memory}
+
+A restore works on up to 16 chunks or frames at once. `download --workers` sets
+that number for `download`; `restore`, `browse` and `restore jobs download` have
+no flag for it. Since v0.52.0, the bytes those 16 read and decode into are
+capped at 256 MiB in all, so a restore fits on a small host
+([#2024](https://github.com/scttfrdmn/cargoship/issues/2024)):
+
+- **A chunk read whole** counts its size. A chunk that would take the restore
+  past the cap streams instead, as a chunk over 64 MiB always has.
+- **A frame** counts its compressed and its decoded bytes, and is decoded into
+  one buffer of its size. A frame can't stream, because its checksum is checked
+  before it is decoded, so it waits for room.
+- **A whole chunk, from an endpoint that ignores Range,** counts its size and
+  room to decode its largest frame. Some S3-compatible endpoints answer a frame's
+  request with the whole chunk. The restore keeps it for the chunk's other
+  frames until they are done, so the chunk is downloaded once, and it counts
+  against the cap all that time. Two such chunks that don't fit together are
+  restored one after the other.
+- **A frame larger than the cap** is restored on its own. Only frames of more
+  than about 128 MiB can be, so only uploads with an `upload --frame-size` over
+  128 MiB have them. The manifest records a frame's size, so its decode buffer
+  starts at 64 MiB and grows as it decodes, rather than trusting a size that
+  large at once. While it decodes, the restore can hold several times the
+  frame's size.
+
+So for framed chunks the cap, not the 16, sets how many frames are restored at
+once. With the default 16 MiB frames of data that doesn't compress, such as
+photos or video, each frame takes just over 32 MiB, so about 7 are restored at
+once. Data that compresses takes less per frame, so more are restored at once.
+
+The cap isn't a setting: it is fixed at 256 MiB. What you can change:
+
+- **The frame size, at upload.** `upload --frame-size` sets it (16 MiB by
+  default), for that upload's chunks; uploads already stored keep theirs.
+  Smaller frames take less of the cap each, so more are restored at once. A file
+  restores from its frames only when one frame holds all of it, though; a larger
+  file restores from its whole chunk, so frames smaller than your typical file
+  send more files down that path.
+- **`download --workers`**, which lowers the number of chunks and frames at once.
+  Raising it doesn't restore more frames at once than the cap allows.
+
+The cap covers the bytes the restore reads and decodes into, except while a
+frame larger than the cap decodes, as above. It doesn't cover
+the zstd decoder's own buffers, the S3 SDK's, or memory the Go runtime hasn't
+reclaimed yet, so a restore's heap runs somewhat above 256 MiB. In tests at 16
+at once, it peaked under 400 MiB above where it started.
+
 ## Best practices
 
 ::: tip

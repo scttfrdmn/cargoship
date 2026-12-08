@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,7 +71,7 @@ func TestBatchRestore_DirectUpload_WritesRawFile(t *testing.T) {
 
 	// Select by basename — the manifest stores the absolute path, but --file
 	// greeting.txt should still resolve. (Issue #228, root cause 2)
-	stats, err := se.BatchRestore(context.Background(), []string{"greeting.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"greeting.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 	assert.Equal(t, int64(0), stats.Failed)
@@ -96,7 +95,7 @@ func TestBatchRestore_DirectUpload_ExactAndSuffixMatch(t *testing.T) {
 		"report.csv",               // basename
 	} {
 		dest := t.TempDir()
-		stats, err := se.BatchRestore(context.Background(), []string{target}, dest)
+		stats, err := se.BatchRestore(restoreCtx(t), []string{target}, dest)
 		require.NoError(t, err, "target %q", target)
 		assert.Equal(t, int64(1), stats.Restored, "target %q should resolve", target)
 	}
@@ -107,7 +106,7 @@ func TestBatchRestore_DirectUpload_UnknownTargetFails(t *testing.T) {
 		"/abs/src/greeting.txt": "hi",
 	})
 	se := NewSelectiveExtractor(m, client, 0)
-	stats, err := se.BatchRestore(context.Background(), []string{"missing.txt"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"missing.txt"}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), stats.Restored)
 	assert.Equal(t, int64(1), stats.Failed)

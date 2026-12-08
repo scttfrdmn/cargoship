@@ -141,7 +141,7 @@ Examples:
 			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
 				return err
 			}
-			if err := checkCacheGB(cacheGB); err != nil {
+			if err := checkCacheGB(cmd, cacheGB); err != nil {
 				return err
 			}
 
@@ -963,15 +963,26 @@ const maxCacheGB = math.MaxInt64 >> 30
 
 // checkCacheGB refuses a --cache-gb the chunk cache can't use (#1651): one
 // below 0, or so large its bytes overflow (past maxCacheGB), became the
-// default 10 GB (manifest.NewChunkCache). 0 is the default.
-func checkCacheGB(gb int64) error {
-	switch {
-	case gb < 0:
-		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
-	case gb > maxCacheGB:
-		return fmt.Errorf("%w: --cache-gb must be %d or less (the most GB whose bytes fit in 64 bits), got %d", ErrUsage, int64(maxCacheGB), gb)
+// default 10 GB (manifest.NewChunkCache). 0 is the default. Where cmd's flag
+// is deprecated, because its restore keeps no cache (#2008), a bad value is
+// still refused, as v0.51.1 refused it, but the refusal says the flag has no
+// effect there rather than what size the cache must be (#2024).
+func checkCacheGB(cmd *cobra.Command, gb int64) error {
+	if gb >= 0 && gb <= maxCacheGB {
+		return nil
 	}
-	return nil
+	if f := cmd.Flags().Lookup("cache-gb"); f != nil && f.Deprecated != "" {
+		bound := "0 or more"
+		if gb > maxCacheGB {
+			bound = fmt.Sprintf("%d or less", int64(maxCacheGB))
+		}
+		return fmt.Errorf("%w: --cache-gb has no effect on %s, which keeps no chunk cache (#2008); omit the flag (got %d, and a value given must still be %s)",
+			ErrUsage, cmd.CommandPath(), gb, bound)
+	}
+	if gb < 0 {
+		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
+	}
+	return fmt.Errorf("%w: --cache-gb must be %d or less (the most GB whose bytes fit in 64 bits), got %d", ErrUsage, int64(maxCacheGB), gb)
 }
 
 // Help texts of the flags checkGlacierFlags and checkCacheGB check.

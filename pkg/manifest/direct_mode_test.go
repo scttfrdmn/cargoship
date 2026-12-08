@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -129,7 +128,7 @@ func TestBatchRestore_DirectObjectRecordedModes(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dest, "replaced.txt"), []byte("old"), 0o644))
 
 	se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite)
-	stats, err := se.BatchRestore(context.Background(), targets, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(4), stats.Restored, "reasons: %v", stats.Errors)
 	want := map[string]os.FileMode{"key.pem": 0o600, "run.sh": 0o755, "suid-bin": 0o755, "replaced.txt": 0o600}

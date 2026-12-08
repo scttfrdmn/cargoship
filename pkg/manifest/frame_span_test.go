@@ -103,7 +103,7 @@ func TestBatchRestore_FrameWithWrongUncompressedOffset(t *testing.T) {
 
 		dest := t.TempDir()
 		stats, err := NewSelectiveExtractor(m, &rangeDownloader{object: chunk, honorRange: true}, 0).
-			BatchRestore(context.Background(), []string{want.name}, dest)
+			BatchRestore(restoreCtx(t), []string{want.name}, dest)
 		require.NoError(t, err)
 		got, rerr := os.ReadFile(filepath.Join(dest, filepath.FromSlash(want.name)))
 		if stats.Restored == 1 {
@@ -137,7 +137,7 @@ func TestBatchRestore_FrameHeaderNamesAnotherFile(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, &rangeDownloader{object: chunk, honorRange: true}, 0).
-		BatchRestore(context.Background(), []string{"data/y.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"data/y.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
 	got, err := os.ReadFile(filepath.Join(dest, "data", "y.txt"))

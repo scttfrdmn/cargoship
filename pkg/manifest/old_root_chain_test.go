@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -63,7 +62,7 @@ func TestRestore_OldRootChainJudgesEachChunkByItsWriter(t *testing.T) {
 		targets = append(targets, f.Path)
 	}
 	out := t.TempDir()
-	stats, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(context.Background(), targets, out)
+	stats, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(restoreCtx(t), targets, out)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "restore failures: %v", stats.Errors)
 
@@ -85,7 +84,7 @@ func TestRestore_OldRootChainJudgesEachChunkByItsWriter(t *testing.T) {
 	// The new chunk is still judged by the current rule: truncate it and the
 	// restore must notice.
 	client.chunks[ResolveObjectKey(delta.Prefix, delta.Bucket, newKey)] = newChunk[:len(newChunk)-1]
-	stats, err = NewSelectiveExtractor(eff, client, 0).BatchRestore(context.Background(), []string{newFile.Path}, t.TempDir())
+	stats, err = NewSelectiveExtractor(eff, client, 0).BatchRestore(restoreCtx(t), []string{newFile.Path}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Failed, "a truncated chunk from a current writer must still fail")
 	assert.True(t, hasReason(stats, "truncated or incomplete upload"), "by the size check: %v", stats.Errors)

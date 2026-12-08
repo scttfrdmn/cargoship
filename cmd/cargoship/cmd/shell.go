@@ -71,7 +71,7 @@ objects, as restore, browse and download read it.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// #1651, and the #1767 review: checked with or without a URL, so
 			// a bad value isn't taken without a word by the generic REPL.
-			if err := checkCacheGB(cacheGB); err != nil {
+			if err := checkCacheGB(cmd, cacheGB); err != nil {
 				return err
 			}
 			if len(args) == 1 {

@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -34,7 +33,7 @@ func TestBatchRestore_WindowsArchiveRestoresItsTree(t *testing.T) {
 	m, client := windowsArchive(t)
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{m.Files[0].Path, m.Files[1].Path}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{m.Files[0].Path, m.Files[1].Path}, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(2), stats.Restored)
@@ -57,7 +56,7 @@ func TestBatchRestore_WindowsArchiveRestoresItsTree(t *testing.T) {
 func TestBatchRestore_WindowsArchiveResolvesSlashTargets(t *testing.T) {
 	m, client := windowsArchive(t)
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), []string{"runs/day1/result.csv"}, dest)
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{"runs/day1/result.csv"}, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	_, statErr := os.Stat(filepath.Join(dest, "runs", "day1", "result.csv"))
