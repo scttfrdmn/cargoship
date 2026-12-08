@@ -1210,7 +1210,29 @@ prefix can't tell the two apart, so it warns on a first cycle too, and says to g
 the policy `cargoship ghostship iam-policy --write-only` prints. The `warning` is the latest
 cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
-([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)). Given a prefix below the bucket root,
+([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)).
+
+Since v0.52.0 a cycle can also leave a `note`: a standing condition to know of that needs
+no action now. A note never makes a writer `HEALTHY NO`, and `fleet monitor` logs it at
+info, never warning or alerting on it. The table shows a source's note as the last error
+(`note: …`) only when the writer has no error or warning; `--json` keeps a source's `note`
+beside its `warning`. A failed cycle clears it, as it clears the warning. An agent before
+v0.52.0 writes none, and its heartbeat reads as one with no note. Today one note is
+written. Every manifest cache entry written before v0.52.0 records no chain of the
+versions its dataset runs through. A writer that can read its manifests reads the chain
+once, on its first cycle after the upgrade, and records it. A writer that can't, such as
+one with the write-only role, notes on every cycle that a version the chain runs through
+but the dataset reads no file from, deleted with `cargoship delete --allow-dependents`,
+isn't seen ([#2012](https://github.com/scttfrdmn/cargoship/issues/2012)). The note gives
+the date the entry expires, after which the next cycle uploads a full version in the same
+dataset, which records a chain. Nothing needs doing unless such a version is deleted before
+then. If one is, remove the entry with the `docker compose exec ghostship rm …` command the
+note names; the next cycle uploads a full version of a new dataset. A `cargoship sync
+--force` uploads a full version, but the writer's cycles don't build on it: they stay on
+its cache entry. See
+[Sync](/guides/sync).
+
+Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
