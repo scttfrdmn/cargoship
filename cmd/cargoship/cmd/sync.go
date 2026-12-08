@@ -1188,6 +1188,12 @@ type syncParent struct {
 	// sizes are the sizes S3 listed each of objects with, and nil when the
 	// snapshot wasn't listed with them (#2005 review F2).
 	sizes map[string]int64
+	// heads are the ETags a HEAD after the listing gave of the final
+	// manifests it listed with none, by key, and headless says, by key, why
+	// one of those has none (headManifests, #2070). headed is set once the
+	// HEADs were made.
+	heads, headless map[string]string
+	headed          bool
 }
 
 // snapshotSyncParent records the stored state of upload uploadID, the version
@@ -1414,16 +1420,132 @@ func (p *syncParent) finalManifestSizes() map[string]int64 {
 	return out
 }
 
-// unrecordedManifest returns the first final manifest the snapshot holds, in
-// the order a read tries them, that isn't one of manifests, by key and ETag
-// (manifestcache.Rewrite.Manifests), and "" when there is none (#1859).
-func (p *syncParent) unrecordedManifest(manifests map[string]string) string {
+// manifestMatch is how a final manifest listed compares with the one a
+// record of its version lists at its key (#2070).
+type manifestMatch int
+
+const (
+	// sameManifest is the one recorded: both have an ETag, and it is the
+	// same, quotes aside.
+	sameManifest manifestMatch = iota
+	// otherManifest is another object: their ETags differ, or, where either
+	// has none, their sizes do, or the record lists none at its key.
+	otherManifest
+	// untoldManifest can't be told from the one recorded: either has no
+	// ETag, and their sizes are the same, or one isn't known. A store whose
+	// listings give no ETags, as an S3-compatible store's or a proxy's in
+	// front of S3 may, lists "" for each, and a record made from such a
+	// listing holds "". Two "" are never the same object: a manifest put
+	// over the one recorded, of another version's, is listed "" too.
+	untoldManifest
+)
+
+// matchManifest compares a manifest listed with etag, and with size when
+// sized, with the one a record lists with rec, and with recSize when
+// recSized (#2070).
+func matchManifest(etag string, size int64, sized bool, rec string, recSize int64, recSized bool) manifestMatch {
+	etag, rec = strings.Trim(etag, `"`), strings.Trim(rec, `"`)
+	switch {
+	case etag != "" && rec != "":
+		if etag == rec {
+			return sameManifest
+		}
+		return otherManifest
+	case sized && recSized && size != recSize:
+		return otherManifest
+	}
+	return untoldManifest
+}
+
+// matchRecorded compares final manifest k of the snapshot with the one r, a
+// record of its version, lists at k (matchManifest, #2070): by the ETag the
+// listing gave, or a HEAD after it (manifestETag), and by size.
+func (p *syncParent) matchRecorded(k string, r manifestcache.Rewrite) manifestMatch {
+	rec, ok := r.Manifests[k]
+	if !ok {
+		return otherManifest
+	}
+	size, sized := p.sizes[k]
+	recSize, recSized := r.ManifestSizes[k]
+	return matchManifest(p.manifestETag(k), size, sized, rec, recSize, recSized)
+}
+
+// manifestETag returns the ETag of k, a final manifest the snapshot holds:
+// the one S3 listed it with, or, when the listing gave none, the one a HEAD
+// after it gave (headManifests, #2070), and "" when neither did.
+func (p *syncParent) manifestETag(k string) string {
+	if etag := p.objects[k]; etag != "" {
+		return etag
+	}
+	return p.heads[k]
+}
+
+// headManifests reads, with a HEAD, the ETag of each final manifest the
+// snapshot's listing gave none for (#2070), as a store's listing may that
+// isn't S3's, or a proxy's in front of S3, while its HEADs give one: a
+// record of the version holds it (finalManifests), and a later cycle's HEAD
+// is compared with it. It makes no request on a store whose listings give
+// ETags, and HEADs each key once. A HEAD S3 denies, as a role may that the
+// write-only policy doesn't let read its manifest objects, of a key gone
+// since the listing, or that gives no ETag either, leaves the key with
+// none, and says why (headless): it is then told from the one recorded by
+// size alone. Any other failure is returned.
+func (p *syncParent) headManifests(ctx context.Context) error {
+	if p.headed {
+		return nil
+	}
 	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
-		etag, ok := p.objects[k]
-		if !ok {
+		if listed, ok := p.objects[k]; !ok || listed != "" {
 			continue
 		}
-		if rec, ok := manifests[k]; !ok || strings.Trim(rec, `"`) != strings.Trim(etag, `"`) {
+		etag, why, err := headETag(ctx, p.client, p.bucket, k, p.uploadID)
+		switch {
+		case err != nil:
+			return err
+		case etag != "":
+			if p.heads == nil {
+				p.heads = make(map[string]string)
+			}
+			p.heads[k] = etag
+		default:
+			if p.headless == nil {
+				p.headless = make(map[string]string)
+			}
+			p.headless[k] = why
+		}
+	}
+	p.headed = true
+	return nil
+}
+
+// headETag reads, with a HEAD, the ETag of key, a final manifest of upload
+// id a listing gave none for (#2070). When it gives none, why says why, for
+// a warning: S3 denied the HEAD, the key was gone by it, or it gave no ETag
+// either. Any other failure is returned.
+func headETag(ctx context.Context, client objectHeader, bucket, key, id string) (etag, why string, err error) {
+	head, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case isAccessDenied(err):
+		return "", fmt.Sprintf("a HEAD of it was denied (%v)", err), nil
+	case manifest.IsNotFound(err):
+		return "", "it was gone by a HEAD after the listing", nil
+	case err != nil:
+		return "", "", fmt.Errorf("read the ETag of s3://%s/%s, a manifest of upload %s, which its listing gave none "+
+			"for: %w", bucket, key, id, err)
+	case aws.ToString(head.ETag) == "":
+		return "", "a HEAD of it gave none either", nil
+	}
+	return aws.ToString(head.ETag), "", nil
+}
+
+// unrecordedManifest returns the first final manifest the snapshot holds, in
+// the order a read tries them, that isn't one r, a record of the version,
+// lists, by key and ETag (manifestcache.Rewrite.Manifests), and "" when there
+// is none (#1859). #2070: one that can't be told from the one recorded
+// (untoldManifest) is returned too: a "" ETag is no ETag.
+func (p *syncParent) unrecordedManifest(r manifestcache.Rewrite) string {
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		if _, ok := p.objects[k]; ok && p.matchRecorded(k, r) != sameManifest {
 			return k
 		}
 	}
@@ -1444,11 +1566,16 @@ func (p *syncParent) unrecordedManifest(manifests map[string]string) string {
 // isn't told from it, as #1830 doesn't tell one written over a compaction
 // from the entry's stamp. A snapshot with no final manifest r doesn't list
 // reports false.
+//
+// #2070: a backup with no ETag, as a store's listing that gives none lists
+// it, isn't of the ETag recorded, which may be "" too. A manifest that can't
+// be told from the one recorded is judged as one that isn't it: of the size
+// recorded, it is of the backup's, so no compaction.
 func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
 	compacted := false
-	for k, etag := range p.finalManifests() {
+	for k := range p.finalManifests() {
 		rec, ok := r.Manifests[k]
-		if ok && strings.Trim(rec, `"`) == strings.Trim(etag, `"`) {
+		if ok && p.matchRecorded(k, r) == sameManifest {
 			continue
 		}
 		bak, backed := p.objects[k+preCompactBackupSuffix]
@@ -1463,7 +1590,7 @@ func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
 			if p.sizes == nil || p.sizes[k+preCompactBackupSuffix] != size {
 				return false
 			}
-		} else if strings.Trim(bak, `"`) != strings.Trim(rec, `"`) {
+		} else if bak := strings.Trim(bak, `"`); bak == "" || bak != strings.Trim(rec, `"`) {
 			return false
 		}
 		compacted = true
@@ -1473,37 +1600,39 @@ func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
 
 // finalManifests returns the final manifests the snapshot holds, at the keys
 // a read of the version tries (manifest.ManifestReadOrder), with the ETag S3
-// listed each with, and nil when it holds none (#1859).
+// listed each with, and nil when it holds none (#1859). #2070: or, of one it
+// listed with none, the ETag a HEAD after the listing gave (manifestETag),
+// which a record of the version then holds.
 func (p *syncParent) finalManifests() map[string]string {
 	var out map[string]string
 	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
-		if etag, ok := p.objects[k]; ok {
+		if _, ok := p.objects[k]; ok {
 			if out == nil {
 				out = make(map[string]string)
 			}
-			out[k] = etag
+			out[k] = p.manifestETag(k)
 		}
 	}
 	return out
 }
 
 // manifestReplacedSince reports whether a final manifest of the snapshot's
-// version was written over the ones a record of it lists, with no balance
-// since (#1859). manifests are the final manifests the record lists, by key
-// with their ETags (manifestcache.Rewrite.Manifests), and listed is the
-// record's S3 time. A final manifest the snapshot holds that isn't one of
-// manifests, by key and ETag, was written since, and it is a balance's only
-// when a chunk named as a balance names its chunks, that named doesn't hold,
-// is listed as written at listed or after (balancedSince, #1847's rule: a
-// tie is taken for a balance since). For a record that lists no manifest,
-// as a v0.52.0 build before #1859 writes it, it judges none replaced:
-// revalidateExpired checks such a version's manifest against the entry's
-// stamp instead.
-func (p *syncParent) manifestReplacedSince(listed time.Time, manifests map[string]string, named map[string]bool) bool {
-	if len(manifests) == 0 || p.unrecordedManifest(manifests) == "" {
+// version was written over the ones r, a record of it, lists, with no
+// balance since (#1859). A final manifest the snapshot holds that isn't one
+// r lists (r.Manifests), by key and ETag, was written since, and it is a
+// balance's only when a chunk named as a balance names its chunks, that
+// named doesn't hold, is listed as written at r's S3 time (r.Listed) or
+// after (balancedSince, #1847's rule: a tie is taken for a balance since).
+// For a record that lists no manifest, as a v0.52.0 build before #1859
+// writes it, it judges none replaced: revalidateExpired checks such a
+// version's manifest against the entry's stamp instead. #2070: a manifest
+// that can't be told from the one recorded (untoldManifest) is taken for
+// written over.
+func (p *syncParent) manifestReplacedSince(r manifestcache.Rewrite, named map[string]bool) bool {
+	if len(r.Manifests) == 0 || p.unrecordedManifest(r) == "" {
 		return false
 	}
-	return !p.balancedSince(named, listed)
+	return !p.balancedSince(named, r.Listed)
 }
 
 // checkData returns a *parentDataLostError when m, the dataset as of the
