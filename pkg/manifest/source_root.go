@@ -271,6 +271,75 @@ func SourceRelative(m *Manifest) func(entryPath string) (rel string, under bool)
 	}
 }
 
+// PlacedFiles indexes m's entries by where a restore of m places them
+// (SourceRelative), for a reader that matches a scan of the source against
+// them: upload --incremental's index (pipeline.NewIncrementalScanner), and
+// the sync delta (ComputeDelta). Of two entries of one path from one
+// version, as a split file's parts, the last is kept, as before.
+//
+// #1943 review round 2: of two other entries at one place, the last won too.
+// A version that holds both spellings of a UNC root in slash form, as a
+// v0.51.1 dataset prune compacts a chain of //SRV/share on //srv/share, holds
+// x.txt under each, and files are sorted by path, so its //srv/share/x.txt
+// won over a newer version's //SRV/share/x.txt, and a source holding the
+// newer x.txt was uploaded again on every run. A newer version of
+// //srv/share merges over its //SRV/share/x.txt, which is a spelling of its
+// root, but not over its //srv/share/x.txt, which is another of that
+// version's entries, so the merged view holds that path twice, from two
+// versions. The one that places first wins (placedFirst).
+func PlacedFiles(m *Manifest) map[string]FileEntry {
+	index, _ := placeFiles(m)
+	return index
+}
+
+// placeFiles is PlacedFiles, with the paths of the entries another entry
+// placed at the same place won over (shadowed): another spelling of the file
+// the place holds. Each is returned once, in the order it lost, and a path
+// that one of the entries kept has, as an older version's copy of a newer
+// one's path, isn't one, since the place still holds a file there.
+func placeFiles(m *Manifest) (index map[string]FileEntry, shadowed []string) {
+	place := SourceRelative(m)
+	index = make(map[string]FileEntry, len(m.Files))
+	var lost []string
+	for _, f := range m.Files {
+		rel, _ := place(f.Path)
+		cur, taken := index[rel]
+		switch {
+		case !taken || cur.Path == f.Path && cur.chainDepth == f.chainDepth:
+			index[rel] = f
+		case placedFirst(m, f, cur):
+			index[rel] = f
+			lost = append(lost, cur.Path)
+		default:
+			lost = append(lost, f.Path)
+		}
+	}
+	seen := make(map[string]bool, len(index)+len(lost))
+	for _, f := range index {
+		seen[f.Path] = true
+	}
+	for _, p := range lost {
+		if !seen[p] {
+			seen[p] = true
+			shadowed = append(shadowed, p)
+		}
+	}
+	return index, shadowed
+}
+
+// placedFirst reports whether f, an entry of m, places before cur, an entry
+// of m at the same place that isn't of f's path from f's version: it is the
+// newer version's (the lower chainDepth, as a restore lets the newer of two
+// names win), or, of one version's, it is under m's root as m spells it and
+// cur isn't.
+func placedFirst(m *Manifest, f, cur FileEntry) bool {
+	if f.chainDepth != cur.chainDepth {
+		return f.chainDepth < cur.chainDepth
+	}
+	spelled := func(e FileEntry) bool { return RelativeToSource(m.SourcePath, e.Path) != e.Path }
+	return spelled(f) && !spelled(cur)
+}
+
 // windowsVersion reports whether m is a Windows writer's version, whose
 // root's case names no other directory (#1826): its root is a Windows one
 // (windowsRoot) or a UNC one (uncRoot), or a stored path of it is a Windows

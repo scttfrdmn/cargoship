@@ -91,3 +91,73 @@ func TestRefuseMixedRoot_TwoDirectoriesOfOneNameButCase(t *testing.T) {
 	assert.Contains(t, err.Error(), "a version of one directory built on a version of another")
 	assert.NotContains(t, err.Error(), "one directory, on a volume")
 }
+
+// TestRefuseMixedRoot_ALinkOfAnotherCaseIsNoCaseInsensitiveVolume pins
+// #1943 review round 2 (L2). On a volume that compares names with case, a
+// recorded root Data renamed to data, with a link Data -> data left behind,
+// names one directory with data, by the link: the note followed it, and said
+// the volume compares names without case, which is false. Its advice, to
+// give Data, resolved back to data (ResolveSourceRoot), so it looped.
+func TestRefuseMixedRoot_ALinkOfAnotherCaseIsNoCaseInsensitiveVolume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows root's case names no other directory (#1826)")
+	}
+	dir := t.TempDir()
+	if caseFolded(t, dir) {
+		t.Skip("this volume compares names without case, so Data and data can't be a link and its target")
+	}
+	recorded, given := filepath.Join(dir, "Data"), filepath.Join(dir, "data")
+	require.NoError(t, os.Remove(recorded))
+	require.NoError(t, os.Mkdir(given, 0o700))
+	require.NoError(t, os.Symlink("data", recorded))
+	prev := &manifest.Manifest{UploadID: "u1", SourcePath: recorded,
+		Files: []manifest.FileEntry{{Path: filepath.Join(recorded, "x.txt"), S3Key: "uploads/u1/x"}}}
+	for _, way := range []incrementalWay{{}, {resumed: "u2"}} {
+		err := refuseMixedRoot(io.Discard, prev, given, mixedRootsRuleOf(false), way)
+		require.True(t, errors.Is(err, ErrUsage), "the chain would record two roots: %v", err)
+		assert.NotContains(t, err.Error(), "compares names without case",
+			"Data is a link to data, on a volume that compares names with case")
+	}
+}
+
+// TestRefuseMixedRoot_TwoUnicodeFormsAreNoCaseInsensitiveVolume pins the
+// note's first check (#1943 review round 2): the two Unicode forms of an
+// accented name, composed and decomposed, name one directory on a volume
+// that compares them as one, as macOS's default does, but they differ by
+// more than case, so the note, which says the volume compares names without
+// case, isn't given.
+func TestRefuseMixedRoot_TwoUnicodeFormsAreNoCaseInsensitiveVolume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows root's case names no other directory (#1826)")
+	}
+	dir := t.TempDir()
+	recorded, given := filepath.Join(dir, "caf\u00e9"), filepath.Join(dir, "cafe\u0301")
+	require.NoError(t, os.Mkdir(recorded, 0o700))
+	if _, err := os.Stat(given); err != nil {
+		t.Skip("this volume takes the two Unicode forms of a name for two names")
+	}
+	prev := &manifest.Manifest{UploadID: "u1", SourcePath: recorded,
+		Files: []manifest.FileEntry{{Path: filepath.Join(recorded, "x.txt"), S3Key: "uploads/u1/x"}}}
+	err := refuseMixedRoot(io.Discard, prev, given, mixedRootsRuleOf(false), incrementalWay{})
+	require.True(t, errors.Is(err, ErrUsage), "the chain would record two roots: %v", err)
+	assert.NotContains(t, err.Error(), "compares names without case")
+}
+
+// TestRefuseMixedRoot_ARecordedTrailingSlashStillGetsTheNote pins #1943
+// review round 2 (N3): the note compared the roots raw, so a recorded root
+// with a trailing slash, which MixedSourceRoots compares clean, got none.
+func TestRefuseMixedRoot_ARecordedTrailingSlashStillGetsTheNote(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows root's case names no other directory (#1826)")
+	}
+	dir := t.TempDir()
+	if !caseFolded(t, dir) {
+		t.Skip("this volume compares names with case; TestRefuseMixedRoot_TwoDirectoriesOfOneNameButCase covers it")
+	}
+	recorded, given := filepath.Join(dir, "Data")+"/", filepath.Join(dir, "data")
+	prev := &manifest.Manifest{UploadID: "u1", SourcePath: recorded,
+		Files: []manifest.FileEntry{{Path: filepath.Join(recorded, "x.txt"), S3Key: "uploads/u1/x"}}}
+	err := refuseMixedRoot(io.Discard, prev, given, mixedRootsRuleOf(false), incrementalWay{})
+	require.True(t, errors.Is(err, ErrUsage), "the chain would record two roots: %v", err)
+	assert.Contains(t, err.Error(), "On this machine the two are one directory")
+}

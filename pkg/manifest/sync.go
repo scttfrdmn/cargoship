@@ -160,17 +160,16 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		Same:     make([]FileInfo, 0),
 	}
 
-	// Build index of previous manifest files for O(1) lookups
+	// Build index of previous manifest files for O(1) lookups, keyed by the
+	// source-relative path so it matches ScanLocalFiles output; FileEntry.Path
+	// is stored as the full (source-prefixed) walked path (#624). #1943: as a
+	// restore of it places them (PlacedFiles), in slash form, as deltaKey
+	// gives them. Of two spellings of one file, the newer wins, and the
+	// other's path is shadowed.
 	manifestFiles := make(map[string]FileEntry)
+	var shadowed []string
 	if previousManifest != nil {
-		// #1943: as a restore of it places them (SourceRelative).
-		place := SourceRelative(previousManifest)
-		for _, file := range previousManifest.Files {
-			// Key by the source-relative path so it matches ScanLocalFiles output;
-			// FileEntry.Path is stored as the full (source-prefixed) walked path (#624).
-			rel, _ := place(file.Path)
-			manifestFiles[deltaKey(rel)] = file
-		}
+		manifestFiles, shadowed = placeFiles(previousManifest)
 	}
 
 	// Compare local files against manifest
@@ -247,6 +246,19 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		// chain (#555), even though the lookup map is keyed by the relative path.
 		for _, file := range manifestFiles {
 			result.Deleted = append(result.Deleted, file.Path)
+		}
+		// #1943 review round 2: and each other spelling of a file the
+		// dataset holds, which no scan finds, as before #1943, so the newer
+		// version records one. A path under a link or a special file stands,
+		// as its spelling's does (#1864).
+		if len(shadowed) > 0 {
+			place := SourceRelative(previousManifest)
+			for _, p := range shadowed {
+				rel, _ := place(p)
+				if _, _, under := skippedAtOrAbove(opts.SkippedPaths, deltaKey(rel)); !under {
+					result.Deleted = append(result.Deleted, p)
+				}
+			}
 		}
 	}
 

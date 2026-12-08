@@ -2148,15 +2148,33 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 // refused as a version of one directory built on a version of another. A
 // POSIX root is compared with its case (rootOf.same), since a reader can't
 // tell the writer's volume from its manifest.
+//
+// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
+// compares them, so a recorded trailing slash still gets the note (N3). And
+// two that name one directory by a link, as a recorded Data renamed to data
+// with a link Data -> data left behind on a volume that compares names with
+// case, get none (L2): it said the volume compares names without case, and
+// its advice to give Data resolved back to data (ResolveSourceRoot). Nor do
+// two that differ by more than case, as the two Unicode forms of an accented
+// name, which macOS's default volume takes for one too.
 func oneDirectoryNote(recorded, given string) string {
+	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
 	if recorded == given || !strings.EqualFold(recorded, given) {
 		return ""
 	}
-	a, err := os.Stat(recorded)
+	ra, err := filepath.EvalSymlinks(recorded)
 	if err != nil {
 		return ""
 	}
-	b, err := os.Stat(given)
+	rb, err := filepath.EvalSymlinks(given)
+	if err != nil || ra == rb {
+		return ""
+	}
+	a, err := os.Stat(ra)
+	if err != nil {
+		return ""
+	}
+	b, err := os.Stat(rb)
 	if err != nil || !os.SameFile(a, b) {
 		return ""
 	}

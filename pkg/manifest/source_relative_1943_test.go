@@ -18,6 +18,9 @@ func TestSourceRelative_PlacesAsRestoreDoes(t *testing.T) {
 		{"a drive root with `\\`, the other case", `C:\Data`, `c:\data\d\x.txt`, "d/x.txt", true},
 		{"a POSIX root keeps its case", "/srv/Data", "/srv/data/x.txt", "/srv/data/x.txt", false},
 		{"outside the root, whole", "/srv/data", "/srv/other/x.txt", "/srv/other/x.txt", false},
+		// #1943 review round 2 (N1): whole, but in slash form, is still
+		// outside: splitByRoot counted another root's `\` paths as its own.
+		{"another drive's path with `\\`, whole, in slash form", `C:\Data`, `D:\Other\x.txt`, "D:/Other/x.txt", false},
 		{"no root", "", "/srv/data/x.txt", "/srv/data/x.txt", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
