@@ -32,6 +32,9 @@ type chunkStore struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	put     map[string][]byte
+	// marks holds each PUT's cargoship-rebalance metadata (#1940), when
+	// not nil.
+	marks map[string]string
 }
 
 // client returns an S3 client of s, on a server t closes.
@@ -48,6 +51,9 @@ func (s *chunkStore) client(t *testing.T) *s3.Client {
 				return
 			}
 			s.put[key] = body
+			if s.marks != nil {
+				s.marks[key] = r.Header.Get("X-Amz-Meta-" + manifest.RebalanceChunkMetaKey)
+			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}

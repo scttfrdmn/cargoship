@@ -350,8 +350,9 @@ run's "Projected imbalance" repeated the current ratio, and its shard counts wer
 each half the shards affected. It refuses an
 encrypted upload (the new chunks and manifest wouldn't carry its encryption) and a
 copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
-templates. Since v0.52.0 each chunk it writes also carries the user metadata
-`cargoship-rebalance: by-key`, with no permission beyond `s3:PutObject`: see
+templates. Since v0.52.0 a chunk it writes also carries the user metadata
+`cargoship-rebalance: by-key` when each file it moves into it records its
+origin, with no permission beyond `s3:PutObject`: see
 [`rebalanced_from` and `rebalance_check`](/reference/format/manifest#rebalanced-from-and-rebalance-check-since-v0-52-0).
 `balance` also supports `--format json` for scripting.
 :::
