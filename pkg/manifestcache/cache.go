@@ -148,22 +148,32 @@ type Entry struct {
 	// its manifests finds a version whose manifest write it couldn't confirm
 	// by its size alone. It is optional, as Chain is.
 	KMS bool `json:"kms,omitempty"`
+	// ChainUnread is why the writer couldn't read the chain of the entry's
+	// version, an entry that records no Chain, when it tried: S3 or KMS
+	// refused it a manifest that is stored (#2016 review, N2). Set, the
+	// writer doesn't try again for this version, since a role that can't
+	// read its manifests is refused every time. The entry the next version's
+	// Save writes, and a recorded Chain, clear it. It is optional, as Chain
+	// is.
+	ChainUnread string `json:"chain_unread,omitempty"`
 }
 
 // Recorded is what an entry records of the dataset it describes, besides its
-// manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied and
-// Entry.KMS.
+// manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied,
+// Entry.KMS and Entry.ChainUnread.
 type Recorded struct {
-	Chain   []string
-	Stamps  map[string]manifest.ObjectStamp
-	Listed  time.Time
-	Emptied []string
-	KMS     bool
+	Chain       []string
+	Stamps      map[string]manifest.ObjectStamp
+	Listed      time.Time
+	Emptied     []string
+	KMS         bool
+	ChainUnread string
 }
 
 // recorded returns what e records besides its manifest.
 func (e Entry) recorded() Recorded {
-	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS}
+	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS,
+		ChainUnread: e.ChainUnread}
 }
 
 // SaveOption changes what Save records.
@@ -464,6 +474,36 @@ func (s *Store) RecordChain(k Key, uploadID string, chain []string, stamps map[s
 	return s.setChain("record chain", k, uploadID, chain, stamps, false)
 }
 
+// RecordChainUnread records reason, why the chain of uploadID, the version
+// the entry for k describes, couldn't be read, as the entry's ChainUnread,
+// so the writer doesn't try again for this version (#2016 review, N2). It
+// keeps the time the entry was cached, as RecordChain does, and changes
+// nothing else. An entry that describes another version than uploadID now,
+// or that records a chain, isn't changed.
+func (s *Store) RecordChainUnread(k Key, uploadID, reason string) (err error) {
+	if reason == "" {
+		return fmt.Errorf("manifestcache: record chain unread: no reason given for upload %s", uploadID)
+	}
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	e, err := s.entry(k)
+	if err != nil {
+		return err
+	}
+	switch {
+	case e.UploadID != uploadID:
+		return fmt.Errorf("manifestcache: record chain unread: the entry now describes upload %s, not %s", e.UploadID,
+			uploadID)
+	case len(e.Chain) > 0:
+		return fmt.Errorf("manifestcache: record chain unread: the entry records the chain of upload %s", uploadID)
+	}
+	e.ChainUnread = reason
+	return s.write(k, e)
+}
+
 // CachedAt returns when the entry for k was cached, with every check Load makes but
 // its age, so the caller can say when it expires (#2016 review).
 func (s *Store) CachedAt(k Key) (time.Time, error) {
@@ -497,6 +537,7 @@ func (s *Store) setChain(op string, k Key, uploadID string, chain []string, stam
 	}
 	e.Chain = slices.Clone(chain)
 	e.Stamps = stampsFor(stamps, chain)
+	e.ChainUnread = ""
 	return s.write(k, e)
 }
 

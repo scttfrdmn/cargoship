@@ -667,13 +667,19 @@ entry as before, and its heartbeat carries a
 the chain runs through isn't seen. Every write-only writer has one after the
 upgrade, and a note doesn't make the writer unhealthy or `fleet monitor` alert.
 The note gives the date the entry expires. The entry's expiry gives such a
-writer a full version, which records a chain, since an entry with no chain can't
-be [re-validated](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
-from a listing. The note also names the `cargoship sync --force` that uploads a
-full version now, with the watch path's excludes and encryption. Until one of
-those, a `cargoship delete --allow-dependents` of a version the chain runs
-through but the dataset reads no file from isn't seen, and the versions built
-after it don't restore. That delete says so, and names the same command.
+writer a full version in the same dataset, which records a chain, since an entry
+with no chain can't be
+[re-validated](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
+from a listing. Until then, a `cargoship delete --allow-dependents` of a version
+the chain runs through but the dataset reads no file from isn't seen, and the
+versions built after it don't restore. That delete says so. Nothing needs doing
+unless such a version is deleted before the entry expires. If one is, remove the
+entry with the `docker compose exec ghostship rm …` command the note names. The
+next cycle uploads every file as a full version of a new dataset, with the watch
+path's excludes and encryption. A `cargoship sync --force` doesn't help: this
+writer's cycles stay on its cache entry. The writer asks S3 for the chain once
+for each version it caches: the entry records the refusal, so the cycles after
+don't ask again.
 
 A `dataset prune` also removes such versions, along with the manifests of the
 versions before the one it compacts. That isn't a delete: the compacted version

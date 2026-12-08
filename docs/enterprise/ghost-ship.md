@@ -1174,8 +1174,11 @@ once, on its first cycle after the upgrade, and records it. A writer that can't,
 one with the write-only role, notes on every cycle that a version the chain runs through
 but the dataset reads no file from, deleted with `cargoship delete --allow-dependents`,
 isn't seen ([#2012](https://github.com/scttfrdmn/cargoship/issues/2012)). The note gives
-the date the entry expires, after which the next cycle uploads a full version, which
-records a chain. It also names the `cargoship sync --force` that records one now. See
+the date the entry expires, after which the next cycle uploads a full version in the same
+dataset, which records a chain. Nothing needs doing unless such a version is deleted before
+then. If one is, remove the entry with the `docker compose exec ghostship rm …` command the
+note names; the next cycle uploads a full version of a new dataset. A `cargoship sync
+--force` doesn't help: the writer's cycles stay on its cache entry. See
 [Sync](/guides/sync).
 
 Given a prefix below the bucket root,

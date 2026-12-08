@@ -59,3 +59,51 @@ func TestRecordChain_KeepsTheTimeCached(t *testing.T) {
 	_, err = s.Load(k, 0)
 	require.ErrorIs(t, err, ErrExpired)
 }
+
+// TestRecordChainUnread_IsTheEntrysVersions pins N2 of #2016's review: a
+// writer that can't read its manifests records, in an entry that records no
+// chain, why the chain of its version couldn't be read, so it doesn't ask
+// again on every cycle. The record keeps the time the entry was cached, is
+// the entry's version's only, and goes once a chain is recorded or the next
+// version is saved.
+func TestRecordChainUnread_IsTheEntrysVersions(t *testing.T) {
+	s := newTestStore(t)
+	k := testKey()
+	require.NoError(t, s.Save(k, version("v1", ""), "0.51.1"))
+	require.NoError(t, s.Save(k, version("v2", "v1"), "0.51.1"))
+	e, err := s.entry(k)
+	require.NoError(t, err)
+	cachedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	e.CachedAt, e.Chain = cachedAt, nil // as one written before v0.52.0
+	require.NoError(t, s.write(k, e))
+
+	require.NoError(t, s.RecordChainUnread(k, "v2", "AccessDenied"))
+	_, rec, err := s.LoadRecorded(k, 2*time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, "AccessDenied", rec.ChainUnread)
+	assert.Empty(t, rec.Chain)
+	e, err = s.entry(k)
+	require.NoError(t, err)
+	assert.True(t, e.CachedAt.Equal(cachedAt), "CachedAt = %v, want %v, as before", e.CachedAt, cachedAt)
+
+	err = s.RecordChainUnread(k, "v1", "AccessDenied")
+	require.Error(t, err, "the entry describes v2")
+	assert.Contains(t, err.Error(), "record chain unread")
+	require.Error(t, s.RecordChainUnread(k, "v2", ""), "a reason is needed")
+
+	require.NoError(t, s.RecordChain(k, "v2", []string{"v2", "v1"}, nil))
+	_, rec, err = s.LoadRecorded(k, 2*time.Hour)
+	require.NoError(t, err)
+	assert.Empty(t, rec.ChainUnread, "a recorded chain clears it")
+	require.Error(t, s.RecordChainUnread(k, "v2", "AccessDenied"), "the entry records the chain")
+
+	e, err = s.entry(k)
+	require.NoError(t, err)
+	e.Chain = nil
+	require.NoError(t, s.write(k, e))
+	require.NoError(t, s.RecordChainUnread(k, "v2", "AccessDenied"))
+	require.NoError(t, s.Save(k, version("v3", "v2"), "0.52.0"))
+	_, rec, err = s.LoadRecorded(k, 0)
+	require.NoError(t, err)
+	assert.Empty(t, rec.ChainUnread, "the next version's entry is another version's")
+}

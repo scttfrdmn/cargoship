@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -269,8 +270,10 @@ func TestRunOneSync_AChainlessEntryReadsItsChainOnce(t *testing.T) {
 // and every entry a release before v0.52.0 wrote is one. Every cycle builds
 // on the entry, as before, and leaves the heartbeat a note, not a warning,
 // so the writer stays healthy: a deleted version the chain runs through
-// isn't seen until the entry expires, on the date the note gives, and the
-// note names the full version that records the chain now.
+// isn't seen until the entry expires, on the date the note gives. The note
+// names the way to a full version before then, should one be deleted:
+// removing the entry, which starts a new dataset (round 3). It named a
+// `cargoship sync --force`, which this writer's cycles don't build on.
 func TestRunOneSync_AChainlessEntryItCantReadNotesEveryCycle(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -299,9 +302,12 @@ func TestRunOneSync_AChainlessEntryItCantReadNotesEveryCycle(t *testing.T) {
 			Note string `json:"note"`
 		}
 		require.NoError(t, json.Unmarshal(raw, &heartbeat))
-		for _, s := range []string{"written before v0.52.0", "records no chain", "expires on " + expires, "sync --force"} {
+		entry := shellWord(p.manifestCache.EntryPath(cacheKeyFor(p)))
+		for _, s := range []string{"written before v0.52.0", "records no chain", "expires on " + expires,
+			"unless a version the chain runs through is deleted", "rm " + entry, "a full version of a new dataset"} {
 			assert.Contains(t, heartbeat.Note, s, "cycle %d: the heartbeat's note", cycle)
 		}
+		assert.NotContains(t, heartbeat.Note, composeExec+" cargoship sync --force", "cycle %d: no sync --force to run", cycle)
 	}
 	vs2 := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs2, 4)
@@ -357,4 +363,210 @@ func TestRunOneSync_ADeniedChainListingStillSeesADeletedVersion(t *testing.T) {
 	assert.Empty(t, vs[1].PreviousManifestID, "the new version must not chain to the broken one")
 	assert.Equal(t, manifest.SyncTypeFull, vs[1].SyncType)
 	assert.Len(t, vs[1].Files, 2, "every file is uploaded again")
+}
+
+// TestRunOneSync_TheNotesWayToAFullVersionRestores pins round 3 of #2016's
+// review (#2012 issuecomment-7509379162): the way the note names, followed,
+// gives a dataset that restores. A version the chain of a chainless entry
+// runs through is deleted, which this writer doesn't see. The entry the note
+// names is removed, and the cycle after uploads a full version of a new
+// dataset, which restores and records a chain. The note named a `cargoship
+// sync --force`, after which the cycles still built on the entry and its
+// versions didn't restore.
+func TestRunOneSync_TheNotesWayToAFullVersionRestores(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	p, _, vs := chainLinkDataset2012(t, e, nil)
+	dropEntryChain(t, p)
+	ds, v2 := vs[0].DatasetID, vs[1].UploadID
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v2, "--yes", "--allow-dependents",
+		"--region", testRegion)
+	require.NoError(t, err, out)
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.True(t, res.NoChanges, "this writer can't see the delete")
+	rm := regexp.MustCompile("or with `rm '([^']+)'` on a host").FindStringSubmatch(res.ParentNote)
+	require.Len(t, rm, 2, "the note names the entry to remove:\n%s", res.ParentNote)
+	require.NoError(t, os.Remove(rm[1]))
+
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.False(t, res.NoChanges)
+	var full *manifest.Manifest
+	for _, m := range deletionTestVersions(t, e, p.prefix) {
+		if m.DatasetID != ds {
+			full = m
+		}
+	}
+	require.NotNil(t, full, "the cycle starts a new dataset")
+	assert.Equal(t, manifest.SyncTypeFull, full.SyncType)
+	assert.Empty(t, full.PreviousManifestID)
+	dest := t.TempDir()
+	out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+p.prefix, dest, "--dataset-id", full.DatasetID, "--all",
+		"--region", testRegion)
+	require.NoError(t, err, "the dataset the writer now writes restores:\n%s", out)
+	for rel, body := range map[string]string{"a.txt": "cargoship-test a, v3\n", "b.txt": "cargoship-test b\n"} {
+		got, err := os.ReadFile(filepath.Join(dest, rel))
+		require.NoError(t, err, out)
+		assert.Equal(t, body, string(got), rel)
+	}
+
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, res.NoChanges)
+	assert.Empty(t, res.ParentNote, "the full version's entry records its chain")
+	assert.Equal(t, []string{full.UploadID}, entryChain(t, p))
+}
+
+// entryChainUnread returns the chain_unread p's manifest cache entry
+// records: why the chain of its version couldn't be read.
+func entryChainUnread(t *testing.T, p syncRunParams) string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(p.manifestCache.Dir(), "*.json"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	raw, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	var entry struct {
+		ChainUnread string `json:"chain_unread"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &entry))
+	return entry.ChainUnread
+}
+
+// countingManifestReads is c with each read of upload id's manifest that a
+// cycle makes through it counted in n, those c's role denies included.
+func countingManifestReads(c *s3.Client, id string, n *atomic.Int64) *s3.Client {
+	count := middleware.InitializeMiddlewareFunc("countManifestReads2016", func(ctx context.Context,
+		in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		var key string
+		switch in := in.Parameters.(type) {
+		case *s3.GetObjectInput:
+			key = aws.ToString(in.Key)
+		case *s3.HeadObjectInput:
+			key = aws.ToString(in.Key)
+		}
+		if strings.Contains(key, "uploads/"+id+"/") && strings.Contains(key, "manifest") {
+			n.Add(1)
+		}
+		return next.HandleInitialize(ctx, in)
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(count, middleware.Before)
+		})
+	})
+}
+
+// TestRunOneSync_AChainlessEntryItCantReadIsAskedOnce pins N2 of #2016's
+// review: a writer that can't read its manifests asked S3 for the chain of
+// its chainless entry's version on every cycle, a refused read of each name
+// the manifest may have, for as long as the entry lasted. The entry now
+// records the refusal, so the cycles after the first don't ask again for
+// that version, and leave the same note. The next version's entry asks once.
+// Every cycle also reads the version to build on from S3 first, refused,
+// before it builds on the cache (resolvePreviousManifest); that read stays.
+func TestRunOneSync_AChainlessEntryItCantReadIsAskedOnce(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	p, _, vs := chainLinkDataset2012(t, e, nil)
+	dropEntryChain(t, p)
+	var n atomic.Int64
+	p.s3Client = countingManifestReads(p.s3Client, vs[2].UploadID, &n)
+
+	first, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.True(t, first.NoChanges)
+	require.Contains(t, first.ParentNote, "records no chain")
+	asked := n.Load()
+	assert.NotEmpty(t, entryChainUnread(t, p), "the entry records the refusal")
+
+	n.Store(0)
+	second, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, second.NoChanges)
+	assert.Equal(t, asked-2, n.Load(), "the cycle after doesn't ask for that version's chain again: a read of its "+
+		"manifest under each of the 2 names it may have")
+	assert.Equal(t, first.ParentNote, second.ParentNote, "and leaves the same note")
+	assert.Empty(t, second.ParentWarning)
+}
+
+// TestRunOneSync_ADeniedChainListingWithNothingGoneWarns pins a mutant of
+// #2016 round 2 that survived its pins (N1, C2): a denied listing of a
+// version of the chain, with no version the dataset reads files from gone,
+// warns, naming the policy that lists it, and the cycle builds on the cache.
+// It doesn't fail.
+func TestRunOneSync_ADeniedChainListingWithNothingGoneWarns(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	p, _, vs := chainLinkDataset2012(t, e, nil)
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+vs[1].UploadID, "--yes",
+		"--allow-dependents", "--region", testRegion)
+	require.NoError(t, err, out)
+	p.s3Client = noVersionRootListing(p.s3Client)
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err, "a denied listing of the chain doesn't fail the cycle")
+	assert.True(t, res.NoChanges, "it builds on the cache")
+	assert.Contains(t, res.ParentWarning, "can't confirm that the versions upload "+vs[2].UploadID)
+	assert.Contains(t, res.ParentWarning, "iam-policy --write-only")
+	assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "no version is uploaded")
+}
+
+// TestRunOneSync_ADryRunRecordsNoChain pins a mutant of #2016 round 2 that
+// survived its pins (N1, A4): a dry run reads the chain of a chainless entry,
+// as a cycle does, but records nothing in the entry, the chain it read or a
+// refusal; the cycle after records it.
+func TestRunOneSync_ADryRunRecordsNoChain(t *testing.T) {
+	for _, readable := range []bool{true, false} {
+		name := "a writer that reads its manifests"
+		if !readable {
+			name = "a write-only writer"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			var role *s3.Client
+			if readable {
+				role = manifestReadRole(e.s3, "writers/w1")
+			}
+			p, _, vs := chainLinkDataset2012(t, e, role)
+			dropEntryChain(t, p)
+			dry := p
+			dry.dryRun = true
+			res, err := runOneSync(ctx, dry)
+			require.NoError(t, err)
+			assert.Empty(t, res.ParentWarning)
+			_, rec, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
+			require.NoError(t, err)
+			assert.Empty(t, rec.Chain, "a dry run records no chain")
+			assert.Empty(t, entryChainUnread(t, p), "nor a refusal")
+
+			_, err = runOneSync(ctx, p)
+			require.NoError(t, err)
+			_, rec, err = p.manifestCache.LoadExpired(cacheKeyFor(p))
+			require.NoError(t, err)
+			if readable {
+				assert.Equal(t, []string{vs[2].UploadID, vs[1].UploadID, vs[0].UploadID}, rec.Chain)
+			} else {
+				assert.NotEmpty(t, entryChainUnread(t, p))
+			}
+		})
+	}
+}
+
+// TestFleetMonitor_LogsANoteAtInfo pins a mutant of #2016 round 2 that
+// survived its pins (N1, B8): fleet monitor logs a healthy writer's note at
+// INFO, as its detail, and doesn't warn of it.
+func TestFleetMonitor_LogsANoteAtInfo(t *testing.T) {
+	e := newUploadEmulator(t)
+	const note = "cargoship-test 2016: a note"
+	e.heartbeat(t, "nas", fleet.WriterStatus{WriterID: "w1", UpdatedAt: time.Now(),
+		Sources: []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: time.Now(), Note: note}}})
+	out, err := e.monitorOnce(t, "s3://"+e.bucket+"/nas")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `level=INFO msg="writer ok" component=fleet-monitor writer_id=w1`)
+	assert.Contains(t, out, `detail="note: `+note+`"`)
+	assert.NotContains(t, out, "level=WARN")
 }

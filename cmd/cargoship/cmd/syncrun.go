@@ -1984,7 +1984,12 @@ func fullVersionInstead(cause string) *cachedParentCheck {
 // every cycle of every such writer, until its entry expires, would teach
 // its operators to ignore the heartbeat's warnings. The note gives the
 // date, after which the cycle uploads a full version, which records a
-// chain, and the `sync --force` that records one now.
+// chain, and the way to a full version before then, should a version the
+// chain runs through be deleted: removing the entry (removeCacheEntryFor),
+// since this writer's cycles don't build on a `cargoship sync --force`
+// (#2016 review, round 3). The entry records the refusal (ChainUnread), so
+// the cycles after don't ask again for the same version, a refused read of
+// each name the manifest may have (#2016 review, N2).
 //
 // It records the chain the entry is to record, keeping the time it was
 // cached (manifestcache.Store.RecordChain), except in a dry run: the chain
@@ -2012,6 +2017,9 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 			"`dataset prune` after a `cargoship balance --execute` this writer didn't record), so the dataset as cached "+
 			"may not restore", cached.UploadID, uploadList(links.unchained), isAre(len(links.unchained)), p.bucket,
 			p.prefix)), "", "", nil
+	case len(rec.Chain) == 0 && rec.ChainUnread != "":
+		// The entry's version, whose chain a read was refused: not again.
+		return nil, "", chainlessNote(p, cached, rec.ChainUnread), nil
 	case len(rec.Chain) == 0 || rec.Chain[0] != cached.UploadID:
 		c, err := readEntryChain(ctx, p, cached)
 		switch {
@@ -2023,7 +2031,16 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore",
 				cached.UploadID, c.gone, p.bucket, p.prefix)), "", "", nil
 		case c.unread != nil:
-			return nil, "", chainlessNote(p, cached, c.unread), nil
+			note := chainlessNote(p, cached, c.unread.Error())
+			if p.dryRun {
+				return nil, "", note, nil
+			}
+			if err := p.manifestCache.RecordChainUnread(cacheKeyFor(p), cached.UploadID, c.unread.Error()); err != nil {
+				return nil, fmt.Sprintf("that the chain of versions upload %s, the version this cycle builds on, runs "+
+					"through can't be read couldn't be recorded in this source's manifest cache entry (%v), so the next "+
+					"cycle tries again", cached.UploadID, err), note, nil
+			}
+			return nil, "", note, nil
 		}
 		record, stamps = c.chain, c.stamps
 	}
@@ -2041,8 +2058,11 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 // chainlessNote is checkEntryChain's note for a writer that can't read its
 // manifests, unread says why, whose cache entry, for cached, records no
 // chain. It gives the date the entry expires, by the time it was cached,
-// or, when that can't be read, its age limit.
-func chainlessNote(p syncRunParams, cached *manifest.Manifest, unread error) string {
+// or, when that can't be read, its age limit, and the way to a full version
+// before then, which starts a new dataset, should a version the chain runs
+// through be deleted (#2016 review, round 3). It named a `cargoship sync
+// --force`, which this writer's cycles don't build on.
+func chainlessNote(p syncRunParams, cached *manifest.Manifest, unread string) string {
 	maxAge := p.manifestCacheMaxAge
 	if maxAge <= 0 {
 		maxAge = manifestcache.DefaultMaxAge
@@ -2053,10 +2073,11 @@ func chainlessNote(p syncRunParams, cached *manifest.Manifest, unread error) str
 	}
 	return fmt.Sprintf("this source's manifest cache entry, as of upload %s, was written before v0.52.0 and records "+
 		"no chain of the versions its dataset runs through, and this writer can't read their manifests to find it "+
-		"(%v). So a delete of a version the chain runs through but the dataset reads no file from, as `cargoship "+
+		"(%s). So a delete of a version the chain runs through but the dataset reads no file from, as `cargoship "+
 		"delete --allow-dependents` deletes one, isn't seen, and a version built on the entry records no chain "+
-		"either. The entry expires %s, and the cycle after uploads a full version, which records one. To record one "+
-		"now, %s", cached.UploadID, unread, expires, fleetForceSync(p, "for a full version of the dataset"))
+		"either. The entry expires %s, and the cycle after that uploads a full version in the same dataset, which "+
+		"records a chain. Nothing needs doing before then unless a version the chain runs through is deleted. If "+
+		"one is, %s", cached.UploadID, unread, expires, removeCacheEntryFor(p, "record a chain"))
 }
 
 // listVersionManifests notes in l what upload id's roots, current and
