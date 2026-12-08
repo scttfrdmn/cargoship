@@ -856,9 +856,11 @@ type syncPipelineParams struct {
 	// sourceLink is the symbolic link the source was given as, when the sync
 	// followed it to sourcePath (#1359); "" for a directory.
 	sourceLink string
-	// cleanupOnFailure deletes what a failed run stored (#1563). A sync saves
-	// no partial manifest and can't be resumed, so nothing else finds those
-	// objects. A ghostship writer's role grants no s3:DeleteObject by design
+	// cleanupOnFailure deletes what a failed run stored (#1563). An
+	// interrupted sync keeps what it stored, and `cargoship resume` finishes
+	// it (#1773), but one that failed otherwise leaves no state to resume
+	// from, so nothing else finds those objects. A ghostship writer's role
+	// grants no s3:DeleteObject by design
 	// (fleet.WriterIAMPolicy), so its cycles leave them for the operator's
 	// `cargoship delete`.
 	cleanupOnFailure bool
@@ -1676,18 +1678,50 @@ func (p *syncParent) verify(ctx context.Context) error {
 
 // compare returns nil when now, the parent's objects as listed again, holds
 // every object the snapshot recorded, unchanged, and what changed otherwise.
+//
+// #1967: and no final manifest at a key a read tries before every one the
+// snapshot holds (manifest.ManifestReadOrder), as one a rewrite stored at the
+// current key beside the legacy one judged, when its RemoveLegacyManifests
+// failed, or under an encrypted name beside the plaintext one judged. Only
+// the snapshot's keys were compared, so the write went ahead though a reader
+// resolves the version by that one now. It is a rewrite. The order is a
+// restore's, the encrypted form first: a plaintext manifest stored beside an
+// encrypted one judged isn't seen, though a read of the plaintext form first
+// (readVersion) would take it. The guard refuses a plaintext manifest beside
+// KMS-encrypted data, which bounds that (#1971 review).
+//
+// #1971 review: a final manifest gone from a key a read tries after the one
+// stored since, as a balance or a prune of a version at its legacy key
+// leaves it, is the rewrite, not a loss of data.
 func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
 	}
-	var gone, rewritten int
+	order := manifest.ManifestReadOrder(p.prefix, p.uploadID)
+	var gone, goneManifests, rewritten int
 	for k, etag := range p.objects {
 		switch cur, ok := now[k]; {
 		case !ok:
 			gone++
+			if slices.Contains(order, k) {
+				goneManifests++
+			}
 		case cur != etag:
 			rewritten++
 		}
+	}
+	superseded := false
+	for _, k := range order {
+		if _, ok := p.objects[k]; ok {
+			break
+		}
+		if _, ok := now[k]; ok {
+			rewritten++
+			superseded = true
+		}
+	}
+	if superseded && gone == goneManifests {
+		gone = 0
 	}
 	switch {
 	case gone > 0:

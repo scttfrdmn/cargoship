@@ -295,7 +295,11 @@ func (s *Store) write(k Key, e Entry) error {
 	if err != nil {
 		return fmt.Errorf("manifestcache: marshal entry: %w", err)
 	}
+	return s.install(k, data)
+}
 
+// install writes data, an entry's encoding, as the entry for k.
+func (s *Store) install(k Key, data []byte) error {
 	// 0700 to match the 0600 entries below: the cache enumerates the source tree, so
 	// it is owner-only rather than the 0755 used for less sensitive local state.
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {

@@ -77,6 +77,13 @@ func manifestReadOrder(prefix, uploadID string) []string {
 	return keys
 }
 
+// ManifestReadOrder is manifestReadOrder, for a reader outside the package:
+// a final manifest stored at a key before the one a reader judged is the one
+// a read resolves the version by now (#1967).
+func ManifestReadOrder(prefix, uploadID string) []string {
+	return manifestReadOrder(prefix, uploadID)
+}
+
 // ManifestObjectKeys returns every key a final manifest of uploadID may have
 // under prefix: plaintext and encrypted, compressed and not, current and legacy
 // location. Deleting an upload must remove all of them; deleting a key that

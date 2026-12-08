@@ -152,7 +152,10 @@ the alerts show list, net and savings. See
 
 A record made before contract pricing, or with none configured, reads as list =
 net. Changing your discounts doesn't reprice records already written: each keeps
-the prices it was recorded at.
+the prices it was recorded at. The accrual ledger's open entries are re-priced
+only by `budget reconcile --apply`, from its snapshot on, and never before it:
+a contract change counts from the reconcile that sees it
+([re-pricing](#re-pricing)).
 
 ### Projects vs. global budgets
 
@@ -817,8 +820,9 @@ each upload's data objects by storage class. Every object under
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
 wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
 and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
-finds is written as closes and new entries dated at the snapshot, the store's
-time when the listing began. Nothing already in the ledger is rewritten.
+finds is written as closes, re-pricings and new entries dated at the snapshot,
+the store's time when the listing began. Nothing already in the ledger is
+rewritten.
 Without `--apply` it only says what it would write; with it, it says exactly
 what it wrote.
 
@@ -835,6 +839,7 @@ zero-width space, shows as an escape.
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was found under a `--location` by its upload ID | the location, so later runs check it unasked |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
+| `repriced` | its data didn't change, but the AWS Price List or a price override prices it otherwise, or the contract pricing changed its net price | a re-pricing of its entry: the new rate from the snapshot on ([re-pricing](#re-pricing)) |
 
 **A close dates the deletion at the snapshot, so it errs high.** The data left
 at some time between when the ledger last saw it (its upload, or the last
@@ -932,9 +937,6 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   <project> --location <original> --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 
-It doesn't re-price an entry whose data didn't change
-([#1883](https://github.com/scttfrdmn/cargoship/issues/1883)).
-
 Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
 the store's `accrual/*` permissions above:
 
@@ -945,6 +947,53 @@ the store's `accrual/*` permissions above:
   "Resource": "arn:aws:s3:::research-data"
 }
 ```
+
+#### Re-pricing
+
+An entry whose data didn't change is re-priced when its price did
+([#1883](https://github.com/scttfrdmn/cargoship/issues/1883)). That happens when
+the AWS Price List prices its class in its region at another rate than the one
+in force, when a price override applies to it now or no longer does, or when
+the contract pricing changed its net price. The dry run lists each one as
+`repriced`, with the rate it accrued at and the one it accrues at now.
+`--apply` writes it.
+
+- **It counts from the snapshot on, never before it.** What the entry accrued
+  before keeps the rate it accrued at. A contract change counts from the
+  reconcile that sees it, not from when the contract began.
+- **It is one entry with a dated rate, not a close and a new entry.** Its
+  minimum storage duration still counts from its upload, so a price change
+  books no early deletion and no second minimum. A later early deletion is
+  charged once, at the rate in force when the data is deleted. A balance's
+  entry keeps its range of chunks, so later runs still count each chunk in
+  the entry it belongs to. A deletion, prune, balance or reconcile that
+  closes an entry at a time before a re-pricing that another machine has
+  already saved drops that re-pricing, since it no longer prices anything.
+- **Only the AWS Price List or a price override re-prices an entry, never the
+  fallback table.** The table is a dated stand-in for a Price List that didn't
+  answer, not a price change, so an entry priced from the Price List never
+  moves to it. Such an entry keeps its rate, and is counted under "Not
+  re-priced" with the code `fallback_price`, by reason. With the Price List
+  down that is every unchanged entry, so the text gives one line a reason;
+  `--verbose` lists each entry, and `--json` gives them all. The Price List may
+  not have answered, or may give no price for the class in that region. The
+  entry may record no region, or be in a class CargoShip doesn't model. Where
+  a price override applies and the Price List doesn't answer, the override is
+  the net price, beside the list price in force.
+- An entry the same run corrects (`resized`) is re-priced by the next run. A
+  provisional adoption isn't re-priced by reconcile: the first save the Price
+  List answers re-prices it from its start
+  ([the accrual ledger](#the-accrual-ledger)).
+- **The contract pricing and price overrides are the ones in the config of
+  the machine that runs reconcile.** Two machines with different configs
+  re-price the same entries back and forth on each run, each to its own
+  prices. Run reconcile from one place, or keep the pricing config the same
+  on every machine that runs it.
+- Intelligent-Tiering's monitoring fee is the built-in table's, not the Price
+  List's, as it is for an upload. It changes with a CargoShip release, not by
+  reconcile: a change of the fee alone doesn't re-price an entry. An entry
+  re-priced for its storage price takes the fee in force then, as a new
+  upload does.
 
 ## Common patterns
 

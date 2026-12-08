@@ -76,6 +76,15 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	if config == nil {
 		return nil, fmt.Errorf("pipeline config cannot be nil")
 	}
+	// #1628: the chunker splits a file larger than a chunk into parts, but
+	// the archiver stores each file whole, so every part's chunk failed with
+	// "changed size since the scan" and no version holding a split file was
+	// stored. Balance and restore don't read parts either. No CargoShip
+	// command sets it; a library caller is told.
+	if config.ChunkingConfig != nil && config.ChunkingConfig.EnableFileSplitting {
+		return nil, fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
+			"upload stores each file whole, in one chunk (#1628)")
+	}
 
 	// Apply defaults if not specified
 	// Note: CLI now uses adaptive scaling to set these values explicitly
@@ -370,6 +379,7 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 	switch {
 	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
 		sameSourcePath(st.SourceDir, config.SourcePath):
+		keepRunProject(st, config)
 		return st
 	case err == nil:
 		fmt.Fprintf(os.Stderr, "⚠️  The local resume state of upload %s records another source or destination, so "+
@@ -379,6 +389,20 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 			config.ResumeUploadID, err)
 	}
 	return NewUploadState(config)
+}
+
+// keepRunProject records config's project, with its tags, in st, the state
+// a resumed run continues, when st records none (#1957 review round 3). A
+// resume of such a state gates and records the upload under the run's
+// --project (the CLI's resumeProject), but the state it saved still recorded
+// none, so the next resume took its own --project, or none. A state with no
+// settings, one saved before #1011, records none.
+func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
+	if st.Settings == nil || st.Settings.ProjectID != "" || config.ProjectID == "" {
+		return
+	}
+	st.Settings.ProjectID = config.ProjectID
+	st.Settings.Tags = maps.Clone(config.Tags)
 }
 
 // Run executes the pipeline
