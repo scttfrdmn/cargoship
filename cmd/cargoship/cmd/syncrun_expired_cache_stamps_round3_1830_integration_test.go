@@ -16,18 +16,19 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestRunOneSync_AnExpiryAfterABalanceOfAReplacedVersionIsRefreshed pins
-// #1843's review round 3 (I1), the reviewer's repro. v1 stored a.dat to
-// d.dat in shard-0/chunk-0, and v2 changed all four, so the entry, the
-// dataset as of v2, names none of v1's objects: the merged chain keeps only
-// the chunks a file it keeps is in. A balance of v1 then moved three files
-// and kept chunk-0. Its rewrite of v1's manifest was judged by the objects
-// under v1's root the entry doesn't name, and chunk-0, which v1 itself
-// stored, isn't named as a balance names its chunks, so v1 was judged
-// replaced: the expiry uploaded a full version, warning that its manifest
-// "has been replaced". Main refreshed the entry. A version's own chunks are
-// no evidence of a replacement.
-func TestRunOneSync_AnExpiryAfterABalanceOfAReplacedVersionIsRefreshed(t *testing.T) {
+// TestRunOneSync_AnExpiryAfterABalanceThatKeptEveryChunkIsOneFullVersion
+// pins #1859 on #1843's review round 3 (I1) repro. v1 stored a.dat to d.dat
+// in shard-0/chunk-0, and v2 changed all four, so the entry, the dataset as
+// of v2, names none of v1's objects: the merged chain keeps only the chunks a
+// file it keeps is in. A balance of v1 then moved three files and kept
+// chunk-0, so every object the entry names is stored, and only v1's manifest,
+// which isn't the one the writer recorded, says anything changed. #1843
+// round 2 took that, beside the balance's chunk-rebalance-*, for a balance,
+// and refreshed. An interrupted balance's chunk beside a manifest written
+// over outside CargoShip lists the same (#1859 case 2), so it is replaced:
+// the expiry uploads one full version, whose warning says a balance leaves
+// that too, and the next expiry refreshes.
+func TestRunOneSync_AnExpiryAfterABalanceThatKeptEveryChunkIsOneFullVersion(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	want := map[string]string{}
@@ -58,16 +59,22 @@ func TestRunOneSync_AnExpiryAfterABalanceOfAReplacedVersionIsRefreshed(t *testin
 
 	res, err = runOneSync(ctx, p)
 	require.NoError(t, err)
+	requireFullVersionOver(t, e, p, res, v1, want)
+	assert.Len(t, deletionTestVersions(t, e, p.prefix), 3, "one full version")
+
+	expireEntry(t, p)
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
 	t.Logf("warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
 	assert.Empty(t, heartbeatWarning(res))
-	assert.Equal(t, deltaSourceCache, res.DeltaSource, "a balance rewrote v1: the entry is refreshed")
+	assert.Equal(t, deltaSourceCache, res.DeltaSource, "the full version's entry is refreshed")
 	assert.True(t, res.NoChanges)
-	assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "no full version")
+	assert.Len(t, deletionTestVersions(t, e, p.prefix), 3, "only one full version")
 }
 
 // TestRewrittenOrLost_AVersionsOwnChunkTheEntryDoesntNameIsNoLoss pins
-// #1843's review round 3 on rewrittenOrLost, which judges as
-// balancedReplacements does (#1757 round 2). v1 stored chunk-0 and chunk-1,
+// #1843's review round 3 on rewrittenOrLost (#1757 round 2). v1 stored
+// chunk-0 and chunk-1,
 // v2 replaced every file of chunk-0, and a balance of v1 vacated chunk-1, so
 // the entry names chunk-1, which is gone, and not chunk-0, which is stored
 // beside the balance's chunk. A ghostship cycle at a test's sizes packs a

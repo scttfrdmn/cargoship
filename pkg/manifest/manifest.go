@@ -94,10 +94,17 @@ type Builder struct {
 	// the same corpus and doubles TotalFiles. Keyed by fileEntryKey.
 	seen map[string]bool
 
+	// #1959: the keys (fileEntryKey) of the entries NewBuilderFromExisting
+	// preloaded, and of those a scan of this run recorded again (AddFile,
+	// AddFileBatch). Unscanned is the difference. Both are nil for a builder
+	// that preloaded nothing.
+	preloaded map[string]bool
+	rescanned map[string]bool
+
 	// byPath indexes manifest.Files by Path: the position of the first entry
 	// recorded for each path. A direct upload updates one entry per stored file
-	// (RecordDirectFile, SetFileContentHash, SetFileMode), and finding it by a
-	// scan made an upload of n files O(n²) under the lock (#1342). Entries are
+	// (RecordDirect), and finding it by a scan made an upload of n files O(n²)
+	// under the lock (#1342). Entries are
 	// only ever appended, so a position never moves.
 	byPath map[string]int
 
@@ -194,17 +201,20 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 	// #447: seed the dedup set from the preloaded files so a resumed run that
 	// re-scans the same corpus doesn't append them again (which doubled TotalFiles).
 	seen := make(map[string]bool, len(cloned.Files))
+	preloaded := make(map[string]bool, len(cloned.Files))
 	cloned.TotalFiles, cloned.TotalBytes = 0, 0
 	for _, f := range cloned.Files {
 		seen[fileEntryKey(f)] = true
+		preloaded[fileEntryKey(f)] = true
 		cloned.TotalFiles++
 		cloned.TotalBytes += f.Size
 	}
 
 	b := &Builder{
-		manifest: cloned,
-		hostname: hostname,
-		seen:     seen,
+		manifest:  cloned,
+		hostname:  hostname,
+		seen:      seen,
+		preloaded: preloaded,
 	}
 	b.reindexFiles()
 	// #1447: the interrupted run's compressed chunks count at the level its
@@ -313,10 +323,119 @@ func (b *Builder) AddFile(entry FileEntry) {
 
 	key := fileEntryKey(entry)
 	if b.seen[key] { // #447: already recorded (e.g. preloaded on resume) — don't duplicate
+		b.noteRescanned(key)
 		return
 	}
 	b.seen[key] = true
 	b.appendFile(entry)
+}
+
+// noteRescanned records that this run's scan found the file, or the part of a
+// split file, of entry key again, if the builder preloaded it (#1959). The
+// caller holds b.mu.
+func (b *Builder) noteRescanned(key string) {
+	if !b.preloaded[key] {
+		return
+	}
+	if b.rescanned == nil {
+		b.rescanned = make(map[string]bool, len(b.preloaded))
+	}
+	b.rescanned[key] = true
+}
+
+// Unscanned returns the keys of the entries the builder preloaded from a
+// partial manifest (NewBuilderFromExisting) that this run's scan didn't
+// record again (#1959): the files, and the parts of split files, that the
+// interrupted run stored and the source no longer has. It is nil when there
+// are none. Read it once the scan is complete, as WithoutEntries takes it.
+func (b *Builder) Unscanned() map[string]bool {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	var out map[string]bool
+	for key := range b.preloaded {
+		if !b.rescanned[key] {
+			if out == nil {
+				out = make(map[string]bool)
+			}
+			out[key] = true
+		}
+	}
+	return out
+}
+
+// WithoutEntries returns m without the file entries whose key, their path and
+// part (fileEntryKey), is in keys, with TotalFiles and TotalBytes taken down
+// by them, and the entries it left out (#1959). With none to leave out it
+// returns m itself. Otherwise the result is a copy of m with files of its own,
+// and m is unchanged.
+//
+// A resumed run's scan finds a file the interrupted run stored only if the
+// source still has it. The entry stayed in the final manifest, bound to the
+// stored chunk, so the chunk stayed too, and its other files, which the
+// resume packs into new chunks, were stored twice. Without the entry, the
+// stored chunk is bound to no file (WithoutUnboundChunks).
+func (m *Manifest) WithoutEntries(keys map[string]bool) (*Manifest, []FileEntry) {
+	if len(keys) == 0 {
+		return m, nil
+	}
+	var dropped []FileEntry
+	kept := make([]FileEntry, 0, len(m.Files))
+	for _, f := range m.Files {
+		if keys[fileEntryKey(f)] {
+			dropped = append(dropped, f)
+			continue
+		}
+		kept = append(kept, f)
+	}
+	if len(dropped) == 0 {
+		return m, nil
+	}
+	out := *m
+	out.Files = kept
+	for _, f := range dropped {
+		out.TotalFiles = max(out.TotalFiles-1, 0)
+		out.TotalBytes = max(out.TotalBytes-f.Size, 0)
+	}
+	return &out, dropped
+}
+
+// WithTombstones returns m with the paths of dropped, entries WithoutEntries
+// left out, recorded deleted (DeletedPaths), when m is a version a sync that
+// tracks deletes builds on another (PreviousManifestID, TrackDeletes) (#1959).
+// Without a tombstone the version it builds on shows its copy of the file
+// again, though the source no longer has it, as a sync that tracks deletes
+// records. A path that an entry of m still stores, as a split file that lost
+// parts does, isn't one, nor is one m already records. Otherwise, or with no
+// path to add, it returns m itself; the result is a copy, and m is unchanged.
+//
+// A file the version builds on doesn't have, which the interrupted run
+// stored as a new one, gets a tombstone a sync of the source as it is now
+// wouldn't write. Since no version before m has the file, the tombstone
+// changes nothing a restore sees (MergeChain).
+func (m *Manifest) WithTombstones(dropped []FileEntry) *Manifest {
+	if len(dropped) == 0 || m.PreviousManifestID == "" || m.TrackDeletes == nil || !*m.TrackDeletes {
+		return m
+	}
+	skip := make(map[string]bool, len(m.Files)+len(m.DeletedPaths))
+	for _, f := range m.Files {
+		skip[f.Path] = true
+	}
+	for _, d := range m.DeletedPaths {
+		skip[d] = true
+	}
+	var add []string
+	for _, f := range dropped {
+		if !skip[f.Path] {
+			skip[f.Path] = true
+			add = append(add, f.Path)
+		}
+	}
+	if len(add) == 0 {
+		return m
+	}
+	out := *m
+	out.DeletedPaths = append(append(make([]string, 0, len(m.DeletedPaths)+len(add)), m.DeletedPaths...), add...)
+	return &out
 }
 
 // appendFile appends entry to the manifest's files, indexing it by path, and
@@ -374,6 +493,7 @@ func (b *Builder) AddFileBatch(entries []FileEntry) {
 	for _, entry := range entries {
 		key := fileEntryKey(entry)
 		if b.seen[key] {
+			b.noteRescanned(key) // #1959
 			continue
 		}
 		b.seen[key] = true

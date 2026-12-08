@@ -30,7 +30,14 @@ same script.
   confirmation prompt. `--yes` skips only the prompt.
   - `--allow-dependents` overrides the dependents refusal, and makes those
     uploads unrestorable. Since v0.52.0 they keep none of the upload's files,
-    so the delete can drop files (next item).
+    so the delete can drop files (next item). Since v0.52.0 it also says that a
+    `ghostship` writer that can't read its manifests, and builds on a manifest
+    cache entry written before v0.52.0, doesn't see the delete unless its
+    dataset reads files from the upload. On each such writer, remove that
+    entry, with the command its heartbeat note names; its next cycle uploads a
+    full version as a new dataset. Otherwise it doesn't see the delete until
+    the entry expires
+    ([#2012](https://github.com/scttfrdmn/cargoship/issues/2012)).
   - A version that is the last of its dataset to hold some files takes them out
     of the backup (since v0.52.0): files no other version holds without it,
     and no version recorded deleted, as when a later full version (`sync

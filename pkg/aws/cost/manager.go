@@ -133,9 +133,14 @@ func newStoreForSpec(ctx context.Context, spec string, awsCfg aws.Config) (Budge
 		return localStore{path: spec}, nil
 	}
 	client := s3.NewFromConfig(awsCfg, config.WithBucketRegionRedirect(os.Stderr), config.WithoutChecksumSkipLogs)
-	// Mirror to the local store so `budget status` still works offline.
-	mirror := localStore{}
-	return newS3Store(ctx, client, bucket, prefix, &mirror), nil
+	// Mirror to a local file of the location's own, so `budget status` still
+	// works offline (#1776). With no data directory there is none, as there
+	// was none before, when the default file couldn't be found either.
+	var mirror *localStore
+	if path, err := s3MirrorPath(bucket, prefix); err == nil {
+		mirror = &localStore{path: path}
+	}
+	return newS3Store(ctx, client, bucket, prefix, mirror), nil
 }
 
 // validateConfigBudgets checks the budgets the config file sets, as `budget

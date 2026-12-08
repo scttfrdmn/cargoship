@@ -78,8 +78,13 @@ Flags: `-r`/`--region` (default: `AWS_REGION` or the profile, else the bucket's 
 chunk cache (default 10 GB, which `0` also means). Below 0, or above 8589934591 (the
 most GB whose size in bytes fits in 64 bits), is a usage error, exit `2`, on `shell`
 (with or without an S3 URL), `browse`, `restore` and `restore jobs download`; before
-v0.52.0 it became the default. Called without an S3 URL, `cargoship shell` starts
-the generic CargoShip REPL instead of an archive shell.
+v0.52.0 it became the default. Only the shell keeps a cache: its later commands
+read the chunks an earlier one downloaded. On `browse`, `restore` and `restore jobs
+download` the flag is deprecated and has no effect. Each restores in one pass, which
+reads each chunk once, and keeps no chunk in memory once its files are written;
+before v0.52.0 they kept every chunk they read, up to `--cache-gb`. Called without
+an S3 URL, `cargoship shell` starts the generic CargoShip REPL instead of an
+archive shell.
 
 ## Browse (TUI)
 
@@ -115,9 +120,6 @@ Glacier or Deep Archive. Without `--wait`, a selection that is still archived ex
 
 
 ```bash
-# Larger cache for a big dataset
-cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 ./restored --cache-gb 20
-
 # Restore from Glacier, standard tier, wait for the thaw
 cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
 ```
@@ -137,7 +139,8 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
   [contract pricing](/guides/cost/pricing#contract-pricing). The summary after the
   restore also estimates the
   [data transfer out](/guides/restoring#glacier) of what it downloaded.
-- `--cache-gb`, `-r`/`--region` — as for `shell`.
+- `-r`/`--region` — as for `shell`. `--cache-gb` is deprecated here and has no
+  effect: a restore keeps no chunk in memory once its files are written.
 
 ## Which one to use
 
@@ -154,8 +157,8 @@ cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
   paying to retrieve chunks you'll discard.
 - **Set `--max-restore-cost`** in `browse` when the archive may be in Glacier —
   it's your guard against a costly accidental thaw.
-- **Bump `--cache-gb`** for large archives so repeated `cat`/`get` calls reuse
-  already-downloaded chunks.
+- **Bump the shell's `--cache-gb`** for large archives so repeated `cat`/`get`
+  calls reuse already-downloaded chunks.
 - **Use `stat` / `stage list`** in the shell to confirm provenance before you
   extract.
 :::

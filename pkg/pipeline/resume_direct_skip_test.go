@@ -17,19 +17,24 @@ import (
 )
 
 // directStoredState is a direct upload's partial manifest: a and b were stored
-// as their own objects, c was scanned but not stored.
+// as their own objects, c was scanned but not stored. torn was stored, and
+// saved torn by a release from v0.47.0 to v0.51.1, with no mode or MD5
+// (#1628).
 func directStoredState() *manifest.Manifest {
+	mode := uint32(0o640)
 	return &manifest.Manifest{Files: []manifest.FileEntry{
-		{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "pfx/uploads/u/files/a"},
-		{Path: "/src/b", Size: 2, ModTime: t0, S3Key: "pfx/uploads/u/files/b"},
+		{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "pfx/uploads/u/files/a", Mode: &mode, ContentHash: "md5a"},
+		{Path: "/src/b", Size: 2, ModTime: t0, S3Key: "pfx/uploads/u/files/b", Mode: &mode, ContentHash: "md5b"},
 		{Path: "/src/c", Size: 3, ModTime: t0},
+		{Path: "/src/torn", Size: 4, ModTime: t0, S3Key: "pfx/uploads/u/files/torn"},
 	}}
 }
 
 // TestDirectFileStored pins #1318 at the unit level: a resumed direct upload
 // may skip a file only when the interrupted run stored it, unchanged, at the
 // key this run would use; with SkipExisting the object must also still be
-// there at the recorded size.
+// there at the recorded size. #1628: and recorded it with a mode, which a
+// torn save left out.
 func TestDirectFileStored(t *testing.T) {
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
 	notFound := &types.NotFound{}
@@ -49,6 +54,10 @@ func TestDirectFileStored(t *testing.T) {
 		{name: "modified size", resume: true, file: chunking.File{Path: "/src/a", Size: 9, ModTime: t0}, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
 		{name: "modified mtime", resume: true, file: chunking.File{Path: "/src/a", Size: 1, ModTime: t0.Add(time.Second)}, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
 		{name: "stored at another key", resume: true, file: a, key: "pfx/uploads/other/files/a", head: &fakeHead{}},
+		{name: "stored, torn by a v0.47.0-v0.51.1 save", resume: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
+			key: "pfx/uploads/u/files/torn", head: &fakeHead{}},
+		{name: "skip-existing, torn", resume: true, skip: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
+			key: "pfx/uploads/u/files/torn", head: &fakeHead{size: 4}},
 		{name: "skip-existing, object present", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 1}, want: true},
 		{name: "skip-existing, wrong size", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 7}},
 		{name: "skip-existing, object gone", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: notFound}},

@@ -175,16 +175,16 @@ func TestBatchRestore_DirectDuplicatesOfMode0000File(t *testing.T) {
 	noTempFiles(t, dest)
 }
 
-// TestBuilder_SetFileModeRecordsMode0000: a direct upload of a 0000 file
+// TestBuilder_RecordDirectRecordsMode0000: a direct upload of a 0000 file
 // records "mode": 0. The field is omitempty, so a recorded 0 was dropped and
 // read back as "not recorded" (#1342). An entry given no mode still writes no
 // "mode" key.
-func TestBuilder_SetFileModeRecordsMode0000(t *testing.T) {
+func TestBuilder_RecordDirectRecordsMode0000(t *testing.T) {
 	b, err := NewBuilder("u", "/src", "b", "p", "r")
 	require.NoError(t, err)
 	b.AddFile(FileEntry{Path: "/src/shadow", Size: 1})
 	b.AddFile(FileEntry{Path: "/src/legacy", Size: 1})
-	b.SetFileMode("/src/shadow", 0)
+	b.RecordDirect("/src/shadow", DirectFileRecord{S3Key: "p/uploads/u/files/shadow", Size: 1, Mode: 0})
 
 	data, err := b.Build().ToJSON()
 	require.NoError(t, err)
