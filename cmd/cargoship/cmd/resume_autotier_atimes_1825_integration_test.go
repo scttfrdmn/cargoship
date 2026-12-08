@@ -294,35 +294,40 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 					}
 					cfg.TierChunkingStrategy = "tier-aware"
 				})
+				partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+				require.NoError(t, err)
+				stored := map[string]bool{}
+				for _, sf := range partial.Files {
+					if sf.S3Key != "" {
+						stored[filepath.Base(filepath.FromSlash(sf.Path))] = true
+					}
+				}
+				require.True(t, len(stored) > 0 && len(stored) < len(first),
+					"the first run stores some files and holds the rest: %d of %d stored", len(stored), len(first))
 				if b.keepsStored {
-					partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
-					require.NoError(t, err)
-					stored := 0
-					for _, sf := range partial.Files {
-						if sf.S3Key == "" {
-							continue
-						}
-						for _, f := range first {
-							if f.name == filepath.Base(filepath.FromSlash(sf.Path)) {
-								want[f.name] = f.class
-								stored++
-							}
+					for _, f := range first {
+						if stored[f.name] {
+							want[f.name] = f.class
 						}
 					}
-					require.True(t, stored > 0 && stored < len(first),
-						"the first run stores some files and holds the rest: %d of %d stored", stored, len(first))
 				}
 				state, err := resume.LoadState(id)
 				require.NoError(t, err)
 				require.NotNil(t, state.Settings)
 				require.NotNil(t, state.Settings.Tier)
 				// The interrupted run's state records the access time each file
-				// was tiered by, the one before the read, and the file it read:
-				// its modification time, size and identity (#1835 re-review).
+				// it didn't store was tiered by, the one before the read, and the
+				// file it read: its modification time, size and identity (#1835
+				// re-review). #1851: a stored file's record goes once the partial
+				// manifest records it, since the resume doesn't upload it again.
 				recorded := pipeline.RecordedAccessesFrom(state.Settings.Tier.AccessRecords)
-				require.Len(t, recorded, len(first), "%v", state.Settings.Tier.AccessRecords)
+				require.Len(t, recorded, len(first)-len(stored), "%v", state.Settings.Tier.AccessRecords)
 				for p, at := range prior {
 					r, ok := recorded[filepath.Base(p)]
+					if stored[filepath.Base(p)] {
+						assert.False(t, ok, "a stored file's record goes: %s", p)
+						continue
+					}
 					require.True(t, ok, p)
 					info, err := os.Stat(p)
 					require.NoError(t, err)
@@ -349,6 +354,95 @@ func TestResume_AutoTierKeepsFirstScanAccessTimes(t *testing.T) {
 				require.NoError(t, err, out)
 				assert.Equal(t, want, e.classOfEachFile(t, prefix),
 					"each file read since in the class the first run tiered it in; each written since, and the new one, by its own access time")
+			})
+		}
+	}
+}
+
+// TestResume_AutoTierKeepsTheStoredClassOfAFileItUploadsAgain pins #1955
+// review round 2, F1, through each resume command, under youngest-file, the
+// CLI's default, and tier-aware. TestResume_AutoTierKeepsFirstScanAccessTimes
+// runs tier-aware only: under youngest-file its four small files share one
+// chunk, so its first run can't store some and hold the rest. Here every file
+// was last read 400 days ago, and the first run packs them two to a 5 MiB
+// chunk, stores the first chunk and holds the rest.
+//
+// A resume chunks the whole source again, and skips a stored chunk only when
+// one of its own holds exactly that chunk's files. One stored file is removed
+// here, and every file read, before the resume, so it uploads the other
+// stored file again, whose record #1851 dropped. Under youngest-file that
+// file was tiered by its access time now, and its chunk went to STANDARD.
+// Every object is DEEP_ARCHIVE now, as the first run stored them.
+func TestResume_AutoTierKeepsTheStoredClassOfAFileItUploadsAgain(t *testing.T) {
+	e := newUploadEmulator(t)
+	paths := []struct {
+		name   string
+		resume func(t *testing.T, src, prefix, id, strategy string) (string, error)
+	}{
+		{"cargoship resume", func(t *testing.T, _, _, id, _ string) (string, error) {
+			return runResumeCmd(t, id)
+		}},
+		{"upload --resume", func(t *testing.T, src, prefix, _, strategy string) (string, error) {
+			return e.upload(t, src, prefix, "--resume", "--auto-tier", "--yes", "--tier-strategy", strategy)
+		}},
+		{"create upload --resume", func(t *testing.T, src, prefix, id, _ string) (string, error) {
+			return e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		}},
+	}
+	for _, strategy := range []string{"youngest-file", "tier-aware"} {
+		for _, path := range paths {
+			t.Run(strategy+", "+path.name, func(t *testing.T) {
+				src := t.TempDir()
+				old := time.Now().Add(-400 * 24 * time.Hour)
+				var names []string
+				for i := range 8 {
+					name := fmt.Sprintf("f%d.dat", i)
+					p := filepath.Join(src, name)
+					body := fmt.Sprintf("cargoship-test resume-1955 %s\n", name) + strings.Repeat("x", 2<<20)
+					require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+					require.NoError(t, os.Chtimes(p, old, old))
+					names = append(names, name)
+				}
+				prefix := fmt.Sprintf("resume-1955-%d", time.Now().UnixNano())
+				id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+				e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+					cfg.TierSelector = &pipeline.StorageTierSelector{
+						Enabled: true, DefaultClass: "STANDARD",
+						HotDays: 30, ColdDays: 90, ArchiveDays: 180, FallbackToMtime: true,
+					}
+					cfg.TierChunkingStrategy = strategy
+					cfg.ForceChunkSizeMB = 5 // two files to a chunk
+				})
+				partial, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+				require.NoError(t, err)
+				stored := map[string]bool{}
+				for _, sf := range partial.Files {
+					if sf.S3Key != "" {
+						stored[filepath.Base(filepath.FromSlash(sf.Path))] = true
+					}
+				}
+				require.True(t, len(stored) > 1 && len(stored) < len(names),
+					"the first run stores a chunk of several files and holds the rest: %d of %d stored", len(stored), len(names))
+				var removed string
+				for _, name := range names {
+					if stored[name] {
+						removed = name
+						break
+					}
+				}
+				require.NoError(t, os.Remove(filepath.Join(src, removed)))
+				refreshAccessTimes(t, src, time.Time{})
+
+				out, err := path.resume(t, src, prefix, id, strategy)
+				require.NoError(t, err, out)
+				classes := e.classOfEachFile(t, prefix)
+				for _, name := range names {
+					if name == removed {
+						continue
+					}
+					assert.Equal(t, cargoconfig.StorageClassDeepArchive, classes[name],
+						"%s, stored: %v, in the class the first run stored it in", name, stored[name])
+				}
 			})
 		}
 	}
