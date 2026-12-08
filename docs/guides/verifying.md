@@ -164,7 +164,12 @@ in this order:
    names the balance's chunk. A file a balance moved after the compaction is
    at risk. So is one under a version prune merged into this one, balanced
    after that version's own compaction, by its chunk's `uploaded_at` against
-   the backup's `LastModified`.
+   the backup's `LastModified`. A version a release before v0.44.0 stored at
+   `<prefix>//uploads/` can also have a backup there: a prune before v0.52.0
+   left one there, and a later prune stores one at `<prefix>/uploads/`. With
+   two, the stricter reading decides. A merged version's balance is clean only
+   if it came before the earlier backup. A version's own balance is clean only
+   if a backup of the plain manifest names its chunk.
 2. **The chunk's mark.** A balance of v0.52.0 or later stores the user
    metadata `cargoship-rebalance: by-key` on each chunk it builds of files that
    each record their origin. A chunk with it is clean, though an older prune
@@ -208,13 +213,15 @@ and reads data only for those the order and the mark don't clear:
 
 - None for a version whose manifest names only its own chunks.
 - For a version that names another upload's chunks, as a compacted one does,
-  a HEAD of the `.pre-compact.bak` beside each upload a moved file's chunk is
-  under, and a GET of the version's own.
+  two HEADs of the `.pre-compact.bak` beside each upload a moved file's chunk
+  is under, one at each key it may have, and a GET of each of the version's
+  own that is stored.
 - For each moved file the order doesn't clear, a HEAD of its chunk, for the
   mark.
 - For each one the mark doesn't clear either, a GET of its chunk, and with no
   per-file checksum, of each chunk that lists its path. Each chunk is read
-  once.
+  once, where restore reads it: an archive a release before v0.44.0 stored
+  at `<prefix>//uploads/` is read there.
 
 ### A plaintext manifest beside KMS-encrypted data
 

@@ -134,7 +134,7 @@ func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manife
 	if len(entries) == 0 {
 		return r, nil
 	}
-	ck := &rebalanceChecker{c: c, m: m, bucket: bucket, readPrefix: readPrefix,
+	ck := &rebalanceChecker{c: c, m: m, bucket: bucket, readPrefix: readPrefix, keys: NewObjectKeys(m, readPrefix),
 		backups: map[string]*backupInfo{}, marks: map[string]bool{}}
 
 	type pending struct {
@@ -212,17 +212,22 @@ type rebalanceChecker struct {
 	m          *Manifest
 	bucket     string
 	readPrefix string
+	keys       *ObjectKeys // where m's chunks are, as restore reads them
 	e1         *bool
 	backups    map[string]*backupInfo // by upload ID
 	marks      map[string]bool        // by chunk key, as recorded
 }
 
-// backupInfo is a compaction's backup beside an upload's manifest: whether
-// it is stored, when, and, once read, the manifest it holds.
+// backupInfo is what the compaction backups beside an upload's manifest
+// show: whether one is stored, at either key the manifest may have, when the
+// earliest was, and, once read, the manifests they hold. A version a release
+// before v0.44.0 stored at "<prefix>//uploads/" (#1012) has its manifest
+// there, and a prune before v0.52.0 left its backup beside it; a later
+// prune stores one at "<prefix>/uploads/" (#2032 review round 2).
 type backupInfo struct {
-	stored   bool
-	modified time.Time
-	m        *Manifest
+	keys     []string // the backups stored, by UploadsPrefixes
+	earliest time.Time
+	ms       []*Manifest // the manifests they hold, once read
 }
 
 // order is what rule 3 of the #1940 design says of f, an entry naming the
@@ -238,13 +243,17 @@ func (ck *rebalanceChecker) order(ctx context.Context, f *FileEntry) (orderVerdi
 		if err != nil {
 			return 0, err
 		}
-		switch {
-		case !b.stored:
+		if len(b.keys) == 0 {
 			return orderUnknown, nil // §5.1: the backup is gone
-		case namesOtherUploads(b.m):
-			return orderAtRisk, nil // a relocated copy's backup: multi-upload already
-		case namesKey(b.m, ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)):
-			return orderClean, nil // balanced while plain, then compacted
+		}
+		// Of two backups, either clears the entry only as one of a plain
+		// manifest that names R: one that names other uploads is a relocated
+		// copy's, or a later compaction's, multi-upload already.
+		r := ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
+		for _, bm := range b.ms {
+			if !namesOtherUploads(bm) && namesKey(bm, r) {
+				return orderClean, nil // balanced while plain, then compacted
+			}
 		}
 		return orderAtRisk, nil // balanced after the compaction
 	}
@@ -253,16 +262,18 @@ func (ck *rebalanceChecker) order(ctx context.Context, f *FileEntry) (orderVerdi
 	if err != nil {
 		return 0, err
 	}
-	if !b.stored {
+	if len(b.keys) == 0 {
 		return orderClean, nil // U shows no compaction (§5.2's residual)
 	}
+	// Against U's first compaction: R made after it may hold another
+	// version's bytes, whichever compaction the later backup is of.
 	at := ck.uploadedAt(f.S3Key)
 	switch {
 	case at.IsZero():
 		return orderUnknown, nil
-	case at.Sub(b.modified).Abs() <= orderSkew:
+	case at.Sub(b.earliest).Abs() <= orderSkew:
 		return orderUnknown, nil // §5.4: clock skew
-	case at.Before(b.modified):
+	case at.Before(b.earliest):
 		return orderClean, nil // U balanced while plain, then compacted and merged
 	}
 	return orderAtRisk, nil // U compacted, then balanced
@@ -338,24 +349,33 @@ func uploadOfKey(prefix, bucket, key string) string {
 	return id
 }
 
-// backup HEADs, once, the compaction backup beside upload id's manifest,
-// and reads it when read is true.
+// backup HEADs, once, the compaction backups beside upload id's manifest, at
+// each key it may have (backupInfo), and reads them when read is true. A HEAD
+// that fails but as a missing object's does is an error: a backup that may be
+// stored isn't taken as gone.
 func (ck *rebalanceChecker) backup(ctx context.Context, id string, read bool) (*backupInfo, error) {
 	b := ck.backups[id]
-	key := UploadKey(ck.readPrefix, id, ManifestFileNameGZ) + CompactionBackupSuffix
 	if b == nil {
 		b = &backupInfo{}
-		head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
-		switch {
-		case err == nil:
-			b.stored, b.modified = true, aws.ToTime(head.LastModified)
-		case !isNotFound(err):
-			return nil, fmt.Errorf("couldn't check for the compaction backup s3://%s/%s, which tells when upload %s "+
-				"was balanced (#1940): %w", ck.bucket, key, id, err)
+		for _, key := range uploadKeyCandidates(ck.readPrefix, id, ManifestFileNameGZ+CompactionBackupSuffix) {
+			head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
+			switch {
+			case err == nil:
+				if at := aws.ToTime(head.LastModified); len(b.keys) == 0 || at.Before(b.earliest) {
+					b.earliest = at
+				}
+				b.keys = append(b.keys, key)
+			case !isNotFound(err):
+				return nil, fmt.Errorf("couldn't check for the compaction backup s3://%s/%s, which tells when upload %s "+
+					"was balanced (#1940): %w", ck.bucket, key, id, err)
+			}
 		}
 		ck.backups[id] = b
 	}
-	if read && b.stored && b.m == nil {
+	for _, key := range b.keys[len(b.ms):] {
+		if !read {
+			break // a member's backups are only HEADed
+		}
 		out, err := ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
 		if err != nil {
 			return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
@@ -365,9 +385,11 @@ func (ck *rebalanceChecker) backup(ctx context.Context, id string, read bool) (*
 		if err != nil {
 			return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
 		}
-		if b.m, err = FromJSONAuto(data); err != nil {
+		bm, err := FromJSONAuto(data)
+		if err != nil {
 			return nil, fmt.Errorf("couldn't parse the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
 		}
+		b.ms = append(b.ms, bm)
 	}
 	return b, nil
 }
@@ -384,9 +406,10 @@ func (ck *rebalanceChecker) uploadedAt(key string) time.Time {
 	return time.Time{}
 }
 
-// objectKey is the key the chunk recorded as key is read at.
+// objectKey is the key the chunk recorded as key is read at first; restore
+// reads it at that key's ObjectKeys.Alternates when it isn't there.
 func (ck *rebalanceChecker) objectKey(key string) string {
-	return ResolveObjectKeyAt(ck.m.Prefix, ck.readPrefix, ck.m.Bucket, key)
+	return ck.keys.Key(key)
 }
 
 // marked reports, HEADing it once, whether the chunk recorded as key carries
@@ -396,7 +419,9 @@ func (ck *rebalanceChecker) marked(ctx context.Context, key string) (bool, error
 		return v, nil
 	}
 	obj := ck.objectKey(key)
-	head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(obj)})
+	head, _, err := ReadAtAlternates(obj, ck.keys.Alternates(obj), func(k string) (*s3.HeadObjectOutput, error) {
+		return ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(k)})
+	})
 	if err != nil && !isNotFound(err) {
 		return false, fmt.Errorf("couldn't HEAD the balance's chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
 	}
@@ -459,7 +484,9 @@ func (ck *rebalanceChecker) compressedSize(key string) int64 {
 func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want map[string]int64) (*chunkRead, error) {
 	obj := ck.objectKey(key)
 	got := &chunkRead{members: map[string]*chunkMember{}}
-	out, err := ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(obj)})
+	out, at, err := ReadAtAlternates(obj, ck.keys.Alternates(obj), func(k string) (*s3.GetObjectOutput, error) {
+		return ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(k)})
+	})
 	if isNotFound(err) {
 		return got, nil
 	}
@@ -471,6 +498,7 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 		return nil, fmt.Errorf("couldn't read chunk s3://%s/%s to check a balanced file (#1940): %w", ck.bucket, obj, err)
 	}
 	defer func() { _ = out.Body.Close() }()
+	obj = at
 	what := "chunk object " + obj
 	limit := objectReadLimit(ck.compressedSize(key))
 	if err := checkContentLength(out.ContentLength, limit, what); err != nil {

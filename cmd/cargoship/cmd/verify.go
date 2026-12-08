@@ -79,10 +79,13 @@ version with their own bytes; if the bucket has S3 Versioning, the manifest's
 noncurrent version from before the balance names the original chunks. One
 whose order can't be told (the backup is gone) and that nothing vouches for is
 a warning. A version that names only its own chunks costs no request. Else
-this costs a HEAD, and for the version's own a GET, of the backup of each
-upload such a file's chunk is under, a HEAD of each such chunk the order
-doesn't clear, and a GET of the chunks a file the mark doesn't clear either is
-compared in.
+this costs two HEADs, and for the version's own a GET of each one stored, of
+the backup of each upload such a file's chunk is under: one at
+<prefix>/uploads/, one at <prefix>//uploads/, where a prune before v0.52.0
+left the backup of a version a release before v0.44.0 stored there. It also
+costs a HEAD of each such chunk the order doesn't clear, and a GET of the
+chunks a file the mark doesn't clear either is compared in. Chunks are read
+where restore reads them.
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key
