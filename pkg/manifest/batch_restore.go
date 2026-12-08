@@ -1104,6 +1104,12 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
+			// Deferred calls run last first, so the group lets go of its
+			// chunk (shared.done) before it frees its slot. That keeps the
+			// chunks held to one more than the groups in flight
+			// (wholeChunks). In the other order, a group started in the slot
+			// could hold its chunk while this one's is still held, two more
+			// than the groups in flight.
 			defer func() { <-sem }()
 			defer shared.done(g.chunk.S3Key)
 			se.restoreFrameGroup(ctx, g, shared, root, destDir, stats)
@@ -1963,7 +1969,9 @@ type frameKey struct {
 //
 // Until the call has an answer that shows the endpoint honors Range, a
 // group waits for the first answer for its chunk instead of sending its own
-// GET. Once an answer is partial, no group waits.
+// GET. Once an answer is partial, no group waits. A failed first GET is
+// handed on to one more group, and when that one fails too, none of the
+// chunk's groups waits.
 type wholeChunks struct {
 	mu      sync.Mutex
 	honored bool // an answer in this call was partial: the endpoint honors Range
@@ -1976,6 +1984,7 @@ type wholeChunks struct {
 type wholeChunk struct {
 	groups   int           // frame groups of the chunk not yet done
 	answered chan struct{} // closed when the chunk's first GET has answered; nil until it is sent
+	retried  bool          // the chunk's first GET failed and was handed on to another group
 	body     []byte        // the whole object, once an answer returned it
 }
 
@@ -2041,9 +2050,16 @@ func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byt
 	}
 	if first {
 		close(c.answered)
-		if err != nil {
+		if err != nil && !c.retried {
 			// The next group to ask sends the chunk's first GET again, and
 			// the rest wait for it, rather than each sending one.
+			//
+			// #2028 review round 2: only once. Handed on each time, the GETs
+			// of a chunk that an endpoint kept failing ran one at a time,
+			// while the chunk's other groups held their pool slots waiting.
+			// When the GET handed on fails too, c.answered stays closed, and
+			// the chunk's groups send their own GETs at once.
+			c.retried = true
 			c.answered = nil
 		}
 	}
