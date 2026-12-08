@@ -210,7 +210,13 @@ and `c:\data`, `C:\Data` and `C:\data`, or `\\server\share` and
 `\\SERVER\share`. NTFS and SMB compare names without case, and Windows keeps
 the case you type, so such an upload builds on the version
 ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)), and each file the
-newer version stores replaces the older version's. The names under the root
+newer version stores replaces the older version's. A deletion that a
+`--track-deletes` sync records under either spelling removes the file
+([#1982](https://github.com/scttfrdmn/cargoship/issues/1982)). A version can
+hold one file under both spellings, as a v0.51.1 `dataset prune` of such a
+chain writes one. If both copies hold the same bytes, it keeps one of them. If
+they don't, nothing records which copy is newer, so a restore refuses rather
+than guess, and the next sync of the file stores it again. The names under the root
 keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
 Linux root is compared with its case, even on a case-insensitive volume such as
 macOS's default, so spell it as the version records it. When the two spellings

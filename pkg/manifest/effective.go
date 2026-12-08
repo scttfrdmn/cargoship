@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // maxChainDepth bounds how many versions ResolveEffective will walk. A dataset
@@ -394,6 +396,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 		won := make(map[string]bool)   // paths this manifest decides
 		taken := make(map[string]bool) // path#part entries taken from it
 		full := fullKeys(mm)           // its file keys are full keys (ObjectKeys)
+		spelled := spellingsKept(mm, depth, key)
 		for _, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -402,7 +405,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 				continue
 			}
 			k := key(depth, f.Path)
-			part := k + "#" + strconv.Itoa(f.PartIndex)
+			s := slashed(true, f.Path)
+			if keep, ok := spelled[k]; ok && keep != "" && keep != s {
+				continue // #1982: another spelling of the root, of the same bytes
+			}
+			part := k + "#" + s + "#" + strconv.Itoa(f.PartIndex)
 			if (decided[k] && !won[k]) || taken[part] {
 				continue
 			}
@@ -450,12 +457,18 @@ func MergeChain(chain []*Manifest) *Manifest {
 		}
 	}
 
-	// Deterministic ordering so the reconstructed manifest is stable.
+	// Deterministic ordering so the reconstructed manifest is stable. #1982:
+	// one path from two versions, newest first, so two such entries no longer
+	// come out in either order from one merge to the next.
 	sort.Slice(eff.Files, func(i, j int) bool {
-		if eff.Files[i].Path != eff.Files[j].Path {
-			return eff.Files[i].Path < eff.Files[j].Path
+		a, b := &eff.Files[i], &eff.Files[j]
+		if a.Path != b.Path {
+			return a.Path < b.Path
 		}
-		return eff.Files[i].PartIndex < eff.Files[j].PartIndex
+		if a.chainDepth != b.chainDepth {
+			return a.chainDepth < b.chainDepth
+		}
+		return a.PartIndex < b.PartIndex
 	})
 	sort.Slice(eff.Chunks, func(i, j int) bool { return eff.Chunks[i].S3Key < eff.Chunks[j].S3Key })
 
@@ -479,6 +492,16 @@ func MergeChain(chain []*Manifest) *Manifest {
 // differ only in it can be two files, in a case-sensitive directory or a
 // POSIX restore of one. A path that isn't under its root as spelled, but
 // for case, keeps its spelling.
+//
+// #1982: every path under the root but for case, of every version of the
+// root, its tombstones too, and the newest version's. Only a version whose
+// root was spelled otherwise was respelled, so a --track-deletes sync from
+// the root's other spelling recorded the deletion of a file as the older
+// version stored it, and its tombstone, keyed as written, named no entry:
+// the deleted file stayed in the dataset. And a version that holds a file
+// under both spellings, as a v0.51.1 compaction of such a chain does, kept
+// the other spelling's copy beside a newer version's when its root was the
+// newest one's as spelled, one place from two versions.
 func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 	plain := func(_ int, p string) string { return filepath.ToSlash(p) }
 	if len(chain) < 2 || chain[0] == nil || chain[0].SourcePath == "" {
@@ -486,27 +509,22 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 	}
 	roots := chainRootsOf(chain)
 	to := roots[0].key
-	from := make([]string, len(chain)) // the root key respelled at each depth, or ""
-	respell := false
+	if !roots[0].win {
+		return plain // a macOS or Linux root keeps its case (rootOf.same)
+	}
+	// same holds of two keys that differ only in case when either is a
+	// Windows writer's, and then both are (chainRootsOf). Each rune of one is
+	// then of the width of the other's at that place (sameButCase), so the
+	// respelling below lines up byte for byte: a `\` it copies lands on a "/"
+	// of the newest root. A case pair of two widths is two roots.
+	folds := make([]bool, len(chain))
 	for d, r := range roots {
-		// same holds of two keys that differ only in case when either is a
-		// Windows writer's, and then both are (chainRootsOf). Each rune of
-		// one is then of the width of the other's at that place
-		// (sameButCase), so the respelling below lines up byte for byte: a
-		// `\` it copies lands on a "/" of the newest root. A case pair of
-		// two widths is two roots.
-		if d > 0 && r.ok && r.key != to && r.same(roots[0]) {
-			from[d], respell = r.key, true
-		}
+		folds[d] = r.ok && r.same(roots[0])
 	}
-	if !respell {
-		return plain
-	}
+	n := len(to)
 	return func(depth int, p string) string {
-		old := from[depth]
-		n := len(old)
-		if old == "" || len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' ||
-			!sameButCase(slashed(true, p[:n]), old) {
+		if !folds[depth] || len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' ||
+			!sameButCase(slashed(true, p[:n]), to) {
 			return filepath.ToSlash(p)
 		}
 		b := []byte(to)
@@ -517,6 +535,88 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 		}
 		return filepath.ToSlash(string(b) + p[n:])
 	}
+}
+
+// spellingsKept returns, for each place (key) where mm, at depth of a
+// merged chain, holds a file under more than one spelling of its root, the
+// spelling MergeChain keeps (#1982). A v0.51.1 dataset prune compacted a
+// chain whose root changed case into such a version, keying raw paths.
+// When every spelling holds the same bytes (sameBytes), they are one file,
+// and the one under mm's root as recorded is kept, or else the first in
+// order. When they don't, "": each is kept, and a restore refuses. Nothing
+// mm records orders the copies. The one under the root as recorded can be
+// the older, and a file's modification time is the source's, which a
+// restore that keeps old times sets back. A spelling is a path in slash
+// form, so a path recorded with either separator is one spelling (#1004).
+func spellingsKept(mm *Manifest, depth int, key func(int, string) string) map[string]string {
+	at := make(map[string]map[string][]FileEntry) // key -> spelling -> entries
+	for _, f := range mm.Files {
+		if f.S3Key == "" {
+			continue
+		}
+		k, s := key(depth, f.Path), slashed(true, f.Path)
+		if at[k] == nil {
+			at[k] = make(map[string][]FileEntry)
+		}
+		at[k][s] = append(at[k][s], f)
+	}
+	root := strings.TrimSuffix(slashed(true, mm.SourcePath), "/") + "/"
+	var kept map[string]string
+	for k, spellings := range at {
+		if len(spellings) < 2 {
+			continue
+		}
+		names := slices.Sorted(maps.Keys(spellings))
+		keep := names[0]
+		for _, s := range names {
+			if strings.HasPrefix(s, root) {
+				keep = s
+				break
+			}
+		}
+		for _, s := range names {
+			if !samePartsBytes(spellings[keep], spellings[s]) {
+				keep = ""
+				break
+			}
+		}
+		if kept == nil {
+			kept = make(map[string]string)
+		}
+		kept[k] = keep
+	}
+	return kept
+}
+
+// samePartsBytes reports whether a and b, the entries of one file under two
+// spellings, hold the same bytes, part by part (sameBytes).
+func samePartsBytes(a, b []FileEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, e := range a {
+		i := slices.IndexFunc(b, func(o FileEntry) bool { return o.PartIndex == e.PartIndex })
+		if i < 0 || !sameBytes(e, b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameBytes reports whether a and b, two entries of one version, are known
+// to hold the same bytes (#1982): of one size, and with one checksum, or
+// one content hash, or at one offset of one chunk. Without a record that
+// says so they are taken as two contents.
+func sameBytes(a, b FileEntry) bool {
+	switch {
+	case a.Size != b.Size:
+		return false
+	case a.Checksum != "" && b.Checksum != "":
+		return a.Checksum == b.Checksum
+	case a.ContentHash != "" && b.ContentHash != "":
+		return a.ContentHash == b.ContentHash
+	}
+	return a.S3Key == b.S3Key && a.ArchiveOffset > 0 && a.ArchiveOffset == b.ArchiveOffset
 }
 
 // ChainRoot is a source root (SourcePath) that versions of a chain record,
