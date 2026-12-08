@@ -1454,6 +1454,41 @@ if you followed it, check the bucket's rules with
 `aws s3api get-bucket-lifecycle-configuration --bucket BUCKET`.
 :::
 
+A `cargoship resume` of a cycle doesn't clean up either
+([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). A cycle that was stopped
+(SIGKILL, a crash, a power loss) can leave chunks it stored after its last save, which no
+manifest names, and the multipart uploads it had open. A resume of any other upload
+deletes such chunks and aborts such uploads ([Resuming](/guides/resuming)). Once its final
+manifest is stored it also deletes its own partial manifest, and the stored chunks it left
+out of that manifest, such as one whose file changed since it was stored, so the resume
+stored that chunk's files again. The writer's role can do none of that, by design. So since
+v0.52.0 a resume of a cycle sends no delete and no multipart call; before, each delete was
+refused and warned of. The lifecycle rule above aborts the multipart uploads. The resume
+lists the cycle's `uploads/<upload-id>/`, which the role may, and says on stderr, in one
+line, what it leaves there:
+
+```text
+⚠️  This writer's role can't delete, by design, what upload <upload-id> leaves under s3://<bucket>/<prefix>/uploads/<upload-id>/: its partial manifest, which its final manifest supersedes, and 1 stored object (3.9 MiB) this resume left out of its manifest, which the budget counts, and 2 objects (4.9 KiB) a stopped cycle stored that no manifest names, which the budget counts. They stay billed; a role with s3:DeleteObject can delete them: s3://<bucket>/<prefix>/uploads/<upload-id>/manifest.partial.json.gz, s3://<bucket>/<key>, s3://<bucket>/<key>, s3://<bucket>/<key>
+```
+
+It names the partial manifest and the first 20 of the other objects, then `, and <n> more`.
+Delete them with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
+cycles. A cycle that builds on this version checks that none of the objects under it is
+gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the
+previous version this sync builds on (upload <upload-id>) lost <n> of its <m> objects …
+so it was not recorded`. It records no version, and the next cycle checks the version
+afresh and backs up as usual. The budget records the objects with the upload, so the
+record errs high, not low. A listing that fails is one warning, and the resume still
+completes.
+
+The partial manifest left beside the final one doesn't make the upload look in progress.
+Wherever an upload's state is read, the final manifest wins: `list`, `restore`, the next
+cycle, `fleet status`, `delete`, `create upload --resume` and `dataset prune` take the
+upload as complete. Since v0.52.0 a `dataset prune` that removes the version removes its
+partial manifest too; before, the partial outlived it, and the upload then looked
+interrupted. And a `create upload --resume --upload-id <upload-id>` from another directory
+is settled as a completed upload; before, it was refused for the partial manifest's source.
+
 ### Immutability backstop (versioning + Object Lock)
 
 Enable **S3 Versioning + Object Lock (governance mode)** on the fleet bucket so that even a

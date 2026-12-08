@@ -535,16 +535,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		// another host, or `resume clean` removed it), the final manifest is
 		// looked for here too. The pipeline found it, so a changed directory
 		// was an error that said to run the command again, and every run said
-		// the same. It is a new upload now, as with a state.
-		check := found.local
-		if check == nil {
-			check = &resume.UploadState{UploadID: found.id, Bucket: bucket, Prefix: prefix}
-		}
-		if cerr := refuseCompletedResume(ctx, s3Client, check); cerr != nil {
-			var done *pipeline.CompletedUploadError
-			if !errors.As(cerr, &done) {
-				return cerr
-			}
+		// the same. It is a new upload now, as with a state. findCreateResume
+		// finds it (#2004).
+		if done := found.done; done != nil {
 			store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
 			local := found.local
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
@@ -945,7 +938,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if resumeMode {
 			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 		}
-		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+		// #2043 review M1: with the early deletion of what a resume's sweep
+		// deleted (recordResumeCost).
+		recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
 			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
@@ -954,7 +949,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// records them: the state's, which a resume applies; none for a new
 			// upload, which create upload takes none for.
 			tags: pipelineConfig.Tags,
-		})
+		}, result)
 
 		// Print newline after progress display (if TUI mode was active)
 		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {
@@ -1201,11 +1196,14 @@ func createUploadTextProgress(w io.Writer) func(pipeline.Progress) {
 // upload it resumes: its local resume state, nil when none is saved, and its
 // plaintext partial manifest, nil when none is stored (findCreateResume).
 // #1795 review round 2: each is read once. The check of the upload's
-// encryption and the state it resumes with each read both.
+// encryption and the state it resumes with each read both. done is set when
+// the upload already completed, its final manifest stored
+// (refuseCompletedResume); partial is nil then.
 type createResumeFound struct {
 	id      string
 	local   *resume.UploadState
 	partial *manifest.Manifest
+	done    *pipeline.CompletedUploadError
 }
 
 // findCreateResume reads upload id's local resume state and plaintext partial
@@ -1214,6 +1212,13 @@ type createResumeFound struct {
 // (pipeline.ResumeTargetMismatch, #1435); either that can't be read is an
 // error, not "none". The local state is saved at once (keepResumedState),
 // with a failure warned of on warn.
+//
+// #2004: an upload that already completed is found so first, and its partial
+// manifest isn't read. A resume that can't delete its partial manifest, as a
+// ghostship cycle's can't, leaves it beside the final one, which supersedes
+// it. A run from another directory was refused for the partial's source,
+// "resuming it would add this run's files to it", where the same upload with
+// no partial manifest left is settled as completed (settleCompleted).
 func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
 	local, err := localResumeState(id, source, bucket, prefix)
 	if err != nil {
@@ -1223,6 +1228,17 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 		if err := keepResumedState(warn, local); err != nil { // #1924 review rounds 3 and 4
 			return nil, err
 		}
+	}
+	check := local
+	if check == nil {
+		check = &resume.UploadState{UploadID: id, Bucket: bucket, Prefix: prefix}
+	}
+	if err := refuseCompletedResume(ctx, client, check); err != nil {
+		var done *pipeline.CompletedUploadError
+		if !errors.As(err, &done) {
+			return nil, err
+		}
+		return &createResumeFound{id: id, local: local, done: done}, nil
 	}
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {

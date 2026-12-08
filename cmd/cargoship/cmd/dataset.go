@@ -657,7 +657,14 @@ func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
 		// the legacy one. "<prefix>/uploads/…" built by hand named only the legacy
 		// "/uploads/…" at a bucket root, so prune deleted a pruned version's data
 		// and left its manifest.
-		for _, key := range manifest.ManifestObjectKeys(prefix, m.UploadID) {
+		//
+		// #2004: its partial manifests first. A resume that couldn't delete its
+		// partial (a ghostship cycle's, whose role can't) left it beside the
+		// final one, and a prune that left it made the version's root hold only
+		// a partial manifest, which every reader takes for an interrupted
+		// upload. Before the final manifest, as the data is.
+		for _, key := range append(manifest.PartialManifestObjectKeys(prefix, m.UploadID),
+			manifest.ManifestObjectKeys(prefix, m.UploadID)...) {
 			// A legacy key is skipped too when its normalized form is kept. S3
 			// keeps "p//uploads/x" and "p/uploads/x" apart, but stores that map
 			// keys onto a filesystem (the test emulator, MinIO in FS mode) don't,

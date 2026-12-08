@@ -1131,16 +1131,17 @@ type completedCost struct {
 // does, or when a budget store exists, so the global ceiling fills too; an
 // unbudgeted sync never creates a store. mgr is the manager the gate loaded,
 // nil when the gate was skipped; one is loaded if needed. Best-effort: a
-// failure is a warning on warn, since the bytes are already in S3.
-func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) {
+// failure is a warning on warn, since the bytes are already in S3. It
+// reports whether it recorded c, and saved it.
+func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) bool {
 	if c.projectID == "" && !budgetStoreExists() {
-		return
+		return false
 	}
 	if mgr == nil {
 		var err error
 		if mgr, err = loadCostManager(ctx); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return
+			return false
 		}
 	}
 	usage := c.usage
@@ -1149,7 +1150,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	}
 	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+		return false
 	}
+	return true
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
