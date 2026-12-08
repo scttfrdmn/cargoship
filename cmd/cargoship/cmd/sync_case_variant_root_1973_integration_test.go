@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -76,46 +77,66 @@ func TestRunOneSync_ACaseVariantRootSaysItStartsANewDataset(t *testing.T) {
 	}
 }
 
+// syncStreams1973 runs `sync` with args and returns what it wrote to stdout
+// and to stderr, apart.
+func syncStreams1973(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	c := NewSyncCmd()
+	c.SetArgs(args)
+	c.SilenceUsage = true
+	stderr = captureStderr(t, func() { stdout = captureStdout(t, func() { err = c.Execute() }) })
+	return stdout, stderr, err
+}
+
 // TestSync_ACaseVariantRootSaysItStartsANewDataset is #1973 for `sync`: a
 // sync of <dir>/data, on a dataset a sync of <dir>/Data stored, on a volume
 // that compares names without case, starts a new dataset of the same
-// directory, and now says so on stderr, which it didn't, and names the
-// spelling to give. The next sync of <dir>/data continues the new dataset,
-// and says nothing of it.
+// directory, and now says so, which it didn't, and names the spelling to
+// give. It says so on stderr, not stdout, even under --quiet (#2034 review
+// L2). The next sync of <dir>/data continues the new dataset, and says
+// nothing of it.
 func TestSync_ACaseVariantRootSaysItStartsANewDataset(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a Windows root's case names no other directory (#1826)")
 	}
-	base := t.TempDir()
-	if !caseFolded(t, base) {
-		t.Skip("this volume compares names with case: Data and data are two directories")
+	for _, flags := range [][]string{nil, {"--quiet"}} {
+		t.Run(strings.Join(append([]string{"sync"}, flags...), " "), func(t *testing.T) {
+			base := t.TempDir()
+			if !caseFolded(t, base) {
+				t.Skip("this volume compares names with case: Data and data are two directories")
+			}
+			e := newUploadEmulator(t)
+			const prefix = "case-1973"
+			run := func(src string) (stdout, stderr string) {
+				t.Helper()
+				args := append([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion}, flags...)
+				stdout, stderr, err := syncStreams1973(t, args...)
+				require.NoError(t, err, stdout+stderr)
+				t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+				return stdout, stderr
+			}
+			recorded, given := filepath.Join(base, "Data"), filepath.Join(base, "data")
+			require.NoError(t, os.WriteFile(filepath.Join(recorded, "a.txt"), []byte("cargoship-test 1973 a\n"), 0o600))
+			run(recorded)
+			touchFile(t, recorded, "a.txt", "cargoship-test 1973 a, v2\n", time.Now().Add(-time.Hour))
+
+			stdout, stderr := run(given)
+			vs := deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 2)
+			assert.Contains(t, stderr, "⚠️  upload "+vs[0].UploadID+", the newest version of a dataset under s3://"+
+				e.bucket+"/"+prefix+", records its source root as "+recordedRoot(recorded)+", and this sync backs up "+
+				recordedRoot(given)+". On this machine the two are one directory")
+			assert.Contains(t, stderr, "So this sync uploads every file again as a new dataset of "+recordedRoot(given))
+			assert.Contains(t, stderr, "Give the source as "+recordedRoot(recorded)+" (the SOURCE_DIR")
+			assert.NotContains(t, stdout, "#1973", "the note is on stderr")
+			assert.NotEqual(t, vs[0].DatasetID, vs[1].DatasetID, "a new dataset of the same directory")
+
+			touchFile(t, recorded, "a.txt", "cargoship-test 1973 a, v3\n", time.Now().Add(-time.Hour))
+			stdout, stderr = run(given)
+			vs = deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 3)
+			assert.Equal(t, manifest.SyncTypeIncremental, vs[2].SyncType, "the next sync continues the new dataset")
+			assert.NotContains(t, stdout+stderr, "#1973")
+		})
 	}
-	e := newUploadEmulator(t)
-	const prefix = "case-1973"
-	recorded, given := filepath.Join(base, "Data"), filepath.Join(base, "data")
-	require.NoError(t, os.WriteFile(filepath.Join(recorded, "a.txt"), []byte("cargoship-test 1973 a\n"), 0o600))
-	out, err := runOut(t, NewSyncCmd(), recorded, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
-	require.NoError(t, err, out)
-	touchFile(t, recorded, "a.txt", "cargoship-test 1973 a, v2\n", time.Now().Add(-time.Hour))
-
-	out, err = runOut(t, NewSyncCmd(), given, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
-	require.NoError(t, err, out)
-	t.Log(out)
-	vs := deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 2)
-	assert.Contains(t, out, "⚠️  upload "+vs[0].UploadID+", the newest version of a dataset under s3://"+e.bucket+"/"+
-		prefix+", records its source root as "+recordedRoot(recorded)+", and this sync backs up "+recordedRoot(given)+
-		". On this machine the two are one directory")
-	assert.Contains(t, out, "So this sync uploads every file again as a new dataset of "+recordedRoot(given))
-	assert.Contains(t, out, "Give the source as "+recordedRoot(recorded)+" (the SOURCE_DIR")
-	assert.NotEqual(t, vs[0].DatasetID, vs[1].DatasetID, "a new dataset of the same directory")
-
-	touchFile(t, recorded, "a.txt", "cargoship-test 1973 a, v3\n", time.Now().Add(-time.Hour))
-	out, err = runOut(t, NewSyncCmd(), given, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
-	require.NoError(t, err, out)
-	t.Log(out)
-	vs = deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 3)
-	assert.Equal(t, manifest.SyncTypeIncremental, vs[2].SyncType, "the next sync continues the new dataset")
-	assert.NotContains(t, out, "#1973")
 }

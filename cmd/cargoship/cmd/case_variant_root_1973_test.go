@@ -87,6 +87,17 @@ func TestCaseVariantWarning_OneDirectoryOnACaseInsensitiveVolume(t *testing.T) {
 	otherWriter.writerID = "w2"
 	assert.Empty(t, caseVariantWarning(otherWriter, previousManifestResolution{source: deltaSourceNone,
 		newDataset: "its manifest cache has no entry for this watch path"}, nil), "another writer's entry")
+
+	// #2034 review L1: beside an older entry of dir/DATA, which sorts before
+	// dir/Data, the note names dir/Data's, the dataset written last.
+	older := cacheKeyFor(p)
+	older.SourcePath = filepath.Join(dir, "DATA")
+	require.NoError(t, p.manifestCache.Save(older, &manifest.Manifest{UploadID: "d0", DatasetID: "d0", VersionOrdinal: 1,
+		SourcePath: recordedRoot(older.SourcePath), CreatedAt: listed[0].CreatedAt.Add(-time.Hour)}, "0.52.0"))
+	w = caseVariantWarning(p, previousManifestResolution{source: deltaSourceNone,
+		newDataset: "its manifest cache has no entry for this watch path"}, nil)
+	assert.Contains(t, w, "holds an entry of the dataset of "+recorded+", under the same bucket")
+	assert.Contains(t, w, "Give the source as "+recordedRoot(recorded)+" (")
 }
 
 // TestCaseVariantHead_TheDatasetWrittenLast pins #1973's choice between two
