@@ -564,7 +564,7 @@ version instead.
 			// plaintext full version of such a dataset says prune still does.
 			if line := syncEncryptionNotice(previousManifest, replaced, encryptManifest,
 				len(changedFiles) == 0 && previousManifest != nil) +
-				keptEncryptionNotice(ctx, previousManifest, replaced, stored, encryptManifest); line != "" {
+				keptEncryptionNotice(ctx, previousManifest, replaced, stored, encryptManifest, "s3://"+bucket+"/"+prefix); line != "" {
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), line)
 			}
 

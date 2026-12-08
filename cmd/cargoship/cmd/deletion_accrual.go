@@ -201,6 +201,21 @@ func byUpload(objects map[string]listedObject, owners uploadOwners) map[uploadAt
 	return out
 }
 
+// balanceChunk is the chunk ID of key when it is one of u's objects named as
+// `balance --execute` names the chunks it writes,
+// shard-N/chunk-rebalance-M.tar[.zst] under u's root (pipeline's
+// executeRebalancing): M, which the budget store divides an upload's data
+// into cohorts by (#1473).
+func (u uploadAt) balanceChunk(key string) (int64, bool) {
+	for _, lp := range manifest.UploadsPrefixes(u.prefix) {
+		if id, name, ok := manifest.UploadIDFromKey(lp, key); ok && id == u.id {
+			_, m, ok := parseBalanceChunkName(name)
+			return int64(m), ok
+		}
+	}
+	return 0, false
+}
+
 // rootsOf is the roots of uploads (uploadRoots), each once.
 func rootsOf(uploads []uploadAt) []string {
 	var roots []string
@@ -248,11 +263,14 @@ func listObjectsUnder(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 // u's roots made just before the deletion and after it, and confirmed is
 // the keys S3 confirmed it deleted. ok is false when it deleted none of u's
 // objects, or none of its data while some is left: there is nothing to
-// record.
+// record. A deletion that isn't whole gives its balance chunks (Chunks), each
+// it deleted and each left in a class it deleted data in, so the budget
+// store closes each against its cohort (#1473).
 func accrualDeletionOf(bucket string, u uploadAt, reason cost.CloseReason, before, after map[string]listedObject, confirmed map[string]bool) (cost.AccrualDeletion, bool) {
 	d := cost.AccrualDeletion{UploadID: u.id, Location: cost.UploadLocation(bucket, u.prefix), Reason: reason}
 	deleted := false
 	classes := map[string]cost.DeletedClass{}
+	var chunks []cost.DeletedChunk
 	for k, o := range before {
 		under, data := u.owns(k)
 		if _, stored := after[k]; !under || !confirmed[k] || stored {
@@ -264,15 +282,22 @@ func accrualDeletionOf(bucket string, u uploadAt, reason cost.CloseReason, befor
 			c.DeletedBytes += o.size
 			c.DeletedObjects++
 			classes[o.class] = c
+			if id, ok := u.balanceChunk(k); ok {
+				chunks = append(chunks, cost.DeletedChunk{ListedChunk: cost.ListedChunk{ID: id, Class: o.class, Bytes: o.size}, Deleted: true})
+			}
 		}
 	}
 	left := map[string]cost.ListedClass{}
+	var kept []cost.DeletedChunk
 	for k, o := range after {
 		if _, data := u.owns(k); data {
 			l := left[o.class]
 			l.Bytes += o.size
 			l.Objects++
 			left[o.class] = l
+			if id, ok := u.balanceChunk(k); ok {
+				kept = append(kept, cost.DeletedChunk{ListedChunk: cost.ListedChunk{ID: id, Class: o.class, Bytes: o.size}})
+			}
 		}
 	}
 	switch {
@@ -288,8 +313,27 @@ func accrualDeletionOf(bucket string, u uploadAt, reason cost.CloseReason, befor
 		c.RemainingBytes, c.RemainingObjects = left[class].Bytes, left[class].Objects
 		classes[class] = c
 	}
-	d.Classes = classes
+	for _, c := range kept {
+		if _, ok := classes[c.Class]; ok {
+			chunks = append(chunks, c)
+		}
+	}
+	slices.SortFunc(chunks, func(a, b cost.DeletedChunk) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), strings.Compare(a.Class, b.Class), cmp.Compare(a.Bytes, b.Bytes), compareBool(a.Deleted, b.Deleted))
+	})
+	d.Classes, d.Chunks = classes, chunks
 	return d, true
+}
+
+// compareBool orders false before true.
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case !a:
+		return -1
+	}
+	return 1
 }
 
 // deletionRecord records in the budget store what a deletion of uploads in
@@ -409,6 +453,14 @@ func uploadsWithOpenEntries(l cost.AccrualLedger) map[string]bool {
 // they closed, and on errW which entries they left open that a reconcile must
 // judge, and which budgets their early deletion took over.
 func recordDeletionsWith(ctx context.Context, mgr *cost.Manager, w, errW io.Writer, ds []cost.AccrualDeletion) {
+	reps := recordEach(ctx, mgr, errW, ds)
+	printDeletions(w, errW, reps, "what was deleted", "the deleted uploads")
+	printOverruns(errW, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
+}
+
+// recordEach records each of ds in mgr's budget store, warning on errW of
+// each it couldn't, and returns what those it could did.
+func recordEach(ctx context.Context, mgr *cost.Manager, errW io.Writer, ds []cost.AccrualDeletion) []cost.DeletionReport {
 	var reps []cost.DeletionReport
 	for _, d := range ds {
 		rep, err := mgr.RecordDeletion(ctx, d)
@@ -418,8 +470,7 @@ func recordDeletionsWith(ctx context.Context, mgr *cost.Manager, w, errW io.Writ
 		}
 		reps = append(reps, rep)
 	}
-	printDeletions(w, errW, reps, "what was deleted", "the deleted uploads")
-	printOverruns(errW, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
+	return reps
 }
 
 // printDeletions says on w what reps closed, of what (what was deleted),

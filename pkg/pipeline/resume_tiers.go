@@ -20,10 +20,25 @@ import (
 // that the resume already makes for the budget (#1497). A file that changed, a
 // key the listing doesn't show, or a class the selector can't pick is grouped
 // by its access time.
-func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, mtime time.Time) (types.StorageClass, bool) {
+//
+// #1955 review round 2 (F1): under youngest-file too, for a file with no
+// record of its first run's access time (recorded false). A resume chunks the
+// whole source again, so once the source changed (a file removed, changed or
+// new in a stored chunk's range), the other files of that stored chunk are
+// uploaded again. #1851 drops a stored file's record, so each was tiered by
+// its access time now, which the interrupted run's read can have refreshed,
+// and went to STANDARD. It takes its stored chunk's class instead, as the
+// warmest of its chunk's files' (selectStorageClass). Under youngest-file a
+// chunk is in its warmest file's class, so that class is never colder than
+// the file's own was. A file with a record is tiered by it, its own tier.
+func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, mtime time.Time,
+	recorded bool) (types.StorageClass, bool) {
 	sel := s.config.TierSelector
 	p := s.pipeline
-	if p == nil || p.resumeIdx == nil || sel == nil || !sel.Enabled || s.config.TierChunkingStrategy != "tier-aware" {
+	if p == nil || p.resumeIdx == nil || sel == nil || !sel.Enabled {
+		return "", false
+	}
+	if s.config.TierChunkingStrategy != "tier-aware" && recorded {
 		return "", false
 	}
 	// Part 0: the whole file, or a split file's first part.

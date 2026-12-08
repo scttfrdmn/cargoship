@@ -1276,7 +1276,8 @@ func sortedShardIDs(byShard map[int][]extractedFile) []int {
 // DeleteObsoleteChunks deletes the chunk objects a rebalance left unreferenced
 // (RebalanceResult.ObsoleteChunkKeys). Call it only after the updated manifest has
 // been stored (#903). It returns how many were deleted and the failures, which
-// leave an unreferenced object behind but lose no data.
+// leave an unreferenced object behind but lose no data. Each failure is a
+// *ChunkDeleteError, which names its key.
 func DeleteObsoleteChunks(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []error) {
 	var deleted int
 	var errs []error
@@ -1285,13 +1286,28 @@ func DeleteObsoleteChunks(ctx context.Context, s3Client *s3.Client, bucket strin
 			Bucket: aws.String(bucket),
 			Key:    aws.String(key),
 		}); err != nil {
-			errs = append(errs, fmt.Errorf("delete obsolete chunk %s: %w", key, err))
+			errs = append(errs, &ChunkDeleteError{Key: key, Err: err})
 			continue
 		}
 		deleted++
 	}
 	return deleted, errs
 }
+
+// ChunkDeleteError is DeleteObsoleteChunks failing to delete the chunk at
+// Key, so a caller can tell which keys S3 confirmed deleted (#1473).
+type ChunkDeleteError struct {
+	Key string
+	Err error
+}
+
+// Error names the chunk and why its delete failed.
+func (e *ChunkDeleteError) Error() string {
+	return fmt.Sprintf("delete obsolete chunk %s: %v", e.Key, e.Err)
+}
+
+// Unwrap is the delete's error.
+func (e *ChunkDeleteError) Unwrap() error { return e.Err }
 
 // newChunkCleanupTimeout bounds the work of a rebalance that is settling a
 // failure (SettleContext): reading its manifest back and deleting its new

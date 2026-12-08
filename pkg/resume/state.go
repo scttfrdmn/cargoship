@@ -63,8 +63,9 @@ func SaveState(state *UploadState) error {
 	// Update last save time
 	state.LastSave = time.Now()
 
-	// Marshal state to JSON
-	data, err := json.MarshalIndent(state, "", "  ")
+	// Marshal state to JSON. #1851: compact, as a run saves it every 30 s and
+	// the access records of a large source take a line each indented.
+	data, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("failed to marshal state to JSON: %w", err)
 	}

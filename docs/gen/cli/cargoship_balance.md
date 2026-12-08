@@ -22,6 +22,17 @@ duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
 days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
+With a budget store, --execute records what it did once the updated manifest
+is stored. The new chunks open an accrual entry of their own, named by their
+chunk IDs, at the current price, with a fresh minimum storage duration and
+the balance's requests. What S3 confirms deleted of the chunks it vacated
+closes the entry each was in, booking any early deletion: the upload's own,
+an earlier balance's, or the entry of a pruned version whose chunk a
+compacted manifest names. It warns when that takes or keeps a cost budget
+over its limit, and never refuses. A balance whose manifest isn't stored
+records nothing, and budget reconcile counts any new chunks it kept in the
+upload's own entry, reported as unattributed.
+
 When --execute fails before the updated manifest is stored, it deletes the
 new chunks it wrote, and the previous manifest stays as it was. So does an
 interrupt while it writes chunks. Each run's new chunks have keys of their own,
@@ -36,7 +47,9 @@ read (an S3 conditional write), so of two overlapping runs on one upload only
 the first to store its manifest succeeds. The other finds the manifest
 changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
 manifest as the first run stored it, and exits 1, saying another balance
-changed the manifest and to run balance again.
+changed the manifest and to run balance again. When the store gave no ETag for
+the manifest, there is nothing to condition the write on: it is a plain one, and
+balance warns that it can't check for another run.
 
 Examples:
   # Analyze shard balance only (read-only)
