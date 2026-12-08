@@ -196,8 +196,14 @@ It leaves an entry as it is, and says why, when it can't tell:
                  entries are closed then, or where a later snapshot saw them.
                  If the old copy was deleted well after TIME, its cost from
                  then to its deletion, past the last snapshot that saw it,
-                 isn't booked.
-  unlisted       with a project: none of the upload is where its entry is
+                 isn't booked. A run that doesn't list where it is now closes
+                 its entries as gone; data elsewhere as old as what they
+                 stood for, where all of the upload's entries under a
+                 location are closed, is then reported replica too, not
+                 adopted or opened in another class, until --moved-at dates
+                 it, at or after their close, to which their storage is
+                 booked. Give that location with --location until then.
+  unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
                  where it may have been moved: it stays open, and the reason
@@ -210,7 +216,9 @@ It leaves an entry as it is, and says why, when it can't tell:
                  is no one project's, is reported mixed_projects, naming them,
                  and isn't adopted; an entry there none, or less, of whose
                  data is in its class now stays open while that data may be
-                 its own, and the reason names the runs that tell.
+                 its own. No run books such data, and no command closes an
+                 accrual entry, so the entry stays open for as long as that
+                 data is listed there so.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location

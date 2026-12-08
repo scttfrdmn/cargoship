@@ -409,19 +409,30 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 		require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep))
 		assert.Contains(t, rep.Skipped[0].Reason, `entries of "p", "q" may each stand for its data there in "GLACIER"`)
 
-		out, rep = planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, entries...)
-		assert.Empty(t, rep.Changes, "pm isn't closed, and nothing is opened in p")
-		assert.Empty(t, entryByID(t, out, "pm").Closes)
-		require.Equal(t, []ReconcileCode{ReconcileMixedProjects}, skipCodes(rep))
-		assert.Equal(t, `none of its upload's data here is in "STANDARD" now, and its upload's data here in "GLACIER", which none of its `+
-			`entries here is in, may be what entries of "p", "q" stand for, so whether its data is in another class now can't be told: `+
-			`it stays open, counted at its recorded rate, which errs high, until each of those projects books what is its own by its class `+
-			`(budget reconcile "q" --adopt), and a run of project "p" then reconciles it`, rep.Skipped[0].Reason,
-			"the reason names the way out (#1979 review, round 3, nit)")
-		require.Len(t, rep.Untracked, 1)
-		assert.Equal(t, ReconcileMixedProjects, rep.Untracked[0].Code)
-		assert.Equal(t, dataIn("GLACIER", 2*gib, 2), undated(rep.Untracked[0].Data))
-		assert.Contains(t, rep.Untracked[0].Reason, `entries of "p", "q" may each stand for its data here in "GLACIER"`)
+		// pm may stand for any class there, so the GLACIER is no one
+		// project's: q's run above doesn't book it, nor does any run, and
+		// the reason says pm stays open while it is listed so, naming no
+		// run, since none books it (#1979 review, round 3, point 4). Round
+		// 3's first pass named q's run, which refuses it.
+		for _, run := range []ReconcileRequest{{Project: "p", Adopt: true}, {Project: "p"}, {}} {
+			run.Listings = listings
+			out, rep = planOf(t, run, entries...)
+			assert.Empty(t, rep.Changes, "pm isn't closed, and nothing is opened in p")
+			assert.Empty(t, entryByID(t, out, "pm").Closes)
+			s := skipOf(rep, "pm")
+			require.NotNil(t, s)
+			assert.Equal(t, ReconcileMixedProjects, s.Code)
+			assert.Equal(t, `none of its upload's data here is in "STANDARD" now, and its upload's data here in "GLACIER", which none of its `+
+				`entries here is in, may be what entries of "p", "q" stand for, so whether its data is in another class now can't be told, `+
+				`and no run books that data, which is no one project's by its class: it stays open, counted at its recorded rate, which `+
+				`errs high, for as long as that data is listed here so; no command closes an accrual entry`, s.Reason,
+				"the hold persists, and the reason names no way out")
+			assert.NotContains(t, s.Reason, "budget reconcile")
+			require.Len(t, rep.Untracked, 1)
+			assert.Equal(t, ReconcileMixedProjects, rep.Untracked[0].Code)
+			assert.Equal(t, dataIn("GLACIER", 2*gib, 2), undated(rep.Untracked[0].Data))
+			assert.Contains(t, rep.Untracked[0].Reason, `entries of "p", "q" may each stand for its data here in "GLACIER"`)
+		}
 	})
 }
 

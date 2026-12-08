@@ -918,7 +918,8 @@ with its code and the reason:
   later one: its entries stay open, counted at their recorded rates, and the
   data there isn't adopted, but reported `replica`, until a run with
   `--moved-at` dates the move
-  ([replication](#a-move-made-with-s3-replication)).
+  ([replication](#a-move-made-with-s3-replication)). Data that may be such
+  a copy of what entries already closed stood for is reported `replica` too.
 - `unlisted`: in a run with a project, none of the upload is stored where
   the entry is recorded, or its bucket is gone, but S3 denied listing a
   location where only other projects' entries are recorded. The upload may
@@ -1135,9 +1136,19 @@ class there now isn't closed, or corrected, while data there in a class
 none of the entries there is in is another project's, or no one's: its data
 may be there, in another class, and closing it would leave its share to the
 other project, or to no one. It stays open as `mixed_projects`, counted at
-its recorded rate, which errs high, until each project named books what is
-its own by its class (`budget reconcile "Q" --adopt`), and a run of the
-entry's project then reconciles it.
+its recorded rate, which errs high. Such an entry may stand for data in any
+class there, so that data is no one project's by its class, and no run books
+it: no project's move is booked there, and the entry stays open for as long
+as that data is listed there so. No command closes an accrual entry today,
+so nothing else ends it.
+
+Say project P's entry is recorded where the upload is now, in STANDARD, and
+a lifecycle rule moved its data there into GLACIER; and project Q's entry,
+GLACIER where the upload was, was moved there too. All of the upload there
+is GLACIER: P's entry may stand for some of it, and Q's for the rest. P's
+run holds P's entry open (`mixed_projects`), Q's run books no move of Q's
+(`moved`), and both entries stay open at their recorded rates on every run
+while that GLACIER data is listed there.
 
 Otherwise no part of the move is booked: the entries stay `moved`, and the
 reason says why. That happens when:
@@ -1196,13 +1207,10 @@ the entries stay open, `replica`, counted at their recorded rates where they
 are recorded, and the data where the upload is now is reported `replica`,
 not adopted. No later run books it another way: its entries aren't closed as
 `gone`, corrected or re-priced while that data is listed, nor is the data
-there opened from its LastModified. A run that doesn't list where the
-upload is now can't see it there, and closes them as `gone`, as it closes
-any entry whose upload it doesn't find: give that location with
-`--location` on each run until the move is dated. So until you date the
-move, the ledger counts the upload at its old location's rate, not its new
-one's, and books no early deletion of the old copy, nor the new copy's
-minimum. `--moved-at UPLOAD=TIME`, with `--adopt` and a project, books it:
+there opened from its LastModified. So until you date the move, the ledger
+counts the upload at its old location's rate, not its new one's, and books
+no early deletion of the old copy, nor the new copy's minimum.
+`--moved-at UPLOAD=TIME`, with `--adopt` and a project, books it:
 
 ```bash
 cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31T09:00:00Z --apply
@@ -1223,6 +1231,37 @@ for another reason, or when TIME is before the latest of the entries the
 move closes was recorded, or after the snapshot. Uploads it doesn't name
 that were moved with replication book nothing, and other moves are booked
 from their listings, on the same run.
+
+**A run that doesn't list where the upload is now** can't see it there, and
+closes its entries as `gone`, at its snapshot, as it closes any entry whose
+upload it doesn't find. A later run that lists that location again doesn't
+book the copy as new, which would book the move another way. Where all of
+the upload's entries under a location are closed, data elsewhere, in a class
+none of the open entries there is in, whose earliest LastModified is no
+later than the latest the ledger knows their data was written, is taken for
+a copy of what they stood for, made with replication. It isn't adopted, nor
+opened in a class beside an entry there (`class_opened`), on any run. It is
+reported `replica`, and the reason names when those entries were closed.
+
+`--moved-at UPLOAD=TIME` then opens it from TIME, which must be at or after
+that close, since their storage is booked to there. So the old copy is
+counted to its close and the new one from TIME, and never both at once. From
+when the copy was really made to the close, the ledger counts the old
+copy's rate, not the new one's. If those entries are another project's, the
+reason names that project's run. If they are in more than one project,
+whose the copy is can't be told, so no run books it while it is listed.
+
+Two cases are reconciled as before:
+- **A class change.** Where an entry there has less of its data in its
+  class now, a lifecycle rule, which keeps LastModified too, may have moved
+  that data into another class. So that data is booked as a class change.
+- **The upload is still where it was recorded.** Data where some of the
+  upload's entries are still open is an extra copy, not a move. It is
+  adopted, from the snapshot, as untracked data is. So is data under the
+  location where the closed entries were recorded.
+
+Give the location where the upload is now with `--location` on each run
+until the move is dated, so its entries aren't closed as `gone` meanwhile.
 
 #### Reconcile permissions
 
