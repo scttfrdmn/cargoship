@@ -105,6 +105,12 @@ jobs:
       - name: Check the verification report script
         run: bash scripts/ci/test-verification-report.sh
 
+      # The pre-commit hook's quality report linted twice and counted the
+      # issues with `grep -c ':' || echo 0`, so a lint that timed out under
+      # load broke its score arithmetic (#1947). Check it against stub linters.
+      - name: Check the quality report script
+        run: bash scripts/ci/test-quality-report.sh
+
   e2e-quickstart:
     name: Quick Start E2E (emulator)
     runs-on: ubuntu-latest

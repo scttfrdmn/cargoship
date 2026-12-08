@@ -117,6 +117,11 @@ type StagingBufferManager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// stopped refuses new requests once the manager ends (#1742). It is set
+	// under mu, which StageChunk holds as it queues. stopOnce ends it once.
+	stopped  bool
+	stopOnce sync.Once
 }
 
 // StagedChunk represents a chunk that has been pre-processed and staged.

@@ -1,7 +1,60 @@
 #!/bin/bash
 # CargoShip Quality Report Script
 # Modern alternative to goreportcard-cli using up-to-date tools
+#
+# Environment:
+#   QUALITY_THRESHOLD     the lowest passing score, in percent (default 70)
+#   QUALITY_LINT_ISSUES   golangci-lint's issue count from a run already made,
+#                         as the pre-commit hook's, so the report doesn't lint
+#                         again (#1947)
+#   QUALITY_LINT_TIMEOUT  the timeout of the report's own lint run (default
+#                         none, as the hook's lint has none)
+#
+# Exit codes: 0 = the score meets QUALITY_THRESHOLD; 1 = it is below it;
+# 2 = no score: a step failed, as it says on stderr.
 set -euo pipefail
+
+# scored is set once the score is made, so only the threshold's exit is
+# 1; failed_by_name once fail_report has said why there is none.
+scored=0
+failed_by_name=0
+
+# fail_report MESSAGE [FILE]: ends the report, exit 2, with MESSAGE and the
+# failed tool's own words in FILE (#1947). A tool that couldn't run isn't a
+# score: it ended the report silently, or broke its arithmetic.
+fail_report() {
+    echo -e "${RED:-}quality-report.sh: $1${NC:-}" >&2
+    if [ -n "${2:-}" ]; then
+        cat "$2" >&2
+    fi
+    failed_by_name=1
+    exit 2
+}
+
+# on_exit removes the report's temporary files, and the JSON report of a
+# run with no score. #1947 review round 3: a step that failed inside a
+# function (add_metric's write, the score's sum, display_metric's printf)
+# ended the report by set -e with its own status, often 1, which the hook
+# reads as a score below the threshold; the ERR trap below doesn't reach a
+# function without errtrace, and set -E would reach into $(...) too. Any
+# exit before the score but fail_report's is now 2, and says so.
+on_exit() {
+    local rc=$? f
+    for f in "${go_files_list:-}" "${gofmt_errors:-}" "${lint_errors:-}"; do
+        if [ -n "$f" ]; then rm -f "$f"; fi
+    done
+    if [ "$rc" = 0 ] || [ "$scored" = 1 ]; then
+        return
+    fi
+    if [ -n "${REPORT_FILE:-}" ]; then rm -f "$REPORT_FILE"; fi
+    if [ "$failed_by_name" != 1 ]; then
+        echo -e "${RED:-}quality-report.sh: a step failed (exit $rc), so the report has no score${NC:-}" >&2
+    fi
+    exit 2
+}
+trap on_exit EXIT
+# A command of the report's own that fails ends it by its line.
+trap 'fail_report "line $LINENO failed (exit $?), so the report has no score"' ERR
 
 # Colors for output
 RED='\033[0;31m'
@@ -16,6 +69,15 @@ TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
 REPORT_FILE="$REPORT_DIR/quality-report-$TIMESTAMP.json"
 TOTAL_SCORE=0
 MAX_SCORE=100
+
+# #1947: a lint count given by the caller must be one.
+if [ -n "${QUALITY_LINT_ISSUES+set}" ]; then
+    case "$QUALITY_LINT_ISSUES" in
+    '' | *[!0-9]*)
+        fail_report "QUALITY_LINT_ISSUES is '$QUALITY_LINT_ISSUES', not a count of golangci-lint issues"
+        ;;
+    esac
+fi
 
 # Create reports directory
 mkdir -p "$REPORT_DIR"
@@ -60,7 +122,9 @@ display_metric() {
     local max_score="$3"
     local details="$4"
     
-    local percentage=$(echo "scale=1; $score * 100 / $max_score" | bc -l)
+    # Declared apart (round 3), so a bc that fails isn't hidden by local.
+    local percentage
+    percentage=$(echo "scale=1; $score * 100 / $max_score" | bc -l)
     local color=$RED
     
     if (( $(echo "$percentage >= 90" | bc -l) )); then
@@ -74,37 +138,100 @@ display_metric() {
 }
 
 # 1. Go Format Check (20 points)
+# #1947: a file gofmt can't parse fails the report by name. Under pipefail
+# it ended the report with gofmt's own line and no word from the report.
+# Round 3: the files git tracks (and the working tree still has), not
+# find's: in the main checkout find walked .claude/worktrees, so another
+# checkout's half-edited file failed the hook, and its unformatted files
+# counted. gofmt runs on them directly, so its own exit status is the one
+# reported (xargs gave its own: 1 on BSD, 123 on GNU).
 echo -e "${BLUE}📝 Checking code formatting...${NC}"
-gofmt_issues=$(find . -name "*.go" -not -path "./vendor/*" -not -path "./pkg/mod/*" | xargs gofmt -l | wc -l)
+go_files_list=$(mktemp)
+if ! git ls-files -z -- '*.go' ':!:vendor/*' >"$go_files_list"; then
+    fail_report "git ls-files failed, so the report has no format count: run it in a git checkout"
+fi
+go_files=()
+while IFS= read -r -d '' go_file; do
+    if [ -e "$go_file" ]; then go_files+=("$go_file"); fi
+done <"$go_files_list"
+gofmt_errors=$(mktemp)
+gofmt_out=""
+gofmt_rc=0
+if [ "${#go_files[@]}" -gt 0 ]; then
+    gofmt_out=$(gofmt -l "${go_files[@]}" 2>"$gofmt_errors") || gofmt_rc=$?
+fi
+if [ "$gofmt_rc" != 0 ]; then
+    fail_report "gofmt failed (exit $gofmt_rc), so the report has no format count. It can't parse:" "$gofmt_errors"
+fi
+gofmt_issues=$(grep -c . <<<"$gofmt_out" || true)
 gofmt_score=$(echo "20 - $gofmt_issues" | bc)
-if [ $gofmt_score -lt 0 ]; then gofmt_score=0; fi
+if [ "$gofmt_score" -lt 0 ]; then gofmt_score=0; fi
 add_metric "gofmt" "$gofmt_score" "$gofmt_issues unformatted files" 20
 display_metric "Go Format" "$gofmt_score" 20 "($gofmt_issues issues)"
 
 # 2. Go Vet Check (20 points)
+# #1947: one run, its issues counted from its own output. It ran again to
+# count them, and `grep -c ":" || echo 0`, under pipefail, printed a second
+# number whenever vet failed, which broke the score arithmetic.
 echo -e "${BLUE}🔍 Running go vet...${NC}"
-if go vet ./... 2>/dev/null; then
+govet_out=$(go vet ./... 2>&1) && govet_rc=0 || govet_rc=$?
+if [ "$govet_rc" = 0 ]; then
     govet_score=20
     govet_issues=0
 else
-    govet_issues=$(go vet ./... 2>&1 | grep -c ":" || echo 0)
+    # Its issue lines only (round 3): not `go: downloading ...` or a
+    # package header. A failed vet is never 0 issues, though it printed no
+    # line with one.
+    govet_issues=$(grep -cE '^(vet: )?[^[:space:]]+:[0-9]+(:[0-9]+)?: ' <<<"$govet_out" || true)
+    if [ "$govet_issues" -lt 1 ]; then govet_issues=1; fi
     govet_score=$(echo "20 - $govet_issues" | bc)
-    if [ $govet_score -lt 0 ]; then govet_score=0; fi
+    if [ "$govet_score" -lt 0 ]; then govet_score=0; fi
 fi
 add_metric "go_vet" "$govet_score" "$govet_issues issues found" 20
 display_metric "Go Vet" "$govet_score" 20 "($govet_issues issues)"
 
 # 3. Golangci-lint Check (25 points)
+# #1947: it linted a second time to count the issues, and the count,
+# `grep -c ":" || echo 0` under pipefail, printed two numbers whenever the
+# lint failed: the score arithmetic broke, and a lint that timed out (at the
+# 2m it ran with) was scored by the lines of its error. Now:
+# - The pre-commit hook gives its own lint's count (QUALITY_LINT_ISSUES), as
+#   it stops on any issue first, so the report doesn't lint again.
+# - Run on its own, the report lints once, with no timeout unless
+#   QUALITY_LINT_TIMEOUT sets one, and counts the report's issue lines
+#   (path:line[:col]: ...), not its source, caret or stats lines.
+# - A timeout (exit 4), or any failure to lint, fails the report by name.
 echo -e "${BLUE}🔧 Running golangci-lint...${NC}"
-if command -v golangci-lint >/dev/null 2>&1; then
-    if golangci-lint run --timeout=2m ./... 2>/dev/null; then
-        lint_score=25
+if [ -n "${QUALITY_LINT_ISSUES:-}" ]; then
+    lint_issues=$QUALITY_LINT_ISSUES
+    echo "Using the supplied golangci-lint count, QUALITY_LINT_ISSUES=$lint_issues, not linting again"
+    lint_score=$(echo "25 - $lint_issues / 2" | bc)
+    if [ "$lint_score" -lt 0 ]; then lint_score=0; fi
+elif command -v golangci-lint >/dev/null 2>&1; then
+    lint_args=(run)
+    if [ -n "${QUALITY_LINT_TIMEOUT:-}" ]; then lint_args+=("--timeout=$QUALITY_LINT_TIMEOUT"); fi
+    lint_args+=(./...)
+    lint_errors=$(mktemp)
+    lint_rc=0
+    lint_out=$(golangci-lint "${lint_args[@]}" 2>"$lint_errors") || lint_rc=$?
+    case "$lint_rc" in
+    0)
         lint_issues=0
-    else
-        lint_issues=$(golangci-lint run --timeout=2m ./... 2>&1 | grep -c ":" || echo 0)
-        lint_score=$(echo "25 - $lint_issues / 2" | bc)
-        if [ $lint_score -lt 0 ]; then lint_score=0; fi
-    fi
+        ;;
+    1)
+        # Exit 1 is golangci-lint's "issues found", so never a count of 0.
+        lint_issues=$(grep -cE '^[^[:space:]]+:[0-9]+(:[0-9]+)?: ' <<<"$lint_out" || true)
+        if [ "$lint_issues" -lt 1 ]; then lint_issues=1; fi
+        ;;
+    4)
+        fail_report "golangci-lint timed out${QUALITY_LINT_TIMEOUT:+ after $QUALITY_LINT_TIMEOUT} (exit 4), so the report has no lint count: retry when the machine is less loaded, or raise QUALITY_LINT_TIMEOUT" "$lint_errors"
+        ;;
+    *)
+        fail_report "golangci-lint failed (exit $lint_rc), so the report has no lint count:" "$lint_errors"
+        ;;
+    esac
+    lint_score=$(echo "25 - $lint_issues / 2" | bc)
+    if [ "$lint_score" -lt 0 ]; then lint_score=0; fi
 else
     echo "golangci-lint not found, skipping..."
     lint_score=0
@@ -200,7 +327,11 @@ fi
 
 # Set exit code based on grade (optional threshold)
 THRESHOLD=${QUALITY_THRESHOLD:-70}
-if (( $(echo "$percentage < $THRESHOLD" | bc -l) )); then
+# Round 3: the comparison is made outside the if, so a bc that fails ends the
+# report (2) rather than reading as a pass; from here an exit is the score's.
+below=$(echo "$percentage < $THRESHOLD" | bc -l)
+scored=1
+if [ "$below" = 1 ]; then
     echo -e "${RED}⚠️  Quality score below threshold ($THRESHOLD%)${NC}"
     exit 1
 fi

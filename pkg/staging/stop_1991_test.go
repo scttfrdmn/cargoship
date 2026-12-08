@@ -60,8 +60,9 @@ func TestStop_EndsTheStagersGoroutines(t *testing.T) {
 // TestShutdown_StillEndsAfterItsContextDoes pins that #1991's context hook
 // doesn't break the explicit Shutdown after the context ends: Shutdown still
 // returns. It found a worker that took the closed queue's nil request and
-// panicked, as Shutdown cancels and closes the queue at once; run it with
-// -count to see that.
+// panicked, as Shutdown cancelled and closed the queue at once. #1742:
+// Shutdown no longer closes the queue, so no worker can take a nil request,
+// and the check for one is gone.
 func TestShutdown_StillEndsAfterItsContextDoes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sbm := NewStagingBufferManager(DefaultStagingConfig())
