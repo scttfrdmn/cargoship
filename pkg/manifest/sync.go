@@ -91,31 +91,56 @@ type SyncOptions struct {
 // "/srv/./data" recorded it with "/srv/data/a.txt". Neither matched, so the next
 // cycle's delta saw every file as new, and restore wrote each under its whole
 // path. A path that was under the root as recorded relates exactly as before.
+//
+// #1826: under an absolute or drive-relative Windows root (`C:\Data`,
+// "C:foo", `\\srv\share`), a path that is under neither is compared once
+// more, cleaned, with the root's case folded: `c:\data\x` is x. NTFS and SMB
+// compare names without case, and GetFullPathName keeps the case the user
+// typed, so a chain whose versions spell the root two ways holds the newer
+// spelling's root with the older one's paths once it is merged. A POSIX root
+// keeps its case. A reader that knows a version is a Windows writer's by its
+// files, as restore does (pathReading.folds), folds a relative root too.
 func RelativeToSource(sourcePath, entryPath string) string {
+	return relativeTo(sourcePath, entryPath, windowsSourcePath(sourcePath) || hasDrive(sourcePath))
+}
+
+// relativeTo is RelativeToSource, the root's case folded last when fold
+// says the root has no case (#1826).
+func relativeTo(sourcePath, entryPath string, fold bool) string {
 	if sourcePath == "" {
 		return entryPath
 	}
 	e := filepath.ToSlash(entryPath)
 	s := filepath.ToSlash(sourcePath)
 	// As recorded first, so a path that was under the root relates exactly as
-	// it did; then both cleaned.
-	if rel, ok := underSourceRoot(strings.TrimRight(s, "/"), e); ok {
+	// it did; then both cleaned; then, for a root without case, cleaned and
+	// folded.
+	if rel, ok := underSourceRoot(strings.TrimRight(s, "/"), e, false); ok {
 		return rel
 	}
-	if rel, ok := underSourceRoot(strings.TrimRight(path.Clean(s), "/"), path.Clean(e)); ok {
+	r, c := strings.TrimRight(path.Clean(s), "/"), path.Clean(e)
+	if rel, ok := underSourceRoot(r, c, false); ok {
+		return rel
+	}
+	if !fold {
+		return entryPath
+	}
+	if rel, ok := underSourceRoot(r, c, true); ok {
 		return rel
 	}
 	return entryPath
 }
 
 // underSourceRoot returns e relative to r, both in slash form, when e is r or
-// under it at a segment boundary. e that is r is its base name.
-func underSourceRoot(r, e string) (string, bool) {
-	if e == r {
+// under it at a segment boundary, r compared without case when fold says so.
+// e that is r is its base name.
+func underSourceRoot(r, e string, fold bool) (string, bool) {
+	same := func(a, b string) bool { return a == b || fold && sameButCase(a, b) }
+	if same(e, r) {
 		return path.Base(e), true
 	}
-	if strings.HasPrefix(e, r+"/") {
-		return strings.TrimPrefix(e, r+"/"), true
+	if n := len(r); len(e) > n && e[n] == '/' && same(e[:n], r) {
+		return e[n+1:], true
 	}
 	return "", false
 }

@@ -24,6 +24,9 @@ func TestChunkStorageClass(t *testing.T) {
 	file := func(atime string) chunking.File {
 		return chunking.File{Metadata: map[string]string{"atime": atime}}
 	}
+	stored := func(atime string, class types.StorageClass) chunking.File {
+		return chunking.File{Metadata: map[string]string{"atime": atime, chunking.StoredTierKey: string(class)}}
+	}
 	tests := []struct {
 		name  string
 		cfg   *S3UploaderConfig
@@ -42,6 +45,19 @@ func TestChunkStorageClass(t *testing.T) {
 			chunking.Chunk{Files: []chunking.File{file(old)}}, types.StorageClassGlacierIr},
 		{"empty chunk uses the configured class", &S3UploaderConfig{StorageClass: types.StorageClassStandardIa, TierSelector: selector},
 			chunking.Chunk{}, types.StorageClassStandardIa},
+		// #1955 review round 2 (F1): a file a resume uploads again counts in
+		// the class it was stored in, not by its access time now.
+		{"a stored file keeps its stored class", &S3UploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector},
+			chunking.Chunk{Files: []chunking.File{stored(recent, types.StorageClassDeepArchive), file(old)}}, types.StorageClassDeepArchive},
+		{"every file stored: the warmest stored class", &S3UploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector},
+			chunking.Chunk{Files: []chunking.File{stored(recent, types.StorageClassDeepArchive), stored(recent, types.StorageClassGlacier)}},
+			types.StorageClassGlacier},
+		{"a warmer stored class warms the chunk", &S3UploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector},
+			chunking.Chunk{Files: []chunking.File{stored(old, types.StorageClassStandardIa), file(old)}}, types.StorageClassStandardIa},
+		{"a hot unstored file keeps the chunk hot", &S3UploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector},
+			chunking.Chunk{Files: []chunking.File{stored(old, types.StorageClassDeepArchive), file(recent)}}, types.StorageClassStandard},
+		{"a class --auto-tier doesn't pick is its access time", &S3UploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector},
+			chunking.Chunk{Files: []chunking.File{stored(recent, types.StorageClassGlacierIr), file(old)}}, types.StorageClassStandard},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -75,6 +91,10 @@ func TestDirectFileStorageClass(t *testing.T) {
 		{"selector on a recent file", DirectUploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector}, "", file(recent), types.StorageClassStandard},
 		{"pre-assigned tier wins", DirectUploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector}, types.StorageClassGlacier, file(recent), types.StorageClassGlacier},
 		{"disabled selector", DirectUploaderConfig{StorageClass: types.StorageClassGlacierIr, TierSelector: &StorageTierSelector{}}, "", file(old), types.StorageClassGlacierIr},
+		// #1955 review round 2 (F1).
+		{"a stored file in its stored class", DirectUploaderConfig{StorageClass: types.StorageClassStandard, TierSelector: selector}, "",
+			chunking.File{Metadata: map[string]string{"atime": recent, chunking.StoredTierKey: string(types.StorageClassGlacier)}},
+			types.StorageClassGlacier},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

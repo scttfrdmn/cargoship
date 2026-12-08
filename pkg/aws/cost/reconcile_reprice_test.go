@@ -281,3 +281,38 @@ func TestReconcile_DoesntRepriceOnTheMonitoringFeeAlone(t *testing.T) {
 	assert.InDelta(t, 2*e.Rate.MonitoringNet, got.Repricings[0].Rate.MonitoringNet, 1e-15, "the fee in force, with the storage")
 	assert.Equal(t, "the AWS Price List prices it otherwise; it accrues at it from the snapshot on", rep.Changes[0].Detail)
 }
+
+// TestReconcile_RepricesACohortKeepingItsRange: a balance's cohort entry
+// whose data didn't change is re-priced as the upload's own entry is, by a
+// re-pricing of the entry, so its range is kept: the next reconcile still
+// divides the listing by cohort (no shared_class), and at that price finds
+// nothing to change. Its minimum still counts from the balance.
+func TestReconcile_RepricesACohortKeepingItsRange(t *testing.T) {
+	primary, w := primaryOf()
+	at := recordedAt.AddDate(0, 0, 10)
+	l, w := balanced(t, AccrualLedger{Entries: []AccrualEntry{primary}}, w,
+		balanceRun{at: at, from: 500, sizes: []int64{600, 400}, vacate: []string{"shard-0/chunk-1.tar.zst"}})
+	r := ChunkRange{From: 500, To: 501}
+	cohort := cohortOfRange(t, l, r)
+	req := ReconcileRequest{Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}
+
+	out, rep := planPriced(t, l, req, repricer(1.5))
+	require.Equal(t, []ReconcileCode{ReconcileRepriced, ReconcileRepriced}, codesOf(rep), "the upload's own entry, and the cohort")
+	assert.Empty(t, rep.Skipped)
+	assert.Empty(t, rep.NotRepriced)
+	assert.Len(t, out.Entries, len(l.Entries), "nothing opened or closed")
+	got := entryByID(t, out, cohort.ID)
+	require.NotNil(t, got.Chunks)
+	assert.Equal(t, r, *got.Chunks, "its range is kept")
+	require.Len(t, got.Repricings, 1)
+	assert.Equal(t, reconcileAt, got.Repricings[0].At)
+	assert.Empty(t, got.Closes)
+	assert.Equal(t, cohort.Start, got.Start, "its minimum counts from the balance")
+	assert.Equal(t, cohort.minimumEnd(), got.minimumEnd())
+
+	req.At = reconcileAt.Add(24 * time.Hour)
+	_, rep = planPriced(t, out, req, repricer(1.5))
+	assert.Empty(t, rep.Changes, "at that price, nothing")
+	assert.Empty(t, rep.Skipped, "no shared_class")
+	assert.Equal(t, 2, rep.Unchanged)
+}

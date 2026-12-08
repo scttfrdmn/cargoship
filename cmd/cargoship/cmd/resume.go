@@ -75,6 +75,9 @@ Each state file contains upload progress, configuration, and file hashes.
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
+			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
+				return err
+			}
 
 			// #1459: security.require_encryption, which upload and sync enforce
 			// (#989), was ignored here, so an upload started without a key was
@@ -87,8 +90,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// upload, against the upload's own project. resume had none.
 			ctx := context.Background()
 			projectID := ""
+			var tags map[string]string // its --tag values, which its record carries
 			if state.Settings != nil {
-				projectID = state.Settings.ProjectID
+				projectID, tags = state.Settings.ProjectID, state.Settings.Tags
 			}
 			var costMgr *cost.Manager
 			if !ignoreBudget {
@@ -158,8 +162,14 @@ Each state file contains upload progress, configuration, and file hashes.
 				// #1786 review round 2: resumeGuards' first check found the
 				// upload completed (refuseCompletedResume), so there is nothing
 				// to resume. Round 4: its finding, since #1795 composed the
-				// checks there.
-				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
+				// checks there. #1934: and the upload is recorded, when
+				// nothing recorded it, as the resume records it below.
+				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
+					store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
+					recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
+						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
+						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
+							location: cost.UploadLocation(state.Bucket, state.Prefix)})
 					return nil
 				}
 				return err
@@ -211,10 +221,6 @@ Each state file contains upload progress, configuration, and file hashes.
 			// records it (#1497): the state restores --auto-tier, and result counts
 			// the chunks the interrupted runs stored too. And with its --tag values.
 			bytes := resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes))
-			var tags map[string]string
-			if state.Settings != nil {
-				tags = state.Settings.Tags
-			}
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
@@ -1262,6 +1268,33 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	// #1825: the access times the first run tiered its files by.
 	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
+}
+
+// keepResumedState saves st, the state of the upload a resume has just
+// loaded, so its last save is the resume's start (#1924 review round 3). A
+// ghostship agent leaves alone a failed cycle's state saved within
+// retireQuietPeriod. A resume saves its state next only at its pipeline's
+// first stored chunk or 30-second tick, after its checks, its budget gate and
+// the download of its partial manifest, so an agent cycle that completed in
+// between removed the state, and its parent snapshot, under the resume. A
+// save that fails is a warning on w, as the pipeline's are.
+//
+// #1924 review round 4 (L2): a state that is gone by now is refused, not
+// saved back. `upload`'s "Resume?" prompt is open before this, and an agent
+// that retired the state meanwhile removed its snapshot with it, so a yes
+// saved the state back without its snapshot.
+func keepResumedState(w io.Writer, st *resume.UploadState) error {
+	if !resume.StateExists(st.UploadID) {
+		return fmt.Errorf("the local resume state of upload %s was removed after this run read it, as a ghostship agent "+
+			"removes a failed cycle's state, with the snapshot of the version it builds on, once a later cycle of its "+
+			"watch path completes (#1907). Resuming it would save the state again without that snapshot. Stop the "+
+			"agent, and start the upload again", st.UploadID)
+	}
+	if err := resume.SaveState(st); err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
+			st.UploadID, err)
+	}
+	return nil
 }
 
 func displayUploadInfo(state *resume.UploadState) {

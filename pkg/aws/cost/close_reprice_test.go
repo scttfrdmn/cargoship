@@ -78,3 +78,21 @@ func TestPlanReconcile_AGoneUploadDropsTheRepricingsAfterItsClose(t *testing.T) 
 	assert.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(rep))
 	requireClosedBeforeItsRepricings(t, out, e, at)
 }
+
+// TestPlanRebalance_AVacatedCloseDropsTheRepricingsAfterIt: a balance that
+// vacates all of the upload's own chunks closes its entry, as a deletion of
+// all of it does, and drops the re-pricings at or after the balance.
+func TestPlanRebalance_AVacatedCloseDropsTheRepricingsAfterIt(t *testing.T) {
+	primary, w := primaryOf()
+	at := recordedAt.AddDate(0, 0, 10)
+	for i, d := range []time.Duration{-time.Hour, 0, time.Minute} {
+		primary = repricedAt(primary, at.Add(d), scaledRate(primary.Rate, 1+0.1*float64(i+1), at.Add(d)))
+	}
+	require.NoError(t, primary.Validate())
+	r, _ := rebalanceOf(t, w, balanceRun{at: at, from: 500, sizes: []int64{2000}, vacate: []string{"shard-0/chunk-0.tar.zst", "shard-0/chunk-1.tar.zst"}})
+	out, rep := rebalance(t, AccrualLedger{Entries: []AccrualEntry{primary}}, r, at)
+	require.NotNil(t, rep.Vacated)
+	require.Len(t, rep.Vacated.Closed, 1)
+	assert.NotNil(t, rep.Opened, "the new chunks' entry")
+	requireClosedBeforeItsRepricings(t, out, primary, at)
+}

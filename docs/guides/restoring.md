@@ -173,7 +173,11 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   files would be written under their whole path. Since v0.52.0 restore refuses it
   (exit `1`), and restore, `list` and `verify` name each directory and the
   versions that record it. `--allow-mixed-roots` restores it anyway
-  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The same holds
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). A Windows
+  writer's root is compared without case, as NTFS and SMB compare names:
+  `C:\Data` and `c:\data` are one root, so a chain of both restores, each file
+  at its place under it, while the names under it keep their case
+  ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)). The same holds
   for:
   - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
     dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest
@@ -237,7 +241,15 @@ comes back `0600` and a `0755` script stays executable. A file archived as
 setgid and sticky bits are never restored. A file stored as its own object (the
 direct-upload layout) has its mode in the manifest since v0.47.0. One uploaded
 earlier has no recorded mode: it keeps the mode of the file it replaces under
-`--overwrite`, and is otherwise created `0644`. While a file is
+`--overwrite`, and is otherwise created `0644`. A file `balance --execute`
+moved before v0.52.0 comes back `0644`, because balance wrote it into its new
+chunk with that mode
+([#1954](https://github.com/scttfrdmn/cargoship/issues/1954)): set its mode
+again after the restore. Since v0.52.0 a file balance moves keeps the mode,
+owner and group its source chunk recorded, so one an earlier balance already
+moved keeps `0644`. [Recovery](/reference/recovery#files-a-balance-moved-restore-as-0644)
+says how to find those files, and where a versioned bucket still holds their
+original modes. While a file is
 being written it is a `0600` temporary file in the same directory, so it is
 never readable by others before its final mode is set.
 
