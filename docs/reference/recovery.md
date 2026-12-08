@@ -654,6 +654,12 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   `cargoship delete` of that version, or a `dataset prune` that compacted it, ran
   at the same time. The sync records nothing, deletes what it stored, and names
   that version. Run `sync` again: it builds on the dataset as it is then.
+- **"no ETag was reported for s3://…, the manifest of upload …"** (since
+  v0.52.0, [#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). The read
+  of the version the sync builds on came back without an `ETag` header, so a
+  rewrite of its manifest after the read can't be told, and the sync stored
+  nothing. S3 sends one with every read; a proxy or an S3-compatible store in
+  front of it that drops the header has to pass it on.
 - **A failed sync deletes what it stored** (since v0.51.0), so its role needs
   `s3:DeleteObject` on the prefix. When a delete is refused, the objects stay
   under `uploads/<upload-id>/`; remove them with
