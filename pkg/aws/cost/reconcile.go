@@ -4,7 +4,8 @@ package cost
 // an S3 listing of where its uploads are stored, so deletions, lifecycle
 // transitions and stored sizes that changed outside CargoShip show up in it.
 // It writes what it finds at T, the snapshot (the store's time before the
-// listing began), as closes and new entries, never as a rewrite of history:
+// listing began), as closes, re-pricings and new entries, never as a
+// rewrite of history:
 //   - an upload whose objects are all gone is closed whole at T. It left at
 //     some time before T, so closing at T counts its storage to T, erring
 //     high; before its class's minimum it makes no difference (§1.3). Not
@@ -24,14 +25,16 @@ package cost
 //     given by hand names, it is given that location, and reconciled with
 //     the upload's entries there, as one (#1926); matched to more than one,
 //     it is left open (ambiguous), and to one only by where its upload's
-//     other entries are recorded, open too (not_found).
+//     other entries are recorded, open too (not_found);
+//   - an entry whose data didn't change, priced otherwise at T by the AWS
+//     Price List or a price override, is re-priced from T on (#1883,
+//     accrual_reprice.go): one entry with a dated rate, not a close and a
+//     new entry, which would charge its minimum twice. The fallback table
+//     never re-prices one.
 //
 // The plan is a pure function of the ledger and the listings (planReconcile),
 // so a save re-plans on each fresh read of the store: a concurrent reconcile
 // or delete is seen, never counted twice.
-//
-// Re-pricing an entry whose data didn't change is #1883: closing and
-// reopening it before its minimum ends would charge the minimum twice.
 
 import (
 	"cmp"
@@ -158,6 +161,11 @@ const (
 	// ReconcileAdopted is an entry opened for data no open entry stood for
 	// (Adopt).
 	ReconcileAdopted ReconcileCode = "adopted"
+	// ReconcileRepriced is an entry whose data didn't change re-priced from
+	// the snapshot on (#1883): the AWS Price List, or a price override,
+	// prices it otherwise than the rate in force, or the contract pricing
+	// changed its net price. Its past keeps the rate it accrued at.
+	ReconcileRepriced ReconcileCode = "repriced"
 )
 
 // Why reconcile leaves an entry, or an upload, as it is.
@@ -212,6 +220,12 @@ const (
 	// ReconcileNoFinalManifest is untracked data with no final manifest (an
 	// upload still running, or interrupted), which Adopt doesn't open.
 	ReconcileNoFinalManifest ReconcileCode = "no_final_manifest"
+	// ReconcileFallbackPrice is an entry whose data didn't change, not
+	// re-priced (#1883) since only CargoShip's fallback table could price
+	// it at the snapshot: the AWS Price List gave no price for its region
+	// and class, and no price override applies. A dated table isn't a price
+	// change, so reconcile never re-prices to it.
+	ReconcileFallbackPrice ReconcileCode = "fallback_price"
 )
 
 // ReconcileChange is one change reconcile makes, or would make, to the
@@ -247,8 +261,14 @@ type ReconcileChange struct {
 	// SeenAt and the snapshot, where it is closed, which counts its storage
 	// to the snapshot.
 	SeenAt time.Time `json:"seen_at,omitzero"`
-	// Rate is what an entry opened is priced at.
+	// Rate is what an entry opened is priced at, or one re-priced is priced
+	// at from the snapshot on.
 	Rate *AccrualRate `json:"rate,omitempty"`
+	// FromRate is the rate a re-priced entry accrued at before the
+	// snapshot.
+	FromRate *AccrualRate `json:"from_rate,omitempty"`
+	// RepricingID is the re-pricing written (AccrualRepricing).
+	RepricingID string `json:"repricing_id,omitempty"`
 	// Detail says more, in words.
 	Detail string `json:"detail,omitempty"`
 }
@@ -313,6 +333,10 @@ type ReconcileReport struct {
 	Unchanged int `json:"unchanged"`
 	// Skipped is the entries left as they are, and why.
 	Skipped []ReconcileSkip `json:"skipped"`
+	// NotRepriced is the entries whose data didn't change that weren't
+	// re-priced, and why (ReconcileFallbackPrice). They are counted in
+	// Unchanged too.
+	NotRepriced []ReconcileSkip `json:"not_repriced"`
 	// Untracked is the data no open entry stands for, not adopted.
 	Untracked []ReconcileUntrackedData `json:"untracked"`
 	// Unattributed is the balance chunks of the uploads it judged that no
@@ -495,12 +519,16 @@ type reconcilePlan struct {
 	out    AccrualLedger
 	rep    ReconcileReport
 	open   func(*AccrualEntry)
-	keys   []string // each listing's canonical location
-	gone   map[string]bool
+	// reprice is the rate an entry whose data didn't change accrues at from
+	// the snapshot (accrualPricer.repricing), or why it can't be re-priced;
+	// nil re-prices nothing.
+	reprice func(*AccrualEntry, time.Time) (AccrualRate, string)
+	keys    []string // each listing's canonical location
+	gone    map[string]bool
 	// given is the listings of the locations given (--location).
 	given map[int]bool
 	// holders is, for each upload, the locations listed that hold any of
-	// its objects, sorted.
+	// its data (not its manifests alone), sorted.
 	holders map[string][]string
 	// sited is, for each upload, the locations an open entry of it is
 	// recorded under, listed or not.
@@ -534,16 +562,19 @@ type reconcilePlan struct {
 
 // planReconcile returns l with req's listings reconciled into it at req.At,
 // and the report of what changed. open prices an entry reconcile opens
-// (accrualPricer.reconciled). It changes nothing in l.
-func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntry)) (AccrualLedger, ReconcileReport, error) {
+// (accrualPricer.reconciled), and reprice an entry it re-prices
+// (accrualPricer.repricing; nil re-prices none). It changes nothing in l.
+func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntry),
+	reprice func(*AccrualEntry, time.Time) (AccrualRate, string)) (AccrualLedger, ReconcileReport, error) {
 	if err := req.validate(); err != nil {
 		return AccrualLedger{}, ReconcileReport{}, err
 	}
 	at := req.At.UTC()
 	p := &reconcilePlan{
-		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open,
+		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open, reprice: reprice,
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
-			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}, Unattributed: []ReconcileUnattributed{}},
+			Skipped: []ReconcileSkip{}, NotRepriced: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{},
+			Unattributed: []ReconcileUnattributed{}},
 		gone:         map[string]bool{},
 		holders:      map[string][]string{},
 		sited:        map[string][]string{},
@@ -919,6 +950,7 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 	bytes, objects, _ := e.openSize()
 	c := AccrualClose{ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Whole: true, Reason: CloseReconcile}
 	e.Closes = append(e.Closes, c)
+	e.dropRepricingsPastClose() // one a later snapshot saved (#1962 review, F1)
 	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at), SeenAt: e.lastSeen()}
 	p.change(e, code, &ch, detail)
 }
@@ -935,7 +967,9 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 	e := &p.out.Entries[i]
 	bytes, objects, _ := e.openSize()
 	if bytes == m.Bytes && objects == m.Objects {
-		p.rep.Unchanged++
+		if !p.repriced(e, bytes, objects) {
+			p.rep.Unchanged++
+		}
 		return
 	}
 	var dBytes, dObjects int64
@@ -965,6 +999,49 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
 		DeletedBytes: dBytes, DeletedObjects: dObjects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at),
 	}, detail)
+}
+
+// repriced re-prices e, whose data didn't change (it stores bytes as
+// objects objects, as listed), at the snapshot (#1883), and reports whether
+// it did. It re-prices an entry recorded, adopted for good, or opened by
+// reconcile or a balance (a cohort keeps its range), with no close or
+// re-pricing at or after the snapshot, whose price there (reprice) differs
+// from the rate in force; it reports an entry
+// only the fallback table could price (ReconcileFallbackPrice). A
+// provisional adoption is left to the save that re-prices it from its
+// start. A raw-basis entry whose size the listing corrects (resize) is
+// re-priced by the run after the one that measures it; one whose raw size
+// is the size listed, as a direct upload's is, is re-priced as it is. A
+// carried entry stands for no upload, so reconcile never matches one to a
+// listing, and Validate refuses a re-pricing of one.
+func (p *reconcilePlan) repriced(e *AccrualEntry, bytes, objects int64) bool {
+	switch {
+	case p.reprice == nil || e.Provisional != nil:
+		return false
+	case slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.At.Before(p.at) }),
+		slices.ContainsFunc(e.Repricings, func(r AccrualRepricing) bool { return !r.At.Before(p.at) }):
+		return false // a later write than this snapshot knows of
+	}
+	rate, why := p.reprice(e, p.at)
+	if why != "" {
+		p.rep.NotRepriced = append(p.rep.NotRepriced, ReconcileSkip{
+			Code: ReconcileFallbackPrice, Project: e.Project, UploadID: e.UploadID, Location: e.Location,
+			Class: e.listedClass(), EntryID: e.ID, Reason: why,
+		})
+		return false
+	}
+	in := *e.rateAt(p.at)
+	if repricedLike(&in, &rate) {
+		return false
+	}
+	r := AccrualRepricing{ID: reconcileID("reprice", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Rate: rate}
+	e.Repricings = append(e.Repricings, r)
+	to := r.Rate
+	p.change(e, ReconcileRepriced, &ReconcileChange{
+		FromBytes: bytes, FromObjects: objects, ToBytes: bytes, ToObjects: objects,
+		Rate: &to, FromRate: &in, RepricingID: r.ID,
+	}, repricedDetail(&in, &to))
+	return true
 }
 
 // openEntry opens an entry of upload's data m in class (as S3 lists it) at
@@ -1249,7 +1326,7 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	var rep ReconcileReport
 	plan := func(l AccrualLedger) (AccrualLedger, bool, error) {
 		prem := observedPremiums(l.Entries)
-		planned, r, err := planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) })
+		planned, r, err := planReconcile(l, req, func(e *AccrualEntry) { pricer.reconciled(e, prem, req.At) }, pricer.repricing)
 		rep = r
 		return planned, len(r.Changes) > 0, err
 	}

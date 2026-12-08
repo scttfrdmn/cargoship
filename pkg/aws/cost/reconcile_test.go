@@ -59,7 +59,7 @@ func planOf(t *testing.T, req ReconcileRequest, entries ...AccrualEntry) (Accrua
 	if req.At.IsZero() {
 		req.At = reconcileAt
 	}
-	out, rep, err := planReconcile(AccrualLedger{Entries: entries}, req, testOpen)
+	out, rep, err := planReconcile(AccrualLedger{Entries: entries}, req, testOpen, nil)
 	require.NoError(t, err)
 	return out, rep
 }
@@ -207,7 +207,7 @@ func TestPlanReconcile_RefusesABucketNamedGoneWrongly(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := planReconcile(AccrualLedger{Entries: []AccrualEntry{e}},
-				ReconcileRequest{At: reconcileAt, Listings: []ReconcileListing{tc.listing}, BucketsGone: []string{"b"}}, testOpen)
+				ReconcileRequest{At: reconcileAt, Listings: []ReconcileListing{tc.listing}, BucketsGone: []string{"b"}}, testOpen, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)
 		})
@@ -508,7 +508,7 @@ func TestPlanReconcile_Untracked(t *testing.T) {
 	}
 	assert.Equal(t, map[string]ReconcileCode{"up-running": ReconcileNoFinalManifest, "up-fresh": ReconcileRecent}, codes)
 
-	_, _, err := planReconcile(AccrualLedger{}, ReconcileRequest{At: reconcileAt, Adopt: true}, testOpen)
+	_, _, err := planReconcile(AccrualLedger{}, ReconcileRequest{At: reconcileAt, Adopt: true}, testOpen, nil)
 	assert.ErrorContains(t, err, "needs the project")
 }
 
@@ -651,7 +651,7 @@ func TestPlanReconcile_IsIdempotent(t *testing.T) {
 	assert.Equal(t, 1, rep.Unchanged)
 
 	req.At = reconcileAt.Add(time.Hour)
-	again, rep, err := planReconcile(out, req, testOpen)
+	again, rep, err := planReconcile(out, req, testOpen, nil)
 	require.NoError(t, err)
 	assert.Empty(t, rep.Changes)
 	assert.Empty(t, rep.Skipped)

@@ -190,7 +190,7 @@ func rawBytesOf(l AccrualLedger) int64 {
 func reconcileClean(t *testing.T, l AccrualLedger, w objects, at time.Time, msg string) {
 	t.Helper()
 	out, rep, err := planReconcile(l, ReconcileRequest{At: at, Listings: []ReconcileListing{
-		listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}, testOpen)
+		listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}, testOpen, nil)
 	require.NoError(t, err, msg)
 	assert.Empty(t, rep.Changes, "%s: reconcile changes nothing", msg)
 	assert.Empty(t, skipCodes(rep), "%s: and skips nothing (no shared_class)", msg)
@@ -375,7 +375,7 @@ func TestPlanReconcile_ResolvesEachCohortAfterBalances(t *testing.T) {
 			gone := maps.Clone(w)
 			delete(gone, fmt.Sprintf("shard-1/chunk-rebalance-%d.tar.zst", last.from+1))
 			_, rep, err := planReconcile(l, ReconcileRequest{At: at, Listings: []ReconcileListing{
-				listingAt(testLocation, map[string]ListedUpload{"up-a": gone.listed()})}}, testOpen)
+				listingAt(testLocation, map[string]ListedUpload{"up-a": gone.listed()})}}, testOpen, nil)
 			require.NoError(t, err)
 			assert.Empty(t, skipCodes(rep), "no shared_class")
 			require.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rep))
@@ -401,7 +401,7 @@ func TestPlanReconcile_CountsAnOrphanInTheUploadsOwnEntry(t *testing.T) {
 			w["shard-3/chunk-rebalance-"+fmt.Sprint(id)+".tar.zst"] = chunkAt(id, 333)
 			at := recordedAt.AddDate(0, 0, 11)
 			out, rep, err := planReconcile(l, ReconcileRequest{At: at, Listings: []ReconcileListing{
-				listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}, testOpen)
+				listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}, testOpen, nil)
 			require.NoError(t, err)
 			assert.Empty(t, skipCodes(rep))
 			require.Equal(t, []ReconcileCode{ReconcileResized}, codesOf(rep))
@@ -429,7 +429,7 @@ func TestPlanReconcile_ABalanceBeforeCohortsIsTheUploadsOwn(t *testing.T) {
 	at := recordedAt.AddDate(0, 0, 5)
 	reconcileClean(t, l, w, at, "balanced before v0.52.0")
 	_, rep, err := planReconcile(l, ReconcileRequest{At: at, Listings: []ReconcileListing{
-		listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}, testOpen)
+		listingAt(testLocation, map[string]ListedUpload{"up-a": w.listed()})}}, testOpen, nil)
 	require.NoError(t, err)
 	require.Len(t, rep.Unattributed, 1, "reported, not skipped")
 	assert.Equal(t, int64(1000), rep.Unattributed[0].Bytes)

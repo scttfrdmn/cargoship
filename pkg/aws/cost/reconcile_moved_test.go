@@ -415,3 +415,66 @@ func TestPlanReconcile_AScopedRunReportsOnlyItsProjectsMovedEntries(t *testing.T
 	require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep))
 	assert.Equal(t, "a", rep.Skipped[0].EntryID)
 }
+
+// changesByEntry is rep's change codes by entry, in order.
+func changesByEntry(rep ReconcileReport) map[string][]ReconcileCode {
+	out := map[string][]ReconcileCode{}
+	for _, c := range rep.Changes {
+		out[c.EntryID] = append(out[c.EntryID], c.Code)
+	}
+	return out
+}
+
+// TestReconcile_AnUnlocatedEntryIsLocatedAndRepricedInOneRun: an entry with
+// no location that a run locates, by its upload's located entry or by a
+// --location, is reconciled there as its upload's entries are (#1926), so
+// one run whose prices changed both locates and re-prices it (#1883).
+func TestReconcile_AnUnlocatedEntryIsLocatedAndRepricedInOneRun(t *testing.T) {
+	both := map[string]ListedClass{"STANDARD": {Bytes: gib, Objects: 1}, "GLACIER": {Bytes: gib, Objects: 1}}
+	for _, tc := range []struct {
+		name    string
+		entries []AccrualEntry
+		req     ReconcileRequest
+		want    map[string][]ReconcileCode
+	}{
+		{"beside its upload's located entry",
+			[]AccrualEntry{locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1), siblingOf("b", "p", config.StorageClassGlacier)},
+			ReconcileRequest{Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-a": storedUpload(both)})}},
+			map[string][]ReconcileCode{"a": {ReconcileRepriced}, "b": {ReconcileLocated, ReconcileRepriced}}},
+		{"under a --location",
+			[]AccrualEntry{siblingOf("b", "p", config.StorageClassGlacier)},
+			ReconcileRequest{Given: []string{testLocation}, Listings: []ReconcileListing{glacierListing(testLocation)}},
+			map[string][]ReconcileCode{"b": {ReconcileLocated, ReconcileRepriced}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, rep := planPriced(t, AccrualLedger{Entries: tc.entries}, tc.req, repricer(1.5))
+			assert.Equal(t, tc.want, changesByEntry(rep))
+			assert.Empty(t, rep.Skipped)
+			b := entryByID(t, out, "b")
+			assert.Equal(t, testLocation, b.Location)
+			require.Len(t, b.Repricings, 1)
+			assert.Equal(t, reconcileAt, b.Repricings[0].At)
+		})
+	}
+}
+
+// TestReconcile_AMovedEntryIsntRepriced: an entry reported moved isn't
+// matched to the data elsewhere, so it isn't re-priced, at a new price or
+// none, nor reported as not re-priced; the entries matched to a listing
+// are (#1979 comment: a moved entry keeps its recorded rate until it is
+// moved to where its upload is).
+func TestReconcile_AMovedEntryIsntRepriced(t *testing.T) {
+	req := ReconcileRequest{Listings: movedListings()}
+	out, rep := planPriced(t, AccrualLedger{Entries: movedEntries("p")}, req, repricer(1.5))
+	assert.Equal(t, map[string][]ReconcileCode{"c": {ReconcileRepriced}, "z": {ReconcileRepriced}}, changesByEntry(rep))
+	assert.ElementsMatch(t, []ReconcileCode{ReconcileMoved, ReconcileAmbiguous}, skipCodes(rep))
+	assert.Empty(t, entryByID(t, out, "a").Repricings)
+	assert.Empty(t, entryByID(t, out, "b").Repricings)
+
+	_, rep = planPriced(t, AccrualLedger{Entries: movedEntries("p")}, req, unpriced("no price"))
+	var ids []string
+	for _, s := range rep.NotRepriced {
+		ids = append(ids, s.EntryID)
+	}
+	assert.ElementsMatch(t, []string{"c", "z"}, ids, "only the entries matched to a listing")
+}

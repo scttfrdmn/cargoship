@@ -161,10 +161,57 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--storage-class` that names another class exits `2`; run it without
   `--resume` to start a new upload instead. It resumes an `--auto-tier` upload
   tiered, and `--storage-class` on one exits `2`. It checks that upload's budget
-  at the dearest class the tiers can reach, and records the cost per class. Without
-  the local state (another host), the class isn't known, so the rest goes to
-  `--storage-class`'s class. Before v0.52.0 the rest went to `--storage-class`'s
-  class, `STANDARD` by default, and the budget and the ledger priced it there.
+  at the dearest class the tiers can reach, and records the cost per class.
+  Before v0.52.0 the rest went to `--storage-class`'s class, `STANDARD` by
+  default, and the budget and the ledger priced it there.
+
+  Without the local state (on another host), `create upload --resume` finds the
+  upload by its partial manifest, which records no class. So it lists the
+  objects the upload stored, one request per 1,000 objects, and keeps the class
+  they are in ([#1896](https://github.com/scttfrdmn/cargoship/issues/1896)).
+  The listing shows the class each object is in now, though, and a lifecycle
+  rule moves objects to colder classes: CargoShip's own templates move chunks
+  to `GLACIER_IR` at 30 days and `DEEP_ARCHIVE` at 180. So a stalled upload's
+  objects can be in classes it wasn't started in:
+  - Without `--storage-class`, objects in one class are kept in it. If that
+    class isn't `STANDARD`, the resume warns that a lifecycle rule may have
+    moved them there, and to pass `--storage-class` naming the class the upload
+    was started in.
+  - A `--storage-class` from which a lifecycle rule can have moved objects
+    into every class listed is kept, so the rest is stored in it. S3's rules
+    move objects only to colder classes, and not to every colder one
+    ([supported lifecycle transitions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html#supported-lifecycle-transitions)):
+    `STANDARD` moves to any; `STANDARD_IA` to `INTELLIGENT_TIERING`,
+    `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE`;
+    `INTELLIGENT_TIERING` to `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and
+    `DEEP_ARCHIVE`; `ONEZONE_IA` and `GLACIER_IR` to `GLACIER` and
+    `DEEP_ARCHIVE` only, so neither to the other; `GLACIER` to `DEEP_ARCHIVE`.
+    The resume warns of the listed classes that aren't `--storage-class`'s: a
+    lifecycle rule may have moved those objects, or the upload was started
+    with `--auto-tier`.
+  - A `--storage-class` that no lifecycle rule moves objects from into the
+    listed class, such as `GLACIER` for objects in `STANDARD`, exits `2`.
+  - Objects in more than one class, without a `--storage-class` that explains
+    them, exit `2`. They are an `--auto-tier` upload's, or lifecycle moved some
+    of them. The message names the `--storage-class` that resumes the upload if
+    lifecycle moved them: the listed class a rule moves objects from into the
+    others, such as `STANDARD` for objects in `STANDARD` and `GLACIER_IR`. When
+    no listed class is one, as for `GLACIER_IR` and `ONEZONE_IA`, it names the
+    coldest class that is (`INTELLIGENT_TIERING` there), or a warmer one. The
+    class named is the coldest the upload can have been started in: pass the
+    class it was started in if that was warmer. Only the objects an upload
+    stored count, not its manifests, which are always in `STANDARD`.
+    `create upload` takes no `--auto-tier`, and only the local state records an
+    `--auto-tier` upload's tiers, so resume one with `cargoship resume
+    <upload-id>` on the host that started it, or start a new upload.
+  - With nothing stored yet, the rest goes to `--storage-class`'s class.
+  - If the listing fails (no `s3:ListBucket`), the resume exits `1`, unless
+    `--storage-class` names the class. Then it goes on in that class and warns
+    that the class wasn't checked.
+
+  A tiered upload whose stored objects are all in one class so far can't be told
+  from an untiered one, and the rest goes to that class. Before v0.52.0 the rest
+  went to `--storage-class`'s class.
 
   A config file whose `storage.default_storage_class` isn't a storage class
   still stops `upload --resume` (exit `2`), though the resume doesn't use it.
@@ -196,6 +243,35 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   recorded at the size of the files its chunks hold, including the chunks
   stored before the interruption. Before v0.52.0 it priced the whole upload at
   the upload's one storage class.
+
+  Since v0.52.0 every resume checks the budget of, and records the cost under,
+  the project the upload was started under, which its local resume state
+  records ([#1896](https://github.com/scttfrdmn/cargoship/issues/1896)). That
+  holds for `cargoship resume`, `upload --resume` and `create upload --resume`.
+  A `--project` that names another exits `2`. Resume without `--project`, or
+  with the upload's own. A state that records no project takes `--project`'s:
+  - an upload started without `--project`;
+  - a resume without the local state (`create upload --resume` on another
+    host);
+  - a state that `create upload` saved before v0.52.0, which didn't record it;
+  - a `sync` cycle's state, which records no project yet
+    ([#1897](https://github.com/scttfrdmn/cargoship/issues/1897)). So
+    `cargoship resume` of an interrupted `sync --project P` records under no
+    project.
+
+  The `--tag` values follow the project. A resume of a state that records a
+  project records the cost with the `--tag` values the upload was started
+  with, and a `--tag` that names others exits `2`. With no project in the
+  state, the resume's own `--tag` values are taken. `create upload` takes no
+  `--tag`, and records the state's.
+
+  `create upload` now records its `--project`. `create upload --resume` of a
+  state that records none records the resume's `--project` in the state it
+  saves, so the next resume keeps it. A resume without the state records no
+  tags. Before v0.52.0, `upload --resume` and `create upload --resume` recorded
+  the whole upload under the resume's `--project`, or none, and with the
+  resume's `--tag` values, or none. `cargoship resume` of an interrupted
+  `create upload` recorded under no project.
 - **Transfer mode** (since v0.47.0). An upload that started as
   [direct objects](/intro/concepts#direct-upload) resumes as direct objects, and
   one packed into chunks resumes into chunks, whatever the tree or the flags would
@@ -260,12 +336,23 @@ resumes check it the same way
   ETag) beside its local state, and the resume compares the version with it.
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
-  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A cycle that
-  couldn't save it says so with its failure: an agent's heartbeat `last_error`
-  ends with "the snapshot of the version this cycle builds on (upload …)
-  couldn't be saved", and names the cycle's upload to resume
-  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). A cycle that
-  completes leaves nothing to resume, so it doesn't say it. A state saved
+  ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A
+  `cargoship sync` that couldn't save it prints a note on stderr when it
+  starts, so a sync that completes shows it too. An agent's cycle that couldn't
+  save it, and failed leaving a state to resume from, ends its heartbeat
+  `last_error` with the note: "…; the snapshot of the version this cycle
+  builds on (upload …) couldn't be saved (…), so a resume of this cycle
+  (upload …) doesn't see a rewrite of it made before the resume, by `dataset
+  prune` or `balance --execute`"
+  ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). An agent's
+  cycle that completes leaves nothing to resume, even when it could neither
+  delete its state nor mark it completed, so its heartbeat doesn't carry the
+  note. The agent logs it at info instead
+  ([#1906](https://github.com/scttfrdmn/cargoship/issues/1906)), so a state
+  directory that stays broken still shows. A cycle that failed and left no
+  state to resume from either logs it at warn ("…; the cycle failed, and left
+  no local resume state either"): every interrupted cycle then uploads again
+  what it stored. A state saved
   before v0.52.0 has no snapshot, and neither has one whose upload or cycle
   couldn't list the version or save the snapshot. The warning says which. For
   a state saved since v0.52.0, it says the upload, or the cycle it names,

@@ -6,12 +6,14 @@ package cmd
 // says what was found.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +38,7 @@ type reconcileOptions struct {
 	apply       bool
 	adopt       bool
 	jsonOutput  bool
+	verbose     bool // list each entry not re-priced, not just their count
 	minAge      time.Duration
 	region      string
 }
@@ -57,8 +60,9 @@ CargoShip show up in the budget's figures.
 
 It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
-it wrote. Nothing is ever rewritten: what it finds is written as closes and
-new entries dated at the snapshot, the store's time when the listing began.
+it wrote. Nothing is ever rewritten: what it finds is written as closes,
+re-pricings and new entries dated at the snapshot, the store's time when the
+listing began.
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -92,6 +96,25 @@ For each upload it finds one of these, each with a code that --json gives:
                  entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
+  repriced       its data didn't change, but its price did: the AWS Price
+                 List, or a price override, prices it otherwise than the
+                 rate in force, or the contract pricing changed its net
+                 price. It accrues at the new rate from the snapshot on, and
+                 what it accrued before keeps its rate. A contract change
+                 counts from the reconcile that sees it, never before. Its
+                 minimum storage duration still counts from its start, and
+                 an early deletion is charged once, at the rate in force
+                 when the data is deleted.
+
+An entry is re-priced only to the AWS Price List's price or an override's,
+never to the dated fallback table's. Where the Price List doesn't answer for
+it, and no override applies, it keeps its rate, and is counted as not
+re-priced (fallback_price) under its reason. --verbose lists each such
+entry, and --json gives them all. The contract pricing and price overrides
+are the ones in this machine's config: run reconcile from one place, since
+two machines with different configs re-price entries back and forth.
+Intelligent-Tiering's monitoring fee is the built-in table's, so a change of
+it alone, with a release, re-prices nothing.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
@@ -144,7 +167,6 @@ versioned bucket a deleted upload is closed as gone though its noncurrent
 versions are still billed, which errs low. An S3-compatible endpoint that
 lists every object as STANDARD, or with no class, makes an entry in another
 class look moved (class_closed books its minimum), which errs high.
-Re-pricing an entry whose data didn't change is not done yet (#1883).
 
 Examples:
   # What would change, for every project
@@ -183,6 +205,8 @@ Examples:
 		"Leave uploads recorded, or closed, this recently before the snapshot for a later run")
 	cmd.Flags().StringVar(&o.region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&o.jsonOutput, "json", false, "Output as JSON")
+	cmd.Flags().BoolVarP(&o.verbose, "verbose", "v", false,
+		"List each entry not re-priced (fallback_price), not just how many there are for each reason")
 	return cmd
 }
 
@@ -260,7 +284,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		}
 		_, _ = fmt.Fprintln(w, string(data))
 	} else {
-		printReconcile(w, rep)
+		printReconcile(w, rep, o.verbose)
 	}
 	if rep.Unreconciled > 0 {
 		var buckets []string
@@ -421,10 +445,12 @@ func shortID(id string) string {
 	return id[:min(len(id), 12)]
 }
 
-// printReconcile writes rep as text.
-func printReconcile(w io.Writer, rep cost.ReconcileReport) {
+// printReconcile writes rep as text. The entries not re-priced are counted
+// by reason, and listed one by one only when verbose: with the Price List
+// down, that is every unchanged entry.
+func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
-	p("Reconcile of the accrual ledger at %s (UTC): every close and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
+	p("Reconcile of the accrual ledger at %s (UTC): every close, re-pricing and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
 	if !rep.Apply {
 		p("Dry run: nothing is written. --apply writes these changes.\n")
 	}
@@ -455,6 +481,21 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 		}
 	}
 	p("\nUnchanged: %d entries agree with the listing\n", rep.Unchanged)
+	if len(rep.NotRepriced) > 0 {
+		n := len(rep.NotRepriced)
+		p("\nNot re-priced: %d %s %s (an entry is re-priced only to the AWS Price List's price or a price override's, never to the fallback table's):\n",
+			n, plural(n, "entry", "entries"), plural(n, "keeps its rate", "keep their rate"))
+		if verbose {
+			for _, s := range rep.NotRepriced {
+				p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
+			}
+		} else {
+			for _, r := range reasonCounts(rep.NotRepriced) {
+				p("  %-13s %d %s: %s\n", r.code, r.n, plural(r.n, "entry", "entries"), r.reason)
+			}
+			p("  --verbose lists each entry; --json gives them all\n")
+		}
+	}
 
 	byBucket := map[string][]cost.ReconcileSkip{}
 	var others []cost.ReconcileSkip
@@ -522,6 +563,41 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 	}
 }
 
+// reasonCount is how many skips share a code and a reason.
+type reasonCount struct {
+	code   cost.ReconcileCode
+	reason string
+	n      int
+}
+
+// pricesNear reports whether prices x and y are equal within float
+// rounding, a part in 10^9, as reconcile compares a re-pricing's rates, so
+// a re-pricing names only the prices that changed.
+func pricesNear(x, y float64) bool {
+	return math.Abs(x-y) <= 1e-9*math.Max(math.Abs(x), math.Abs(y))
+}
+
+// reasonCounts is skips counted by code and reason, the most first, then
+// by code and reason.
+func reasonCounts(skips []cost.ReconcileSkip) []reasonCount {
+	at := map[[2]string]int{}
+	var out []reasonCount
+	for _, s := range skips {
+		k := [2]string{string(s.Code), s.Reason}
+		i, ok := at[k]
+		if !ok {
+			i = len(out)
+			at[k] = i
+			out = append(out, reasonCount{code: s.Code, reason: s.Reason})
+		}
+		out[i].n++
+	}
+	slices.SortFunc(out, func(a, b reasonCount) int {
+		return cmp.Or(cmp.Compare(b.n, a.n), strings.Compare(string(a.code), string(b.code)), strings.Compare(a.reason, b.reason))
+	})
+	return out
+}
+
 // changeClass is the class c is in, as S3 lists it.
 func changeClass(c cost.ReconcileChange) string {
 	if c.RecordedClass != "" {
@@ -549,6 +625,20 @@ func describeChange(c cost.ReconcileChange) string {
 		if c.Rate != nil {
 			fmt.Fprintf(&b, ", at $%.6g list / $%.6g net per GB-month (%s)", c.Rate.List, c.Rate.Net, c.Rate.Source)
 		}
+	case cost.ReconcileRepriced:
+		fmt.Fprintf(&b, "%s in %d objects", formatBytes(c.ToBytes), c.ToObjects)
+		if f, r := c.FromRate, c.Rate; f != nil && r != nil {
+			fmt.Fprintf(&b, ", $%.6g list / $%.6g net per GB-month, now $%.6g list / $%.6g net (%s)", f.List, f.Net, r.List, r.Net, r.Source)
+			if !pricesNear(f.StandardList, r.StandardList) || !pricesNear(f.StandardNet, r.StandardNet) {
+				fmt.Fprintf(&b, ", its overhead at STANDARD's $%.6g list / $%.6g net, now $%.6g list / $%.6g net",
+					f.StandardList, f.StandardNet, r.StandardList, r.StandardNet)
+			}
+			if !pricesNear(f.MonitoringList, r.MonitoringList) || !pricesNear(f.MonitoringNet, r.MonitoringNet) {
+				fmt.Fprintf(&b, ", its monitoring fee $%.6g list / $%.6g net per 1,000 objects, now $%.6g list / $%.6g net",
+					f.MonitoringList, f.MonitoringNet, r.MonitoringList, r.MonitoringNet)
+			}
+		}
+		fmt.Fprintf(&b, " (%s)", c.Detail)
 	}
 	if c.EarlyDeletion.ListCost > 0 || c.EarlyDeletion.NetCost > 0 {
 		fmt.Fprintf(&b, "; early deletion %s list / %s net", dollars(c.EarlyDeletion.ListCost), dollars(c.EarlyDeletion.NetCost))
@@ -556,10 +646,10 @@ func describeChange(c cost.ReconcileChange) string {
 	return b.String()
 }
 
-// tally counts rep's changes: closes, corrections, entries opened, and
-// locations given.
+// tally counts rep's changes: closes, corrections, entries opened,
+// locations given, and re-pricings.
 func tally(rep cost.ReconcileReport) string {
-	var closes, resized, opened, located int
+	var closes, resized, opened, located, repriced int
 	for _, c := range rep.Changes {
 		switch c.Code {
 		case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed:
@@ -570,9 +660,12 @@ func tally(rep cost.ReconcileReport) string {
 			opened++
 		case cost.ReconcileLocated:
 			located++
+		case cost.ReconcileRepriced:
+			repriced++
 		}
 	}
-	return fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d", closes, resized, opened, located)
+	return fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d, re-pricings %d",
+		closes, resized, opened, located, repriced)
 }
 
 // dollars is v in dollars, to the cent, or to six places below a cent.
