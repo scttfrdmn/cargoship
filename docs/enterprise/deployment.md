@@ -119,6 +119,43 @@ to a non-loopback address (such as `:9090`) unless you pass
 [Observability & tracing](/guides/features/observability) for the exporters and metric
 names.
 
+### Logs
+
+Logs, warnings and the error line a command exits with go to stderr. stdout carries
+each command's results and its `--json` output.
+
+- **Interactive commands**, every command but the two agents, log in a text format for
+  people: `8:33PM ERRO cargoship 🚢 : error executing command, quitting error="…"`.
+  Its layout isn't a contract, so don't parse it. Since v0.52.0 an error raised before
+  a command starts, such as an unknown flag, an argument count or an unknown
+  `--context`, is logged the same way
+  ([#1651](https://github.com/scttfrdmn/cargoship/issues/1651)). Before, it was logged
+  as `2026/12/04 20:33:00 ERROR …`.
+- **The agents**, [`ghostship run`](/enterprise/ghost-ship) and `fleet monitor`, log in
+  logfmt: one record per line, as `key=value` pairs, which log shippers such as Loki,
+  CloudWatch Logs Insights and Datadog parse with no setup. It is their machine
+  format:
+
+```text
+time=2026-12-07T16:47:09.123-08:00 level=WARN msg="config refresh refused; keeping last-good" component=ghostship writer_id=lab-nas-1 err="…"
+```
+
+| Field | Value |
+|-------|-------|
+| `time` | When the record was written: RFC 3339, with milliseconds and the zone offset. |
+| `level` | `INFO`, `WARN` or `ERROR`. |
+| `msg` | What happened, in words. |
+| `component` | `ghostship` for `ghostship run`, `fleet-monitor` for `fleet monitor`. |
+| `writer_id` | In `ghostship run`, on every record: the writer's ID, or `(single-writer)` for an agent run without one. In `fleet monitor`, on a record about one writer: that writer. |
+
+Other keys follow, named for what they hold, such as `err`, `version` and `source`. A
+value with a space, a quote or an `=` in it is quoted.
+
+Within 0.x this format is stable only as far as this section says. The fields in the
+table keep their names and meanings. A release may add keys, and may reword a `msg`, so
+match on the fields, not on the wording. Lines an agent writes outside its logger, such
+as the error line it exits with, are in the interactive format and aren't part of it.
+
 ## Scheduled runs
 
 - **Back up a directory repeatedly with `cargoship sync`**, which uploads only new and
