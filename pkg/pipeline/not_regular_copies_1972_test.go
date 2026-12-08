@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -44,5 +45,6 @@ func TestIncrementalScanner_ALinkAtTwoCopiesSaysBothStand(t *testing.T) {
 	assert.Equal(t, manifest.NotRegularPath{Type: fs.ModeSymlink, Files: 1, Unordered: 1}.Note(got[0].Path), got[0].Note())
 	assert.Contains(t, got[0].Note(), "two copies of it, under two spellings of its root, stand")
 	assert.False(t, got[1].Copies, "y.txt: one copy")
-	assert.Equal(t, "⚠️  \""+got[1].Path+"\" is now a symbolic link: not stored; the previous version's copy stands\n", got[1].Note())
+	// The note quotes the path as %q does, so a Windows path's `\` is doubled.
+	assert.Equal(t, fmt.Sprintf("⚠️  %q is now a symbolic link: not stored; the previous version's copy stands\n", got[1].Path), got[1].Note())
 }
