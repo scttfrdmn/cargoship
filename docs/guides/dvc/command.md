@@ -64,6 +64,10 @@ below a linked directory, reports `cannot compare (unreadable)`, and the
 reason goes to stderr. Before, these were reported `missing`, or a link's
 target was compared. A checkout made with DVC's `symlink` cache type holds
 links, so check one made with the `copy`, `reflink` or `hardlink` type.
+Since v0.52.0 the files that aren't regular get one line on stderr between
+them, not one each, and a path below a file where the archive has a
+directory reports `missing`, as when the directory is missing
+([#1829](https://github.com/scttfrdmn/cargoship/issues/1829)).
 `--stage` filters the comparison to files from one DVC stage; `--json` and
 `--region` behave as above.
 

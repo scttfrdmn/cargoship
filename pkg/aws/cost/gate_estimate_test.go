@@ -165,7 +165,9 @@ func TestProjectSummary_BreakdownsAddUpToTheTotal(t *testing.T) {
 // records' times and attributes, which carried totals don't have. Each says
 // when its window reaches into the carried history, and not otherwise.
 func TestPartialHistory_LabelsWhatCarriedTotalsLeaveOut(t *testing.T) {
-	now := time.Now()
+	// The reports and the forecast engine read this clock, not the real one
+	// (#1829).
+	now := forecastTestNow
 	for _, tc := range []struct {
 		name string
 		last time.Time // the newest carried record
@@ -176,12 +178,13 @@ func TestPartialHistory_LabelsWhatCarriedTotalsLeaveOut(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := NewCostReporter(&config.CostReportingConfig{}, nil, nil, nil)
+			r.clock = func() time.Time { return now }
 			r.SeedCarried(map[string]CarriedTotals{"p": {Records: 5, Cost: 50, First: tc.last.AddDate(0, 0, -1), Last: tc.last}})
 			for i := 0; i < 10; i++ {
 				r.RecordCost(CostRecord{ProjectID: "p", DVCStage: "train", Cost: 1, Currency: "USD", Timestamp: now.AddDate(0, 0, -i)})
 			}
 
-			fe := NewForecastEngine(r)
+			fe := forecastEngineAtTestNow(r)
 			forecast, err := fe.GenerateForecast("p", ForecastModelLinear, 30)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, forecast.PartialHistory, "forecast")
