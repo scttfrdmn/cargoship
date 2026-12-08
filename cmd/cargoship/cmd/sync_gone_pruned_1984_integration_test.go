@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -335,4 +336,75 @@ func TestRunOneSync_ASecondPruneAddsToThePrunedRecord(t *testing.T) {
 	quietCycle(t, p)
 	assert.ElementsMatch(t, []string{v1, v2}, prunedOf(t, p), "the second cycle adds v2 to v1")
 	assertDatasetRestores(t, e, p.prefix, want)
+}
+
+// rootListings counts, by upload ID, the "/"-delimited listings of an
+// upload's root that a client made, as #1984's record lists them.
+type rootListings struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+// of returns how many listings of upload id's roots r counted.
+func (r *rootListings) of(id string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.n[id]
+}
+
+// countRootListings is c with each "/"-delimited listing of a prefix
+// ending in "/<id>/" counted in r under id.
+func countRootListings(c *s3.Client, r *rootListings) *s3.Client {
+	count := middleware.InitializeMiddlewareFunc("countRootListings", func(ctx context.Context,
+		in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata,
+		error) {
+		if l, ok := in.Parameters.(*s3.ListObjectsV2Input); ok && aws.ToString(l.Delimiter) == "/" {
+			if root, ok := strings.CutSuffix(aws.ToString(l.Prefix), "/"); ok {
+				r.mu.Lock()
+				r.n[root[strings.LastIndex(root, "/")+1:]]++
+				r.mu.Unlock()
+			}
+		}
+		return next.HandleInitialize(ctx, in)
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(count, middleware.After)
+		})
+	})
+}
+
+// TestRunOneSync_ARecordedOrOwnVersionIsntListed pins the cost of #1984's
+// record (#2030 review N1). A cycle lists the root of each version the
+// cached dataset reads files from: once for one whose manifest is at its
+// current root, and twice, with its pre-#1012 root, for one with none
+// there. It doesn't list one the entry records pruned, nor the entry's own,
+// in any cycle.
+func TestRunOneSync_ARecordedOrOwnVersionIsntListed(t *testing.T) {
+	e := newUploadEmulator(t)
+	p, _, v1, v2, _ := threeVersionsWriter1976(t, e)
+	cached, _, err := p.manifestCache.LoadRecorded(cacheKeyFor(p), 0)
+	require.NoError(t, err)
+	own := cached.UploadID
+	require.NotContains(t, []string{v1, v2}, own)
+	pruneWriter(t, e, p, 2)
+	require.Len(t, deletionTestVersions(t, e, p.prefix), 2)
+	require.NotEmpty(t, e.keysUnder(t, p.prefix, v1), "the prune kept a.dat's chunk")
+
+	for _, tc := range []struct {
+		name string
+		v1   int
+	}{
+		{"the cycle that records v1 pruned", 2},
+		{"a cycle after it", 0},
+	} {
+		r := &rootListings{n: map[string]int{}}
+		q := p
+		q.s3Client = countRootListings(p.s3Client, r)
+		quietCycle(t, q)
+		assert.Equal(t, []string{v1}, prunedOf(t, p), tc.name)
+		assert.Equal(t, tc.v1, r.of(v1), "%s: v1, which has no manifest", tc.name)
+		assert.Equal(t, 1, r.of(v2), "%s: v2, whose manifest is at its current root", tc.name)
+		assert.Zero(t, r.of(own), "%s: the entry's own version", tc.name)
+	}
 }

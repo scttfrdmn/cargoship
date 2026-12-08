@@ -704,21 +704,27 @@ or was stopped between its write of the manifest and the check. When a version a
 balance may have emptied is gone beside one that was deleted, the heartbeat names
 the deleted one.
 
-The record costs a writer that can't read its manifests two listings per cycle for
-each version the dataset reads files from that isn't recorded yet: one of its
-`uploads/<id>/` and one of the `PREFIX//uploads/<id>/` a release before v0.44.0
-used, each with a `/` delimiter, so its chunks aren't listed. That is every cycle,
-in any dataset, as nothing a cycle already lists shows that a prune with
-`--keep-last 2` or more removed a manifest under a version it didn't compact. A
-version recorded isn't listed again. A prune and then a balance with no cycle
+The record costs a writer that can't read its manifests one listing per cycle for
+each version the dataset reads files from that isn't recorded yet, other than the
+version the entry names. That listing is of the version's `uploads/<id>/`, with a
+`/` delimiter, so its chunks aren't listed. A version with no manifest there, as one
+a prune removed or one a release before v0.44.0 stored, gets a second listing, of
+the `PREFIX//uploads/<id>/` such a release used. That is every cycle, in any
+dataset, as nothing a cycle already lists shows that a prune with `--keep-last 2`
+or more removed a manifest under a version it didn't compact. So a dataset that
+reads files from many versions costs as many listings each cycle. A version
+recorded isn't listed again. A prune and then a balance with no cycle
 between them still read as a delete, and the cycle after uploads a full version, a
 cost, not a loss. So does an entry a build before v0.52.0 saved, when a balance
 empties a root before a cycle of this build records it.
 
 What a cycle still can't see: a version recorded so whose remaining objects are
-removed outside CargoShip, after a balance since the entry. `cargoship delete`
-keeps the objects another upload's manifest names, and a prune keeps what the
-versions it keeps read, so no CargoShip command empties such a root. The judgment
+removed after a balance since the entry, outside CargoShip or by a `cargoship
+delete --allow-unreadable`. `cargoship delete` keeps the objects another upload's
+manifest names. With `--allow-unreadable` it keeps only those a manifest it could
+read names, so it removes objects that only unreadable manifests name. A prune
+keeps what the versions it keeps read, so no other CargoShip command empties such
+a root. The judgment
 stands until a full version, or until the entry expires, 30 days after the last
 cycle with a change saved it. Then re-validation finds the version's files gone,
 and the cycle uploads a full version. The heartbeat note is how to catch it sooner.

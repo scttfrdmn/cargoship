@@ -32,9 +32,11 @@ const prunedListings = 8
 // changes between them, which leave the entry as it is (#1757). The record
 // is an in-place update (manifestcache.Store.RecordPruned) that leaves the
 // entry's age alone, and Save keeps it for the version built on the entry.
-// Each version not recorded pruned yet is listed, at its current root and
-// its pre-#1012 one, every cycle: two requests a version, with a "/"
-// delimiter, so its chunks aren't. One recorded pruned isn't listed again,
+// Each version not recorded pruned yet is listed every cycle, with a "/"
+// delimiter, so its chunks aren't (isPruned): one request at its current
+// root, and one more at its pre-#1012 root only when the current one holds
+// no final manifest, as a pruned or pre-v0.44.0 version's doesn't (#2030
+// review L1). One recorded pruned isn't listed again,
 // nor is one the cycle found empty (emptied, which its check took for a
 // balance's), the entry's own, or anything in a dry run.
 //
@@ -107,7 +109,8 @@ func prunedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 // isPruned reports whether upload id under prefix holds an object under its
 // roots but no final manifest there. Each root is listed with a "/"
 // delimiter: what is directly under it, as its manifests are, and the
-// prefixes its chunks are under.
+// prefixes its chunks are under. A final manifest at the current root ends
+// it, so the pre-#1012 root is listed only for a version with none there.
 func isPruned(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, id string) (bool, error) {
 	held := false
 	for _, root := range uploadRoots(prefix, id) {

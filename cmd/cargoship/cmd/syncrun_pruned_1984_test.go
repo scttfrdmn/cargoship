@@ -81,7 +81,8 @@ func TestPrunedVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{pruned, backedUp, direct}, got,
 		"a manifest under either root keeps a version, a backup isn't one, and a root with nothing is a delete's")
-	assert.LessOrEqual(t, lists.Load(), int32(12), "two listings a version")
+	assert.Equal(t, int32(11), lists.Load(),
+		"one listing of kept, whose manifest is at its current root, and two of each other version (#2030 review L1)")
 
 	t.Run("a failed listing is the cycle's", func(t *testing.T) {
 		boom := errors.New("cargoship-test 1984 listing failed")
