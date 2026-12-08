@@ -507,8 +507,9 @@ as before it expired, when both of these hold:
     of the one from before the balance, is taken for the compaction, recorded, and built
     on, and the dataset doesn't restore.
 
-  On a store whose listings give no ETags, as some S3-compatible stores' and proxies' in
-  front of S3 don't ([#2070](https://github.com/scttfrdmn/cargoship/issues/2070)), the
+  On a store whose listings give no ETags, as some S3-compatible stores, and proxies in
+  front of S3, don't give them
+  ([#2070](https://github.com/scttfrdmn/cargoship/issues/2070)), the
   record holds the ETag a HEAD of each such manifest gives, one request a manifest, on such
   stores only, and each later check HEADs it again to compare. The write-only policy lets
   the writer HEAD its manifest objects. Where a HEAD gives none either, as when the role

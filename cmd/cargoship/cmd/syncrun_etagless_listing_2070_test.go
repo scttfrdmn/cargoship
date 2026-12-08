@@ -5,7 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -243,4 +245,53 @@ func TestHeadETag(t *testing.T) {
 	_, _, err = headETag(context.Background(), failingHead2070{boom}, "b", key, "u")
 	require.ErrorIs(t, err, boom)
 	assert.Contains(t, err.Error(), "s3://b/"+key+", a manifest of upload u, which its listing gave none for")
+}
+
+// countingHeadClient2070 is a client whose HEADs answer with the ETag "h",
+// counting them in heads, and whose other requests fail.
+func countingHeadClient2070(heads *int) *s3.Client {
+	answer := middleware.InitializeMiddlewareFunc("countingHeads2070", func(_ context.Context,
+		in middleware.InitializeInput, _ middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		if _, ok := in.Parameters.(*s3.HeadObjectInput); !ok {
+			return middleware.InitializeOutput{}, middleware.Metadata{}, errors.New("not a HEAD")
+		}
+		*heads++
+		return middleware.InitializeOutput{Result: &s3.HeadObjectOutput{ETag: aws.String(`"h"`)}}, middleware.Metadata{}, nil
+	})
+	return s3.New(s3.Options{Region: "us-west-2", Credentials: aws.AnonymousCredentials{},
+		APIOptions: []func(*middleware.Stack) error{func(st *middleware.Stack) error {
+			return st.Initialize.Add(answer, middleware.After)
+		}}})
+}
+
+// TestSyncParent_HeadManifestsHeadsOnlyWhatTheListingGaveNoETag pins
+// #2070's cost (#2073 review, L1): a snapshot's HEADs are of the final
+// manifests its listing gave no ETag for, so a store whose listings give
+// ETags gets none. They are made once.
+func TestSyncParent_HeadManifestsHeadsOnlyWhatTheListingGaveNoETag(t *testing.T) {
+	const prefix, id = "p", "u"
+	mf := manifest.UploadsPrefix(prefix) + id + "/" + manifest.ManifestFileNameGZ
+	chunk := manifest.UploadsPrefix(prefix) + id + "/chunk-0.tar.zst"
+	for _, tc := range []struct {
+		name    string
+		objects map[string]string
+		heads   int
+		want    map[string]string // the ETags the HEADs gave, by key
+	}{
+		{"the listing gave the manifest's ETag", map[string]string{mf: `"m"`, chunk: `"c"`}, 0, nil},
+		{"the listing gave none", map[string]string{mf: "", chunk: ""}, 1, map[string]string{mf: `"h"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			heads := 0
+			p := &syncParent{client: countingHeadClient2070(&heads), bucket: "b", prefix: prefix, uploadID: id,
+				objects: tc.objects}
+			for range 2 {
+				require.NoError(t, p.headManifests(context.Background()))
+			}
+			assert.Equal(t, tc.heads, heads, "the HEADs made")
+			assert.Equal(t, tc.want, p.heads)
+			assert.Empty(t, p.headless)
+			assert.Equal(t, tc.objects[mf], p.objects[mf], "the listing's ETag is kept")
+		})
+	}
 }
