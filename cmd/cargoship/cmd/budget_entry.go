@@ -238,12 +238,12 @@ func printEntry(w io.Writer, rep cost.HandReport) {
 			shortID(rep.ContinuationID), rep.To)
 		switch {
 		case rep.ClosedOtherwise && !rep.ClosesAt.IsZero():
-			p("  another change closed the entry at %s, since its continuation was written, so both projects count its data from --at to then, which errs high\n",
+			p("  another change closed the entry at %s, so both projects count its data from --at to then, which errs high\n",
 				rep.ClosesAt.UTC().Format(time.RFC3339))
 		case rep.ClosedOtherwise:
-			p("  another change closed the entry since its continuation was written\n")
+			p("  another change closed the entry, so there is no close of it to write\n")
 		case !rep.ClosesAt.IsZero():
-			p("  its close is at %s, not --at: its accrual was settled, or a close measured it, to then since its continuation was written, so both projects count its data from --at to then, which errs high\n",
+			p("  its close is at %s, not --at: its accrual was settled, or a close measured it, to then, so both projects count its data from --at to then, which errs high\n",
 				rep.ClosesAt.UTC().Format(time.RFC3339))
 		}
 	} else {

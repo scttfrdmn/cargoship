@@ -164,7 +164,8 @@ func TestPlanHand_Close(t *testing.T) {
 	assert.Equal(t, int64(10), rep.Objects)
 	assert.Len(t, out.Entries, 1, "a close opens nothing")
 
-	again, rep, changed := planHandOf(t, handReq(HandClose), handAll, out.Entries...)
+	again, rep, changed, err := planHand(out, handReq(HandClose), handRan, handAll)
+	require.NoError(t, err)
 	assert.False(t, changed, "a repeated command writes nothing")
 	assert.True(t, rep.Closed)
 	assert.Equal(t, out, again)

@@ -272,7 +272,7 @@ func TestPlanHand_AClosedContinuationFinishesNothing(t *testing.T) {
 	l := AccrualLedger{Entries: []AccrualEntry{x, yr}}
 	_, _, _, err := planHand(l, stray, handRan, handAll)
 	require.ErrorIs(t, err, ErrHandChange)
-	assert.Contains(t, err.Error(), "is closed, so the re-attribute isn't finished: closing the entry too would leave its data counted by neither project")
+	assert.Contains(t, err.Error(), "is closed by hand, so the re-attribute isn't finished: closing the entry too would leave its data counted by neither project")
 
 	done, _, _, err := planHand(l, handReq(HandReattribute), handRan, handAll)
 	require.NoError(t, err, "the other continuation finishes")
