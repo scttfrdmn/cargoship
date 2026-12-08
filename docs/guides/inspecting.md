@@ -194,8 +194,12 @@ checks the versions it builds on again. When another command rewrote one of
 them meanwhile, such as a `balance` that stored its rebalanced manifest and
 deleted the chunks it vacated, the compaction isn't stored, or is undone, and
 its `.pre-compact.bak` is removed. Once an undo is stored, the versions are
-checked once more: when one was removed meanwhile, the error names it, says a
-restore of the version can't get past it, and keeps the backup. When another
+checked once more. When one was removed meanwhile, the compaction is the only
+manifest that names what that version stored: when every object it names is
+stored, prune stores it again, on condition that the undo is still there, and
+the version restores. Otherwise the error names the version, says a restore
+can't get past it, and why the compaction isn't stored again, and the backup
+is kept. When another
 command removed one before the check, such as a `delete`, or a `prune` of a
 release before v0.52.0, the compaction stands: it is then the only manifest
 that names what that version stored, and the error says whether every object
@@ -207,8 +211,8 @@ check first that the manifest there is still the compaction, whose ETag it
 gives, with the `aws s3api head-object` command to read it: another command,
 such as a `balance` of the version, may have stored its manifest there since,
 and the backup would replace it. Before v0.52.0 it said to store the backup
-again without that check. Each way
-prune deletes nothing and exits `1`, saying to run it again. Before, it stored
+again without that check. Each way prune deletes nothing and exits `1`, saying
+to run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
 
@@ -247,8 +251,8 @@ that on its `.pre-compact.bak`, as the user metadata
 still undo the compaction, which builds the version on the versions the backup
 builds on again. When the check fails, or the undo does, the backup may be the
 only manifest of the version as it was, and the error says to store it again,
-once the manifest at its key is still the compaction. So a version whose backup doesn't record its check builds on those versions
-too. Another prune keeps them, and prints a `⚠️ Keep: version …` line on stderr
+once the manifest at its key is still the compaction. So a version whose
+backup doesn't record its check builds on those versions too. Another prune keeps them, and prints a `⚠️ Keep: version …` line on stderr
 that names the backup and its LastModified, which is when its compaction began.
 It prunes whatever else it would, says `Nothing to prune` when nothing else is
 left, and exits `1`, in a dry run too. A backup a release before v0.52.0 made
@@ -260,6 +264,14 @@ check. A backup that a lifecycle rule moved to an archive storage class
 (GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
 until it is restored. When such a backup records no check, prune stops with an
 error that says to restore it, or to copy it elsewhere and delete it.
+
+The backup is stored only where there is none (`If-None-Match` on its copy),
+and records which compaction stored it, so a prune removes only a backup it
+stored. A prune that finds a backup beside a version it compacts doesn't
+compact that version, deletes nothing, and exits `1`: another prune is
+compacting it, or a backup was left. Before v0.52.0 it stored its own backup
+over that one. When the version changes while prune stores its backup, prune
+removes the backup it stored, and exits `1`, saying to run it again.
 
 A prune leaves such a backup while it runs. It leaves it for good when it is
 interrupted, when it can't check its compaction or record that it did, or when

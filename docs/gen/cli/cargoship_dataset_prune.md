@@ -18,29 +18,33 @@ stores the rewrite only if the version's manifest is still the one it read (an
 S3 conditional write). Once it is stored, it checks the versions it builds on
 again. When another command, such as balance, rewrote one of them meanwhile,
 the compaction isn't stored, or is undone, and its backup removed; when a
-version the undone one builds on again was removed meanwhile, the error names
-it, and the backup is kept. When another command, such as delete, removed one
-before the check, the compaction stands: it is then the only manifest that
-names what that version stored. When the check fails, the compaction and its
-backup are kept, and the error names the backup to store again if one was
-rewritten, once the manifest there is checked to be still the compaction, by
-the ETag it gives. Each way prune deletes nothing and exits 1, saying to run
-it again.
+version the undone one builds on again was removed meanwhile, the compaction
+is stored again if every object it names is stored, and otherwise the error
+names that version, and the backup is kept. When another command, such as
+delete, removed one before the check, the compaction stands: it is then the
+only manifest that names what that version stored. When the check fails, the
+compaction and its backup are kept, and the error names the backup to store
+again if one was rewritten, once the manifest there is checked to be still
+the compaction, by the ETag it gives. Each way prune deletes nothing and
+exits 1, saying to run it again.
 
 The compaction is stored at the version's normalized key, with its backup
 beside it, and a manifest of the version that a release before v0.44.0 stored
 under the prefix given with a trailing slash is removed, as balance removes
 it. A manifest another command, such as balance, stores over the compaction
-meanwhile is kept, and so is the backup, and prune exits 1. Once its check
-finds the compaction good, it records that on the backup. Until then the
-prune that made it may still undo the compaction, and when the check or the
-undo fails the backup may be the version as it was. So a version whose
+meanwhile is kept, and so is the backup, and prune exits 1. The backup is
+stored only where there is none, so a version with a backup beside it isn't
+compacted, and prune exits 1: another prune is compacting it, or one left
+the backup, which the error says to delete if no prune is running. Once its
+check finds the compaction good, it records that on the backup. Until then
+the prune that made it may still undo the compaction, and when the check or
+the undo fails the backup may be the version as it was. So a version whose
 backup doesn't record its check builds on the backup's versions too: another
 prune keeps them, warns on stderr with the backup and its LastModified, and
-exits 1 once it is done. A backup a release before
-v0.52.0 made records nothing. Prune reads the HEAD of the backup at each of
-the two keys a self-contained kept version's manifest may have, and its GET
-only when it records no check. A version another prune compacted meanwhile
+exits 1 once it is done. A backup a release before v0.52.0 made records
+nothing. Prune reads the HEAD of the backup at each of the two keys a
+self-contained kept version's manifest may have, and its GET only when it
+records no check. A version another prune compacted meanwhile
 isn't compacted again.
 
 Before it deletes anything, prune lists the versions again, and deletes
