@@ -410,7 +410,92 @@ func TestCheckRebalancedFiles(t *testing.T) {
 			},
 			want: want{unresolved: []string{"a.txt"}},
 		},
-		// #2032 review round 2, F1: a balance from v0.42.0 to v0.51.1 of a
+		// #2032 review round 3, M1: a backup is a copy of the manifest as
+		// stored, so a version written under another prefix and moved here
+		// (#1032) has a backup that records that prefix. A key it names is
+		// compared with R relative to the prefix each records.
+		{
+			name: "a member balanced while plain under another prefix, then moved here and merged: its backup names R",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				delete(s.objects, "p/"+v1Chunk)
+				b := plainV1(true)
+				b.Prefix = "staging"
+				storeBackup(t, s, backupV1, b, compactedAt)
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{byOrder: 1},
+		},
+		{
+			name: "balanced while plain under another prefix, then moved here and compacted: its backup names R",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				delete(s.objects, "p/"+v1Chunk)
+				b := plainV2(true)
+				b.Prefix = "staging"
+				storeBackup(t, s, backupV2, b, compactedAt)
+				return compacted(v2Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{byOrder: 1},
+		},
+		// Each of a backup's lists is compared relative to its prefix: one
+		// that names R only in its files, or only in its chunks, names it.
+		{
+			name: "a member's backup under another prefix that names R only in its files",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				delete(s.objects, "p/"+v1Chunk)
+				b := plainV1(true)
+				b.Prefix = "staging"
+				b.Chunks = nil
+				storeBackup(t, s, backupV1, b, compactedAt)
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{byOrder: 1},
+		},
+		{
+			name: "a member's backup under another prefix that names R only in its chunks",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				delete(s.objects, "p/"+v1Chunk)
+				b := plainV1(true)
+				b.Prefix = "staging"
+				b.Files = nil
+				storeBackup(t, s, backupV1, b, compactedAt)
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{byOrder: 1},
+		},
+		// #2032 review round 3, L1: a backup a lifecycle rule archived can't
+		// be read until it is restored: order unknown, and the check says to
+		// restore it, as it says of an archived chunk.
+		{
+			name: "a member's backup archived: order unknown, and the check says to restore it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV1, plainV1(true), compactedAt)
+				s.archived[backupV1] = true
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{unknown: []string{"a.txt"}, why: backupV1 + " is in the GLACIER storage class and can't be read until it is restored"},
+		},
+		{
+			name: "a version's own backup archived: order unknown, and the check says to restore it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV2, plainV2(true), compactedAt)
+				s.archived[backupV2] = true
+				return compacted(v2Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{unknown: []string{"a.txt"}, why: "restore it (S3 RestoreObject), then run verify --deep again"},
+		},
+		// #2032 review round 2, F1: a balance from v0.31.0 to v0.51.1 of a
 		// compacted version read each chunk ID's files from the first chunk
 		// with that ID, an older member's, and dropped the chunks it read and
 		// vacated: the manifest names only its own chunks again, with v1's
@@ -837,7 +922,7 @@ func TestCheckRebalancedFiles_ACopysTimesDecideNothing(t *testing.T) {
 
 // TestCheckRebalancedFiles_WhatTheOrderCosts pins the #2032 review round 2's
 // F1 and its cost. A version that names only its own chunks was cleared
-// without a request, but a balance from v0.42.0 to v0.51.1 of a compacted
+// without a request, but a balance from v0.31.0 to v0.51.1 of a compacted
 // version could leave it naming only its own chunks. So a full version's
 // backups are HEADed, and read when stored: two HEADs, with none stored. An
 // incremental version was never a compaction's output, and costs none.

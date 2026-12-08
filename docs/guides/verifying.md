@@ -169,8 +169,11 @@ in this order:
    class) changes nothing. An incremental version was never compacted, and is
    clean. So is a full version with no backup, such as one a `sync --force`
    stored. A full version with a backup is judged by it, though its manifest
-   names only its own chunks: a balance from v0.42.0 to v0.51.1 of a compacted
-   version could drop the other versions' chunks it read files from. A version
+   names only its own chunks: a balance from v0.31.0 to v0.51.1 of a compacted
+   version could drop the other versions' chunks it read files from. A backup
+   is a copy of the manifest as stored, so a version written under another
+   prefix and moved has a backup that records that prefix; the chunk keys it
+   names are compared relative to it. A version
    a release before v0.44.0 stored at `<prefix>//uploads/` (at a bucket root,
    `/uploads/`) can also have a backup there: a prune before v0.52.0 left one
    there, and a later prune stores one at `<prefix>/uploads/`. With two, a
@@ -207,15 +210,21 @@ A file whose order can't be told, and that nothing vouches for, is a warning,
 `⚠️  order unknown: N moved files`, with exit `0`. Its order can't be told
 when the backup of a version that names other versions' chunks is gone, or
 when a backup is stored but can't be read: it is gone by the time it is read,
-or isn't a manifest. Such a backup clears nothing, though another backup can
-still show the file at risk. The remedy is the same.
+it is archived, or it isn't a manifest. Such a backup clears nothing, though
+another backup can still show the file at risk. The remedy is the same. A
+backup a lifecycle rule moved to an archival class, such as GLACIER or
+DEEP_ARCHIVE, is named, with `⚠ the compaction backup s3://… is in the GLACIER
+storage class and can't be read until it is restored`: restore it (S3
+`RestoreObject`; `cargoship restore` doesn't restore it), then run `verify
+--deep` again.
 
 Two cases read as clean, with no per-file checksums and the backup gone:
 
 - a version prune compacted, balanced by such a release, then merged into a
   later version by another prune;
-- a version prune compacted that a balance from v0.42.0 to v0.51.1 left naming
-  only its own chunks.
+- a full version prune compacted that a balance from v0.31.0 to v0.51.1 left
+  naming only its own chunks. Nothing in it shows it was compacted, so the
+  check can't tell it from a full version never compacted.
 
 Where a checksum exists, `--deep` still finds wrong bytes. A manifest marked
 checked (`rebalance_check`) isn't checked again.

@@ -50,8 +50,9 @@ UNRESOLVED: either fails --deep. Don't prune, delete or balance such a
 version. If the source still holds the files, sync --force stores a full
 version with their own bytes; if the bucket has S3 Versioning, the manifest's
 noncurrent version from before the balance names the original chunks. One
-whose order can't be told (the backup is gone, or can't be read) and that
-nothing vouches for is a warning. An incremental version that names only its
+whose order can't be told (the backup is gone, archived, or can't be read)
+and that nothing vouches for is a warning; an archived backup is named, to
+restore with S3 RestoreObject. An incremental version that names only its
 own chunks costs no request. Else this costs two HEADs, and a GET of each one
 stored, of the backup of each upload such a file's chunk is under: one at
 &lt;prefix&gt;/uploads/, one at &lt;prefix&gt;//uploads/ (/uploads/ at a bucket root),

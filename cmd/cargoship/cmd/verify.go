@@ -80,8 +80,9 @@ UNRESOLVED: either fails --deep. Don't prune, delete or balance such a
 version. If the source still holds the files, sync --force stores a full
 version with their own bytes; if the bucket has S3 Versioning, the manifest's
 noncurrent version from before the balance names the original chunks. One
-whose order can't be told (the backup is gone, or can't be read) and that
-nothing vouches for is a warning. An incremental version that names only its
+whose order can't be told (the backup is gone, archived, or can't be read)
+and that nothing vouches for is a warning; an archived backup is named, to
+restore with S3 RestoreObject. An incremental version that names only its
 own chunks costs no request. Else this costs two HEADs, and a GET of each one
 stored, of the backup of each upload such a file's chunk is under: one at
 <prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
@@ -838,6 +839,9 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 				fmt.Printf("   ⚠ %s ORDER UNKNOWN: %s (%s)\n", f.Path, f.Why, f.Key)
 			}
 		}
+		for _, a := range r.ArchivedBackups {
+			fmt.Printf("   ⚠ %s\n", a)
+		}
 		if r.Failed() {
 			failed = true
 		}
@@ -854,7 +858,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	}
 	if len(unknown) > 0 {
 		fmt.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
-			"be told (the compaction's backup is gone, or can't be read), and no per-file checksum "+
+			"be told (the compaction's backup is gone, archived, or can't be read), and no per-file checksum "+
 			"or original chunk vouches for them. If the source still holds them, `cargoship sync --force` stores a "+
 			"full version with their own bytes; if the bucket has S3 Versioning, the manifest's noncurrent version "+
 			"from before the balance names the original chunks (#1940).\n",

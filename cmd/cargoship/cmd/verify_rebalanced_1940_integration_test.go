@@ -16,6 +16,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -158,6 +159,7 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 		compact      bool // prune compacts the version first
 		vacate       bool // the balance vacated f000.dat's chunk, and deleted it
 		dropBackup   bool // the compaction's backup is gone
+		archive      bool // a lifecycle rule moved the compaction's backup to GLACIER
 		right        bool // the balance stored f000.dat's own bytes
 		fails        bool
 		want, absent []string
@@ -192,6 +194,16 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 				"the manifest's noncurrent version from before the balance", "`cargoship sync --force`"},
 			absent: []string{"UNRESOLVED", "MISBALANCED"},
 		},
+		{
+			// #2032 review round 3, L1: an archived backup failed the check
+			// ("couldn't run", exit 1), with no word of restoring it.
+			name:    "compacted, the backup archived, its original chunk vacated: order unknown, and it says to restore the backup",
+			compact: true, vacate: true, archive: true, right: true,
+			want: []string{"✅ Balanced files PASS", "⚠️  order unknown: 1 moved files: ",
+				"manifest.json.gz.pre-compact.bak is in the GLACIER storage class and can't be read until it is restored: " +
+					"restore it (S3 RestoreObject), then run verify --deep again"},
+			absent: []string{"UNRESOLVED", "MISBALANCED", "couldn't run"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -212,6 +224,18 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 				out, err := e.pruneKeeping(t, prefix, dataset, 1)
 				require.NoError(t, err, out)
 				require.Contains(t, out, "Compacted upload "+kept)
+			}
+			if tc.archive {
+				ctx := context.Background()
+				key := manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ) + manifest.CompactionBackupSuffix
+				got, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+				require.NoError(t, err)
+				data, err := io.ReadAll(got.Body)
+				_ = got.Body.Close()
+				require.NoError(t, err)
+				_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+					Body: bytes.NewReader(data), StorageClass: types.StorageClassGlacier})
+				require.NoError(t, err)
 			}
 			if tc.dropBackup {
 				_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
