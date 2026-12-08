@@ -2,6 +2,7 @@ package s3
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -286,15 +287,25 @@ func (st *StagingTransporter) uploadLargeFileWithStaging(ctx context.Context, up
 func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, uploadCtx *StagedUploadContext) ([]types.CompletedPart, error) {
 	var completedParts []types.CompletedPart
 	partNumber := int32(1)
-	buffer := make([]byte, st.Transporter.config.MultipartChunkSize)
+	partSize := st.Transporter.config.MultipartChunkSize
 
-	for {
-		// Read next chunk
-		n, err := uploadCtx.Archive.Reader.Read(buffer)
+	for last := false; !last; {
+		// #2020: a part is filled before it is uploaded, and only the last
+		// may be short. A Read may return fewer bytes than asked, and its
+		// last ones together with io.EOF, so a part per Read gave S3 parts
+		// under its 5 MiB minimum and lost an archive's final bytes.
+		//
+		// #1742: each part has a buffer of its own. The part's staging
+		// request goes on reading it on a staging worker after StageChunks
+		// returns, so reading the next part into a shared buffer raced it.
+		buffer := make([]byte, partSize)
+		n, err := io.ReadFull(uploadCtx.Archive.Reader, buffer)
 		if err == io.EOF {
 			break
 		}
-		if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			last = true
+		} else if err != nil {
 			return nil, fmt.Errorf("failed to read chunk: %w", err)
 		}
 

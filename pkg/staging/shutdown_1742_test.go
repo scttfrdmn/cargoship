@@ -104,14 +104,14 @@ func TestShutdown_FailsWhatNoWorkerTook(t *testing.T) {
 // has had its Callback called once, by a worker or by Shutdown, by the time
 // Shutdown and the staging have both returned; the rest were refused or
 // found the queue full. StageChunk could send on the queue Shutdown had
-// closed, which panicked. One worker runs: two race on the compression
-// selector's prediction cache, a map they both write under its read lock,
-// which is no part of this.
+// closed, which panicked. Four workers run: they race no more on the
+// compression selector's prediction cache, which has a lock of its own
+// since #2009.
 func TestShutdown_WhileStaging(t *testing.T) {
 	const rounds, stagers, requests = 50, 4, 50
 	for round := 0; round < rounds; round++ {
 		config := DefaultStagingConfig()
-		config.MaxConcurrentStaging = 1
+		config.MaxConcurrentStaging = 4
 		sbm := NewStagingBufferManager(config)
 		sbm.Start(context.Background())
 
