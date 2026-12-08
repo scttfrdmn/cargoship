@@ -12,7 +12,8 @@ import (
 )
 
 // TestBalanced_AVersionsOwnChunksAreNoEvidence pins #1843's review round 3
-// (I1) on the judgement rewrittenOrLost and balancedReplacements share. An
+// (I1) on rewrittenOrLost's judgement (balancedReplacements shared it until
+// #1859 removed it). An
 // expired entry is the dataset as of its head, so it names only the chunks a
 // file it keeps is in: a version's own chunks whose files a later version
 // replaced are unnamed beside a balance's. They are told by the record
@@ -132,26 +133,32 @@ func TestParsePlainChunkName(t *testing.T) {
 	}
 }
 
-// TestRecordedObjects: what checkRewrites recorded of each version, by
-// upload ID, for the judgement of its own chunks (#1843 review round 3).
-// None without a cache, or a record, or with one that can't be used.
-func TestRecordedObjects(t *testing.T) {
+// TestRewriteRecords: what checkRewrites recorded of each version, by
+// upload ID, for the judgement of its own chunks (#1843 review round 3) and
+// of a manifest written over its record since (#1859). None without a cache,
+// or a record, or with one that can't be used.
+func TestRewriteRecords(t *testing.T) {
 	dir := t.TempDir()
 	store, err := manifestcache.NewStore(dir)
 	require.NoError(t, err)
 	p := syncRunParams{bucket: "b", prefix: "p", sourcePath: "/src", writerID: "w1", manifestCache: store}
-	assert.Empty(t, recordedObjects(p), "nothing recorded")
-	assert.Empty(t, recordedObjects(syncRunParams{bucket: "b", prefix: "p"}), "no cache")
+	assert.Empty(t, rewriteRecords(p), "nothing recorded")
+	assert.Empty(t, rewriteRecords(syncRunParams{bucket: "b", prefix: "p"}), "no cache")
 
 	objs := []string{"p/uploads/a1/shard-0/chunk-0.tar.zst", "p/uploads/a1/shard-1/chunk-rebalance-1.tar.zst"}
+	listed := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	manifests := map[string]string{"p/uploads/a1/manifest.json.gz": `"m1"`}
 	require.NoError(t, store.SaveRewrites(cacheKeyFor(p), []manifestcache.Rewrite{
-		{UploadID: "a1", At: time.Now(), Objects: objs},
+		{UploadID: "a1", At: time.Now(), Objects: objs, Listed: listed, Manifests: manifests},
 		{UploadID: "b2", At: time.Now(), Objects: []string{"p/uploads/b2/shard-0/chunk-0.tar.zst"}},
 	}))
-	got := recordedObjects(p)
-	assert.Equal(t, objs, got["a1"])
-	assert.Equal(t, []string{"p/uploads/b2/shard-0/chunk-0.tar.zst"}, got["b2"])
+	got := rewriteRecords(p)
+	assert.Equal(t, objs, got["a1"].Objects)
+	assert.True(t, listed.Equal(got["a1"].Listed))
+	assert.Equal(t, manifests, got["a1"].Manifests, "the record keeps the manifests it listed")
+	assert.Empty(t, got["b2"].Manifests)
+	assert.Equal(t, map[string][]string{"a1": objs, "b2": {"p/uploads/b2/shard-0/chunk-0.tar.zst"}}, recordedObjects(got))
 	other := p
 	other.writerID = "w2"
-	assert.Empty(t, recordedObjects(other), "another writer's record")
+	assert.Empty(t, rewriteRecords(other), "another writer's record")
 }

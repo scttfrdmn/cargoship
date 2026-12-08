@@ -63,7 +63,10 @@ func (sbm *StagingBufferManager) Start(ctx context.Context) {
 		sbm.cleanupLoop(sbm.ctx)
 	}()
 
-	// Last: a ctx that has already ended runs stop at once.
+	// The end of ctx ends the manager. A ctx that has already ended runs
+	// stop at once, on a goroutine of its own, and stop waits for mu, which
+	// Start holds until it returns, so where this goes in Start doesn't
+	// matter.
 	context.AfterFunc(ctx, sbm.stop)
 }
 

@@ -233,13 +233,14 @@ Each state file contains upload progress, configuration, and file hashes.
 			// is recorded whole, as upload would have. #1607: per class, as upload
 			// records it (#1497): the state restores --auto-tier, and result counts
 			// the chunks the interrupted runs stored too. And with its --tag values.
+			// #2043 review M1: with the early deletion of what its sweep deleted.
 			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
-			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+			recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
 				usage: uploadClassUsage(state.StorageClass, result, bytes), tags: tags,
 				location: cost.UploadLocation(state.Bucket, state.Prefix),
-			})
+			}, result)
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil
 		},

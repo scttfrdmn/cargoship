@@ -41,6 +41,8 @@ type reconcileOptions struct {
 	verbose     bool // list each entry not re-priced, not just their count
 	minAge      time.Duration
 	region      string
+	// movedAt is each --moved-at UPLOAD=TIME (parseMovedAt).
+	movedAt []string
 	// stderr is where a warning goes: a location only other projects'
 	// entries name that S3 denied listing. nil discards it; the report
 	// names it either way.
@@ -66,7 +68,7 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began.
+listing began, but a move's, which are dated when the move was made.
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -100,7 +102,31 @@ For each upload it finds one of these, each with a code that --json gives:
                  entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
-  repriced       its data didn't change, but its price did: the AWS Price
+  moved_closed   with --adopt, an upload moved outside CargoShip (moved,
+                 below) is reconciled as S3 bills a move, a copy to the new
+                 location and a delete at the old one once each object is
+                 copied: the project's entries of it are closed when the move
+                 ended, the latest LastModified of its data where it is now in
+                 the classes adopted, or later where a snapshot the ledger
+                 holds saw them, which charges the rest of each one's minimum
+                 there, and
+  moved_opened   its data is opened in the project named where it is now,
+                 per class, from the earliest LastModified of its data there
+                 in that class, at that location's region, with a minimum of
+                 its own. That errs high by at most the dearer of the two
+                 rates over the move, from the first copy to the last, and low
+                 only if the old copy was deleted after the move ended and
+                 after every snapshot that saw it. A move made with S3
+                 Replication isn't dated so (replica). A move that ended before the months
+                 the ledger has settled is closed where they end, which errs
+                 high. Where the upload's entries are in more than one
+                 project, only the data in the classes of the project's own
+                 entries is adopted, and the rest is reported. Its entries
+                 with no location are closed too, when that is the one
+                 location listed that holds any of it. Restoring an archived
+                 object to copy it, the requests, and the transfer between
+                 regions aren't counted.
+  repriced      its data didn't change, but its price did: the AWS Price
                  List, or a price override, prices it otherwise than the
                  rate in force, or the contract pricing changed its net
                  price. It accrues at the new rate from the snapshot on, and
@@ -143,22 +169,78 @@ It leaves an entry as it is, and says why, when it can't tell:
                  for, where it counts at least what is stored, class by
                  class; otherwise the data is reported untracked, naming it.
   moved          none of the upload is where its entry is recorded, or its
-                 bucket is gone, but another location listed holds it, which
-                 none of its open entries is recorded under: it may have been
-                 moved there, so its entries stay open, counted at their
-                 recorded rates, and close once no location listed holds it.
-                 If it is at one such location, and they count at least what
-                 is stored there, class by class, in bytes and objects, the
-                 data there isn't adopted beside them. Otherwise it is
-                 reported untracked, and --adopt opens entries for it beside
-                 them, which errs high until the next run closes these.
-  unlisted       with a project: none of the upload is where its entry is
+                 bucket is gone, but another location listed holds it in a
+                 class no open entry recorded there is in, and no open entry
+                 of the upload in the entry's project is recorded there: it
+                 may have been moved there. Without --adopt its entries stay open, counted
+                 at their recorded rates, and close once no location listed
+                 holds it. If it is at one such location, and they count at
+                 least what is stored there, class by class, in bytes and
+                 objects, the data there isn't reported; otherwise it is
+                 reported untracked. With --adopt they are moved
+                 (moved_closed, moved_opened), unless the data there can't
+                 be adopted yet, its listing gives no times, or an entry of
+                 the upload with no location can't be closed with them: then
+                 they stay, and the reason says why. A run without --adopt
+                 gives that reason too, naming no run, where a run with
+                 --adopt would refuse the move. While the data at one
+                 location the move adopts can't be adopted yet (no final
+                 manifest, or within --min-age), the move waits: the data
+                 at the others is reported moved, naming the location it
+                 waits for, and isn't adopted, so the entries count it once;
+                 the first run that can adopt it books the whole move. Where
+                 a move is refused for good, but data where the upload is
+                 now is adopted, its entries that data counts all of, in
+                 their class, are closed as gone then, at the snapshot, so
+                 they aren't counted beside it.
+  replica        it was moved, but its data where it is now was last
+                 modified no later than the ledger knows its entries' data
+                 was written (when they were recorded, or a later correction
+                 found more of it): S3 Replication keeps the LastModified of
+                 what it copies, so the listing can't date the move. Nothing
+                 is booked, on this run or any later one: its entries stay
+                 open at their recorded rate, and the data there isn't
+                 adopted, until a run with --adopt and --moved-at
+                 UPLOAD=TIME dates it. TIME is when the copy there was made,
+                 between when the latest of the entries was recorded and the
+                 snapshot: the data there is opened from TIME, and the
+                 entries are closed then, or where a later snapshot saw them.
+                 If the old copy was deleted well after TIME, its cost from
+                 then to its deletion, past the last snapshot that saw it,
+                 isn't booked. A run that doesn't list where it is now closes
+                 its entries as gone; data elsewhere as old as what they
+                 stood for, where all of the upload's entries under a
+                 location are closed, is then reported replica too, not
+                 adopted or opened in another class, until --moved-at dates
+                 it, at or after their close, to which their storage is
+                 booked. Give that location with --location until then.
+                 Where those entries are in more than one project, each
+                 class there is the project's whose entries were in it, where
+                 it is no more than they stood for, and each project dates
+                 its own, at or after its entries' close. A class only an
+                 open entry elsewhere was in is another copy of it, adopted
+                 by that entry's project's run. Where entries of more than
+                 one were in it, or none was, or it is more than they stood
+                 for, whose it is can't be told: no run books it, and every run
+                 reports it, and warns on stderr, as counted by no project's
+                 budget, with its rate and a month of it. That errs low, and
+                 the budget gate doesn't see it.
+  unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
-                 where it may have been moved: it stays open, and the
-                 reason names the location.
+                 where it may have been moved: it stays open, and the reason
+                 names the location and the permission a run needs to list
+                 it.
   mixed_projects, shared_class, empty_objects, bad_location
-                 its upload can't be matched to one entry, or listed.
+                 its upload can't be matched to one entry, or listed. Where
+                 the upload's entries are in more than one project, data in a
+                 class none of the entries under its location is in, and that
+                 is no one project's, is reported mixed_projects, naming them,
+                 and isn't adopted; an entry there none, or less, of whose
+                 data is in its class now stays open while that data may be
+                 its own. No run books such data, and no command closes an
+                 accrual entry, so the entry stays open for as long as that
+                 data is listed there so.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location
@@ -176,7 +258,8 @@ of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops
 the run before it writes anything, but for one: with a project, S3 denying
 a location only other projects' entries are recorded under is a warning,
-and that run closes none of the project's entries as gone (unlisted).
+and that run closes none of the project's entries as gone, or in a move
+(unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
@@ -200,6 +283,9 @@ Examples:
   # Close the entries in a bucket you deleted
   cargoship budget reconcile --bucket-gone old-bucket --apply
 
+  # Book an upload moved with S3 Replication, copied on 31 January
+  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
+
   # The plan as JSON, with a code for each change
   cargoship budget reconcile --json
 `,
@@ -220,11 +306,40 @@ Examples:
 		"A bucket you confirm is gone: close its entries though S3's NoSuchBucket alone doesn't (repeatable)")
 	cmd.Flags().DurationVar(&o.minAge, "min-age", cost.DefaultReconcileMinAge,
 		"Leave uploads recorded, or closed, this recently before the snapshot for a later run")
+	cmd.Flags().StringArrayVar(&o.movedAt, "moved-at", nil,
+		"UPLOAD=TIME: when the copy where upload UPLOAD is now was made, for a move made with S3 Replication, which its listing can't date (RFC 3339, or a date in UTC); with --adopt (repeatable)")
 	cmd.Flags().StringVar(&o.region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&o.jsonOutput, "json", false, "Output as JSON")
 	cmd.Flags().BoolVarP(&o.verbose, "verbose", "v", false,
 		"List each entry not re-priced (fallback_price), not just how many there are for each reason")
 	return cmd
+}
+
+// parseMovedAt is each --moved-at UPLOAD=TIME (args) by upload: TIME in RFC
+// 3339, or a date, midnight UTC. A malformed one, or an upload given twice,
+// is a usage error.
+func parseMovedAt(args []string) (map[string]time.Time, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]time.Time, len(args))
+	for _, arg := range args {
+		upload, at, ok := strings.Cut(arg, "=")
+		if !ok || upload == "" || at == "" {
+			return nil, fmt.Errorf("%w: --moved-at %q isn't UPLOAD=TIME", ErrUsage, arg)
+		}
+		t, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			if t, err = time.Parse(time.DateOnly, at); err != nil {
+				return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+			}
+		}
+		if _, dup := out[upload]; dup {
+			return nil, fmt.Errorf("%w: --moved-at names upload %q twice", ErrUsage, upload)
+		}
+		out[upload] = t.UTC()
+	}
+	return out, nil
 }
 
 // s3ReconcileLister lists each bucket with a client of its own, which
@@ -267,6 +382,13 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			return fmt.Errorf("%w: --bucket-gone %q isn't a bucket name", ErrUsage, b)
 		}
 	}
+	movedAt, err := parseMovedAt(o.movedAt)
+	switch {
+	case err != nil:
+		return err
+	case len(movedAt) > 0 && !o.adopt:
+		return fmt.Errorf("%w: --moved-at dates a move that a run with --adopt books; give --adopt (budget reconcile PROJECT --adopt --moved-at UPLOAD=TIME)", ErrUsage)
+	}
 
 	mgr, err := loadCostManagerAt(ctx, store)
 	if err != nil {
@@ -297,7 +419,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			unlisted = append(unlisted, loc)
 			if o.stderr != nil {
-				_, _ = fmt.Fprintf(o.stderr, "warning: S3 denied listing %q%s, so no entry of project %q is closed as gone on this run: %v\n",
+				_, _ = fmt.Fprintf(o.stderr, "warning: S3 denied listing %q%s, so no entry of project %q is closed as gone, or in a move, on this run: %v\n",
 					loc, why, o.project, err)
 			}
 			return true
@@ -320,8 +442,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	}
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
-		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted,
+		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
 	}, o.apply)
+	if errors.Is(err, cost.ErrMovedAt) {
+		return fmt.Errorf("%w: %w; nothing was changed", ErrUsage, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -333,6 +458,9 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		_, _ = fmt.Fprintln(w, string(data))
 	} else {
 		printReconcile(w, rep, o.verbose)
+	}
+	if o.stderr != nil {
+		warnUncounted(o.stderr, rep)
 	}
 	if rep.Unreconciled > 0 {
 		var buckets []string
@@ -372,6 +500,7 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 				return
 			}
 			u := uploads[id]
+			t := aws.ToTime(o.LastModified).UTC()
 			switch {
 			case isFinalManifestName(name):
 				u.Manifest = true
@@ -385,14 +514,23 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 				d := u.Data[class]
 				d.Bytes += aws.ToInt64(o.Size)
 				d.Objects++
+				// A move's copy in each class began at its data's earliest
+				// LastModified there, and ended at its latest (#1979 review,
+				// rounds 2 and 3).
+				if !t.IsZero() && (d.Oldest.IsZero() || t.Before(d.Oldest)) {
+					d.Oldest = t
+				}
+				if t.After(d.Newest) {
+					d.Newest = t
+				}
 				u.Data[class] = d
 				// #1473: a balance's chunk is counted in its cohort.
 				if _, m, ok := parseBalanceChunkName(name); ok {
 					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
 				}
 			}
-			if t := aws.ToTime(o.LastModified); t.After(u.Newest) {
-				u.Newest = t.UTC()
+			if t.After(u.Newest) {
+				u.Newest = t
 			}
 			uploads[id] = u
 		})
@@ -493,12 +631,43 @@ func shortID(id string) string {
 	return id[:min(len(id), 12)]
 }
 
+// warnUncounted warns on w of each of rep's data no project's budget counts
+// (ReconcileUntrackedData.Uncounted), whatever the report's format: a run
+// can't tell whose it is, so the ledger errs low, and the budget gate
+// doesn't see it, on every run while it is listed so (#1979 review, round
+// 4, F4).
+func warnUncounted(w io.Writer, rep cost.ReconcileReport) {
+	for _, u := range rep.Untracked {
+		if u.Uncounted == nil {
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "warning: %s of %s under %q (upload %q) is counted by no project's budget, about $%.2f a month (net), "+
+			"and the budget gate doesn't see it: whose it is can't be told by its class; see the report\n",
+			formatBytes(u.Bytes), strings.Join(quotedClasses(u.Data), ", "), u.Location, u.UploadID, u.Uncounted.NetCost)
+	}
+}
+
+// quotedClasses is data's classes, quoted and sorted.
+func quotedClasses(data map[string]cost.ListedClass) []string {
+	var out []string
+	for _, c := range slices.Sorted(maps.Keys(data)) {
+		out = append(out, strconv.Quote(c))
+	}
+	return out
+}
+
 // printReconcile writes rep as text. The entries not re-priced are counted
 // by reason, and listed one by one only when verbose: with the Price List
 // down, that is every unchanged entry.
 func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
-	p("Reconcile of the accrual ledger at %s (UTC): every close, re-pricing and entry is dated at this snapshot\n", rep.At.UTC().Format(time.RFC3339))
+	dated := "every close, re-pricing and entry is dated at this snapshot"
+	if slices.ContainsFunc(rep.Changes, func(c cost.ReconcileChange) bool {
+		return c.Code == cost.ReconcileMovedClosed || c.Code == cost.ReconcileMovedOpened
+	}) {
+		dated += ", but a move's, dated when the move was made"
+	}
+	p("Reconcile of the accrual ledger at %s (UTC): %s\n", rep.At.UTC().Format(time.RFC3339), dated)
 	if !rep.Apply {
 		p("Dry run: nothing is written. --apply writes these changes.\n")
 	}
@@ -508,7 +677,7 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	}
 	for _, l := range rep.Listed {
 		if l.Denied {
-			p("  %q: not listed, S3 denied it (only other projects' entries are recorded there); no entry is closed as gone on this run\n", l.Location)
+			p("  %q: not listed, S3 denied it (only other projects' entries are recorded there); no entry is closed as gone, or in a move, on this run\n", l.Location)
 			continue
 		}
 		if l.BucketMissing {
@@ -574,10 +743,33 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 			p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
 		}
 	}
-	if len(rep.Untracked) > 0 {
+	var tracked, uncounted []cost.ReconcileUntrackedData
+	for _, u := range rep.Untracked {
+		if u.Uncounted != nil {
+			uncounted = append(uncounted, u)
+			continue
+		}
+		tracked = append(tracked, u)
+	}
+	if len(tracked) > 0 {
 		p("\nUntracked (no open entry stands for it):\n")
-		for _, u := range rep.Untracked {
+		for _, u := range tracked {
 			p("  %-13s %q under %q: %s in %d objects: %s\n", u.Code, u.UploadID, u.Location, formatBytes(u.Bytes), u.Objects, u.Reason)
+		}
+	}
+	if len(uncounted) > 0 {
+		var month float64
+		for _, u := range uncounted {
+			month += u.Uncounted.NetCost
+		}
+		p("\nCounted by no project's budget, so the ledger errs low, and the budget gate doesn't see it: about $%.2f a month (net):\n", month)
+		for _, u := range uncounted {
+			rate := 0.0
+			if u.Rate != nil {
+				rate = u.Rate.Net
+			}
+			p("  %q under %q: %s of %s at $%.4f a GB-month (net): about $%.2f a month: %s\n", u.UploadID, u.Location, formatBytes(u.Bytes),
+				strings.Join(quotedClasses(u.Data), ", "), rate, u.Uncounted.NetCost, u.Reason)
 		}
 	}
 	if len(rep.Unattributed) > 0 {
@@ -665,6 +857,8 @@ func describeChange(c cost.ReconcileChange) string {
 	case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed:
 		fmt.Fprintf(&b, "%s in %d objects closed at the snapshot (%s). It left at some time between %s and the snapshot, so its storage is counted to the snapshot, which errs high",
 			formatBytes(c.FromBytes), c.FromObjects, c.Detail, c.SeenAt.UTC().Format(time.RFC3339))
+	case cost.ReconcileMovedClosed:
+		fmt.Fprintf(&b, "%s in %d objects closed at %s (%s)", formatBytes(c.FromBytes), c.FromObjects, c.At.UTC().Format(time.RFC3339), c.Detail)
 	case cost.ReconcileResized:
 		fmt.Fprintf(&b, "%s in %d objects, now %s in %d objects (%s)", formatBytes(c.FromBytes), c.FromObjects, formatBytes(c.ToBytes), c.ToObjects, c.Detail)
 		if c.DeletedBytes > 0 || c.DeletedObjects > 0 {
@@ -672,8 +866,12 @@ func describeChange(c cost.ReconcileChange) string {
 		}
 	case cost.ReconcileLocated:
 		fmt.Fprintf(&b, "given location %q (%s)", c.Location, c.Detail)
-	case cost.ReconcileClassOpened, cost.ReconcileAdopted:
-		fmt.Fprintf(&b, "%s in %d objects opened from the snapshot (%s)", formatBytes(c.ToBytes), c.ToObjects, c.Detail)
+	case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened:
+		from := "the snapshot"
+		if c.Code == cost.ReconcileMovedOpened {
+			from = c.At.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(&b, "%s in %d objects opened from %s (%s)", formatBytes(c.ToBytes), c.ToObjects, from, c.Detail)
 		if c.Rate != nil {
 			fmt.Fprintf(&b, ", at $%.6g list / $%.6g net per GB-month (%s)", c.Rate.List, c.Rate.Net, c.Rate.Source)
 		}
@@ -704,11 +902,11 @@ func tally(rep cost.ReconcileReport) string {
 	var closes, resized, opened, located, repriced int
 	for _, c := range rep.Changes {
 		switch c.Code {
-		case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed:
+		case cost.ReconcileGone, cost.ReconcileBucketGone, cost.ReconcileClassClosed, cost.ReconcileMovedClosed:
 			closes++
 		case cost.ReconcileResized:
 			resized++
-		case cost.ReconcileClassOpened, cost.ReconcileAdopted:
+		case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened:
 			opened++
 		case cost.ReconcileLocated:
 			located++

@@ -458,10 +458,60 @@ as before it expired, when both of these hold:
   by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
   manifest is no longer the one recorded and the backup is its size, so a prune stopped
   between the two leaves the version's chain as it was. A manifest a balance rewrote is
-  judged by its chunks, as above, whether or not the balance left a chunk the entry names
-  gone: one that moves files out of a chunk it keeps, or whose delete of a vacated chunk
-  failed, leaves them all, with its own `chunk-rebalance-*` chunks beside them. A refresh
-  records what it listed. An entry that records no stamp of a manifest gets a full
+  judged by its chunks, as above, when the balance left a chunk the entry names gone.
+
+  Such a version keeps the manifest the writer first saw
+  ([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). The first cycle that finds
+  the version rewritten records its manifests and their sizes, before an expiry refreshes
+  the entry, and every later record of it keeps them. Each cycle that builds on the
+  version then holds it to them, within the entry's age and at an expiry: a manifest that
+  isn't one of them gets a full version. Two things it allows:
+  - a `chunk-rebalance-*` chunk that no record lists, stored since the record, as another
+    balance stores;
+  - a `.pre-compact.bak` beside the manifest, of the size of the one recorded, as a prune
+    that compacted the version leaves. The entry's stamp of such a version's manifest may
+    be from before the balance, when a cycle within the entry's age recorded it, so the
+    record's size is what tells the compaction. The cycle that tells it records the
+    compaction's manifests and sizes as it listed them, in place of the ones it first saw,
+    before an expiry refreshes the entry. The backup stays, and it is a copy of the
+    manifest recorded before, so a manifest put over the compaction later is neither the
+    one recorded nor beside a backup of its size, and gets a full version. The record also
+    marks the manifests as a compaction's: with the record's size now the compaction's and
+    the entry's stamp from before the balance, the mark is what tells a later expiry that
+    the version's chain ends there. That expiry checks the mark before the stamp, as the
+    newer of the two, so a manifest put over the compaction is held to the record, whichever
+    cycles, within the entry's age or at an expiry, recorded the balance and the compaction.
+
+  What it can't see:
+  - A record vouches for the manifest as the writer first saw it. A manifest written over
+    the balance's before that first cycle, or on a host without the record, isn't seen.
+  - Another balance of the version that kept every chunk the record lists: the cycle
+    builds on it, and once the record lists that balance's chunks, the next cycle gets a
+    full version. That is a cost, not a loss.
+  - At an expiry, a manifest that isn't the one recorded, beside every chunk the entry
+    names, gets a full version, whatever `chunk-rebalance-*` chunks are beside it. A
+    balance that moves files out of chunks it keeps, or whose delete of a vacated chunk
+    failed, leaves that. But a balance stopped after it stored its chunks and before it
+    wrote its manifest leaves the same chunks, and a manifest then written over outside
+    CargoShip lists the same, so the writer can't tell them apart. After such a balance
+    the full version is a cost, not a loss. Each write-only writer whose dataset the
+    balance kept every chunk of uploads one, at its entry's next expiry: 30 days after
+    the last cycle with a change saved the entry, by default. That is once per such balance
+    per writer, where v0.51.1 uploaded a full version at every expiry.
+  - A manifest put over a compaction of the version before the writer next lists it: that
+    cycle takes it for the compaction, records it, and builds on it, as with the balance's
+    manifest before the first cycle.
+  - A `dataset prune` stopped after it stored the backup and before it wrote the
+    compaction leaves the backup beside the manifest recorded, which a listing doesn't
+    tell from a compaction. A manifest put at the version's key after that, such as a copy
+    of the one from before the balance, is taken for the compaction, recorded, and built
+    on, and the dataset doesn't restore.
+
+  [#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance would
+  leave for a listing to see, which would remove the first three. The last two are about
+  a prune's backup, which no such mark tells apart.
+
+  A refresh records what it listed. An entry that records no stamp of a manifest gets a full
   version, which records them: one written before v0.52.0, or written by an older
   release after a downgrade, which drops the stamps it doesn't know. So a downgrade
   costs one more full version, at the first expiry after the upgrade back.
@@ -1157,10 +1207,37 @@ dataset from, or it runs with `--no-manifest-cache`
 ([#1939](https://github.com/scttfrdmn/cargoship/issues/1939)). That is right on the path's
 first cycle, but after one the cycle forks the path's dataset. A writer that can't list its
 prefix can't tell the two apart, so it warns on a first cycle too, and says to give its role
-the policy `cargoship ghostship iam-policy --write-only` prints. The `warning` is the latest
+the policy `cargoship ghostship iam-policy --write-only` prints. Since v0.52.0 any writer
+also warns when a cycle starts a new dataset of a watch path that a stored dataset records
+under another spelling but for case, on a volume that compares names without case, where
+the two are one directory ([#1973](https://github.com/scttfrdmn/cargoship/issues/1973)).
+The warning names the spelling to give the `watch_paths` path. A writer that can't read
+its manifests finds that dataset in its manifest cache. The `warning` is the latest
 cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
-([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)). Given a prefix below the bucket root,
+([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)).
+
+Since v0.52.0 a cycle can also leave a `note`: a standing condition to know of that needs
+no action now. A note never makes a writer `HEALTHY NO`, and `fleet monitor` logs it at
+info, never warning or alerting on it. The table shows a source's note as the last error
+(`note: …`) only when the writer has no error or warning; `--json` keeps a source's `note`
+beside its `warning`. A failed cycle clears it, as it clears the warning. An agent before
+v0.52.0 writes none, and its heartbeat reads as one with no note. Today one note is
+written. Every manifest cache entry written before v0.52.0 records no chain of the
+versions its dataset runs through. A writer that can read its manifests reads the chain
+once, on its first cycle after the upgrade, and records it. A writer that can't, such as
+one with the write-only role, notes on every cycle that a version the chain runs through
+but the dataset reads no file from, deleted with `cargoship delete --allow-dependents`,
+isn't seen ([#2012](https://github.com/scttfrdmn/cargoship/issues/2012)). The note gives
+the date the entry expires, after which the next cycle uploads a full version in the same
+dataset, which records a chain. Nothing needs doing unless such a version is deleted before
+then. If one is, remove the entry with the `docker compose exec ghostship rm …` command the
+note names; the next cycle uploads a full version of a new dataset. A `cargoship sync
+--force` uploads a full version, but the writer's cycles don't build on it: they stay on
+its cache entry. See
+[Sync](/guides/sync).
+
+Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
@@ -1415,6 +1492,41 @@ had until v0.43.0, #920). Before v0.46.0 the bundle README suggested exactly tha
 if you followed it, check the bucket's rules with
 `aws s3api get-bucket-lifecycle-configuration --bucket BUCKET`.
 :::
+
+A `cargoship resume` of a cycle doesn't clean up either
+([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). A cycle that was stopped
+(SIGKILL, a crash, a power loss) can leave chunks it stored after its last save, which no
+manifest names, and the multipart uploads it had open. A resume of any other upload
+deletes such chunks and aborts such uploads ([Resuming](/guides/resuming)). Once its final
+manifest is stored it also deletes its own partial manifest, and the stored chunks it left
+out of that manifest, such as one whose file changed since it was stored, so the resume
+stored that chunk's files again. The writer's role can do none of that, by design. So since
+v0.52.0 a resume of a cycle sends no delete and no multipart call; before, each delete was
+refused and warned of. The lifecycle rule above aborts the multipart uploads. The resume
+lists the cycle's `uploads/<upload-id>/`, which the role may, and says on stderr, in one
+line, what it leaves there:
+
+```text
+⚠️  This writer's role can't delete, by design, what upload <upload-id> leaves under s3://<bucket>/<prefix>/uploads/<upload-id>/: its partial manifest, which its final manifest supersedes, and 1 stored object (3.9 MiB) this resume left out of its manifest, which the budget counts, and 2 objects (4.9 KiB) a stopped cycle stored that no manifest names, which the budget counts. They stay billed; a role with s3:DeleteObject can delete them: s3://<bucket>/<prefix>/uploads/<upload-id>/manifest.partial.json.gz, s3://<bucket>/<key>, s3://<bucket>/<key>, s3://<bucket>/<key>
+```
+
+It names the partial manifest and the first 20 of the other objects, then `, and <n> more`.
+Delete them with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
+cycles. A cycle that builds on this version checks that none of the objects under it is
+gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the
+previous version this sync builds on (upload <upload-id>) lost <n> of its <m> objects …
+so it was not recorded`. It records no version, and the next cycle checks the version
+afresh and backs up as usual. The budget records the objects with the upload, so the
+record errs high, not low. A listing that fails is one warning, and the resume still
+completes.
+
+The partial manifest left beside the final one doesn't make the upload look in progress.
+Wherever an upload's state is read, the final manifest wins: `list`, `restore`, the next
+cycle, `fleet status`, `delete`, `create upload --resume` and `dataset prune` take the
+upload as complete. Since v0.52.0 a `dataset prune` that removes the version removes its
+partial manifest too; before, the partial outlived it, and the upload then looked
+interrupted. And a `create upload --resume --upload-id <upload-id>` from another directory
+is settled as a completed upload; before, it was refused for the partial manifest's source.
 
 ### Immutability backstop (versioning + Object Lock)
 
