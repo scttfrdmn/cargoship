@@ -582,13 +582,15 @@ func printCopies(w io.Writer, stats *manifest.RestoreStats) {
 
 // printSuperseded reports files a restore didn't write because a newer
 // version's file took their path (#1043). Since #1433 that happens only with
-// --newest-name-wins; without it the restore is refused.
+// --newest-name-wins; without it the restore is refused. #2069 review (a44ff):
+// it gives the refusal's reason, manifest.SupersededDifference, which on
+// Windows includes trailing dots and spaces (#1621 item 1).
 func printSuperseded(stats *manifest.RestoreStats) {
 	if stats.Superseded == 0 {
 		return
 	}
-	fmt.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in case or "+
-		"Unicode normalization, which this destination can't tell apart; a rename, or two files)\n", stats.Superseded)
+	fmt.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in %s, "+
+		"which this destination can't tell apart; a rename, or two files)\n", stats.Superseded, manifest.SupersededDifference)
 	for _, p := range stats.SupersededPaths {
 		fmt.Printf("     %s\n", p)
 	}

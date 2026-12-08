@@ -1285,9 +1285,10 @@ func supersededError(superseded map[string]string) error {
 		pairs = append(pairs, fmt.Sprintf("%s (older) and %s (newer)", old, superseded[old]))
 	}
 	return fmt.Errorf("%w: %d file(s) from an older version have a name this destination can't tell apart from a newer "+
-		"version's file (they differ only in case, Unicode normalization, or trailing dots and spaces): %s. Each pair is a rename, or two files, "+
+		"version's file (they differ only in %s): %s. Each pair is a rename, or two files, "+
 		"and only one of them can be written here; restore to a destination that tells them apart to keep both, "+
-		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), strings.Join(pairs, "; "))
+		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), SupersededDifference,
+		strings.Join(pairs, "; "))
 }
 
 // checkOutputCollisions returns an error naming the collisions if two different

@@ -8,6 +8,12 @@ import (
 	"syscall"
 )
 
+// SupersededDifference is how an older version's name and a newer one can
+// differ and still be one file on a destination: the reason ErrSupersededNames
+// and the restore summary give (#1043). On Windows a name's trailing dots and
+// spaces are dropped too (#1621 item 1).
+const SupersededDifference = "case, Unicode normalization, or trailing dots and spaces"
+
 // rootName is the path the destination's os.Root opens for out, a path
 // under destDir (#1621 item 1). os.Root cleans each path it opens with
 // GetFullPathName, behind the prefix \\?\?\ (os.rootCleanPath), and so does

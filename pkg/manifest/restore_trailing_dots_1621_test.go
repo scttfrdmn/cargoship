@@ -155,3 +155,19 @@ func TestBatchRestore_ATrailingDotRenamedAcrossVersions(t *testing.T) {
 	require.Len(t, stats.SupersededPaths, 1)
 	assert.Contains(t, stats.SupersededPaths[0], "report.txt.")
 }
+
+// TestSupersededError_NamesThisPlatformsDifferences pins #2069's review
+// (a44ff's nit): the refusal of a rename the destination can't tell apart
+// named trailing dots and spaces on every platform, though only Windows
+// ignores them. It names them on Windows alone, as the restore summary does
+// (SupersededDifference).
+func TestSupersededError_NamesThisPlatformsDifferences(t *testing.T) {
+	err := supersededError(map[string]string{"/src/Report.txt": "/src/report.txt"})
+	require.ErrorIs(t, err, ErrSupersededNames)
+	assert.Contains(t, err.Error(), "they differ only in case")
+	if runtime.GOOS == "windows" {
+		assert.Contains(t, err.Error(), "trailing dots and spaces")
+		return
+	}
+	assert.NotContains(t, err.Error(), "trailing dots", "only Windows ignores them")
+}
