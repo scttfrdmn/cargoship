@@ -169,8 +169,7 @@ cargoship dvc status ./ml-project s3://ml-datasets/project-x/uploads/<id> --stag
 the manifest's content hashes — a quick way to see what's drifted since the
 archive was made. It looks each file up at its path relative to the uploaded
 directory, so pass the same directory you uploaded: a path that isn't a
-directory is refused. Three statuses say a file
-wasn't compared:
+directory is refused. Three statuses say a file wasn't compared:
 
 - `cannot compare (no checksum)`: its entry has no content hash.
 - `cannot compare (not a regular file)`: it's a link, a directory, a FIFO or a
