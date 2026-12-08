@@ -333,7 +333,6 @@ func TestRepricedDetail(t *testing.T) {
 		"the Price List's":             {live, with(live, func(r *AccrualRate) { r.List, r.Net = 0.005, 0.005 }), "the AWS Price List prices it otherwise"},
 		"STANDARD's, for its overhead": {live, with(live, func(r *AccrualRate) { r.StandardList, r.StandardNet = 0.03, 0.03 }), "the AWS Price List prices it otherwise"},
 		"the list beside an override":  {custom(0.003), with(custom(0.003), func(r *AccrualRate) { r.List = 0.005 }), "the AWS Price List prices it otherwise"},
-		"the monitoring fee":           {live, with(live, func(r *AccrualRate) { r.MonitoringList, r.MonitoringNet = 0.003, 0.003 }), "Intelligent-Tiering's monitoring fee changed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.says+"; it accrues at it from the snapshot on", repricedDetail(&tc.from, &tc.to))

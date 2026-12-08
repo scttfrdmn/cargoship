@@ -940,9 +940,16 @@ the contract pricing changed its net price. The dry run lists each one as
   provisional adoption isn't re-priced by reconcile: the first save the Price
   List answers re-prices it from its start
   ([the accrual ledger](#the-accrual-ledger)).
-- Intelligent-Tiering's monitoring fee is CargoShip's, as it is for an upload.
-  The Price List isn't asked for it, so a release that changes the fee
-  re-prices INTELLIGENT_TIERING entries.
+- **The contract pricing and price overrides are the ones in the config of
+  the machine that runs reconcile.** Two machines with different configs
+  re-price the same entries back and forth on each run, each to its own
+  prices. Run reconcile from one place, or keep the pricing config the same
+  on every machine that runs it.
+- Intelligent-Tiering's monitoring fee is the built-in table's, not the Price
+  List's, as it is for an upload. It changes with a CargoShip release, not by
+  reconcile: a change of the fee alone doesn't re-price an entry. An entry
+  re-priced for its storage price takes the fee in force then, as a new
+  upload does.
 
 ## Common patterns
 

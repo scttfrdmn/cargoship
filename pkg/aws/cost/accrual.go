@@ -1398,15 +1398,27 @@ func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
 	if a.Repricings, err = mergeRepricings(fresh.Repricings, other.Repricings); err != nil {
 		return AccrualEntry{}, fmt.Errorf("accrual entry %q: %w", a.ID, err)
 	}
-	if end, closed := a.ClosedAt(); closed {
-		// One at or after the whole close prices nothing: a reconcile's,
-		// merged with a deletion dated before its snapshot.
-		a.Repricings = slices.DeleteFunc(a.Repricings, func(r AccrualRepricing) bool { return !r.At.Before(end) })
-	}
-	if len(a.Repricings) == 0 {
-		a.Repricings = nil
-	}
+	// One at or after the whole close prices nothing: a reconcile's, merged
+	// with a deletion dated before its snapshot.
+	a.dropRepricingsPastClose()
 	return a, nil
+}
+
+// dropRepricingsPastClose drops e's re-pricings at or after its close, when
+// it is closed: they price nothing, and Validate refuses them. A planner
+// closes an entry at a time it took before its fresh read of the store
+// (planDeletion, planReconcile, planRebalance), and the store's time comes
+// from a Date header to the second, so the read can hold a re-pricing a
+// reconcile saved after that time; the close is kept, and the re-pricing
+// dropped, as a merge drops it (#1962 review, F1). The entry's slice is
+// replaced, never changed in place, so a copy that shares it is unchanged.
+func (e *AccrualEntry) dropRepricingsPastClose() {
+	if end, closed := e.ClosedAt(); closed {
+		e.Repricings = slices.DeleteFunc(slices.Clone(e.Repricings), func(r AccrualRepricing) bool { return !r.At.Before(end) })
+	}
+	if len(e.Repricings) == 0 {
+		e.Repricings = nil
+	}
 }
 
 // mergeRepricings merges two copies' re-pricings as a set, by ID, in the

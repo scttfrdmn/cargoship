@@ -455,7 +455,7 @@ func TestBudgetReconcile_CountsTheEntriesNotRepricedByReason(t *testing.T) {
 	out, err := reconcileRun(t, f, reconcileOptions{project: "p"})
 	require.NoError(t, err, out)
 	gir := "fallback_price 2 entries: the AWS Price List didn't answer for GLACIER_IR in us-east-1"
-	std := "fallback_price 1 entries: the AWS Price List didn't answer for STANDARD in us-east-1"
+	std := "fallback_price 1 entry: the AWS Price List didn't answer for STANDARD in us-east-1"
 	assert.Contains(t, out, "Not re-priced: 3 entries keep their rate")
 	require.Contains(t, out, gir)
 	require.Contains(t, out, std)
@@ -471,6 +471,7 @@ func TestBudgetReconcile_CountsTheEntriesNotRepricedByReason(t *testing.T) {
 		assert.Contains(t, out, "fallback_price "+strconv.Quote(id)+` (project "p", `, "--verbose names each")
 	}
 	assert.NotContains(t, out, "entries: the AWS Price List")
+	assert.NotContains(t, out, "entry: the AWS Price List")
 
 	out, err = reconcileRun(t, f, reconcileOptions{project: "p", jsonOutput: true})
 	require.NoError(t, err, out)
@@ -491,8 +492,8 @@ func TestBudgetReconcile_RepricesToAnOverrideNeverTheTable(t *testing.T) {
 	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassGlacierIr)
 	out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Not re-priced: 1 entries keep their rate")
-	assert.Contains(t, out, "fallback_price 1 entries: the AWS Price List didn't answer for GLACIER_IR in us-east-1")
+	assert.Contains(t, out, "Not re-priced: 1 entry keeps its rate")
+	assert.Contains(t, out, "fallback_price 1 entry: the AWS Price List didn't answer for GLACIER_IR in us-east-1")
 	assert.Contains(t, out, "re-pricings 0.")
 	before := accrualEntryOf(t, "up-1")
 	require.Len(t, before, 1)

@@ -54,7 +54,11 @@ An entry is re-priced only to the AWS Price List's price or an override's,
 never to the dated fallback table's. Where the Price List doesn't answer for
 it, and no override applies, it keeps its rate, and is counted as not
 re-priced (fallback_price) under its reason. --verbose lists each such
-entry, and --json gives them all.
+entry, and --json gives them all. The contract pricing and price overrides
+are the ones in this machine's config: run reconcile from one place, since
+two machines with different configs re-price entries back and forth.
+Intelligent-Tiering's monitoring fee is the built-in table's, so a change of
+it alone, with a release, re-prices nothing.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong

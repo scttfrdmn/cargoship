@@ -250,3 +250,34 @@ func TestReconcile_AnAdoptionAtItsPriceIsntRepriced(t *testing.T) {
 		})
 	}
 }
+
+// #1962 review, decision 2: Intelligent-Tiering's monitoring fee is the
+// table's, not the Price List's, so a change of it alone doesn't re-price an
+// entry, which would be labelled live. One re-priced for its storage price
+// takes the fee in force then, as a new upload's entry does.
+func TestReconcile_DoesntRepriceOnTheMonitoringFeeAlone(t *testing.T) {
+	e := locatedEntry("a", "p", config.StorageClassIntelligentTiering, 10*gib, 10*gib, 10)
+	require.Positive(t, e.Rate.MonitoringNet)
+	req := listedAs(map[string]map[string]ListedClass{"up-a": dataIn("INTELLIGENT_TIERING", 10*gib, 10)})
+	l := AccrualLedger{Entries: []AccrualEntry{e}}
+	// priced is e's rate with its storage k and its fee m times as much.
+	priced := func(k, m float64) func(*AccrualEntry, time.Time) (AccrualRate, string) {
+		return func(x *AccrualEntry, at time.Time) (AccrualRate, string) {
+			r := scaledRate(x.Rate, k, at)
+			r.MonitoringList, r.MonitoringNet = m*x.Rate.MonitoringList, m*x.Rate.MonitoringNet
+			return r, ""
+		}
+	}
+
+	out, rep := planPriced(t, l, req, priced(1, 2))
+	assert.Empty(t, rep.Changes, "the fee alone")
+	assert.Equal(t, 1, rep.Unchanged)
+	assert.Empty(t, entryByID(t, out, e.ID).Repricings)
+
+	out, rep = planPriced(t, l, req, priced(1.5, 2))
+	require.Equal(t, []ReconcileCode{ReconcileRepriced}, codesOf(rep))
+	got := entryByID(t, out, e.ID)
+	require.Len(t, got.Repricings, 1)
+	assert.InDelta(t, 2*e.Rate.MonitoringNet, got.Repricings[0].Rate.MonitoringNet, 1e-15, "the fee in force, with the storage")
+	assert.Equal(t, "the AWS Price List prices it otherwise; it accrues at it from the snapshot on", rep.Changes[0].Detail)
+}

@@ -735,6 +735,7 @@ func (p *reconcilePlan) closeWhole(i int, code ReconcileCode, detail string) {
 	bytes, objects, _ := e.openSize()
 	c := AccrualClose{ID: reconcileID("close", e.ID, p.at.Format(time.RFC3339Nano)), At: p.at, Whole: true, Reason: CloseReconcile}
 	e.Closes = append(e.Closes, c)
+	e.dropRepricingsPastClose() // one a later snapshot saved (#1962 review, F1)
 	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at), SeenAt: e.lastSeen()}
 	p.change(e, code, &ch, detail)
 }

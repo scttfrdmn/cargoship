@@ -99,18 +99,23 @@ func (p accrualPricer) repricedStorage(e *AccrualEntry, class config.StorageClas
 	return pricelist.Rate{}, fmt.Sprintf("the AWS Price List gives no price for %s in %s (it is off, denied, or lists none)", class, e.Region)
 }
 
-// repricedLike reports whether rates a and b price alike: each of their
-// prices equal within float rounding (a part in 10^9), so an adoption
-// priced from the Price List by a ratio to the table's isn't re-priced at
-// the price it was adopted at.
+// repricedLike reports whether rates a and b price alike, so an entry at a
+// isn't re-priced to b: their storage prices, and STANDARD's for an archive
+// class's overhead, equal within float rounding (a part in 10^9), so an
+// adoption priced from the Price List by a ratio to the table's isn't
+// re-priced at the price it was adopted at. Intelligent-Tiering's monitoring
+// fee isn't compared: it is the table's, not the Price List's, and changes
+// with a CargoShip release, so a change of it alone is no re-pricing, which
+// would be labelled live (#1962 review, decision 2). An entry re-priced for
+// its storage takes the fee in force then, as a new upload's entry does.
 func repricedLike(a, b *AccrualRate) bool {
-	return listedLike(a, b) && near(a.Net, b.Net) && near(a.StandardNet, b.StandardNet) && near(a.MonitoringNet, b.MonitoringNet)
+	return listedLike(a, b) && near(a.Net, b.Net) && near(a.StandardNet, b.StandardNet)
 }
 
 // listedLike reports whether rates a and b have the same list prices, as
-// repricedLike compares them.
+// repricedLike compares them: storage, and STANDARD's.
 func listedLike(a, b *AccrualRate) bool {
-	return near(a.List, b.List) && near(a.StandardList, b.StandardList) && near(a.MonitoringList, b.MonitoringList)
+	return near(a.List, b.List) && near(a.StandardList, b.StandardList)
 }
 
 // near reports whether prices x and y are equal within float rounding, a
@@ -130,10 +135,6 @@ func repricedDetail(from, to *AccrualRate) string {
 		return "no price override applies to it now, and the AWS Price List prices it" + on
 	case listedLike(from, to):
 		return "its net price changed with the contract pricing" + on
-	case near(from.List, to.List) && near(from.StandardList, to.StandardList):
-		// The fee is CargoShip's, as an upload's is: the Price List isn't
-		// asked for it.
-		return "Intelligent-Tiering's monitoring fee changed" + on
 	}
 	return "the AWS Price List prices it otherwise" + on
 }

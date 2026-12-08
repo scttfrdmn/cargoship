@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -103,7 +104,11 @@ An entry is re-priced only to the AWS Price List's price or an override's,
 never to the dated fallback table's. Where the Price List doesn't answer for
 it, and no override applies, it keeps its rate, and is counted as not
 re-priced (fallback_price) under its reason. --verbose lists each such
-entry, and --json gives them all.
+entry, and --json gives them all. The contract pricing and price overrides
+are the ones in this machine's config: run reconcile from one place, since
+two machines with different configs re-price entries back and forth.
+Intelligent-Tiering's monitoring fee is the built-in table's, so a change of
+it alone, with a release, re-prices nothing.
 
 It leaves an entry as it is, and says why, when it can't tell:
   bucket_not_found  S3 answered that the bucket doesn't exist. A wrong
@@ -448,14 +453,16 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	}
 	p("\nUnchanged: %d entries agree with the listing\n", rep.Unchanged)
 	if len(rep.NotRepriced) > 0 {
-		p("\nNot re-priced: %d entries keep their rate (an entry is re-priced only to the AWS Price List's price or a price override's, never to the fallback table's):\n", len(rep.NotRepriced))
+		n := len(rep.NotRepriced)
+		p("\nNot re-priced: %d %s %s (an entry is re-priced only to the AWS Price List's price or a price override's, never to the fallback table's):\n",
+			n, plural(n, "entry", "entries"), plural(n, "keeps its rate", "keep their rate"))
 		if verbose {
 			for _, s := range rep.NotRepriced {
 				p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
 			}
 		} else {
 			for _, r := range reasonCounts(rep.NotRepriced) {
-				p("  %-13s %d entries: %s\n", r.code, r.n, r.reason)
+				p("  %-13s %d %s: %s\n", r.code, r.n, plural(r.n, "entry", "entries"), r.reason)
 			}
 			p("  --verbose lists each entry; --json gives them all\n")
 		}
@@ -528,6 +535,13 @@ type reasonCount struct {
 	n      int
 }
 
+// pricesNear reports whether prices x and y are equal within float
+// rounding, a part in 10^9, as reconcile compares a re-pricing's rates, so
+// a re-pricing names only the prices that changed.
+func pricesNear(x, y float64) bool {
+	return math.Abs(x-y) <= 1e-9*math.Max(math.Abs(x), math.Abs(y))
+}
+
 // reasonCounts is skips counted by code and reason, the most first, then
 // by code and reason.
 func reasonCounts(skips []cost.ReconcileSkip) []reasonCount {
@@ -580,11 +594,11 @@ func describeChange(c cost.ReconcileChange) string {
 		fmt.Fprintf(&b, "%s in %d objects", formatBytes(c.ToBytes), c.ToObjects)
 		if f, r := c.FromRate, c.Rate; f != nil && r != nil {
 			fmt.Fprintf(&b, ", $%.6g list / $%.6g net per GB-month, now $%.6g list / $%.6g net (%s)", f.List, f.Net, r.List, r.Net, r.Source)
-			if f.StandardList != r.StandardList || f.StandardNet != r.StandardNet {
+			if !pricesNear(f.StandardList, r.StandardList) || !pricesNear(f.StandardNet, r.StandardNet) {
 				fmt.Fprintf(&b, ", its overhead at STANDARD's $%.6g list / $%.6g net, now $%.6g list / $%.6g net",
 					f.StandardList, f.StandardNet, r.StandardList, r.StandardNet)
 			}
-			if f.MonitoringList != r.MonitoringList || f.MonitoringNet != r.MonitoringNet {
+			if !pricesNear(f.MonitoringList, r.MonitoringList) || !pricesNear(f.MonitoringNet, r.MonitoringNet) {
 				fmt.Fprintf(&b, ", its monitoring fee $%.6g list / $%.6g net per 1,000 objects, now $%.6g list / $%.6g net",
 					f.MonitoringList, f.MonitoringNet, r.MonitoringList, r.MonitoringNet)
 			}
