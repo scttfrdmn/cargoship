@@ -3,9 +3,9 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -54,41 +54,85 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 	return rule
 }
 
-// replacedClasses returns the storage class of each object of left, which
-// the interrupted run stored and deleteReplaced deletes, as S3 lists it, by
-// key. #2049 review M1: it took resumedClass's, which without --auto-tier is
-// the class configured, with nothing listed. A lifecycle rule can have moved
-// the object since, to GLACIER at 90 days under the archive-optimization
+// replacedClassTimeout bounds replacedClasses' reads, which get at most half
+// of what is left of their context's deadline, so the deletes after them keep
+// the rest (#2056 review round 2). A var so tests can shorten it.
+var replacedClassTimeout = 10 * time.Second
+
+// replacedHeads is how many HeadObject requests replacedClasses keeps in
+// flight.
+const replacedHeads = 8
+
+// replacedClasses returns the storage class S3 holds each of keys in, objects
+// the interrupted run stored that deleteReplaced deletes, and the keys S3
+// doesn't hold (gone), for the budget's early-deletion booking.
+//
+// #2049 review M1: it took resumedClass's, which without --auto-tier is the
+// class configured, with nothing read. A lifecycle rule can have moved the
+// object since, to GLACIER at 90 days under the archive-optimization
 // template, so its early deletion was booked in the class configured, and
 // the rest of its minimum was dropped. The sweep and `cargoship delete` book
-// the class S3 lists, and so does this now, with or without --auto-tier: it
-// lists each of the upload's roots (sweepRoots), so a state whose prefix
-// stores its chunks under the legacy root is listed there too, which
-// resumedClass doesn't. A key no listing shows, or what a listing that fails
-// leaves out, which it warns of, falls back to the class configured.
-func (p *Pipeline) replacedClasses(ctx context.Context, left map[string]replacedObject) map[string]types.StorageClass {
+// the class S3 lists, and so does this, with or without --auto-tier.
+//
+// #2056 review round 2: round 1 listed each of the upload's roots on the
+// deletes' bound, so a large upload's listing used it up, and every delete
+// then failed. It sends one HEAD per key instead, replacedHeads at a time:
+// a resume replaces a few objects, and a HEAD reads the exact key, archived
+// or under a legacy root alike. The HEADs have a bound of their own, a child
+// of ctx (replacedClassTimeout). A key S3 answers 404 for isn't stored (N1),
+// so nothing is booked for it. One whose HEAD fails, is denied or runs out of
+// time falls back to the class configured, and one warning says so, and that
+// S3 may bill more than is booked if a lifecycle rule moved it.
+func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, keys []string) (
+	classes map[string]types.StorageClass, gone map[string]bool) {
 	configured := types.StorageClass(p.config.S3StorageClass)
-	listed := map[string]types.StorageClass{}
-	if client, ok := p.config.S3Client.(listObjectsAPI); ok && len(left) > 0 {
-		for _, root := range p.sweepRoots() {
-			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "⚠️  Could not list the storage classes of the stored objects this resume "+
-					"deletes (%v); the budget books the early deletion of one it doesn't list in %s, the class "+
-					"configured\n", err, classOrStandard(configured))
+	bound := replacedClassTimeout
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline)/2 < bound {
+		bound = time.Until(deadline) / 2
+	}
+	hctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	classes, gone = make(map[string]types.StorageClass, len(keys)), map[string]bool{}
+	var (
+		mu     sync.Mutex
+		wg     sync.WaitGroup
+		unread int
+		first  error
+	)
+	sem := make(chan struct{}, replacedHeads)
+	for _, key := range keys {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			out, err := client.HeadObject(hctx, &s3.HeadObjectInput{Bucket: aws.String(p.config.S3Bucket),
+				Key: aws.String(key)})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				classes[key] = classOrStandard(out.StorageClass)
+			case manifest.IsNotFound(err):
+				gone[key] = true
+			default:
+				classes[key] = configured
+				unread++
+				if first == nil {
+					first = err
+				}
 			}
-			maps.Copy(listed, byKey)
-		}
+		}()
 	}
-	classes := make(map[string]types.StorageClass, len(left))
-	for key := range left {
-		class, ok := listed[key]
-		if !ok {
-			class = configured
-		}
-		classes[key] = class
+	wg.Wait()
+	if unread > 0 {
+		fmt.Fprintf(os.Stderr, "⚠️  Could not read the storage class of %d %s this resume deletes (%v), so the "+
+			"budget books the early deletion of %s in %s, the class configured. If a lifecycle rule moved %s to "+
+			"another class since it was stored, S3 may bill more than is booked\n", unread,
+			plural(unread, "stored object", "stored objects"), first, plural(unread, "it", "them"),
+			classOrStandard(configured), plural(unread, "it", "one"))
 	}
-	return classes
+	return classes, gone
 }
 
 // classOrStandard is class, or STANDARD for "", as S3 reads no class.

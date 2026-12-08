@@ -151,10 +151,12 @@ version, though the interrupted run stored it
   closed …` line ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
   Its class is the one S3 lists it in, with or without `--auto-tier`, so a
   chunk a lifecycle rule moved since it was stored, to `GLACIER` after 90 days
-  for one, is booked there. The resume lists the upload's objects for it, one
-  request per 1,000 objects, only when it deletes a replaced chunk or a
-  deleted file's object. If that listing fails, it warns and books the class
-  configured.
+  for one, is booked there. The resume reads it with one `HeadObject` of each
+  object it deletes, before the delete, on a bound of its own. If a read
+  fails, is denied or runs out of time, it warns once and books the class
+  configured, and the delete still goes out; if a lifecycle rule moved the
+  object, S3 may then bill more than is booked. An object S3 doesn't hold
+  (a 404) is booked as nothing.
 - A version built on another (`upload --incremental`, or a sync resumed with
   `cargoship resume`) leaves it out too. If the sync tracks deletes
   (`--track-deletes`), the version records the file deleted, as a sync of the

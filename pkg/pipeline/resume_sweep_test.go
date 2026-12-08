@@ -667,7 +667,7 @@ func TestSweepWith_ALegacyRoot(t *testing.T) {
 // counted in Undeleted, as before.
 func TestDeleteReplaced_CountsWhatItDeletedByClass(t *testing.T) {
 	store := &replacedStore{refused: []string{"p/uploads/u/shard-1/chunk-4.tar.zst"},
-		listed: map[string]types.ObjectStorageClass{"p/uploads/u/shard-1/chunk-3.tar.zst": types.ObjectStorageClassGlacierIr,
+		held: map[string]types.ObjectStorageClass{"p/uploads/u/shard-1/chunk-3.tar.zst": types.ObjectStorageClassGlacierIr,
 			"p/uploads/u/shard-1/chunk-4.tar.zst": types.ObjectStorageClassGlacierIr}}
 	p := sweepPipeline(time.Now())
 	p.config.S3Client, p.config.S3StorageClass = store.client(t), "GLACIER_IR"

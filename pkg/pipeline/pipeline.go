@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1474,8 +1475,11 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // #2049: what it deletes is counted, by the class each object was in, in
 // Result.ReplacedDeleted, so the budget books the early deletion of one
 // deleted from a class with a minimum storage duration, as `cargoship
-// delete` and the sweep do. Its class is the one S3 lists it in, read before
-// the delete (replacedClasses, review M1), with or without --auto-tier.
+// delete` and the sweep do. Its class is the one S3 holds it in, read before
+// the delete with a HEAD of its own key, on a bound of its own, with or
+// without --auto-tier (replacedClasses, review M1 and round 2). One S3
+// doesn't hold is still sent the delete, and is booked as neither deleted
+// nor left.
 func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
 		return
@@ -1488,14 +1492,14 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		return
 	}
 	left := p.replacedObjects()
-	objects := make([]types.ObjectIdentifier, 0, len(left))
-	for _, o := range left {
-		objects = append(objects, types.ObjectIdentifier{Key: aws.String(o.key)})
+	keys := slices.Sorted(maps.Keys(left))
+	objects := make([]types.ObjectIdentifier, 0, len(keys))
+	for _, key := range keys {
+		objects = append(objects, types.ObjectIdentifier{Key: aws.String(key)})
 	}
-	classes := p.replacedClasses(ctx, left)
-	failed := 0
+	classes, gone := p.replacedClasses(ctx, client, keys)
+	deleted := 0
 	warn := func(key, why string) {
-		failed++
 		o, ok := left[key]
 		what := "a stored object this resume left out of the manifest"
 		if ok {
@@ -1525,14 +1529,20 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		}
 		for _, id := range batch {
 			key := aws.ToString(id.Key)
-			if why, ok := refused[key]; ok {
+			why, refusedKey := refused[key]
+			switch {
+			case gone[key]:
+				// #2056 review round 2 (N1): S3 doesn't hold it, so it was
+				// billed for nothing, and is booked as neither.
+			case refusedKey:
 				warn(key, why)
-				continue
+			default:
+				p.noteReplacedDeleted(classes[key], left[key].bytes)
+				deleted++
 			}
-			p.noteReplacedDeleted(classes[key], left[key].bytes)
 		}
 	}
-	if deleted := len(objects) - failed; deleted > 0 {
+	if deleted > 0 {
 		p.infof("🧹 Deleted %d stored %s this resume left out of the manifest\n", deleted,
 			plural(deleted, "object", "objects"))
 	}
