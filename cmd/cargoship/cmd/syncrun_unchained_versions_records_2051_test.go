@@ -74,3 +74,77 @@ func TestGoneUploads_UnchainedVersionsByRecords(t *testing.T) {
 		})
 	}
 }
+
+// TestGoneUploads_APutBackOverACompactionKeepsTheChain pins #2054's review
+// and #2057 at the chain check. The entry records the chain h → m → g → o,
+// as in TestGoneUploads_UnchainedVersionsByRecords, and g, which the dataset
+// reads nothing of, is gone. A compacted version's backup is listed, but the
+// manifest listed at its key is a copy of the backup, put back over the
+// compaction with the backup kept, as prune's failed undo or an operator
+// leaves it: it builds on the versions before it, so none explains g's
+// absence, and the check names g, with no chain to cut. The record marks
+// the compaction (Rewrite.Compacted) of the parent or of a version below it,
+// whose manifest checkRewrites doesn't hold to the record, or the put-back
+// has a new ETag, as under SSE-KMS or as a multipart write, and the backup's
+// size, of the record's manifest or the stamp's.
+func TestGoneUploads_APutBackOverACompactionKeepsTheChain(t *testing.T) {
+	const prefix = "p"
+	up := manifest.UploadsPrefix(prefix)
+	mkey := func(id string) string { return up + id + "/" + manifest.ManifestFileNameGZ }
+	chunk := func(id string) string { return up + id + "/chunks/c-000.tar.zst" }
+	stamps := make(map[string]manifest.ObjectStamp)
+	for _, id := range []string{"h", "m", "g", "o"} {
+		stamps[id] = manifest.ObjectStamp{Key: mkey(id), Size: 100, ETag: `"` + id + `-v1"`}
+	}
+	rec := manifestcache.Recorded{Chain: []string{"h", "m", "g", "o"}, Stamps: stamps}
+	cached := &manifest.Manifest{UploadID: "h", Prefix: prefix, Files: []manifest.FileEntry{
+		{Path: "a.txt", S3Key: up + "h/files/a.txt"}, {Path: "b.txt", S3Key: up + "o/files/b.txt"},
+		{Path: "c.txt", S3Key: up + "m/files/c.txt"}}}
+	// listed is the chunks of h, m and o, and, of version id, the manifest
+	// and its backup as given.
+	listed := func(id string, cur, bak manifest.ObjectStamp) map[string]manifest.ObjectStamp {
+		objects := map[string]manifest.ObjectStamp{}
+		for _, v := range []string{"h", "m", "o"} {
+			objects[chunk(v)] = manifest.ObjectStamp{Key: chunk(v), Size: 1 << 20, ETag: `"c"`}
+		}
+		cur.Key, bak.Key = mkey(id), mkey(id)+preCompactBackupSuffix
+		objects[cur.Key], objects[bak.Key] = cur, bak
+		return objects
+	}
+	recordOf := func(id, etag string, size int64, compacted bool) map[string]manifestcache.Rewrite {
+		return map[string]manifestcache.Rewrite{id: {UploadID: id, Manifests: map[string]string{mkey(id): etag},
+			ManifestSizes: map[string]int64{mkey(id): size}, Compacted: compacted}}
+	}
+	balanced := manifest.ObjectStamp{Size: 200, ETag: `"h-balanced"`}
+	tests := []struct {
+		name    string
+		objects map[string]manifest.ObjectStamp
+		records map[string]manifestcache.Rewrite
+		want    []string // the versions named gone from the chain
+	}{
+		{"the parent, its compaction marked, the backup put back",
+			listed("h", balanced, balanced), recordOf("h", `"h-compacted"`, 400, true), []string{"g", "m"}},
+		{"a version below the parent, its compaction marked, the backup put back",
+			listed("m", manifest.ObjectStamp{Size: 200, ETag: `"m-balanced"`},
+				manifest.ObjectStamp{Size: 200, ETag: `"m-balanced"`}), recordOf("m", `"m-compacted"`, 400, true),
+			[]string{"g"}},
+		{"a put-back of the record's manifest with a new ETag",
+			listed("h", manifest.ObjectStamp{Size: 200, ETag: `"h-put-back-1"`}, balanced),
+			recordOf("h", `"h-balanced"`, 200, false), []string{"g", "m"}},
+		{"a put-back of the manifest stamped with a new ETag, no record (#2057)",
+			listed("h", manifest.ObjectStamp{Size: 100, ETag: `"h-put-back-1"`},
+				manifest.ObjectStamp{Size: 100, ETag: `"h-v1"`}), nil, []string{"g", "m"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := 0
+			gone, links, err := goneUploads(context.Background(), objectLister2012{objects: tt.objects, requests: &requests},
+				"b", prefix, cached, rec, tt.records)
+			require.NoError(t, err)
+			require.NoError(t, links.err)
+			assert.Empty(t, gone, "the dataset reads files from h, m and o, which are stored")
+			assert.Equal(t, tt.want, links.unchained)
+			assert.Empty(t, links.cut, "a copy of the backup is no compaction")
+		})
+	}
+}

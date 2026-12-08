@@ -1997,7 +1997,14 @@ type chainLinks struct {
 // from before the balance. The backup a prune's compaction of it leaves is
 // then the balance's manifest, which only the record lists, so by the
 // stamps alone the chain check saw no compaction, took the versions the
-// prune removed for deleted, and uploaded a full version.
+// prune removed for deleted, and uploaded a full version. A version a record
+// marks compacted (Rewrite.Compacted) explains the versions before it only
+// while each final manifest listed of it is one the record lists, by ETag
+// (#2054 review): checkRewrites holds only the parent's manifest to its
+// record, and the expiry's, so the mark of a version below the parent would
+// vouch for a manifest stored over the compaction since, its backup kept,
+// as prune's failed undo or a put-back of the backup leaves it, which builds
+// on the versions the prune removed. The check fails closed on it.
 func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
 	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite, present, reads map[string]bool) chainLinks {
 	chain := rec.Chain
@@ -2020,12 +2027,13 @@ func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 		}
 		unchained = append(unchained, chain[i])
 	}
-	// judged, whether the compaction is of the manifest stamped or recorded
-	// rather than one a record marks compacted, is the expiry check's: it
-	// says which manifest the version's data is checked against there. Here
-	// a compaction of either kind explains the versions before it, which is
-	// all this asks.
-	if through, compacted, _ := l.throughCompaction(chain, rec.Stamps, records); compacted != "" {
+	// judged is set when the version's manifest is the compaction, of the
+	// manifest stamped or recorded. A version a record marks compacted is
+	// returned unjudged, whatever its manifest is: the expiry check holds it
+	// to the record, and so does this, before the mark explains the versions
+	// before it (#2054 review).
+	through, compacted, judged := l.throughCompaction(chain, rec.Stamps, records)
+	if compacted != "" && (judged || l.heldToRecord(compacted, records[compacted])) {
 		return chainLinks{cut: through}
 	}
 	sort.Strings(unchained)
@@ -2719,13 +2727,15 @@ func (l *expiredListing) throughCompaction(chain []string, stamps map[string]man
 // compaction of the one r, the record of the version, lists (#2005 review
 // F2): at a key r lists, another object is listed, beside a backup a
 // compaction leaves that is of the size r lists for it (of its ETag, when r
-// lists no size), as rewrittenByCompaction judges one against a stamp.
+// lists no size), as rewrittenByCompaction judges one against a stamp. An
+// object listed at the backup's size is no compaction, as
+// rewrittenByCompaction judges it (#2057).
 func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) bool {
 	for _, k := range l.finals[id] {
 		rec, ok := r.Manifests[k]
 		cur := l.objects[k]
 		bak, backed := l.objects[k+preCompactBackupSuffix]
-		if !ok || !backed || strings.Trim(cur.ETag, `"`) == strings.Trim(rec, `"`) {
+		if !ok || !backed || strings.Trim(cur.ETag, `"`) == strings.Trim(rec, `"`) || cur.Size == bak.Size {
 			continue
 		}
 		if size, sized := r.ManifestSizes[k]; sized && bak.Size == size {
@@ -2744,6 +2754,15 @@ func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) b
 // one recorded. A copy keeps an object's size, but not always its ETag (an
 // SSE-KMS object's isn't its MD5).
 //
+// #2057: so the object at the key, when it is the backup's size, is a copy
+// of the backup, not a compaction: the backup put back with the backup kept,
+// as prune's failed undo or an operator leaves it, under SSE-KMS or as a
+// multipart write, has a new ETag. It builds on the versions the prune
+// removed, and the writer, taking it for the compaction, built on a dataset
+// that didn't restore. A compaction folds in the versions it builds on and
+// names no parent, so it is the backup's size only by coincidence, and then
+// the writer uploads a full version.
+//
 // #1858 review round 6: a prune stores the compaction of a version a
 // release before v0.44.0 stored at the legacy key ("<p>//uploads/…", #1012)
 // at the normalized key, with its backup beside it, and removes the legacy
@@ -2760,7 +2779,21 @@ func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]mani
 	}
 	cur, listed := l.objects[st.Key]
 	bak, backed := l.objects[st.Key+preCompactBackupSuffix]
-	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size
+	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size && cur.Size != bak.Size
+}
+
+// heldToRecord reports whether each final manifest listed of version id is
+// the one r, the record of the version, lists, by ETag, and one is listed
+// (#2054 review): a version r marks compacted (Rewrite.Compacted) still has
+// the manifest a cycle recorded as its compaction.
+func (l *expiredListing) heldToRecord(id string, r manifestcache.Rewrite) bool {
+	for _, k := range l.finals[id] {
+		rec, ok := r.Manifests[k]
+		if !ok || strings.Trim(l.objects[k].ETag, `"`) != strings.Trim(rec, `"`) {
+			return false
+		}
+	}
+	return len(l.finals[id]) > 0
 }
 
 // unrecorded returns, sorted, the versions of chain, but those in rewrote,
