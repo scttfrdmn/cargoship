@@ -64,6 +64,10 @@ type Job struct {
 	NoVerify bool `json:"no_verify,omitempty"`
 	// NewestNameWins repeats the restore's --newest-name-wins (#1433).
 	NewestNameWins bool `json:"newest_name_wins,omitempty"`
+	// KeepCopies repeats the restore's --keep-copy (#1972): the copies to
+	// write of files one version records under two spellings of its source
+	// root. A download that passes its own replaces them.
+	KeepCopies []string `json:"keep_copies,omitempty"`
 	// AllowRelocated repeats the restore's --allow-relocated (#1619): the
 	// upload is a copy or a move of another, read from its own objects.
 	AllowRelocated bool `json:"allow_relocated,omitempty"`

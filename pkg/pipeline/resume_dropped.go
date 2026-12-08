@@ -74,7 +74,16 @@ func (p *Pipeline) replacedObjects() map[string]replacedObject {
 // storage class (#1959): the class S3 lists it in under --auto-tier, as a
 // resume finds a stored chunk's (resumedClass), and the upload's otherwise.
 func (p *Pipeline) noteUndeleted(ctx context.Context, o replacedObject) {
-	class := p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass))
+	p.noteUndeletedIn(p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass)), o.bytes, 1)
+}
+
+// noteUndeletedIn counts objects, of bytes in class, that a resume left
+// under its upload, billed with no manifest naming them, in
+// Result.Undeleted: those deleteReplaced couldn't delete (#1959), and those
+// of a stopped run that the sweep couldn't delete or abort (#2004). An open
+// multipart upload's parts count their bytes and no object. A class of "" is
+// STANDARD.
+func (p *Pipeline) noteUndeletedIn(class types.StorageClass, bytes, objects int64) {
 	if class == "" {
 		class = types.StorageClassStandard
 	}
@@ -82,8 +91,8 @@ func (p *Pipeline) noteUndeleted(ctx context.Context, o replacedObject) {
 		p.undeleted = make(map[types.StorageClass]ClassTotal, 1)
 	}
 	t := p.undeleted[class]
-	t.Bytes += o.bytes
-	t.Objects++
+	t.Bytes += bytes
+	t.Objects += objects
 	p.undeleted[class] = t
 }
 

@@ -199,6 +199,17 @@ func restoreJobsCheckOutcome(checked, failed, stillPending int) error {
 	return nil
 }
 
+// jobKeepCopies is the --keep-copy a job's download passes (#1972): this
+// run's, when it gives any, else the restore's, saved with the job. Both
+// together could name two copies of one file, and a refused job's download
+// is where its choice is made again.
+func jobKeepCopies(job *restore.Job, run []string) []string {
+	if len(run) > 0 {
+		return run
+	}
+	return job.KeepCopies
+}
+
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
 func newRestoreJobsDownloadCmd() *cobra.Command {
 	var cacheGB int64
@@ -318,7 +329,8 @@ with --allow-mixed-roots.`,
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
 				SetExisting(existing.policy()).
-				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins) // #1433: the restore's, or this run's
+				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins). // #1433: the restore's, or this run's
+				SetKeepCopies(jobKeepCopies(job, existing.keepCopies))            // #1972
 
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
@@ -339,13 +351,16 @@ with --allow-mixed-roots.`,
 			}
 
 			if err != nil {
-				if errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) {
+				if errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
+					errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {
 					// #915: nothing was written; leave the job ready to retry with
 					// --overwrite or --skip-existing (or, #1433,
-					// --newest-name-wins) rather than marking it failed.
+					// --newest-name-wins, or, #1972, --keep-copy) rather than
+					// marking it failed. #2017 review round 2: a bad
+					// --keep-copy is a usage error.
 					job.Status = restore.JobStatusReady
 					_ = store.Save(job)
-					return err
+					return keepCopyUsage(err)
 				}
 				job.Status = restore.JobStatusFailed
 				job.Error = err.Error()
@@ -356,6 +371,7 @@ with --allow-mixed-roots.`,
 				fmt.Printf("⚠️  %s\n", n)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Restored", stats.Slashed)
+			printCopies(cmd.ErrOrStderr(), stats)
 			if serr := storage.Err(); serr != nil {
 				// Nothing was written from the refused manifest: the job stays
 				// ready, for a run with --trust-plaintext-manifest.

@@ -89,9 +89,9 @@ func TestSamePartsBytes(t *testing.T) {
 // spelling, which MergeChain skips, so c1's stored copy was left out and an
 // older version's copy, u0's, was the dataset's x.txt with no word.
 func TestMergeChain_AnUnstoredSpellingKeepsNoCopyOut(t *testing.T) {
-	for _, c := range []struct{ name, root, other, sep string }{
-		{"a UNC root in slash form", "//SRV/share", "//srv/share", "/"},
-		{"a drive root with `\\`", `C:\Data`, `c:\data`, `\`},
+	for _, c := range []struct{ name, root, other, third, sep string }{
+		{"a UNC root in slash form", "//SRV/share", "//srv/share", "//Srv/share", "/"},
+		{"a drive root with `\\`", `C:\Data`, `c:\data`, `C:\DATA`, `\`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u0 := caseVersion1982("u0", "", c.root, "uploads/u0/chunk", FileEntry{Path: c.root + c.sep + "x.txt", Size: 3})
@@ -102,6 +102,18 @@ func TestMergeChain_AnUnstoredSpellingKeepsNoCopyOut(t *testing.T) {
 			merged := MergeChain([]*Manifest{c1, u0})
 			assert.Equal(t, []int64{4}, sizesAt(merged, "x.txt"), "c1's stored copy, not u0's")
 			assert.Contains(t, paths(merged.Files), c.other+c.sep+"x.txt")
+
+			// #1993 review round 2 (L-A): beside two stored spellings of one
+			// file's bytes, a third, never stored, of other bytes, is no
+			// copy that makes them two.
+			c2 := caseVersion1982("c2", "u0", c.root, "uploads/c2/chunk",
+				FileEntry{Path: c.other + c.sep + "x.txt", Size: 4, Checksum: "sha-a"},
+				FileEntry{Path: c.root + c.sep + "x.txt", Size: 4, Checksum: "sha-a"},
+				FileEntry{Path: c.third + c.sep + "x.txt", Size: 9, Checksum: "sha-c"})
+			c2.Files[2].S3Key = "" // never stored
+			merged = MergeChain([]*Manifest{c2, u0})
+			assert.Equal(t, []int64{4}, sizesAt(merged, "x.txt"), "one copy of c2's stored bytes")
+			assert.Contains(t, paths(merged.Files), c.root+c.sep+"x.txt", "under c2's root as recorded")
 		})
 	}
 }
