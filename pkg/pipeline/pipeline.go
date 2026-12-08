@@ -647,7 +647,7 @@ func applyDirectUploadDefaults(config *PipelineConfig) {
 // chosen for.
 type transferChoice struct {
 	direct    bool  // one object per file; false packs files into chunks
-	fileCount int64 // the files and bytes the walk of the tree found
+	fileCount int64 // the files and bytes the upload stores (workloadOf)
 	totalSize int64
 	walkErr   error // the walk failed, so the upload packs chunks
 }
@@ -657,13 +657,15 @@ type transferChoice struct {
 // and direct mode can store every file (directModeFits), else chunks. Only a
 // real-S3 upload goes direct. The error is one the upload fails with. Both
 // startStages and PlanDirectUpload use it, so an estimate made before the
-// upload counts the objects the upload stores (#1294).
+// upload counts the objects the upload stores (#1294). The workload is what
+// the upload stores: an incremental run's change set, not the tree (#1628
+// item 6).
 func (p *Pipeline) chooseTransferMode(ctx context.Context, rootPath string) (transferChoice, error) {
 	var c transferChoice
 	if !p.config.UseRealS3 {
 		return c, nil
 	}
-	c.fileCount, c.totalSize, c.walkErr = EstimateWorkload(ctx, rootPath)
+	c.fileCount, c.totalSize, c.walkErr = workloadOf(ctx, p.config, rootPath)
 	if c.walkErr != nil {
 		return c, nil
 	}

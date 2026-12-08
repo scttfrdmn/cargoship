@@ -161,12 +161,23 @@ func PlanDirectUpload(ctx context.Context, cfg *PipelineConfig, rootPath string)
 // counts them (CalculationResult's FileCount and RawSize), so a caller that
 // has them needn't walk the tree again (#1632). It walks rootPath only for a
 // total over MaxSinglePutSize, to look for a file direct mode can't store.
+//
+// #1628 item 6: when cfg names the files to store (IncludeOnlyFiles), the
+// workload is those files', as the pipeline counts it (workloadOf), not the
+// tree's that a caller counted, so the plan stays the pipeline's choice. They
+// are a list, each stat'ed, not a walk.
 func PlanDirectUploadFor(cfg *PipelineConfig, rootPath string, fileCount, totalSize int64) (bool, error) {
 	c := *cfg
 	applyDirectUploadDefaults(&c)
 	c.Quiet = true
 	if !c.UseRealS3 {
 		return false, nil
+	}
+	if len(c.IncludeOnlyFiles) > 0 {
+		var err error
+		if fileCount, totalSize, err = workloadOf(context.Background(), &c, rootPath); err != nil {
+			return false, nil // as chooseTransferMode: a workload that can't be counted packs chunks
+		}
 	}
 	return (&Pipeline{config: &c}).directForWorkload(rootPath, fileCount, totalSize)
 }
