@@ -13,6 +13,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // Mock S3 client for testing
@@ -41,7 +42,7 @@ func (m *mockS3Client) PutObject(ctx context.Context, input *s3.PutObjectInput, 
 	return &s3.PutObjectOutput{}, nil
 }
 
-// captureBuilder records the args of the last RecordDirectFile call.
+// captureBuilder records the args of the last RecordDirect call.
 type captureBuilder struct {
 	mu           sync.Mutex
 	path, s3Key  string
@@ -51,22 +52,11 @@ type captureBuilder struct {
 	updateCalled bool
 }
 
-func (c *captureBuilder) RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time) {
+func (c *captureBuilder) RecordDirect(path string, r manifest.DirectFileRecord) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.path, c.s3Key, c.checksum, c.updateCalled = path, s3Key, checksum, true
-}
-
-func (c *captureBuilder) SetFileContentHash(_, contentHash string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.contentHash = contentHash
-}
-
-func (c *captureBuilder) SetFileMode(_ string, mode uint32) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.mode = mode
+	c.path, c.s3Key, c.checksum, c.updateCalled = path, r.S3Key, r.Checksum, true
+	c.contentHash, c.mode = r.ContentHash, r.Mode
 }
 
 // Multipart upload methods (not used by DirectUploaderStage but required by interface)

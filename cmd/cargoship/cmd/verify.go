@@ -69,7 +69,10 @@ version prune compacted could store another version's bytes under a file's
 name (#1930), under a digest of the chunk it built, so with no per-file
 checksum the checks above pass it. Each such file is judged first by when it
 was balanced against the compaction, from the backup prune leaves beside the
-version it compacts; a version balanced while plain is clean. Then by the mark
+version it compacts, its manifest from before: when the backup names the
+file's chunk, the balance came first, while the version was plain, and the
+file is clean. A merged version's balance is judged by that version's backup.
+Then by the mark
 a balance of v0.52.0 or later stores on its chunks, then by its content: its
 per-file checksum, or its copy in the chunk it came from. A file whose bytes
 aren't its own is MISBALANCED, and one at risk that nothing vouches for is
@@ -77,15 +80,17 @@ UNRESOLVED: either fails --deep. Don't prune, delete or balance such a
 version. If the source still holds the files, sync --force stores a full
 version with their own bytes; if the bucket has S3 Versioning, the manifest's
 noncurrent version from before the balance names the original chunks. One
-whose order can't be told (the backup is gone) and that nothing vouches for is
-a warning. A version that names only its own chunks costs no request. Else
-this costs two HEADs, and for the version's own a GET of each one stored, of
-the backup of each upload such a file's chunk is under: one at
-<prefix>/uploads/, one at <prefix>//uploads/, where a prune before v0.52.0
-left the backup of a version a release before v0.44.0 stored there. It also
-costs a HEAD of each such chunk the order doesn't clear, and a GET of the
-chunks a file the mark doesn't clear either is compared in. Chunks are read
-where restore reads them.
+whose order can't be told (the backup is gone, archived, or can't be read)
+and that nothing vouches for is a warning; an archived backup is named, to
+restore with S3 RestoreObject. An incremental version that names only its
+own chunks costs no request. Else this costs two HEADs, and a GET of each one
+stored, of the backup of each upload such a file's chunk is under: one at
+<prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
+where a prune before v0.52.0 left the backup of a version a release before
+v0.44.0 stored there. It also costs a HEAD of each such chunk the order
+doesn't clear, and a GET of the chunks a file the mark doesn't clear either is
+compared in. Chunks are read where restore reads them; one at a
+<prefix>//uploads/ key is asked for at <prefix>/uploads/ first.
 
 An encrypted manifest (--encrypt-manifest) is authenticated; nothing
 authenticates a plaintext one. When an upload's data is stored under a KMS key
@@ -834,6 +839,9 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 				fmt.Printf("   ⚠ %s ORDER UNKNOWN: %s (%s)\n", f.Path, f.Why, f.Key)
 			}
 		}
+		for _, a := range r.ArchivedBackups {
+			fmt.Printf("   ⚠ %s\n", a)
+		}
 		if r.Failed() {
 			failed = true
 		}
@@ -850,7 +858,7 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	}
 	if len(unknown) > 0 {
 		fmt.Printf("⚠️  order unknown: %d moved files: %s. When the balance ran against the version's compaction can't "+
-			"be told (the compaction's backup is gone, or the two are within 15 minutes), and no per-file checksum "+
+			"be told (the compaction's backup is gone, archived, or can't be read), and no per-file checksum "+
 			"or original chunk vouches for them. If the source still holds them, `cargoship sync --force` stores a "+
 			"full version with their own bytes; if the bucket has S3 Versioning, the manifest's noncurrent version "+
 			"from before the balance names the original chunks (#1940).\n",

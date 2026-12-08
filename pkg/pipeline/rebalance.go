@@ -1383,6 +1383,30 @@ func SettleContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), newChunkCleanupTimeout)
 }
 
+// GraceContext returns the context a rebalance finishes on once its updated
+// manifest is stored (#1852 review, nit 2): it is ctx until ctx is
+// cancelled, and lasts newChunkCleanupTimeout longer then. The stored
+// manifest no longer names the chunks the rebalance vacated, so an interrupt
+// there left them billed, named by nothing, with the removal of a pre-#1012
+// copy of the manifest failing on the cancelled context. Unlike
+// SettleContext, it doesn't bound a run that isn't interrupted.
+func GraceContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return graceContext(ctx, newChunkCleanupTimeout)
+}
+
+// graceContext is GraceContext with a grace of d.
+func graceContext(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	g, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		timer := time.AfterFunc(d, cancel)
+		context.AfterFunc(g, func() { timer.Stop() })
+	})
+	return g, func() {
+		stop()
+		cancel()
+	}
+}
+
 // rebalanceIDSpace is the size of the space each run's first new chunk ID is
 // offset by (#1791 review). Two runs of one upload draw the same offset with
 // odds of 1 in 2^40, and the IDs stay far below the largest int.

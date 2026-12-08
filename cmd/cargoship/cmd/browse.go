@@ -72,9 +72,6 @@ Examples:
   # Open the interactive browser
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
 
-  # Use a larger cache for big datasets
-  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored --cache-gb 20
-
   # Restore from Glacier with standard tier, wait for completion
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 --tier standard --wait
 `,
@@ -164,7 +161,6 @@ Examples:
 				}
 			}
 
-			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
 			// SetBucket: fetch from the bucket this manifest was just read from,
 			// not the one recorded inside it. Without it the Glacier pre-flight
 			// below checks `bucket` while the download goes somewhere else — the
@@ -174,7 +170,7 @@ Examples:
 			// manifest isn't stored under the data's KMS key fails; #1615: and
 			// so does one through a plaintext manifest of its chain.
 			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext)
-			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).
+			se := oneCallExtractor(m, storage).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).
 				SetNewestNameWins(existing.newestNameWins) // #1433
@@ -249,6 +245,7 @@ Examples:
 
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
+	deprecateCacheGB(cmd)
 	existing.add(cmd)
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (not for DEEP_ARCHIVE), standard (default), bulk")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")

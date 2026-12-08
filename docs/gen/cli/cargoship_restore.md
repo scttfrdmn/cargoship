@@ -82,7 +82,6 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
       --allow-mixed-roots          Restore a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: restore the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
-      --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
       --dataset-id string          Restore a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
       --dry-run                    Show what would be restored without downloading
       --dvc-stage string           Restore all files produced by this DVC pipeline stage

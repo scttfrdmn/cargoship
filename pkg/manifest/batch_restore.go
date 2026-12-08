@@ -32,7 +32,8 @@ import (
 )
 
 // DefaultChunkCacheSize is the default maximum in-memory cache size for
-// downloaded S3 chunks (10 GB).
+// downloaded S3 chunks (10 GB): NewChunkCache's for a size of 0 or less, and
+// `cargoship shell`'s for --cache-gb 0.
 const DefaultChunkCacheSize = int64(10 * 1024 * 1024 * 1024)
 
 // RestoreStats tracks the outcome of a restore operation (Issue #189).
@@ -103,8 +104,12 @@ func NewChunkCache(maxSize int64) *ChunkCache {
 }
 
 // get returns the cached data for key and moves the entry to the MRU position.
-// Returns nil when key is absent.
+// Returns nil when key is absent, or c is nil: an extractor that keeps no
+// cache (#2008).
 func (c *ChunkCache) get(key string) []byte {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.items[key]
@@ -118,8 +123,11 @@ func (c *ChunkCache) get(key string) []byte {
 // put stores data under key. If the entry already exists, it is updated in
 // place. Otherwise, LRU entries are evicted until there is room, then the new
 // entry is inserted at the MRU position. A chunk larger than maxSize is not
-// cached.
+// cached, and a nil c caches nothing (#2008).
 func (c *ChunkCache) put(key string, data []byte) {
+	if c == nil {
+		return
+	}
 	size := int64(len(data))
 	if size > c.maxSize {
 		return // too large to cache
@@ -150,34 +158,45 @@ func (c *ChunkCache) put(key string, data []byte) {
 	c.currSize += size
 }
 
-// Len returns the number of entries currently in the cache.
+// Len returns the number of entries currently in the cache: 0 for a nil one.
 func (c *ChunkCache) Len() int {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.items)
 }
 
-// Size returns the total byte size of all cached entries.
+// Size returns the total byte size of all cached entries: 0 for a nil cache.
 func (c *ChunkCache) Size() int64 {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.currSize
 }
 
 // SelectiveExtractor provides hash-based and DVC-aware selective file
-// restoration from CargoShip archives. It uses an LRU ChunkCache to avoid
-// redundant S3 downloads when multiple target files reside in the same chunk.
-// (Issue #189)
+// restoration from CargoShip archives. The files a call restores from one
+// object share its one download; an extractor made with a cache
+// (NewSelectiveExtractor) also keeps objects for later calls. (Issue #189)
 type SelectiveExtractor struct {
 	manifest *Manifest
 	query    *ManifestQuery
 	s3Client S3Downloader
-	cache    *ChunkCache
+	// cache keeps objects for later calls; nil keeps none (#2008).
+	cache *ChunkCache
 
 	// concurrency bounds how many chunk groups BatchRestore fetches and
 	// extracts at once; 0 means DefaultRestoreConcurrency. Set with
 	// SetConcurrency.
 	concurrency int
+
+	// sawWholeChunks, when set (by a test), is given each BatchRestore call's
+	// wholeChunks once the call's groups are done.
+	sawWholeChunks func(*wholeChunks)
 
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
@@ -231,17 +250,25 @@ type SelectiveExtractor struct {
 	reading     pathReading
 }
 
-// NewSelectiveExtractor creates a SelectiveExtractor. maxCacheSize sets the
-// LRU cache bound in bytes; pass 0 to use DefaultChunkCacheSize (10 GB).
-// Restore-time checksum verification is enabled by default.
+// NewSelectiveExtractor creates a SelectiveExtractor. maxCacheSize bounds, in
+// bytes, the objects it keeps in memory for later calls, as a caller that
+// reads from one archive again and again wants (`cargoship shell`); 0 or less
+// keeps none. Restore-time checksum verification is enabled by default.
+//
+// #2008: 0 meant a 10 GB cache, and a restore makes one call. A call reads
+// each object it needs once, so the cache saved it nothing, and it kept every
+// object the call read whole: memory that grew with the restore, up to 10 GB.
 func NewSelectiveExtractor(manifest *Manifest, s3Client S3Downloader, maxCacheSize int64) *SelectiveExtractor {
-	return &SelectiveExtractor{
+	se := &SelectiveExtractor{
 		manifest: manifest,
 		query:    NewManifestQuery(manifest),
 		s3Client: s3Client,
-		cache:    NewChunkCache(maxCacheSize),
 		verify:   true,
 	}
+	if maxCacheSize > 0 {
+		se.cache = NewChunkCache(maxCacheSize)
+	}
+	return se
 }
 
 // SetVerify toggles restore-time checksum verification. It returns the receiver
@@ -945,8 +972,9 @@ func (se *SelectiveExtractor) ExtractFileByHash(ctx context.Context, hash, destD
 
 // BatchRestore restores the files identified by targets (file paths as recorded
 // in the manifest) to destDir. Files are grouped by their S3 chunk key so that
-// each distinct chunk is downloaded at most once. The LRU cache further reduces
-// downloads across multiple BatchRestore calls on the same SelectiveExtractor.
+// each distinct chunk is downloaded at most once. An extractor made with a
+// cache (NewSelectiveExtractor) also serves later calls from it; one made
+// without keeps no object past the group that read it (#2008).
 // (Issue #189)
 // chunkGroup collects the files that live in one S3 object (one download).
 type chunkGroup struct {
@@ -1083,14 +1111,32 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	sem := make(chan struct{}, se.poolSize())
 	var wg sync.WaitGroup
 	// Frame groups share the pool: each is one ranged GET for its own files.
+	// #1621: in chunk order, so a chunk that a Range-ignoring endpoint
+	// returned whole is held only while its own frames are restored (see
+	// wholeChunks).
+	sort.SliceStable(frameGroups, func(i, j int) bool {
+		a, b := frameGroups[i], frameGroups[j]
+		if a.chunk.S3Key != b.chunk.S3Key {
+			return a.chunk.S3Key < b.chunk.S3Key
+		}
+		return a.frame.CompressedOffset < b.frame.CompressedOffset
+	})
+	shared := newWholeChunks(frameGroups)
 	for _, g := range frameGroups {
 		g := g
 		wg.Add(1)
 		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
+			// Deferred calls run last first, so the group lets go of its
+			// chunk (shared.done) before it frees its slot. That keeps the
+			// chunks held to one more than the groups in flight
+			// (wholeChunks). In the other order, a group started in the slot
+			// could hold its chunk while this one's is still held, two more
+			// than the groups in flight.
 			defer func() { <-sem }()
-			se.restoreFrameGroup(ctx, g, root, destDir, stats)
+			defer shared.done(g.chunk.S3Key)
+			se.restoreFrameGroup(ctx, g, shared, root, destDir, stats)
 		}()
 	}
 	for _, grp := range groups {
@@ -1104,6 +1150,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		}()
 	}
 	wg.Wait()
+	if se.sawWholeChunks != nil {
+		se.sawWholeChunks(shared)
+	}
 
 	return stats, nil
 }
@@ -1398,8 +1447,9 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 const maxBufferedObject = 64 << 20
 
 // objectReader returns a reader over the object at s3Key and a func to call
-// when done with it (#1034). The bytes come from the cache; or from a download
-// held in memory and cached, when the object turns out to be at most
+// when done with it (#1034). The bytes come from the cache, when the
+// extractor keeps one; or from a download held in memory (and cached, by an
+// extractor that keeps a cache), when the object turns out to be at most
 // maxBufferedObject; or else straight from the response body. Either way the
 // read is bounded and checked as openChunkStream describes, so a body that is
 // cut short or runs past its bound fails the read in progress and the file
@@ -1929,6 +1979,134 @@ type frameKey struct {
 	offset int64 // the frame's CompressedOffset
 }
 
+// wholeChunks shares a chunk that an endpoint returned whole, in answer to a
+// ranged GET of one of its frames, with the BatchRestore call's other frame
+// groups of that chunk (#1621). An endpoint that ignores Range answers every
+// frame's GET with the whole chunk, and nothing kept it for the chunk's other
+// frames, so a chunk was downloaded once for each frame that held a requested
+// file: egress and time that grew with its frame count.
+//
+// Memory stays bounded by the work in flight (#2008). A chunk is held only
+// while it has frame groups left to restore, and BatchRestore starts the
+// groups in chunk order. Every chunk held then has a group in flight, or is
+// the chunk whose groups are being started, so at most one more chunk is held
+// than there are groups in flight.
+//
+// Until the call has an answer that shows the endpoint honors Range, a
+// group waits for the first answer for its chunk instead of sending its own
+// GET. Once an answer is partial, no group waits. A failed first GET is
+// handed on to one more group, and when that one fails too, none of the
+// chunk's groups waits.
+type wholeChunks struct {
+	mu      sync.Mutex
+	honored bool // an answer in this call was partial: the endpoint honors Range
+	chunks  map[string]*wholeChunk
+	held    int // chunks whose whole object is held
+	peak    int // the most held at once
+}
+
+// wholeChunk is one chunk's frame groups in a BatchRestore call.
+type wholeChunk struct {
+	groups   int           // frame groups of the chunk not yet done
+	answered chan struct{} // closed when the chunk's first GET has answered; nil until it is sent
+	retried  bool          // the chunk's first GET failed and was handed on to another group
+	body     []byte        // the whole object, once an answer returned it
+}
+
+// newWholeChunks counts groups' frame groups by chunk.
+func newWholeChunks(groups []*frameGroup) *wholeChunks {
+	w := &wholeChunks{chunks: make(map[string]*wholeChunk)}
+	for _, g := range groups {
+		c := w.chunks[g.chunk.S3Key]
+		if c == nil {
+			c = &wholeChunk{}
+			w.chunks[g.chunk.S3Key] = c
+		}
+		c.groups++
+	}
+	return w
+}
+
+// frame returns the bytes of the chunk at key that hold a frame: fetch's
+// answer, partial when the endpoint honored the Range, or the whole object
+// another of the chunk's groups was answered with. fetched is false for the
+// latter, which sent no GET.
+func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byte, bool, error)) (body []byte, partial, fetched bool, err error) {
+	w.mu.Lock()
+	c := w.chunks[key]
+	// Wait while another group's GET is the chunk's first and the call
+	// doesn't yet know the endpoint honors Range.
+	for c.body == nil && c.answered != nil && !w.honored {
+		answered := c.answered
+		w.mu.Unlock()
+		select {
+		case <-answered:
+		case <-ctx.Done():
+			return nil, false, false, ctx.Err()
+		}
+		w.mu.Lock()
+		if c.answered == answered && c.body == nil && !w.honored {
+			break // answered, and left nothing to go on: this group sends its own
+		}
+	}
+	if c.body != nil {
+		body = c.body
+		w.mu.Unlock()
+		return body, false, false, nil
+	}
+	first := c.answered == nil
+	if first {
+		c.answered = make(chan struct{})
+	}
+	w.mu.Unlock()
+
+	body, partial, err = fetch()
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err == nil {
+		if partial {
+			w.honored = true
+		} else if c.body == nil && c.groups > 1 {
+			c.body = body
+			w.held++
+			w.peak = max(w.peak, w.held)
+		}
+	}
+	if first {
+		close(c.answered)
+		if err != nil && !c.retried {
+			// The next group to ask sends the chunk's first GET again, and
+			// the rest wait for it, rather than each sending one.
+			//
+			// #2028 review round 2: only once. Handed on each time, the GETs
+			// of a chunk that an endpoint kept failing ran one at a time,
+			// while the chunk's other groups held their pool slots waiting.
+			// When the GET handed on fails too, c.answered stays closed, and
+			// the chunk's groups send their own GETs at once.
+			c.retried = true
+			c.answered = nil
+		}
+	}
+	return body, partial, true, err
+}
+
+// done records that one of the frame groups of the chunk at key is done, and
+// lets go of the chunk after its last.
+func (w *wholeChunks) done(key string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.chunks[key]
+	c.groups--
+	if c.groups > 0 {
+		return
+	}
+	if c.body != nil {
+		w.held--
+	}
+	delete(w.chunks, key)
+}
+
 // frameFor returns the frame of chunk that holds all of entry, for restoring
 // it by fetching and decoding only that frame instead of the whole chunk
 // (#436). It returns nil when the file is not eligible for random access — a
@@ -1962,21 +2140,26 @@ func frameGroupLabel(files []*FileEntry) string {
 
 // restoreFrameGroup restores a frame group's files by fetching and decoding
 // their frame once (#436, #1036), recording each success or failure in stats.
-// Safe to call concurrently across distinct groups.
+// Safe to call concurrently across distinct groups. shared is the call's
+// shared chunks (#1621).
 //
 // It used to run once per file, so N small files sharing a frame fetched and
 // decoded that frame N times: 1500 8 KiB files fetched 10.2 GB for 12 MB.
-func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, root *os.Root, destDir string, stats *RestoreStats) {
+func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGroup, shared *wholeChunks, root *os.Root, destDir string, stats *RestoreStats) {
 	fr, key := g.frame, g.chunk.S3Key
 	all := int64(len(g.files))
 	label := frameGroupLabel(g.files)
 
-	comp, partial, err := se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
+	comp, partial, fetched, err := shared.frame(ctx, key, func() ([]byte, bool, error) {
+		return se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
+	})
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
 	}
-	atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	if fetched {
+		atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	}
 
 	// #1429: a backend that ignores the Range returns the whole object. The
 	// frame is cut out of it, so its checksum is still verified and only it is

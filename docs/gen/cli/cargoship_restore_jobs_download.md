@@ -26,7 +26,6 @@ cargoship restore jobs download <job-id> [flags]
 ```
       --allow-mixed-roots          Download a version whose chain's versions were uploaded from different source directories, or a prune compacted such a chain: files a newer version replaced come back, and an older directory's files are written under their whole path
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
-      --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
   -h, --help                       help for download
       --newest-name-wins           When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --output string              Restore into this directory instead of the one saved with the job

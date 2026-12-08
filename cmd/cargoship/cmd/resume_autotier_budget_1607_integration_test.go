@@ -60,21 +60,19 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		gb := float64(max(state.TotalBytes-state.CompletedBytes, 0)) / (1 << 30)
 		mgr, err := loadCostManager(ctx)
 		require.NoError(t, err)
-		standard, err := mgr.EstimateOperationCost(ctx, "upload", gb, 0, cargoconfig.StorageClassStandard, testRegion)
-		require.NoError(t, err)
-		var worst float64
-		for _, class := range autoTierClasses(selector) {
-			est, err := mgr.EstimateOperationCost(ctx, "upload", gb, 0, class, testRegion)
-			require.NoError(t, err)
-			worst = max(worst, est.TotalCost)
-		}
-		require.Less(t, standard.TotalCost, worst)
+		// A lifetime window (#1475): its projection a moment from now is the
+		// gate's, within the small part a moment adds.
+		now := cost.Projection{Window: cost.Window{Type: cost.WindowLifetime}, At: time.Now()}
+		load := budgetLoad{sizeGB: gb}
+		standard := gatedCost(t, mgr, cargoconfig.StorageClassStandard, now, project, load)
+		worst := dearestGated(t, mgr, autoTierClasses(selector), now, project, load)
+		require.Less(t, standard, worst)
 
-		runBudgetCmd(t, "set", project, "--cost", strconv.FormatFloat((standard.TotalCost+worst)/2, 'g', -1, 64))
+		runBudgetCmd(t, "set", project, "--period", "lifetime", "--cost", strconv.FormatFloat((standard+worst)/2, 'g', -1, 64))
 		out, err := runResumeCmd(t, id)
 		var over *cost.BudgetExceededError
 		require.True(t, errors.As(err, &over), "the gate must price a resumed --auto-tier upload at its dearest class, got %v\n%s", err, out)
-		assert.InDelta(t, worst, over.AdditionalCost, 1e-12)
+		assert.InDelta(t, dearestGated(t, mgr, autoTierClasses(selector), *over.Projection, project, load), over.AdditionalCost, 1e-12)
 	})
 
 	t.Run("the ledger records each class", func(t *testing.T) {
