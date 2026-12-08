@@ -49,7 +49,7 @@ func TestComputeDelta_AShadowedSpellingOfALiveFileIsNoDeletion(t *testing.T) {
 			c1 := &Manifest{UploadID: "c1", SourcePath: c.root, Files: []FileEntry{entry(c.older, 5)}}
 			u3 := &Manifest{UploadID: "u3", PreviousManifestID: "c1", SourcePath: c.root, Files: []FileEntry{entry(c.newer, 3)}}
 			dataset := MergeChain([]*Manifest{u3, c1})
-			require.Len(t, dataset.Files, 2, "the merged view holds both spellings")
+			require.Len(t, dataset.Files, 1, "#1982: c1's x.txt folds into u3's place, as a spelling of the root")
 
 			local := []FileInfo{{Path: "x.txt", Size: 3, ModTime: mt}}
 			d, err := ComputeDelta(local, dataset, &SyncOptions{TrackDeletes: true})
@@ -63,10 +63,13 @@ func TestComputeDelta_AShadowedSpellingOfALiveFileIsNoDeletion(t *testing.T) {
 				Files: []FileEntry{entry(c.later+"/y.txt", 2)}}
 			holdsB(t, MergeChain([]*Manifest{u6, u5, u3, c1}), "a later version that stores no x.txt")
 
-			// A real deletion still records both spellings, once each.
+			// A real deletion records the place, and its tombstone takes
+			// every spelling of x.txt out of the dataset (#1982).
 			d, err = ComputeDelta(nil, dataset, &SyncOptions{TrackDeletes: true})
 			require.NoError(t, err)
-			assert.ElementsMatch(t, []string{c.newer, c.older}, d.Deleted)
+			assert.Equal(t, []string{c.newer}, d.Deleted)
+			u7 := &Manifest{UploadID: "u7", PreviousManifestID: "u3", SourcePath: c.next, DeletedPaths: d.Deleted, TrackDeletes: &yes}
+			assert.Empty(t, MergeChain([]*Manifest{u7, u3, c1}).Files, "no spelling of x.txt stays")
 		})
 	}
 }

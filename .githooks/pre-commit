@@ -95,7 +95,11 @@ run_linting() {
         log_error "Development rules require zero linting violations."
         exit 1
     fi
-    
+
+    # #1947: the quality report scores this run, and doesn't lint again: its
+    # second run, with a 2m timeout, timed out under load and failed the hook.
+    export QUALITY_LINT_ISSUES=0
+
     log_success "Linting passed - zero violations"
 }
 
@@ -243,13 +247,24 @@ run_quality_report() {
         # We maintain high standards: B+ grade (75%) minimum for commits
         export QUALITY_THRESHOLD=75
         
-        # Run quality report with threshold check
-        if ! ./scripts/quality-report.sh; then
+        # Run quality report with threshold check. #1947: exit 1 is a score
+        # below the threshold, and any other failure is the report's own (2:
+        # a tool it scores by failed, as it says above).
+        local report_rc=0
+        ./scripts/quality-report.sh || report_rc=$?
+        case "$report_rc" in
+        0) ;;
+        1)
             log_error "Quality report failed to meet minimum thresholds (${QUALITY_THRESHOLD}%)"
             log_error "Run './scripts/quality-report.sh' to see detailed quality report"
             log_error "Current project quality must maintain B+ grade or higher"
             exit 1
-        fi
+            ;;
+        *)
+            log_error "The quality report failed (exit ${report_rc}) and has no score: see its error above"
+            exit 1
+            ;;
+        esac
         log_success "Quality report passed all thresholds (${QUALITY_THRESHOLD}%+)"
     else
         log_warning "Quality report script not found at scripts/quality-report.sh"
