@@ -249,15 +249,21 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		}
 		// #1943 review round 2: and each other spelling of a file the
 		// dataset holds, which no scan finds, as before #1943, so the newer
-		// version records one. A path under a link or a special file stands,
-		// as its spelling's does (#1864).
+		// version records one. Round 3: only when its place no longer holds
+		// a file in the source, as its spelling's is recorded. MergeChain
+		// gives an older version's paths the newest root's spelling (#1826)
+		// and keys the newest version's tombstones as written, so a
+		// tombstone of a shadowed spelling can name the live file's entry
+		// and take it out of the dataset. A place the scan found, or one
+		// under a link or a special file (#1864), is no longer in the index.
 		if len(shadowed) > 0 {
 			place := SourceRelative(previousManifest)
 			for _, p := range shadowed {
 				rel, _ := place(p)
-				if _, _, under := skippedAtOrAbove(opts.SkippedPaths, deltaKey(rel)); !under {
-					result.Deleted = append(result.Deleted, p)
+				if _, gone := manifestFiles[rel]; !gone {
+					continue // the place still holds a file
 				}
+				result.Deleted = append(result.Deleted, p)
 			}
 		}
 	}

@@ -39,7 +39,9 @@ func bothSpellings1943(t *testing.T, mt time.Time) *Manifest {
 // holding B was Modified on every cycle, so every sync uploaded it again.
 // The entry that places first wins: the newer version's, and of one
 // version's, the one under the root as spelled. With --track-deletes the
-// other spelling is recorded deleted, as before #1943.
+// other spelling is recorded deleted only when the source no longer holds
+// x.txt (round 3): a tombstone of it would name B after MergeChain respells
+// c1's entries in a newer version's root (#1826).
 func TestComputeDelta_OfTwoEntriesAtOnePlaceTheNewestWins(t *testing.T) {
 	mt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	dataset := bothSpellings1943(t, mt)
@@ -53,7 +55,7 @@ func TestComputeDelta_OfTwoEntriesAtOnePlaceTheNewestWins(t *testing.T) {
 	d, err = ComputeDelta(local, dataset, &SyncOptions{TrackDeletes: true})
 	require.NoError(t, err)
 	assert.Len(t, d.Same, 1)
-	assert.Equal(t, []string{"//srv/share/x.txt"}, d.Deleted, "the other spelling is recorded deleted")
+	assert.Empty(t, d.Deleted, "the source still holds x.txt, so no spelling of it is deleted")
 
 	d, err = ComputeDelta(nil, dataset, &SyncOptions{TrackDeletes: true})
 	require.NoError(t, err)
