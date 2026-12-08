@@ -835,7 +835,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if !result.Success {
 			// #1740: a check just before the manifest was written refused the
 			// version, as for any resume.
-			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed); refused != nil {
+			// #2050 review round 1: a cycle's leftovers are recorded as the
+			// upload is below.
+			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
+				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
+					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
+					tags: pipelineConfig.Tags})); refused != nil {
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and

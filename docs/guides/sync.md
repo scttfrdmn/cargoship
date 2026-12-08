@@ -648,6 +648,18 @@ a version chained to a manifest that was gone, which didn't restore. Sync lists
 the previous version's objects when it reads it, and again just before it writes
 its own manifest. If one of them is gone or was rewritten, the sync records
 nothing, deletes the objects it stored, and fails, naming that version. Since
+v0.52.0, if that delete fails, the budget counts the objects it leaves, which
+no manifest names, so the record errs high, not low, and the failure gives their
+count and bytes; before, nothing counted them
+([#2039](https://github.com/scttfrdmn/cargoship/issues/2039)). The count and
+bytes appear only when the objects were recorded: with `--project` or an
+existing budget store, once the sync lists them again. If that listing or the
+record fails, the failure says the budget doesn't count them. A `cargoship
+resume` of the sync whose version is refused while it runs does the same, as
+does an `upload --incremental`. A
+[`ghostship`](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)
+cycle deletes nothing, since the writer's role can't: it names what it stored,
+and the budget counts it. So does a `cargoship resume` of a cycle. Since
 v0.52.0 a manifest of that version stored since at a key a read tries first
 counts as a rewrite too, as one at the current location beside the legacy one
 read, or under an encrypted name beside the plaintext one read: readers now

@@ -194,7 +194,7 @@ func TestRunOneSync_CachedParentDeletedMidCycleIsRefused(t *testing.T) {
 	if res != nil {
 		assert.Equal(t, deltaSourceCache, res.DeltaSource)
 	}
-	assertNoNewVersion(t, e, p.prefix, parent)
+	e.assertRefusedCycleLeft(t, p.prefix, err, parent) // #2039
 
 	// The next cycle finds the parent gone and uploads in full.
 	res, err = runOneSync(ctx, p)
