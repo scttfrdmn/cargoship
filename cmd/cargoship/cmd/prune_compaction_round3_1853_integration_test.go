@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,9 +30,12 @@ func isListOf(root string) func(*http.Request) bool {
 }
 
 // isBackupMark picks the copy of a .pre-compact.bak onto itself that
-// records, in its metadata, that its compaction is checked.
+// records, in its metadata, that its compaction is checked. #1905: the copy
+// that stores the backup replaces the metadata too.
 func isBackupMark(r *http.Request) bool {
-	return isBackupCopy(r) && strings.EqualFold(r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE")
+	src, err := url.PathUnescape(r.Header.Get("X-Amz-Copy-Source"))
+	return isBackupCopy(r) && err == nil && strings.HasSuffix(src, preCompactBackupSuffix) &&
+		strings.EqualFold(r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE")
 }
 
 // isManifestGet picks a GET of upload id's manifest.json.gz.
@@ -349,28 +353,92 @@ func TestPrune_DeletesNothingWhenAKeptVersionChangesWhileItIsChecked(t *testing.
 // prune of an earlier release) removed v1 just before the undo's write
 // landed. v2 then built on a version that was gone, and the prune said it
 // built on its versions as before, and removed the backup.
+//
+// #1905: the prune holds the compaction still, the only manifest that names
+// what v1 stored. When every object it names is stored, it stores it again,
+// on condition that the undo is still there, so v2 restores, and its backup
+// records that it stands. It said a restore of v2 couldn't get past v1. When
+// one isn't stored, as when the command removed v1's objects too, it says
+// that, as before, and which.
 func TestPrune_TheUndoSaysWhenAVersionItBuildsOnIsGone(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "undo-onto-gone"
-	_, ids, dataset := compactionRaceChain(t, e, prefix, 2)
-	pruned, kept := ids[0], ids[1]
-	var balanceOut string
-	var balanceErr error
-	balance := e.balanceOnTheCompaction(prefix, kept, pruned, &balanceOut, &balanceErr)
-	raceProxy(t, balance, &raceStep{match: afterStep(balance, isManifestWrite(kept)), run: func(*http.Request) {
-		e.removeManifest(t, prefix, pruned)
-	}})
+	const another = "cargoship-test-1905-another-command"
+	for _, tc := range []struct {
+		name    string
+		objects bool // v1's objects are removed too
+		rewrite bool // another command rewrites the undo once it is stored
+	}{
+		{name: "its manifest alone"},
+		{name: "with the objects it stored", objects: true},
+		{name: "and the undo rewritten", rewrite: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := "undo-onto-gone"
+			want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+			pruned, kept := ids[0], ids[1]
+			var balanceOut string
+			var balanceErr error
+			var gone []string
+			balance := e.balanceOnTheCompaction(prefix, kept, pruned, &balanceOut, &balanceErr)
+			remove := &raceStep{match: afterStep(balance, isManifestWrite(kept)), run: func(*http.Request) {
+				e.removeManifest(t, prefix, pruned)
+				if !tc.objects {
+					return
+				}
+				gone = e.keysUnder(t, prefix, pruned)
+				for _, k := range gone {
+					_, err := e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+					require.NoError(t, err)
+				}
+			}}
+			// Once the undo is stored, prune HEADs v1 again.
+			rewrite := &raceStep{match: afterStep(remove, isManifestHead(pruned)), run: func(*http.Request) {
+				if tc.rewrite {
+					m := e.manifestOf(t, prefix, kept)
+					m.Hostname = another
+					require.NoError(t, m.UploadToS3(context.Background(), e.s3, true))
+				}
+			}}
+			raceProxy(t, balance, remove, rewrite)
 
-	out, err := e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, balanceErr, balanceOut)
-	require.Error(t, err, out)
-	assert.Equal(t, ExitError, ExitCode(err), "%v", err)
-	assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "the undo is stored")
-	assert.Contains(t, err.Error(), "can't get past version "+pruned)
-	assert.NotContains(t, err.Error(), "as before")
-	bak := e.backups(t, prefix)
-	require.Len(t, bak, 1, "the backup is kept")
-	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak[0])
+			out, err := e.pruneKeeping(t, prefix, dataset, 1)
+			require.NoError(t, balanceErr, balanceOut)
+			require.Error(t, err, out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
+			assert.Contains(t, err.Error(), "so the compaction is undone, but version "+pruned+", which upload "+kept+
+				" builds on again, was removed meanwhile")
+			assert.NotContains(t, err.Error(), "as before")
+			assert.Contains(t, err.Error(), "Nothing is deleted")
+			require.True(t, rewrite.fired.Load(), "prune checked v1 once the undo was stored: %v", err)
+			bak := e.backups(t, prefix)
+			require.Len(t, bak, 1, "the backup is kept")
+			if tc.rewrite {
+				m := e.manifestOf(t, prefix, kept)
+				assert.Equal(t, another, m.Hostname, "the other command's manifest stays")
+				assert.Equal(t, pruned, m.PreviousManifestID)
+				assert.Contains(t, err.Error(), "can't get past version "+pruned)
+				assert.Contains(t, err.Error(), "storing it again failed")
+				assert.ErrorContains(t, err, manifest.ErrManifestChanged.Error())
+				return
+			}
+			if !tc.objects {
+				assert.Empty(t, e.manifestOf(t, prefix, kept).PreviousManifestID, "the compaction is stored again: %v", err)
+				assert.Contains(t, err.Error(), "so the compaction is stored again: every object it names is stored")
+				assert.NotContains(t, err.Error(), "can't get past")
+				assert.Equal(t, compactionChecked, e.backupHead(t, bak[0]).Metadata[compactionMetaKey],
+					"its backup records that it stands")
+				restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+				return
+			}
+			require.NotEmpty(t, gone)
+			assert.Equal(t, pruned, e.manifestOf(t, prefix, kept).PreviousManifestID, "the undo stays")
+			assert.Contains(t, err.Error(), "can't get past version "+pruned)
+			assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+bak[0])
+			assert.Contains(t, err.Error(), "version "+kept+" names 1 data object(s) that aren't stored")
+			assert.NotEqual(t, compactionChecked, e.backupHead(t, bak[0]).Metadata[compactionMetaKey],
+				"the backup, the version as it was, doesn't record a check")
+		})
+	}
 }
 
 // TestPrune_TheGuardReadsTheVersionsAsTheyAreBeforeTheDeletes pins that the

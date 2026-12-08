@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -2560,12 +2561,16 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 			version = fmt.Sprintf("the version this cycle builds on (upload %s)", p.uploadID)
 			run = fmt.Sprintf("this cycle (upload %s)", uploadID)
 		}
+		// #1906: a resume without it still sees the version deleted, and
+		// its data objects gone (#1746); a rewrite before it goes unseen.
 		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of %s doesn't see "+
-			"a change to it made before the resume\n", version, err, run)
+			"a rewrite of it made before the resume, by `dataset prune` or `balance --execute`\n", version, err, run)
 		return func() {}
 	}
 	return func() {
-		if resume.StateExists(uploadID) {
+		// #1965 review N3: only a state a resume takes up keeps it, not one
+		// marked completed (#1438), nor one that can't be read.
+		if resumableState(uploadID) {
 			return
 		}
 		if err := resume.DeleteParentSnapshot(uploadID); err != nil {
@@ -2805,12 +2810,38 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
 				}
 				now[src.Key] = readETag(now[src.Key], src.ETag)
+				dropStoredSinceTheRead(now, p.objects, manifest.ManifestReadOrder(p.prefix, p.uploadID), src.Key)
 				p.objects = now
 			}
 			return err
 		}
 	}
 	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
+}
+
+// dropStoredSinceTheRead leaves out of now, a listing taken after the read
+// of the manifest at key read, each final manifest at a key a read tries
+// before it (order, manifest.ManifestReadOrder) that first, the listing
+// taken before the read, didn't hold as it is now (#1971 review). One stored
+// between the read and the listing, as a balance or a prune of a
+// legacy-root version that writes the current key and stops before
+// RemoveLegacyManifests stores one, is what a reader resolves the version by
+// now. In the snapshot, the check at the write took it for the manifest
+// judged and refused nothing; out of it, that check sees it (compare). One
+// the first listing held, as an encrypted manifest beside the plaintext one
+// a plaintext-first read judged, stays.
+func dropStoredSinceTheRead(now, first map[string]string, order []string, read string) {
+	if !slices.Contains(order, read) {
+		return
+	}
+	for _, k := range order {
+		if k == read {
+			return
+		}
+		if etag, ok := now[k]; ok && first[k] != etag {
+			delete(now, k)
+		}
+	}
 }
 
 // readETag is the ETag the snapshot holds for the manifest object a read
