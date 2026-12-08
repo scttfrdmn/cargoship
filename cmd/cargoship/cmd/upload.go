@@ -2891,7 +2891,7 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return refused
 	}
 	if role.cycle == resume.CycleGhostship {
-		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, refused, record)
+		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed.uploadID, refused, record)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
 		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w",

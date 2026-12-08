@@ -526,6 +526,23 @@ func resumeParentRefusal(state *resume.UploadState, err error) error {
 	return err
 }
 
+// refusedStateError is the refusal of a resume of a cycle's upload whose
+// check refused its version, because parent, the version it builds on,
+// changed while it ran (#2055). What the upload stored stays, counted by
+// the budget when one records it (refusedCycleVersion, refusedCycleResume),
+// and the version can't be recorded on parent as the run found it.
+type refusedStateError struct {
+	uploadID, parent string
+}
+
+// Error says why the upload can't be completed.
+func (e *refusedStateError) Error() string {
+	return fmt.Sprintf("the version upload %s builds on (upload %s) changed while a run of it stored its objects, and "+
+		"the check just before its manifest was written refused the version, so it can't be recorded. Let the "+
+		"`cargoship ghostship run` agent run its next cycle: it builds on the dataset's current version",
+		e.uploadID, e.parent)
+}
+
 // keptResume is err, the refusal of a resume of state's upload before it
 // writes anything, when the upload can't be completed (#1795 review round 2),
 // with the commands that delete what the upload stored and its local resume
@@ -708,10 +725,17 @@ type prevFile struct {
 // refuseCompletedResume's *pipeline.CompletedUploadError, which is no
 // refusal: each caller reports the upload complete and succeeds
 // (completedResume, completedSinceCheck, settleCompleted).
+//
+// #2055: a state marked refused (resume.UploadState.RefusedParent) is
+// refused next, with no snapshot of the version it builds on too, and keeps
+// its local state (keptResume).
 func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
 	state *resume.UploadState, role parentRole, way incrementalWay, given prevFile) (*syncParent, *numberCheck, error) {
 	if err := refuseCompletedResume(ctx, client, state); err != nil { // #1625 review round 3
 		return nil, nil, err
+	}
+	if state.RefusedParent != "" {
+		return nil, nil, keptResume(&refusedStateError{uploadID: state.UploadID, parent: state.RefusedParent}, state, "")
 	}
 	parent, numbered, err := resumeChecks(ctx, warn, client, readKMS, state, role, given.m)
 	if err != nil {

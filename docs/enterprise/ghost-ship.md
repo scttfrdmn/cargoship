@@ -1397,6 +1397,17 @@ resume state. On the agent's host the agent retires it as it does a failed cycle
 lists the upload as unfinished; elsewhere, once what it stored is deleted, `cargoship resume
 clean <upload-id>` removes it.
 
+A refused cycle, or a refused resume of one, also marks the upload's local resume state
+refused ([#2055](https://github.com/scttfrdmn/cargoship/issues/2055)). A later `cargoship
+resume`, `upload --resume` or `create upload --resume` of it is refused before it writes
+anything, with `Upload <upload-id> can't be resumed. Nothing was written`, whether or not the
+state has a snapshot of the version the cycle builds on. Without one, as a cycle that
+couldn't save it leaves, a resume can't see that version change. Before, it completed the
+upload on that version as it is now. It would also record the upload in the budget whole,
+beside the record of what the cycle stored, so the budget would count that twice, which
+`budget reconcile` doesn't correct. If the mark can't be saved, the failure says so, and that
+the budget would count it twice. A build before v0.52.0 ignores the mark.
+
 ::: danger Don't apply it with the AWS CLI on a shared bucket
 `aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the
 bucket, deleting other teams' rules (the class of bug CargoShip's own `lifecycle` command

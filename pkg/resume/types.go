@@ -53,6 +53,15 @@ type UploadState struct {
 	// upload is one `cargoship resume` must finish.
 	Completed bool `json:"completed,omitempty"`
 
+	// RefusedParent is set on the state of a ghostship cycle whose check
+	// refused the version it stored, because the version it builds on, this
+	// upload, changed while it ran (#2055). What the cycle stored is counted
+	// where it is, and a resume refuses the state before it writes anything,
+	// with a snapshot of that version or without one: completed on the
+	// version as it is now, the upload was counted twice. A build before
+	// v0.52.0 ignores it.
+	RefusedParent string `json:"refused_parent,omitempty"`
+
 	// Shard-level state
 	Shards []ShardState `json:"shards,omitempty"`
 
