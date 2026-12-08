@@ -316,7 +316,7 @@ chunks a balance of one stored while prune ran, whose manifest, the only one
 that names them, prune deleted, in an `Also deleted` line. It does so for each
 version whose manifest that listing no longer shows, even when S3 refused
 another of its deletes, as Object Lock does. S3's answer to the deletes isn't
-taken as showing a manifest gone: it lists only the keys it couldn't delete.
+taken as showing a manifest gone; the listing is.
 Under a version whose manifest is still there, it names those chunks in a
 warning and leaves them: that manifest may be the balance's, which names
 them, and a prune run again once it can be deleted deletes them with the
@@ -326,7 +326,11 @@ with nothing to run again. Only a balance's chunks,
 `shard-N/chunk-rebalance-M`, are deleted this way: a file of yours under a
 version's root, or a dataset whose
 prefix is below one, stays. When a listing fails, prune warns that such
-chunks, if any, are left in place. Before v0.52.0 they were left in place,
+chunks, if any, are left in place. When the listing of a version before the
+plan fails and the one once the deletes are done doesn't, the plan couldn't
+count what a failed balance left there, so the `Also deleted` line for that
+version says the chunks are a failed balance's or ones stored while prune
+ran. Before v0.52.0 they were left in place,
 billed, with nothing naming them.
 A kept range that starts at a full version compacts nothing, so it prunes
 whatever mode the older versions were stored in.
