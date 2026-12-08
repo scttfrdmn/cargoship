@@ -238,6 +238,18 @@ func TestCheckRebalancedFiles(t *testing.T) {
 			want: want{unresolved: []string{"a.txt"}},
 		},
 		{
+			// #2032 review, M3: a candidate with the entry's mtime but not
+			// its size isn't its original, as its bytes aren't read.
+			name: "compacted, then balanced, and the original chunk's copy has another size: unresolved",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				s.put("p/"+v2Chunk, chunkTar(t, map[string]member{"a.txt": {aV2 + "x", v2Time}}), v2Time)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return compacted(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{unresolved: []string{"a.txt"}, why: "holds it with its size and mtime"},
+		},
+		{
 			name: "compacted, then balanced by v0.52.0, then merged by an older prune: the mark",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v2Rebal, aV2)
