@@ -163,7 +163,9 @@ func (e *uploadEmulator) rebalanceThrough(t *testing.T, f *balanceFaults, prefix
 // request.
 func (e *uploadEmulator) rebalanceWith(t *testing.T, ctx context.Context, f *balanceFaults, prefix, id string, attempts int) (string, error) {
 	t.Helper()
-	f.next = http.DefaultTransport
+	if f.next == nil {
+		f.next = http.DefaultTransport
+	}
 	client := s3.New(e.s3.Options(), func(o *s3.Options) {
 		o.HTTPClient = &http.Client{Transport: f}
 		o.RetryMaxAttempts = attempts

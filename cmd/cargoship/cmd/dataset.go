@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,8 +76,10 @@ delete, removed one before the check, the compaction stands: it is then the
 only manifest that names what that version stored. When the check fails, the
 compaction and its backup are kept, and the error names the backup to store
 again if one was rewritten, once the manifest there is checked to be still
-the compaction, by the ETag it gives. Each way prune deletes nothing and
-exits 1, saying to run it again.
+the compaction, by the ETag (or SHA-256) it gives; when the undo of one fails
+because another command stored its manifest there, or removed the version,
+it says not to. Each way prune deletes nothing and exits 1, saying to run it
+again.
 
 The compaction is stored at the version's normalized key, with its backup
 beside it, and a manifest of the version that a release before v0.44.0 stored
@@ -105,9 +108,13 @@ objects under each upload they are in, and, for an upload with an object not
 found there, one more under its legacy location, where a release before
 v0.44.0 given the prefix with a trailing slash stored it. When one isn't
 (another command deleted it while prune ran, or an interrupted delete did),
-prune deletes nothing, exits 1, and names the version and the objects. It
-also lists the objects of each version it removes again, one LIST request per
-1,000, and deletes the chunks a balance of that version stored meanwhile.
+prune deletes nothing, exits 1, and names the version and the objects.
+
+Prune also deletes the chunks a balance of a version it removes wrote under
+that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
+there when it plans, which a dry run and the prompt count, and, listed again
+once its deletes are done, those a balance stored while it ran. Each listing
+is one LIST request per 1,000 objects of each version it removes.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
@@ -299,6 +306,16 @@ records neither, so it only warns.`,
 				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", len(priors))
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
+			// #1981 review, F4: and the chunks a balance of a pruned version
+			// wrote that no manifest names, as a balance that failed leaves
+			// them, in a dry run too, so the plan, the prompt and what is
+			// deleted agree.
+			if left := unnamedBalanceChunks(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan.Prune, all, nil,
+				deletionKeys); len(left) > 0 {
+				deletionKeys = append(deletionKeys, left...)
+				_, _ = fmt.Fprintf(out, "  Also delete: %d chunk(s) under the pruned versions that a balance wrote and no "+
+					"manifest names (a balance that failed left them, or one is still running).\n", len(left))
+			}
 			// #1714: and no interrupted upload builds on what it removes, in a
 			// dry run too.
 			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
@@ -391,12 +408,6 @@ records neither, so it only warns.`,
 			//    an upload that starts on a pruned version, or saves its first
 			//    partial manifest, in it isn't seen. It is the same window
 			//    relistUnchanged leaves for a new final version.
-			//    #1865: and the chunks a balance of a pruned version stored
-			//    under its root since the plan go too. Prune deleted the
-			//    version's manifest and the objects it had planned to, and
-			//    left those, named by nothing and billed.
-			deletionKeys = append(deletionKeys, balanceChunksStoredMeanwhile(ctx, cmd.ErrOrStderr(), out, s3Client, bucket,
-				prefix, plan.Prune, after, deletionKeys)...)
 			// 4. Delete the pruned objects that no kept version references and
 			//    no other manifest here names (#1022): a version compacted by an
 			//    earlier aborted prune, or a legacy dataset that one split in two.
@@ -421,6 +432,18 @@ records neither, so it only warns.`,
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys)
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
+			// #1865: and the chunks a balance of a pruned version stored
+			// under its root while prune ran. Prune deleted the version's
+			// manifest, the only one that names them, and left them, billed.
+			// #1981 review, F3: listed once the deletes are done, so a
+			// balance's last chunk that lands after any earlier listing, with
+			// its manifest before the deletes, is in it. A balance whose
+			// manifest lands after them finds the manifest gone, and deletes
+			// its own new chunks.
+			if err == nil {
+				confirmed = append(confirmed, deleteBalanceChunksStoredMeanwhile(ctx, out, cmd.ErrOrStderr(), s3Client,
+					bucket, prefix, plan.Prune, after, deletionKeys)...)
+			}
 			// What S3 confirmed deleted is recorded however the prune ends:
 			// a failed delete, or a version a backup keeps, undoes none of it.
 			rec.record(ctx, out, cmd.ErrOrStderr(), confirmed)
@@ -485,16 +508,20 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 	return append(keys, prunedManifestKeys(prefix, plan)...)
 }
 
-// balanceChunksStoredMeanwhile returns the chunks a balance wrote
+// unnamedBalanceChunks returns, sorted, the chunks a balance wrote
 // (parseBalanceChunkName) under the roots of pruned, the versions a prune
 // removes, that keys, what it deletes, leave out and no manifest of
-// manifests other than pruned's names (#1865). A balance of a pruned version
-// that landed once prune had planned stored them, and its manifest, which
-// prune deletes, is the only one that names them. It says how many it adds
-// on out. A listing that fails is a warning on errOut: those chunks, if any,
-// are left in place, billed, as before.
-func balanceChunksStoredMeanwhile(ctx context.Context, errOut, out io.Writer, client s3.ListObjectsV2APIClient,
-	bucket, prefix string, pruned, manifests []*manifest.Manifest, keys []string) []string {
+// manifests but except's names (#1865, #1981 review F4). Before the prune
+// deletes anything, except is nil: a chunk a pruned version's manifest names
+// is one the prune deletes, or one a kept version needs through it, and one
+// no manifest names was left by a balance that failed, or is a running
+// one's. Once the deletes are done, except is pruned, whose manifests are
+// gone: a balance of one of them stored those while the prune ran. Nothing
+// else under those roots is one: a user's file, or a dataset whose prefix is
+// below one. A listing that fails is a warning on errOut: those chunks, if
+// any, are left in place, billed.
+func unnamedBalanceChunks(ctx context.Context, errOut io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
+	pruned, manifests, except []*manifest.Manifest, keys []string) []string {
 	planned := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		planned[k] = true
@@ -504,8 +531,8 @@ func balanceChunksStoredMeanwhile(ctx context.Context, errOut, out io.Writer, cl
 		roots := uploadRoots(prefix, m.UploadID)
 		listed, err := listObjectsUnder(ctx, client, bucket, roots)
 		if err != nil {
-			_, _ = fmt.Fprintf(errOut, "Warning: couldn't list the objects of pruned version %s again, so the chunks a "+
-				"balance of it stored while this prune ran, if any, are left in place: %v\n", m.UploadID, err)
+			_, _ = fmt.Fprintf(errOut, "Warning: couldn't list the objects of pruned version %s, so the chunks a balance "+
+				"of it wrote that no manifest names, if any, are left in place: %v\n", m.UploadID, err)
 			continue
 		}
 		for k := range listed {
@@ -522,13 +549,40 @@ func balanceChunksStoredMeanwhile(ctx context.Context, errOut, out io.Writer, cl
 			}
 		}
 	}
-	more = keysNotNamedBy(more, manifests, pruned, prefix)
-	if len(more) > 0 {
-		sort.Strings(more)
-		_, _ = fmt.Fprintf(out, "  Also deleting %d chunk(s) that a balance of a pruned version stored while this prune ran.\n",
-			len(more))
-	}
+	more = keysNotNamedBy(more, manifests, except, prefix)
+	sort.Strings(more)
 	return more
+}
+
+// deleteBalanceChunksStoredMeanwhile deletes, once a prune's deletes, keys,
+// are done, the chunks a balance of a pruned version stored while the prune
+// ran (unnamedBalanceChunks), which no manifest of manifests, the versions it
+// keeps, names (#1865). It says how many on out, warns on errOut of each it
+// couldn't delete, and returns those S3 confirmed deleted.
+func deleteBalanceChunksStoredMeanwhile(ctx context.Context, out, errOut io.Writer, client *s3.Client, bucket, prefix string,
+	pruned, manifests []*manifest.Manifest, keys []string) []string {
+	more := unnamedBalanceChunks(ctx, errOut, client, bucket, prefix, pruned, manifests, pruned, keys)
+	if len(more) == 0 {
+		return nil
+	}
+	n, confirmed, err := deleteS3ObjectsConfirmed(ctx, client, bucket, more)
+	_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) that a balance of a pruned version stored while this prune ran.\n", n)
+	if err != nil {
+		done := make(map[string]bool, len(confirmed))
+		for _, k := range confirmed {
+			done[k] = true
+		}
+		var left []string
+		for _, k := range more {
+			if !done[k] {
+				left = append(left, "s3://"+bucket+"/"+k)
+			}
+		}
+		_, _ = fmt.Fprintf(errOut, "Warning: couldn't delete %d chunk(s) that a balance of a pruned version stored while "+
+			"this prune ran; nothing names them, so they are left in place, billed, and can be deleted: %v\n  %s\n",
+			len(left), err, strings.Join(left, "\n  "))
+	}
+	return confirmed
 }
 
 func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
@@ -799,17 +853,24 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if origKey != current {
 		stored := manifest.ManifestSource{Bucket: sent.Bucket, Key: sent.Key, ETag: sent.ETag}
 		var restoring bool
+		// #1981 review, F5: the restore is the compaction's latest write. An
+		// SSE-KMS bucket gives it another ETag, and the errors below gave
+		// the first's, which no object has then.
+		var again manifest.SentObject
 		if _, err := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, prefix, uploadID, current,
 			func(ctx context.Context) error {
 				restoring = true
-				return merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(stored))
+				return merged.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(stored), manifest.RecordSent(&again))
 			}); err != nil {
 			cause := fmt.Errorf("remove the manifest of %s a release before v0.44.0 stored at s3://%s/%s: %w",
 				uploadID, bucket, origKey, err)
 			if restoring {
 				return false, compactionNotRestored(uploadID, bucket, current, bakKey, cause)
 			}
-			return false, compactionUnchecked(uploadID, bucket, bakKey, sent.ETag, cause)
+			return false, compactionUnchecked(uploadID, bucket, bakKey, &sent, cause)
+		}
+		if restoring {
+			sent = again
 		}
 	}
 	// Verify: the rewrite must re-read and be self-contained. #1858 review
@@ -819,7 +880,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	// error says to store it again if a version was rewritten.
 	check, err := manifest.DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
-		return false, compactionUnchecked(uploadID, bucket, bakKey, sent.ETag, fmt.Errorf("re-read compacted manifest: %w", err))
+		return false, compactionUnchecked(uploadID, bucket, bakKey, &sent, fmt.Errorf("re-read compacted manifest: %w", err))
 	}
 	if check.PreviousManifestID != "" {
 		return false, fmt.Errorf("compacted manifest %s is still chained after rewrite", uploadID)
@@ -1021,9 +1082,9 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 	}
 	switch {
 	case unknown != nil:
-		return compactionUnchecked(id, bucket, bakKey, sent.ETag, unknown)
+		return compactionUnchecked(id, bucket, bakKey, sent, unknown)
 	case rewritten != "" && removed != "":
-		return compactionUnchecked(id, bucket, bakKey, sent.ETag, fmt.Errorf("version %s was rewritten, and version %s removed, "+
+		return compactionUnchecked(id, bucket, bakKey, sent, fmt.Errorf("version %s was rewritten, and version %s removed, "+
 			"while prune compacted it, so neither the compaction nor the chain it replaced is known to name only stored "+
 			"objects", rewritten, removed))
 	case removed != "":
@@ -1032,27 +1093,26 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		return nil
 	}
 	var undo manifest.SentObject
+	var other bool // another command's manifest is there
 	undoErr := func() error {
 		ours, ok, err := sent.Source(ctx, s3Client)
 		if err != nil {
 			return err
 		}
 		if !ok {
+			other = true
 			return errors.New("another command rewrote the compacted manifest since")
 		}
 		m, err := manifest.FromJSON(original)
 		if err != nil {
 			return err
 		}
-		return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours), manifest.RecordSent(&undo))
+		err = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours), manifest.RecordSent(&undo))
+		other = errors.Is(err, manifest.ErrManifestChanged) && !manifest.IsNotFound(err)
+		return err
 	}()
 	if undoErr != nil {
-		return fmt.Errorf("upload %s is compacted, but version %s, which the compaction merged, changed meanwhile "+
-			"(another command, such as balance, rewrote its manifest; %v), so the compacted manifest may name objects "+
-			"that command deleted, and undoing the compaction failed: %w. Nothing is deleted. Store the backup "+
-			"s3://%s/%s at s3://%s/%s again, then copy it elsewhere and delete it, and run prune again: until then a "+
-			"prune keeps the versions it builds on", id, rewritten, why, undoErr, bucket, bakKey, bucket,
-			strings.TrimSuffix(bakKey, preCompactBackupSuffix))
+		return undoFailed(id, rewritten, bucket, bakKey, sent, why, undoErr, other)
 	}
 	undone := fmt.Sprintf("the manifest of version %s, which compacting upload %s merges, changed while prune compacted "+
 		"it (another command, such as balance, stored another manifest of it), so the compaction is undone", rewritten, id)
@@ -1220,30 +1280,76 @@ func compactionNotRestored(id, bucket, key, bakKey string, cause error) error {
 // (#1858 review round 2). Whether another command changed one meanwhile
 // can't be told, so the compaction and its backup at bakKey are kept: one
 // that did leaves a compacted manifest that may name objects it deleted, and
-// the backup is the version as it was before. etag is the compaction's, as
-// S3 answered its write, or "" when it gave none.
+// the backup is the version as it was before. sent is the compaction's
+// latest write.
 //
 // #1852 follow-up: storing the backup again is advised only once the
-// manifest at the version's key is checked to be still the compaction.
-// Another command, such as a balance of the compaction, may have stored its
-// own there since, which names what it stored, and the backup would replace
-// it: round 7 fixed that for a failed restore (compactionNotRestored) only.
-func compactionUnchecked(id, bucket, bakKey, etag string, cause error) error {
+// manifest at the version's key is checked to be still the compaction
+// (compactionCheck). Another command, such as a balance of the compaction,
+// may have stored its own there since, which names what it stored, and the
+// backup would replace it: round 7 fixed that for a failed restore
+// (compactionNotRestored) only.
+func compactionUnchecked(id, bucket, bakKey string, sent *manifest.SentObject, cause error) error {
 	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
-	head := fmt.Sprintf("`aws s3api head-object --bucket %s --key %s`", bucket, key)
-	check := fmt.Sprintf("its ETag is %s (%s)", etag, head)
-	if etag == "" {
-		check = fmt.Sprintf("S3 gave no ETag for the compaction's write, so compare the manifest's LastModified (%s) "+
-			"with the backup's: the compaction's is just after it", head)
-	}
 	return fmt.Errorf("upload %s is compacted, but whether another command, such as balance, changed a version it "+
 		"merges meanwhile can't be told, so the compaction and its backup s3://%s/%s are kept, and nothing is deleted. "+
 		"If one was rewritten while prune ran, first check that the manifest at s3://%s/%s is still this compaction: "+
 		"%s. Only then store that backup there again: another command, such as a balance of upload %s, may have "+
 		"stored its manifest there since, and the backup would replace it. Then copy the backup elsewhere and delete "+
 		"it, and run prune again: until then a prune keeps the versions the backup builds on, and none deletes "+
-		"anything while a kept version names an object that isn't stored: %w", id, bucket, bakKey, bucket, key, check,
-		id, cause)
+		"anything while a kept version names an object that isn't stored: %w", id, bucket, bakKey, bucket, key,
+		compactionCheck(bucket, key, sent), id, cause)
+}
+
+// compactionCheck says how to tell that the manifest at key is still the
+// compaction sent stored: by the ETag S3 gave its write, or, when it gave
+// none, by its SHA-256 (#1981 review, F5). LastModified tells nothing: a
+// manifest another command, such as a balance of the compaction, stores
+// over it is later too.
+func compactionCheck(bucket, key string, sent *manifest.SentObject) string {
+	if sent.ETag != "" {
+		return fmt.Sprintf("its ETag is %s (`aws s3api head-object --bucket %s --key %s`)", sent.ETag, bucket, key)
+	}
+	return fmt.Sprintf("S3 gave no ETag for the compaction's write, so compare the manifest's SHA-256 with the "+
+		"compaction's, %x (`aws s3 cp s3://%s/%s - | shasum -a 256`)", sha256.Sum256(sent.Body), bucket, key)
+}
+
+// undoFailed is the error of a compaction of upload id that is undone, as
+// version rewritten changed meanwhile (why), and whose undo failed (cause).
+// The compaction, sent, and its backup at bakKey are kept. It used to say to
+// store the backup at the version's key whatever is there (#1981 review,
+// F2): when another command, such as a balance of the compaction, has
+// stored its manifest there (other), that names what it stored and not the
+// chunks it deleted, which the backup may name, so it says not to. So it
+// does when the version's manifest is gone, as another command removed the
+// version. Otherwise what is there can't be told, and it says to check that
+// the compaction still is, first.
+func undoFailed(id, rewritten, bucket, bakKey string, sent *manifest.SentObject, why, cause error, other bool) error {
+	key := strings.TrimSuffix(bakKey, preCompactBackupSuffix)
+	failed := fmt.Sprintf("upload %s is compacted, but version %s, which the compaction merged, changed meanwhile "+
+		"(another command, such as balance, rewrote its manifest; %v), so the compacted manifest may name objects "+
+		"that command deleted, and undoing the compaction failed. Nothing is deleted.", id, rewritten, why)
+	switch {
+	case !other && manifest.IsNotFound(cause):
+		return fmt.Errorf("%s The manifest s3://%s/%s is gone, as another command, such as delete, removed the "+
+			"version meanwhile, so don't store the backup s3://%s/%s there: that command may have deleted objects it "+
+			"names. Copy the backup elsewhere and delete it, and run prune again: until then a prune keeps the "+
+			"versions it builds on: %w", failed, bucket, key, bucket, bakKey, cause)
+	case other:
+		return fmt.Errorf("%s Another command, such as a balance of upload %s, has stored its manifest at s3://%s/%s "+
+			"since, so don't store the backup s3://%s/%s over it: that command may have deleted objects the backup "+
+			"names. Check the version with `cargoship verify s3://%s/%s --deep`. If it passes, copy the backup "+
+			"elsewhere and delete it, and run prune again: until then a prune keeps the versions it builds on. If it "+
+			"reports a file CORRUPTED or a chunk missing, keep the backup, and don't run `dataset prune` on the "+
+			"dataset or `delete` the version until it is repaired; see "+
+			"https://github.com/scttfrdmn/cargoship/issues/1940: %w", failed, id, bucket, key, bucket, bakKey, bucket,
+			strings.TrimSuffix(key, "/"+manifest.ManifestFileNameGZ), cause)
+	}
+	return fmt.Errorf("%s First check that the manifest at s3://%s/%s is still this compaction: %s. Only then store "+
+		"the backup s3://%s/%s there again: another command, such as a balance of upload %s, may have stored its "+
+		"manifest there since, and the backup would replace it. Then copy the backup elsewhere and delete it, and "+
+		"run prune again: until then a prune keeps the versions it builds on: %w", failed, bucket, key,
+		compactionCheck(bucket, key, sent), bucket, bakKey, id, cause)
 }
 
 // refuseMissingKeptObjects returns the refusal of a prune whose kept
