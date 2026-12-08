@@ -1,0 +1,147 @@
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// notConfirmed is how a key an empty answer doesn't confirm, and a HEAD
+// finds still stored, is said (manifest.DeleteConfirmed).
+const notConfirmed = "NotConfirmed: the answer to its DeleteObjects doesn't list it as deleted, and it is still stored, " +
+	"so its delete isn't confirmed"
+
+// TestDeleteReplaced_BooksNoCloseAnEmptyAnswerDoesntConfirm pins #2061 and
+// #2037 for the delete of what a resume replaced. It sent a Quiet
+// DeleteObjects, whose answer lists only the keys S3 couldn't delete, so a
+// store that answered 200 with an empty body, and deleted nothing (#2015's
+// shape), had each key read as deleted: "🧹 Deleted N stored objects", and
+// each one's early deletion booked in the budget ledger (#2049), of objects
+// still stored and billed. Each key's result is asked for now: one the
+// answer doesn't list as deleted, which a HEAD finds still stored, is booked
+// as left, not deleted, and said, with that it may still be stored and
+// billed.
+func TestDeleteReplaced_BooksNoCloseAnEmptyAnswerDoesntConfirm(t *testing.T) {
+	store := &replacedStore{empty: true, held: map[string]types.ObjectStorageClass{
+		"p/" + replacedChunk3: types.ObjectStorageClassGlacierIr, "p/" + replacedChunk4: types.ObjectStorageClassGlacierIr}}
+	p := replacedPipeline(t, store, "p", "GLACIER_IR", map[string]int64{replacedChunk3: 4096, replacedChunk4: 512})
+	p.config.Quiet = false
+	var stdout string
+	stderr := captureStderr(t, func() { stdout = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
+	t.Log(stderr)
+	assert.Empty(t, p.replacedDeleted, "no deletion is booked")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Objects: 2}}, p.undeleted,
+		"each is counted left")
+	assert.NotContains(t, stdout, "🧹")
+	for _, k := range []string{replacedChunk3, replacedChunk4} {
+		assert.Contains(t, stderr, "⚠️  Could not delete s3://b/p/"+k+", a stored chunk this resume left out of the manifest: "+notConfirmed)
+	}
+	assert.Equal(t, 2, strings.Count(stderr, "it may still be stored and billed"))
+}
+
+// TestSweepObjects_BooksNoCloseAnEmptyAnswerDoesntConfirm pins #2061 and
+// #2037 for the sweep of what a stopped run left (#2043): its Quiet
+// DeleteObjects read an empty 200 as every object deleted, and booked each
+// one swept, early deletion included. Each one the answer doesn't confirm,
+// which a HEAD finds still stored, is booked as left now, and said.
+func TestSweepObjects_BooksNoCloseAnEmptyAnswerDoesntConfirm(t *testing.T) {
+	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	glacier := object("p/uploads/u/shard-1/chunk-998.tar.zst", 20, before)
+	glacier.StorageClass = types.ObjectStorageClassGlacierIr
+	f := &fakeSweep{empty: true, objects: []types.Object{object("p/uploads/u/shard-0/chunk-999.tar.zst", 10, before), glacier}}
+	p := sweepPipeline(started)
+	p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+	stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+	t.Log(stderr)
+	assert.Zero(t, p.swept, "nothing is booked swept")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10},
+		types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted, "each is counted left, in its class")
+	for _, k := range []string{"p/uploads/u/shard-0/chunk-999.tar.zst", "p/uploads/u/shard-1/chunk-998.tar.zst"} {
+		assert.Contains(t, stderr, "⚠️  Could not delete s3://b/"+k+", which a stopped run stored and no manifest names: "+
+			notConfirmed)
+	}
+	assert.Equal(t, 2, strings.Count(stderr, "It may still be stored and billed"))
+}
+
+// emptyAnswerStore is an S3 endpoint that holds held, lists it, answers
+// each DeleteObjects 200 with an empty body and deletes nothing (#2015's
+// shape), and answers a HEAD of a key it holds 200 and of any other 404.
+func emptyAnswerStore(t *testing.T, held []string) *s3.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		switch {
+		case r.Method == http.MethodHead:
+			if !slices.Contains(held, strings.TrimPrefix(r.URL.Path, "/b/")) {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
+			var b strings.Builder
+			b.WriteString(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>`)
+			for _, k := range held {
+				fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>1</Size></Contents>", k)
+			}
+			b.WriteString(`</ListBucketResult>`)
+			_, _ = io.WriteString(w, b.String())
+		case r.Method == http.MethodPost && r.URL.Query().Has("delete"):
+			_, _ = io.Copy(io.Discard, r.Body)
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?>`+
+				`<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`)
+		default:
+			w.WriteHeader(http.StatusNotImplemented)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")})
+}
+
+// TestCleanupPartialUpload_CountsNothingAnEmptyAnswerDoesntConfirm pins
+// #2037 for a failed upload's cleanup. Its Quiet DeleteObjects read an
+// empty 200 as every key deleted: "✅ Cleanup complete: N objects deleted",
+// and no error, of chunks still stored and billed, with no manifest to find
+// them by. A key the answer doesn't list as deleted is HEADed now: one S3
+// doesn't hold, as a chunk whose PUT never landed or a partial manifest
+// never saved, is gone; one still stored is left, said, and returned.
+func TestCleanupPartialUpload_CountsNothingAnEmptyAnswerDoesntConfirm(t *testing.T) {
+	held := []string{"p/uploads/u/shard-0/chunk-1.tar.zst", "p/uploads/u/shard-1/chunk-2.tar.zst"}
+	p := &Pipeline{config: &PipelineConfig{S3Client: emptyAnswerStore(t, held), S3Bucket: "b", S3Prefix: "p", UploadID: "u",
+		UseRealS3: true, CleanupOnFailure: true},
+		uploadedKeys: []string{"uploads/u/shard-0/chunk-1.tar.zst", "uploads/u/shard-1/chunk-2.tar.zst",
+			"uploads/u/shard-2/chunk-3.tar.zst"}} // chunk-3's PUT never landed
+	var err error
+	out := captureStdout2004(t, func() { err = p.cleanupPartialUpload(context.Background()) })
+	t.Log(out)
+	var ci *CleanupIncompleteError
+	require.ErrorAs(t, err, &ci)
+	assert.Equal(t, 2, ci.Total, "the objects S3 held")
+	assert.Zero(t, ci.Deleted)
+	assert.Zero(t, ci.Unlisted)
+	got := map[string]string{}
+	for _, f := range ci.Failed {
+		got[f.Key] = f.Code
+	}
+	assert.Equal(t, map[string]string{held[0]: manifest.NotConfirmed, held[1]: manifest.NotConfirmed}, got,
+		"what S3 still holds is left; chunk-3 and the partial manifest, which it never held, are gone")
+	assert.NotContains(t, out, "Cleanup complete")
+	for _, k := range held {
+		assert.Contains(t, out, "⚠️  Could not delete s3://b/"+k+": "+notConfirmed+". It may still be stored and billed")
+	}
+	assert.Contains(t, out, "⚠️  Cleanup incomplete: deleted 0 of 2 objects")
+}

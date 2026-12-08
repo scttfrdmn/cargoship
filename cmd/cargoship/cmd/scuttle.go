@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // NewScuttleCmd creates the 'scuttle' command for nuclear deletion
@@ -239,62 +241,45 @@ Examples:
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
-			// S3 DeleteObjects has a limit of 1000 keys per request
-			const batchSize = 1000
+			// #2037: each key's result is asked for, as delete's are (#2035,
+			// deleteKeyBatches): a key counts as deleted only when the answer
+			// lists it so, or a HEAD finds it gone. In Quiet mode the answer
+			// lists only the keys S3 couldn't delete, so an empty 200 from a
+			// store that deleted nothing read as every object deleted, and
+			// scuttle said it was complete. A batch whose request fails doesn't
+			// stop the others.
+			size := make(map[string]int64, len(allObjects))
+			for _, o := range allObjects {
+				size[aws.ToString(o.Key)] = aws.ToInt64(o.Size)
+			}
 			deletedCount := 0
 			errorCount := 0
+			shown := 0
+			var freed int64
 
-			for i := 0; i < len(allObjects); i += batchSize {
-				end := i + batchSize
-				if end > len(allObjects) {
-					end = len(allObjects)
+			for i := 0; i < len(allObjects); i += manifest.DeleteBatch {
+				end := min(i+manifest.DeleteBatch, len(allObjects))
+				keys := make([]string, 0, end-i)
+				for _, o := range allObjects[i:end] {
+					keys = append(keys, aws.ToString(o.Key))
 				}
-
-				batch := allObjects[i:end]
-				var objectsToDelete []types.ObjectIdentifier
-				for _, obj := range batch {
-					objectsToDelete = append(objectsToDelete, types.ObjectIdentifier{
-						Key: obj.Key,
-					})
-				}
-
-				deleteInput := &s3.DeleteObjectsInput{
-					Bucket: aws.String(bucket),
-					Delete: &types.Delete{
-						Objects: objectsToDelete,
-						Quiet:   aws.Bool(true), // Only report errors
-					},
-				}
-
-				deleteResult, err := s3Client.DeleteObjects(ctx, deleteInput)
+				done, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 				if err != nil {
-					fmt.Printf("⚠️  Error deleting batch %d-%d: %v\n", i, end, err)
-					errorCount += len(batch)
+					fmt.Printf("⚠️  Error deleting batch %d-%d: %v\n", i, end, errors.Unwrap(err))
+					errorCount += len(keys)
 					continue
 				}
-
-				// Check for errors
-				if len(deleteResult.Errors) > 0 {
-					errorCount += len(deleteResult.Errors)
-					if errorCount < 10 {
-						// Only show first few errors to avoid spam
-						for _, deleteErr := range deleteResult.Errors {
-							fmt.Printf("   ⚠️  Error: %s: %s\n", aws.ToString(deleteErr.Key), aws.ToString(deleteErr.Message))
-						}
-					}
+				confirmed = append(confirmed, done...)
+				deletedCount += len(done)
+				for _, k := range done {
+					freed += size[k]
 				}
-
-				deletedCount += len(batch) - len(deleteResult.Errors)
-				if rec != nil {
-					refused := make(map[string]bool, len(deleteResult.Errors))
-					for _, e := range deleteResult.Errors {
-						refused[aws.ToString(e.Key)] = true
+				errorCount += manifest.UnconfirmedCount(keys, done, failed)
+				for _, e := range failed {
+					if shown < 10 { // Only show the first few errors to avoid spam
+						fmt.Printf("   ⚠️  Error: %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 					}
-					for _, o := range batch {
-						if k := aws.ToString(o.Key); !refused[k] {
-							confirmed = append(confirmed, k)
-						}
-					}
+					shown++
 				}
 
 				// Progress update every 5000 objects
@@ -319,7 +304,7 @@ Examples:
 			if errorCount > 0 {
 				fmt.Printf("   Errors:           %d errors\n", errorCount)
 			}
-			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(totalSize)))
+			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(freed)))
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Bucket:           %s\n", bucket)
 			if prefix != "" {
@@ -327,7 +312,8 @@ Examples:
 			}
 
 			if errorCount > 0 {
-				fmt.Printf("\n⚠️  Warning: %d objects failed to delete. You may need to re-run scuttle.\n", errorCount)
+				fmt.Printf("\n⚠️  Warning: %d objects failed to delete, or their delete wasn't confirmed: each may still be "+
+					"stored and billed. You may need to re-run scuttle.\n", errorCount)
 				return fmt.Errorf("scuttle incomplete: %d of %d object(s) could not be deleted", errorCount, len(allObjects))
 			}
 

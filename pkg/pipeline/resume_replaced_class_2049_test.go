@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"maps"
@@ -28,16 +29,56 @@ import (
 // header for STANDARD, as S3 does; of any other key, 404; and headStatus
 // instead when that is set. A listing lists what it holds under its Prefix.
 // A HEAD or a listing waits slow first, or until the request goes. A
-// DeleteObjects refuses the keys of refused and deletes the rest. It counts
-// the HEADs, listings and DeleteObjects sent.
+// DeleteObjects refuses the keys of refused and deletes the rest, and lists
+// each it deleted unless the request is quiet, as S3 does; with empty, it
+// answers 200 with an empty body and deletes nothing (#2015's shape). It
+// counts the HEADs, listings and DeleteObjects sent.
 type replacedStore struct {
 	held       map[string]types.ObjectStorageClass
 	headStatus int
 	slow       time.Duration
 	refused    []string
+	empty      bool
 
 	mu                    sync.Mutex
 	heads, lists, deletes int
+}
+
+// class is the class s holds key in, and whether it holds key.
+func (s *replacedStore) class(key string) (types.ObjectStorageClass, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	class, ok := s.held[key]
+	return class, ok
+}
+
+// deleteObjects answers a DeleteObjects request r.
+func (s *replacedStore) deleteObjects(w io.Writer, r *http.Request) {
+	var req struct {
+		Quiet   bool `xml:"Quiet"`
+		Objects []struct {
+			Key string `xml:"Key"`
+		} `xml:"Object"`
+	}
+	_ = xml.NewDecoder(r.Body).Decode(&req)
+	var b strings.Builder
+	b.WriteString(`<DeleteResult>`)
+	s.mu.Lock()
+	for _, o := range req.Objects {
+		switch {
+		case s.empty:
+		case slices.Contains(s.refused, o.Key):
+			fmt.Fprintf(&b, `<Error><Key>%s</Key><Code>AccessDenied</Code><Message>refused</Message></Error>`, o.Key)
+		default:
+			delete(s.held, o.Key)
+			if !req.Quiet {
+				fmt.Fprintf(&b, `<Deleted><Key>%s</Key></Deleted>`, o.Key)
+			}
+		}
+	}
+	s.mu.Unlock()
+	b.WriteString(`</DeleteResult>`)
+	_, _ = io.WriteString(w, b.String())
 }
 
 func (s *replacedStore) count(n *int) {
@@ -69,7 +110,7 @@ func (s *replacedStore) client(t *testing.T) *s3.Client {
 			}
 		}
 		if r.Method == http.MethodHead {
-			class, ok := s.held[strings.TrimPrefix(r.URL.Path, "/b/")]
+			class, ok := s.class(strings.TrimPrefix(r.URL.Path, "/b/"))
 			switch {
 			case s.headStatus != 0:
 				w.WriteHeader(s.headStatus)
@@ -87,22 +128,19 @@ func (s *replacedStore) client(t *testing.T) *s3.Client {
 		var b strings.Builder
 		if list {
 			b.WriteString(`<ListBucketResult><Name>b</Name><IsTruncated>false</IsTruncated>`)
+			s.mu.Lock()
 			for _, k := range slices.Sorted(maps.Keys(s.held)) {
 				if strings.HasPrefix(k, r.URL.Query().Get("prefix")) {
 					fmt.Fprintf(&b, `<Contents><Key>%s</Key><Size>1</Size><StorageClass>%s</StorageClass></Contents>`,
 						k, s.held[k])
 				}
 			}
+			s.mu.Unlock()
 			b.WriteString(`</ListBucketResult>`)
 			_, _ = io.WriteString(w, b.String())
 			return
 		}
-		b.WriteString(`<DeleteResult>`)
-		for _, k := range s.refused {
-			fmt.Fprintf(&b, `<Error><Key>%s</Key><Code>AccessDenied</Code><Message>refused</Message></Error>`, k)
-		}
-		b.WriteString(`</DeleteResult>`)
-		_, _ = io.WriteString(w, b.String())
+		s.deleteObjects(w, r)
 	}))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(done) }) // runs first: a held request ends, and Close doesn't wait on it

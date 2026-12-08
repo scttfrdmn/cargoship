@@ -61,12 +61,14 @@ func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	s.ByClass[class] = t
 }
 
-// sweepAPI is the S3 calls the sweep makes; *s3.Client satisfies it.
+// sweepAPI is the S3 calls the sweep makes; *s3.Client satisfies it. The
+// HEAD is DeleteConfirmed's, of a key its delete's answer doesn't confirm
+// (#2061).
 type sweepAPI interface {
 	s3.ListObjectsV2APIClient
 	s3.ListMultipartUploadsAPIClient
 	s3.ListPartsAPIClient
-	DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput, opts ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
+	manifest.DeleteAPI
 	AbortMultipartUpload(ctx context.Context, in *s3.AbortMultipartUploadInput, opts ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error)
 }
 
@@ -316,34 +318,37 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
 			p.config.S3Bucket, failed, err)
 	}
-	for i := 0; i < len(left); i += 1000 {
-		batch := left[i:min(i+1000, len(left))]
-		ids := make([]types.ObjectIdentifier, len(batch))
+	// #2061: an object is booked deleted only when the answer lists it so, or
+	// a HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet delete's
+	// answer lists only the keys S3 couldn't delete, so an empty 200 from a
+	// store that deleted nothing booked the early deletion of each object it
+	// still held. A batch whose request fails doesn't stop the others.
+	for i := 0; i < len(left); i += manifest.DeleteBatch {
+		batch := left[i:min(i+manifest.DeleteBatch, len(left))]
+		keys := make([]string, len(batch))
 		for j, o := range batch {
-			ids[j] = types.ObjectIdentifier{Key: aws.String(o.key)}
+			keys[j] = o.key
 		}
-		refused := map[string]string{}
-		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: aws.String(p.config.S3Bucket),
-			Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}})
-		if err != nil {
-			for _, o := range batch {
-				refused[o.key] = err.Error()
-			}
-		} else {
-			for _, e := range out.Errors {
-				refused[aws.ToString(e.Key)] = aws.ToString(e.Code) + ": " + aws.ToString(e.Message)
-			}
+		done, failed, err := manifest.DeleteConfirmed(ctx, client, p.config.S3Bucket, keys, nil)
+		confirmed := make(map[string]bool, len(done))
+		for _, k := range done {
+			confirmed[k] = true
 		}
+		why := manifest.FailedOf(failed)
 		for _, o := range batch {
-			why, ok := refused[o.key]
-			if !ok {
+			if confirmed[o.key] {
 				p.swept.Objects++
 				p.swept.Bytes += o.bytes
 				p.swept.noteDeleted(o.class, o.bytes)
 				continue
 			}
+			reason := why[o.key]
+			if err != nil {
+				reason = errors.Unwrap(err).Error()
+			}
 			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, which a stopped run stored and no manifest names: "+
-				"%s. It stays billed until you delete it; the budget counts it\n", p.config.S3Bucket, o.key, why)
+				"%s. It may still be stored and billed until you delete it; the budget counts it\n",
+				p.config.S3Bucket, o.key, reason)
 			p.noteUndeletedIn(o.class, o.bytes, 1)
 		}
 	}
