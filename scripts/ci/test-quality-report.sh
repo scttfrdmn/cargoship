@@ -92,13 +92,14 @@ broken)
 esac
 exit 0
 EOF
-# bc, but one that fails on the score's sum when STUB_BC=fail-sum.
+# bc, but one that fails on the score's sum when STUB_BC=fail-sum, and on a
+# percentage when STUB_BC=fail-percentage.
 real_bc=$(command -v bc)
 cat >"$stubs/bc" <<STUB
 #!/bin/sh
 in=\$(cat)
 case "\$STUB_BC:\$in" in
-"fail-sum:"*" + "*)
+"fail-sum:"*" + "* | "fail-percentage:scale=1; "*" * 100 / "*)
   echo 'cargoship-test 1947: bc failed' >&2
   exit 1 ;;
 esac
@@ -229,11 +230,15 @@ check gofmt-broken 2 0 0 "gofmt failed (exit 2)" "STUB_GOFMT=broken" "+bad.go" "
 # Any other step that fails ends the report with no score, not silently:
 # one of its own lines, by its line; one in a function, by the exit trap.
 check cover-broken 2 1 1 "failed (exit 1), so the report has no score" "STUB_COVER=broken" "!Test Coverage"
+check bc-sum 2 0 0 "a step failed (exit 1), so the report has no score" "STUB_BC=fail-sum" "!Go Vet"
+# display_metric's percentage, which a `local x=$(...)` hid: bash 3.2 then
+# printed the metric at 0.0%, and bash 5's printf failed on it.
+check bc-percentage 2 0 0 "a step failed (exit 1), so the report has no score" "STUB_BC=fail-percentage" \
+  "!Go Format" "!invalid number"
 
 # A score below the threshold is still exit 1, past the exit trap, with no
 # word of a failed step.
 check below 1 1 1 "Quality score below threshold (100%)" "QUALITY_THRESHOLD=100" "!a step failed"
-check bc-sum 2 0 0 "a step failed (exit 1), so the report has no score" "STUB_BC=fail-sum" "!Go Vet"
 
 if [ "$failed" != 0 ]; then
   exit 1

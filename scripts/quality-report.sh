@@ -122,7 +122,9 @@ display_metric() {
     local max_score="$3"
     local details="$4"
     
-    local percentage=$(echo "scale=1; $score * 100 / $max_score" | bc -l)
+    # Declared apart (round 3), so a bc that fails isn't hidden by local.
+    local percentage
+    percentage=$(echo "scale=1; $score * 100 / $max_score" | bc -l)
     local color=$RED
     
     if (( $(echo "$percentage >= 90" | bc -l) )); then
