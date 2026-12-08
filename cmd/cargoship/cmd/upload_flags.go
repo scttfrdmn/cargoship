@@ -200,9 +200,10 @@ func syncEncryptionNotice(previous, replaced *manifest.Manifest, encryptManifest
 // exceeds that of the one it builds on. An upload ID doesn't give the order:
 // those of one day sort by their random part. The list grows with the
 // dataset, so it names at most manifest.MaxNamedSkipped and says how to find
-// the rest; no listing shows a version's manifest encryption.
+// the rest: since #1937 `dataset versions` of where, the destination, marks
+// them.
 func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Manifest, all []*manifest.Manifest,
-	encryptManifest bool) string {
+	encryptManifest bool, where string) string {
 	if encryptManifest || previous != nil {
 		return ""
 	}
@@ -238,8 +239,9 @@ func keptEncryptionNotice(ctx context.Context, previous, replaced *manifest.Mani
 	list := strings.Join(named, ", ")
 	if n := len(encrypted) - len(named); n > 0 {
 		list += fmt.Sprintf(", and %d more", n)
-		how = "them. Delete those named first, " + order + ". Then `cargoship dataset prune` names one of the rest " +
-			"each time it refuses, and `cargoship delete` of that one refuses while versions build on it, and names them"
+		how = "them. Delete those named first, " + order + ". Then delete the rest, which `cargoship dataset versions " +
+			where + " --dataset-id " + dataset + "` marks encrypted, the same way: the highest version first, the " +
+			"furthest down the chain"
 	}
 	return fmt.Sprintf(modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues "+
 		"still holds %d version(s) with an encrypted manifest (%s), so `dataset prune` refuses the dataset until you "+

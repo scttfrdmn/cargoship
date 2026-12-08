@@ -216,6 +216,10 @@ func checkRecordedChecksum(m *manifest.Manifest, key string, ef extractedFile) e
 type extractedFile struct {
 	Entry manifest.FileEntry // File metadata
 	Data  []byte             // File contents
+	// Header is the file's tar header in the chunk it was read from (#1954),
+	// whose mode, owner and group the new chunk records for it. nil writes
+	// the defaults of rebalancedHeader.
+	Header *tar.Header
 }
 
 // AnalyzeShardBalance analyzes the current shard distribution for imbalance
@@ -876,8 +880,9 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 		}
 
 		extracted = append(extracted, extractedFile{
-			Entry: fileEntry,
-			Data:  data,
+			Entry:  fileEntry,
+			Data:   data,
+			Header: header,
 		})
 
 		// Remove from map to track what's been found
@@ -936,15 +941,7 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 
 	// Add files to archive
 	for _, file := range files {
-		// Create tar header
-		header := &tar.Header{
-			Name:    file.Entry.Path,
-			Mode:    0644,
-			Size:    int64(len(file.Data)),
-			ModTime: file.Entry.ModTime,
-		}
-
-		// Write header
+		header := rebalancedHeader(file)
 		if err := tarWriter.WriteHeader(header); err != nil {
 			return nil, fmt.Errorf("failed to write tar header for %s: %w", file.Entry.Path, err)
 		}
@@ -1262,6 +1259,28 @@ func obsoleteAt(ctx context.Context, stored *manifest.StoredUploads, found strin
 	return root == "", nil
 }
 
+// rebalancedHeader is the tar header f is written with in the chunk a
+// rebalance moves it to: its entry's path, size and modification time, and
+// the mode, owner and group its source chunk records for it (#1954). Restore
+// applies a chunked file's mode from its tar header, and balance wrote every
+// file it moved with 0644: a 0600 file came back readable by every user, and
+// an executable lost its execute bits. A recorded mode of 0 is kept, as
+// restore keeps it (#1342). PAX records aren't carried: a split file's part,
+// the only member the archiver writes them for, isn't moved.
+func rebalancedHeader(f extractedFile) *tar.Header {
+	h := &tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     f.Entry.Path,
+		Mode:     0o644,
+		Size:     int64(len(f.Data)),
+		ModTime:  f.Entry.ModTime,
+	}
+	if src := f.Header; src != nil {
+		h.Mode, h.Uid, h.Gid, h.Uname, h.Gname = src.Mode, src.Uid, src.Gid, src.Uname, src.Gname
+	}
+	return h
+}
+
 // sortedShardIDs returns the keys of byShard in ascending order, so new chunk IDs
 // are assigned deterministically.
 func sortedShardIDs(byShard map[int][]extractedFile) []int {
@@ -1276,7 +1295,8 @@ func sortedShardIDs(byShard map[int][]extractedFile) []int {
 // DeleteObsoleteChunks deletes the chunk objects a rebalance left unreferenced
 // (RebalanceResult.ObsoleteChunkKeys). Call it only after the updated manifest has
 // been stored (#903). It returns how many were deleted and the failures, which
-// leave an unreferenced object behind but lose no data.
+// leave an unreferenced object behind but lose no data. Each failure is a
+// *ChunkDeleteError, which names its key.
 func DeleteObsoleteChunks(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []error) {
 	var deleted int
 	var errs []error
@@ -1285,13 +1305,28 @@ func DeleteObsoleteChunks(ctx context.Context, s3Client *s3.Client, bucket strin
 			Bucket: aws.String(bucket),
 			Key:    aws.String(key),
 		}); err != nil {
-			errs = append(errs, fmt.Errorf("delete obsolete chunk %s: %w", key, err))
+			errs = append(errs, &ChunkDeleteError{Key: key, Err: err})
 			continue
 		}
 		deleted++
 	}
 	return deleted, errs
 }
+
+// ChunkDeleteError is DeleteObsoleteChunks failing to delete the chunk at
+// Key, so a caller can tell which keys S3 confirmed deleted (#1473).
+type ChunkDeleteError struct {
+	Key string
+	Err error
+}
+
+// Error names the chunk and why its delete failed.
+func (e *ChunkDeleteError) Error() string {
+	return fmt.Sprintf("delete obsolete chunk %s: %v", e.Key, e.Err)
+}
+
+// Unwrap is the delete's error.
+func (e *ChunkDeleteError) Unwrap() error { return e.Err }
 
 // newChunkCleanupTimeout bounds the work of a rebalance that is settling a
 // failure (SettleContext): reading its manifest back and deleting its new

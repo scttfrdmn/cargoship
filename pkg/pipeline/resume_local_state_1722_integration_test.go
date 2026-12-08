@@ -121,9 +121,20 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 		require.NoError(t, err)
 		return p
 	}
+	// storedFiles is the files p's result loop has counted stored, which a
+	// state save records as completed.
+	storedFiles := func(p *Pipeline) int64 {
+		p.progress.mu.RLock()
+		defer p.progress.mu.RUnlock()
+		return p.progress.progress.StoredFiles
+	}
 	// interruptOnce runs p until h has stored its chunks and holds another,
-	// then cancels it, as SIGINT does.
-	interruptOnce := func(p *Pipeline, h *newChunksOnly1722) *Result {
+	// and p has counted more than counted files stored, then cancels it, as
+	// SIGINT does. h counts a chunk stored once its PUT's response is back,
+	// before the uploader sends the job on: an interrupt then dropped the job
+	// uncounted, and the state recorded none of its files (2 runs in 20 at
+	// -cpu=1).
+	interruptOnce := func(p *Pipeline, h *newChunksOnly1722, counted int64) *Result {
 		t.Helper()
 		runCtx, interrupt := context.WithCancel(ctx)
 		defer interrupt()
@@ -132,8 +143,8 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 			r, _ := p.Run(runCtx, src)
 			done <- r
 		}()
-		require.Eventually(t, h.ready, 30*time.Second, 10*time.Millisecond,
-			"the test needs %d chunks stored and one to hold, or the run just finishes", h.n)
+		require.Eventually(t, func() bool { return h.ready() && storedFiles(p) > counted }, 30*time.Second, 10*time.Millisecond,
+			"the test needs %d chunks stored and counted and one to hold, or the run just finishes", h.n)
 		interrupt()
 		select {
 		case r := <-done:
@@ -148,7 +159,7 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 
 	// The first run stores 1 chunk.
 	h1 := &newChunksOnly1722{next: http.DefaultTransport, n: 1, passed: map[string]bool{}}
-	interruptOnce(newPipeline(heldClient(h1), false), h1)
+	interruptOnce(newPipeline(heldClient(h1), false), h1, 0)
 	first, err := resume.LoadState(uploadID)
 	require.NoError(t, err, "the interrupted run saves its local state")
 	require.Positive(t, first.CompletedFiles)
@@ -156,7 +167,7 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 	// The resumed run skips that chunk and stores 3 more before it is
 	// interrupted too.
 	h := &newChunksOnly1722{next: http.DefaultTransport, n: 3, passed: map[string]bool{}}
-	interruptOnce(newPipeline(heldClient(h), true), h)
+	interruptOnce(newPipeline(heldClient(h), true), h, first.CompletedFiles)
 	second, err := resume.LoadState(uploadID)
 	require.NoError(t, err)
 	assert.Greater(t, second.CompletedFiles, first.CompletedFiles,
@@ -169,7 +180,7 @@ func TestUpload_ResumedRunSavesLocalState(t *testing.T) {
 	// And a resumed run interrupted before it stored anything new doesn't
 	// count less than the state records.
 	idle := &newChunksOnly1722{next: http.DefaultTransport, n: 0, passed: map[string]bool{}}
-	interruptOnce(newPipeline(heldClient(idle), true), idle)
+	interruptOnce(newPipeline(heldClient(idle), true), idle, -1)
 	third, err := resume.LoadState(uploadID)
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, third.CompletedFiles, second.CompletedFiles, "a save never counts less than the state records")

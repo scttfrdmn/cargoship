@@ -1505,6 +1505,7 @@ Examples:
 			// cargoship dvc stages / restore --dvc-stage work correctly.
 			if dvcAuto && result.Success {
 				if m := pipe.GetManifest(); m != nil {
+					stored, _ := pipe.StoredManifest()
 					manifest.AnnotateFilesWithDVCStages(m.Files, absPath)
 					// #1001: rewrite through the same encrypt-or-fail rule as the
 					// pipeline's own manifest upload; this used the plaintext
@@ -1514,7 +1515,7 @@ Examples:
 					if kmsClient != nil {
 						mk = kmsClient
 					}
-					if rerr := rewriteFinalManifest(ctx, s3Client, mk, m, encryptManifest); rerr != nil {
+					if rerr := rewriteFinalManifest(ctx, cmd.ErrOrStderr(), s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
 					} else if !quiet {
@@ -2723,11 +2724,11 @@ func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
 
 // storedVersion returns the read of upload id's final manifest in store's
 // destination, as a restore reads it (readVersion), the encrypted form first
-// when encrypted.
-func storedVersion(store syncManifestStore, id string, encrypted bool) func(context.Context) (*manifest.Manifest, error) {
-	return func(ctx context.Context) (*manifest.Manifest, error) {
-		m, _, err := store.readVersion(ctx, id, encrypted)
-		return m, err
+// when encrypted. #1796: the source names the ETag of the object read.
+func storedVersion(store syncManifestStore, id string,
+	encrypted bool) func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return func(ctx context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+		return store.readVersionWith(ctx, id, encrypted, manifest.DownloadOptions{ETag: true})
 	}
 }
 
@@ -2756,12 +2757,19 @@ func storedVersion(store syncManifestStore, id string, encrypted bool) func(cont
 // lost, refused the version, and deleted everything the upload stored (for
 // a resume, every run's). The second listing was taken after m was read, so
 // it holds every object m names, and a change after it is still seen then.
+//
+// #1796: but not a rewrite of m itself between the read and that listing,
+// which holds the rewritten manifest. So the snapshot holds the ETag of the
+// manifest object read, as stored reports it, and the check at the write
+// sees such a rewrite as one after the judgment (#1562). #1796 review: a
+// read that reports no ETag, as from a proxy or an S3-compatible store, is
+// refused. It left the listing's, so the rewrite was adopted.
 func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
-	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, error)) error {
+	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error)) error {
 	if p == nil {
 		return nil
 	}
-	m, err := stored(ctx)
+	m, src, err := stored(ctx)
 	var unread error
 	switch {
 	case isAccessDenied(err) && local == nil:
@@ -2794,12 +2802,32 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
 		if err := again.checkData(m); !errors.As(err, &lost) {
 			if err == nil {
+				if src.ETag == "" {
+					return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to "+
+						"check that its data objects are stored, so a rewrite of it after the read can't be told (#1796). "+
+						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
+						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
+				}
+				now[src.Key] = readETag(now[src.Key], src.ETag)
 				p.objects = now
 			}
 			return err
 		}
 	}
 	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
+}
+
+// readETag is the ETag the snapshot holds for the manifest object a read
+// parsed (#1796): read, as the read reported it, or listed, as a listing
+// after it reported it, when the two are one ETag but for the quotes around
+// it, which a proxy or an S3-compatible store may drop from one and not the
+// other (manifest.ObjectStamp.SameObject). The check at the write compares
+// listings, so a rewrite between the read and the listing is seen there.
+func readETag(listed, read string) string {
+	if strings.Trim(listed, `"`) == strings.Trim(read, `"`) {
+		return listed
+	}
+	return read
 }
 
 // incrementalParentDataError is an incremental upload refusing to build on a
@@ -3376,17 +3404,64 @@ func formatDuration(d time.Duration) string {
 // (--dvc-auto) with the rule the pipeline's own manifest upload follows (#913):
 // an --encrypt-manifest upload's manifest is written encrypted, or the rewrite
 // fails; it is never written in plaintext (#1001).
-func rewriteFinalManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, m *manifest.Manifest, encryptManifest bool) error {
-	if !encryptManifest {
-		return m.UploadToS3(ctx, s3Client, true)
+//
+// #1853: stored is the manifest object the upload stored (the pipeline's
+// StoredManifest), and the rewrite is stored only if that object is still
+// there. It was written whatever was stored by then, so a balance of the
+// upload in between, which stores its rebalanced manifest and deletes the
+// chunks it vacated, was overwritten by a manifest that named them. When
+// another command changed it, the manifest is left as that command stored
+// it, and the error says so. warn gets the warning that the read gave no
+// ETag, which leaves the rewrite a plain one.
+func rewriteFinalManifest(ctx context.Context, warn io.Writer, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	m *manifest.Manifest, encryptManifest bool, stored manifest.SentObject) error {
+	if encryptManifest {
+		if kmsClient == nil {
+			return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+		}
+		if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
+			return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+		}
 	}
-	if kmsClient == nil {
-		return fmt.Errorf("--encrypt-manifest is set but no KMS client is available; the manifest was not rewritten")
+	if stored.Key == "" {
+		return fmt.Errorf("the object this upload stored as manifest %s isn't known, so it was not rewritten", m.UploadID)
 	}
-	if m.Encryption == nil || !m.Encryption.ManifestEncrypted || m.Encryption.ManifestKMSKeyID == "" {
-		return fmt.Errorf("--encrypt-manifest is set but manifest %s has no manifest encryption settings; it was not rewritten", m.UploadID)
+	src, ours, err := stored.Source(ctx, s3Client)
+	if err != nil {
+		return fmt.Errorf("read manifest %s back before rewriting it, so it was not rewritten: %w", m.UploadID, err)
 	}
-	return m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true)
+	if !ours {
+		return manifestRewrittenSince(m.UploadID, nil)
+	}
+	// #1858 review round 2: as balance and prune say, a read that gave no
+	// ETag leaves the rewrite nothing to condition on, so it is a plain one.
+	if !src.GuardsWriteOf(m, encryptManifest) {
+		_, _ = fmt.Fprintf(warn, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so the --dvc-auto rewrite can't "+
+			"check that no other command, such as balance, changed it since this upload stored it\n", src.Bucket, src.Key)
+	}
+	var write error
+	if encryptManifest {
+		write = m.UploadToS3WithEncryption(ctx, s3Client, kmsClient, true, manifest.IfUnchanged(src))
+	} else {
+		write = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(src))
+	}
+	if errors.Is(write, manifest.ErrManifestChanged) {
+		return manifestRewrittenSince(m.UploadID, write)
+	}
+	return write
+}
+
+// manifestRewrittenSince is the error of a --dvc-auto rewrite of upload id's
+// manifest that another command changed after the upload stored it (#1853),
+// cause saying how the rewrite found it.
+func manifestRewrittenSince(id string, cause error) error {
+	err := fmt.Errorf("the manifest of upload %s changed after this upload stored it (another command, such as balance, "+
+		"rewrote it), so it was not rewritten with the DVC stage annotations and is as that command left it; "+
+		"run the upload again with --dvc-auto to store an annotated version", id)
+	if cause != nil {
+		err = fmt.Errorf("%w: %w", err, cause)
+	}
+	return err
 }
 
 // encryptionFlags are the encryption settings a resuming `upload` was given.

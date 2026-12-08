@@ -48,6 +48,24 @@ func (s ManifestSource) String() string {
 // manifest encryption (#1039).
 var ErrManifestDowngrade = errors.New("refusing a possible downgrade to a plaintext manifest")
 
+// ErrEncryptedManifest marks the failure to read an upload's encrypted
+// manifest object (--encrypt-manifest) for want of kms:Decrypt on its key:
+// S3 denied its GET, as it does an SSE-KMS object, or KMS denied the Decrypt
+// of its data key (#1937). Its dataset, version and parent are recorded only
+// inside it, so a caller that can't open it can't tell which dataset it
+// belongs to. Any other failure to read one isn't marked (#1937 review).
+var ErrEncryptedManifest = errors.New("encrypted manifest")
+
+// encryptedManifestError is a failure to read an encrypted manifest object:
+// errors.Is reports it as ErrEncryptedManifest, and its text is err's.
+type encryptedManifestError struct{ err error }
+
+func (e encryptedManifestError) Error() string { return e.err.Error() }
+func (e encryptedManifestError) Unwrap() error { return e.err }
+
+// Is reports target as ErrEncryptedManifest.
+func (e encryptedManifestError) Is(target error) bool { return target == ErrEncryptedManifest }
+
 // manifestEncryptionClaim returns what in m says its manifest was encrypted,
 // or "" when nothing does. Data encryption alone (--kms-key-id without
 // --encrypt-manifest) is not a claim: that upload's manifest is plaintext.
@@ -1153,14 +1171,28 @@ func (g *ManifestStorageGuard) manifestOf(ctx context.Context, id string) *store
 // object it read: the plaintext read sync makes of a dataset whose manifests
 // aren't encrypted, so it can judge them (#1629).
 func DownloadPlaintextWithSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
-	m, key, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	return DownloadPlaintextWithOptions(ctx, s3Client, bucket, prefix, uploadID, DownloadOptions{})
+}
+
+// DownloadPlaintextWithOptions is DownloadPlaintextWithSource with opts, as
+// DownloadFromS3WithOptions takes them (#1796): opts.ETag sets
+// ManifestSource.ETag to the ETag of the object read. opts.AllowRelocated
+// isn't taken: a manifest that records another upload ID is refused, as
+// DownloadPlaintextWithSource refuses it.
+func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
+	opts DownloadOptions) (*Manifest, ManifestSource, error) {
+	m, key, etag, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
 	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
 		return nil, ManifestSource{}, err
 	}
-	return m, ManifestSource{Bucket: bucket, Key: key}, nil
+	src := ManifestSource{Bucket: bucket, Key: key}
+	if opts.ETag {
+		src.ETag = etag
+	}
+	return m, src, nil
 }
 
 // LocateManifest returns upload uploadID's final manifest object of the form

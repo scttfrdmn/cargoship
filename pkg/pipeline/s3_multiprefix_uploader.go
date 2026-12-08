@@ -675,6 +675,12 @@ func chunkStorageClass(cfg *S3UploaderConfig, chunk *chunking.Chunk) types.Stora
 // for chunk objects (chunkStorageClass) and direct-mode objects alike (#1014):
 // preAssigned when set, else the selector's pick for the most recently accessed
 // of files, else configured.
+//
+// #1955 review round 2 (F1): a file a resume uploads again, which the upload
+// already stored, counts in the class it was stored in (StoredTierKey,
+// storedTier), not by its access time, and the object is in the warmest of
+// those classes and the selector's pick for the other files. With every file
+// stored, it is in the warmest stored class.
 func selectStorageClass(configured types.StorageClass, selector *StorageTierSelector,
 	preAssigned types.StorageClass, files []chunking.File) types.StorageClass {
 	if preAssigned != "" {
@@ -685,7 +691,16 @@ func selectStorageClass(configured types.StorageClass, selector *StorageTierSele
 	}
 	// Conservative: if ANY file in the chunk is hot, the whole chunk stays hot.
 	var youngestAtime, youngestMtime time.Time
+	var stored types.StorageClass // the warmest stored class
+	unstored := false
 	for _, file := range files {
+		if class := types.StorageClass(file.Metadata[chunking.StoredTierKey]); tierWarmth(class) > 0 {
+			if stored == "" || tierWarmth(class) < tierWarmth(stored) {
+				stored = class
+			}
+			continue
+		}
+		unstored = true
 		atimeStr, ok := file.Metadata["atime"]
 		if !ok {
 			continue
@@ -699,7 +714,31 @@ func selectStorageClass(configured types.StorageClass, selector *StorageTierSele
 			youngestMtime = file.ModTime
 		}
 	}
-	return selector.SelectTier(youngestAtime, youngestMtime)
+	if !unstored {
+		return stored
+	}
+	class := selector.SelectTier(youngestAtime, youngestMtime)
+	if stored != "" && tierWarmth(class) > tierWarmth(stored) {
+		return stored
+	}
+	return class
+}
+
+// tierWarmth ranks the classes --auto-tier picks from, warmest first:
+// STANDARD 1, STANDARD_IA 2, GLACIER 3, DEEP_ARCHIVE 4. Another class is 0,
+// and isn't compared.
+func tierWarmth(class types.StorageClass) int {
+	switch class {
+	case types.StorageClassStandard:
+		return 1
+	case types.StorageClassStandardIa:
+		return 2
+	case types.StorageClassGlacier:
+		return 3
+	case types.StorageClassDeepArchive:
+		return 4
+	}
+	return 0
 }
 
 // maybeSignalThrottle feeds an S3 server-side throttle (503 SlowDown /
