@@ -2883,6 +2883,12 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 // delete fails, as under a policy without s3:DeleteObject: what it leaves
 // stayed billed and uncounted, though a sync's own refusal counts it
 // (refusedVersion, leftCounted).
+//
+// #2060 review round 1 (Low 2): such a run keeps its local resume state, as
+// nothing deleted what it names, so it is marked refused (markRefused), as a
+// cycle's is: a later resume of it with no snapshot of the version it builds
+// on completed the upload, and the budget counted what this run left twice.
+// Only there: a delete that worked removes the state.
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	role parentRole, record func([]rootObject) bool) error {
 	var changed *parentChangedError
@@ -2899,12 +2905,12 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return refused
 	}
 	if role.cycle == resume.CycleGhostship {
-		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed.uploadID, refused, record)
+		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, changed, refused, record)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w",
-			refused, bucket, manifest.UploadsPrefix(prefix), uploadID,
-			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
+		said, counted := leftCounted(ctx, client, bucket, prefix, uploadID, record)
+		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w%s",
+			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err, markRefused(uploadID, changed, counted))
 	}
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.

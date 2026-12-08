@@ -1482,8 +1482,12 @@ state has a snapshot of the version the cycle builds on. Without one, as a cycle
 couldn't save it leaves, a resume can't see that version change. Before, it completed the
 upload on that version as it is now. It would also record the upload in the budget whole,
 beside the record of what the cycle stored, so the budget would count that twice, which
-`budget reconcile` doesn't correct. If the mark can't be saved, the failure says so, and that
-the budget would count it twice. A build before v0.52.0 ignores the mark.
+`budget reconcile` doesn't correct. A cycle whose check couldn't run (the listing of the
+version it builds on failed, as on a `503 SlowDown`) is marked too, as what it stored is
+recorded all the same, and the resume's refusal says the check couldn't run, with S3's error,
+and that nothing showed the version changed, rather than that it changed. If the mark can't be
+saved, the failure says so, and that the budget would count it twice. A build before v0.52.0
+ignores the mark.
 
 ::: danger Don't apply it with the AWS CLI on a shared bucket
 `aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the

@@ -1666,10 +1666,10 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 	if err != nil {
 		return fmt.Errorf("sync failed: %w. This writer's role can't delete, by design, what this cycle stored under "+
 			"%s, and it couldn't be listed (%v): any object there stays billed, and the budget doesn't count it%s",
-			changed, root, err, markRefused(uploadID, changed.uploadID, false))
+			changed, root, err, markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
-		return fmt.Errorf("sync failed: %w%s", changed, markRefused(uploadID, changed.uploadID, false))
+		return fmt.Errorf("sync failed: %w%s", changed, markRefused(uploadID, changed, false))
 	}
 	counts, counted := "", false
 	if p.costMgr != nil && budgetStoreExists() {
@@ -1682,17 +1682,27 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 		}
 	}
 	return fmt.Errorf("sync failed: %w. %s%s", changed, heldLeft(p.bucket, root, "this cycle", left, counts),
-		markRefused(uploadID, changed.uploadID, counted))
+		markRefused(uploadID, changed, counted))
 }
 
 // markRefused marks upload uploadID's local resume state refused, the check
-// of parent, the version it builds on, having refused its version (#2055),
+// of the version it builds on having refused its version (changed, #2055),
 // and returns what the failure adds when it can't: "" once marked, or when
 // the upload has no state, as when the cycle saved none. counted is whether
 // the budget counts what the upload stored, which a resume completing it
 // would count again.
-func markRefused(uploadID, parent string, counted bool) string {
-	err := resume.MarkRefused(uploadID, parent)
+//
+// #2060 review round 1: the mark holds what the check found, so a resume's
+// refusal gives that reason (refusedStateError): a check that couldn't run,
+// on a 503 or a timeout, found no change. Such a resume, with a snapshot or
+// without, finds none either, and completes the upload, so the clause for a
+// mark that can't be saved says so.
+func markRefused(uploadID string, changed *parentChangedError, counted bool) string {
+	checkErr := ""
+	if changed.err != nil {
+		checkErr = changed.err.Error()
+	}
+	err := resume.MarkRefused(uploadID, changed.uploadID, changed.what, checkErr)
 	if err == nil || errors.Is(err, resume.ErrStateNotFound) {
 		return ""
 	}
@@ -1700,9 +1710,13 @@ func markRefused(uploadID, parent string, counted bool) string {
 	if counted {
 		twice = ", and the budget would count what it stored twice"
 	}
+	completes := fmt.Sprintf("with no snapshot of upload %s, it would complete the upload on that version as it is now",
+		changed.uploadID)
+	if changed.err != nil {
+		completes = fmt.Sprintf("nothing showed that upload %s changed, so it would complete the upload", changed.uploadID)
+	}
 	return fmt.Sprintf(". Upload %s's local resume state couldn't be marked refused (%v), so `cargoship resume %s` "+
-		"isn't refused before it writes anything: with no snapshot of upload %s, it would complete the upload on that "+
-		"version as it is now%s", uploadID, err, uploadID, parent, twice)
+		"isn't refused before it writes anything: %s%s", uploadID, err, uploadID, completes, twice)
 }
 
 // refusedCycleResume is refusedIncremental for a resume of a ghostship
@@ -1716,11 +1730,11 @@ func markRefused(uploadID, parent string, counted bool) string {
 // it. The upload's local resume state is kept, as for a refusal before the
 // resume writes anything (keptResume): nothing deleted what it names, and
 // the agent retires it as a failed cycle's (#1907), with the upload listed
-// as unfinished. #2055: it is marked refused (markRefused), parent's check
-// having refused it, as the cycle's is, so a later resume refuses it before
-// it writes anything.
-func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID, parent string,
-	refused error, record func([]rootObject) bool) error {
+// as unfinished. #2055: it is marked refused (markRefused), with what the
+// check found (changed), as the cycle's is, so a later resume refuses it
+// before it writes anything.
+func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string,
+	changed *parentChangedError, refused error, record func([]rootObject) bool) error {
 	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
 	kept := fmt.Sprintf("Upload %s's local resume state is kept; once what it stored is deleted, "+
 		"`cargoship resume clean %s` removes it", uploadID, uploadID)
@@ -1728,10 +1742,10 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 	if err != nil {
 		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
 			"couldn't be listed (%v): any object there stays billed, and the budget doesn't count it. %s%s",
-			refused, root, err, kept, markRefused(uploadID, parent, false))
+			refused, root, err, kept, markRefused(uploadID, changed, false))
 	}
 	if len(left) == 0 {
-		return fmt.Errorf("%w. Nothing was deleted. %s%s", refused, kept, markRefused(uploadID, parent, false))
+		return fmt.Errorf("%w. Nothing was deleted. %s%s", refused, kept, markRefused(uploadID, changed, false))
 	}
 	counts, counted := "", false
 	if record != nil {
@@ -1742,7 +1756,7 @@ func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, pr
 		}
 	}
 	return fmt.Errorf("%w. %s. %s%s", refused, heldLeft(bucket, root, "this upload", left, counts), kept,
-		markRefused(uploadID, parent, counted))
+		markRefused(uploadID, changed, counted))
 }
 
 // heldLeft is what a refused version's failure says of left, the objects

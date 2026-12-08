@@ -2155,35 +2155,35 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 		return fmt.Errorf("sync failed: %w", changed)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
+		said, _ := leftCounted(ctx, client, bucket, prefix, uploadID, record)
 		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
-			changed, bucket, manifest.UploadsPrefix(prefix), uploadID,
-			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
+			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, said, err)
 	}
 	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
 }
 
 // leftCounted is what a sync's failure says of what upload uploadID left
 // once its delete failed (refusedVersion), which record records: their count
-// and bytes once the budget counts them. #2050 review round 1: a record that
-// failed said they were counted, and a listing that failed said nothing of
-// the budget; either says the budget doesn't count them now. "" when no
-// budget records them (record nil), or nothing is left.
+// and bytes once the budget counts them, and whether it does. #2050 review
+// round 1: a record that failed said they were counted, and a listing that
+// failed said nothing of the budget; either says the budget doesn't count
+// them now. "" when no budget records them (record nil), or nothing is left.
 func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string,
-	record func([]rootObject) bool) string {
+	record func([]rootObject) bool) (said string, counted bool) {
 	if record == nil {
-		return ""
+		return "", false
 	}
 	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
 	switch {
 	case err != nil:
-		return fmt.Sprintf(" (they couldn't be listed again, so the budget doesn't count them: %v)", err)
+		return fmt.Sprintf(" (they couldn't be listed again, so the budget doesn't count them: %v)", err), false
 	case len(left) == 0:
-		return ""
+		return "", false
 	case !record(left):
 		return fmt.Sprintf(" (%d, %s, which the budget doesn't count, as the warning above says)", len(left),
-			humanize.IBytes(uint64(heldBytes(left))))
+			humanize.IBytes(uint64(heldBytes(left)))), false
 	}
-	return fmt.Sprintf(" (%d, %s, which the budget counts)", len(left), humanize.IBytes(uint64(heldBytes(left))))
+	return fmt.Sprintf(" (%d, %s, which the budget counts)", len(left), humanize.IBytes(uint64(heldBytes(left)))), true
 }
 
 // heldRecorder is the record a refused version's failure gives the objects

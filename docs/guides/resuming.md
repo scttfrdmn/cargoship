@@ -632,14 +632,21 @@ resumes check it the same way
   ([#2039](https://github.com/scttfrdmn/cargoship/issues/2039), see
   [Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
 - **Refused before.** An agent's cycle whose version was refused, or a resume
-  of one, marks the upload's local state refused. Since v0.52.0 a resume of it
-  exits `1` before it writes anything, whether or not the state has a
-  snapshot, and keeps the local state: let the agent run its next cycle.
+  of one, marks the upload's local state refused, and so does a cycle whose
+  check couldn't run. So does a resume of a `cargoship sync` or an
+  `upload --incremental` whose version is refused, when its delete of what
+  the upload stored fails, as under a policy without `s3:DeleteObject`: the
+  state is kept, and the budget counts what is left. Since v0.52.0 a resume
+  of it exits `1` before it writes anything, whether or not the state has a
+  snapshot, and keeps the local state. It says why the version was refused,
+  or that the check couldn't run and nothing showed a change, and what to run
+  instead: let the agent run its next cycle, or run the sync or upload again.
   Before, a resume of one with no snapshot couldn't see the version change,
   and completed the upload on that version as it is now. It would also count
-  what the cycle stored in the budget a second time
-  ([#2055](https://github.com/scttfrdmn/cargoship/issues/2055)). A build
-  before v0.52.0 ignores the mark.
+  what the first run stored in the budget a second time
+  ([#2055](https://github.com/scttfrdmn/cargoship/issues/2055),
+  [#2060](https://github.com/scttfrdmn/cargoship/pull/2060)). A build before
+  v0.52.0 ignores the mark.
 - **Couldn't be checked.** If listing the version fails just before the
   manifest is written (a `503 SlowDown`, a timeout), nothing shows it changed.
   The version isn't recorded, but nothing is deleted and the local state is

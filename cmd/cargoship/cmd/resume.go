@@ -527,21 +527,37 @@ func resumeParentRefusal(state *resume.UploadState, err error) error {
 	return err
 }
 
-// refusedStateError is the refusal of a resume of a cycle's upload whose
-// check refused its version, because parent, the version it builds on,
-// changed while it ran (#2055). What the upload stored stays, counted by
-// the budget when one records it (refusedCycleVersion, refusedCycleResume),
-// and the version can't be recorded on parent as the run found it.
+// refusedStateError is the refusal of a resume of an upload whose run's
+// check of parent, the version it builds on, refused the version it stored
+// and left what it stored (#2055): what stays is counted by the budget when
+// one records it (refusedCycleVersion, refusedCycleResume, refusedIncremental),
+// and a completed upload would be counted again.
+//
+// #2060 review round 1: it is said by what the check found (what, from the
+// mark), and for role, whose remedy is the way on: a ghostship cycle's agent,
+// the same `cargoship sync`, or an upload's `upload --incremental`. A check
+// that couldn't run (checkErr) found no change, so the refusal says that it
+// was refused all the same, and why; it said the version had changed.
 type refusedStateError struct {
-	uploadID, parent string
+	uploadID, parent, what, checkErr string
+	role                             parentRole
 }
 
 // Error says why the upload can't be completed.
 func (e *refusedStateError) Error() string {
-	return fmt.Sprintf("the version upload %s builds on (upload %s) changed while a run of it stored its objects, and "+
-		"the check just before its manifest was written refused the version, so it can't be recorded. Let the "+
-		"`cargoship ghostship run` agent run its next cycle: it builds on the dataset's current version",
-		e.uploadID, e.parent)
+	what := e.what
+	if what == "" {
+		what = "changed"
+	}
+	if e.checkErr != "" {
+		return fmt.Sprintf("the version upload %s builds on (upload %s) %s just before a run of it would have written "+
+			"its manifest (%s), so that run recorded no version, though nothing showed the version changed. What the "+
+			"run stored is left, and counted when a budget records it, so completing the upload would count it a "+
+			"second time, and it can't be recorded. %s", e.uploadID, e.parent, what, e.checkErr, e.role.remedy())
+	}
+	return fmt.Sprintf("the version upload %s builds on (upload %s) %s while a run of it stored its objects, so the "+
+		"check just before its manifest was written refused the version, and it can't be recorded. %s",
+		e.uploadID, e.parent, what, e.role.remedy())
 }
 
 // keptResume is err, the refusal of a resume of state's upload before it
@@ -736,7 +752,8 @@ func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 		return nil, nil, err
 	}
 	if state.RefusedParent != "" {
-		return nil, nil, keptResume(&refusedStateError{uploadID: state.UploadID, parent: state.RefusedParent}, state, "")
+		return nil, nil, keptResume(&refusedStateError{uploadID: state.UploadID, parent: state.RefusedParent,
+			what: state.RefusedWhat, checkErr: state.RefusedErr, role: role}, state, "")
 	}
 	parent, numbered, err := resumeChecks(ctx, warn, client, readKMS, state, role, given.m)
 	if err != nil {
