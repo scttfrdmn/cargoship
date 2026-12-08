@@ -397,8 +397,10 @@ type ReconcileChange struct {
 	// deleted.
 	DeletedBytes   int64 `json:"deleted_bytes,omitempty"`
 	DeletedObjects int64 `json:"deleted_objects,omitempty"`
-	// EarlyDeletion is the early-deletion charge a close books at the
-	// snapshot.
+	// EarlyDeletion is the early-deletion charge the change's close
+	// (CloseID) books, where it takes effect: the snapshot, or for a move's
+	// close, At. It is that close's alone, not another's booked at the same
+	// instant (#2076).
 	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
 	// SeenAt is, for a whole close, the last time the ledger knows the data
 	// was stored: its record, or the listing of a correction or a
@@ -789,18 +791,6 @@ func (e *AccrualEntry) earlyDeletionBy(id string) pricelist.Amount {
 	var a pricelist.Amount
 	for _, c := range charges {
 		if c.close == id {
-			a = a.Plus(c.amount)
-		}
-	}
-	return a
-}
-
-// earlyDeletionAt is the early-deletion charge e books at at.
-func (e *AccrualEntry) earlyDeletionAt(at time.Time) pricelist.Amount {
-	_, charges := e.timeline()
-	var a pricelist.Amount
-	for _, c := range charges {
-		if c.at.Equal(at) {
 			a = a.Plus(c.amount)
 		}
 	}
@@ -1466,7 +1456,10 @@ func (p *reconcilePlan) closeAt(i int, at time.Time, code ReconcileCode, detail 
 	e.Closes = append(e.Closes, c)
 	e.dropRepricingsPastClose() // one a later snapshot saved (#1962 review, F1)
 	end, _ := e.ClosedAt()
-	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(end), SeenAt: e.lastSeen()}
+	// Its own charge, not another close's at the same instant: a move's
+	// close is dated at a correction's snapshot that saw the data after the
+	// copy (#2076).
+	ch := ReconcileChange{FromBytes: bytes, FromObjects: objects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID), SeenAt: e.lastSeen()}
 	if code == ReconcileMovedClosed {
 		ch.At = end
 	}
@@ -1515,7 +1508,7 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 	e.Closes = append(e.Closes, c)
 	p.change(e, ReconcileResized, &ReconcileChange{
 		FromBytes: bytes, FromObjects: objects, ToBytes: m.Bytes, ToObjects: m.Objects,
-		DeletedBytes: dBytes, DeletedObjects: dObjects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionAt(p.at),
+		DeletedBytes: dBytes, DeletedObjects: dObjects, CloseID: c.ID, EarlyDeletion: e.earlyDeletionBy(c.ID),
 	}, detail)
 }
 
