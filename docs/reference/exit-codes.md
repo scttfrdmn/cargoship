@@ -9,7 +9,7 @@ for scripts and CI, and are covered by tests so they don't drift.
 | `1` | Runtime error | The command was invoked correctly but failed — network error, missing S3 object, verification mismatch, permission denied. |
 | `2` | Usage error | The invocation itself was wrong — unknown command or flag, missing required flag, bad flag value, wrong number of arguments — or the [config file](/guides/config/files) exists but can't be read or parsed. |
 | `75` | Pending | A restore requested a Glacier/Deep Archive retrieval that hasn't finished, so nothing is restored yet. Only `restore`, `browse`, `restore jobs download` and `restore jobs check`. |
-| `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume. |
+| `130` / `143` | Interrupted | `upload` was stopped by `SIGINT` (Ctrl-C) or `SIGTERM`. It saved its resume state first; run the same command with `--resume` to continue (since v0.47.0). `create upload` does the same since v0.52.0; a run of several directories names the one to resume, or, stopped between two, the ones it completed and didn't start. |
 
 The distinction between `1` and `2` is the useful part: `2` means fix your
 command line, `1` means the command line was fine and something else went wrong.
@@ -114,7 +114,9 @@ restore again later. See
   (`130` for `SIGINT`, `143` for `SIGTERM`). `upload` catches both, saves its
   resume state and then exits with that code, as `create upload` and
   `cargoship resume` do since v0.52.0; other commands are simply ended by the
-  signal.
+  signal. On Windows, Ctrl-C and Ctrl-Break are `SIGINT`. A console close,
+  logoff or shutdown is `SIGTERM`, but Windows ends the process within
+  seconds, so the save is best effort.
 
 ::: warning Changed in v0.51.0
 Several mistakes in the command line exited `1`, and some only after an AWS

@@ -53,3 +53,34 @@ func TestInterruptedDir(t *testing.T) {
 		})
 	}
 }
+
+// TestNotStartedDir pins #1977 review round 2 (Low 1): a signal before a
+// directory's upload started stops the run there. It stopped no upload, so
+// the message names none to resume: the directories it completed, and the
+// ones it didn't start, this one first.
+func TestNotStartedDir(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		i    int
+		want string
+	}{
+		{"the first", []string{"a"}, 0,
+			"create upload interrupted by SIGINT before the upload of a started; it stopped no upload. " +
+				"Not started (upload without --resume): a"},
+		{"after one", []string{"a", "b", "c"}, 1,
+			"create upload interrupted by SIGINT before the upload of b started; it stopped no upload. Completed: a. " +
+				"Not started (upload without --resume): b, c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := notStartedDir(syscall.SIGINT, tc.args, tc.i)
+			require.Error(t, err)
+			assert.Equal(t, tc.want, err.Error())
+			assert.NotContains(t, err.Error(), "--resume and", "it names no upload to resume")
+			assert.Equal(t, ExitInterrupted, ExitCode(err))
+			var interrupted *InterruptedError
+			require.True(t, errors.As(err, &interrupted))
+			assert.Empty(t, interrupted.UploadID, "a --json error names no upload")
+		})
+	}
+}

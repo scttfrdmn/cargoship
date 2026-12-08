@@ -52,9 +52,20 @@ Since v0.52.0, `create upload` stops on Ctrl-C or `SIGTERM` as `upload` does,
 and `create upload --resume` continues it. Each directory of a run of several is
 its own upload, and `--resume` takes one, so the message names the directory to
 resume alone, the ones that completed, and the ones not started, which a run
-without `--resume` uploads. Before v0.52.0 a signal killed `create upload`
-mid-run without saving either checkpoint, so its resume started from the last
-periodic save.
+without `--resume` uploads. A signal between two directories' uploads, or as
+one completes, stops the run before the next directory. `create upload
+--resume` without `--upload-id` finds the upload by its local resume state too,
+as `upload --resume` does, so a run stopped before it recorded a chunk, which
+saves no partial manifest, is found. Before v0.52.0 a signal killed `create
+upload` mid-run without saving either checkpoint, so its resume started from
+the last periodic save.
+
+On Windows, Ctrl-C and Ctrl-Break stop `upload`, `create upload` and
+`cargoship resume` the same way, and exit `130`. Closing the console window,
+logging off or shutting down reaches them as `SIGTERM`, but Windows ends the
+process within seconds whatever it is doing, so the checkpoint is saved then
+only if there is time: best effort. Stop a long upload with Ctrl-C or
+Ctrl-Break first.
 
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload

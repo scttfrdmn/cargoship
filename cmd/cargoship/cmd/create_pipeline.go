@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -470,7 +471,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		readPartial := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 			return manifest.DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, id)
 		}
-		detectedID, err := autoDetectResumeUploadID(ctx, s3Client, readPartial, bucket, prefix, sourceDirs[0], cmd.ErrOrStderr())
+		// #1977 review round 2 (Low 2): and the upload's local resume state,
+		// as upload --resume finds it.
+		local, _, lerr := resume.DetectInterruptedUpload(sourceDirs[0], bucket, prefix)
+		if lerr != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  The local resume states couldn't be read (%v); only the partial "+
+				"manifests in S3 are considered\n", lerr)
+		}
+		detectedID, err := autoDetectResumeUploadID(ctx, s3Client, readPartial, bucket, prefix, sourceDirs[0], local,
+			cmd.ErrOrStderr())
 		if err != nil {
 			return fmt.Errorf("failed to auto-detect upload ID: %w", err)
 		}
@@ -710,6 +719,18 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// run. A Pipeline is single-use (its channels close when a run ends) and its
 	// SourcePath confines reads to one tree, so running one pipeline for a second
 	// directory panicked with "close of closed channel".
+	//
+	// #1898: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
+	// it keeps what it stored, saves the partial manifest and the resume
+	// state, and exits 130 or 143. It ran on a context nothing cancelled,
+	// so a signal killed it mid-run and saved nothing. #1977 review round 2
+	// (Low 1): one handler for the whole run, so a signal between two
+	// directories' uploads, or as one completes, stops the run before the
+	// next. A handler for each pipeline run caught one that landed as its
+	// upload completed, and the run uploaded the rest and exited 0; one
+	// between them had none.
+	runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+	defer stopSignals()
 	for i, sourceDir := range sourceDirs {
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
@@ -742,13 +763,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			pipe.SetProgressCallback(progressCallback)
 		}
 
-		// #1898: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
-		// it keeps what it stored, saves the partial manifest and the resume
-		// state, and exits 130 or 143. It ran on a context nothing cancelled,
-		// so a signal killed it mid-run and saved nothing.
-		runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+		if sig := caughtSignal(); sig != nil {
+			return notStartedDir(sig, args, i)
+		}
 		result, err := pipe.Run(runCtx, sourceDir)
-		stopSignals()
 		sig := caughtSignal()
 		if interruptedRun(sig, result, err) {
 			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
@@ -915,6 +933,13 @@ func interruptedDir(stopped *InterruptedError, args []string, i int) error {
 	return &createInterruptedError{InterruptedError: stopped, dir: args[i], done: args[:i], left: args[i+1:]}
 }
 
+// notStartedDir is the error for a run of create upload's SOURCE_DIRs that a
+// signal stopped before args[i]'s upload started (#1977 review round 2): it
+// stopped no upload, so it names none to resume.
+func notStartedDir(sig os.Signal, args []string, i int) error {
+	return &createInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, done: args[:i], left: args[i:]}
+}
+
 // createInterruptedError is a create upload of several directories that
 // SIGINT or SIGTERM stopped (#1898). Each directory is its own upload, and
 // --resume takes one SOURCE_DIR, so "run the same command with --resume" is
@@ -923,7 +948,7 @@ func interruptedDir(stopped *InterruptedError, args []string, i int) error {
 // exits 130 or 143.
 type createInterruptedError struct {
 	*InterruptedError
-	dir        string   // the SOURCE_DIR whose upload was stopped
+	dir        string   // the SOURCE_DIR whose upload was stopped, "" when it stopped none (notStartedDir)
 	done, left []string // the SOURCE_DIRs uploaded before it, and not started
 }
 
@@ -933,6 +958,10 @@ func (e *createInterruptedError) Error() string {
 	msg := fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
 		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
 		e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	if e.dir == "" {
+		msg = fmt.Sprintf("create upload interrupted by %s before the upload of %s started; it stopped no upload",
+			signalName(e.Signal), e.left[0])
+	}
 	if len(e.done) > 0 {
 		msg += ". Completed: " + strings.Join(e.done, ", ")
 	}
@@ -1340,12 +1369,20 @@ type partialReader func(ctx context.Context, uploadID string) (*manifest.Manifes
 // manifest can't be read without its KMS key, which create upload doesn't take,
 // so such an upload is never chosen, but it is named: on warn when a plaintext
 // upload is resumed instead, and in the error when none is.
+//
+// #1977 review round 2 (Low 2): local is the local resume state of source to
+// bucket/prefix (resume.DetectInterruptedUpload), nil when none is saved, and
+// its upload is a candidate too, as of when the state was last saved. A run
+// stopped before it recorded its first chunk saves that state alone, with no
+// partial manifest, so the "run the same command with --resume" its error
+// gave found nothing to resume.
 func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APIClient, read partialReader,
-	bucket, prefix, source string, warn io.Writer) (string, error) {
+	bucket, prefix, source string, local *resume.UploadState, warn io.Writer) (string, error) {
 	type partial struct {
 		id        string
 		modified  time.Time
 		encrypted bool
+		local     bool // the local state's upload, which has no partial manifest
 	}
 	partials := map[string]*partial{}
 	completed := map[string]bool{}
@@ -1382,11 +1419,19 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 		}
 	}
 
-	candidates := make([]*partial, 0, len(partials))
+	candidates := make([]*partial, 0, len(partials)+1)
 	for id, p := range partials {
 		if !completed[id] {
 			candidates = append(candidates, p)
 		}
+	}
+	if l := local; l != nil && !l.IsComplete() && !completed[l.UploadID] && partials[l.UploadID] == nil &&
+		filepath.Clean(l.SourceDir) == filepath.Clean(source) && l.Bucket == bucket && l.Prefix == prefix {
+		modified := l.LastSave
+		if modified.IsZero() {
+			modified = l.StartTime
+		}
+		candidates = append(candidates, &partial{id: l.UploadID, modified: modified, encrypted: l.EncryptManifest, local: true})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if !candidates[i].modified.Equal(candidates[j].modified) {
@@ -1402,13 +1447,15 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 			encrypted = append(encrypted, c.id)
 			continue
 		}
-		m, err := read(ctx, c.id)
-		if err != nil {
-			return "", fmt.Errorf("read the partial manifest of upload %s (pass --upload-id to choose the upload): %w", c.id, err)
-		}
-		if pipeline.ResumeTargetMismatch(m, source, bucket, prefix) != nil {
-			others++
-			continue
+		if !c.local {
+			m, err := read(ctx, c.id)
+			if err != nil {
+				return "", fmt.Errorf("read the partial manifest of upload %s (pass --upload-id to choose the upload): %w", c.id, err)
+			}
+			if pipeline.ResumeTargetMismatch(m, source, bucket, prefix) != nil {
+				others++
+				continue
+			}
 		}
 		if len(encrypted) > 0 {
 			_, _ = fmt.Fprintf(warn, "⚠️  Newer interrupted upload(s) with an encrypted manifest (--encrypt-manifest) were not considered: %s. "+

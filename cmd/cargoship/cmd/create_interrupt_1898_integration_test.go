@@ -1,18 +1,14 @@
-//go:build integration && unix
+//go:build integration
 
 package cmd
 
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/signal"
 	"regexp"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -146,18 +142,6 @@ func (e *uploadEmulator) waitStored(t *testing.T, key string) {
 	}
 }
 
-// interruptCreate runs create upload with args, and stops it with SIGINT.
-func (e *uploadEmulator) interruptCreate(t *testing.T, h *heldChunks, prefix string, args ...string) stopped {
-	t.Helper()
-	// Without this, a SIGINT that nothing else handles ends the test binary.
-	keep := make(chan os.Signal, 1)
-	signal.Notify(keep, syscall.SIGINT)
-	defer signal.Stop(keep)
-	return e.stopCreate(t, h, prefix, func() (string, error) { return e.createUpload(t, args...) }, func() {
-		require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGINT))
-	})
-}
-
 // createUploadContext is createUpload, run with ctx as the command's context.
 func (e *uploadEmulator) createUploadContext(ctx context.Context, t *testing.T, args ...string) (string, error) {
 	t.Helper()
@@ -213,33 +197,11 @@ func (e *uploadEmulator) resumeCreate(t *testing.T, prefix string, s stopped, ar
 	assert.Error(t, err, "the completed upload's resume state is removed")
 }
 
-// TestCreateUpload_StopsOnASignal pins #1898: create upload ran on
-// context.Background() with no signal handling, so Ctrl-C killed it mid-run,
-// without the checkpoint upload saves when it is stopped (#1244). It now
-// stops as upload does: what it stored, the partial manifest and the resume
-// state are kept, it exits 130 for SIGINT, and `create upload --resume`
-// completes the upload.
-func TestCreateUpload_StopsOnASignal(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := interruptedSource(t)
-	const prefix = "create-signal-1898"
-	args := []string{src, "--prefix", prefix}
-	h := holdChunks(t)
-	useEndpoint(t, h.url)
-
-	s := e.interruptCreate(t, h, prefix, args...)
-	require.Error(t, s.err, "a run stopped by SIGINT must say so: %s", s.out)
-	assert.Equal(t, ExitInterrupted, ExitCode(s.err), "%v", s.err)
-	assert.ErrorContains(t, s.err, "upload "+s.id+" interrupted by SIGINT")
-	assert.ErrorContains(t, s.err, "run the same command with --resume to continue it")
-	e.assertResumable(t, prefix, s)
-
-	e.resumeCreate(t, prefix, s, args...)
-}
-
 // TestCreateUpload_StopsWhenItsContextIsCancelled pins #1898's other half:
 // the run stops when the command's context is cancelled, and keeps what a
-// resume continues from. It ignored that context for its own.
+// resume continues from. It ignored that context for its own. It sends no
+// signal, so it runs on every platform; the signal tests are unix-only
+// (create_interrupt_1898_unix_integration_test.go).
 func TestCreateUpload_StopsWhenItsContextIsCancelled(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := interruptedSource(t)
@@ -255,34 +217,4 @@ func TestCreateUpload_StopsWhenItsContextIsCancelled(t *testing.T) {
 	e.assertResumable(t, prefix, s)
 
 	e.resumeCreate(t, prefix, s, args...)
-}
-
-// TestCreateUpload_StopsOnASignal_SeveralDirectories pins #1898 for a run of
-// several directories, each its own upload. --resume takes one SOURCE_DIR,
-// so "run the same command with --resume" would be refused: the error names
-// the directory to resume alone, and the ones the run completed and didn't
-// start.
-func TestCreateUpload_StopsOnASignal_SeveralDirectories(t *testing.T) {
-	e := newUploadEmulator(t)
-	before, src, after := smallTree(t), interruptedSource(t), smallTree(t)
-	const prefix = "create-signal-dirs-1898"
-	h := holdChunks(t)
-	useEndpoint(t, h.url)
-
-	s := e.interruptCreate(t, h, prefix, before, src, after, "--prefix", prefix)
-	require.Error(t, s.err, "a run stopped by SIGINT must say so: %s", s.out)
-	assert.Equal(t, ExitInterrupted, ExitCode(s.err), "%v", s.err)
-	assert.ErrorContains(t, s.err, "upload "+s.id+" of "+src+" interrupted by SIGINT")
-	assert.ErrorContains(t, s.err, fmt.Sprintf("run the same command with --resume and %s as its only SOURCE_DIR to continue it", src))
-	assert.ErrorContains(t, s.err, "Completed: "+before+".")
-	assert.ErrorContains(t, s.err, "Not started (upload without --resume): "+after)
-	assert.NotContains(t, s.err.Error(), "run the same command with --resume to continue it")
-	e.assertResumable(t, prefix, s)
-	var sources []string
-	for _, m := range e.manifestsUnder(t, prefix) {
-		sources = append(sources, m.SourcePath)
-	}
-	assert.Len(t, sources, 1, "only the first directory's upload completed")
-
-	e.resumeCreate(t, prefix, s, src, "--prefix", prefix)
 }
