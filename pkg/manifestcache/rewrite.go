@@ -49,7 +49,19 @@ type Rewrite struct {
 	// listed later, with no balance chunk stored since, was written over it.
 	// It is optional, so it needs no schema bump: a build that doesn't know
 	// it drops it.
+	//
+	// #2005 review: they are the manifests the writer first recorded of the
+	// version, which a later record of it keeps, not the ones listed then:
+	// a record vouches for the manifest as first seen.
 	Manifests map[string]string `json:"manifests,omitempty"`
+	// ManifestSizes are the sizes S3 listed each of Manifests with, by key
+	// (#2005 review F2). A `dataset prune` that compacts the version leaves
+	// a backup of the manifest it replaces, of that size, so the writer
+	// tells the compaction's manifest from one written over the recorded
+	// one, as #1830 tells it from the entry's stamp, by the backup's size: a
+	// copy keeps an object's size, not always its ETag. Optional, as
+	// Manifests is.
+	ManifestSizes map[string]int64 `json:"manifest_sizes,omitempty"`
 }
 
 // rewritesFile is a source's Rewrites as stored.

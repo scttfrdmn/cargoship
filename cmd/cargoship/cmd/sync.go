@@ -23,6 +23,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -1157,6 +1158,9 @@ type syncParent struct {
 	// not this machine's (#1847 review round 2), and nil when the snapshot
 	// wasn't listed with times.
 	modified map[string]time.Time
+	// sizes are the sizes S3 listed each of objects with, and nil when the
+	// snapshot wasn't listed with them (#2005 review F2).
+	sizes map[string]int64
 }
 
 // snapshotSyncParent records the stored state of upload uploadID, the version
@@ -1164,14 +1168,14 @@ type syncParent struct {
 // error verify would return.
 func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string) (*syncParent, error) {
 	p := &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID}
-	objects, modified, err := uploadRootListing(ctx, client, bucket, prefix, uploadID)
+	objects, modified, sizes, err := uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, fmt.Errorf("record the previous version (upload %s) this sync builds on: %w", uploadID, err)
 	}
 	if !hasFinalManifest(objects) {
 		return nil, &parentChangedError{uploadID: uploadID, what: "was deleted"}
 	}
-	p.objects, p.modified = objects, modified
+	p.objects, p.modified, p.sizes = objects, modified, sizes
 	return p, nil
 }
 
@@ -1280,6 +1284,71 @@ func (p *syncParent) isCompactionBackup(k string) bool {
 	return false
 }
 
+// finalManifestSizes returns the sizes S3 listed finalManifests with, by key,
+// and nil when it holds none or wasn't listed with sizes (#2005 review F2).
+func (p *syncParent) finalManifestSizes() map[string]int64 {
+	if p.sizes == nil {
+		return nil
+	}
+	var out map[string]int64
+	for k := range p.finalManifests() {
+		if out == nil {
+			out = make(map[string]int64)
+		}
+		out[k] = p.sizes[k]
+	}
+	return out
+}
+
+// unrecordedManifest returns the first final manifest the snapshot holds, in
+// the order a read tries them, that isn't one of manifests, by key and ETag
+// (manifestcache.Rewrite.Manifests), and "" when there is none (#1859).
+func (p *syncParent) unrecordedManifest(manifests map[string]string) string {
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		etag, ok := p.objects[k]
+		if !ok {
+			continue
+		}
+		if rec, ok := manifests[k]; !ok || strings.Trim(rec, `"`) != strings.Trim(etag, `"`) {
+			return k
+		}
+	}
+	return ""
+}
+
+// compactionOf reports whether every final manifest the snapshot holds that
+// isn't one r, a record of the version, lists is at a key r lists, beside the
+// backup a `dataset prune` that compacts the version stores of the manifest
+// it replaces (preCompactBackupSuffix), and that backup is the manifest r
+// lists there: of its size (r.ManifestSizes), or of its ETag when r records
+// no size (#2005 review F2). A compaction rewrites the manifest a balance
+// stored, so its own isn't the one recorded, and it isn't one written over
+// it. A manifest written over the compaction's isn't told from it, as #1830
+// doesn't tell one written over a compaction from the entry's stamp. A
+// snapshot with no final manifest r doesn't list reports false.
+func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
+	compacted := false
+	for k, etag := range p.finalManifests() {
+		rec, ok := r.Manifests[k]
+		if ok && strings.Trim(rec, `"`) == strings.Trim(etag, `"`) {
+			continue
+		}
+		bak, backed := p.objects[k+preCompactBackupSuffix]
+		if !ok || !backed {
+			return false
+		}
+		if size, sized := r.ManifestSizes[k]; sized {
+			if p.sizes == nil || p.sizes[k+preCompactBackupSuffix] != size {
+				return false
+			}
+		} else if strings.Trim(bak, `"`) != strings.Trim(rec, `"`) {
+			return false
+		}
+		compacted = true
+	}
+	return compacted
+}
+
 // finalManifests returns the final manifests the snapshot holds, at the keys
 // a read of the version tries (manifest.ManifestReadOrder), with the ETag S3
 // listed each with, and nil when it holds none (#1859).
@@ -1309,15 +1378,10 @@ func (p *syncParent) finalManifests() map[string]string {
 // revalidateExpired checks such a version's manifest against the entry's
 // stamp instead.
 func (p *syncParent) manifestReplacedSince(listed time.Time, manifests map[string]string, named map[string]bool) bool {
-	if len(manifests) == 0 {
+	if len(manifests) == 0 || p.unrecordedManifest(manifests) == "" {
 		return false
 	}
-	for k, etag := range p.finalManifests() {
-		if rec, ok := manifests[k]; !ok || strings.Trim(rec, `"`) != strings.Trim(etag, `"`) {
-			return !p.balancedSince(named, listed)
-		}
-	}
-	return false
+	return !p.balancedSince(named, listed)
 }
 
 // checkData returns a *parentDataLostError when m, the dataset as of the
@@ -1748,22 +1812,31 @@ func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 // written (#1847 review round 2).
 func uploadRootListing(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (
 	objects map[string]string, modified map[string]time.Time, err error) {
-	objects, modified = make(map[string]string), make(map[string]time.Time)
+	objects, modified, _, err = uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
+	return objects, modified, err
+}
+
+// uploadRootListingSized is uploadRootListing, with the size S3 listed each
+// object with (#2005 review F2).
+func uploadRootListingSized(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (
+	objects map[string]string, modified map[string]time.Time, sizes map[string]int64, err error) {
+	objects, modified, sizes = make(map[string]string), make(map[string]time.Time), make(map[string]int64)
 	for _, root := range uploadRoots(prefix, uploadID) {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
-				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+				return nil, nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
 			for _, o := range page.Contents {
 				k := aws.ToString(o.Key)
 				objects[k] = aws.ToString(o.ETag)
 				modified[k] = aws.ToTime(o.LastModified)
+				sizes[k] = aws.ToInt64(o.Size)
 			}
 		}
 	}
-	return objects, modified, nil
+	return objects, modified, sizes, nil
 }
 
 // hasFinalManifest reports whether objects, listed under one upload, hold a

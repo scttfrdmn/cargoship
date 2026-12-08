@@ -1301,15 +1301,30 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 			cp.warning = joinWarnings(cp.warning, lost.rewrittenWarning(v.unnamedData(cached), datasetReadsFrom))
 		}
 	}
+	// #2005 review F1: a record vouches for the manifests it was first
+	// made with, which each later record of the version keeps. They were
+	// recorded again as listed, every cycle, so a cycle after a manifest
+	// was put back over the balance's recorded that one, and the next
+	// expiry refreshed over it (recordManifests).
+	vouched := make(map[string]bool, len(found))
+	for _, v := range found {
+		vouched[v.uploadID] = true
+	}
+	named := recordedNamed(cached, p.prefix, recorded)
 	for _, id := range slices.Sorted(maps.Keys(listed)) {
-		r := manifestcache.Rewrite{UploadID: id, At: time.Now(), Objects: listed[id].dataObjects(),
-			Listed: listed[id].newest(), Manifests: listed[id].finalManifests()}
+		before, ok := recorded[id]
+		r := newRewrite(listed[id])
+		var replaced string
+		if r.Manifests, r.ManifestSizes, replaced = recordManifests(listed[id], before, ok, vouched[id], named); replaced != "" {
+			cause := replacedRewriteCause(before, replaced)
+			return cachedParentCheck{gone: true, cause: cause, warning: replacedRewriteWarning(cause)}, nil
+		}
 		// #1801: the dataset as of the parent reads every file the parent
 		// stores, so each of its objects holds one. A version under it keeps
 		// the count recorded while it was the parent, as long as it is stored
 		// as it was then: a balance since, whose vacated chunks weren't
 		// deleted, may have stored chunks of replaced files only.
-		if before, ok := recorded[id]; id == cp.parent.uploadID {
+		if id == cp.parent.uploadID {
 			r.Files = files[id]
 		} else if ok && slices.Equal(before.Objects, r.Objects) {
 			r.Files = before.Files
@@ -1333,6 +1348,79 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 		}
 	}
 	return cp, nil
+}
+
+// newRewrite is the record of v, a version a cycle found rewritten since the
+// writer cached it, as that cycle listed it (#1751): its data objects, its
+// newest S3 time, and its final manifests with their sizes (#1859, #2005
+// review F2). Files is the caller's (#1801).
+func newRewrite(v *syncParent) manifestcache.Rewrite {
+	return manifestcache.Rewrite{UploadID: v.uploadID, At: time.Now(), Objects: v.dataObjects(), Listed: v.newest(),
+		Manifests: v.finalManifests(), ManifestSizes: v.finalManifestSizes()}
+}
+
+// recordManifests returns the final manifests, with their sizes, a record
+// of v, a version this cycle listed as rewritten, lists, given before, the
+// record of it an earlier cycle saved, when recorded (#2005 review F1). A
+// record vouches for the manifests it was first made with, which a later
+// one keeps: a manifest listed now that isn't one of them is one written
+// over them, unless a `dataset prune` compacted the version (compactionOf)
+// or a balance ran since (manifestReplacedSince's rule), and replaced is
+// then that manifest's key, and the version isn't built on. One of a second
+// balance is kept from the record too, so it is taken for written over on
+// the cycle after, once its chunks are recorded: one full version, a cost.
+//
+// A version first recorded now is recorded with its manifests as listed. A
+// record that lists none, as a v0.52.0 build before #1859 saves it, is
+// judged by the entry's stamp at its expiry (#1859's condition 1), so it
+// gets them only from a cycle whose expiry vouched for the version by that
+// stamp (vouched, revalidateExpired's found): from any other cycle, a
+// manifest put back since would pass for the one first seen.
+func recordManifests(v *syncParent, before manifestcache.Rewrite, recorded, vouched bool,
+	named map[string]bool) (manifests map[string]string, sizes map[string]int64, replaced string) {
+	switch {
+	case !recorded, len(before.Manifests) == 0 && vouched:
+		return v.finalManifests(), v.finalManifestSizes(), ""
+	case len(before.Manifests) == 0:
+		return nil, nil, ""
+	}
+	if k := v.unrecordedManifest(before.Manifests); k != "" && !v.compactionOf(before) &&
+		v.manifestReplacedSince(before.Listed, before.Manifests, named) {
+		return nil, nil, k
+	}
+	return before.Manifests, before.ManifestSizes, ""
+}
+
+// recordedNamed returns the data objects entry, a manifest cache entry's
+// dataset, names under prefix, and those records list (#1859): a balance
+// chunk among them isn't one stored since.
+func recordedNamed(entry *manifest.Manifest, prefix string, records map[string]manifestcache.Rewrite) map[string]bool {
+	named := namedObjects(entry, prefix)
+	for _, r := range records {
+		for _, k := range r.Objects {
+			named[k] = true
+		}
+	}
+	return named
+}
+
+// replacedRewriteCause says that r's version, which this writer found
+// rewritten and built on, has a manifest at key that isn't one r lists
+// (recordManifests), for cachedParentCheck.cause.
+func replacedRewriteCause(r manifestcache.Rewrite, key string) string {
+	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, has "+
+		"a manifest that isn't one this writer recorded of it then: %s, and no `cargoship balance --execute` or "+
+		"`dataset prune` since stored anything beside it that would explain it, so it may have been written over, "+
+		"or replaced by a copy of another version's manifest", r.UploadID, r.At.UTC().Format(time.RFC3339), key)
+}
+
+// replacedRewriteWarning is the heartbeat warning of a cycle that uploads a
+// full version because of cause, replacedRewriteCause's (#2005 review F1).
+func replacedRewriteWarning(cause string) string {
+	return cause + ". This writer can't read its manifests to check, so this cycle uploads every file again as a " +
+		"full version of the dataset instead of chaining to it. A second `cargoship balance --execute` of the " +
+		"version that kept every chunk this writer recorded leaves that too, on the cycle after the balance, and " +
+		"then the full version is a cost, not a loss"
 }
 
 // readUploads returns the uploads under prefix whose roots, current and
@@ -1806,6 +1894,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 	case err != nil:
 		return fail(err)
 	}
+	records := rewriteRecords(p)
 	var compacted string
 	switch {
 	case walk.denied == nil:
@@ -1820,7 +1909,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		chk.unread = walk.denied
 		return prev, chk, nil
 	default:
-		chain, compacted = listed.throughCompaction(prev.expiredChain, prev.expiredStamps)
+		chain, compacted = listed.throughCompaction(prev.expiredChain, prev.expiredStamps, records)
 	}
 	chk.named = listed.named
 	chk.gone = listed.goneManifests(chain)
@@ -1829,7 +1918,6 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		sort.Strings(chk.gone)
 	}
 	var found []*syncParent
-	records := rewriteRecords(p)
 	if chk.missing, chk.unjudged, found, err = rewrittenOrLost(ctx, p, entry, listed.missing,
 		recordedObjects(records)); err != nil {
 		return fail(err)
@@ -1849,12 +1937,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		// no balance since, is replaced: the stamps may still be those of the
 		// manifest before the balance, as when a cycle within the entry's age
 		// recorded the version, and that manifest may be what was put back.
-		named := namedObjects(entry, p.prefix)
-		for _, r := range records {
-			for _, k := range r.Objects {
-				named[k] = true
-			}
-		}
+		named := recordedNamed(entry, p.prefix, records)
 		var since []string
 		for _, v := range found {
 			switch r, ok := records[v.uploadID]; {
@@ -1870,8 +1953,12 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 				// refresh when it is the one stamped, a full version
 				// otherwise, never taken as it stands.
 			default:
+				// #2005 review F2: but not the version a `dataset prune`
+				// compacted, whose manifest is the compaction's
+				// (throughCompaction), not the one recorded.
 				rewrote[v.uploadID] = true
-				if slices.Contains(chain, v.uploadID) && v.manifestReplacedSince(r.Listed, r.Manifests, named) {
+				if v.uploadID != compacted && slices.Contains(chain, v.uploadID) &&
+					v.manifestReplacedSince(r.Listed, r.Manifests, named) {
 					since = append(since, v.uploadID)
 				}
 			}
@@ -1906,12 +1993,54 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 	}
 	stamps := listed.stamps(chain, prev.expiredStamps)
 	if !p.dryRun {
-		if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain, stamps); err != nil {
+		// #2005 review F3: a version found rewritten is recorded before the
+		// refresh, as listed now, so a writer stopped between the refresh
+		// and the cycle's record of it (checkRewrites) doesn't keep a
+		// refreshed entry with no record: the next cycle would record the
+		// version as listed then, which may be a manifest written over it.
+		if err := recordFirstSight(p, entry, found); err != nil {
+			note += fmt.Sprintf("; the versions it found rewritten couldn't be recorded (%v), so it wasn't saved "+
+				"refreshed, and the next cycle lists it again", err)
+		} else if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain, stamps); err != nil {
 			note += fmt.Sprintf("; it couldn't be saved refreshed (%v), so the next cycle lists it again", err)
 		}
 	}
 	return previousManifestResolution{manifest: entry, source: deltaSourceCache, note: note, refreshed: true,
 		rewritten: found, recorded: prev.recorded}, expiredCheck{}, nil
+}
+
+// recordFirstSight saves a record of each of found, the versions an expiry
+// of entry found rewritten, that the writer's record of rewritten versions
+// doesn't list yet, as listed now (newRewrite), before the expiry refreshes
+// entry (#2005 review F3). The cycle's check of the cached parent records
+// them again after (checkRewrites), keeping these manifests. One the record
+// lists already is left to that check, which holds it to what that record
+// lists. A record that can't be read is left alone: that check refuses it.
+func recordFirstSight(p syncRunParams, entry *manifest.Manifest, found []*syncParent) error {
+	if p.manifestCache == nil || len(found) == 0 {
+		return nil
+	}
+	k := cacheKeyFor(p)
+	rewrites, err := p.manifestCache.LoadRewrites(k)
+	if err != nil {
+		return nil
+	}
+	n := len(rewrites)
+	files := readFiles(entry, p.prefix)
+	for _, v := range found {
+		if slices.ContainsFunc(rewrites, func(r manifestcache.Rewrite) bool { return r.UploadID == v.uploadID }) {
+			continue
+		}
+		r := newRewrite(v)
+		if v.uploadID == entry.UploadID {
+			r.Files = files[v.uploadID] // #1801, as checkRewrites records it
+		}
+		rewrites = append(rewrites, r)
+	}
+	if len(rewrites) == n {
+		return nil
+	}
+	return p.manifestCache.SaveRewrites(k, rewrites)
 }
 
 // expiredWalk is the chain of an expired entry's version as a restore
@@ -2089,13 +2218,45 @@ func (l *expiredListing) goneManifests(chain []string) []string {
 // records, stamps, and the backup is that object's size: a prune interrupted
 // between the backup and the rewrite leaves the version chained to the ones
 // before it.
-func (l *expiredListing) throughCompaction(chain []string, stamps map[string]manifest.ObjectStamp) ([]string, string) {
+//
+// #2005 review F2: or, of a version records, the writer's record of the
+// versions it found rewritten, lists, when the backup is the manifest that
+// record lists (compactedRecorded). A balance rewrote that version's
+// manifest, so the backup of a compaction after it is the balance's
+// manifest, and when a cycle within the entry's age recorded the version,
+// the entry's stamp of it is the manifest before the balance: the
+// compaction wasn't seen, and the cycle uploaded a full version.
+func (l *expiredListing) throughCompaction(chain []string, stamps map[string]manifest.ObjectStamp,
+	records map[string]manifestcache.Rewrite) ([]string, string) {
 	for i, id := range chain {
-		if l.compacted[id] && l.rewrittenByCompaction(id, stamps) {
+		if l.compacted[id] && (l.rewrittenByCompaction(id, stamps) || l.compactedRecorded(id, records[id])) {
 			return chain[:i+1], id
 		}
 	}
 	return chain, ""
+}
+
+// compactedRecorded reports whether version id's manifest was rewritten by a
+// compaction of the one r, the record of the version, lists (#2005 review
+// F2): at a key r lists, another object is listed, beside a backup a
+// compaction leaves that is of the size r lists for it (of its ETag, when r
+// lists no size), as rewrittenByCompaction judges one against a stamp.
+func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) bool {
+	for _, k := range l.finals[id] {
+		rec, ok := r.Manifests[k]
+		cur := l.objects[k]
+		bak, backed := l.objects[k+preCompactBackupSuffix]
+		if !ok || !backed || strings.Trim(cur.ETag, `"`) == strings.Trim(rec, `"`) {
+			continue
+		}
+		if size, sized := r.ManifestSizes[k]; sized && bak.Size == size {
+			return true
+		}
+		if _, sized := r.ManifestSizes[k]; !sized && strings.Trim(bak.ETag, `"`) == strings.Trim(rec, `"`) {
+			return true
+		}
+	}
+	return false
 }
 
 // rewrittenByCompaction reports whether version id's manifest was rewritten

@@ -217,4 +217,26 @@ func TestRunOneSync_ARecordWithoutItsManifestsChecksTheStamp(t *testing.T) {
 		require.NoError(t, err)
 		requireFullVersionOver(t, e, p, res, v1, want)
 	})
+	// #2005 review F1: a cycle within the entry's age that lists the
+	// version again doesn't give such a record the manifests it lists: one
+	// put back since would pass for the one first seen, and the expiry would
+	// take it as it stands. Only an expiry that vouched for the version by
+	// the entry's stamp does.
+	t.Run("recorded at an expiry, a cycle between the put-back and the next", func(t *testing.T) {
+		e, p, want, v1, before := setup(t, true)
+		e.putObject(t, p.prefix+"/uploads/"+v1+"/"+manifest.ManifestFileNameGZ, string(before))
+		res, err := runOneSync(context.Background(), p)
+		require.NoError(t, err)
+		t.Logf("the cycle between: warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
+		require.Equal(t, deltaSourceCache, res.DeltaSource, "the record lists no manifest to hold it to")
+		rs, err := p.manifestCache.LoadRewrites(cacheKeyFor(p))
+		require.NoError(t, err)
+		require.Len(t, rs, 1)
+		assert.Empty(t, rs[0].Manifests, "the put-back isn't recorded as the manifest first seen")
+
+		expireEntry(t, p)
+		res, err = runOneSync(context.Background(), p)
+		require.NoError(t, err)
+		requireFullVersionOver(t, e, p, res, v1, want)
+	})
 }

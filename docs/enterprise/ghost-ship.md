@@ -458,19 +458,42 @@ as before it expired, when both of these hold:
   by the `.pre-compact.bak` the prune leaves beside its manifest, but only when the
   manifest is no longer the one recorded and the backup is its size, so a prune stopped
   between the two leaves the version's chain as it was. A manifest a balance rewrote is
-  judged by its chunks, as above, when the balance left a chunk the entry names gone. What
-  the cycle records of the version lists its manifest, and at a later expiry, a manifest
-  that isn't that one gets a full version, unless S3 lists a `chunk-rebalance-*` chunk no
-  record lists as stored since the record, as another balance stores
-  ([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). A manifest that isn't the
-  one recorded, beside every chunk the entry names, gets a full version, whatever
-  `chunk-rebalance-*` chunks are beside it. A balance that moves files out of chunks it
-  keeps, or whose delete of a vacated chunk failed, leaves that. But a balance stopped
-  after it stored its chunks and before it wrote its manifest leaves the same chunks, and
-  a manifest then written over outside CargoShip lists the same, so the writer can't tell
-  them apart. After such a balance the full version is a cost, not a loss
-  ([#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance
-  would leave for a listing to see). A refresh records what it listed. An entry that records no stamp of a manifest gets a full
+  judged by its chunks, as above, when the balance left a chunk the entry names gone.
+
+  Such a version keeps the manifest the writer first saw
+  ([#1859](https://github.com/scttfrdmn/cargoship/issues/1859)). The first cycle that finds
+  the version rewritten records its manifests and their sizes, before an expiry refreshes
+  the entry, and every later record of it keeps them. Each cycle that builds on the
+  version then holds it to them, within the entry's age and at an expiry: a manifest that
+  isn't one of them gets a full version. Two things it allows:
+  - a `chunk-rebalance-*` chunk that no record lists, stored since the record, as another
+    balance stores;
+  - a `.pre-compact.bak` beside the manifest, of the size of the one recorded, as a prune
+    that compacted the version leaves. The entry's stamp of such a version's manifest may
+    be from before the balance, when a cycle within the entry's age recorded it, so the
+    record's size is what tells the compaction.
+
+  What it can't see:
+  - A record vouches for the manifest as the writer first saw it. A manifest written over
+    the balance's before that first cycle, or on a host without the record, isn't seen.
+  - Another balance of the version that kept every chunk the record lists: the cycle
+    builds on it, and once the record lists that balance's chunks, the next cycle gets a
+    full version. That is a cost, not a loss.
+  - At an expiry, a manifest that isn't the one recorded, beside every chunk the entry
+    names, gets a full version, whatever `chunk-rebalance-*` chunks are beside it. A
+    balance that moves files out of chunks it keeps, or whose delete of a vacated chunk
+    failed, leaves that. But a balance stopped after it stored its chunks and before it
+    wrote its manifest leaves the same chunks, and a manifest then written over outside
+    CargoShip lists the same, so the writer can't tell them apart. After such a balance
+    the full version is a cost, not a loss. Each write-only writer whose dataset the
+    balance kept every chunk of uploads one, at its entry's next expiry: 30 days after
+    the last cycle with a change saved the entry, by default. That is once per such balance
+    per writer, where v0.51.1 uploaded a full version at every expiry.
+
+  [#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance would
+  leave for a listing to see, which would remove all three.
+
+  A refresh records what it listed. An entry that records no stamp of a manifest gets a full
   version, which records them: one written before v0.52.0, or written by an older
   release after a downgrade, which drops the stamps it doesn't know. So a downgrade
   costs one more full version, at the first expiry after the upgrade back.
