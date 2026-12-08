@@ -355,12 +355,25 @@ type RebalanceCheck struct {
 }
 ```
 
-Each such entry was repaired, or found to hold its original chunk's bytes (and
-then records `rebalanced_from`), or is listed by path in `unresolved`: no
-stored chunk holds the file as its entry records it, or two do, and the operator
-accepted it as it is. The mark vouches only for the manifest it is in. A
-compaction stores a merged manifest with the entries of every version it merges,
-so it records none.
+On a manifest a check of its own marked, each such entry was repaired, or found
+to hold its original chunk's bytes (and then records `rebalanced_from`), or is
+listed by path in `unresolved`: no stored chunk holds the file as its entry
+records it, or two do, and the operator accepted it as it is. A version's mark
+vouches only for the manifest it is in, so merging versions drops it. Since
+v0.52.0 a compaction, which stores a merged manifest with the entries of every
+version it merges, checks each version as stored before it merges them: each
+unrecorded entry by the order of its balance and its version's compaction, then
+by its chunk's mark, reading no chunk's data. It marks the merged manifest when
+it keeps at least one unrecorded entry and each one is an entry its version's
+check cleared, or is in a version marked checked. So on a compaction's mark,
+each unrecorded entry was cleared by its version's order or its chunk's mark,
+or came from a version already marked checked. The paths that version's mark
+lists in `unresolved`, of the entries the merge keeps, are listed again.
+Otherwise the merged manifest isn't marked, and `verify --deep` checks its
+unrecorded entries. A check that can't run warns, and the merge isn't marked.
+
+The mark vouches for the unrecorded entries as they are. Any writer that adds
+or changes an unrecorded entry must drop `rebalance_check`.
 
 Both fields are additive and omitted when not recorded, so the format version
 stays `2.3` and neither is a required feature: every release reads the manifest.
