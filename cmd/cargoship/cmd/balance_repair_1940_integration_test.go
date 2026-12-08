@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"path"
 	"strings"
@@ -52,18 +53,24 @@ func (e *uploadEmulator) manifestBody(t *testing.T, prefix, id string) []byte {
 // balanceVia runs balance --execute, with rt the transport of its every
 // request, and returns what it printed and its error.
 func (e *uploadEmulator) repairVia(prefix, id string, rt http.RoundTripper, opt balanceRepairOptions) (string, error) {
+	var out strings.Builder
+	err := e.repairTo(prefix, id, rt, opt, &out, &out)
+	return out.String(), err
+}
+
+// repairTo is repairVia, printing on stdout and stderr.
+func (e *uploadEmulator) repairTo(prefix, id string, rt http.RoundTripper, opt balanceRepairOptions,
+	stdout, stderr io.Writer) error {
 	ctx := context.Background()
 	client := s3.New(e.s3.Options(), func(o *s3.Options) { o.HTTPClient = &http.Client{Transport: rt} })
 	m, src, err := readBalanceManifest(ctx, client, e.kms, e.bucket, prefix, id)
 	if err != nil {
-		return "", err
+		return err
 	}
-	var out strings.Builder
 	c := &cobra.Command{}
-	c.SetOut(&out)
-	c.SetErr(&out)
-	err = runBalanceRepair(ctx, c, m, src, client, e.kms, e.bucket, prefix, opt)
-	return out.String(), err
+	c.SetOut(stdout)
+	c.SetErr(stderr)
+	return runBalanceRepair(ctx, c, m, src, client, e.kms, e.bucket, prefix, opt)
 }
 
 // TestBalanceRepair_PointsAMisbalancedFileBackAtItsOriginalChunk pins
@@ -322,4 +329,221 @@ func TestBalanceRepair_RefusesFlagsItDoesntUse(t *testing.T) {
 			assert.Equal(t, 2, ExitCode(err), "%v", err)
 		})
 	}
+}
+
+// noChecksumMisbalanced is misbalancedVersion of a 2-version chain stored with
+// no per-file checksums, at prefix.
+func noChecksumMisbalanced(t *testing.T, e *uploadEmulator, prefix string) (kept, rKey string) {
+	t.Helper()
+	_, kept, rKey = misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
+		return compactionRaceChain(t, e, prefix, 2, "--no-file-checksums")
+	})
+	return kept, rKey
+}
+
+// TestBalanceRepair_RefusesARelocatedCopy pins #2063 review round 1, L1. A
+// copy of the version read under another prefix records the original's
+// prefix, where --repair --execute would store its manifest. It is refused,
+// as balance --execute of a copy is (#1023), and nothing is stored or
+// deleted. The refusal says it is a repair.
+func TestBalanceRepair_RefusesARelocatedCopy(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-relocated-1940"
+	kept, _ := noChecksumMisbalanced(t, e, prefix)
+	copyURL := e.copyUploadToPrefix(t, prefix, kept, prefix+"-copy")
+	original, copied := e.manifestBody(t, prefix, kept), e.manifestBody(t, prefix+"-copy", kept)
+	keys := e.keys(t, prefix)
+
+	out, err := runOut(t, NewBalanceCmd(), copyURL, "--repair", "--execute", "--region", testRegion)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "refusing to repair "+kept+": its manifest records s3://"+e.bucket+"/"+prefix)
+	assert.Contains(t, err.Error(), "repairing would modify the upload at s3://"+e.bucket+"/"+prefix)
+	assert.Equal(t, original, e.manifestBody(t, prefix, kept), "the original's manifest is as it was")
+	assert.Equal(t, copied, e.manifestBody(t, prefix+"-copy", kept), "the copy's manifest is as it was")
+	assert.Equal(t, keys, e.keys(t, prefix), "nothing is stored or deleted")
+}
+
+// TestBalanceRepair_ChecksTheManifestItStored pins #2063 review round 1, L2:
+// once the repair is stored, the manifest is read back, and each entry the
+// repair changed, and its mark, must be stored as written. Another writer's
+// manifest, stored right after, is reported, and the run fails.
+func TestBalanceRepair_ChecksTheManifestItStored(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-readback-1940"
+	kept, _ := noChecksumMisbalanced(t, e, prefix)
+	other := e.manifestOf(t, prefix, kept)
+	other.Hostname = "another writer's"
+	var wrote atomic.Bool
+	var werr error
+	hook := &hookTransport{after: func(r *http.Request, resp *http.Response) {
+		if isManifestWrite(kept)(r) && resp.StatusCode == http.StatusOK && wrote.CompareAndSwap(false, true) {
+			werr = other.UploadToS3(context.Background(), e.s3, true)
+		}
+	}}
+
+	out, err := e.repairVia(prefix, kept, hook, balanceRepairOptions{execute: true})
+	require.True(t, wrote.Load(), "the repair was stored: %v\n%s", err, out)
+	require.NoError(t, werr)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "the manifest of "+kept+" as read back doesn't hold the repair as it was stored")
+	assert.Contains(t, err.Error(), "f000.dat")
+	assert.Equal(t, "another writer's", e.manifestOf(t, prefix, kept).Hostname)
+}
+
+// TestBalanceRepair_ALostResponseIsReadBack pins #2063 review round 1, L3:
+// S3 stores the repaired manifest, and the response to each attempt of its
+// write is lost. The repair reads the key back, finds the manifest it sent,
+// and goes on as stored.
+func TestBalanceRepair_ALostResponseIsReadBack(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-lost-1940"
+	kept, rKey := noChecksumMisbalanced(t, e, prefix)
+	f := &balanceFaults{next: http.DefaultTransport, loseManifest: true,
+		manifestKey: manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ)}
+
+	out, err := e.repairVia(prefix, kept, f, balanceRepairOptions{execute: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "The repaired manifest is stored (the response to its write was lost)")
+	assert.Contains(t, out, "✅ Repaired 1 file(s) of "+kept)
+	m := e.manifestOf(t, prefix, kept)
+	require.NotNil(t, m.RebalanceCheck, "the version is marked")
+	_, _, fi := e.fileChunk(t, m, "f000.dat")
+	assert.NotEqual(t, rKey, m.Files[fi].S3Key, "f000.dat names its original chunk")
+}
+
+// repairFaults fails chosen requests of balance --repair --execute (#2063
+// review round 1): S3 refuses the delete of a key, or, once the repair is
+// stored, each read of the upload's manifest fails.
+type repairFaults struct {
+	id           string // the upload repaired
+	refuseDelete string // the key whose delete S3 refuses (403)
+	failReadBack bool   // fail each read of the manifest once the repair is stored
+	wrote        atomic.Bool
+}
+
+func (f *repairFaults) RoundTrip(r *http.Request) (*http.Response, error) {
+	switch {
+	case f.refuseDelete != "" && r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/"+f.refuseDelete):
+		return s3Reply(r, http.StatusForbidden, s3Codes[http.StatusForbidden]), nil
+	case f.failReadBack && f.wrote.Load() && r.Method == http.MethodGet &&
+		strings.Contains(r.URL.Path, "/uploads/"+f.id+"/manifest"):
+		return nil, errInjected
+	}
+	resp, err := http.DefaultTransport.RoundTrip(r)
+	if err == nil && isManifestWrite(f.id)(r) && resp.StatusCode == http.StatusOK {
+		f.wrote.Store(true)
+	}
+	return resp, err
+}
+
+// TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove pins #2063
+// review round 1, L4. The repair is stored and marks the version, but S3
+// refuses the delete of the pre-#1012 copy, which still names the rebalance
+// chunk. The run fails, and says to run it again. A rerun finds the version
+// marked, and removes the copy, though it has nothing to repair.
+func TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-legacy-rerun-1940"
+	_, kept, _ := misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
+		return legacyChain(t, e, prefix, 2)
+	})
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
+	legacy := prefix + "//uploads/" + kept + "/" + manifest.ManifestFileNameGZ
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy),
+		Body: bytes.NewReader(e.manifestBody(t, prefix, kept))})
+	require.NoError(t, err)
+
+	out, err := e.repairVia(prefix, kept, &repairFaults{id: kept, refuseDelete: legacy}, balanceRepairOptions{execute: true})
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "could not be removed")
+	assert.Contains(t, err.Error(), "run balance --repair --execute again to remove it")
+	assert.Contains(t, out, "f000.dat REPAIRED: points back at ", "what failed came after the repair was stored")
+	assert.NotContains(t, out, "which isn't stored")
+	require.NotNil(t, e.manifestOf(t, prefix, kept).RebalanceCheck, "the repair is stored, and marks the version")
+	_, err = e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy)})
+	require.NoError(t, err, "the pre-#1012 copy is still stored")
+
+	out, err = runOut(t, NewBalanceCmd(), url, "--repair", "--execute", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, kept+" was checked for the files a balance before v0.52.0 moved")
+	assert.Contains(t, out, "Removed the pre-#1012 manifest s3://"+e.bucket+"/"+legacy)
+	_, err = e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy)})
+	assert.True(t, manifest.IsNotFound(err), "the pre-#1012 copy is removed: %v", err)
+}
+
+// TestBalanceRepair_AFailedReadBackSaysHowToCheckIt pins #2063 review round
+// 1, L4: the repair is stored, and reading it back fails. A rerun of balance
+// --repair doesn't check the files it repaired again, so the error names
+// verify --deep, which reads what the manifest names, and not a rerun.
+func TestBalanceRepair_AFailedReadBackSaysHowToCheckIt(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-readback-fails-1940"
+	kept, _ := noChecksumMisbalanced(t, e, prefix)
+
+	out, err := e.repairVia(prefix, kept, &repairFaults{id: kept, failReadBack: true}, balanceRepairOptions{execute: true})
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "the repaired manifest of "+kept+" is stored, but reading it back to check it failed")
+	assert.Contains(t, err.Error(), "cargoship verify s3://"+e.bucket+"/"+prefix+"/uploads/"+kept+" --deep")
+	assert.NotContains(t, err.Error(), "run balance --repair again to check it")
+}
+
+// TestBalanceRepair_AManifestDeletedMeanwhile pins #2063 review round 1, L5:
+// the manifest is deleted before the repair is stored. A prune deletes a
+// version's manifest when it merges the version into a later one, which then
+// holds the files the old balance moved, so the error says that, and names
+// the later versions to check, not that there is nothing to repair.
+func TestBalanceRepair_AManifestDeletedMeanwhile(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-deleted-1940"
+	kept, _ := noChecksumMisbalanced(t, e, prefix)
+	var deleted atomic.Bool
+	var derr error
+	hook := &hookTransport{before: func(r *http.Request) {
+		if isManifestWrite(kept)(r) && deleted.CompareAndSwap(false, true) {
+			_, derr = e.s3.DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ))})
+		}
+	}}
+
+	out, err := e.repairVia(prefix, kept, hook, balanceRepairOptions{execute: true})
+	require.True(t, deleted.Load(), "the repair reached its write: %v\n%s", err, out)
+	require.NoError(t, derr)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "the manifest of "+kept+" was deleted while balance --repair ran")
+	assert.Contains(t, err.Error(), "merged it into a later version")
+	assert.NotContains(t, err.Error(), "there is nothing to repair")
+}
+
+// TestBalanceRepair_ReportsJSONWhenTheStoreFails pins #2063 review round 1,
+// N4: with --format json, a repair whose store fails still reports, alone on
+// stdout, what it found, stored false.
+func TestBalanceRepair_ReportsJSONWhenTheStoreFails(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-json-412-1940"
+	kept, _ := noChecksumMisbalanced(t, e, prefix)
+	other := e.manifestOf(t, prefix, kept)
+	other.Hostname = "another writer's"
+	var wrote atomic.Bool
+	hook := &hookTransport{before: func(r *http.Request) {
+		if isManifestWrite(kept)(r) && wrote.CompareAndSwap(false, true) {
+			require.NoError(t, other.UploadToS3(context.Background(), e.s3, true))
+		}
+	}}
+
+	var stdout, stderr strings.Builder
+	err := e.repairTo(prefix, kept, hook, balanceRepairOptions{execute: true, json: true}, &stdout, &stderr)
+	require.Error(t, err, stderr.String())
+	assert.ErrorIs(t, err, manifest.ErrManifestChanged)
+	var report struct {
+		DryRun   bool `json:"dry_run"`
+		Stored   bool `json:"stored"`
+		Repaired []struct {
+			Path string `json:"path"`
+		} `json:"repaired"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout.String()), &report), "stdout is the JSON report alone:\n%s", stdout.String())
+	assert.False(t, report.DryRun)
+	assert.False(t, report.Stored)
+	require.Len(t, report.Repaired, 1)
+	assert.Equal(t, "f000.dat", path.Base(report.Repaired[0].Path))
 }

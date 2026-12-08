@@ -508,9 +508,19 @@ Since v0.52.0 `verify --deep` reports such a file as MISBALANCED
 `--repair` checks each file such a balance moved, as `verify --deep` does. It
 points each MISBALANCED file back at its original chunk: the version's own
 chunk, not a balance's, that holds the file with the bytes its SHA-256 records,
-or, with no checksum, with the file's size and mtime. It writes no chunk and
-deletes none
+or, with no checksum, with the file's size and mtime, to the second. It writes
+no chunk and deletes none
 ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
+
+Without a per-file checksum, a size and an mtime to the second don't always
+tell a file's own copy from another version's. A sync stores a file again when
+its mtime changes by less than a second, and once the old balance deleted the
+file's own chunk, the only copy left with that size and mtime can be another
+version's. So with no checksum, `--repair` points a file back only when the
+balance's chunk provably holds another version's bytes: a size other than the
+file's, or the same bytes as another copy of the file the version lists.
+Otherwise the file is left as it is, as MISBALANCED that it can't repair,
+since the balance's chunk may hold the file's own bytes.
 
 ```bash
 # Show what it would repair: a dry run that stores nothing, and exits 1 when a file is damaged
@@ -528,22 +538,29 @@ the file's `rebalanced_from`. The balance's chunk stays listed, for
 conditional on the manifest still being the one it read. When another command
 changed the manifest meanwhile, nothing is stored and it exits `1`: run it
 again. For an upload stored at `<prefix>//uploads/` by a release before v0.44.0,
-it removes the legacy copy of the manifest, as `--execute` does. It then reads
-the manifest back and checks each entry it changed.
+it removes the legacy copy of the manifest, as `--execute` does. If that
+removal fails after the repair is stored, run `--repair --execute` again: it
+finds the version marked, and removes the copy. It then reads the manifest back
+and checks each entry it changed. If that read fails, `verify --deep` checks
+what the stored manifest names; a rerun of `--repair` doesn't check the files it
+repaired again.
 
 Some files can be neither vouched for nor repaired:
 
+- **MISBALANCED, can't be repaired:** no stored chunk holds the file's own
+  bytes, or, with no checksum, the balance's chunk holds no other version's copy
+  of it.
 - **UNRESOLVED:** no stored chunk holds the file as its entry records it, or two
   hold it with different bytes.
 - **Order unknown:** when the file was balanced, compared with the compaction,
   can't be told.
 
-Either kind leaves the version unmarked. With an UNRESOLVED file, or a
+Each kind leaves the version unmarked. With an UNRESOLVED file, or a
 MISBALANCED one it can't repair, `--execute` exits `1`. An order-unknown file
-is a warning, with exit `0`, as in `verify --deep`. If the source still holds these files, `sync --force` stores a full
-version with their own bytes. `--accept-unresolved` marks the version checked,
-recording those files in `rebalance_check.unresolved`. Use it once you accept
-them as they are.
+is a warning, with exit `0`, as in `verify --deep`. If the source still holds
+these files, `sync --force` stores a full version with their own bytes.
+`--accept-unresolved` marks the version checked, recording those files in
+`rebalance_check.unresolved`. Use it once you accept them as they are.
 
 `--repair` records nothing in the budget store. It writes no data object and
 deletes none. The pre-#1012 manifest copy it removes is a manifest, and no

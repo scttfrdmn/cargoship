@@ -45,6 +45,7 @@ func TestRepairRebalancedFiles(t *testing.T) {
 		origin     string // a.txt's RebalancedFrom
 		marked     bool
 		unresolved []string // in the mark
+		why        string   // in the one file unrepaired, when set
 	}
 	repairedA := RepairedFile{Path: "a.txt", Key: v2Rebal, Original: v2Chunk, ChunkID: 0, ShardID: 0, ArchiveOffset: 1536}
 	for _, tc := range []struct {
@@ -64,6 +65,18 @@ func TestRepairRebalancedFiles(t *testing.T) {
 			want: want{repaired: []RepairedFile{repairedA}, marked: true},
 		},
 		{
+			// #2063 review round 1, M1: a size other than its entry's is
+			// another version's bytes, with no copy of it listed.
+			name: "misbalanced, no per-file checksum, its rebalance chunk holding another size: pointed back",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1+"another version, longer\n")
+				storeV2Chunk(t, s, member{aV2, v2Time})
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{repaired: []RepairedFile{repairedA}, marked: true},
+		},
+		{
 			name: "misbalanced, with a per-file checksum: the original is the chunk whose copy matches it",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v2Rebal, aV1)
@@ -74,6 +87,41 @@ func TestRepairRebalancedFiles(t *testing.T) {
 				return m
 			},
 			want: want{repaired: []RepairedFile{repairedA}, marked: true},
+		},
+		{
+			// #2063 review round 1, M1 (the reviewer's probe): R holds a.txt's
+			// own bytes, its own chunk is gone, and the only copy left with its
+			// size and mtime, to the second, is v1's, stored in the same second
+			// a sync later stored v2's. Without a checksum that copy can't be
+			// told from a.txt's original, and R holds no other listed copy's
+			// bytes, so nothing proves R holds another version's: pointing a.txt
+			// at v1's chunk would restore v1's bytes, and leave R, which holds
+			// its own, named by nothing.
+			name: "misbalanced, no per-file checksum, its rebalance chunk holding no other version's copy: not repaired",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				s.put("p/"+v1Chunk, chunkTar(t, map[string]member{"a.txt": {aV1, v2Time}, "c.txt": {cBody, v1Time}}), v1Time)
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Files[0].ModTime = v2Time.Add(300 * time.Millisecond)
+				return m
+			},
+			want: want{unrepaired: []string{"a.txt"}, why: "its rebalance chunk holds no other version's copy of it"},
+		},
+		{
+			// #2063 review round 1: an entry that isn't MISBALANCED is never
+			// repointed, though its original is stored. Its rebalance chunk
+			// doesn't hold it, and the order is unknown (no backup, and the
+			// version names v1's chunk).
+			name: "order unknown, its rebalance chunk not holding it, its original stored: not repointed",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				s.put("p/"+v2Rebal, chunkTar(t, map[string]member{"b.txt": {aV2, v2Time}}), compactedAt)
+				storeV2Chunk(t, s, member{aV2, v2Time})
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Files[0].Checksum = sha(aV2)
+				return m
+			},
 		},
 		{
 			name: "misbalanced, and no stored chunk holds its bytes: not repaired, and not marked",
@@ -191,6 +239,10 @@ func TestRepairRebalancedFiles(t *testing.T) {
 				unrepaired = append(unrepaired, f.Path)
 			}
 			assert.Equal(t, tc.want.unrepaired, unrepaired, "unrepaired: %+v", r.Unrepaired)
+			if tc.want.why != "" {
+				require.Len(t, r.Unrepaired, 1)
+				assert.Contains(t, r.Unrepaired[0].Why, tc.want.why)
+			}
 			assert.Equal(t, tc.want.origins, r.Origins, "origins recorded")
 			assert.Equal(t, tc.want.marked, r.Marked, "marked")
 			assert.Equal(t, tc.want.unresolved, r.Accepted, "accepted")

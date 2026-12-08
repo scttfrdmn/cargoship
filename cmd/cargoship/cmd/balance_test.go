@@ -28,12 +28,19 @@ func TestRefuseRelocatedRebalance(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			m := &manifest.Manifest{UploadID: "u1", Bucket: tt.recBucket, Prefix: tt.recPrefix}
-			err := refuseRelocatedRebalance(m, tt.bucket, tt.prefix)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("refuseRelocatedRebalance() = %v, wantErr %v", err, tt.wantErr)
-			}
-			if err != nil && !strings.Contains(err.Error(), "copied or moved") {
-				t.Errorf("error %q does not say the upload was copied or moved", err)
+			// #2063 review round 1, L1: --repair --execute is refused alike,
+			// and the refusal says it is a repair.
+			for repair, verb := range map[bool]string{false: "refusing to rebalance u1", true: "refusing to repair u1"} {
+				err := refuseRelocatedRebalance(m, tt.bucket, tt.prefix, repair)
+				if (err != nil) != tt.wantErr {
+					t.Fatalf("refuseRelocatedRebalance(repair=%v) = %v, wantErr %v", repair, err, tt.wantErr)
+				}
+				if err != nil && !strings.Contains(err.Error(), "copied or moved") {
+					t.Errorf("error %q does not say the upload was copied or moved", err)
+				}
+				if err != nil && !strings.Contains(err.Error(), verb) {
+					t.Errorf("error %q does not say %q", err, verb)
+				}
 			}
 		})
 	}

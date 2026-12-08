@@ -47,8 +47,8 @@ type RebalanceRepairResult struct {
 	// chunk.
 	Repaired []RepairedFile `json:"repaired,omitempty"`
 	// Unrepaired are the Misbalanced files no stored chunk of the manifest
-	// holds as their entry records them, or that two hold with different
-	// bytes.
+	// holds as their entry records them, or, with no per-file checksum, whose
+	// rebalance chunk holds no other version's copy of them.
 	Unrepaired []MovedFile `json:"unrepaired,omitempty"`
 	// Origins counts the files their content vouched for whose entry now
 	// records the original chunk that holds the same bytes (RebalancedFrom).
@@ -64,13 +64,6 @@ func (r *RebalanceRepairResult) Changed() bool {
 	return len(r.Repaired) > 0 || r.Origins > 0 || r.Marked
 }
 
-// Left reports whether a moved file is left that the manifest's mark
-// doesn't account for: one the repair can neither vouch for nor repair, as
-// it isn't marked.
-func (r *RebalanceRepairResult) Left() bool {
-	return !r.Marked && (len(r.Unrepaired) > 0 || len(r.Unresolved) > 0 || len(r.OrderUnknown) > 0)
-}
-
 // RepairRebalancedFiles checks m's files that a balance of a release from
 // v0.31.0 to v0.51.1 moved, as CheckRebalancedFiles does, and repairs m in
 // place (#1940):
@@ -81,8 +74,10 @@ func (r *RebalanceRepairResult) Left() bool {
 //     with its size and mtime (to the second). Its entry takes that chunk's
 //     key, ID and shard, and the offset of its data there, so a restore reads
 //     its own bytes, and its own header and mode, again. No data object is
-//     written. A file no such chunk holds, or that two hold with different
-//     bytes, is Unrepaired.
+//     written. A file no such chunk holds is Unrepaired. So is one with no
+//     checksum whose rebalance chunk doesn't provably hold another version's
+//     bytes (holdsAnotherVersion): its size and mtime can be another
+//     version's, stored in the same second, once its own chunk is gone.
 //   - Each file its content vouched for records, as RebalancedFrom, the
 //     original chunk that holds the same bytes, when there is one, so it
 //     isn't checked again.
@@ -118,6 +113,15 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 			}
 		case p.found.misbalanced:
 			key, mem, why := ck.original(f)
+			// #2063 review round 1, M1: with no checksum, the original is the
+			// one copy listed with f's size and mtime, to the second, which
+			// can be another version's once f's own chunk is gone. Only a
+			// rebalance chunk that holds another version's bytes shows f was
+			// filled from one; R may hold f's own bytes otherwise.
+			if key != "" && expectedHash(ck.m, f) == "" && !ck.holdsAnotherVersion(f, key) {
+				key, why = "", "no per-file checksum, and its rebalance chunk holds no other version's copy of it, so its "+
+					"original can't be told from another version stored in the same second"
+			}
 			if key == "" {
 				un := p.found.MovedFile
 				un.Why = why
@@ -147,8 +151,9 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 // original is the chunk of m, as recorded, that holds f's own bytes, read by
 // check: of the candidates, one whose member under f's name has the bytes
 // f's checksum records, preferring one with f's mtime too; with no checksum,
-// the one with f's size and mtime, or the first of several that hold the
-// same bytes. mem is f's member there. When there is none, why says so.
+// the one with f's size and mtime (to the second), or the first of several
+// that hold the same bytes. mem is f's member there. When there is none, why
+// says so.
 func (ck *rebalanceChecker) original(f *FileEntry) (key string, mem *chunkMember, why string) {
 	name, want := memberName(f), expectedHash(ck.m, f)
 	var matches, archived []string
@@ -182,20 +187,43 @@ func (ck *rebalanceChecker) original(f *FileEntry) (key string, mem *chunkMember
 	case len(matches) == 0:
 		why = "no stored chunk of the manifest holds it with its size and mtime"
 	default:
-		first := ck.chunks[matches[0]].members[name]
-		for _, o := range matches[1:] {
-			if ck.chunks[o].members[name].sum != first.sum {
-				return "", nil, fmt.Sprintf("%d stored chunks hold it with its size and mtime, with different bytes: %s",
-					len(matches), strings.Join(matches, ", "))
-			}
-		}
-		return matches[0], first, ""
+		// Several hold it only with the bytes its checksum records, or, with
+		// none, with the same bytes: vouch reports ones that differ as
+		// unresolved, so they don't come here.
+		return matches[0], ck.chunks[matches[0]].members[name], ""
 	}
 	if len(archived) > 0 {
 		why += fmt.Sprintf(" that can be read; archived, and not restored: %s. Restore them, then run the repair again",
 			strings.Join(archived, ", "))
 	}
 	return "", nil, why
+}
+
+// holdsAnotherVersion reports whether f's rebalance chunk provably holds
+// another version's bytes of it (#2063 review round 1, M1): a size other
+// than its entry's, or the bytes of a listed copy of it other than orig, the
+// original found. An old balance that filled f from another version's chunk
+// of the same ID copied that chunk's bytes, and the chunk stays listed
+// unless the same balance vacated it. A listed rebalance chunk isn't such a
+// copy: a file moved twice can have its own bytes there.
+func (ck *rebalanceChecker) holdsAnotherVersion(f *FileEntry, orig string) bool {
+	name := memberName(f)
+	moved := ck.chunks[f.S3Key].members[name]
+	if moved == nil {
+		return false
+	}
+	if !moved.read {
+		return true // its size isn't its entry's
+	}
+	for _, o := range ck.candidates(f) {
+		if o == orig || ck.chunks[o] == nil {
+			continue
+		}
+		if c := ck.chunks[o].members[name]; c != nil && c.read && c.sum == moved.sum {
+			return true
+		}
+	}
+	return false
 }
 
 // sameMtime reports whether f's member in the chunk read at key has f's

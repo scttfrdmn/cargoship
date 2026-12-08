@@ -114,19 +114,24 @@ moved from another version's chunk, and store those bytes as the file
 does, and points each one that holds another version's bytes (MISBALANCED)
 back at its original chunk: the chunk of the version that holds it with the
 bytes its per-file checksum records or, with none, with its size and mtime
-(to the second). Restore then reads its own bytes and header again. It
-writes no data object, and the chunk the file was moved into stays listed,
-so prune and delete reclaim it. A file its content vouches for records its
-original chunk, so it isn't checked again. Once each moved file is cleared
-or repaired, the version is marked checked, and a second run changes
-nothing. A file it can neither vouch for nor repair (an UNRESOLVED or ORDER
-UNKNOWN file, or a MISBALANCED one with no original stored) leaves the
-version unmarked; --accept-unresolved marks it checked with those recorded
-as unresolved.
+(to the second). With no checksum, a file is pointed back only when the
+chunk it was moved into provably holds another version's bytes: a size other
+than the file's, or the bytes of another copy of the file the version lists.
+A same-size copy stored in the same second can be another version's once the
+file's own chunk is gone, and the moved file may hold its own bytes. Restore
+then reads its own bytes and header again. It writes no data object, and the
+chunk the file was moved into stays listed, so prune and delete reclaim it.
+A file its content vouches for records its original chunk, so it isn't
+checked again. Once each moved file is cleared or repaired, the version is
+marked checked, and a second run changes nothing. A file it can neither vouch
+for nor repair (an UNRESOLVED or ORDER UNKNOWN file, or a MISBALANCED one it
+can't repair) leaves the version unmarked; --accept-unresolved marks it
+checked with those recorded as unresolved.
 
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
-of it, as --execute does, and reads it back to check it. A dry run exits 1
+of it, as --execute does, and reads it back to check it. Run on a version
+already marked, it removes a pre-#1012 copy a failed run left. A dry run exits 1
 when it finds a MISBALANCED or an UNRESOLVED file; --execute exits 1 when
 an UNRESOLVED file, or a MISBALANCED one it can't repair, is left that the
 version's mark doesn't record. An ORDER UNKNOWN file is a warning, exit 0, as
@@ -257,7 +262,7 @@ func runBalance(cmd *cobra.Command, args []string) error {
 	_, _ = fmt.Fprintf(progress, "✓ Manifest loaded: %d files across %d shards\n\n", m.TotalFiles, m.ShardCount)
 
 	if balanceExecute {
-		if err := refuseRelocatedRebalance(m, bucket, prefix); err != nil {
+		if err := refuseRelocatedRebalance(m, bucket, prefix, balanceRepair); err != nil {
 			return err
 		}
 	}
@@ -308,8 +313,10 @@ func readBalanceManifest(ctx context.Context, s3Client *s3.Client, kmsClient *km
 // copied or moved there. Rebalancing resolves chunks at the recorded prefix and
 // stores the updated manifest at the recorded bucket and prefix, so --execute
 // of a copy would rewrite the original's manifest (#1023 for the prefix, #1209
-// for the bucket) while moving and deleting chunks where it was read.
-func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string) error {
+// for the bucket) while moving and deleting chunks where it was read. With
+// repair, it refuses --repair --execute, which would store the copy's repair
+// as the original's manifest (#2063 review round 1, L1).
+func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string, repair bool) error {
 	recordedBucket := m.Bucket
 	if recordedBucket == "" {
 		recordedBucket = bucket
@@ -318,9 +325,13 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string) error
 	if recordedBucket == bucket && samePrefix {
 		return nil
 	}
-	return fmt.Errorf("refusing to rebalance %s: its manifest records s3://%s/%s but was read from s3://%s/%s "+
-		"(a copied or moved upload), and rebalancing would modify the upload at s3://%s/%s",
-		m.UploadID, recordedBucket, m.Prefix, bucket, prefix, recordedBucket, m.Prefix)
+	verb, doing := "rebalance", "rebalancing"
+	if repair {
+		verb, doing = "repair", "repairing"
+	}
+	return fmt.Errorf("refusing to %s %s: its manifest records s3://%s/%s but was read from s3://%s/%s "+
+		"(a copied or moved upload), and %s would modify the upload at s3://%s/%s",
+		verb, m.UploadID, recordedBucket, m.Prefix, bucket, prefix, doing, recordedBucket, m.Prefix)
 }
 
 // runRebalancing performs the rebalancing operation. It reports on cmd's
