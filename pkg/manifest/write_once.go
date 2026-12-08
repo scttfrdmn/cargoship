@@ -120,7 +120,7 @@ func (s *SentObject) Expected() ObjectStamp {
 	if s == nil {
 		return ObjectStamp{}
 	}
-	sum := md5.Sum(s.Body) //nolint:gosec // MD5 is S3's ETag of the bytes, a content fingerprint, not for security
+	sum := md5.Sum(s.Body) //nolint:gosec // nosemgrep: go.lang.security.audit.crypto.use_of_weak_crypto.use-of-md5 -- S3's ETag of a one-PUT object, compared with a listing, not security
 	return ObjectStamp{Key: s.Key, Size: int64(len(s.Body)), ETag: `"` + hex.EncodeToString(sum[:]) + `"`}
 }
 
