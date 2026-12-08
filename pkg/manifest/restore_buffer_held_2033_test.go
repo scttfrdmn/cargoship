@@ -19,11 +19,13 @@ import (
 
 // heldStore2033 serves framed chunks whole, as an endpoint that ignores Range
 // does, and fails the first failFirst GETs. It counts the whole answers being
-// read at once: from an answer's first read to its end. Safe for concurrent
-// use.
+// read at once: from an answer's first read to its end. When pair is set, the
+// first GET it answers waits for the next to be sent, and the next closes
+// pair, so two GETs are out at once. Safe for concurrent use.
 type heldStore2033 struct {
 	objects   map[string][]byte
 	failFirst int
+	pair      chan struct{}
 
 	mu      sync.Mutex
 	gets    int
@@ -32,7 +34,7 @@ type heldStore2033 struct {
 }
 
 // GetObject serves the object at the input's key, whole.
-func (s *heldStore2033) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+func (s *heldStore2033) GetObject(ctx context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
 	obj, ok := s.objects[aws.ToString(in.Key)]
 	if !ok {
 		return nil, fmt.Errorf("cargoship-test 2033: no object %q", aws.ToString(in.Key))
@@ -43,6 +45,18 @@ func (s *heldStore2033) GetObject(_ context.Context, in *s3.GetObjectInput, _ ..
 	s.mu.Unlock()
 	if n <= s.failFirst {
 		return nil, errors.New("cargoship-test 2033: 503 Service Unavailable")
+	}
+	if s.pair != nil {
+		switch n {
+		case s.failFirst + 1:
+			select {
+			case <-s.pair:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		case s.failFirst + 2:
+			close(s.pair)
+		}
 	}
 	return &s3.GetObjectOutput{Body: &countedBody2033{r: bytes.NewReader(obj), s: s},
 		ContentLength: aws.Int64(int64(len(obj)))}, nil
@@ -163,21 +177,37 @@ func TestBatchRestore_AChunksGroupsWaitForItsFirstAnswerHoldingNothing(t *testin
 // TestBatchRestore_AHoldKeepsRoomForItsChunksLargestFrame: the whole answer
 // that becomes a chunk's hold reserves the chunk and room to decode its
 // largest frame, the hold's decode slot, whichever frame its own group asked
-// for. With one group in flight, in chunk order, the first group asks for the
-// smallest frame. Each group then reserves its own frame's decode beside the
-// hold, so the most reserved is the hold and the largest frame's decode.
+// for. With one group in flight, in chunk order, the first group's answer
+// becomes the hold. Each group, that one too, then reserves its own frame's
+// decode beside the hold, so the most reserved is the hold and the largest
+// frame's decode.
+//
+// #2033 review round 4 (aff52d6's Info 2): with the first frame the
+// smallest, a hold's own group that decoded its frame with nothing reserved,
+// outside the slot, went unseen, as the largest frame's decode came later.
+// With the first frame the largest, it shows as the hold and a smaller
+// frame's decode.
 func TestBatchRestore_AHoldKeepsRoomForItsChunksLargestFrame(t *testing.T) {
-	m, store, targets := heldChunk2033(t, []int64{16 << 10, 256 << 10, 64 << 10})
-	hold, _ := heldSizes2033(m)
-	slot := hold - m.Chunks[0].CompressedSize
-	require.Less(t, fileFrame2033(m, 0).UncompressedSize, slot, "the first frame is not the largest")
-	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetConcurrency(1)
-	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
-	require.NoError(t, err)
-	require.Zero(t, stats.Failed, "%v", stats.Errors)
-	assert.Equal(t, int64(1), stats.ChunksDownloaded)
-	assert.Equal(t, hold+slot, se.bufferedPeak.Load(), "the hold, with its slot, and the largest frame's decode")
-	assert.Zero(t, se.buffered.Load())
+	for _, c := range []struct {
+		name  string
+		sizes []int64
+	}{
+		{"the first frame the smallest", []int64{16 << 10, 256 << 10, 64 << 10}},
+		{"the first frame the largest", []int64{256 << 10, 16 << 10, 64 << 10}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, store, targets := heldChunk2033(t, c.sizes)
+			hold, _ := heldSizes2033(m)
+			slot := hold - m.Chunks[0].CompressedSize
+			se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetConcurrency(1)
+			stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
+			require.NoError(t, err)
+			require.Zero(t, stats.Failed, "%v", stats.Errors)
+			assert.Equal(t, int64(1), stats.ChunksDownloaded)
+			assert.Equal(t, hold+slot, se.bufferedPeak.Load(), "the hold, with its slot, and the largest frame's decode")
+			assert.Zero(t, se.buffered.Load())
+		})
+	}
 }
 
 // TestBatchRestore_AHeldChunksGroupsDecodeInItsSlot: at a cap with no room
@@ -215,6 +245,11 @@ func TestBatchRestore_AHeldChunksGroupsDecodeInItsSlot(t *testing.T) {
 // other groups of the chunk are fetching, no answer becomes its hold: at a
 // cap with no room for a second whole answer beside it, they would wait for
 // the room it takes, and it would be given back only once they are done.
+//
+// #2033 review round 4 (aff52d6's Info 1): whether another group was still
+// fetching when the first whole answer came depended on timing, so a hold
+// made while others fetched went unseen in one batch run of the pins. The
+// first GET answered now waits for the next to be sent.
 func TestBatchRestore_WholeAnswersSentAtOnceStayUnderTheCap(t *testing.T) {
 	sizes := make([]int64, 16)
 	for i := range sizes {
@@ -232,7 +267,7 @@ func TestBatchRestore_WholeAnswersSentAtOnceStayUnderTheCap(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store.gets, store.peak = 0, 0
-			store.failFirst = 2
+			store.failFirst, store.pair = 2, make(chan struct{})
 			se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetConcurrency(len(sizes))
 			se.bufferCap = c.cap
 			ctx := deadlineCtx(t, 20*time.Second)

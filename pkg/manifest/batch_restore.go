@@ -2072,10 +2072,11 @@ func chunkCompression(s3Key, manifestType string) string {
 //
 // #2033 review round 2: room, when set, is told how many bytes the answer
 // holds before they are read, its reported length or, when it reports none,
-// the read limit, so the caller can reserve them; its error fails the read.
-// The answer is read into one buffer of its reported length (readSized).
+// the read limit, and whether it is partial, so the caller can reserve them;
+// its error fails the read. The answer is read into one buffer of its
+// reported length (readSized).
 func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key string, offset, length int64,
-	room func(n int64) error) (data []byte, partial bool, err error) {
+	room func(n int64, partial bool) error) (data []byte, partial bool, err error) {
 	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
 	out, err := se.getObject(ctx, s3Key, aws.String(rng))
 	if err != nil {
@@ -2099,7 +2100,7 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 		if n < 0 {
 			n = limit
 		}
-		if err := room(n); err != nil {
+		if err := room(n, out.ContentRange != nil); err != nil {
 			return nil, false, fmt.Errorf("read S3 body %q range %s: %w", s3Key, rng, err)
 		}
 	}
@@ -2468,8 +2469,16 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		// reservation when there is room, and otherwise gives back what it
 		// holds before it waits for the whole, so it never waits holding a
 		// reservation.
-		room := func(n int64) error {
-			if n <= fr.CompressedSize {
+		//
+		// #2033 review round 4 (aff52d6's Low 1): only a partial answer is the
+		// frame alone. A whole answer no larger than the frame, the answer for
+		// a crafted manifest's frame that claims the whole object, was taken
+		// for one too, and became its chunk's hold with no slot. Within the
+		// cap, the hold's reservation then bounded the recorded size of a
+		// frame decoded in the slot, which the manifest sets, so the decode
+		// allocated all of it at once (#1430): 512 MiB for a 64 KiB frame.
+		room := func(n int64, partial bool) error {
+			if partial && n <= fr.CompressedSize {
 				return nil // the frame alone, which is reserved
 			}
 			need := n + max(fr.UncompressedSize, shared.slot(key))

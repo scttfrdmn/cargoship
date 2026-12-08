@@ -52,23 +52,65 @@ func TestDecodeStart(t *testing.T) {
 // the cap is reserved alone, and its decode doesn't allocate the recorded
 // size at once (#1430). The decode refuses the frame, which decodes to far
 // less, having allocated less than twice maxBufferedObject for the restore.
+//
+// #2033 review round 4 (aff52d6's Low 1): from an endpoint that ignores
+// Range, the frame is cut from its chunk's hold and decoded in the hold's
+// slot. The chunk's first frame, crafted too, claimed the whole object, so
+// its whole answer was taken for the frame alone, and the hold reserved no
+// slot. Its reservation, within the cap, was then taken to bound the
+// recorded size, and the decode allocated all of it: 512.5 MiB for a 512 MiB
+// record, 4096.5 MiB for a 4 GiB one. Only a partial answer is now taken for
+// the frame alone, so the hold reserves its chunk and the slot, alone past
+// the cap, and the frame decoded in the slot starts at maxBufferedObject.
 func TestBatchRestore_AFrameRecordedHugeIsNotAllocated(t *testing.T) {
-	m, store, targets := framedChunks2033(t, 1, 1, 64<<10, true)
-	fr := fileFrame2033(m, 0)
-	fr.UncompressedSize = 1 << 30
-	require.NotNil(t, fileFrame2033(m, 0), "the file is still restored from its frame")
-	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket")
+	t.Run("a store that honors Range", func(t *testing.T) {
+		m, store, targets := framedChunks2033(t, 1, 1, 64<<10, true)
+		fr := fileFrame2033(m, 0)
+		fr.UncompressedSize = 1 << 30
+		require.NotNil(t, fileFrame2033(m, 0), "the file is still restored from its frame")
+		se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket")
+		stats, allocated := restoreAllocated2033(t, se, targets)
+		assert.Zero(t, stats.Restored)
+		assert.Equal(t, int64(1), stats.Failed)
+		assert.True(t, hasReason(stats, "the frame index records 1073741824"), "%v", stats.Errors)
+		assert.Equal(t, fr.CompressedSize+fr.UncompressedSize, se.bufferedPeak.Load(), "reserved alone, past the cap")
+		assert.Less(t, allocated, uint64(2*maxBufferedObject), "allocated %d bytes to restore a 64 KiB frame", allocated)
+	})
+	t.Run("a store that ignores Range", func(t *testing.T) {
+		m, store, targets := framedChunks2033(t, 1, 2, 64<<10, false)
+		object := m.Chunks[0].CompressedSize
+		first := fileFrame2033(m, 0)
+		first.CompressedOffset, first.CompressedSize = 0, object // claims the whole object
+		fr := fileFrame2033(m, 1)
+		fr.UncompressedSize = 1 << 30
+		require.NotNil(t, fileFrame2033(m, 1), "the file is still restored from its frame")
+		// One group in flight: the first frame's is the chunk's first GET, so
+		// its answer becomes the hold.
+		se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetConcurrency(1)
+		stats, allocated := restoreAllocated2033(t, se, targets)
+		assert.Zero(t, stats.Restored)
+		assert.Equal(t, int64(2), stats.Failed, "the frame that claims the whole object fails its checksum")
+		assert.Equal(t, int64(1), stats.ChunksDownloaded, "the second frame is cut from the hold")
+		assert.True(t, hasReason(stats, "the frame index records 1073741824"), "%v", stats.Errors)
+		assert.Equal(t, object+fr.UncompressedSize, se.bufferedPeak.Load(),
+			"the hold, reserved alone past the cap with its slot, the huge frame's recorded size")
+		assert.Less(t, allocated, uint64(2*maxBufferedObject), "allocated %d bytes to restore a 64 KiB frame", allocated)
+		assert.Zero(t, se.buffered.Load())
+	})
+}
+
+// restoreAllocated2033 restores targets with se, and returns the stats and
+// the bytes the process allocated meanwhile.
+func restoreAllocated2033(t *testing.T, se *SelectiveExtractor, targets []string) (*RestoreStats, uint64) {
+	t.Helper()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
-	assert.Zero(t, stats.Restored)
-	assert.Equal(t, int64(1), stats.Failed)
-	assert.True(t, hasReason(stats, "the frame index records 1073741824"), "%v", stats.Errors)
-	assert.Equal(t, fr.CompressedSize+fr.UncompressedSize, se.bufferedPeak.Load(), "reserved alone, past the cap")
 	allocated := after.TotalAlloc - before.TotalAlloc
-	assert.Less(t, allocated, uint64(2*maxBufferedObject), "allocated %d bytes to restore a 64 KiB frame", allocated)
+	t.Logf("allocated %.1f MiB, reserved at most %d bytes", float64(allocated)/(1<<20), se.bufferedPeak.Load())
+	return stats, allocated
 }
 
 // TestBatchRestore_ALargeFrameHoldsNoMoreThanItsReservation pins #2033 review
