@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -175,6 +176,34 @@ func TestCreateUpload_ASignalAsItFailsReportsTheFailure(t *testing.T) {
 			assert.ErrorContains(t, err, "pipeline completed with")
 		})
 	}
+}
+
+// TestCreateUpload_ASignalAsALaterDirectoryFailsNamesNoEarlierUpload pins
+// the #2038 review round 2's nit 1. The line for a signal as the run failed
+// on its own named the upload the run was last at, which a directory that
+// completed left set: when the next directory's pipeline couldn't be set
+// up, the line said the completed upload had failed. It names none now.
+func TestCreateUpload_ASignalAsALaterDirectoryFailsNamesNoEarlierUpload(t *testing.T) {
+	e := newUploadEmulator(t)
+	signalAtStop(t, syscall.SIGINT)
+	prev := newDirPipeline
+	t.Cleanup(func() { newDirPipeline = prev })
+	var setUp atomic.Int32
+	newDirPipeline = func(cfg *pipeline.PipelineConfig) (*pipeline.Pipeline, error) {
+		if setUp.Add(1) == 2 {
+			return nil, errors.New("cargoship-test 2038: the second directory's pipeline is refused")
+		}
+		return prev(cfg)
+	}
+	const prefix = "signal-later-dir-create-2038"
+	first, second := smallTree(t), smallTree(t)
+	out, err := e.createUpload(t, first, second, "--prefix", prefix)
+	require.Error(t, err, out)
+	ms := e.manifestsUnder(t, prefix)
+	require.Len(t, ms, 1, "the first directory's upload completed")
+	assert.ErrorContains(t, err, "failed to create pipeline for "+second)
+	requireOwnFailure(t, err, out, "SIGINT", "create upload")
+	assert.NotContains(t, out, ms[0].UploadID+" failed", "the completed upload didn't fail")
 }
 
 // TestCreateUpload_ASignalAsTheHandlerStopsIsWarnedOf pins the #2038

@@ -228,6 +228,10 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 	return runCreateUpload(cmd, args, results)
 }
 
+// newDirPipeline is how create upload sets up each directory's pipeline:
+// pipeline.NewPipeline, which a test swaps to fail one (#2038 review round 2).
+var newDirPipeline = pipeline.NewPipeline
+
 // runCreateUpload is create upload, writing each directory's JSON result
 // line, under --progress-format json, to results.
 func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retErr error) {
@@ -800,10 +804,13 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		}
 	}()
 	for i, sourceDir := range sourceDirs {
+		// #2038 review round 2: the previous directory's upload completed, so
+		// a failure before this one's run names neither.
+		running = "create upload"
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
 		dirConfig.SourceLink = sourceLinks[i]
-		pipe, err := pipeline.NewPipeline(&dirConfig)
+		pipe, err := newDirPipeline(&dirConfig)
 		if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
 			// #1786 review round 4: the upload completed after resumeGuards'
 			// check, as another run of it can complete it. The run is set up
