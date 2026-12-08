@@ -70,7 +70,7 @@ func TestBudgetGate_EnforcesTheConfiguredStore(t *testing.T) {
 	mgr, err := loadBudgetGate(ctx, io.Discard, "upload")
 	require.NoError(t, err)
 	require.NotNil(t, mgr)
-	err = enforceBudgetCaps(ctx, mgr, "p1330", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1})
+	err = enforceBudgetCaps(ctx, io.Discard, mgr, "p1330", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1})
 	var quota *cost.VolumeQuotaExceededError
 	require.True(t, errors.As(err, &quota),
 		"the gate must enforce the budget in the store the config file names, got %v", err)

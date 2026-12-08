@@ -204,7 +204,6 @@ Examples:
 				return es.mixedRoots.refusal("restore", uploadID, "re-run with --allow-mixed-roots to restore it anyway")
 			}
 
-			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
 			// SetBucket/SetPrefix: fetch from where the manifest was just read,
 			// not the stale location recorded inside it, so a copied or
 			// replicated archive restores from where it actually is (#335, #1032).
@@ -212,7 +211,7 @@ Examples:
 			// under the data's KMS key fails, so nothing is written from it;
 			// #1615: and so does one through a plaintext manifest of its chain.
 			storage := es.readGuard(s3Client, bucket, prefix, uploadID, trustPlaintext)
-			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).
+			se := oneCallExtractor(m, storage).
 				SetBucket(bucket).
 				SetPrefix(prefix).
 				SetVerify(!noVerify).
@@ -474,6 +473,7 @@ Examples:
 	cmd.Flags().BoolVar(&all, "all", false, "Restore every file recorded in the upload's manifest (disaster recovery); cannot be combined with --hash/--file/--git-commit/--dvc-stage")
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
+	deprecateCacheGB(cmd)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output restore statistics as JSON")
 	cmd.Flags().StringVar(&tier, "tier", "", "Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Block until Glacier restoration completes before downloading")
@@ -939,7 +939,27 @@ const (
 	restoreDaysUsage    = "Days to keep a Glacier restored copy available (1 or more)"
 	maxRestoreCostUsage = "Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)"
 	cacheGBUsage        = "LRU chunk cache size in GB (0 = default 10 GB)"
+	// cacheGBDeprecated is --cache-gb's deprecation where a restore is one
+	// call (#2008): restore, browse and restore jobs download.
+	cacheGBDeprecated = "it has no effect: a restore reads each object it needs once, and keeps none in memory once " +
+		"its files are written (#2008); shell's --cache-gb still sizes its cache"
 )
+
+// oneCallExtractor is the extractor of a command whose restore is one call:
+// restore, download, browse and restore jobs download. It keeps no cache
+// (#2008). The call reads each object it needs once, so a cache saved it
+// nothing, and it kept every object the call read whole: memory that grew
+// with the restore, up to --cache-gb (10 GB by default).
+func oneCallExtractor(m *manifest.Manifest, storage manifest.S3Downloader) *manifest.SelectiveExtractor {
+	return manifest.NewSelectiveExtractor(m, storage, 0)
+}
+
+// deprecateCacheGB marks cmd's --cache-gb deprecated (#2008): its restore is
+// one call, and keeps no cache. The flag is still accepted, and checked, so a
+// script that passes it runs, with a warning on stderr.
+func deprecateCacheGB(cmd *cobra.Command) {
+	_ = cmd.Flags().MarkDeprecated("cache-gb", cacheGBDeprecated)
+}
 
 // glacierPreflight checks the chunks a restore needs and applies the
 // --max-restore-cost cap (0, its default, is no cap). It sends no RestoreObject: retrieval is

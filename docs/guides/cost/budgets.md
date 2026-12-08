@@ -8,11 +8,16 @@ Nothing is uploaded and no storage charges are incurred for a refused run.
 (`migrate` checks once it has downloaded and extracted the archive, the first
 point at which it knows the size it would store.)
 
-"Spend" here is CargoShip's own **estimate**, recorded when an upload, sync or
-fleet cycle completes: one month's storage of what it stored, plus its requests.
-It is at AWS list prices, or net of your
+A cost budget is checked against CargoShip's own **estimate** of what its
+[window](#budget-windows) will cost with the upload: what the
+[accrual ledger](#the-accrual-ledger) has accrued in the window, the data stored
+now kept to the window's end, and the upload kept to it, with its requests (see
+[The budget gate](#the-budget-gate)). Before v0.52.0 it was checked against the
+spend recorded when each upload, sync or fleet cycle completed: one month's
+storage of what it stored, plus its requests, which is still what the records
+hold. Both are at AWS list prices, or net of your
 [contract pricing](/guides/cost/pricing#contract-pricing) when
-`cost_control.pricing` is set; budgets are enforced on the net figure. It isn't
+`cost_control.pricing` is set; budgets are enforced on the net figure. Neither is
 your AWS bill: retrieval, data transfer out, requests made by other tools, and
 anything else outside CargoShip aren't counted. See
 [What spend means](/guides/cost/pricing#what-spend-means), and
@@ -50,12 +55,13 @@ total, and the overage, for example:
 project volume quota exceeded: project=genomics-2026, max_volume=2000.00 GB, current_volume=1990.50 GB, additional_volume=31.20 GB, projected_volume=2021.70 GB, overage=21.70 GB
 ```
 
-A cost budget's refusal (`project budget exceeded: …`) has the same shape in USD.
-Amounts are to two decimals, except one under 0.01 that isn't zero, which
-shows its first two significant digits: an overage of $0.004 reads
-`overage=0.0040 USD`, not `0.00`.
-With contract pricing set, its `current_spend` and `additional_cost` are **net**
-figures, the ones the budget is enforced on, though the message doesn't say so.
+A cost budget's refusal (`project budget exceeded: …`) gives its window, the
+projected total against the budget, and each term of it: see
+[The budget gate](#the-budget-gate). Amounts are to two decimals, except one
+under 0.01 that isn't zero, which shows its first two significant digits: an
+overage of $0.004 reads `0.0040 USD`, not `0.00`.
+With contract pricing set, a cost refusal's amounts are **net**, the figures the
+budget is enforced on, with the list price beside each.
 The global ceiling's refusals start `global budget exceeded` and
 `global volume quota exceeded`.
 
@@ -87,11 +93,13 @@ records; before, it recorded the manifest's total, so a resumed
 ([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)). Alerts by
 default at 75% of the limit.
 
-Both limits are **cumulative**: they are compared with everything recorded for
-the project since its first record, and they never reset. `budget status`
-reports those same totals. Its daily rates are averaged over the project's
-recorded history, from the date of its first record through today, and its
-projection carries those rates 30 days forward.
+The volume quota is **cumulative**: it is compared with everything recorded for
+the project since its first record, and it never resets. The cost budget is
+enforced on its [window](#budget-windows): a calendar month, quarter or year, a
+fixed span, or lifetime. `budget status` reports the cumulative recorded totals
+of both, and on its Window line what the window has accrued. Its daily rates
+are averaged over the project's recorded history, from the date of its first
+record through today, and its projection carries those rates 30 days forward.
 
 Set either or both. Use `0` for unlimited on either axis:
 
@@ -116,8 +124,10 @@ component (see
 The warning gives the reason: live pricing refused, unreachable (no credentials,
 no network), a region the Price List has no S3 prices for, or a price it doesn't
 list. The table's `verified` date is the day its prices were last checked
-against the Price List. If the cost estimate itself fails, the gate lets the
-upload through: the volume quota is the exact control.
+against the Price List. If the cost estimate itself fails, the upload isn't
+priced, rather than blocking a backup: the gate still checks the window without
+it, so a window already over its budget refuses, and the volume quota is checked
+exactly.
 
 To have the gate refuse instead, set `cost_control.require_live_pricing` in the
 [config file](/guides/config/files):
@@ -249,10 +259,9 @@ has no such fallback.
 
 Since v0.52.0 a budget has a window: the span of time its cost is counted
 over, from the [accrual ledger](#the-accrual-ledger)
-([#1474](https://github.com/scttfrdmn/cargoship/issues/1474)). **Windows aren't
-enforced yet.** Until a later release, every limit is checked as before, on the
-spend recorded since the project's first record, cumulative. `budget set`,
-`budget status` and `budget list` say so beside each window.
+([#1474](https://github.com/scttfrdmn/cargoship/issues/1474)), and the budget
+gate enforces the cost budget on it
+([The budget gate](#the-budget-gate)).
 
 | `--period` | Window |
 |---|---|
@@ -271,9 +280,14 @@ recorded, as before.
 Without `--period`, a budget that exists keeps its window, and only a new
 budget gets `monthly`. A budget set before v0.52.0 has no window, which is
 lifetime: it counts everything accrued since its first record, and stays
-lifetime until you pass `--period`. Nothing is migrated or written for it, and
+lifetime until you pass `--period`. Its gate counts that, and the data stored
+now for a month ahead or to the end of its minimum storage duration, whichever
+is later, where v0.51.1 counted each upload's first month once. So a lifetime
+budget whose data has been stored for months, or is still in its minimum, can
+refuse an upload that v0.51.1 let through. Give it a window to cap a month, a
+quarter or a year instead. Nothing is migrated or written for it, and
 `budget status` and `budget list` say so on each of its lines: "lifetime, since
-2026-03-04 (UTC); `budget set P --period monthly` to cap a month".
+2026-03-04 (UTC); `budget set --period monthly -- P` to cap a month".
 
 ```bash
 # A cost budget per calendar quarter
@@ -290,7 +304,6 @@ cargoship budget set clinical-2026 --period lifetime
 
 ```
    Window:           $50000.00 for 2026-07-01 to 2027-06-30 inclusive (UTC)
-                     (not enforced yet: this budget caps recorded spend since 2026-03-04, as before)
 ```
 
 These are usage errors (exit 2), and nothing is written: a `--period` it
@@ -352,6 +365,106 @@ over the quota, and when the period's volume is projected past the quota at the
 period's end. It counts the volume recorded within the period, as the check
 before an upload does. Before v0.52.0 a period's volume quota never alerted.
 
+### The budget gate
+
+Since v0.52.0 ([#1475](https://github.com/scttfrdmn/cargoship/issues/1475)),
+before an upload writes anything the gate projects the total of each cost
+budget that applies, the project's and the global one, each in its own
+[window](#budget-windows), and refuses the upload if that total, with it,
+would be over the budget. The projected total is the sum of:
+
+- **accrued so far**: what the [accrual ledger](#the-accrual-ledger) accrued
+  in the window up to now: storage, requests and early deletions;
+- **existing data**: the data stored now, kept to the window's end;
+- **this upload**: kept to the window's end, with **its requests**.
+
+A lifetime window has no end, so it keeps the data stored now, and the upload,
+a month ahead or to the end of its storage class's minimum storage duration,
+whichever is later. 100 GiB of DEEP_ARCHIVE is charged its 180 days on the day
+it is uploaded, and the rest of them on each day after, until they end, so
+uploads a day apart can't commit more than the budget between them. Data
+deleted already is in **accrued so far**, with the rest of its minimum. Each
+term gives how much of it is **committed**: the storage inside a minimum
+storage duration, which deleting the data wouldn't save, since S3 bills the
+rest of the minimum anyway.
+
+A refusal gives the window, the total against the budget, and each term, net
+of your contract pricing, with the list price beside each amount when it saved
+anything:
+
+```
+project budget exceeded: project "genomics-2026"'s fixed window, 2026-07-01 to 2027-06-30 (UTC), is projected at 5164.71 USD with this upload, 164.71 USD over its budget of 5000.00 USD:
+  accrued so far: 1488.65 USD
+  existing data, kept to the window's end (2027-06-30): 2397.43 USD, of which committed 0.00 USD
+  this upload, kept to the window's end (2027-06-30): 1278.63 USD, of which committed 0.00 USD
+  this upload's requests: 0.0041 USD
+```
+
+When the data already stored reaches the budget by the window's end on its
+own, the refusal says so: every upload is then refused, however small, until
+you delete data past its minimum storage duration or raise the budget, or,
+for a monthly, quarterly or yearly window, the next window starts. A lifetime
+budget's refusal also says what it counts, and how to give it a window
+instead. A fixed window that has ended counts no upload, so each one is
+refused, naming the two ways on: a new window, or `--period lifetime`.
+
+Where the projection errs:
+
+- **Raw bytes.** The upload is priced on its size before compression, since
+  what S3 will store isn't known until it is uploaded. That errs high for data
+  that compresses, and low for many tiny files stored in archives, by their tar
+  headers and padding
+  ([#1970](https://github.com/scttfrdmn/cargoship/issues/1970)).
+- **A fixed window that hasn't started** is projected from its first day: an
+  upload made before then is charged what it would accrue in the window, and
+  its requests, made before the window, are counted in it, which errs high.
+- **An `--auto-tier` upload** is priced in the class it can land in whose cost
+  in the window is the most.
+
+The gate fails closed. A cost budget is enforced on the accrual ledger, so
+when one applies and the ledger, or the budgets themselves, can't be used,
+the upload is refused, with exit `1`, and the error names why:
+
+- **Denied**: the credentials may not read the store's `accrual/` objects. The
+  error names the object, the permission, and the `accrual/*` resource the
+  policy needs ([The accrual ledger](#the-accrual-ledger)).
+- **Newer**: a newer cargoship wrote the ledger. Upgrade to read it.
+- **Corrupt**: the ledger can't be parsed. It is kept as found.
+- **The mirror**: S3 couldn't be reached, and the ledger was read from its
+  local copy, which may be stale. Retry once the store can be reached.
+- **The budgets from the mirror**: S3 refused or failed the read of the
+  budgets, and they were read from the store's local copy, which may be
+  stale: a budget lowered or set since isn't in it, and neither is another
+  machine's upload since. So a volume quota is refused on it too, with "the
+  volume quota can't be enforced". The error gives S3's.
+  When S3 denied the read, the credentials need `s3:ListBucket` on the
+  bucket and `s3:GetObject` on the store's objects; otherwise, retry once S3
+  can be read. `budget status`, `budget status --global` and `budget list`
+  say on stderr when the budgets they show came from the mirror.
+
+```
+Error: refusing: the cost budget can't be enforced: the budget store couldn't be reached, and was read from its local mirror, which may be stale, so the accrual ledger isn't saved from it; a budget isn't enforced on a copy that may be stale, so retry once the store can be reached (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
+```
+
+```
+Error: refusing: the cost budget can't be enforced: the budgets were read from the budget store's local mirror, which may be stale (last written 2026-12-01 09:30 UTC), because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; S3 denied the read: grant s3:ListBucket on the bucket and s3:GetObject on the store's objects (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
+```
+
+`--ignore-budget` skips the whole check, the volume quota too. A volume quota
+alone, another project's cost budget, or no budget refuses nothing for the
+ledger: the volume quota is checked on the records. When the budgets came from
+the mirror, though, the records did too, so a volume quota that applies is
+refused there.
+
+When the budgets came from the mirror and no cost budget or volume quota in it
+applies, the upload goes ahead, but it warns on stderr why S3 couldn't be
+read, and that a budget or quota set in the store since the mirror was last
+written isn't enforced on this run:
+
+```
+⚠️  budget check: the budgets were read from the budget store's local mirror, which may be stale (last written 2026-12-01 09:30 UTC), because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; no cost budget or volume quota in it applies to this upload, so it goes ahead, but a budget or quota set in the store since 2026-12-01 09:30 UTC isn't enforced on this run
+```
+
 ## Checking status
 
 ```bash
@@ -361,8 +474,8 @@ cargoship budget status genomics-2026
 ```
 Budget Status for Project: genomics-2026
 
-History: since 2026-10-12 (50 days). Budgets are cumulative and never reset.
-Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far (not enforced yet: this budget caps recorded spend since 2026-10-12, as before)
+History: since 2026-10-12 (50 days). The volume quota and the figures below are cumulative; the cost budget is enforced on its window.
+Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far
 
 === Cost Budget ===
   Maximum Budget:    $5000.00
@@ -383,9 +496,14 @@ Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far (
   Status:            ✅ OK
 ```
 
-The totals are everything recorded for the project, the same figures the
-budget check uses. With contract pricing, or any recorded savings, the spending
-line gives the net figure the budget is enforced on, then the list and savings:
+The totals are everything recorded for the project. The volume check uses
+them. The cost budget's section gives the recorded spend, cumulative, and a
+projection from it, not the window's projected total that
+[the gate](#the-budget-gate) refuses on, so it can read `OK` when the gate
+refuses, and `OVER BUDGET` when it doesn't
+([#1478](https://github.com/scttfrdmn/cargoship/issues/1478) moves it to the
+ledger). With contract pricing, or any recorded savings, the spending line gives
+the net figure, then the list and savings:
 
 ```
   Current Spending:  $1125.45 net (list $1250.50, savings $125.05)
@@ -407,18 +525,18 @@ cargoship budget status genomics-2026 --json
 In the JSON, `period_type` is `cumulative`, `period_start` is the date of the
 project's first record (empty before any), and `period_end` is empty because
 the budget never ends. `days_elapsed` and `total_days` are the calendar days of
-that history, and `days_remaining` is 0. `current_spend` is the net spend the
-budget is enforced on, and `current_spend_list_net` holds it at list and net, and
+that history, and `days_remaining` is 0. `current_spend` is the recorded net spend, and `current_spend_list_net` holds it at list and net, and
 the savings (`list_cost`, `net_cost`, `savings`). `projected_eop_spend` and
 `projected_eop_volume` are the totals `projection_days` (30) from today, and
 `target_daily_rate` is the daily spend that would reach the budget at that point.
 
 The **Window** line is the budget's [window](#budget-windows) and what the
-accrual ledger accrued in it so far, which isn't enforced yet. In the JSON,
+accrual ledger accrued in it so far: the first term of what the gate
+projects. In the JSON,
 `window` has its `type` (`monthly`, `quarterly`, `yearly`, `fixed` or
 `lifetime`), its first and last days, `start` and `end` (`YYYY-MM-DD`, the end
-counted: `end_inclusive`), `timezone` (`UTC`), and `enforced`, `false` until
-windows are enforced. A lifetime window's `start` is its first record's day,
+counted: `end_inclusive`), `timezone` (`UTC`), and `enforced`, `true`: the
+gate enforces the window. A lifetime window's `start` is its first record's day,
 and it has no `end`. `unsupported` says why a stored period counts as
 lifetime, and `unavailable` why the accrual ledger can't give the window's
 total. `window_accrued` is that total (`list_cost`, `net_cost`, `savings`),
@@ -539,9 +657,9 @@ Since v0.52.0, cargoship also keeps an accrual ledger beside the store's
 records ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). It holds
 one entry for each recorded upload in each storage class, with the size stored
 and the rate it was priced at, so that storage can be costed by the day it
-accrues rather than once when the upload is recorded. Budgets are still
-enforced on the records, as before. The ledger is kept so that a later release
-can enforce on accrued cost with the history in place.
+accrues rather than once when the upload is recorded. A cost budget is
+enforced on it ([The budget gate](#the-budget-gate)); the volume quota on the
+records.
 
 | Store | The accrual ledger |
 |---|---|
@@ -681,24 +799,26 @@ on the ledger's objects as well as on the store's. A policy scoped to
 }
 ```
 
-While budgets are enforced on the records, a ledger cargoship can't use stops
-nothing. Every command that loads the store warns, naming the object, and goes
-on with the records:
+A ledger cargoship can't use is warned of by every command that loads the
+store, naming the object, and the budget-checked commands refuse an upload a
+cost budget applies to ([The budget gate](#the-budget-gate)); `--ignore-budget`
+skips the check. A volume quota alone refuses nothing for it:
 
 - **Access denied.** The warning names the object, the permission, and the
   `accrual/*` resource the policy needs. The ledger isn't written, and its
   entries are made once the policy allows it.
-- **A newer cargoship wrote it.** This one doesn't read it and never writes it,
-  and keeps budgets on its own records.
+- **A newer cargoship wrote it.** This one doesn't read it and never writes it.
+  Upgrade cargoship.
 - **It doesn't parse, or holds a value no cargoship writes**, such as a negative
   size. It is never overwritten, so it is kept for diagnosis. Repair it, or move
   it aside (the local file, or the S3 objects under `accrual/`) to start the
   ledger again: the next save makes an entry for each of the store's records.
 
-::: warning Fix these before budgets move to the ledger
-Once a release enforces budgets on the accrual ledger, the budget-checked
-commands will refuse in these three cases instead of warning, as they refuse a
-store they can't load. Grant the `accrual/*` permissions now.
+::: warning Grant the accrual permissions before you upgrade
+Before v0.52.0's gate, a ledger cargoship couldn't use only warned. A machine
+that uploads under a cost budget now refuses in these three cases, as it
+refuses a store it can't load, so grant the `accrual/*` permissions before you
+upgrade it.
 :::
 
 ### Deleting data closes its entries
@@ -722,7 +842,8 @@ stops accruing there:
   and what its window has accrued, as `budget status` gives it. It says the
   deletion "takes" the budget over when it crossed the limit, and "adds to"
   it when the budget was already over. It never refuses the
-  deletion. Only a budget whose window holds the deletion is judged: a fixed
+  deletion, since what is deleted is gone either way; the budget gate refuses
+  the uploads after it. Only a budget whose window holds the deletion is judged: a fixed
   window that has ended, or hasn't started, doesn't count it.
 - The uploads it closes are those the deleted objects belong to, not only
   the ones it set out to delete. A version's compacted manifest names objects
@@ -1141,9 +1262,10 @@ cargoship budget set clinical-trial --cost 25000 --cost-alert 0.90
 ```
 
 When an upload is blocked, your options are to raise the budget (if funds
-allow), upload less, or pass `--ignore-budget` to go ahead deliberately. Waiting
-doesn't help: budgets never reset, and deleting data already uploaded doesn't
-lower the recorded total.
+allow), upload less, delete data past its minimum storage duration, or pass
+`--ignore-budget` to go ahead deliberately. A monthly, quarterly or yearly
+window starts afresh with the next one; a fixed or lifetime window doesn't
+([The budget gate](#the-budget-gate)). The volume quota never resets.
 
 ## Exporting for external monitoring
 
@@ -1165,16 +1287,20 @@ Every checked run goes through this sequence before transferring data:
 1. **Check the volume quota** — would the run's size (before compression) push
    the projected volume past the limit? The volume recorded afterwards is the
    same measure, plus any archive padding.
-2. **Estimate** the run's cost from its size, storage class and region, at list
-   prices, or net of your contract pricing when `cost_control.pricing` is set.
-3. **Check the cost budget** — would that push projected spend past the limit?
+2. **Estimate** the run's cost from its size, object count, storage class and
+   region, at list prices, or net of your contract pricing when
+   `cost_control.pricing` is set.
+3. **Check the cost budget** — would the window's projected total, with the
+   run, be over the limit? That total is what the accrual ledger accrued in
+   the window, the data stored now kept to the window's end, and the run
+   ([The budget gate](#the-budget-gate)).
 4. **Proceed or refuse.**
 
 When the run completes, its estimated cost and size are recorded in the budget
-store; nothing is reconciled with your AWS bill afterwards. Only recorded runs
-count, as the table above says; other tools are never recorded. Programmatic
-access to
-the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
+store, and its entry in the accrual ledger; nothing is reconciled with your AWS
+bill afterwards. Only recorded runs count, as the table above says; other tools
+are never recorded. Programmatic access to the same checks
+(`CheckWindowBudgets`, `ProjectWindow`, `CheckProjectVolumeQuota`,
 `SetProjectBudget`, `GetProjectBudgetStatus`) lives in the
 `github.com/scttfrdmn/cargoship/pkg/aws/cost` package.
 :::

@@ -24,8 +24,11 @@ names that version, and the backup is kept. When another command, such as
 delete, removed one before the check, the compaction stands: it is then the
 only manifest that names what that version stored. When the check fails, the
 compaction and its backup are kept, and the error names the backup to store
-again if one was rewritten. Each way prune deletes nothing and exits 1,
-saying to run it again.
+again if one was rewritten, once the manifest there is checked to be still
+the compaction, by the ETag (or SHA-256) it gives; when the undo of one fails
+because another command stored its manifest there, or removed the version,
+it says not to. Each way prune deletes nothing and exits 1, saying to run it
+again.
 
 The compaction is stored at the version's normalized key, with its backup
 beside it, and a manifest of the version that a release before v0.44.0 stored
@@ -55,6 +58,16 @@ found there, one more under its legacy location, where a release before
 v0.44.0 given the prefix with a trailing slash stored it. When one isn't
 (another command deleted it while prune ran, or an interrupted delete did),
 prune deletes nothing, exits 1, and names the version and the objects.
+
+Prune also deletes the chunks a balance of a version it removes wrote under
+that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
+there when it plans, which a dry run and the prompt count, and, listed again
+once its deletes are done, those a balance stored while it ran, under each
+version whose manifest that listing no longer shows, whatever happened to its
+other deletes. Under a version whose manifest is still there, it names them
+in a warning and leaves them: that manifest may name them, and a prune run
+again deletes them with the version. Each listing is one LIST request per
+1,000 objects of each version it removes.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the

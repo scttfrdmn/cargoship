@@ -111,7 +111,8 @@ type syncRunResult struct {
 	CacheNote string
 	// CostNote carries a failure to record the cycle's cost against the writer's
 	// budget (#991), or the cost of the version it builds on when nothing
-	// recorded that (#1934), for the caller to log. The bytes are in S3 either
+	// recorded that (#1934), or a part of the cycle the budget gate couldn't
+	// price (#1987 review), for the caller to log. The bytes are in S3 either
 	// way.
 	CostNote string
 	// ParentWarning says, for the heartbeat, that the version this cycle
@@ -628,9 +629,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		load := budgetLoad{sizeGB: float64(deltaBytes) / (1024 * 1024 * 1024),
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
-		if err := enforceBudgetCaps(ctx, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load); err != nil {
-			return nil, err
+		// #1987 review: a load the gate couldn't price is the cycle's
+		// CostNote, for the agent to log, or its refusal's.
+		var gateNote strings.Builder
+		gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		if gateErr != nil {
+			return nil, withNote(gateErr, noteText(gateNote.String()))
 		}
+		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
 	pipe, err := pipeline.NewPipeline(pc)

@@ -565,10 +565,12 @@ func mustJSON(t *testing.T, v any) string {
 
 // TestThisBuildLeavesALedgerItCantRead: an accrual document of a newer
 // format, or one that doesn't parse, is never rewritten by this build: it is
-// kept byte-for-byte, for the binary that wrote it or for diagnosis. Until
-// enforcement moves to the accrual ledger (#1444's PR 7, which refuses
-// instead), this build's commands warn, naming the document, and carry on
-// with the store's records: the upload records, and `budget status` reports.
+// kept byte-for-byte, for the binary that wrote it or for diagnosis. This
+// build's commands warn, naming the document. A cost budget is enforced on
+// the ledger (#1444's PR 7, #1475), so an upload one applies to is refused,
+// naming why and --ignore-budget, and records nothing. With --ignore-budget,
+// or under a volume quota alone, the upload records on the store's records,
+// and `budget status` reports them.
 func TestThisBuildLeavesALedgerItCantRead(t *testing.T) {
 	for _, kind := range []string{"local", "s3"} {
 		for _, tt := range []struct {
@@ -580,15 +582,26 @@ func TestThisBuildLeavesALedgerItCantRead(t *testing.T) {
 			t.Run(kind+"/"+tt.name, func(t *testing.T) {
 				s := newBudgetStore(t, kind)
 				s.run(t, currentBin, "budget", "set", "p", "--cost", "1000", "--volume", "1000")
+				s.run(t, currentBin, "budget", "set", "v", "--volume", "1000")
 				s.writeAccrual(t, tt.object, tt.body)
 				ledger := s.accrualObjects(t)
 				require.Equal(t, tt.body, string(ledger[s.accrualKey(tt.object)]))
 
-				out := s.upload(t, currentBin, "p")
-				assert.Contains(t, out, tt.warn)
-				assert.Contains(t, out, s.accrualKey(tt.object), "the warning names the document")
-				s.assertUnchanged(t, ledger, "this build's upload")
-				require.Len(t, s.records(t), 1, "the upload recorded its record")
+				out, _, _, err := s.tryUpload(t, currentBin, "p")
+				require.Error(t, err, "a cost budget can't be enforced on a ledger this build can't use, so the upload is refused:\n%s", out)
+				for _, want := range []string{tt.warn, s.accrualKey(tt.object), "refusing: the cost budget can't be enforced", "--ignore-budget"} {
+					assert.Contains(t, out, want)
+				}
+				s.assertUnchanged(t, ledger, "this build's refused upload")
+				require.Empty(t, s.records(t), "the refused upload recorded nothing")
+
+				for project, args := range map[string][]string{"p": {"--ignore-budget"}, "v": nil} {
+					out := s.upload(t, currentBin, project, args...)
+					assert.Contains(t, out, tt.warn, project)
+					assert.Contains(t, out, s.accrualKey(tt.object), "%s: the warning names the document", project)
+				}
+				s.assertUnchanged(t, ledger, "this build's uploads")
+				require.Len(t, s.records(t), 2, "each upload recorded its record")
 
 				status := s.run(t, currentBin, "budget", "status", "p", "--json")
 				assert.Contains(t, status, tt.warn, "every command that loads the store warns")

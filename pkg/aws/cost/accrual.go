@@ -5,7 +5,9 @@ package cost
 // upload. This file is the model and its arithmetic only, with no I/O. The
 // store is accrual_store.go; adoption of legacy records, and the Manager's
 // writes of an entry with each record, are accrual_adopt.go. The legacy
-// ledger is written as before, and every limit is still enforced on it.
+// ledger is written as before. A cost budget is enforced on the accrual
+// ledger (#1475, gate.go), and the volume quota on the legacy ledger's
+// records.
 //
 // An entry is one upload's data in one storage class. Its storage accrues
 // from its start at the rate frozen when it was recorded (P11) until closes

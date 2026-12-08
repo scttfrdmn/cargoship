@@ -1356,7 +1356,7 @@ Examples:
 					// #1443: --auto-tier at its dearest class, not STANDARD.
 					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf)), classes: autoTierClasses(tierSelector)}
-					if err := enforceBudgetCaps(ctx, mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
+					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}
 				}

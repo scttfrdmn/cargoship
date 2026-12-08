@@ -92,6 +92,23 @@ objects, as restore, browse and download read it.`,
 	return cmd
 }
 
+// shellCacheBytes is the size of shell's chunk cache for --cache-gb gb: 0 is
+// the default, manifest.DefaultChunkCacheSize (10 GB).
+func shellCacheBytes(gb int64) int64 {
+	if gb == 0 {
+		return manifest.DefaultChunkCacheSize
+	}
+	return gb << 30
+}
+
+// shellExtractor is shell's extractor, with a chunk cache of --cache-gb gb.
+// Shell restores one file a command from one extractor, so a later command
+// reads the chunk an earlier one kept. #2008: an extractor made with 0 keeps
+// none, so shell's default, 0, becomes 10 GB instead of passing through.
+func shellExtractor(m *manifest.Manifest, storage manifest.S3Downloader, gb int64) *manifest.SelectiveExtractor {
+	return manifest.NewSelectiveExtractor(m, storage, shellCacheBytes(gb))
+}
+
 // runArchiveShell loads the manifest from s3URL and starts the filesystem REPL.
 // trustPlaintext is --trust-plaintext-manifest, and allowRelocated is
 // --allow-relocated (#1715; shell passed false, so it couldn't open a copy).
@@ -120,14 +137,13 @@ func runArchiveShell(ctx context.Context, s3URL, region string, cacheGB int64, t
 		return err
 	}
 
-	maxCacheBytes := cacheGB * 1024 * 1024 * 1024
 	// SetBucket/SetPrefix: fetch from where the manifest was read, not the
 	// location baked into it at upload time (#335, #1032).
 	// #1581: as restore (#1560), a read of data whose plaintext manifest
 	// isn't stored under the data's KMS key fails; #1615: and so does one
 	// through a plaintext manifest of its chain.
 	storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
-	se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix)
+	se := shellExtractor(m, storage, cacheGB).SetBucket(bucket).SetPrefix(actualPrefix)
 	view, paths := shellView(m)
 
 	sh := &archiveShell{
