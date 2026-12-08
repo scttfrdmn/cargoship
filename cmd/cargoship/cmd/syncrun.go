@@ -2423,6 +2423,13 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 // under, one request a cycle. An entry that doesn't record the version
 // compacted, as one written before #2078 or saved again by a build before it
 // doesn't, is checked as before.
+//
+// #2083 review, I2: the stamp holds only while no other final manifest of
+// the version is listed at a key a read tries before the stamp's (readFirst),
+// as the encrypted names are: a read resolves the version by that one. The
+// record's rule held every manifest listed to it, which the stamp alone
+// dropped. Of a version listed by the stamp's root alone, a manifest under
+// its other root isn't seen.
 func checkCutCompaction(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	records map[string]manifestcache.Rewrite, cp cachedParentCheck, found []*syncParent) (full *cachedParentCheck,
 	warning string, listed *syncParent, err error) {
@@ -2480,8 +2487,11 @@ func checkCutCompaction(ctx context.Context, p syncRunParams, cached *manifest.M
 		}
 	}
 	etag, at := objects[st.Key]
-	if (at && manifest.ObjectStamp{Key: st.Key, Size: sizes[st.Key], ETag: etag}.SameObject(st)) ||
-		!hasFinalManifest(objects) {
+	switch {
+	case !hasFinalManifest(objects):
+		return nil, "", listed, nil
+	case at && manifest.ObjectStamp{Key: st.Key, Size: sizes[st.Key], ETag: etag}.SameObject(st) &&
+		readFirst(p.prefix, id, st.Key, objects) == "":
 		return nil, "", listed, nil
 	}
 	what := fmt.Sprintf("upload %s, the version the chain of upload %s, the version this source's manifest cache "+
@@ -2491,9 +2501,27 @@ func checkCutCompaction(ctx context.Context, p syncRunParams, cached *manifest.M
 	}
 	return fullVersionInstead(fmt.Sprintf("%s, as a `dataset prune` compacted it, no longer holds the manifest this "+
 		"writer recorded of the compaction: in s3://%s/%s, the manifest at its key is another object, by size or "+
-		"ETag, or its key holds none while another manifest of the version is stored. A put-back of the %s backup "+
-		"the prune keeps beside the compaction leaves the first, and builds on the versions the prune removed, so "+
-		"the dataset as cached may not restore", what, p.bucket, p.prefix, preCompactBackupSuffix)), "", nil, nil
+		"ETag, or another manifest of the version is stored at a key a restore reads before it, or in its place. A "+
+		"put-back of the %s backup the prune keeps beside the compaction leaves the first, and builds on the "+
+		"versions the prune removed, so the dataset as cached may not restore", what, p.bucket, p.prefix,
+		preCompactBackupSuffix)), "", nil, nil
+}
+
+// readFirst returns the first key objects, listed under upload id, holds a
+// final manifest at that a read of the version tries before key, the one its
+// stamp records, in manifest.ManifestReadOrder, the encrypted names first; ""
+// when there is none, or when a read doesn't try key (#2083 review, I2). A read
+// resolves the version by that manifest, not the one stamped (#1967), so the
+// stamp holds only while there is none. A key under a root objects wasn't
+// listed from isn't seen.
+func readFirst(prefix, id, key string, objects map[string]string) string {
+	order := manifest.ManifestReadOrder(prefix, id)
+	for _, k := range order[:max(slices.Index(order, key), 0)] {
+		if _, ok := objects[k]; ok {
+			return k
+		}
+	}
+	return ""
 }
 
 // chainlessNote is checkEntryChain's note for a writer that can't read its

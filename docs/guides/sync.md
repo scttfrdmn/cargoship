@@ -784,8 +784,9 @@ SSE-KMS or for a multipart write
 backup again, as prune's error says to when a version was rewritten meanwhile,
 leaves that. The copy builds on the versions the prune removed, so once one of
 them is gone the cycle gets this warning and a full version. Once the chain is
-recorded as the prune left it, a copy stored over the compaction, or any other
-manifest written over it, gets a full version on the next cycle, and the
+recorded as the prune left it, a copy stored over the compaction, any other
+manifest written over it, or one stored beside it where a restore reads it
+first, as at an encrypted name, gets a full version on the next cycle, and the
 heartbeat says the version no longer holds the manifest this writer recorded of
 the compaction ([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)).
 Before, the cycles built on a dataset that didn't restore, with no warning. The

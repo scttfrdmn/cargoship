@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +203,83 @@ func TestRunOneSync_APutBackOverARecordedCompactionTheCycleDoesntFindRewrittenIs
 				t.FailNow()
 			}
 			assertDatasetRestores(t, e, p.prefix, want)
+		})
+	}
+}
+
+// TestRunOneSync_AManifestBesideTheCompactionThatAReadTriesFirstIsAFullVersion
+// pins #2083's review, I2. The chain was cut at v3, compacted, and a second
+// final manifest of v3 was stored beside the compaction, at a key a read
+// tries before the compaction's (manifest.ManifestReadOrder: the encrypted
+// names first), here a copy of the backup, which builds on the versions the
+// prune removed. A restore resolves v3 by it (#1967). The cut check read
+// only the stamp's key, which still holds the compaction, so the cycle built
+// on a dataset that didn't restore. Any final manifest listed at a key a
+// read tries first is a mismatch: a full version, which restores. One at a
+// key a read tries after the compaction's isn't read, and the cycle builds
+// on v3. Each listing the check uses is covered: the parent's, a recorded
+// version's the dataset reads, which checkRewrites uses too, and the root's
+// a version below the head is otherwise listed by.
+func TestRunOneSync_AManifestBesideTheCompactionThatAReadTriesFirstIsAFullVersion(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		setup func(t *testing.T, e *uploadEmulator) (p syncRunParams, want map[string]string, v3, key string)
+		first bool // the manifest is at a key a read tries before the compaction's
+	}{
+		{"the head, read first", cutHead2078, true},
+		{"the head, read after", cutHead2078, false},
+		{"below the head, read first", func(t *testing.T, e *uploadEmulator) (syncRunParams, map[string]string,
+			string, string) {
+			return cutBelowHead2078(t, e, false)
+		}, true},
+		{"below the head, read after", func(t *testing.T, e *uploadEmulator) (syncRunParams, map[string]string,
+			string, string) {
+			return cutBelowHead2078(t, e, false)
+		}, false},
+		{"below the head, recorded, the dataset reads it, read first", func(t *testing.T, e *uploadEmulator) (
+			syncRunParams, map[string]string, string, string) {
+			return cutBelowHeadReplacing2078(t, e, true, "b.dat")
+		}, true},
+		{"below the head, recorded, the dataset reads it, read after", func(t *testing.T, e *uploadEmulator) (
+			syncRunParams, map[string]string, string, string) {
+			return cutBelowHeadReplacing2078(t, e, true, "b.dat")
+		}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			p, want, v3, key := c.setup(t, e)
+			require.Equal(t, v3, entryRecorded2078(t, p).Compacted)
+			root := key[:strings.LastIndex(key, "/")+1]
+			other := root + manifest.ManifestFileName // after manifest.json.gz
+			if c.first {
+				other = root + manifest.EncryptedManifestFileNameGZ
+			}
+			order := manifest.ManifestReadOrder(p.prefix, v3)
+			require.Equal(t, c.first, slices.Index(order, other) < slices.Index(order, key))
+			e.putObject(t, other, string(e.object(t, key+preCompactBackupSuffix)))
+			n := len(deletionTestVersions(t, e, p.prefix))
+			res, err := runOneSync(context.Background(), p)
+			require.NoError(t, err)
+			w := heartbeatWarning(res)
+			t.Logf("warning: %s; note: %s", w, res.CacheNote)
+			if c.first {
+				assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "a read resolves v3 by the manifest put beside it")
+				assert.Contains(t, w, "upload "+v3)
+				assert.Contains(t, w, cutCompactionWarning2078)
+				assert.Len(t, deletionTestVersions(t, e, p.prefix), n+1)
+				if t.Failed() {
+					t.FailNow()
+				}
+				// A restore refuses to pick a version while a manifest under
+				// the prefix can't be read, and the copy at the encrypted name
+				// is plaintext: removed, the full version restores on its own.
+				e.deleteKeys(t, other)
+				assertDatasetRestores(t, e, p.prefix, want)
+				return
+			}
+			assert.True(t, res.NoChanges, "a read resolves v3 by the compaction")
+			assert.Empty(t, w)
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), n)
 		})
 	}
 }
