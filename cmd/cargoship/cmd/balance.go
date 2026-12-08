@@ -371,14 +371,29 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// as refused whatever attempts recorded, which also counts the 412's
 	// read-back and any earlier attempt that got no answer.
 	var sent manifest.SentObject
+	var changed *manifest.Manifest
 	if werr := m.UploadToS3(ctx, writeClient, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent)); werr != nil {
 		refused := attempts.refusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
-		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys,
-			werr, refused); err != nil {
+		var err error
+		if changed, err = rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
+			result.NewChunkKeys, werr, refused); err != nil {
 			return err
 		}
-		p("✅ The updated manifest is stored (the response to its write was lost)\n")
+		if changed != nil {
+			p("✅ The updated manifest is stored (the response to its write was lost; another command has changed it since)\n")
+		} else {
+			p("✅ The updated manifest is stored (the response to its write was lost)\n")
+		}
 	}
+
+	// #1852 review, nit 2: the manifest naming the new chunks is stored, so
+	// the rest runs to its end: an interrupt reaches it only a minute later
+	// (pipeline.GraceContext). On the interrupted context, the removal of a
+	// pre-#1012 copy failed for an upload with none, and the vacated chunks
+	// were left, named by nothing.
+	interrupted := ctx
+	ctx, cancelGrace := pipeline.GraceContext(ctx)
+	defer cancelGrace()
 
 	// #1473: the manifest naming the new chunks is stored, so the budget
 	// store records them, and what S3 confirms deleted of the vacated chunks,
@@ -403,8 +418,15 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// stored), its ETag isn't known, and the restore is a plain write.
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	ours := manifest.ManifestSource{Bucket: sent.Bucket, Key: sent.Key, ETag: sent.ETag}
-	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
-		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours)) })
+	restore := func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours)) }
+	if changed != nil {
+		// #1852 review, nit 4: what is stored is another command's manifest,
+		// built on this run's, which names chunks this run's doesn't, and
+		// not chunks the other run deleted. So that is the one stored again,
+		// as read back.
+		restore = func(ctx context.Context) error { return changed.UploadToS3(ctx, s3Client, true) }
+	}
+	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore)
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}
@@ -475,6 +497,9 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// stored, stays there; say so, as delete and prune do.
 	printKeptPriors(out, result.KeptPriorKeys)
 
+	if interrupted.Err() != nil {
+		p("⚠️  Interrupted once the updated manifest was stored, so this run finished what followed first\n")
+	}
 	p("✅ Rebalancing complete!\n")
 	return nil
 }
@@ -515,8 +540,14 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 // rebalance wrote, newKeys, and S3 can store a write whose response, and every
 // retry's, was lost, so the manifest at the upload's key is read back first:
 //
-//   - It names every new chunk: the write was stored. It returns nil, and the
-//     balance goes on.
+//   - It names any of the new chunks: the write was stored. Their keys are
+//     this run's own (#1791 review), so no other manifest names one. It
+//     returns no error, and the balance goes on. When it names only some,
+//     another command, such as another balance, has moved files out of the
+//     rest since, and stored a manifest built on this run's (#1852 review,
+//     nit 4): changed is that manifest, as read back, and nil otherwise. It
+//     used to take that for a write that wasn't stored, and left the chunks
+//     this run vacated, named by nothing.
 //   - It can't be read: it may name them, so each stays, and the error lists
 //     them.
 //   - S3 refused every request of the write, or it was refused before any was
@@ -534,24 +565,27 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 // The read and the deletes run on pipeline.SettleContext, so a balance
 // interrupted at the write still settles (#1791 review).
 func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client,
-	bucket, prefix, uploadID string, newKeys []string, werr error, refused bool) error {
+	bucket, prefix, uploadID string, newKeys []string, werr error, refused bool) (changed *manifest.Manifest, err error) {
 	sctx, cancel := pipeline.SettleContext(ctx)
 	defer cancel()
 	stored, rerr := manifest.DownloadFromS3WithDecryption(sctx, s3Client, kmsClient, bucket, prefix, uploadID)
 	if rerr != nil && !manifest.IsNotFound(rerr) {
-		return keptNewChunks(werr, bucket, newKeys, fmt.Sprintf("reading it back failed (%v), so it may be stored and "+
-			"name them", rerr))
+		return nil, keptNewChunks(werr, bucket, newKeys, fmt.Sprintf("reading it back failed (%v), so it may be "+
+			"stored and name them", rerr))
 	}
 	unnamed := newKeys
 	if rerr == nil {
 		unnamed = keysNotNamedBy(newKeys, []*manifest.Manifest{stored}, nil, prefix)
 	}
-	if len(unnamed) == 0 && len(newKeys) > 0 {
-		return nil
+	if len(unnamed) < len(newKeys) {
+		if len(unnamed) > 0 {
+			return stored, nil
+		}
+		return nil, nil
 	}
 	if !refused {
-		return keptNewChunks(werr, bucket, newKeys, "S3 may have got the write without answering, and such a write "+
-			"can still be stored after the manifest as read back, which doesn't name them")
+		return nil, keptNewChunks(werr, bucket, newKeys, "S3 may have got the write without answering, and such a "+
+			"write can still be stored after the manifest as read back, which doesn't name them")
 	}
 	cause := fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr)
 	if errors.Is(werr, manifest.ErrManifestChanged) {
@@ -559,7 +593,7 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 			"this rebalance isn't stored: the manifest is as that one left it, and no vacated chunk was deleted. "+
 			"Run balance again to rebalance the upload as it is now: %w", uploadID, werr)
 	}
-	return pipeline.RemoveNewChunks(ctx, s3Client, bucket, unnamed, cause)
+	return nil, pipeline.RemoveNewChunks(ctx, s3Client, bucket, unnamed, cause)
 }
 
 // keptNewChunks is the error of a balance whose manifest write failed and

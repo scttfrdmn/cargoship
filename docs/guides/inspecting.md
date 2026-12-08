@@ -202,7 +202,12 @@ that names what that version stored, and the error says whether every object
 it names is still stored. When the check fails (S3 refuses it, or the
 compacted manifest can't be read back), the compaction and its
 `.pre-compact.bak` are both kept, and the error names the backup to store as
-the version's manifest again if a version was rewritten meanwhile. Each way
+the version's manifest again if a version was rewritten meanwhile. It says to
+check first that the manifest there is still the compaction, whose ETag it
+gives, with the `aws s3api head-object` command to read it: another command,
+such as a `balance` of the version, may have stored its manifest there since,
+and the backup would replace it. Before v0.52.0 it said to store the backup
+again without that check. Each way
 prune deletes nothing and exits `1`, saying to run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
@@ -241,8 +246,8 @@ that on its `.pre-compact.bak`, as the user metadata
 `cargoship-compaction: checked`. Until then, the prune that made the backup may
 still undo the compaction, which builds the version on the versions the backup
 builds on again. When the check fails, or the undo does, the backup may be the
-only manifest of the version as it was, and the error says to store it again.
-So a version whose backup doesn't record its check builds on those versions
+only manifest of the version as it was, and the error says to store it again,
+once the manifest at its key is still the compaction. So a version whose backup doesn't record its check builds on those versions
 too. Another prune keeps them, and prints a `⚠️ Keep: version …` line on stderr
 that names the backup and its LastModified, which is when its compaction began.
 It prunes whatever else it would, says `Nothing to prune` when nothing else is
@@ -283,6 +288,11 @@ nothing, exits `1`, and names the version and the objects. Without these
 checks, a second `prune` during a compaction removed the version the
 compaction's undo then built the kept version on, and with a `balance` during
 the compaction too, every file of the kept version was lost.
+It also lists the objects of each version it removes again, one LIST request
+per 1,000 objects there, and deletes the chunks a `balance` of that version
+stored there while prune ran, which only the manifest prune deletes names. It
+says how many, in an `Also deleting` line. Before v0.52.0 those chunks were
+left in place, billed, with nothing naming them.
 A kept range that starts at a full version compacts nothing, so it prunes
 whatever mode the older versions were stored in.
 
@@ -352,8 +362,12 @@ reusing the old ones.
 
 When the manifest's write fails, `balance` reads the manifest back first:
 
-- **It names the new chunks:** S3 stored the write and the response was lost,
-  so the balance completes.
+- **It names any of the new chunks:** S3 stored the write and the response
+  was lost, so the balance completes. When it names only some, another
+  command, such as another balance, has moved files out of the rest since,
+  and its manifest is the one kept. Before v0.52.0 that balance said its
+  manifest wasn't stored, and left the chunks it vacated, with nothing naming
+  them.
 - **It can't be read:** every new chunk is kept and named in the error.
 - **S3 refused the write:** it answered every attempt with a 4xx, or the write
   was refused before it was sent. Nothing was stored, so the new chunks the
