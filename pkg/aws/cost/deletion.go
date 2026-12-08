@@ -551,9 +551,6 @@ type BudgetOverrun struct {
 	// Crossed is Booked taking it over: the window had accrued no more than
 	// the limit without it.
 	Crossed bool
-	// Since is the date of the project's first record, "" for the global
-	// budget or a project with none (BudgetStatus.PeriodStart).
-	Since string
 }
 
 // Booking is an amount just booked in the accrual ledger for a project, at
@@ -572,7 +569,7 @@ type Booking struct {
 // ended, or hasn't started, holds none of it, and isn't judged (#1941 review
 // r3). A budget without a cost limit, or booked nothing in its window, isn't
 // judged. It refuses nothing: a caller warns of them (#1941 review, Q1), and
-// enforcement is #1475's.
+// the budget gate refuses the uploads after (#1475).
 func (m *Manager) BudgetOverruns(bookings []Booking) []BudgetOverrun {
 	projects := map[string]bool{}
 	for _, b := range bookings {
@@ -634,6 +631,6 @@ func overrunOf(project string, st *BudgetStatus, booked pricelist.Amount) (Budge
 	}
 	return BudgetOverrun{
 		Project: project, Limit: st.MaxBudget, Booked: booked, Accrued: *st.WindowAccrued,
-		Crossed: st.WindowAccrued.NetCost-booked.NetCost <= st.MaxBudget, Since: st.PeriodStart,
+		Crossed: st.WindowAccrued.NetCost-booked.NetCost <= st.MaxBudget,
 	}, true
 }

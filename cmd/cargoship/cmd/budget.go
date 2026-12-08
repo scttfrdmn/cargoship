@@ -24,7 +24,8 @@ This enables granular cost control where operations can be blocked if they would
 EITHER cost budgets OR volume quotas.
 
 Features:
-- Set cost budgets per project (e.g., $1000), cumulative and never reset
+- Set cost budgets per project (e.g., $1000), over a window: a calendar
+  month, quarter or year, a fixed span of days, or the budget's lifetime
 - Set volume quotas per project (e.g., 500GB), cumulative and never reset
 - Separate alert thresholds for cost vs volume
 - Hierarchical enforcement (project limits, then global limits)
@@ -100,13 +101,16 @@ func newBudgetStatusCmd(store *string) *cobra.Command {
 		Short: "Show budget status for a project",
 		Long: `Display detailed budget status for a specific project.
 
-Budgets are cumulative: spending and volume count everything recorded for the
-project since its first upload, and they never reset.
+The cost budget is enforced on its window (see budget set --period): an upload
+is refused when the window's projected total would be over the budget with it.
+That total is what accrued in the window, the data stored now kept to the
+window's end, and the upload. The Window line is the window and what accrued
+in it so far. A budget set before windows has none, which is lifetime:
+everything accrued since the first record, and a month ahead.
 
-The Window line is the budget's window (see budget set --period) and what
-accrued in it so far. Windows aren't enforced yet: the limits are checked on
-the cumulative figures, as before. A budget set before windows has none, which
-is lifetime: everything recorded since the first record.
+The volume quota is cumulative: volume counts everything recorded for the
+project since its first upload, and never resets. So do the spending figures
+below the Window line, which are what each upload recorded.
 
 Shows:
 - Maximum cost budget and current spending
@@ -181,8 +185,10 @@ Budget windows (--period), in UTC:
 - lifetime: everything recorded, open-ended. A budget set before windows has
   no window, which is lifetime, and keeps it until you pass --period
 Without --period an existing budget keeps its window. The command prints the
-window it applied. Windows aren't enforced yet: the limits are checked on the
-spend recorded since the first record, as before, and the command says so.
+window it applied. The cost budget is enforced on it: an upload is refused
+when the window's projected total (what accrued in it, the data stored now
+kept to its end, and the upload) would be over the budget. The volume quota
+is cumulative.
 
 Examples:
   # Set cost budget only
@@ -362,13 +368,14 @@ func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bo
 	}
 	fmt.Printf("Budget Status for Project: %s%s\n\n", projectID, dvcNote)
 
-	// #1247: the totals are cumulative, as the gate enforces them.
+	// #1247: the recorded totals are cumulative, as the volume quota is
+	// enforced on them; the cost budget is enforced on its window (#1475).
 	if status.PeriodStart != "" {
-		fmt.Printf("History: since %s (%d days). Budgets are cumulative and never reset.\n", status.PeriodStart, status.DaysElapsed)
+		fmt.Printf("History: since %s (%d days). The volume quota and the figures below are cumulative; the cost budget is enforced on its window.\n", status.PeriodStart, status.DaysElapsed)
 	} else {
-		fmt.Println("History: nothing recorded yet. Budgets are cumulative and never reset.")
+		fmt.Println("History: nothing recorded yet. The volume quota and the figures below are cumulative; the cost budget is enforced on its window.")
 	}
-	// #1474: the window, and what accrued in it, not enforced yet.
+	// #1474: the window, and what accrued in it.
 	if status.Window != nil {
 		fmt.Println(windowStatusLine(status, projectMonthHint(projectID)))
 	}
@@ -559,7 +566,7 @@ func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) e
 	}
 
 	fmt.Printf("📊 Global (org/team-wide) Budget Status\n\n")
-	// #1474: the window, and what accrued in it, not enforced yet.
+	// #1474: the window, and what accrued in it.
 	if status.Window != nil {
 		fmt.Println(windowStatusLine(status, globalMonthHint))
 		fmt.Println()
@@ -669,11 +676,7 @@ func runBudgetList(ctx context.Context, store string, jsonOutput bool) error {
 		}
 		// #1474: the window, on every budget's lines (delta 3).
 		if status, err := manager.GetProjectBudgetStatus(budget.ProjectID); err == nil && status.Window != nil {
-			line := windowDescription(status.Window, projectMonthHint(budget.ProjectID))
-			if !cost.WindowsEnforced {
-				line += " (not enforced yet)"
-			}
-			fmt.Printf("  Window:         %s\n", line)
+			fmt.Printf("  Window:         %s\n", windowDescription(status.Window, projectMonthHint(budget.ProjectID)))
 		}
 		fmt.Println()
 	}

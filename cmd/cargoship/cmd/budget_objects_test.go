@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -56,7 +58,16 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 	err := enforceBudgetCaps(ctx, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB, objects: gateObjects(ctx, cfg, root, n)})
 	var over *cost.BudgetExceededError
 	require.True(t, errors.As(err, &over), "1,000 direct objects of 10 KB are over a $0.005 budget, got %v", err)
-	assert.InDelta(t, want, over.AdditionalCost, 1e-9, "1,000 x 128 KB plus 1,000 PUTs")
+	// The window's projection keeps the upload to the window's end (#1475),
+	// so its storage depends on the date; its requests and its storage as 1,000
+	// objects against 1 don't.
+	p := over.Projection
+	require.NotNil(t, p)
+	assert.InDelta(t, float64(n)/1000*pricingfallback.PutRequestPrice(ia), p.NewOneTime.NetCost, 1e-12, "1,000 PUTs")
+	one := projectedLoads(t, mgr, ia, *p, "p", budgetLoad{sizeGB: sizeGB})
+	billed := pricingfallback.BilledStorageGB(ia, n, sizeGB, smallObjectBytes/1024)
+	assert.InDelta(t, billed.ClassGB/sizeGB, p.New.NetCost/one.New.NetCost, 1e-9, "1,000 x 128 KB against one 10 MB object")
+	assert.Greater(t, want, one.New.Plus(one.NewOneTime).NetCost)
 	assert.NoError(t, enforceBudgetCaps(ctx, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB}),
 		"as one 10 MB object the same bytes are under it")
 
@@ -64,12 +75,13 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 	// away the small one's per-object minimums.
 	require.NoError(t, mgr.SetProjectBudget("p", 1e6, 0, 0.8, 0.8))
 	require.NoError(t, mgr.SetProjectBudget("q", 0.0001, 0, 0.8, 0.8))
-	big, err := mgr.EstimateOperationCost(ctx, "upload", 1, 0, ia, "us-east-1")
-	require.NoError(t, err)
 	err = enforceBudgetCaps(ctx, mgr, "q", ia, "us-east-1",
 		budgetLoad{sizeGB: sizeGB, objects: n}, budgetLoad{sizeGB: 1})
 	require.True(t, errors.As(err, &over), "got %v", err)
-	assert.InDelta(t, want+big.TotalCost, over.AdditionalCost, 1e-9)
+	both := projectedLoads(t, mgr, ia, *over.Projection, "q", budgetLoad{sizeGB: sizeGB, objects: n}, budgetLoad{sizeGB: 1})
+	assert.InDelta(t, both.New.Plus(both.NewOneTime).NetCost, over.AdditionalCost, 1e-12)
+	small := projectedLoads(t, mgr, ia, *over.Projection, "q", budgetLoad{sizeGB: sizeGB, objects: n})
+	assert.InDelta(t, p.New.NetCost, small.New.NetCost, 1e-6*p.New.NetCost, "the small upload's minimums count in full beside the large one")
 
 	// The recorder prices what the upload stored.
 	recordUploadCost(ctx, &cobra.Command{}, "rec", string(ia), "us-east-1", "s3://bkt/rec",
@@ -77,4 +89,21 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 	recorded, err := loadCostManager(ctx)
 	require.NoError(t, err)
 	assert.InDelta(t, want, recorded.GetReporter().GetProjectCosts("rec"), 1e-9)
+}
+
+// projectedLoads is what p's window projects at p.At for project with loads
+// in class, each priced on its own as the gate prices it (NewUploadOf).
+func projectedLoads(t *testing.T, mgr *cost.Manager, class cargoconfig.StorageClass, p cost.Projection, project string, loads ...budgetLoad) cost.Projection {
+	t.Helper()
+	var uploads []cost.NewUpload
+	for _, l := range loads {
+		est, err := mgr.EstimateOperationCost(context.Background(), "upload", l.sizeGB, l.objects, class, "us-east-1")
+		require.NoError(t, err)
+		u, err := cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+		require.NoError(t, err)
+		uploads = append(uploads, u)
+	}
+	got, err := mgr.AccrualLedger().ProjectWindow(p.Window, project, false, p.At, uploads...)
+	require.NoError(t, err)
+	return got
 }

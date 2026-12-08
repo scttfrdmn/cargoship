@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -84,15 +85,18 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 //
 // It is a no-op when mgr is nil or no cap is configured for projectID (the check
 // functions fall through to the global cap, then to "allow"). The volume quota is
-// enforced exactly; the $ budget is best-effort — if the cost estimate fails (e.g. a
-// pricing lookup is unavailable) it fails OPEN rather than blocking a backup, since
-// volume is the exact gate. With cost_control.require_live_pricing set and a cost
-// budget to enforce, it fails closed instead, and refuses an estimate priced
-// from the fallback table (#1391).
+// enforced exactly, on the records. A cost budget is enforced on its window's projected
+// total (#1475, cost.Manager.CheckWindowBudgets): what the window accrued, the data
+// stored now kept to the window's end, and the upload, priced on its raw bytes (#1970).
+// If the upload's cost estimate fails (e.g. a pricing lookup is unavailable) the upload
+// isn't priced, rather than blocking a backup, but the window is still checked without
+// it, and an accrual ledger the budget can't be enforced on still refuses. With
+// cost_control.require_live_pricing set and a cost budget to enforce, it fails closed
+// instead, and refuses an estimate priced from the fallback table (#1391).
 //
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
-// minimums.
+// minimums, and at the class it can land in whose cost in the window is the most.
 //
 // It re-reads the budget store first (#1441): ghostship run builds its manager
 // once and gates every cycle with it, so without the reload a budget set after
@@ -114,23 +118,39 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
 		return err
 	}
-	var estimated float64
+	priced := make([][]cost.NewUpload, 0, len(loads))
 	for _, l := range loads {
-		// #1443: at the dearest class the load's objects can land in.
-		var worst float64
+		// #1443: in each class the load's objects can land in; the gate
+		// prices it at the dearest in the window.
+		var alts []cost.NewUpload
 		for _, class := range l.storageClasses(sc) {
 			est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, class, region)
 			if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
 				return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
 			}
 			if err != nil || est == nil {
-				return nil // fail open: see above
+				return checkWindowBudgets(mgr, projectID) // the upload unpriced: see above
 			}
-			worst = max(worst, est.TotalCost)
+			u, err := cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+			if err != nil {
+				return checkWindowBudgets(mgr, projectID)
+			}
+			alts = append(alts, u)
 		}
-		estimated += worst
+		priced = append(priced, alts)
 	}
-	return mgr.CheckProjectBudget(projectID, estimated)
+	return checkWindowBudgets(mgr, projectID, priced...)
+}
+
+// checkWindowBudgets is the cost budgets' gate on loads (CheckWindowBudgets).
+// A cost budget the accrual ledger can't be used for refuses, naming the way
+// through and what it skips.
+func checkWindowBudgets(mgr *cost.Manager, projectID string, loads ...[]cost.NewUpload) error {
+	err := mgr.CheckWindowBudgets(projectID, loads...)
+	if ue := (*cost.BudgetUnenforceableError)(nil); errors.As(err, &ue) {
+		return fmt.Errorf("refusing: %w (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)", err)
+	}
+	return err
 }
 
 // budgetLoad is one upload the pre-write gate prices: its size, and the data

@@ -291,19 +291,23 @@ says so (`objects_assumed` in `--json`).
 
 ## What spend means
 
-The cost a budget counts is the estimate made when an upload, sync or fleet
-cycle completes: **one month's storage** of what it stored, plus its requests,
-recorded once. It is priced on the size **before compression**, and in the
+The spend CargoShip records is the estimate made when an upload, sync or
+fleet cycle completes: **one month's storage** of what it stored, plus its
+requests, recorded once. It is priced on the size **before compression**, and in the
 storage class the upload asked for. With `--auto-tier`, which class each chunk
 lands in isn't known until it is uploaded, so the budget gate prices the upload
-at the dearest class the tiers can reach under `--tier-max`. The cost recorded
+in the class the tiers can reach under `--tier-max` that costs the most in the
+budget's window. The cost recorded
 afterwards is priced in the classes the objects were stored in: one record for
 each class, at that class's rate, for the bytes and objects stored in it. Before
 v0.51.0 the whole upload was recorded as STANDARD
 ([#1497](https://github.com/scttfrdmn/cargoship/issues/1497)), so for cold data
-it was high. Later months of storage aren't added
-([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)), so a budget caps
+it was high. Later months of storage aren't added to the records, so the recorded spend is
 roughly the first month's cost of the data you upload, not its ongoing bill.
+Since v0.52.0 a cost budget isn't enforced on it: the accrual ledger books every
+month of storage, and the budget gate projects the budget's window from it
+([The budget gate](/guides/cost/budgets#the-budget-gate),
+[#1444](https://github.com/scttfrdmn/cargoship/issues/1444)).
 
 Changing your contract pricing doesn't reprice records already written, and
 deleting an upload doesn't lower its recorded spend.

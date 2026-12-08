@@ -405,11 +405,31 @@ func TestMonthAfter(t *testing.T) {
 			got := monthAfter(tt.at)
 			assert.Equal(t, time.UTC, got.Location())
 			m := storageMonths(tt.at, got)
-			assert.GreaterOrEqual(t, m, 1.0, "never short of a month")
-			assert.Less(t, m-1, 1e-12, "a month: %s to %s is %v", tt.at.UTC(), got, m)
+			// A month to within float rounding: storageMonths can come out a
+			// part in 10^16 short of it (#1925 review N1).
+			assert.InDelta(t, 1.0, m, 1e-12, "a month: %s to %s is %v", tt.at.UTC(), got, m)
 			if !tt.want.IsZero() {
 				assert.True(t, got.Equal(tt.want), "%s, want %s", got, tt.want)
 			}
 		})
 	}
+}
+
+// TestProjectWindow_InUTC: a projection is at the time it was asked for, in
+// UTC, and a time outside the window is named in UTC, whatever zone it was
+// given in (#1925 review N2).
+func TestProjectWindow_InUTC(t *testing.T) {
+	pst := time.FixedZone("PST", -8*3600)
+	l := AccrualLedger{Entries: []AccrualEntry{testEntry("old", "p1", config.StorageClassStandard, gib, 10, day(2027, 1, 1))}}
+	u := gatedUpload(config.StorageClassStandard, gib, 10)
+
+	p, err := l.ProjectWindow(january, "p1", false, projectedAt.In(pst), u)
+	require.NoError(t, err)
+	assert.Equal(t, time.UTC, p.At.Location())
+	assert.True(t, p.At.Equal(projectedAt), "%s", p.At)
+
+	// 31 January at 20:00 PST is 1 February at 04:00 UTC, after January.
+	_, err = l.ProjectWindow(january, "p1", false, time.Date(2027, 1, 31, 20, 0, 0, 0, pst), u)
+	require.ErrorIs(t, err, ErrOutsideWindow)
+	assert.Contains(t, err.Error(), "2027-02-01T04:00:00Z is outside the budget window, 2027-01-01 to 2027-01-31 (monthly)")
 }

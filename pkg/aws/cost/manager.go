@@ -593,7 +593,11 @@ func (m *Manager) EstimateOperationCost(ctx context.Context, operation string, s
 	}
 }
 
-// CheckCostApproval checks if an operation requires cost approval
+// CheckCostApproval checks if an operation requires cost approval.
+//
+// It keeps the legacy budget check: the cost limits against the recorded
+// spend, cumulative, with no window. The CLI doesn't use it; its budget gate
+// is CheckWindowBudgets, on each budget's window (#1475).
 func (m *Manager) CheckCostApproval(ctx context.Context, operation string, estimatedCost float64) (bool, error) {
 	// Check if cost exceeds approval threshold
 	if estimatedCost > m.config.RequireApprovalOver {
@@ -631,6 +635,12 @@ func (m *Manager) RequestCostApproval(operation string, estimatedCost float64, j
 // EstimateArchivalCost takes it: the per-object charges (the minimum sizes,
 // the archive overhead, the requests and INTELLIGENT_TIERING's monitoring fee)
 // are priced on it (#1528).
+//
+// It keeps the legacy budget check (CheckProjectBudget): the cost limits
+// against the recorded spend, cumulative, with no window. The CLI doesn't use
+// it; its budget gate is CheckWindowBudgets, on each budget's window, and it
+// records an upload once it is stored (RecordCompletedUpload,
+// RecordCompletedUploadByClass) (#1475).
 func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	// #1441: enforce what the store holds now, not what it held at startup.
 	if err := m.Reload(); err != nil {

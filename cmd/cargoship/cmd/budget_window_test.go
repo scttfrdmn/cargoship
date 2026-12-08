@@ -19,8 +19,8 @@ import (
 )
 
 // Budget windows at the CLI (#1474): `budget set --period`, and the window
-// status, list and set print. Windows aren't enforced yet, and every line
-// that gives one says so.
+// status, list and set print. The budget gate enforces a cost budget on its
+// window (#1475), so no line says it isn't enforced.
 
 // windowStore is a local budget store of t's own, named by
 // CARGOSHIP_BUDGET_STORE, and its accrual ledger's sibling file.
@@ -145,9 +145,8 @@ func TestBudgetSet_PeriodRefusals(t *testing.T) {
 // TestBudgetSet_StoresTheProjectsWindow: a project's window is its budget's
 // budget_period (#1474). A new budget gets the calendar month (P2), each
 // --period is stored as the design has it, and the command prints the
-// window it applied, with the caveat that it isn't enforced yet.
+// window it applied, which the gate enforces (#1475): no caveat says it isn't.
 func TestBudgetSet_StoresTheProjectsWindow(t *testing.T) {
-	const caveat = "(not enforced yet: this budget caps recorded spend since the project's first record, as before)"
 	for _, tc := range []struct {
 		name   string
 		args   []string
@@ -179,7 +178,8 @@ func TestBudgetSet_StoresTheProjectsWindow(t *testing.T) {
 			} else {
 				assert.Contains(t, out, tc.prints)
 			}
-			assert.Contains(t, out, caveat)
+			assert.NotContains(t, out, "not enforced")
+			assert.NotContains(t, out, "as before")
 			assert.NoFileExists(t, sibling, "a project's window is in its budget, not the accrual ledger")
 		})
 	}
@@ -258,7 +258,7 @@ func TestBudgetSet_StoresTheGlobalWindow(t *testing.T) {
 		out := runBudgetSetCmd(t, "set", "--global", "--cost", "100")
 		assertPeriod(t, withMax(monthlyJSON, 0), storedGlobalPeriod(t, sibling), "a new global budget's window replaces the one no budget had")
 		assertThisMonth(t, out, "Window:           $100.00 per calendar month (UTC); this month: ", before)
-		assert.Contains(t, out, "(not enforced yet: this budget caps all recorded spend, as before)")
+		assert.NotContains(t, out, "not enforced")
 		data, err := os.ReadFile(store) //nolint:gosec // test-owned temp path
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), "period", "global.json's budget holds no window")
@@ -304,11 +304,11 @@ func TestBudget_APreWindowStoreIsLifetime(t *testing.T) {
 
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(runBudgetSetCmd(t, "status", "p1", "--json")), &st))
-	assert.Equal(t, "cumulative", st["period_type"], "what is enforced is unchanged")
-	assert.InDelta(t, 2.3, st["current_spend"], 1e-9, "what is enforced is unchanged")
+	assert.Equal(t, "cumulative", st["period_type"], "the cumulative figures are unchanged")
+	assert.InDelta(t, 2.3, st["current_spend"], 1e-9, "the cumulative figures are unchanged")
 	w, ok := st["window"].(map[string]any)
 	require.True(t, ok, "status --json has the window: %v", st)
-	assert.Equal(t, map[string]any{"type": "lifetime", "start": "2026-03-04", "end_inclusive": false, "timezone": "UTC", "enforced": false}, w)
+	assert.Equal(t, map[string]any{"type": "lifetime", "start": "2026-03-04", "end_inclusive": false, "timezone": "UTC", "enforced": true}, w)
 	accrued, ok := st["window_accrued"].(map[string]any)
 	require.True(t, ok, "status --json has what accrued in the window: %v", st)
 	assert.Positive(t, accrued["net_cost"], "100 GB stored since March")
@@ -318,12 +318,13 @@ func TestBudget_APreWindowStoreIsLifetime(t *testing.T) {
 	text := runBudgetSetCmd(t, "status", "p1")
 	t.Log(text)
 	assert.Contains(t, text, "Window: "+lifetime+": $")
-	assert.Contains(t, text, " accrued so far (not enforced yet: this budget caps recorded spend since 2026-03-04, as before)")
-	assert.Contains(t, runBudgetSetCmd(t, "list"), "Window:         "+lifetime+" (not enforced yet)")
+	assert.Contains(t, text, " accrued so far\n")
+	assert.NotContains(t, text, "not enforced")
+	assert.Contains(t, runBudgetSetCmd(t, "list"), "Window:         "+lifetime+"\n")
 
 	var g map[string]any
 	require.NoError(t, json.Unmarshal([]byte(runBudgetSetCmd(t, "status", "--global", "--json")), &g))
-	assert.Equal(t, map[string]any{"type": "lifetime", "start": "2026-03-04", "end_inclusive": false, "timezone": "UTC", "enforced": false}, g["window"])
+	assert.Equal(t, map[string]any{"type": "lifetime", "start": "2026-03-04", "end_inclusive": false, "timezone": "UTC", "enforced": true}, g["window"])
 	assert.Contains(t, runBudgetSetCmd(t, "status", "--global"),
 		"Window: lifetime, since 2026-03-04 (UTC); `budget set --global --period monthly` to cap a month: $")
 
@@ -339,8 +340,8 @@ func TestBudget_APreWindowStoreIsLifetime(t *testing.T) {
 }
 
 // TestBudgetStatus_ShowsTheWindow: a monthly budget's status gives the
-// month, what accrued in it, and that it isn't enforced; its JSON has the
-// window, with enforced false, beside the figures that are.
+// month and what accrued in it; its JSON has the window, with enforced true
+// (#1475), beside the cumulative figures.
 func TestBudgetStatus_ShowsTheWindow(t *testing.T) {
 	windowStore(t)
 	before := time.Now()
@@ -354,12 +355,12 @@ func TestBudgetStatus_ShowsTheWindow(t *testing.T) {
 	if thisMonth(before) != thisMonth(time.Now()) && w["start"] != month[0] {
 		month = strings.Split(thisMonth(before), " to ")
 	}
-	assert.Equal(t, map[string]any{"type": "monthly", "start": month[0], "end": month[1], "end_inclusive": true, "timezone": "UTC", "enforced": false}, w)
+	assert.Equal(t, map[string]any{"type": "monthly", "start": month[0], "end": month[1], "end_inclusive": true, "timezone": "UTC", "enforced": true}, w)
 	assert.Equal(t, map[string]any{"list_cost": 0.0, "net_cost": 0.0, "savings": 0.0}, st["window_accrued"])
 
 	text := runBudgetSetCmd(t, "status", "p2")
-	assert.Contains(t, text, "Window: calendar month, "+month[0]+" to "+month[1]+" (UTC): $0.00 accrued so far (not enforced yet: this budget caps recorded spend since the project's first record, as before)")
-	assert.Contains(t, runBudgetSetCmd(t, "list"), "Window:         calendar month, "+month[0]+" to "+month[1]+" (UTC) (not enforced yet)")
+	assert.Contains(t, text, "Window: calendar month, "+month[0]+" to "+month[1]+" (UTC): $0.00 accrued so far\n")
+	assert.Contains(t, runBudgetSetCmd(t, "list"), "Window:         calendar month, "+month[0]+" to "+month[1]+" (UTC)\n")
 }
 
 // TestBudgetSet_GlobalWindowOnALedgerItCantUse is #1474's delta 5 when the

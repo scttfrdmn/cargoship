@@ -75,8 +75,11 @@ func TestEnforceBudgetCaps_OnNet(t *testing.T) {
 			unparseableConfigHome(t, tt.cfg)
 			mgr, err := loadCostManager(ctx)
 			require.NoError(t, err)
-			// 1 TB of STANDARD is $23.60 at list, $21.24 net of 10%.
+			// 1 TB of STANDARD is $23.60 a month at list, $21.24 net of
+			// 10%: what a lifetime window charges a new upload (#1475).
 			require.NoError(t, mgr.SetProjectBudget("p", 22.5, 0, 0.8, 0.75))
+			_, err = mgr.UpdateProjectBudget("p", cost.BudgetLimitsUpdate{Window: &cost.WindowSpec{Type: cost.WindowLifetime}})
+			require.NoError(t, err)
 			err = enforceBudgetCaps(ctx, mgr, "p", cargoconfig.StorageClassStandard, "us-east-1", budgetLoad{sizeGB: 1024})
 			var exceeded *cost.BudgetExceededError
 			assert.Equal(t, tt.refused, errors.As(err, &exceeded), "%v", err)

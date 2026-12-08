@@ -1,0 +1,292 @@
+package cost
+
+// The budget gate (#1475, #1444 §3.2): an upload is refused when the
+// projected total of a cost budget's window would be over the budget with
+// it (ProjectWindow), for the project's budget, in its window
+// (budget_period), and for the global budget, in the accrual ledger's
+// global window, over every project. Budgets are enforced on net.
+//
+// A cost budget is enforced on the accrual ledger, so a ledger this build
+// can't use refuses while one applies (the fail-closed contract of #1768):
+// one the store denied, one a newer cargoship wrote, one that can't be
+// parsed, and one read from the local mirror, which may be stale. With no
+// cost limit nothing is enforced on it, and the volume quota is the
+// records', as before (#1702, P6).
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+)
+
+// NewUploadOf is the upload a projection gates, priced in class as est,
+// EstimateOperationCost's estimate of it there, prices it: what the entry
+// its record makes accrues at (recordedEntry), so what the gate projects
+// for it is what the ledger then accrues. bytes is the size its storage is
+// priced on (NewUpload.Bytes): the raw bytes, since what S3 will store isn't
+// known before the upload. Raw errs high for data that compresses, and low
+// for many tiny files stored in archives, by their tar headers and padding
+// (#1970). It refuses what ProjectWindow would.
+func NewUploadOf(class config.StorageClass, bytes int64, est *CostEstimate) (NewUpload, error) {
+	if est == nil {
+		return NewUpload{}, errors.New("no estimate to price the upload from")
+	}
+	u := NewUpload{Class: class, Bytes: bytes, Objects: est.knownObjects(), Rate: est.accrualRate(class), OneTime: est.RequestCostListNet}
+	at := est.EstimatedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if _, err := u.entry(at.UTC()); err != nil {
+		return NewUpload{}, fmt.Errorf("price the upload in %s: %w", class, err)
+	}
+	return u, nil
+}
+
+// CheckWindowBudgets is the budget gate (#1475): it refuses loads, the
+// uploads an operation makes, for projectID, when the projected total of
+// the project's cost budget's window, or of the global budget's, would be
+// over the budget with them, as a *BudgetExceededError. Each load is the
+// upload in each class it can land in (#1443), and is priced at the one
+// whose cost in the window is the most. With no load, it refuses when the
+// window's total is over the budget without one.
+//
+// It refuses, too, with a *BudgetWindowEndedError when a fixed window has
+// ended, so no window counts the uploads; and with a
+// *BudgetUnenforceableError when a cost budget applies and the accrual
+// ledger can't be used. A fixed window that hasn't started is projected
+// from its start, erring high: an upload's requests are counted in it.
+//
+// It checks the cost budgets set in the budget store: a library's
+// BudgetPeriods and MaxMonthlyBudget are checked by CheckProjectBudget,
+// which the CLI doesn't use. The store is the one this Manager last read:
+// Reload re-reads it.
+func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) error {
+	pb, hasProject := m.config.ProjectBudgets[projectID]
+	project := projectID != "" && hasProject && pb.MaxBudget > 0
+	gb := m.config.GlobalBudget
+	global := gb != nil && gb.MaxBudget > 0
+	if !project && !global {
+		return nil
+	}
+	b := m.accrualBook()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.unusableLocked(); err != nil {
+		return &BudgetUnenforceableError{Err: err}
+	}
+	now := b.storeNowLocked()
+	if project {
+		w, unsupported := WindowOf(pb.BudgetPeriod, now)
+		g := windowGate{project: projectID, window: w, unsupported: unsupported, budget: pb.MaxBudget, currency: m.config.Pricing.Currency}
+		if err := g.check(b.view, now, loads); err != nil {
+			return err
+		}
+	}
+	if global {
+		w, unsupported := WindowOf(b.view.GlobalPeriod, now)
+		g := windowGate{global: true, window: w, unsupported: unsupported, budget: gb.MaxBudget, currency: m.config.Pricing.Currency}
+		return g.check(b.view, now, loads)
+	}
+	return nil
+}
+
+// windowGate is one cost budget the gate checks: project's, or the global
+// one, in its window at the time of the check.
+type windowGate struct {
+	project     string
+	global      bool
+	window      Window
+	unsupported string
+	budget      float64
+	currency    string
+}
+
+// check refuses loads, as CheckWindowBudgets does, against g in l at now.
+func (g windowGate) check(l AccrualLedger, now time.Time, loads [][]NewUpload) error {
+	w := g.window
+	if !w.End.IsZero() && !now.Before(w.End) {
+		return &BudgetWindowEndedError{ProjectID: g.project, Window: w}
+	}
+	at := now
+	if !w.Start.IsZero() && at.Before(w.Start) {
+		at = w.Start // (d): projected from its start
+	}
+	end, err := projectionEnd(w, at)
+	if err != nil {
+		return fmt.Errorf("budget gate: %w", err)
+	}
+	uploads := make([]NewUpload, 0, len(loads))
+	for _, alts := range loads {
+		var dearest *NewUpload
+		var most float64
+		for i, u := range alts {
+			n, err := u.projected(w, at, end)
+			if err != nil {
+				return fmt.Errorf("budget gate: the upload: %w", err)
+			}
+			if c := n.cost.Total().NetCost; dearest == nil || c > most {
+				dearest, most = &alts[i], c
+			}
+		}
+		if dearest != nil {
+			uploads = append(uploads, *dearest)
+		}
+	}
+	p, err := l.ProjectWindow(w, g.project, g.global, at, uploads...)
+	if err != nil {
+		return fmt.Errorf("budget gate: %w", err)
+	}
+	total := p.Total()
+	if total.NetCost <= g.budget {
+		return nil
+	}
+	e := &BudgetExceededError{
+		ProjectID: g.project, BudgetType: "project", MaxBudget: g.budget,
+		CurrentSpend: p.WithoutUpload().NetCost, AdditionalCost: p.New.Plus(p.NewOneTime).NetCost,
+		ProjectedSpend: total.NetCost, Overage: total.NetCost - g.budget, Currency: g.currency,
+		Projection: &p, Unsupported: g.unsupported,
+	}
+	if g.global {
+		e.BudgetType = "global"
+	}
+	if w.Type == WindowLifetime {
+		e.Since = l.firstDay(g.project, g.global)
+	}
+	return e
+}
+
+// BudgetWindowEndedError is the gate's refusal of an upload after its
+// budget's fixed window has ended (#1474's delta 7): no window counts what
+// it costs. A new window, or a lifetime one, lets it through.
+type BudgetWindowEndedError struct {
+	// ProjectID is the project whose budget it is; "" for the global budget.
+	ProjectID string
+	// Window is the window that ended.
+	Window Window
+}
+
+// Error names the window, when it ended, and both ways on.
+func (e *BudgetWindowEndedError) Error() string {
+	kind, subject, set := "project budget", fmt.Sprintf("project %q's", e.ProjectID), "cargoship budget set "+e.ProjectID
+	if e.ProjectID == "" {
+		kind, subject, set = "global budget", "the global", "cargoship budget set --global"
+	}
+	return fmt.Sprintf("%s: %s %s ended on %s, so no window counts this upload's cost, and it is refused: "+
+		"set a new window with '%s --period monthly' (or quarterly, yearly, or fixed with --start and --end), "+
+		"or count everything recorded with '%s --period lifetime'",
+		kind, subject, windowName(e.Window), e.Window.Last().Format(time.DateOnly), set, set)
+}
+
+// BudgetUnenforceableError is the gate's refusal when a cost budget applies
+// but the accrual ledger it is enforced on can't be used (#1768's contract
+// for #1475): the store denied it, a newer cargoship wrote it, it can't be
+// parsed, or only the local mirror, which may be stale, could be read.
+type BudgetUnenforceableError struct {
+	// Err is why: the ledger's read or save error.
+	Err error
+}
+
+// Error names the cause and what would let the budget be enforced.
+func (e *BudgetUnenforceableError) Error() string {
+	var lead, advice string
+	switch {
+	case errors.Is(e.Err, errAccrualAccessDenied):
+		// The cause names the key, the action and the policy needed.
+	case errors.Is(e.Err, errAccrualNewerFormat):
+		advice = "; upgrade cargoship to read it"
+	case errors.Is(e.Err, ErrBudgetStoreCorrupt):
+		lead = "the accrual ledger is corrupt: "
+	case errors.Is(e.Err, errAccrualFromMirror):
+		advice = "; a budget isn't enforced on a copy that may be stale, so retry once the store can be reached"
+	default:
+		lead = "the accrual ledger can't be used: "
+	}
+	return "the cost budget can't be enforced: " + lead + e.Err.Error() + advice
+}
+
+// Unwrap is why.
+func (e *BudgetUnenforceableError) Unwrap() error { return e.Err }
+
+// windowName names w as a refusal does: "fixed window, 2026-07-01 to
+// 2027-06-30 (UTC)", or, for a lifetime window, "budget has no window
+// (lifetime)".
+func windowName(w Window) string {
+	if w.End.IsZero() {
+		return "budget has no window (lifetime)"
+	}
+	return fmt.Sprintf("%s window, %s to %s (UTC)", w.Type, w.Start.Format(time.DateOnly), w.Last().Format(time.DateOnly))
+}
+
+// projectionText is a refusal on p, e's projection: the window, the total
+// against the budget, and each term, in net, with list prices beside them
+// when a contract saved anything.
+func (e *BudgetExceededError) projectionText() string {
+	p := e.Projection
+	total := p.Total()
+	withList := total.Savings != 0
+	money := func(a pricelist.Amount) string {
+		s := smallAmount(a.NetCost) + " " + e.Currency
+		if withList {
+			s += " net (" + smallAmount(a.ListCost) + " list)"
+		}
+		return s
+	}
+	usd := func(v float64) string { return smallAmount(v) + " " + e.Currency }
+
+	kind, subject, set := "project budget exceeded", fmt.Sprintf("project %q's", e.ProjectID), "cargoship budget set "+e.ProjectID
+	if e.ProjectID == "" {
+		kind, subject, set = "global budget exceeded", "the global", "cargoship budget set --global"
+	}
+	var b strings.Builder
+	link := ","
+	if p.Window.End.IsZero() {
+		link = ", and"
+	}
+	fmt.Fprintf(&b, "%s: %s %s%s is projected at %s with this upload, %s over its budget of %s:\n",
+		kind, subject, windowName(p.Window), link, money(total), usd(e.Overage), usd(e.MaxBudget))
+
+	// to says where a term is projected to.
+	to := func(end time.Time, minimum bool) string {
+		switch {
+		case !p.Window.End.IsZero():
+			return "kept to the window's end (" + p.Window.Last().Format(time.DateOnly) + ")"
+		case minimum:
+			return "kept to " + end.Format("2006-01-02 15:04 UTC") + ", its minimum storage duration's end"
+		}
+		return "kept a month, to " + end.Format("2006-01-02 15:04 UTC")
+	}
+	fmt.Fprintf(&b, "  accrued so far: %s\n", money(p.Accrued))
+	fmt.Fprintf(&b, "  existing data, %s: %s, of which committed %s\n", to(p.End, false), money(p.Existing), money(p.ExistingCommitted))
+	fmt.Fprintf(&b, "  this upload, %s: %s, of which committed %s\n", to(p.NewEnd, p.NewEnd.After(p.End)), money(p.New), money(p.NewCommitted))
+	fmt.Fprintf(&b, "  this upload's requests: %s", money(p.NewOneTime))
+
+	if without := p.WithoutUpload(); without.NetCost > e.MaxBudget {
+		by := "by the window's end (" + p.Window.Last().Format(time.DateOnly) + ")"
+		if p.Window.End.IsZero() {
+			by = "by " + p.End.Format("2006-01-02 15:04 UTC")
+		}
+		raise := "raise the budget ('" + set + " --cost USD')"
+		remedy := "delete data past its minimum storage duration, or " + raise
+		switch p.Window.Type {
+		case WindowMonthly, WindowQuarterly, WindowYearly:
+			remedy = "delete data past its minimum storage duration, " + raise + ", or wait for the next window, from " + p.Window.End.Format(time.DateOnly)
+		}
+		fmt.Fprintf(&b, "\nexisting data alone reaches %s %s, so every upload is refused, however small: %s", money(without), by, remedy)
+	}
+	if e.Unsupported != "" {
+		fmt.Fprintf(&b, "\nits stored period isn't one this cargoship supports: %s", e.Unsupported)
+	}
+	if p.Window.End.IsZero() {
+		since := "its first record"
+		if !e.Since.IsZero() {
+			since = e.Since.Format(time.DateOnly)
+		}
+		fmt.Fprintf(&b, "\nwith no window, a budget counts all the storage accrued since %s, and a month ahead; before v0.52.0, only each upload's first month counted. "+
+			"'%s --period monthly' (or quarterly, yearly, or fixed with --start and --end) counts a window instead", since, set)
+	}
+	return b.String()
+}
