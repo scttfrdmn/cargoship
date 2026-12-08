@@ -27,9 +27,11 @@ func (f *existingFileFlags) add(cmd *cobra.Command) {
 		"When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, "+
 			"restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)")
 	cmd.Flags().StringArrayVar(&f.keepCopies, "keep-copy", nil,
-		"Of a file one version records under two spellings of its Windows source root with different bytes, as a v0.51.1 "+
-			"dataset prune could write it, restore the copy recorded as this path and leave the other out (repeatable, "+
-			"once for each such file; by default the restore is refused, naming each copy)")
+		"Of a file one version records under two spellings of its Windows source root, as a v0.51.1 dataset prune could "+
+			"write it, restore the copy recorded as this path and leave the others out. Without it, copies not recorded as "+
+			"the same bytes are refused, naming each copy; of copies of the same bytes, it chooses the copy read. Give the "+
+			"path as recorded or in slash form (c:/data/x.txt), which every shell passes as it is. Repeatable, once for "+
+			"each such file; one that names no such copy is a usage error")
 }
 
 // policy is the restore's existing-file policy (#915): refuse unless told.

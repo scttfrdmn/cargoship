@@ -141,19 +141,27 @@ chain whose root changed case
 ([#1972](https://github.com/scttfrdmn/cargoship/issues/1972)). Both copies
 restore to `x.txt`. If they hold the same bytes, the restore writes one and
 says on stderr which it left out. A newer version's copy wins over an older
-one's. If one version's copies differ, nothing it records says which is newer,
-so the restore is refused before anything is written, naming each copy with its
-size and modification time. Pass `--keep-copy` with the recorded path of the
-copy to restore, once for each file:
+one's. If one version's copies aren't recorded as the same bytes, nothing it
+records says which is newer, so the restore is refused before anything is
+written, naming each copy with its size and modification time. Pass
+`--keep-copy` with the recorded path of the copy to restore, once for each
+file. The slash form needs no quotes, and every shell passes it as it is:
 
 ```bash
 cargoship restore s3://my-bucket/archives/uploads/<id> ./restored --all \
-  --keep-copy 'c:\data\x.txt'
+  --keep-copy c:/data/x.txt
 ```
 
-A `--keep-copy` that names no such copy is refused too. A restore that waits on
-Glacier saves it with its job, and `restore jobs download --keep-copy` replaces
-it. `download` and `browse` take the flag as well.
+Of copies with the same bytes, `--keep-copy` chooses the copy that is read. A
+`--keep-copy` that names no such copy, or two copies of one file, is a usage
+error (exit 2). The copies are decided before anything is requested: a version
+in Glacier whose copies need a `--keep-copy` is refused before any retrieval is
+requested or a job saved, and `--dry-run` says whether the restore would refuse
+or which copies it would leave out. A restore that waits on Glacier saves
+`--keep-copy` with its job, and `restore jobs download --keep-copy` replaces it.
+`download` and `browse` take the flag as well. `list` and `verify` name each
+such file on stderr and say what a restore does with it, and `list --json`
+reports them as `root_spelling_copies`.
 
 ## Integrity: verified as it restores
 

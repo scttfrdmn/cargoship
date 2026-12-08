@@ -117,6 +117,10 @@ JSON output (--json):
 			}
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
 			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(uploadID)) // #1713
+			// #2017 review round 2: a file under two spellings of the root,
+			// and what a restore does with it, said before a restore refuses.
+			copies := manifest.CopiesUnderRootSpellings(m)
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, copies))
 
 			// Create query interface
 			query := manifest.NewManifestQuery(m)
@@ -132,6 +136,7 @@ JSON output (--json):
 					r.Incremental, r.VersionFiles, r.VersionBytes = true, es.own.TotalFiles, es.own.TotalBytes
 				}
 				r.MixedSourceRoots = es.mixedRoots.asJSON() // #1827
+				r.RootSpellingCopies = spelledCopiesAsJSON(copies)
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(r)
 			}
 
@@ -248,7 +253,11 @@ type listResult struct {
 	// MixedSourceRoots is how the dataset's files don't share one source root
 	// (#1713), as the warning on stderr says it (#1827); left out when they do.
 	MixedSourceRoots *mixedRootsJSON `json:"mixed_source_roots,omitempty"`
-	Files            []listFileJSON  `json:"files"`
+	// RootSpellingCopies is each file the dataset records under two or more
+	// spellings of its source root, and what a restore does with it, as the
+	// note on stderr says it (#2017 review round 2); left out when none is.
+	RootSpellingCopies []spelledCopiesJSON `json:"root_spelling_copies,omitempty"`
+	Files              []listFileJSON      `json:"files"`
 }
 
 // incrementalLabel names m, an incremental version, for list and info.

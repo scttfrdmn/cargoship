@@ -172,6 +172,8 @@ Exit Codes:
 					eff = manifest.MergeChain(chain)
 				}
 				fmt.Print(mixedRootsOf(chain, eff).warning(uploadID))
+				// #2017 review round 2: as list says it, on stderr.
+				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, manifest.CopiesUnderRootSpellings(eff)))
 				readChain := manifest.NewReadChain(prefix, chain, srcs)
 				if !deep {
 					// #1581: --deep checks this against every object it reads.

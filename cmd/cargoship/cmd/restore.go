@@ -247,13 +247,15 @@ Examples:
 				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
 			case dvcStage != "":
-				chunkKeys = se.ChunkKeysForDVCStage(dvcStage)
+				targetPaths = se.DVCStagePaths(dvcStage)
+				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 				if len(chunkKeys) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
-				chunkKeys = se.ChunkKeysForCommit(gitCommit)
+				targetPaths = se.CommitPaths(gitCommit)
+				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 				if len(chunkKeys) == 0 {
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
@@ -264,6 +266,20 @@ Examples:
 
 			default: // oneRestoreMode refused this before any AWS call
 				return errNoRestoreMode
+			}
+
+			// #2017 review round 2: the copies of a file that one version
+			// records under two spellings of its root (#1972) are decided
+			// before a Glacier retrieval, which is paid, is requested or a
+			// job saved. A bad --keep-copy is a usage error, and a restore
+			// that will be refused is refused now, not when the job is
+			// downloaded; a dry run says what the restore will do.
+			copies, err := planCopies(se, targetPaths)
+			if err != nil {
+				return err
+			}
+			if copies.refusal != nil && !dryRun {
+				return copies.refusal
 			}
 
 			// Glacier pre-flight check when a tier is requested or as a safety check.
@@ -291,6 +307,7 @@ Examples:
 				if !all {
 					printSlashed(cmd.ErrOrStderr(), "Would restore", se.SlashedTargets(filePaths, outputDir))
 				}
+				copies.print(cmd.ErrOrStderr())
 				// #1119: chunkKeys are resolved keys; StoredBytes resolves the
 				// manifest's own keys to match, and counts direct objects too.
 				totalBytes := se.StoredBytes(chunkKeys)
@@ -313,6 +330,7 @@ Examples:
 					if free := retrievalNoFeeJSON(report); free != nil {
 						out["retrieval_no_fee"] = free // #1535
 					}
+					copies.addTo(out)
 					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
@@ -412,7 +430,7 @@ Examples:
 			}
 
 			if err != nil {
-				return fmt.Errorf("restore failed: %w", err)
+				return keepCopyUsage(fmt.Errorf("restore failed: %w", err)) // #2017 review round 2
 			}
 			// #1560: say why once, rather than once per chunk it failed.
 			for _, n := range storage.Notes() {

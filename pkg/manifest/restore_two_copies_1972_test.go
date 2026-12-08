@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -155,12 +156,18 @@ func TestBatchRestore_TwoCopiesOfOneFileAreRefusedSoTheUserCanChoose(t *testing.
 				require.Error(t, err, "neither A0 nor A is written in place of the other")
 				t.Log(err)
 				for _, want := range []string{
-					c.root + c.sep + "x.txt (4 bytes, modified 2026-03-01T10:00:00Z)",
-					c.other + c.sep + "x.txt (5 bytes, modified 2026-03-02T11:30:00Z)",
-					"--keep-copy",
+					strconv.Quote(c.root+c.sep+"x.txt") + " (4 bytes, modified 2026-03-01T10:00:00Z)",
+					strconv.Quote(c.other+c.sep+"x.txt") + " (5 bytes, modified 2026-03-02T11:30:00Z)",
+					"not recorded as the same bytes",
+					"--keep-copy PATH",
+					" (in slash form, which every shell passes as it is)",
 					"--file",
 				} {
 					assert.ErrorContains(t, err, want)
+				}
+				if newest == "" {
+					assert.ErrorContains(t, err, "such as --keep-copy "+slashed(true, c.root+c.sep+"x.txt")+" (in slash form",
+						"an example of the flag, for the first copy the refusal names")
 				}
 				assert.NotContains(t, err.Error(), "without --flatten", "a hint that doesn't help")
 				assert.Empty(t, dirEntries(t, dest), "a refused restore writes nothing")
@@ -361,7 +368,7 @@ func TestBatchRestore_AKeepCopyThatChoosesNothingIsRefused(t *testing.T) {
 	_, _, err = restore1972(t, c1, []*Manifest{c1}, keepCopies1972(a, a0))
 	assert.ErrorContains(t, err, "names two copies of one file")
 	_, _, err = restore1972(t, c1, []*Manifest{c1}, keepCopies1972(y))
-	assert.ErrorContains(t, err, "--keep-copy "+y+" names no copy")
+	assert.ErrorContains(t, err, "--keep-copy "+strconv.Quote(y)+" names no copy")
 
 	same := copies1972(c.root, c.other, c.sep, true)
 	dest, stats, err := restore1972(t, same, []*Manifest{same}, keepCopies1972(a))
@@ -420,7 +427,7 @@ func TestCheckOutputCollisions_ASplitFilesCopiesAreComparedWhole(t *testing.T) {
 			_, copies, err := NewSelectiveExtractor(m, &mockS3Client{}, 0).checkOutputCollisions(root, dest, entries)
 			if c.same {
 				require.NoError(t, err)
-				assert.Equal(t, []leftOutCopy{{a, a + `: left out for ` + a0 + `, which holds the same bytes`}}, copies)
+				assert.Equal(t, []leftOutCopy{{a, a + `: left out for ` + a0 + `, which holds the same bytes`, whySame}}, copies)
 			} else {
 				assert.ErrorIs(t, err, ErrTwoCopies)
 			}
@@ -455,8 +462,8 @@ func TestBatchRestore_AnUnstoredCopyDecidesNothing(t *testing.T) {
 			m.Files[0].S3Key, m.Files[1].S3Key = "", ""
 			_, _, err := restore1972(t, &m, []*Manifest{c1})
 			assert.ErrorIs(t, err, ErrTwoCopies)
-			assert.ErrorContains(t, err, m.Files[0].Path+" (4 bytes")
-			assert.ErrorContains(t, err, m.Files[1].Path+" (5 bytes")
+			assert.ErrorContains(t, err, strconv.Quote(m.Files[0].Path)+" (4 bytes")
+			assert.ErrorContains(t, err, strconv.Quote(m.Files[1].Path)+" (5 bytes")
 		})
 	}
 }
@@ -558,7 +565,7 @@ func TestDescribeCopies(t *testing.T) {
 		{Path: `C:\Data\x.txt`, Size: 4, ModTime: time.Date(2026, time.March, 1, 5, 0, 0, 0, est)},
 		{Path: `c:\data\x.txt`, Size: 5},
 	})
-	assert.Equal(t, `x.txt: C:\Data\x.txt (4 bytes, modified 2026-03-01T10:00:00Z) or c:\data\x.txt (5 bytes, no modification time recorded)`, got)
+	assert.Equal(t, `x.txt: "C:\\Data\\x.txt" (4 bytes, modified 2026-03-01T10:00:00Z) or "c:\\data\\x.txt" (5 bytes, no modification time recorded)`, got)
 }
 
 // TestBatchRestore_OfCopiesNoneUnderTheRootAsSpelledTheFirstIsWritten pins

@@ -357,10 +357,11 @@ with --allow-mixed-roots.`,
 					// #915: nothing was written; leave the job ready to retry with
 					// --overwrite or --skip-existing (or, #1433,
 					// --newest-name-wins, or, #1972, --keep-copy) rather than
-					// marking it failed.
+					// marking it failed. #2017 review round 2: a bad
+					// --keep-copy is a usage error.
 					job.Status = restore.JobStatusReady
 					_ = store.Save(job)
-					return err
+					return keepCopyUsage(err)
 				}
 				job.Status = restore.JobStatusFailed
 				job.Error = err.Error()

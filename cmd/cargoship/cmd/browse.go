@@ -180,6 +180,16 @@ Examples:
 				SetNewestNameWins(existing.newestNameWins). // #1433
 				SetKeepCopies(existing.keepCopies)          // #1972
 
+			// #2017 review round 2: as restore decides them, the copies are
+			// decided before a Glacier retrieval is requested.
+			copies, err := planCopies(se, result.SelectedPaths)
+			if err != nil {
+				return err
+			}
+			if copies.refusal != nil {
+				return copies.refusal
+			}
+
 			// Glacier pre-flight check on the chunks needed for selected files.
 			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)
 
@@ -219,7 +229,7 @@ Examples:
 			fmt.Printf("🚀 Restoring %d file(s) to %s…\n", len(result.SelectedPaths), destDir)
 			stats, err := se.BatchRestore(ctx, result.SelectedPaths, destDir)
 			if err != nil {
-				return fmt.Errorf("restore failed: %w", err)
+				return keepCopyUsage(fmt.Errorf("restore failed: %w", err)) // #2017 review round 2
 			}
 			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "restore", stats.Restored, destDir); err != nil {

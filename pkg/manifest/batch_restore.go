@@ -834,22 +834,34 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
 func (se *SelectiveExtractor) ChunkKeysForDVCStage(stage string) []string {
-	entries := se.query.FindFilesByDVCStage(stage)
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
-	}
-	return se.ChunkKeysForPaths(paths)
+	return se.ChunkKeysForPaths(se.DVCStagePaths(stage))
 }
 
 // ChunkKeysForCommit returns the S3 chunk keys for all files in a git commit.
 func (se *SelectiveExtractor) ChunkKeysForCommit(commit string) []string {
-	entries := se.query.FindFilesByCommit(commit)
+	return se.ChunkKeysForPaths(se.CommitPaths(commit))
+}
+
+// DVCStagePaths returns the recorded paths of the files in a DVC stage, the
+// targets BatchRestoreByDVCStage restores, so a restore can check them
+// (CheckKeepCopies) before it requests or writes anything.
+func (se *SelectiveExtractor) DVCStagePaths(stage string) []string {
+	return entryPaths(se.query.FindFilesByDVCStage(stage))
+}
+
+// CommitPaths returns the recorded paths of the files of a git commit, the
+// targets BatchRestoreByCommit restores.
+func (se *SelectiveExtractor) CommitPaths(commit string) []string {
+	return entryPaths(se.query.FindFilesByCommit(commit))
+}
+
+// entryPaths returns the path of each of entries.
+func entryPaths(entries []*FileEntry) []string {
 	paths := make([]string, len(entries))
 	for i, e := range entries {
 		paths[i] = e.Path
 	}
-	return se.ChunkKeysForPaths(paths)
+	return paths
 }
 
 // AllChunkKeys returns the resolved S3 object keys for every chunk in the
@@ -1777,13 +1789,9 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 // BatchRestoreByDVCStage restores all files tagged with the given DVC pipeline
 // stage name. Returns an error when the stage is not present in the manifest.
 func (se *SelectiveExtractor) BatchRestoreByDVCStage(ctx context.Context, stage, destDir string) (*RestoreStats, error) {
-	entries := se.query.FindFilesByDVCStage(stage)
-	if len(entries) == 0 {
+	paths := se.DVCStagePaths(stage)
+	if len(paths) == 0 {
 		return &RestoreStats{}, fmt.Errorf("no files found for DVC stage %q", stage)
-	}
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
 	}
 	return se.BatchRestore(ctx, paths, destDir)
 }
@@ -1791,13 +1799,9 @@ func (se *SelectiveExtractor) BatchRestoreByDVCStage(ctx context.Context, stage,
 // BatchRestoreByCommit restores all files associated with a git commit SHA.
 // Returns an error when the commit is not recorded in the manifest.
 func (se *SelectiveExtractor) BatchRestoreByCommit(ctx context.Context, commit, destDir string) (*RestoreStats, error) {
-	entries := se.query.FindFilesByCommit(commit)
-	if len(entries) == 0 {
+	paths := se.CommitPaths(commit)
+	if len(paths) == 0 {
 		return &RestoreStats{}, fmt.Errorf("no files found for git commit %q", commit)
-	}
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
 	}
 	return se.BatchRestore(ctx, paths, destDir)
 }

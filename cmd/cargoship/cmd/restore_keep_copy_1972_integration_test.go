@@ -86,7 +86,7 @@ func TestRestore_KeepCopyChoosesOfTwoCopies(t *testing.T) {
 	out, err := runOut(t, NewRestoreCmd(), url, dest, "--all", "--region", testRegion)
 	require.Error(t, err, "neither copy is restored in place of the other:\n%s", out)
 	t.Log(err)
-	for _, want := range []string{`C:\Data\x.txt (39 bytes, modified `, `c:\data\x.txt (33 bytes, modified `, "--keep-copy PATH", "--file PATH"} {
+	for _, want := range []string{`"C:\\Data\\x.txt" (39 bytes, modified `, `"c:\\data\\x.txt" (33 bytes, modified `, "--keep-copy PATH", "--file PATH"} {
 		assert.ErrorContains(t, err, want)
 	}
 	nothingIn1972(t, dest, "a refused restore writes nothing")
@@ -109,7 +109,7 @@ func TestRestore_KeepCopyChoosesOfTwoCopies(t *testing.T) {
 	dest = t.TempDir()
 	out, err = runOut(t, NewRestoreCmd(), url, dest, "--all", "--keep-copy", `C:\Data\nope.txt`, "--region", testRegion)
 	require.Error(t, err, "a --keep-copy that names no copy isn't ignored:\n%s", out)
-	assert.ErrorContains(t, err, `--keep-copy C:\Data\nope.txt names no copy`)
+	assert.ErrorContains(t, err, `--keep-copy "C:\\Data\\nope.txt" names no copy`)
 	nothingIn1972(t, dest, "a refused restore writes nothing")
 
 	dest = t.TempDir()
@@ -152,7 +152,10 @@ func TestRestore_TwoCopiesOfOneFilesBytesRestoreOnce(t *testing.T) {
 // TestRestoreJobsDownload_KeepCopy pins #1972 for a restore that waits on a
 // Glacier retrieval: restore --keep-copy saves the choice with its job, and
 // the job's download writes that copy. A job saved without one is refused,
-// stays ready, and is downloaded by a run that passes --keep-copy.
+// stays ready, and is downloaded by a run that passes --keep-copy. Since
+// #2017 review round 2 a restore without one is refused before it requests a
+// retrieval (TestKeepCopy_IsCheckedBeforeAGlacierRequestOrADryRun), so such a
+// job is one a v0.51.1 restore saved, and the test saves it so.
 func TestRestoreJobsDownload_KeepCopy(t *testing.T) {
 	const older, newer = "cargoship-test 1972 A0, the older copy\n", "cargoship-test 1972 A, the newer\n"
 	for _, saved := range []bool{true, false} {
@@ -180,17 +183,17 @@ func TestRestoreJobsDownload_KeepCopy(t *testing.T) {
 			t.Setenv("AWS_ENDPOINT_URL", proxy.url)
 
 			dest := t.TempDir()
-			args := []string{url, dest, "--region", testRegion, "--all"}
-			if saved {
-				args = append(args, "--keep-copy", `c:\data\x.txt`)
-			}
-			out, err := runOut(t, NewRestoreCmd(), args...)
+			out, err := runOut(t, NewRestoreCmd(), url, dest, "--region", testRegion, "--all", "--keep-copy", `c:\data\x.txt`)
 			require.Error(t, err, out)
 			require.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
 
 			thaw()
 			store, job := onlyJob(t)
+			require.Equal(t, []string{`c:\data\x.txt`}, job.KeepCopies)
 			job.Status = restore.JobStatusReady
+			if !saved {
+				job.KeepCopies = nil // as v0.51.1 saved it
+			}
 			require.NoError(t, store.Save(job))
 			out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID)
 			if !saved {
@@ -201,6 +204,7 @@ func TestRestoreJobsDownload_KeepCopy(t *testing.T) {
 				nothingIn1972(t, dest, "a refused download writes nothing")
 				out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--keep-copy", `c:\data\nope.txt`)
 				require.Error(t, err, "a --keep-copy that names no copy:\n%s", out)
+				assert.Equal(t, ExitUsage, ExitCode(err), "a usage error")
 				_, job = onlyJob(t)
 				assert.Equal(t, restore.JobStatusReady, job.Status, "so does a --keep-copy that names no copy: %s", job.Error)
 				out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID, "--keep-copy", `c:\data\x.txt`)
