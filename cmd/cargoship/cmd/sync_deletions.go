@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // deletionOnlyVersion describes a sync version whose only change is deletions.
@@ -29,7 +31,10 @@ type deletionOnlyVersion struct {
 // brought the deleted files back until something else changed. The pipeline
 // can't write this version: to its scanner an empty include list means "upload
 // everything", so the manifest is written directly. It returns the manifest
-// object stored, as S3 reported it, too (#1830).
+// object stored, as S3 reported it, too (#1830). A write that failed is
+// settled by what is stored at its key (settleDeletionOnlyWrite, #1933); when
+// that can't be told, it returns the version with the error, a
+// *pipeline.ManifestUnconfirmedError, since the version may exist.
 func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletionOnlyVersion) (*manifest.Manifest,
 	*manifest.ObjectStamp, error) {
 	if v.previousUploadID == "" {
@@ -62,12 +67,62 @@ func writeDeletionOnlyVersion(ctx context.Context, client *s3.Client, v deletion
 		m.Encryption.ManifestKMSKeyID = v.enc.kmsKeyID
 	}
 	var sent manifest.SentObject
-	if err := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true, manifest.CreateOnly(),
-		manifest.RecordSent(&sent)); err != nil {
-		return nil, nil, fmt.Errorf("record deletions: %w", err)
+	if werr := m.UploadToS3WithEncryption(ctx, client, v.enc.manifestKMS(), true, manifest.CreateOnly(),
+		manifest.RecordSent(&sent)); werr != nil {
+		switch err := settleDeletionOnlyWrite(ctx, client, &sent, werr); {
+		case errors.As(err, new(*pipeline.ManifestUnconfirmedError)):
+			return m, nil, err // the version may exist
+		case err != nil:
+			return nil, nil, err
+		}
 	}
 	if stamp, ok := sent.Stamp(); ok {
 		return m, &stamp, nil
 	}
 	return m, nil, nil
+}
+
+// deletionReadBackTimeout bounds the read-back of a deletion-only version's
+// manifest, as the pipeline bounds its final manifest's (#1622).
+const deletionReadBackTimeout = 30 * time.Second
+
+// settleDeletionOnlyWrite settles a deletion-only version whose manifest
+// write, of sent, failed with werr, as the pipeline settles its final
+// manifest's (#1622, #1933). Such a write can have stored the manifest all
+// the same: S3 stored an attempt, and the response to it and to every retry
+// was lost. It used to fail with "record deletions: <err>" whatever was
+// stored, so a version S3 had recorded failed its sync, and one that may be
+// stored wasn't said to be. By what is at the key:
+//
+//   - This version's manifest: nil, since the version is recorded. Its ETag
+//     is in sent, so the write has a Stamp.
+//   - It can't be told: a *pipeline.ManifestUnconfirmedError, which says the
+//     manifest may or may not be stored.
+//   - Nothing: an error that says no manifest was written.
+//   - Another upload's manifest (#1436): manifest.ErrManifestExists.
+//
+// The key isn't read when the write settled it: it sent nothing, S3 refused
+// it (pipeline.WriteRefused), or its own check found another upload's
+// manifest there (sent.Taken). A writer that may not read its manifests
+// would otherwise say a refused write may be stored. The key is read on a
+// context the caller's cancel didn't reach (#1439).
+func settleDeletionOnlyWrite(ctx context.Context, client manifest.ObjectGetter, sent *manifest.SentObject, werr error) error {
+	notStored := fmt.Errorf("record deletions: no manifest was written, so the deletions aren't recorded: %w", werr)
+	if sent.Key == "" || sent.Taken || pipeline.WriteRefused(werr) {
+		return notStored
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), deletionReadBackTimeout)
+	defer cancel()
+	ours, rerr := sent.Stored(rctx, client)
+	switch {
+	case rerr == nil && ours:
+		return nil
+	case rerr == nil:
+		return fmt.Errorf("record deletions: %w: s3://%s/%s (the write failed: %w)", manifest.ErrManifestExists,
+			sent.Bucket, sent.Key, werr)
+	case manifest.IsNotFound(rerr):
+		return notStored
+	}
+	return fmt.Errorf("record deletions: %w",
+		&pipeline.ManifestUnconfirmedError{Bucket: sent.Bucket, Key: sent.Key, WriteErr: werr, ReadErr: rerr})
 }

@@ -144,6 +144,7 @@ type Dashboard struct {
 	summary    *cost.CostSummary
 	budget     map[string]interface{}
 	uploads    []*resume.UploadState
+	unreadable int               // #1936 review: the resume state files ListStates skipped
 	manifests  []ManifestSummary // #449: completed uploads from S3
 	invErr     error
 	analysis   *AnalyzeResult // #449: last on-demand bucket analysis
@@ -269,14 +270,15 @@ func (d *Dashboard) Run() error {
 
 // dataMsg carries a refreshed snapshot of the real data sources.
 type dataMsg struct {
-	summary   *cost.CostSummary
-	budget    map[string]interface{}
-	uploads   []*resume.UploadState
-	manifests []ManifestSummary
-	invErr    error
-	writers   []WriterSummary
-	fleetErr  error
-	err       error
+	summary    *cost.CostSummary
+	budget     map[string]interface{}
+	uploads    []*resume.UploadState
+	unreadable int
+	manifests  []ManifestSummary
+	invErr     error
+	writers    []WriterSummary
+	fleetErr   error
+	err        error
 }
 
 // analyzeMsg carries the result of an on-demand bucket analysis (#449).
@@ -301,9 +303,12 @@ func (d *Dashboard) fetch() tea.Cmd {
 	ctx, cp, inv, fl := d.ctx, d.cost, d.inv, d.fleet
 	return func() tea.Msg {
 		msg := dataMsg{}
-		// In-progress / resumable uploads (local, no AWS calls).
-		if states, err := resume.ListStates(); err == nil {
-			msg.uploads = states
+		// In-progress / resumable uploads (local, no AWS calls). A state file
+		// that can't be read is counted, and `cargoship resume list` names it.
+		// #1906: ListStates printed it on stderr, over the screen this draws,
+		// on every refresh.
+		if states, skipped, err := resume.ListStates(); err == nil {
+			msg.uploads, msg.unreadable = states, len(skipped)
 		} else {
 			msg.err = err
 		}
@@ -393,7 +398,7 @@ func (d *Dashboard) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case dataMsg:
 		d.summary = msg.summary
 		d.budget = msg.budget
-		d.uploads = msg.uploads
+		d.uploads, d.unreadable = msg.uploads, msg.unreadable
 		d.manifests = msg.manifests
 		d.invErr = msg.invErr
 		d.writers = msg.writers
@@ -506,6 +511,14 @@ func (d *Dashboard) renderCosts() string {
 
 func (d *Dashboard) renderUploads() string {
 	body := "Uploads — in-progress / resumable (resume with: cargoship resume <id>)\n\n" + d.uploadTable.View()
+	if d.unreadable > 0 {
+		states := "states"
+		if d.unreadable == 1 {
+			states = "state"
+		}
+		body += "\n\n  " + d.errStyle.Render(fmt.Sprintf("%d unreadable resume %s; see `cargoship resume list`",
+			d.unreadable, states))
+	}
 	if d.fetchErr != nil {
 		body += "\n\n  " + d.errStyle.Render("could not read upload state: "+d.fetchErr.Error())
 	}

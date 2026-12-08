@@ -484,10 +484,98 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// #1795 review round 2: the upload's local state and partial manifest are
 	// read once, for its encryption and for the state it resumes with.
 	var found *createResumeFound
+	// The destination's versions are read with KMS, since an encrypted one may
+	// hold the version's number (building the client makes no request).
+	readKMS := newKMSClient(awsCfg, s3Client, bucket)
+	// resumeKey returns the KMS key a resume of the upload, started with
+	// started's encryption, takes. #1459, #1624 review round 3: it is checked
+	// against security.require_encryption first, since only a new upload can
+	// take a key the upload started without. It said to pass --kms-key-id or
+	// set storage.kms_key_id, which the resume then refused.
+	resumeKey := func(started *resume.UploadState) (string, error) {
+		if err := requireStartedEncryption(settings, started, "create upload",
+			"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
+			return "", err
+		}
+		key, _, err := resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID,
+			keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
+			"or run it without --resume to start a new upload")
+		return key, err
+	}
 	if resumeMode {
-		if found, err = findCreateResume(ctx, s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
+		if found, err = findCreateResume(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, sourceDirs[0], pipelineConfig.ResumeUploadID); err != nil {
 			return err
 		}
+		// #1786 review round 6: an upload that already completed is settled
+		// first, as `upload --resume` settles it, before the checks that hold
+		// a resume to the upload's settings. Once its directory changed, the
+		// run is a new upload, which takes the run's own flags: a --kms-key-id
+		// the upload was stored without exited 2 here. While it is unchanged,
+		// there is nothing to do, under the encryption it was stored with.
+		//
+		// Round 7 (I3): with no local state of it on this machine (it ran on
+		// another host, or `resume clean` removed it), the final manifest is
+		// looked for here too. The pipeline found it, so a changed directory
+		// was an error that said to run the command again, and every run said
+		// the same. It is a new upload now, as with a state.
+		check := found.local
+		if check == nil {
+			check = &resume.UploadState{UploadID: found.id, Bucket: bucket, Prefix: prefix}
+		}
+		if cerr := refuseCompletedResume(ctx, s3Client, check); cerr != nil {
+			var done *pipeline.CompletedUploadError
+			if !errors.As(cerr, &done) {
+				return cerr
+			}
+			store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
+			local := found.local
+			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
+				// #1934: as this run records an upload, when nothing did.
+				record: recordCompleted(ctx, cmd.ErrOrStderr(), costMgr, done, completedCost{projectID: projectID,
+					storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)}),
+				unchanged: func(stored *manifest.Manifest) error {
+					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
+						cmd.Flags().Changed("storage-class"), s3Client, bucket, prefix)
+				},
+				// Round 7 (I2): the new upload keeps the encryption the
+				// completed one was stored with, unless this run names its own.
+				superseding: func(stored *manifest.Manifest) error {
+					return supersedeEncryption(storedEncryption(done, prefix, stored, local), encryptionFlags{
+						kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID,
+					}, resumeByCreate, sourceDirs[0], false)
+				},
+			})
+			if serr != nil {
+				return serr
+			}
+			if nothing {
+				// --resume takes one directory (createPipelinePreRunE).
+				return printCompletedJSON(results, progressFormat, sourceDirs[0], done)
+			}
+			// A new upload, as with no state: not the superseded state's
+			// resume, so none of its settings, nor its checks just before
+			// the manifest is written. Applying them recorded the old
+			// change set as a second version on the same parent, a fork,
+			// and stored nothing new. A key it has was checked above.
+			resumeMode, found = false, nil
+			pipelineConfig.ResumeMode, pipelineConfig.ResumeUploadID = false, ""
+			if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
+				return err
+			}
+			// Round 7b (c): the completed upload stays changed since, so a
+			// later run that names it starts another new upload, every time.
+			// The new upload's ID is chosen here, so it can be named first.
+			newID, err := manifest.NewUploadID(time.Now())
+			if err != nil {
+				return err
+			}
+			pipelineConfig.UploadID = newID
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  --resume: upload %s is complete, and %s changed since it, so this "+
+				"run starts new upload %s. A later run with --upload-id %s starts another new upload, every time: "+
+				"run it with --upload-id %s instead.\n", done.UploadID, sourceDirs[0], newID, done.UploadID, newID)
+		}
+	}
+	if resumeMode {
 		started, partialOnly, err := found.encryption(ctx, s3Client, bucket, prefix)
 		if err != nil {
 			return err
@@ -522,12 +610,23 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				"run it without --resume, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"); err != nil {
 				return err
 			}
-			if kmsKeyID, _, err = resumeEncryptionOr(started, encryptionFlags{kmsKeyID: kmsKeyID,
-				keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
-				"or run it without --resume to start a new upload"); err != nil {
-				return err
+			// #1887: with the key, what upload --resume keeps (keptOnResume),
+			// from the upload's local state: the storage class, which was
+			// --storage-class's, STANDARD by default, so the rest of a GLACIER
+			// upload was stored in STANDARD and priced there, and the shard
+			// count. Its tiers and transfer mode are the state's settings,
+			// applied below (ApplyUploadSettings).
+			kept, kerr := keptOnResume(found.keptFrom(started), createResumeAsked(cmd, found.local,
+				encryptionFlags{kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
+				storageClass))
+			if kerr != nil {
+				return kerr
 			}
-			pipelineConfig.KMSKeyID = kmsKeyID
+			kmsKeyID, storageClass = kept.kmsKeyID, kept.storageClass
+			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
+			if kept.shardCount > 0 {
+				pipelineConfig.ShardCount = kept.shardCount
+			}
 		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -550,16 +649,29 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		}
 		if resumed != nil {
 			role = parentRole{resumed: id, cycle: cycleOf(resumed), again: "run the same command again"}
-			// The destination's versions are read with KMS, since an encrypted
-			// one may hold the version's number (building the client makes no
-			// request).
-			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, newKMSClient(awsCfg, s3Client, bucket),
+			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS,
 				resumed, role, incrementalWay{resumed: id, by: resumeByCreate}, prevFile{})
-			if err != nil {
+			var done *pipeline.CompletedUploadError
+			switch {
+			case errors.As(err, &done):
+				// #1786 review round 6: the upload completed after the check
+				// above, which resumeGuards makes again first, as another run
+				// of it can complete it. The run is set up as the resume, so a
+				// directory changed since is an error that says to run the
+				// command again (completedSinceCheck), as for `upload --resume`.
+				store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
+				if serr := completedSinceCheck(ctx, out, cmd.ErrOrStderr(), store, done, resumed, sourceDirs[0]); serr != nil {
+					return serr
+				}
+				// --resume takes one directory (createPipelinePreRunE).
+				return printCompletedJSON(results, progressFormat, sourceDirs[0], done)
+			case err != nil:
 				return err
+			default:
+				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				pipeline.KeepRecordedAccesses(pipelineConfig.TierSelector, resumed) // #1825, #1835 review round 4
+				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 			}
-			pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
-			pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 		}
 	}
 	if len(chunkFlags) > 0 && !quiet {
@@ -568,7 +680,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 
 	// #1249: the caps, for every directory's upload together. #1294: each is
 	// priced on its own, as one object per file when the pipeline will store
-	// that directory's files directly.
+	// that directory's files directly. #1887: a resume of an --auto-tier
+	// upload is tiered by its state's selector, so it is priced at the dearest
+	// class that reaches, as upload's is (#1443); it was priced at
+	// --storage-class's.
 	if costMgr != nil {
 		loads := make([]budgetLoad, 0, len(sourceDirs))
 		for _, dir := range sourceDirs {
@@ -583,7 +698,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			dirConfig := *pipelineConfig
 			dirConfig.SourcePath = dir
 			loads = append(loads, budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
-				objects: gateObjects(ctx, &dirConfig, dir, len(files))})
+				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)})
 		}
 		if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
 			return err
@@ -600,6 +715,26 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
 		dirConfig.SourceLink = sourceLinks[i]
 		pipe, err := pipeline.NewPipeline(&dirConfig)
+		if done := (*pipeline.CompletedUploadError)(nil); errors.As(err, &done) {
+			// #1786 review round 4: the upload completed after resumeGuards'
+			// check, as another run of it can complete it. The run is set up
+			// as the resume, so a directory changed since is an error that
+			// says to run the command again (completedSinceCheck), as for
+			// `upload --resume`. Round 3 started a new upload here, with the
+			// resume's settings and checks.
+			var state *resume.UploadState
+			if st, lerr := resume.LoadState(done.UploadID); lerr == nil {
+				state = st // for its exclude patterns
+			}
+			store := syncManifestStore{s3: s3Client, kms: newKMSClient(awsCfg, s3Client, bucket), bucket: bucket, prefix: prefix}
+			if serr := completedSinceCheck(ctx, out, cmd.ErrOrStderr(), store, done, state, sourceDir); serr != nil {
+				return serr
+			}
+			if err := printCompletedJSON(results, progressFormat, sourceDir, done); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
@@ -638,7 +773,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if u := unconfirmedManifest(result); u != nil {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n⚠️  Upload %s of %s: the final manifest is unconfirmed\n", result.UploadID, sourceDir)
 				return fmt.Errorf("%w. Run the same command with --resume: it writes the manifest if it isn't stored, "+
-					"and refuses with \"already completed\" if it is, and the upload is then complete", u)
+					"and if it is, says the upload already completed, which it then is", u)
 			}
 			// Issue #103 Phase 2: Display detailed per-shard error breakdown with classification
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "\n❌ Upload failed for %s\n\n", sourceDir)
@@ -726,7 +861,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		// global ceiling fill, under the rule upload and sync follow: with
 		// --project, or into an existing budget store. Best-effort: the bytes
 		// are already in S3. #1438: a resume records the whole upload, not
-		// only what it sent.
+		// only what it sent. #1887: per class, as upload records it (#1497):
+		// a resume of an --auto-tier upload is tiered. It recorded the whole
+		// upload in --storage-class's class.
 		uploadedBytes := result.TotalBytes
 		if resumeMode {
 			uploadedBytes = resumedUploadBytes(pipe.GetManifest(), uploadedBytes)
@@ -734,6 +871,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
+			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
+			location: cost.UploadLocation(bucket, prefix),
 		})
 
 		// Print newline after progress display (if TUI mode was active)
@@ -754,15 +893,13 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 
 		// JSON output mode: one line per directory, naming its upload (#1017).
 		if progressFormat == "json" {
-			line, err := json.Marshal(createUploadJSON{
+			if err := printCreateUploadJSON(results, createUploadJSON{
 				Status: "success", Source: sourceDir, UploadID: result.UploadID,
 				Files: result.TotalFiles, Bytes: result.TotalBytes,
 				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
-			})
-			if err != nil {
-				return fmt.Errorf("encode the result for %s: %w", sourceDir, err)
+			}); err != nil {
+				return err
 			}
-			_, _ = fmt.Fprintln(results, string(line))
 		}
 	}
 
@@ -809,15 +946,81 @@ func (e *createInterruptedError) Error() string {
 // 143 for SIGTERM.
 func (e *createInterruptedError) Unwrap() error { return e.InterruptedError }
 
+// createCompletedKept holds a `create upload --resume` of found's upload, which
+// a resume found completed (done) with its directory unchanged since, to what
+// the upload was stored with, as completedKept holds `upload --resume` (#1786
+// review rounds 6 and 7). resumeKey checks the encryption: what found records,
+// or, with no local state of the upload on this machine, what its final
+// manifest, stored, records. Round 7 (I1): and the storage class, as a resume
+// of the upload checks it (resumeStorageClassOr), storageClass being the run's
+// and classSet whether --storage-class was passed. A different --storage-class
+// exited 0, saying there was nothing to resume, where `upload --resume` exits
+// 2. create upload takes no --auto-tier, and keeps a tiered upload's tiers.
+// Without a local state the class can't be checked, since the final manifest
+// doesn't record it, so a --storage-class is refused: it would be taken, and
+// not known to be the upload's.
+func createCompletedKept(ctx context.Context, found *createResumeFound, done *pipeline.CompletedUploadError,
+	stored *manifest.Manifest, resumeKey func(*resume.UploadState) (string, error), storageClass string, classSet bool,
+	client *s3.Client, bucket, prefix string) error {
+	started := storedEncryption(done, prefix, stored, nil)
+	if found.local != nil {
+		var err error
+		if started, _, err = found.encryption(ctx, client, bucket, prefix); err != nil {
+			return err
+		}
+	}
+	if _, err := resumeKey(started); err != nil {
+		return err
+	}
+	if found.local == nil {
+		if classSet {
+			return fmt.Errorf("%w: upload %s already completed, and its storage class can't be checked against "+
+				"--storage-class %s: this machine has no local resume state of it, which records the class, and its "+
+				"manifest doesn't. Run it without --storage-class", ErrUsage, done.UploadID, storageClass)
+		}
+		return nil
+	}
+	tiered := found.local.Settings != nil && found.local.Settings.Tier != nil
+	_, err := resumeStorageClassOr(found.local, storageClass, classSet, tiered,
+		"or run it without --resume to start a new upload")
+	return err
+}
+
+// printCompletedJSON prints, with --progress-format json, the line of
+// sourceDir, whose resumed upload, done, had already completed with nothing
+// to upload: as `upload --json` says it (#1786 review round 3, N2, #1017).
+func printCompletedJSON(w io.Writer, progressFormat, sourceDir string, done *pipeline.CompletedUploadError) error {
+	if progressFormat != "json" {
+		return nil
+	}
+	return printCreateUploadJSON(w, createUploadJSON{Status: "success", Source: sourceDir,
+		UploadID: done.UploadID, AlreadyCompleted: true, ManifestKey: done.Key})
+}
+
+// printCreateUploadJSON prints res, one directory's line, on w.
+func printCreateUploadJSON(w io.Writer, res createUploadJSON) error {
+	line, err := json.Marshal(res)
+	if err != nil {
+		return fmt.Errorf("encode the result for %s: %w", res.Source, err)
+	}
+	_, _ = fmt.Fprintln(w, string(line))
+	return nil
+}
+
 // createUploadJSON is the line `create upload --progress-format json` prints
-// for each directory it uploaded.
+// for each directory it uploaded. A directory whose resumed upload had
+// already completed, with nothing to upload, gets its upload's line with
+// already_completed and manifest_key set, and no counts, as `upload --json`
+// says it (#1786 review round 3).
 type createUploadJSON struct {
-	Status          string  `json:"status"`
-	Source          string  `json:"source"`
-	UploadID        string  `json:"upload_id"`
-	Files           int64   `json:"files"`
-	Bytes           int64   `json:"bytes"`
-	DurationSeconds float64 `json:"duration_seconds"`
+	Status           string  `json:"status"`
+	Source           string  `json:"source"`
+	UploadID         string  `json:"upload_id"`
+	AlreadyCompleted bool    `json:"already_completed,omitempty"`
+	ManifestKey      string  `json:"manifest_key,omitempty"`
+	Files            int64   `json:"files"`
+	Bytes            int64   `json:"bytes"`
+	DurationSeconds  float64 `json:"duration_seconds"`
 }
 
 // createUploadProgress returns the TUI progress callback for one directory's
@@ -890,11 +1093,17 @@ type createResumeFound struct {
 // manifest under bucket/prefix. Either of another source or destination than
 // source to bucket/prefix is refused, as the pipeline would refuse it
 // (pipeline.ResumeTargetMismatch, #1435); either that can't be read is an
-// error, not "none".
-func findCreateResume(ctx context.Context, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
+// error, not "none". The local state is saved at once (keepResumedState),
+// with a failure warned of on warn.
+func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, source, id string) (*createResumeFound, error) {
 	local, err := localResumeState(id, source, bucket, prefix)
 	if err != nil {
 		return nil, err
+	}
+	if local != nil && !local.IsComplete() {
+		if err := keepResumedState(warn, local); err != nil { // #1924 review rounds 3 and 4
+			return nil, err
+		}
 	}
 	m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
 	switch {
@@ -1020,6 +1229,46 @@ func (f *createResumeFound) transferMode() string {
 		return f.local.Settings.TransferMode
 	}
 	return ""
+}
+
+// keptFrom is the state `create upload --resume` checks its flags against
+// (keptOnResume, #1887): upload f.id's local resume state, which records its
+// storage class, shard count and settings, or else started, the encryption
+// its partial manifest records (encryption). When both are there they record
+// the same encryption, since encryption refuses one that doesn't. Without the
+// local state the class isn't known, so --storage-class's is taken. The shard
+// count is the one the partial manifest records, which the pipeline keeps
+// (keepStoredShardCount), so a --shards that names another is refused, as with
+// the state (#1895 review round 2): it was accepted, and ignored.
+func (f *createResumeFound) keptFrom(started *resume.UploadState) *resume.UploadState {
+	if f.local != nil {
+		return f.local
+	}
+	if f.partial != nil && f.partial.ShardCount > 0 {
+		kept := *started
+		kept.ShardCount = f.partial.ShardCount
+		return &kept
+	}
+	return started
+}
+
+// createResumeAsked is what the flags of a `create upload --resume` ask of
+// the upload it resumes, local being its local resume state, nil when none is
+// saved (#1887). create upload takes no --auto-tier and no --tier-* flag, and
+// resumes an --auto-tier upload tiered by the state's settings, so the flags
+// ask for --auto-tier when the state records it. --shards asks for a shard
+// count only when it is passed: its default is no choice. The chunk flags were
+// checked against the transfer mode the upload resumes in, as the pipeline
+// keeps it (createResumeFound.transferMode), which the local state's may not
+// be, so they aren't asked here.
+func createResumeAsked(cmd *cobra.Command, local *resume.UploadState, enc encryptionFlags, storageClass string) resumeAsked {
+	shards := 0
+	if cmd.Flags().Changed("shards") {
+		shards, _ = cmd.Flags().GetInt("shards")
+	}
+	return resumeAsked{by: resumeByCreate, encryption: enc, storageClass: storageClass,
+		autoTier: local != nil && local.Settings != nil && local.Settings.Tier != nil,
+		changed:  cmd.Flags().Changed, shardCount: shards}
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -62,8 +63,9 @@ func SaveState(state *UploadState) error {
 	// Update last save time
 	state.LastSave = time.Now()
 
-	// Marshal state to JSON
-	data, err := json.MarshalIndent(state, "", "  ")
+	// Marshal state to JSON. #1851: compact, as a run saves it every 30 s and
+	// the access records of a large source take a line each indented.
+	data, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("failed to marshal state to JSON: %w", err)
 	}
@@ -237,25 +239,42 @@ func LoadState(uploadID string) (*UploadState, error) {
 	return &state, nil
 }
 
-// ListStates returns all resumable upload states, sorted by start time (newest first)
-func ListStates() ([]*UploadState, error) {
+// SkippedState is a state file ListStates or ListStateSummaries skipped:
+// one it couldn't load (#1906).
+type SkippedState struct {
+	UploadID string
+	Err      error
+}
+
+// String says what was skipped, as a warning line, without the newline.
+func (s SkippedState) String() string {
+	return fmt.Sprintf("the local resume state of upload %s can't be read, so it is skipped: %v", s.UploadID, s.Err)
+}
+
+// ListStates returns all resumable upload states, sorted by start time
+// (newest first), and the state files it skipped, which it couldn't load,
+// for the caller to report. #1906: it printed a raw warning on os.Stderr for
+// each of them, on every call, outside an agent's log, and over a dashboard
+// drawing on the terminal.
+func ListStates() ([]*UploadState, []SkippedState, error) {
 	stateDir, err := GetStateDir()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get state directory: %w", err)
+		return nil, nil, fmt.Errorf("failed to get state directory: %w", err)
 	}
 
 	// Check if directory exists
 	if _, err := os.Stat(stateDir); os.IsNotExist(err) {
-		return []*UploadState{}, nil // No states yet
+		return []*UploadState{}, nil, nil // No states yet
 	}
 
 	// Read directory
 	entries, err := os.ReadDir(stateDir)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read state directory: %w", err)
+		return nil, nil, fmt.Errorf("failed to read state directory: %w", err)
 	}
 
 	var states []*UploadState
+	var skipped []SkippedState
 
 	// Load each state file
 	for _, entry := range entries {
@@ -279,8 +298,7 @@ func ListStates() ([]*UploadState, error) {
 		// Load state
 		state, err := LoadState(uploadID)
 		if err != nil {
-			// Skip corrupted state files but log warning
-			fmt.Fprintf(os.Stderr, "Warning: failed to load state %s: %v\n", uploadID, err)
+			skipped = append(skipped, SkippedState{UploadID: uploadID, Err: err})
 			continue
 		}
 
@@ -292,7 +310,102 @@ func ListStates() ([]*UploadState, error) {
 		return states[i].StartTime.After(states[j].StartTime)
 	})
 
-	return states, nil
+	return states, skipped, nil
+}
+
+// StateSummary is what ListStateSummaries decodes of a saved state: where
+// the upload goes, whose cycle it is, and when it was last saved.
+type StateSummary struct {
+	UploadID  string    `json:"upload_id"`
+	StartTime time.Time `json:"start_time"`
+	LastSave  time.Time `json:"last_save_time"`
+	SourceDir string    `json:"source_dir"`
+	Bucket    string    `json:"bucket"`
+	Prefix    string    `json:"prefix"`
+	Completed bool      `json:"completed,omitempty"`
+	// Cycle and WriterID are UploadSettings', empty in a state saved
+	// without them.
+	Cycle    string `json:"-"`
+	WriterID string `json:"-"`
+}
+
+// ListStateSummaries is ListStates of each state's summary, newest first, and
+// the state files it skipped, which it couldn't read, for the caller to
+// report (#1906). It decodes only the summary's fields, so a state's file
+// list, which may hold millions of names, isn't built (#1924 review round 2):
+// a ghostship agent lists the states every cycle, beside a pile saved before
+// v0.52.0. A state removed while it lists them, as by a resume that finished,
+// is neither listed nor skipped.
+func ListStateSummaries() ([]StateSummary, []SkippedState, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	entries, err := os.ReadDir(stateDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read state directory: %w", err)
+	}
+	var out []StateSummary
+	var skipped []SkippedState
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasSuffix(name, StateTempExtension) || !strings.HasSuffix(name, StateFileExtension) {
+			continue
+		}
+		uploadID := strings.TrimSuffix(name, StateFileExtension)
+		s, err := loadStateSummary(stateDir, uploadID)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			skipped = append(skipped, SkippedState{UploadID: uploadID, Err: err})
+		default:
+			out = append(out, s)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].StartTime.After(out[j].StartTime) })
+	return out, skipped, nil
+}
+
+// LoadStateSummary is ListStateSummaries of uploadID's state alone: its
+// summary, as saved now. An error wraps os.ErrNotExist when there is none.
+func LoadStateSummary(uploadID string) (StateSummary, error) {
+	stateDir, err := GetStateDir()
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to get state directory: %w", err)
+	}
+	return loadStateSummary(stateDir, uploadID)
+}
+
+// loadStateSummary is LoadState of uploadID's summary, in stateDir.
+func loadStateSummary(stateDir, uploadID string) (StateSummary, error) {
+	path, err := statePath(stateDir, uploadID)
+	if err != nil {
+		return StateSummary{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return StateSummary{}, fmt.Errorf("failed to read state file: %w", err)
+	}
+	var s struct {
+		StateSummary
+		Settings *struct {
+			Cycle    string `json:"cycle,omitempty"`
+			WriterID string `json:"writer_id,omitempty"`
+		} `json:"settings,omitempty"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return StateSummary{}, fmt.Errorf("failed to parse state file (may be corrupted): %w", err)
+	}
+	if s.UploadID != uploadID {
+		return StateSummary{}, fmt.Errorf("upload ID mismatch: file says %s, expected %s", s.UploadID, uploadID)
+	}
+	if s.Settings != nil {
+		s.Cycle, s.WriterID = s.Settings.Cycle, s.Settings.WriterID
+	}
+	return s.StateSummary, nil
 }
 
 // DeleteState removes a state file from disk
@@ -337,11 +450,52 @@ func MarkCompleted(uploadID string) error {
 	return SaveState(state)
 }
 
-// CleanupOldStates removes state files older than the specified duration
-func CleanupOldStates(maxAge time.Duration) (int, error) {
-	states, err := ListStates()
+// MarkFoundCompleted marks uploadID's local state completed (MarkCompleted)
+// when a resume of the upload finds its final manifest stored (#1756), so
+// there is nothing to resume. It returns what to say of the state, "" when
+// there is none on this machine, or, when the state couldn't be marked, an
+// error that names the files to delete. An upload killed between storing its
+// manifest and removing its state (kill -9, the OOM killer, a crash, a closed
+// SSH session) left a state not marked completed, which `resume clean
+// --completed` didn't remove, and which every run of the source offered to
+// resume, to be refused again.
+//
+// #1786 review round 2: the files named are the state file and the parent
+// snapshot beside it (ParentSnapshotExtension), which an incremental upload
+// saves; deleting the state file alone left that.
+func MarkFoundCompleted(uploadID string) (string, error) {
+	err := MarkCompleted(uploadID)
+	switch {
+	case err == nil:
+		return "Its local resume state is marked completed now, so nothing offers to resume it again, and " +
+			"`cargoship resume clean --completed` removes it", nil
+	case errors.Is(err, ErrStateNotFound):
+		return "", nil
+	}
+	where := "its state file, and the parent snapshot beside it if there is one"
+	if dir, derr := GetStateDir(); derr == nil {
+		p, perr := statePath(dir, uploadID)
+		snap, serr := parentSnapshotPath(dir, uploadID)
+		if perr == nil && serr == nil {
+			where = fmt.Sprintf("%s, and %s if it is there", p, snap)
+		}
+	}
+	return "", fmt.Errorf("the local resume state of upload %s couldn't be marked completed (%w), so `cargoship "+
+		"resume clean --completed` doesn't remove it: delete %s", uploadID, err, where)
+}
+
+// CleanupOldStates removes state files older than the specified duration,
+// and writes a warning line on warn for each state file it skipped, couldn't
+// load or couldn't remove, and for parent snapshots it couldn't remove
+// (#1906: they were printed on os.Stderr). Each starts "⚠️  Warning: ", as
+// the CLI's own warnings do (#1936 review round 3).
+func CleanupOldStates(maxAge time.Duration, warn io.Writer) (int, error) {
+	states, skipped, err := ListStates()
 	if err != nil {
 		return 0, fmt.Errorf("failed to list states: %w", err)
+	}
+	for _, s := range skipped {
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %s\n", s)
 	}
 
 	cutoffTime := time.Now().Add(-maxAge)
@@ -351,7 +505,7 @@ func CleanupOldStates(maxAge time.Duration) (int, error) {
 		// Delete if older than cutoff OR already complete
 		if state.StartTime.Before(cutoffTime) || state.IsComplete() {
 			if err := DeleteState(state.UploadID); err != nil {
-				fmt.Fprintf(os.Stderr, "Warning: failed to delete old state %s: %v\n", state.UploadID, err)
+				_, _ = fmt.Fprintf(warn, "⚠️  Warning: failed to delete old state %s: %v\n", state.UploadID, err)
 				continue
 			}
 			deletedCount++
@@ -359,7 +513,14 @@ func CleanupOldStates(maxAge time.Duration) (int, error) {
 	}
 	// #1625: and the parent snapshots no state is left for.
 	if _, err := CleanupOrphanedParentSnapshots(maxAge); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+		// #1936 review: a line for each snapshot it couldn't remove.
+		errs := []error{err}
+		if j, ok := err.(interface{ Unwrap() []error }); ok {
+			errs = j.Unwrap()
+		}
+		for _, e := range errs {
+			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
+		}
 	}
 
 	return deletedCount, nil
@@ -371,6 +532,11 @@ func CleanupOldStates(maxAge time.Duration) (int, error) {
 // before its first save, or when DeleteState couldn't remove it. A recent one
 // may be a running upload's, which saves its state only once its first chunk
 // is stored, so it is kept.
+//
+// The error says why the state directory can't be read, when it can't, and
+// otherwise names each snapshot that couldn't be removed; the rest are
+// removed and counted. #1906: those were printed on os.Stderr, and the error
+// was nil, so an agent's log never had them.
 func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 	stateDir, err := GetStateDir()
 	if err != nil {
@@ -385,6 +551,7 @@ func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 	}
 	cutoff := time.Now().Add(-olderThan)
 	removed := 0
+	var failed []error
 	for _, entry := range entries {
 		uploadID, ok := strings.CutSuffix(entry.Name(), ParentSnapshotExtension)
 		if !ok || entry.IsDir() || StateExists(uploadID) {
@@ -395,12 +562,12 @@ func CleanupOrphanedParentSnapshots(olderThan time.Duration) (int, error) {
 			continue
 		}
 		if err := DeleteParentSnapshot(uploadID); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to delete orphaned parent snapshot %s: %v\n", uploadID, err)
+			failed = append(failed, fmt.Errorf("failed to delete orphaned parent snapshot %s: %w", uploadID, err))
 			continue
 		}
 		removed++
 	}
-	return removed, nil
+	return removed, errors.Join(failed...)
 }
 
 // StateExists checks if a state file exists for the given upload ID
@@ -422,12 +589,13 @@ func StateExists(uploadID string) bool {
 	return err == nil
 }
 
-// FindStateBySource finds a state file matching the source directory and destination
-// Returns nil if no matching state is found
-func FindStateBySource(sourceDir, bucket, prefix string) (*UploadState, error) {
-	states, err := ListStates()
+// FindStateBySource finds a state file matching the source directory and
+// destination. Returns nil if no matching state is found, and the state files
+// ListStates skipped, which may be the one (#1906).
+func FindStateBySource(sourceDir, bucket, prefix string) (*UploadState, []SkippedState, error) {
+	states, skipped, err := ListStates()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Normalize paths for comparison
@@ -436,11 +604,11 @@ func FindStateBySource(sourceDir, bucket, prefix string) (*UploadState, error) {
 	for _, state := range states {
 		stateSrc := filepath.Clean(state.SourceDir)
 		if stateSrc == sourceDir && state.Bucket == bucket && state.Prefix == prefix {
-			return state, nil
+			return state, skipped, nil
 		}
 	}
 
-	return nil, nil // No match found
+	return nil, skipped, nil // No match found
 }
 
 // ErrInvalidUploadID is ValidateUploadID's error, and so that of every

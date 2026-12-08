@@ -26,8 +26,10 @@ JSON output (--json):
   (empty with auto_tier), skipped {symlinks, special}, and previous_upload_id
   for an incremental run. sync adds dataset_id and version, and deleted with
   --track-deletes. When there is nothing to upload, upload_id is empty and
-  unchanged is true. A sync --dry-run sets dry_run, with files and bytes the
-  changes it would upload. On failure the object is {"error", "exit_code",
+  unchanged is true. When the upload --resume would resume already completed,
+  already_completed is true, upload_id and manifest_key are that upload's, and
+  files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
+  dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
   "upload_id" once the run has one}, and the exit code is the same as without
   --json.
 `
@@ -73,6 +75,9 @@ type uploadResult struct {
 	Unchanged bool `json:"unchanged,omitempty"`
 	// DryRun is true for `sync --dry-run`: nothing was uploaded.
 	DryRun bool `json:"dry_run,omitempty"`
+	// AlreadyCompleted is true when the upload `upload --resume` would
+	// resume had completed (#1786 review round 2): nothing was uploaded.
+	AlreadyCompleted bool `json:"already_completed,omitempty"`
 }
 
 // skippedEntries counts the entries the scan left out: they are not stored.
@@ -102,6 +107,12 @@ func (r *uploadResult) setFromPipeline(pipe *pipeline.Pipeline, result *pipeline
 	r.Direct = pipe.UsedDirectUpload()
 	r.Skipped.Symlinks, r.Skipped.Special = pipe.SkippedEntries()
 	r.ManifestKey = finalManifestKey(r.Prefix, r.UploadID, encryptManifest)
+}
+
+// setCompleted fills the result of a resume that found its upload, done,
+// already completed. Nothing was uploaded, so the counts stay 0.
+func (r *uploadResult) setCompleted(done *pipeline.CompletedUploadError) {
+	r.UploadID, r.ManifestKey, r.AlreadyCompleted = done.UploadID, done.Key, true
 }
 
 // finalManifestKey is the key the final manifest of uploadID is written to.

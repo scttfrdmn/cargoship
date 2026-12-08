@@ -492,6 +492,17 @@ func (s *ScannerStage) trailError(rootPath, path string, isDir bool, err error) 
 	return fmt.Errorf("scan %q: %w", path, err)
 }
 
+// scanRelPath is path's slash-separated path relative to rootPath, the key a
+// resume state records a file's access time by (#1825), or "" when path isn't
+// below rootPath.
+func scanRelPath(rootPath, path string) string {
+	rel, err := filepath.Rel(rootPath, path)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
 // skipSymlink counts the symbolic link at path the walk skips, naming it
 // with reason while few have been (#1239).
 func (s *ScannerStage) skipSymlink(path, reason string) {
@@ -652,12 +663,22 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 				return nil
 			}
 			atime, mtime, ctime := st.atime, st.mtime, st.ctime
-			// #1539: a file CargoShip read before the scan reached it (a sample
-			// of the shard estimate) is tiered from its access time before that
-			// read, which the read can have updated.
-			if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
+			// #1825: a resume tiers a file its upload's first run scanned from
+			// the access time that run tiered it by, which its local resume
+			// state records: a read between the runs can have refreshed it.
+			// #1835 review: only while it is the file the record was made of,
+			// by its modification time, size and identity. #1539: a file
+			// CargoShip read before the scan reached it (a sample of the shard
+			// estimate) is tiered from its access time before that read, which
+			// the read can have updated.
+			rel := scanRelPath(rootPath, path)
+			recorded, hasRecord := s.config.TierSelector.RecordedAccessTime(rel, mtime, st.size, st.id)
+			if hasRecord {
+				atime = recorded
+			} else if prior, ok := s.config.TierSelector.PriorAccessTime(path); ok {
 				atime = prior
 			}
+			s.pipeline.recordAccessTime(rel, atime, st)
 
 			// Initialize metadata map
 			metadata := map[string]string{sourceIDKey: st.id}
@@ -671,8 +692,9 @@ func (s *ScannerStage) streamFiles(ctx context.Context, rootPath string) (<-chan
 			}
 			// #1516: a file the resumed upload already stored is grouped in the
 			// class it was stored in, not by an access time its read can have
-			// updated.
-			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime); ok {
+			// updated. #1955 review round 2: under youngest-file too, when it
+			// has no record.
+			if class, ok := s.storedTier(ctx, filepath.ToSlash(path), st.size, mtime, hasRecord); ok {
 				metadata[chunking.StoredTierKey] = string(class)
 			}
 

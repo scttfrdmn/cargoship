@@ -151,7 +151,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `storage_class` | **works** | Per-path S3 storage class, e.g. `STANDARD_IA`, `GLACIER_IR`. |
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `drop_encryption` | **works** (since v0.52.0) | `true` says the config drops this path's encryption on purpose. The next cycle with weaker encryption than the dataset it would continue starts a new dataset with a full version, and leaves the encrypted one as it is. Without it that cycle fails. See [Encryption](#encryption). |
-| `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
+| `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. A cycle whose version is a full version records nothing of an empty source: one that continues the dataset (the version it would build on records another root, its chain has pre-v0.44.0 `//` chunks, the version its manifest cache builds on can't be built on, its expired manifest cache entry couldn't be re-validated, or its manifest cache entry is at an older schema), or one that starts a new dataset, as `drop_encryption` asks. Since v0.52.0 ([#1894](https://github.com/scttfrdmn/cargoship/issues/1894)) such a cycle fails with `track_deletes`, which can't record the files deleted there, and without it reports no changes with a heartbeat warning that names the cause and says the dataset still holds every file. A dataset that holds no files gets neither. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
 | `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after an expired manifest cache entry couldn't be re-validated, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
@@ -334,7 +334,39 @@ way past is a new full version, such as `cannot read the previous backup state`,
 the `docker compose exec ghostship cargoship sync --force …` command to run, with each
 of the watch path's patterns as an `--exclude`, and its encryption
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, it named a bare `cargoship sync --force`,
-which backed up the excluded files.
+which backed up the excluded files. If you ran that bare sync, its full version holds
+the files the patterns keep out, and the command now named leaves them out. When they
+are most of the dataset, the deletion guard refuses that full version (`refusing to
+upload a full version of … without N of the M files … (upload …; P%, over the 50%
+cap)`), and names new excludes as a cause. Check that the files it leaves out are the
+ones the patterns keep out, then add `--max-delete-percent` to the command, once, a
+little above the `P%` it reports: for 64%, `--max-delete-percent 70`. The guard still
+refuses a run whose source is missing more than that, which `--max-delete-percent 100`
+would let through, since 100 turns the check off.
+
+A manifest under the writer's prefix that can't be read is the exception: since v0.52.0
+the `cannot read the previous backup state` refusal for it names no full version
+([#1849](https://github.com/scttfrdmn/cargoship/issues/1849)). Every cycle lists the
+manifests there and is refused while one can't be read, since it may be the newest
+version, so the full version went through and the next cycle failed the same way. Make
+the manifest readable. A manifest a newer cargoship wrote (`this archive needs a newer
+cargoship`) isn't damaged: run that cargoship, or a later one, and don't remove it. A
+damaged one that can't be repaired can be removed by hand, which gives up its version
+and every later version that builds on it, since none of them restores without it; the
+refusal names those versions. The next cycle is then refused on their broken chain, and
+names the full version, which clears it. `cargoship delete s3://…/uploads/<id>` removes
+the rest of an upload's objects, and refuses one that a later version builds on, so
+delete the versions given up first, in the order the refusal names them (the furthest
+down the chain first, so none builds on one before it), or pass `--allow-dependents`, which makes the uploads its refusal names unrestorable.
+While another manifest under the prefix can't be read, whether it, or a version whose
+chain runs through it, builds on the one removed is unknown, so the refusal names those
+as what the removal may also give up, and delete refuses on the same grounds. Pass
+`--allow-unreadable` only once you know none of them builds on the upload. A newer
+cargoship reads its own manifests, so when one of them sits beside a damaged one, run it
+first: it names every version the removal gives up, or, beside a second damaged one,
+more of them, and those it may also give up. If delete names other uploads that use the upload's objects (a compacted version or
+a copy that names them, or an interrupted upload), leave those objects in place rather
+than pass `--allow-dependents`.
 
 Changing `exclude_patterns` for a path that is already backed up stops those files
 being uploaded. If the agent runs with `ghostship run --track-deletes`, the next
@@ -349,9 +381,23 @@ the version its cache entry names was deleted, or when the entry expires: every 
 before v0.52.0, and since then only when the entry
 [can't be re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 a cycle
 with a change also uploads one when the version it would build on records a relative root, as
-an agent before then recorded one (see the [`path` row](#watch-paths-reference)). A file a cycle recorded
+an agent before then recorded one (see the [`path` row](#watch-paths-reference)), and in place of
+a chain of two source roots ([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)) or of a
+chain with legacy chunks ([#1642](https://github.com/scttfrdmn/cargoship/issues/1642)). A file a cycle recorded
 deleted while the agent ran with `--track-deletes` doesn't count: the prune names it and
-goes ahead. See [Tracking deletions](/guides/sync#tracking-deletions).
+goes ahead. Since v0.52.0 such a full version records the version it continues
+([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)): the one its cache entry
+names, the writer's own last version, or, when the cycle read its versions from S3, the
+version it replaces when that is the dataset's only head. So where two agents share a
+writer id, a delete one agent recorded after it doesn't excuse a copy on the other agent's
+fork. An entry an older CargoShip wrote names no version, and a forked dataset has more
+than one head: the full version then records none, and continues nothing, so a delete
+recorded after it excuses no copy before it. So does a cycle in place of a legacy-chunk
+chain, which lists no versions: its full version records no `replaces_manifest_id`,
+continuing its dataset but no version of it. A prune may then refuse to drop a file only
+that chain's versions hold, until you remove those versions with `cargoship delete` or
+pass `--allow-dropping-files`. See
+[Tracking deletions](/guides/sync#tracking-deletions).
 
 A `track_deletes:` key in a fleet config is one that nothing reads, and since
 v0.47.0 such keys are reported rather than silently dropped (#1306):
@@ -453,8 +499,25 @@ A writer that diffs against its manifest cache uploads a full version when the v
 entry names was deleted, and when an expired entry can't be
 [re-validated](#an-expired-cache-entry-is-re-validated). Since v0.52.0 any writer uploads
 one, at its next change, when the version it would build on records another root than its own
-([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)). That one is checked as a version
-built on the old one would have been, and against the count as well. A full version builds on
+([#1782](https://github.com/scttfrdmn/cargoship/issues/1782)), or is of a chain whose older
+versions already record another root, as an `upload --incremental --prev-manifest` of another
+directory recorded before v0.52.0
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Restore refuses a version built on
+either. The one in place of a version of another root is checked as a version built on it would
+have been, and against the count as well. With no count recorded, or a record that can't be
+used, it is checked against the dataset it replaces instead
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923), and [below](#no-count-recorded)).
+The one in place of a chain of two roots is checked against the count, not as a version
+built on the chain would have been. With no count to check against (no manifest cache, a
+fresh one, a record you deleted, or one that can't be used), it is checked as `cargoship sync`
+checks it, against the dataset's files of its own root. Deleting the record doesn't get past a
+refusal of it, so the refusal says to raise `max_delete_percent` for one cycle. Either way the cycle
+diffs against the files of its own root, so `track_deletes` doesn't record the other root's
+files deleted; the heartbeat names them apart. A refused cycle says why its version was a full one.
+With `allow_empty_source` and `track_deletes`, an empty source on such a chain fails the cycle,
+since a full version of no files records nothing.
+A writer that reads its manifests numbers either after every version of the dataset stored. A
+full version builds on
 no earlier one, so every file its scan doesn't find drops out of the dataset, with or
 without `--track-deletes`, and a later `dataset prune` deletes its data. Since v0.52.0
 ([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) the agent checks that full
@@ -488,7 +551,11 @@ The record is anchored:
   the record.
 - **Two agents that share the cache directory** don't write over each other's count:
   each cycle re-reads the record under an exclusive lock on `<hash>.lastscan.lock` beside
-  it, so a rise one agent recorded stands. The lock file stays behind; it holds nothing.
+  it, so a rise one agent recorded stands. The lock file stays behind. Once a record is
+  saved, the agent writes a mark into it, which marks that a record was written for the
+  watch path here, so don't delete it: a record missing beside a marked lock is one you
+  deleted, and one missing beside an empty lock, or without one, was
+  [never recorded](#no-count-recorded).
   Two agents for one writer with local configs that share a cache can still race the
   guard's check before an upload, while an agent in pull mode can't, because the
   [baseline lock](#signed-config-over-s3-pull-mode) ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)) lets only one run per writer.
@@ -510,11 +577,55 @@ docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<has
 
 For an agent run without compose, `rm` the path the error names on the host that runs it.
 The next cycle uploads the full version and records the count it finds. Or raise the watch
-path's `max_delete_percent` (`100` turns the check off) and re-sign the config. With no
-count recorded, as for the first full version after upgrading from a release before v0.52.0
-when the entry expires before any cycle records one, or with a record that can't be read
-(which the heartbeat warns about, and the next cycle replaces), the full version is checked
-only for an empty source. A link at the record's path is never followed.
+path's `max_delete_percent` (`100` turns the check off) and re-sign the config.
+
+A record that can't be read, which the heartbeat warns about, isn't taken as no count. Until a
+cycle that goes ahead replaces it, the full version is checked against the dataset it
+replaces, as `cargoship sync --force` checks one. A cycle whose scan the dataset would refuse
+as a full version doesn't replace it, as with [no count recorded](#no-count-recorded). A
+refusal names the record and how to
+delete it, after which the next cycle uploads the full version
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). With the record deleted, the full
+version is checked only for an empty source. That holds only where its lock is marked, as a
+cycle that saved the record marks it. With an unmarked lock, the writer reads as having
+[no count recorded](#no-count-recorded) once the record is deleted, so the refusal says to
+raise the cap for one cycle instead. The other exception is the full version in place of a
+[chain of two roots](#a-full-version-is-checked-against-the-writer-s-last-count): with no
+usable count it is always checked against the dataset, so its refusal doesn't name the record.
+A link at the record's path is never followed.
+
+<a id="no-count-recorded"></a>**No count recorded.** A record missing with no marked
+`<hash>.lastscan.lock` beside it was never written here
+([#1928](https://github.com/scttfrdmn/cargoship/pull/1928)). That is the case:
+
+- on the first cycle of any kind after an upgrade from a release before v0.52.0, which
+  recorded no count;
+- after the `cargoship-state` volume was recreated;
+- for a watch path whose spelling changed, as a relative one's does once the agent backs up
+  its absolute path ([#1717](https://github.com/scttfrdmn/cargoship/issues/1717)), since
+  `<hash>` is of the path;
+- after an agent stopped, or the disk filled, between locking the record and saving it.
+
+The full version is then checked against the dataset it replaces, as with no manifest cache.
+If its files are really gone, raise the watch path's `max_delete_percent` for that one cycle,
+and put it back once the full version is written: there is no record to delete. A cycle the
+check refuses records nothing, so the next one is refused too, rather than passing against
+the count of what is left.
+
+Until a count is recorded, a cycle of any kind records one only when the dataset would take
+its scan as a full version, within `max_delete_percent` of the dataset's files of its own
+root. Without `track_deletes`, a partly mounted source whose remaining files are unchanged
+is a cycle with no changes. It goes ahead, but records no count, and its heartbeat warns:
+`the scan of … found N files, and M of the K files of the dataset as of upload … aren't among
+them …`. The warning repeats each cycle until the files are back, so a missing mount shows
+before a full version is needed, and that full version is checked against the dataset.
+
+Check that the source is fully mounted before you start the upgraded agent. A writer
+without `track_deletes` whose dataset still holds files deleted from the source long ago
+([#1639](https://github.com/scttfrdmn/cargoship/issues/1639)) is refused on that first check
+against the dataset even when the source is fully mounted, and warned of on each cycle
+before it. The way past is the same: raise `max_delete_percent` for one cycle, and put it
+back once the full version is written.
 
 ## Provisioning a writer (`init`)
 
@@ -956,7 +1067,12 @@ s3_config:
   dataset mixes the two modes, and from then on `dataset prune` refuses the dataset.
   Since v0.52.0 ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)) that
   cycle logs it at WARN (`msg="transfer mode"`) and puts it in the source's heartbeat
-  `warning`, as does a failed cycle whose manifest may still be stored.
+  `warning`, as does a failed cycle whose manifest may still be stored. Turned on for
+  a dataset whose versions are packed into chunks, for a cycle that records only
+  deletions, or for a cycle whose version is a full version that continues the dataset
+  (as after an expired manifest cache entry that couldn't be re-validated), it mixes no
+  modes, but `dataset prune` refuses the dataset from then on all the same. Since v0.52.0 ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888))
+  that cycle warns of it the same way.
 - A pulled config that drops `kms_key_id` or `encrypt_manifest` is refused unless it sets
   `allow_scope_expansion: true`, like a scope widening.
 - Since v0.52.0 a cycle doesn't write the next version of an encrypted dataset with
@@ -1006,7 +1122,10 @@ cargoship fleet monitor s3://my-bucket --once         # alert on stale or unheal
 The table shows each writer's host, its instance (`INSTANCE`, the start of the id an agent
 draws each time it starts; `--json` has the whole `instance_id`), the cargoship release it
 runs (`VERSION`), the config version it runs (`CONFIG`, `-` when it has no versioned config),
-age, health, source count and last error. Upgrade any agent whose `VERSION` is behind before
+age, health, source count, the unfinished uploads its failed cycles left (`UNFINISHED`), the
+failed cycles' resume states it holds (`HELD`), and last error. `UNFINISHED` and `HELD` are `-`
+for an agent before v0.52.0, which doesn't report them (see
+[What a failed cycle leaves](#what-a-failed-cycle-leaves)). Upgrade any agent whose `VERSION` is behind before
 you re-sign its config with a newer release. A writer whose last config pull was refused
 (`config_error`) is `HEALTHY NO`, with the refusal as its last error, as `fleet monitor`
 alerts on it ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)). A source that
@@ -1018,7 +1137,10 @@ version its next cycle builds on. A cycle that worked around a problem without f
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
 stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
 uploaded a full version, or the agent couldn't list its own prefix to check
-([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). Given a prefix below the bucket root,
+([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). The `warning` is the latest
+cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
+the transfer-mode warning of a version it may have stored
+([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)). Given a prefix below the bucket root,
 `fleet status` that finds no writers says to try the bucket root, where signed-config agents
 report (on stderr with `--json`). A heartbeat that exists but
 can't be read, usually for lack of `kms:Decrypt`, is reported after the others, and
@@ -1111,6 +1233,107 @@ cargoship dataset prune s3://my-bucket/writers/lab-nas-1 --dataset-id <id> --kee
 `dataset prune` needs `s3:DeleteObject` — exactly the permission the agent withholds — so it
 belongs to an operator role, not the fleet. (It does not yet support encrypted-manifest
 datasets; those are retained until that lands.)
+
+### What a failed cycle leaves
+
+A cycle that fails after it stores a chunk keeps what it stored, since the agent can't
+delete it. It also keeps its local resume state, and the snapshot of the version it builds
+on, which is a full listing of that version. The agent never resumes a failed cycle: each
+cycle starts from the dataset's newest version. Since v0.52.0 the agent retires those
+states itself ([#1907](https://github.com/scttfrdmn/cargoship/issues/1907)):
+
+- **A cycle of the same watch path completes.** The agent removes the resume states and
+  snapshots of the earlier failed cycles. Resuming one would build on a version that is no
+  longer the newest.
+- **Cycles keep failing.** The agent keeps the states of the newest 3 and removes the
+  older ones. At the default 5-minute interval, a failed cycle's state goes about 15
+  minutes later, after 3 newer failures, or at the next cycle that completes.
+- **A state saved in the last 15 minutes is kept** either way. A resume saves the state as
+  it starts, then again as its upload goes, at least every 30 seconds, so an agent that
+  keeps running leaves it alone. The agent reads the save time again just before it
+  removes a state. A resume whose state was removed before it started is refused:
+  `upload` asks "Resume?" before it saves, and the agent may remove the state while the
+  question is open. That is no lock. Two windows remain:
+  - `create upload --resume` without `--upload-id` first lists the destination to find the
+    upload, and only then saves its state.
+  - The save time is the host's wall clock, so a clock that steps forward by more than 15
+    minutes (an NTP correction, or a NAS that boots with a stale clock and then sets it)
+    makes a fresh save look old.
+
+  Stop the agent while you list or resume its states, as below.
+- **A watch path whose cycles no longer run keeps its states.** The agent retires a watch
+  path's states only after that path's own cycles. A state stays held until you remove it
+  with `cargoship resume clean <upload-id>` when its watch path:
+  - was removed from the config, or moved;
+  - can't start a cycle, such as a `follow_root_symlink` link that no longer resolves to
+    its pinned directory.
+
+  That is up to about 3 states a path, the ones the bound left.
+
+`fleet status` counts the states the agent holds under `HELD`, and `--json` has the count
+as `failed_cycle_states`.
+
+To resume a failed cycle, do it before a later cycle of its watch path completes. Stop the
+agent before you list the states, so that none is removed, and no cycle of that watch path
+runs, until you have resumed. From the directory with the bundle's `compose.yaml`:
+
+```bash
+docker compose stop ghostship
+docker compose run --rm ghostship resume list
+docker compose run --rm ghostship resume <upload-id>
+docker compose start ghostship
+```
+
+The image's entrypoint is `cargoship`, so `docker compose run --rm ghostship resume <id>`
+runs `cargoship resume <id>`. It runs with the service's volumes and credentials.
+`resume list` shows the states the agent holds, with each one's upload ID. Restart the
+agent with `start`: the service has `restart: unless-stopped`, so a stopped agent stays
+stopped.
+
+The uploads whose states it removed are **unfinished**. They have no final manifest, and
+their objects stay billed until they are deleted. The heartbeat reports them:
+
+- `fleet status` counts them under `UNFINISHED`.
+- `--json` has `unfinished_upload_count`, and names the newest 100 in
+  `unfinished_uploads`.
+
+Delete each one from the control machine:
+
+```bash
+cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id> --dry-run
+cargoship delete s3://my-bucket/writers/lab-nas-1/uploads/<upload-id>
+```
+
+`delete` finds the objects of an upload with no manifest by listing them. It refuses
+while anything there was written in the last 15 minutes. On a versioned bucket, the delete
+leaves the objects' noncurrent versions, which stay billed until a lifecycle rule expires
+them. Expire noncurrent versions under `writers/` with a `NoncurrentVersionExpiration` rule.
+
+The agent checks the list at its first cycle and once a day after, 25 uploads a check, in
+turn. It lists each with its own credentials, in whatever bucket the upload is in, so an
+upload of a watch path since removed or moved is checked too. It stops reporting an upload
+once nothing is left under its `uploads/<upload-id>/`, or once the upload has a final
+manifest, as after a resume. An upload whose listing fails is kept, and the failure is
+logged at WARN. A cycle's upload is recorded in the list before its state is removed, so an
+agent stopped in between loses neither. A state the agent can't remove, or whose upload it
+can't record, is logged at WARN and kept.
+
+Each writer's list is kept in the `cargoship-state` volume, at
+`~/.cargoship/ghostship/<writer-id>/unfinished-uploads.json`, so a restart keeps it. To drop
+an entry by hand, as for an upload in a bucket the agent can no longer list, stop the
+agent, delete the entry with that `upload_id` from the file's `uploads` array, and start
+the agent again:
+
+```bash
+docker compose stop ghostship
+docker compose run --rm --entrypoint vi ghostship /home/cargoship/.cargoship/ghostship/<writer-id>/unfinished-uploads.json
+docker compose start ghostship
+```
+
+A cycle state saved before v0.52.0 records no cycle, so the agent leaves it alone;
+`cargoship resume clean <upload-id>` removes it. Before v0.52.0 the states piled up until
+someone ran `cargoship resume clean`, and `fleet status` didn't show what the failed cycles
+had left.
 
 ### Lifecycle hygiene (the agent never cleans up)
 

@@ -90,6 +90,19 @@ type UploadSettings struct {
 	// resumed version's manifest records it too. Nil for an upload, and in a
 	// state saved before v0.52.0.
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// Replaces: the upload a full version written in place of an
+	// incremental one replaced as HEAD (#1890 review round 3), so the resumed
+	// version's manifest records it too. "" for any other upload, and in a
+	// state saved before v0.52.0.
+	Replaces string `json:"replaces,omitempty"`
+	// AllowMixedRoots: whether `upload --incremental` was run with
+	// --allow-mixed-roots (#1827), so a resume builds on a version of another
+	// source root, or on a chain that already has two, only when the upload
+	// was allowed to. Nil for an upload that builds on no version, for a
+	// cycle (Cycle), which takes no --allow-mixed-roots, and in a state saved
+	// before v0.52.0. A resume of such a chain then warns rather than refuses,
+	// and says which of these it is (#1863 review round 2).
+	AllowMixedRoots *bool `json:"allow_mixed_roots,omitempty"`
 	// Cycle is the command whose cycle the upload is (#1625 review):
 	// CycleSync for `cargoship sync`, CycleGhostship for a `cargoship
 	// ghostship run` agent's, "" for an upload. A cycle saves its snapshot of
@@ -138,6 +151,33 @@ type TierSettings struct {
 	MaxTier         string `json:"max_tier,omitempty"`
 	DefaultClass    string `json:"default_class,omitempty"`
 	FallbackToMtime bool   `json:"fallback_to_mtime"`
+
+	// AccessRecords are the access times the upload's runs tiered its files
+	// by, keyed by each file's slash-separated path relative to SourceDir
+	// (#1825), each with the file the run read (#1835 review). A read between
+	// the interrupted run and the resume (Spotlight, a backup tool, an
+	// antivirus scan) can refresh a file's access time, and a resume that
+	// tiered the files it hadn't stored by their access times then stored
+	// cold files as STANDARD, which the first run's tier plan didn't.
+	//
+	// They are of the files scanned that no saved partial manifest records as
+	// stored yet (#1851): a record goes once one does. A resumed run keeps the
+	// records of the files its scan hasn't reached, and its own replace the
+	// rest (#1729 review F1). A stored file that a resume uploads again, once
+	// a change to the source breaks its stored chunk, is tiered in the class
+	// it was stored in (#1955 review round 2).
+	//
+	// Each is "ATIME MTIME SIZE ID": the access time in Unix seconds, the
+	// modification time in Unix nanoseconds and the size in bytes, in
+	// decimal, and then the scan's identity of the file (its device and inode
+	// number, and its birth time where the file system keeps one that no call
+	// changes). One string per file keeps the state, which is compact JSON
+	// (#1851), small. A resume tiers a file by its recorded access time only
+	// while its modification time, size and identity are the recorded ones,
+	// and any other file by its own. Nil in a state saved before they were
+	// recorded, before the scan reached any file, or once every file recorded
+	// is stored.
+	AccessRecords map[string]string `json:"access_records,omitempty"`
 }
 
 // ShardState tracks the state of a single shard during upload

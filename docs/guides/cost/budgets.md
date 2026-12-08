@@ -698,6 +698,254 @@ commands will refuse in these three cases instead of warning, as they refuse a
 store they can't load. Grant the `accrual/*` permissions now.
 :::
 
+### Deleting data closes its entries
+
+`delete`, `dataset prune`, `scuttle` and `ghostship scuttle --purge-data`
+record what they delete in the ledger
+([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)), so deleted data
+stops accruing there:
+
+- Each lists the upload's objects just before it deletes them, and again
+  after. What S3 confirmed deleted closes the upload's entries. What the
+  listing after still finds stays open, at the size listed. An upload none of
+  whose data is left is closed in full.
+- Data deleted before its storage class's minimum storage duration ends books
+  the rest of the minimum at the deletion, as S3 charges it. For example,
+  STANDARD_IA and ONEZONE_IA have 30 days and GLACIER_IR 90. The
+  `Budget store:` line gives it net, as budgets count it, with list and
+  savings beside it when contract pricing is configured.
+- When that early deletion takes or keeps a project's cost budget, or the
+  global one, over its limit, the command warns, naming the budget, its limit
+  and what its window has accrued, as `budget status` gives it. It says the
+  deletion "takes" the budget over when it crossed the limit, and "adds to"
+  it when the budget was already over. It never refuses the
+  deletion. Only a budget whose window holds the deletion is judged: a fixed
+  window that has ended, or hasn't started, doesn't count it.
+- The uploads it closes are those the deleted objects belong to, not only
+  the ones it set out to delete. A version's compacted manifest names objects
+  of the versions an earlier prune deleted, so a prune or delete of it closes
+  what it deletes of theirs too. `scuttle` and the purge close every upload
+  under the prefix they delete.
+- An object belongs to the upload whose root it is under, the outermost
+  `uploads/<id>/` in its key that is an upload: one with an open entry, or
+  whose manifest is listed, final or partial (an interrupted upload's). A
+  direct upload of a local copy of a CargoShip bucket stores
+  `uploads/<x>/files/uploads/<y>/f.txt`, which is x's: deleting it closes x,
+  and leaves y open. A prefix may hold a segment named `uploads`
+  (`uploads/2024/uploads/<x>/`), which isn't an upload. The one case it
+  can't tell is an upload with no entry and no final or partial manifest
+  that holds such a copy of an upload recorded with no location (before
+  v0.52.0). Deleting the copy then closes the copied upload's entry. An
+  entry recorded with a location isn't closed this way, since one recorded
+  under another location is left (below).
+- An entry is matched by its upload ID and its location. One recorded under
+  another location stands for another copy, and is left. An entry recorded
+  with no location, as uploads were before v0.52.0, is matched by its upload
+  ID alone, unless the upload is also recorded under another location.
+  Entries the deletion can't tell apart stay open, which errs high, and the
+  command says so. A later `budget reconcile --apply` closes them once none
+  of the upload's data is listed.
+
+It is recorded only when a budget store exists, and it needs the store's
+`accrual/*` permissions, and `s3:ListBucket`, which these commands already
+use. It never stops a deletion. If a listing or the store fails, the objects
+are deleted anyway, the command warns, and the data accrues in the ledger
+until `budget reconcile --apply` finds it gone.
+
+### Balancing data opens a cohort
+
+`balance --execute` rewrites some of an upload's chunks
+(`shard-N/chunk-rebalance-M.tar.zst`) and deletes the chunks it vacated.
+S3 bills the new chunks from the day they are written, with a fresh minimum
+storage duration, and bills the deleted ones the rest of theirs. Since
+v0.52.0, once the balance's manifest is stored, the ledger records both
+([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)):
+
+- The new chunks open an entry of their own in the class they are written
+  in, a cohort of the upload's data named by the range of their chunk IDs
+  (M). It is priced at the current price, its minimum starts at the balance,
+  and it books the S3 requests the balance made and the bytes it read of an
+  infrequent-access class. Each request is priced at the tier of the class
+  of the object it touched: the chunks' class, or STANDARD for the
+  manifests it writes and reads. It adds nothing to the volume quota: the
+  upload's data is no larger.
+- What S3 confirmed deleted of the vacated chunks closes the entry each was
+  in, as a deletion does ([above](#deleting-data-closes-its-entries)), with
+  any early deletion, and the warning when that takes or keeps a cost budget
+  over. That is the upload's own entry, an earlier balance's cohort, or, for
+  a version whose manifest a prune compacted, the entry of the pruned
+  version whose chunk it was.
+- An object is in the cohort whose open entry's range holds its chunk ID.
+  Every other object is the upload's own. So a later delete, prune or
+  reconcile judges each entry by its own objects, after any number of
+  balances, instead of finding two open entries in one class
+  (`shared_class`).
+
+A balance whose manifest isn't stored records nothing. When S3 may still
+store the manifest it keeps the new chunks it wrote, and no manifest may name
+them. A balance before v0.52.0, or one run with no budget store, recorded no
+cohort either. `budget reconcile` counts such chunks in the upload's own
+entry, and reports them under "Unattributed balance chunks" (`unattributed`
+in `--json`). This errs low. The entry counts them only from the reconcile
+that finds them, and its minimum started before theirs, so an early deletion
+of them can be charged less than S3 charges, or not at all. A balance before
+v0.52.0 also booked nothing for the chunks it vacated. The recording needs
+the same permissions as a deletion's, and never stops the balance.
+
+### Reconciling the ledger with S3
+
+The ledger knows what cargoship recorded. Data deleted outside cargoship, moved
+to another class by a lifecycle rule, or stored at a size the record didn't
+measure isn't in it until `cargoship budget reconcile` checks it against an S3
+listing ([#1477](https://github.com/scttfrdmn/cargoship/issues/1477)):
+
+```bash
+# What would change: a dry run, which writes nothing
+cargoship budget reconcile project1
+
+# Write it
+cargoship budget reconcile project1 --apply
+
+# The plan as JSON, with a code for each change
+cargoship budget reconcile --json
+```
+
+It lists `<prefix>/uploads/` under the location of each open entry, and sums
+each upload's data objects by storage class. Every object under
+`uploads/<id>/` is data except cargoship's manifests, partial manifests
+(`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
+covers a chunked upload's `shard-N/` chunks and a direct upload's files,
+wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
+and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
+finds is written as closes and new entries dated at the snapshot, the store's
+time when the listing began. Nothing already in the ledger is rewritten.
+Without `--apply` it only says what it would write; with it, it says exactly
+what it wrote.
+
+Locations are compared in one form, `s3://bucket/prefix` with no slash at
+either end of the prefix, so `s3://b/p/` and `s3://b/p` are the same location.
+The output quotes every location, bucket, upload ID and project it names, so a
+character that changes how a line reads, such as a bidi override or a
+zero-width space, shows as an escape.
+
+| Code | What it found | What it writes |
+|---|---|---|
+| `gone` | none of the upload's objects is stored | a close of its entry at the snapshot |
+| `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
+| `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
+| `located` | an entry with no location was found under a `--location` by its upload ID | the location, so later runs check it unasked |
+| `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
+
+**A close dates the deletion at the snapshot, so it errs high.** The data left
+at some time between when the ledger last saw it (its upload, or the last
+correction of its size, which the output gives) and the snapshot. Its storage
+is counted to the snapshot. Before the class's minimum storage duration it
+makes no difference, since the rest of the minimum is charged either way.
+After it, the overcount is the storage from when the data left to the
+snapshot.
+
+An entry it opens is priced at today's prices: the AWS Price List's where it
+answers, otherwise the built-in table's, which the output warns of, with the
+table's date. It books no requests, since the data wasn't uploaded then. Its
+class's minimum counts from the snapshot, later than S3 counts it, so an
+early deletion of it can be charged more than S3 charges, or when S3 charges
+none (errs high).
+
+**It leaves an entry as it is when it can't tell.** Each such entry is listed
+with its code and the reason:
+
+- `bucket_not_found`: S3 answered that the bucket doesn't exist. A wrong
+  endpoint, or an S3-compatible endpoint, can answer that for a bucket that
+  does exist, and closing every entry in it would undercount spend. So nothing
+  is closed until `--bucket-gone BUCKET` confirms it. The entries are listed
+  under their bucket, and the command exits 1 while any are left.
+- `recent`: the upload was recorded, or an entry of it closed, within
+  `--min-age` (15 minutes) of the snapshot. Another machine's clock can be
+  behind the store's, and the listing may have missed what it was storing.
+  The next run judges it.
+- `manifest_only`: its manifest is stored, but nothing else is under
+  `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
+  `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
+  still there.
+- `not_found`, `ambiguous`: an entry with no location isn't under any
+  `--location` given, or is under more than one. It is never closed for
+  that, since it may be stored anywhere.
+- `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
+  upload can't be matched to one entry, or its location can't be listed. An
+  upload whose entries are in more than one project is still closed, `gone`
+  or `bucket_gone`, when none of it is stored.
+
+Any other listing failure, such as access denied, stops the reconcile before
+it writes anything.
+
+**Entries with no location.** An entry adopted from a release before v0.52.0
+has none: that release's records don't say where an upload is stored.
+`--location s3://bucket/prefix` lists that location too, and matches each such
+entry to it by its upload ID:
+
+```bash
+cargoship budget reconcile project1 --location s3://research-data/backups --apply
+```
+
+**Untracked data.** An upload under a listed location that no open entry
+stands for is reported as untracked. `--adopt` opens entries for it in the
+project named, from the snapshot, once it has a final manifest, was stored
+before `--min-age`, and no entry of its upload, under any location or
+project, was closed within it:
+
+```bash
+cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
+```
+
+**Where it errs, and which way:**
+
+- **A versioned bucket errs low.** A delete there leaves a delete marker, and
+  the objects' noncurrent versions are still stored and billed until a
+  lifecycle rule expires them. Reconcile lists current objects only, so it
+  closes the upload as `gone`, and the ledger then undercounts what S3 bills
+  for those versions. Expire noncurrent versions with a lifecycle rule, or
+  budget for them separately.
+- **An S3-compatible endpoint that doesn't report storage classes errs
+  high.** One that lists every object as STANDARD, or with no class, makes
+  an entry in GLACIER, DEEP_ARCHIVE or another class look moved:
+  `class_closed` books the rest of its minimum storage duration, and
+  `class_opened` opens a STANDARD entry. Run reconcile against such an
+  endpoint only for entries in STANDARD.
+- **An object that isn't CargoShip's, under `uploads/<id>/`, errs high.**
+  Everything there except CargoShip's control objects is counted as the
+  upload's data. That includes an object you stored there yourself, and a
+  directory marker a console or a tool such as rclone created (`shard-0/`).
+  A marker is 0 bytes, but it counts as one of the upload's objects. A class
+  billed per object (a minimum object size, an archive's overhead per
+  object, Intelligent-Tiering's monitoring fee) then prices the entry on one
+  object more, and a raw-basis entry's correction counts it.
+- **A file named like a control object errs low.** A direct upload from
+  v0.31.0 to v0.43.x whose source root held a file named `manifest.json`,
+  `manifest.partial…` or `<final manifest>.pre-compact.bak` stored it at the
+  upload's root. Reconcile takes it for a control object, so that file's
+  size isn't counted.
+- **Deleting a copy CargoShip didn't record errs low.** A deletion
+  ([above](#deleting-data-closes-its-entries)) matches an entry with no
+  location by its upload ID alone. Say you copied an upload elsewhere outside
+  CargoShip, with `aws s3 sync`, and then deleted the copy. The deletion
+  closes the entry, which stood for the original, still stored. Once `--min-age` has passed, `budget reconcile
+  <project> --location <original> --adopt --apply` opens it again.
+- It doesn't see incomplete multipart uploads.
+
+It doesn't re-price an entry whose data didn't change
+([#1883](https://github.com/scttfrdmn/cargoship/issues/1883)).
+
+Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
+the store's `accrual/*` permissions above:
+
+```json
+{
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::research-data"
+}
+```
+
 ## Common patterns
 
 **Per-grant tracking.** Give each grant its own project and budget, then check

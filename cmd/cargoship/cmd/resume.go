@@ -75,6 +75,9 @@ Each state file contains upload progress, configuration, and file hashes.
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
+			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
+				return err
+			}
 
 			// #1459: security.require_encryption, which upload and sync enforce
 			// (#989), was ignored here, so an upload started without a key was
@@ -87,8 +90,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// upload, against the upload's own project. resume had none.
 			ctx := context.Background()
 			projectID := ""
+			var tags map[string]string // its --tag values, which its record carries
 			if state.Settings != nil {
-				projectID = state.Settings.ProjectID
+				projectID, tags = state.Settings.ProjectID, state.Settings.Tags
 			}
 			var costMgr *cost.Manager
 			if !ignoreBudget {
@@ -155,12 +159,28 @@ Each state file contains upload progress, configuration, and file hashes.
 			parent, numbered, err := resumeGuards(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, role,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}, prevFile{})
 			if err != nil {
+				// #1786 review round 2: resumeGuards' first check found the
+				// upload completed (refuseCompletedResume), so there is nothing
+				// to resume. Round 4: its finding, since #1795 composed the
+				// checks there. #1934: and the upload is recorded, when
+				// nothing recorded it, as the resume records it below.
+				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
+					store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
+					recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
+						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
+						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
+							location: cost.UploadLocation(state.Bucket, state.Prefix)})
+					return nil
+				}
 				return err
 			}
 
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
 			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient))
 			if err != nil {
+				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
+					return nil // completed since the check above
+				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
 			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
@@ -192,7 +212,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				// error, so this one isn't hidden behind the line below.
 				if u := unconfirmedManifest(result); u != nil {
 					return fmt.Errorf("%w. Run cargoship resume %s again: it writes the manifest if it isn't stored, "+
-						"and refuses with \"already completed\" if it is, and the upload is then complete", u, uploadID)
+						"and if it is, says the upload already completed, which it then is", u, uploadID)
 				}
 				return resumeFailure(cmd.ErrOrStderr(), uploadID, result) // #1628
 			}
@@ -201,14 +221,11 @@ Each state file contains upload progress, configuration, and file hashes.
 			// records it (#1497): the state restores --auto-tier, and result counts
 			// the chunks the interrupted runs stored too. And with its --tag values.
 			bytes := resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes))
-			var tags map[string]string
-			if state.Settings != nil {
-				tags = state.Settings.Tags
-			}
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
 				usage: uploadClassUsage(state.StorageClass, result, bytes), tags: tags,
+				location: cost.UploadLocation(state.Bucket, state.Prefix),
 			})
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return nil
@@ -242,10 +259,11 @@ Displays:
 State files are read from ~/.cargoship/state/
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			states, err := resume.ListStates()
+			states, skipped, err := resume.ListStates()
 			if err != nil {
 				return fmt.Errorf("failed to list upload states: %w", err)
 			}
+			warnSkippedStates(cmd.ErrOrStderr(), skipped) // #1906
 
 			if len(states) == 0 {
 				fmt.Println("No resumable uploads found")
@@ -334,14 +352,14 @@ Each file is typically 10-50 KB.
 
 			if cleanCompleted {
 				// Clean only completed uploads
-				count, err := cleanCompletedStates()
+				count, err := cleanCompletedStates(cmd.ErrOrStderr())
 				if err != nil {
 					return fmt.Errorf("failed to clean completed states: %w", err)
 				}
 				fmt.Printf("✅ Removed %d completed upload state(s)\n", count)
 			} else {
 				// Clean by age
-				count, err := resume.CleanupOldStates(maxAge)
+				count, err := resume.CleanupOldStates(maxAge, cmd.ErrOrStderr())
 				if err != nil {
 					return fmt.Errorf("failed to clean old states: %w", err)
 				}
@@ -444,6 +462,10 @@ func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState,
 		"so resuming it would store the rest unencrypted too; %s", ErrUsage, s.Path, state.UploadID, restart)
 }
 
+// restartWithKey says how `upload` starts a new upload with a key, for a
+// resume refused for starting without one (requireStartedEncryption).
+const restartWithKey = "use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key"
+
 // settleResume returns what an `upload --resume` of state keeps (keptOnResume),
 // after security.require_encryption is checked against the key the resume
 // takes (requireStartedEncryption, #1624 review round 3). That check is first,
@@ -452,8 +474,7 @@ func requireStartedEncryption(s *config.FileSettings, state *resume.UploadState,
 // then says that answering no starts a new upload, as resuming.md promises
 // (#1628 review). #1684 review: the encryption refusal didn't say it.
 func settleResume(settings *config.FileSettings, state *resume.UploadState, asked resumeAsked, answered bool) (resumeKept, error) {
-	err := requireStartedEncryption(settings, state, "upload",
-		"use --force-restart, with --kms-key-id or storage.kms_key_id, to start a new upload with a key")
+	err := requireStartedEncryption(settings, state, "upload", restartWithKey)
 	var kept resumeKept
 	if err == nil {
 		kept, err = keptOnResume(state, asked)
@@ -526,11 +547,13 @@ func abandonResume(err error, state *resume.UploadState) error {
 	return fmt.Errorf("%w. Upload %s can't be resumed, so its local resume state was removed; %s", err, state.UploadID, del)
 }
 
-// refuseCompletedResume refuses a resume of state's upload when it already
-// completed, its final manifest stored, as the pipeline refuses it (#904):
-// a resumed run would overwrite its chunks and manifest. A HEAD that fails
-// other than with NotFound refuses it too, as the pipeline's does, since it
-// can't rule that out.
+// refuseCompletedResume returns a *pipeline.CompletedUploadError when state's
+// upload already completed, its final manifest stored, as the pipeline does
+// (#904): a resumed run would overwrite its chunks and manifest, and there is
+// nothing to resume. A HEAD that fails other than with NotFound returns its
+// error, as the pipeline's does, since it can't rule that out, and marks
+// nothing (#1786 review round 2). The caller reports the upload complete and
+// succeeds (completedResume).
 //
 // #1625 review round 3: both resumes run it before resumeChecks, which judge
 // the upload as an interrupted one. A complete upload whose resume state was
@@ -538,19 +561,51 @@ func abandonResume(err error, state *resume.UploadState) error {
 // later version had taken a number after its own, or a prune had rewritten
 // the version it builds on, and the refusal removed its state and said to
 // delete what it stored: `cargoship delete` then removed a complete version.
+//
+// #1756: the upload's local resume state is marked completed
+// (resume.MarkFoundCompleted), so `resume clean --completed` removes it.
 func refuseCompletedResume(ctx context.Context, client manifest.S3ObjectReader, state *resume.UploadState) error {
 	for _, key := range manifest.ManifestObjectKeys(state.Prefix, state.UploadID) {
 		_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(state.Bucket), Key: aws.String(key)})
 		switch {
 		case err == nil:
-			return fmt.Errorf("upload %s already completed (s3://%s/%s exists); refusing to resume it, since a resumed "+
-				"run would overwrite its chunks and manifest", state.UploadID, state.Bucket, key)
+			return pipeline.FoundCompleted(state.UploadID, state.Bucket, key, state.IsComplete())
 		case !manifest.IsNotFound(err):
 			return fmt.Errorf("check whether upload %s already completed (s3://%s/%s; HeadObject on a missing key "+
 				"returns 403 without s3:ListBucket): %w", state.UploadID, state.Bucket, key, err)
 		}
 	}
 	return nil
+}
+
+// completedResume reports err when it is a resume's finding that its upload
+// already completed (pipeline.CompletedUploadError), and returns it: there is
+// nothing to resume, so the command succeeds (#1786 review round 2), as
+// `cargoship resume ID` does for a state marked completed. It refused with
+// exit 1, so a retry loop around `upload --resume` never ended. A state that
+// couldn't be marked completed is a warning, on stderr, with the files to
+// delete. It returns nil for any other err.
+func completedResume(out, warn io.Writer, err error) *pipeline.CompletedUploadError {
+	var done *pipeline.CompletedUploadError
+	if !errors.As(err, &done) {
+		return nil
+	}
+	reportCompleted(out, warn, done)
+	return done
+}
+
+// reportCompleted says on out that done's upload already completed, with
+// what was found of its local resume state, and on warn that the state
+// couldn't be marked completed, if so.
+func reportCompleted(out, warn io.Writer, done *pipeline.CompletedUploadError) {
+	_, _ = fmt.Fprintf(out, "\n✅ Upload %s already completed — nothing to resume: its final manifest s3://%s/%s is stored.\n",
+		done.UploadID, done.Bucket, done.Key)
+	if done.Note != "" {
+		_, _ = fmt.Fprintf(out, "   %s.\n", done.Note)
+	}
+	if done.MarkErr != nil {
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", done.MarkErr)
+	}
 }
 
 // resumeChecks runs the checks a resume of state's interrupted upload makes
@@ -606,11 +661,12 @@ func beforeRefusal(err error, state *resume.UploadState) error {
 
 // prevFile is what `upload --resume` takes of the version the upload builds
 // on, and the other resumes take none of (#1795 review round 2): its
-// --prev-manifest file, m, and --trust-plaintext-manifest, trust. The zero
-// value is theirs.
+// --prev-manifest file, m, --trust-plaintext-manifest, trust, and
+// --allow-mixed-roots, allowMixed (#1827). The zero value is theirs.
 type prevFile struct {
-	m     *manifest.Manifest
-	trust bool
+	m          *manifest.Manifest
+	trust      bool
+	allowMixed bool
 }
 
 // resumeGuards runs the checks every resume of state's interrupted upload
@@ -634,6 +690,11 @@ type prevFile struct {
 // The version is judged after resumeChecks, so one that is gone or was
 // rewritten is refused as resumeChecks refuses it. Every refusal keeps the
 // local state: nothing has been written.
+//
+// #1786 review round 4: an upload that already completed returns
+// refuseCompletedResume's *pipeline.CompletedUploadError, which is no
+// refusal: each caller reports the upload complete and succeeds
+// (completedResume, completedSinceCheck, settleCompleted).
 func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
 	state *resume.UploadState, role parentRole, way incrementalWay, given prevFile) (*syncParent, *numberCheck, error) {
 	if err := refuseCompletedResume(ctx, client, state); err != nil { // #1625 review round 3
@@ -688,7 +749,18 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	if err := refuseIncrementalDowngrade(prev, state.KMSKeyID, state.EncryptManifest, way); err != nil {
 		return err
 	}
-	if err := judgeIncrementalParent(ctx, store, prev, way); err != nil {
+	chain, err := judgeIncrementalParent(ctx, store, prev, way)
+	if err != nil {
+		return err
+	}
+	// #1827: and its source roots, as `upload --incremental` checks them,
+	// under the --allow-mixed-roots the upload was run with, which its state
+	// records, or this run's.
+	rule := resumedMixedRootsRule(state, given.allowMixed)
+	if err := refuseMixedRoot(warn, prev, state.SourceDir, rule, way); err != nil {
+		return err
+	}
+	if err := refuseMixedChain(warn, prev, chain, rule, way); err != nil {
 		return err
 	}
 	heads := resumedHeads(ctx, warn, store, prev, state)
@@ -769,15 +841,31 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	case saved != nil && saved.UploadID != id:
 		why = fmt.Sprintf("upload %s's snapshot of the version it builds on is of upload %s, not of upload %s",
 			state.UploadID, saved.UploadID, id)
+	case saved == nil && role.cycle == cycleUnrecorded:
+		// #1848 item 1: it read as an upload's, though a cycle of then saved
+		// such a state too.
+		why = fmt.Sprintf("upload %s's resume state, saved before v0.52.0, records no snapshot of the version it builds on "+
+			"(upload %s) as it was when the upload started: `cargoship upload --incremental`, `cargoship sync` and a "+
+			"`cargoship ghostship run` cycle saved none then, nor which of them started an upload", state.UploadID, id)
+	case saved == nil && role.cycle == cycleUnknown:
+		// #1910 review round 2: a cycle is recorded only since v0.52.0, so
+		// one that isn't, but whose deletions show it, was saved before
+		// then, when a cycle saved no snapshot.
+		why = fmt.Sprintf("upload %s, started by %s, records no snapshot of the version it builds on (upload %s) as "+
+			"it was when the cycle started: its resume state was saved before v0.52.0, when a cycle saved none",
+			state.UploadID, cycleName(role.cycle), id)
 	case saved == nil && role.cycle != "":
 		// #1625 review: it blamed a state saved before v0.52.0. #1773: a
-		// cycle saves its snapshot now; it said that one saves none.
+		// cycle saves its snapshot now; it said that one saves none. #1910
+		// review round 2: a cycle recorded is one since v0.52.0.
 		why = fmt.Sprintf("upload %s, started by %s, records no snapshot of the version it builds on (upload %s) as "+
-			"it was when the cycle started (a cycle of a cargoship before v0.52.0, or one that couldn't list that "+
-			"version or save the snapshot)", state.UploadID, cycleName(role.cycle), id)
+			"it was when the cycle started (the cycle couldn't list that version or save the snapshot)",
+			state.UploadID, cycleName(role.cycle), id)
 	case saved == nil:
+		// #1910 review round 2: an upload's, with a parent, records
+		// --allow-mixed-roots, so it was saved since v0.52.0.
 		why = fmt.Sprintf("upload %s's resume state records no snapshot of the version it builds on (upload %s) as it "+
-			"was when the upload started (a state saved before v0.52.0, or by an upload that couldn't list it)", state.UploadID, id)
+			"was when the upload started (the upload couldn't list that version or save the snapshot)", state.UploadID, id)
 	}
 	if why != "" {
 		// #1761 review round 3: it said a delete before then was seen, but
@@ -990,12 +1078,25 @@ func numberUnchecked(errs []error) error {
 // recorded, which can't tell `cargoship sync` from a ghostship agent.
 const cycleUnknown = "unknown"
 
+// cycleUnrecorded is cycleOf a state saved before v0.52.0 that builds on a
+// version and records no deletions (#1848 item 1): `upload --incremental`,
+// `cargoship sync` and a ghostship agent's cycle each saved such a state
+// then, and none recorded which it was.
+const cycleUnrecorded = "unrecorded"
+
 // cycleOf returns the command whose cycle state's upload is (#1625 review):
 // the one the state records (resume.CycleSync, resume.CycleGhostship), or,
 // for a state saved before that was recorded, cycleUnknown when it records
 // deletions, which only a cycle records (resumeIncremental); "" for an
-// upload's. A cycle saved before then that deleted nothing reads as an
-// upload's.
+// upload's. #1848 item 1: a state that builds on a version and records
+// neither a cycle nor --allow-mixed-roots, which every `upload
+// --incremental` records since v0.52.0 (#1827), was saved before then, by an
+// upload or a cycle: cycleUnrecorded. A v0.51 cycle that deleted nothing read
+// as an upload's. #1910 review round 2: so did a full version of a dataset
+// past its first, which builds on no version: a cycle of then saved it, by
+// `sync --force` or a ghostship full re-upload, since an upload numbers a
+// version only on a parent; cycleUnknown. Any other state that builds on no
+// version is an upload's.
 func cycleOf(state *resume.UploadState) string {
 	s := state.Settings
 	switch {
@@ -1004,6 +1105,10 @@ func cycleOf(state *resume.UploadState) string {
 	case s.Cycle != "":
 		return s.Cycle
 	case len(s.DeletedPaths) > 0:
+		return cycleUnknown
+	case s.PreviousUploadID != "" && s.AllowMixedRoots == nil:
+		return cycleUnrecorded
+	case s.PreviousUploadID == "" && s.DatasetID != "" && s.VersionOrdinal > 1:
 		return cycleUnknown
 	}
 	return ""
@@ -1160,7 +1265,36 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 		cfg.KMSClient = kmsClient // a nil *kms.Client in the interface would look configured
 	}
 	pipeline.ApplyUploadSettings(cfg, state.Settings)
+	// #1825: the access times the first run tiered its files by.
+	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
+}
+
+// keepResumedState saves st, the state of the upload a resume has just
+// loaded, so its last save is the resume's start (#1924 review round 3). A
+// ghostship agent leaves alone a failed cycle's state saved within
+// retireQuietPeriod. A resume saves its state next only at its pipeline's
+// first stored chunk or 30-second tick, after its checks, its budget gate and
+// the download of its partial manifest, so an agent cycle that completed in
+// between removed the state, and its parent snapshot, under the resume. A
+// save that fails is a warning on w, as the pipeline's are.
+//
+// #1924 review round 4 (L2): a state that is gone by now is refused, not
+// saved back. `upload`'s "Resume?" prompt is open before this, and an agent
+// that retired the state meanwhile removed its snapshot with it, so a yes
+// saved the state back without its snapshot.
+func keepResumedState(w io.Writer, st *resume.UploadState) error {
+	if !resume.StateExists(st.UploadID) {
+		return fmt.Errorf("the local resume state of upload %s was removed after this run read it, as a ghostship agent "+
+			"removes a failed cycle's state, with the snapshot of the version it builds on, once a later cycle of its "+
+			"watch path completes (#1907). Resuming it would save the state again without that snapshot. Stop the "+
+			"agent, and start the upload again", st.UploadID)
+	}
+	if err := resume.SaveState(st); err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: could not save upload %s's resume state as the resume starts: %v\n",
+			st.UploadID, err)
+	}
+	return nil
 }
 
 func displayUploadInfo(state *resume.UploadState) {
@@ -1261,18 +1395,21 @@ func makeProgressBar(percent float64, width int) string {
 	return bar
 }
 
-// cleanCompletedStates removes state files for completed uploads
-func cleanCompletedStates() (int, error) {
-	states, err := resume.ListStates()
+// cleanCompletedStates removes state files for completed uploads, and writes
+// a warning on warn for each it skipped or couldn't remove (#1906: on
+// os.Stderr, and on stdout).
+func cleanCompletedStates(warn io.Writer) (int, error) {
+	states, skipped, err := resume.ListStates()
 	if err != nil {
 		return 0, err
 	}
+	warnSkippedStates(warn, skipped)
 
 	count := 0
 	for _, state := range states {
 		if state.IsComplete() {
 			if err := resume.DeleteState(state.UploadID); err != nil {
-				fmt.Printf("⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
+				_, _ = fmt.Fprintf(warn, "⚠️  Warning: Failed to delete state %s: %v\n", state.UploadID, err)
 				continue
 			}
 			count++
@@ -1281,10 +1418,29 @@ func cleanCompletedStates() (int, error) {
 	// #1625: and the parent snapshots no state is left for. A day old, since a
 	// running upload saves its state only once its first chunk is stored.
 	if _, err := resume.CleanupOrphanedParentSnapshots(24 * time.Hour); err != nil {
-		fmt.Printf("⚠️  Warning: %v\n", err)
+		// #1936 review: a line for each snapshot it couldn't remove.
+		for _, e := range joinedErrors(err) {
+			_, _ = fmt.Fprintf(warn, "⚠️  Warning: %v\n", e)
+		}
 	}
 
 	return count, nil
+}
+
+// warnSkippedStates writes a warning line on w for each state file
+// resume.ListStates skipped, once for the command's one listing (#1906).
+func warnSkippedStates(w io.Writer, skipped []resume.SkippedState) {
+	for _, s := range skipped {
+		_, _ = fmt.Fprintf(w, "⚠️  Warning: %s\n", s)
+	}
+}
+
+// joinedErrors returns the errors err joins (errors.Join), or err alone.
+func joinedErrors(err error) []error {
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		return j.Unwrap()
+	}
+	return []error{err}
 }
 
 // truncateKey shortens a KMS key ID or ARN for display.

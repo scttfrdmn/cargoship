@@ -112,6 +112,49 @@ dataset.
 [`ghostship`](/enterprise/ghost-ship) watch path has rules of its own: see that
 page.
 
+### A chain of two source roots gets a full version
+
+Before v0.52.0, `upload --incremental --prev-manifest` of a version uploaded
+from another directory recorded a version of one root on a version of another
+([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)); since then it
+needs `--allow-mixed-roots`. `restore` and a `prune` that compacts such a chain
+refuse it without `--allow-mixed-roots`, and so they refuse any version built
+on it.
+
+Before v0.52.0 a sync of the newer root built its next version on that chain,
+exited 0 and said nothing, and that version didn't restore either
+([#1870](https://github.com/scttfrdmn/cargoship/issues/1870)). Now a sync with
+changes uploads a full version of the dataset instead, which restores. It
+warns on stderr, even under `--quiet`, naming each root and the versions that
+record it, the files of its own root it leaves out, and apart from them the
+files of the other root:
+
+```text
+⚠️  upload 20261207-…, the version this sync would build on, is of a version chain that records 2 source roots (/data/b in 20261207-…; /data/a in 20261207-…). A restore refuses that without --allow-mixed-roots, and so it would refuse a version built on it (#1713). This sync uploads every file again as a full version of the dataset instead of chaining to it. It leaves out none of the dataset's files under /data/b. It also leaves out the 2 files of the dataset outside /data/b, which uploads of another directory recorded: /data/a/x.txt, /data/a/y.txt. The deletion guard doesn't count them, since this sync's source doesn't hold them. They stay only in the versions before it, until those are pruned.
+```
+
+The sync decides this before it computes the delta, and diffs against the
+files of its own root only, so `--track-deletes` doesn't record the other
+root's files deleted. The full version stays in the dataset, numbered after
+every version of it stored, and is checked as a `--force` one is (see
+[An empty or shrinking source is refused](#an-empty-or-shrinking-source-is-refused)),
+against the files of its own root: a scan of it never holds the other root's.
+The warning prints once that check passes. A refused sync prints no warning,
+and its refusal says why the version was a full one. The sync's delta against
+the version it would build on is labelled `Delta against upload …`, apart
+from the full version's.
+A `sync --force` is checked the same way. A sync with no changes writes
+nothing, and warns that the newest version restores only with
+`--allow-mixed-roots`; the next sync with a change, or a `sync --force`,
+uploads a full version that restores without it.
+`--allow-empty-source --track-deletes` of an empty source is refused, because
+a full version of no files records nothing, and so is `--force
+--allow-empty-source` of one. Neither refusal advises the other. A full version keeps no copy of
+the version it doesn't build on, so a file or directory of the root that is
+now a symbolic link has no copies that stand: its files are among those the
+warning says it leaves out. A `ghostship` cycle uploads the same full version,
+and says so in its heartbeat.
+
 ## How change detection works
 
 A file is re-uploaded when either
@@ -225,6 +268,35 @@ still records a version, one that uploads nothing. Before v0.44.0 such a run
 recorded nothing, so the latest version still restored the deleted files.
 :::
 
+A file the previous version holds that is now a symbolic link or a special file
+(a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
+only and never follows a link, so the new version records nothing at that path,
+and the previous version's copy stands, as it does for an incremental upload
+(see [Uploading](/guides/uploading#incremental-sync)). The same goes for the
+files under a directory that is now a symbolic link, or on Windows a junction:
+sync doesn't walk into it, and the previous version's copies of the files under
+it stand. Sync names each such path once on stderr, with or without
+`--track-deletes`:
+
+```text
+⚠️  "/data/project/b.txt" is now a symbolic link: not stored; the previous version's copy stands
+⚠️  "/data/project/runs" is now a symbolic link: nothing under it is stored; the previous version's copies of the 412 files under it stand
+```
+
+A file the previous version records but never stored, as a failed run's
+manifest could before v0.42.0
+([#902](https://github.com/scttfrdmn/cargoship/issues/902)), has no copy that
+stands, and the line says so instead. With nothing else changed, the run is "No
+changes". A `ghostship run`
+cycle puts the paths in its heartbeat warning, with the number of files under
+a directory. To drop the files from the dataset, remove the link as well: with
+`--track-deletes`, a path that holds nothing is recorded deleted. Before v0.52.0
+([#1864](https://github.com/scttfrdmn/cargoship/issues/1864)), `--track-deletes`
+recorded such a file deleted, and every file under such a directory, so the
+latest version no longer restored them and a later `dataset prune` could delete
+their data, while an additive sync kept them and said only `Skipping "…":
+symbolic link (not followed)`.
+
 Since v0.52.0 each version records whether its sync tracks deletes
 ([#1757](https://github.com/scttfrdmn/cargoship/issues/1757)), and `dataset
 prune` names each file a pruned version holds that no kept version does, since
@@ -241,7 +313,22 @@ deleted is refused, in a dry run too. Restore the files from an older version
 first if they matter, keep more versions, or pass `--allow-dropping-files`. A
 file a version recorded deleted, while the syncs still tracked deletes, isn't
 one: the prune names it and goes ahead. A version written before v0.52.0
-records nothing, so for it the prune only warns.
+records nothing, so for it the prune only warns. Each copy of a file the prune
+drops is judged along the versions that build on the one holding it, branch by
+branch: where the dataset forks, as when two agents shared one writer id, a
+delete one branch recorded says nothing of a copy the other still reads
+([#1842](https://github.com/scttfrdmn/cargoship/issues/1842)). A full version
+builds on nothing, so since v0.52.0 it records the version it continues when
+that is known ([#1890](https://github.com/scttfrdmn/cargoship/issues/1890)):
+the HEAD it replaced, when that is the dataset's only head, or, for a
+ghostship cycle that builds on its manifest cache, the writer's own last
+version. A delete recorded after it excuses only a copy on that line, so it
+says nothing of another agent's fork. A full version that records none, as in
+a forked dataset, continues nothing, and nor does a version whose parent was
+deleted with `delete --allow-dependents`. A full version written before
+v0.52.0 records none, and continues the versions below it only when they form
+one line, with no fork. In each case a copy whose branch isn't known is taken
+for unrecorded, and the prune is refused.
 
 ### An empty or shrinking source is refused
 
@@ -269,15 +356,19 @@ records anything, `--dry-run` included, and exits `1` when:
   `--track-deletes`.
 - **A full version would leave out more than half of the files**
   (since v0.52.0, [#1639](https://github.com/scttfrdmn/cargoship/issues/1639)).
-  A `--force` sync, and a `ghostship` cycle whose expired manifest cache entry
-  can't be re-validated or whose cached version was deleted, upload a full
-  version that builds on no earlier one. It records only the files the scan
+  A `--force` sync, a sync of a [chain of two source roots](#a-chain-of-two-source-roots-gets-a-full-version),
+  and a `ghostship` cycle whose expired manifest cache entry can't be
+  re-validated or whose cached version was deleted, upload a full version that
+  builds on no earlier one. It records only the files the scan
   finds, so the files it leaves out drop out of the dataset from it on, with or
   without `--track-deletes`, and a later prune deletes their data. Before
   v0.52.0 these full versions weren't checked, so a partly mounted source
   became the dataset's newest version.
-  - `sync --force` counts the files of the dataset it leaves out, the dataset as
-    of the version it replaces, merged through that version's chain. When the
+  - `sync --force`, and a sync of a chain of two roots, count the files of the
+    dataset they leave out, the dataset as of the version they replace, merged
+    through that version's chain, under the source root it records: the files
+    of another root, which a [chain of two roots](#a-chain-of-two-source-roots-gets-a-full-version)
+    holds, aren't counted, and the sync names them on stderr. When the
     chain can't be resolved, as when a version of it was deleted with
     `--allow-dependents` (a plain sync then refuses and names `--force`), it
     counts against the versions of the dataset still stored, merged newest-wins
@@ -303,11 +394,18 @@ records anything, `--dry-run` included, and exits `1` when:
     [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count)
     for the record and how to reset it. The count doesn't depend on the cache
     entry, so it also covers the full version after a cache format change, whose
-    older entry names only the dataset and not its files. With no count
-    recorded, as for the first full version after an upgrade from a release
-    before v0.52.0 when the entry expires before a cycle records one, or with a
-    record that can't be read, the full version is checked only for an empty
-    source.
+    older entry names only the dataset and not its files. With a record that
+    can't be read, the full version is checked against the dataset instead,
+    as `sync --force` checks one, and a refusal names the record to delete
+    ([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). So is one
+    with no count ever recorded, as on the first cycle of any kind after an
+    upgrade from a release before v0.52.0, and its refusal says to raise the
+    cap for one cycle, since there is no record to delete. Until a count is
+    recorded, a cycle whose scan the dataset would refuse as a full version,
+    such as a partly mounted source's with no changes, records none, and its
+    heartbeat warns. Only a record you deleted leaves the full version checked
+    for an empty source alone
+    ([No count recorded](/enterprise/ghost-ship#no-count-recorded)).
 
 ```text
 Error: refusing to record 3 of the 4 files in the previous version of /mnt/share deleted (75%, over the 50% cap). A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into deleted data. Check the source; if the deletions are real, raise the cap with --max-delete-percent (100 turns it off)
@@ -344,16 +442,23 @@ them:
   mode, so a dataset's mode changes only at a full version, but for two
   exceptions that pack an incremental of a direct dataset into chunks: a file
   over 5 GiB, which no single object holds, and `--encrypt-manifest`, which
-  direct mode can't use. Before, each sync decided afresh, so a dataset that
+  direct mode can't use. The sync that packs a direct dataset's incremental
+  into chunks for `--encrypt-manifest` warns, on stderr even under `--quiet`,
+  that the dataset mixes the two from that version, and that `dataset prune`
+  refuses it from then on ([#1854](https://github.com/scttfrdmn/cargoship/issues/1854)).
+  Before, each sync decided afresh, so a dataset that
   started small (direct versions) and later grew past the thresholds (chunked
   versions), or the reverse, mixed the two. `prune` compacts the oldest
   version it keeps with the versions it builds on, back to its full version,
   and refuses when those mix the two. Since v0.52.0 that chain is all it checks
   ([#1817](https://github.com/scttfrdmn/cargoship/issues/1817)): a kept range
   that starts at a full version compacts nothing, so `prune` deletes the older
-  versions whatever their mode, and the refusal names the `--keep-last` that
-  keeps the chain's full version. Before, it refused a dataset that had ever
-  mixed, for good. The data stays fully restorable. A version that only records
+  versions whatever their mode. The refusal names the `--keep-last` that keeps
+  the chain's full version, and the largest smaller one, each only when it
+  prunes anything and compacts no chain that mixes: keeping one branch's full
+  version can still compact another branch's mixed chain
+  ([#1831](https://github.com/scttfrdmn/cargoship/issues/1831)). Before, it
+  refused a dataset that had ever mixed, for good. The data stays fully restorable. A version that only records
   deletions stores neither, so it doesn't make a chain mixed. Before v0.51.0 it
   counted as direct, and `prune` refused every chunked dataset that had one.
 - **Encrypted manifests** (`--encrypt-manifest`).
@@ -377,7 +482,14 @@ cargoship sync ./my-data s3://my-bucket/backups/ --force
 
 The full version reuses nothing stored before, but it stays in the source's
 dataset. It is numbered after the dataset's highest version, and it has no
-previous version of its own. `restore --dataset-id` reaches it as HEAD, the
+previous version of its own. Since v0.52.0 it records the version it replaced
+as HEAD when that is the dataset's only head (`replaces_manifest_id`,
+[#1890](https://github.com/scttfrdmn/cargoship/issues/1890)), so `dataset
+prune` knows which line of the dataset it continues. In a forked dataset, as
+when two agents shared one writer id, HEAD may be the other agent's version,
+so the full version records none and continues no line: a delete recorded
+after it excuses no copy in the versions before it (see
+[Tracking deletions](#tracking-deletions)). `restore --dataset-id` reaches it as HEAD, the
 next sync builds on it, and the earlier versions are kept until you
 [prune](#tracking-deletions) them (`--keep-last 1` keeps only the full
 version). Before v0.51.0, `--force`
@@ -510,7 +622,11 @@ lists which uploads under its prefix still hold objects. That takes two requests
 one for `uploads/` and one for the `//uploads/` a sync before v0.44.0 used, plus one
 more for each further 1000 uploads. If S3 denies that listing, the cycle builds
 on the version as before and its heartbeat warns that a deleted version under it
-isn't seen.
+isn't seen. The listing shows a version with nothing left under its
+`uploads/<id>/`, not one that lost some of its objects: the writer sees that when
+its cache entry expires and
+[is checked against what is stored](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated),
+and, for a version a balance rewrote, through the record described below.
 
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all
@@ -573,14 +689,62 @@ The record is read as the scan record is: a link there isn't followed, and
 anything but a regular file of up to 16 MiB is a record that can't be read.
 
 A version stays in the record only while the dataset reads files from under its
-`uploads/<id>/`. Once it doesn't, as after a `cargoship dataset prune` compacts
-the chain past it, the cycle drops it from the record without a warning, and
-without checking its objects, which the prune may have removed. When the dataset
-still reads files from under a version whose manifest is gone, the version is
-judged as any version whose manifest is gone is: by whether its data is still
-stored ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)). A full
-version clears the record. When it can't, the heartbeat warning names the file;
-remove it.
+`uploads/<id>/`. Once newer versions replace, or record deleted, every file it
+held, with or without a `cargoship dataset prune` since, the dataset reads
+nothing from there, and the cycle drops it from the record without a warning,
+and without checking its objects, which are no longer the dataset's and which
+a prune that drops it removes.
+
+When the dataset still reads files from under a version whose manifest is gone,
+as after a prune that compacts the version after it, the record also keeps how
+many files it read from under the version when the cycle that built on it
+recorded it. That cycle's dataset read every file the version stores, so each
+object listed held one of them. While the dataset still reads as many, every
+cycle checks each object as before, since a prune keeps every object holding a
+file the dataset reads
+([#1801](https://github.com/scttfrdmn/cargoship/issues/1801)).
+
+A `cargoship balance --execute` of a version the dataset reads can still take
+such an object, as one of the version the prune compacted does: it moves the
+files it chooses, the pruned version's among them, into chunks under its own
+`uploads/<id>/`, and deletes the chunks it vacated. The writer can't read the new
+manifest, but it can list the balance's chunks. So when an object is gone, the
+cycle looks under each `uploads/<id>/` the dataset reads for a
+`shard-N/chunk-rebalance-M` chunk that the cache doesn't name, that no version
+in the record lists, and that S3 lists as written since the version was
+recorded. A chunk the record lists for any version, this one or another, was
+stored when that version was recorded, so it doesn't count: a balance of another
+version before the prune stores one after this version's time
+([#1847](https://github.com/scttfrdmn/cargoship/pull/1847)). The record keeps
+the newest time S3 listed under the version's `uploads/<id>/` then, so the time
+is S3's, not the fleet box's clock. S3 lists times to the second, so a chunk
+written in that same second counts as written since.
+
+- If there is such a chunk, a balance ran since the record and may have moved
+  the object. The version is dropped from the record, with no warning, and
+  judged as described below.
+- If there isn't, the object is lost data: a removal outside CargoShip, or a
+  lifecycle rule, took it. Since v0.52.0 the cycle uploads a full version, and
+  its heartbeat warning says the manifest is gone. Before, the cycle reported no
+  changes, with no warning, on a dataset that didn't restore.
+
+A record written before it kept that time counts every such chunk. Either way,
+once a balance has run since the record, a later loss of the version's objects
+isn't seen. A cycle that runs while a balance is underway, after it stored its
+new chunks and before it deleted the ones it vacated, records the new ones, so
+when the balance then deletes one of the version's objects, the next cycle takes
+it for a loss and uploads a full version. That costs a full upload, but loses
+nothing.
+
+Once the dataset reads fewer, as after a later version replaced one of those
+files, an object holding only replaced files is the prune's to remove. So the
+version is dropped from the record and judged as any version whose manifest is
+gone is, only by whether any object at all is still stored under its
+`uploads/<id>/` ([#1643](https://github.com/scttfrdmn/cargoship/issues/1643)).
+The same goes for a version first recorded when an expired cache entry was
+re-validated, rather than as the version a cycle built on: some of its files may
+have been replaced already, so it records no count. A full version clears the
+record. When it can't, the heartbeat warning names the file; remove it.
 
 The writer can't see a loss between the balance and the first cycle that lists
 the version after it. That cycle takes what it finds for what the balance left,
@@ -655,9 +819,21 @@ cargoship sync ./my-data s3://my-bucket/backups/ \
   true` refuses the sync.
 - `--encrypt-manifest` (needs `--kms-key-id`) also envelope-encrypts each manifest and
   packs every file into chunks. The next sync decrypts the previous manifest to compute
-  its delta, so the caller needs `kms:Decrypt` on the key.
+  its delta, so the caller needs `kms:Decrypt` on the key. `dataset prune` refuses a
+  dataset that holds a version with an encrypted manifest, whatever it would keep.
+  Since v0.52.0 the sync that gives a dataset whose versions have plaintext manifests
+  an encrypted one warns of it on stderr, even under `--quiet`, a sync that records
+  only deletions and a `--force` full version too
+  ([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)).
 - Once a dataset is encrypted, a sync without the same options fails rather than writing
-  the next version under weaker encryption. `--force` starts a new full version instead.
+  the next version under weaker encryption. `--force` writes a full version instead. It
+  continues the dataset ([#1454](https://github.com/scttfrdmn/cargoship/issues/1454)),
+  so while the dataset holds a version with an encrypted manifest, `dataset prune` still
+  refuses it. Since v0.52.0 a `--force` full version with a plaintext manifest warns of
+  that on stderr, naming those versions in the order to `cargoship delete` them (the
+  furthest down the chain first, so none builds on one before it). It names at most 20,
+  with the count of the rest: once those are deleted, `cargoship dataset prune` names one
+  of the rest each time it refuses.
   A [`ghostship`](/enterprise/ghost-ship#encryption) cycle refuses the same since v0.52.0
   ([#1641](https://github.com/scttfrdmn/cargoship/issues/1641)); its watch path's
   `drop_encryption: true` starts a new dataset instead.

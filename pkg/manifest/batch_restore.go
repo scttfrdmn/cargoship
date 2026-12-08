@@ -58,6 +58,13 @@ type RestoreStats struct {
 	Superseded int64
 	// SupersededPaths names them, as "old (by new)", at most maxRecordedErrors.
 	SupersededPaths []string
+	// Slashed names each target no file is named as written, found with its
+	// `\` read as separators in a version whose `\` isn't one, at most
+	// maxRecordedErrors (#1886 review round 2): a POSIX name may hold a `\`,
+	// so the restore says which file it took the target for. Each is "target
+	// as path", path where the file is written under the destination
+	// (SlashedTargets).
+	Slashed []string
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -216,6 +223,12 @@ type SelectiveExtractor struct {
 	// object keys are resolved against instead of manifest.Prefix (#1032).
 	prefix    string
 	prefixSet bool
+
+	// reading is how the manifest's paths are read (readingOf), built on
+	// first use by readingOnce: under a root of "." or none it takes every
+	// path the manifest records (#1886 review round 2).
+	readingOnce sync.Once
+	reading     pathReading
 }
 
 // NewSelectiveExtractor creates a SelectiveExtractor. maxCacheSize sets the
@@ -398,13 +411,24 @@ func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, er
 // records as entryPath, in the default layout (not --flatten). It fails, as
 // the restore does, when entryPath has no safe path component. The shell
 // browses these paths, so what it shows is where get writes a file, a Windows
-// archive's `\`-separated paths included (#1620).
+// archive's `\`-separated paths included (#1620). It reads every path m
+// records to judge one under a root of "." or none (#1886 review round 2),
+// so for many paths use RestoreRelativePathFunc.
 func RestoreRelativePath(m *Manifest, entryPath string) (string, error) {
-	clean, err := (&SelectiveExtractor{manifest: m}).restoreSegments(entryPath)
-	if err != nil {
-		return "", err
+	return RestoreRelativePathFunc(m)(entryPath)
+}
+
+// RestoreRelativePathFunc returns RestoreRelativePath for m, judging how m's
+// paths are read once, for each path of m it is called with.
+func RestoreRelativePathFunc(m *Manifest) func(entryPath string) (string, error) {
+	se := &SelectiveExtractor{manifest: m}
+	return func(entryPath string) (string, error) {
+		clean, err := se.restoreSegments(entryPath)
+		if err != nil {
+			return "", err
+		}
+		return strings.Join(clean, "/"), nil
 	}
-	return strings.Join(clean, "/"), nil
 }
 
 // restoreSegments returns the path components, under the destination, that
@@ -703,8 +727,15 @@ func writeContained(root *os.Root, relPath string, data []byte, mode os.FileMode
 // returns entryPath in slash form (the sanitizer in restorePath still makes it
 // destDir-safe). This is what makes the default layout dataset-relative rather
 // than rooted at "/".
+//
+// The root is slashed as the path is: a Windows writer's relative root,
+// "data", says nothing of its OS, but `data\sub\y.txt` under it does (#1836).
+// Its case is folded too (pathReading.folds), as the root rule folds it, so
+// a chain merged from versions that spell the root two ways, `C:\Data` and
+// `c:\data`, restores each file at its place under the root (#1826). A
+// prune places each file so too (restoredAt).
 func (se *SelectiveExtractor) relativeEntryPath(entryPath string) string {
-	return RelativeToSource(se.slashPath(se.manifest.SourcePath), se.slashPath(entryPath))
+	return se.paths().relative(entryPath)
 }
 
 // windowsSourcePath reports whether p is an absolute Windows path: a drive
@@ -718,14 +749,20 @@ func hasDrive(p string) bool {
 	return len(p) >= 2 && p[1] == ':' && ('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z')
 }
 
-// windowsSource reports whether the archive was written from a Windows source,
-// judged by the manifest's SourcePath, or by entryPath itself when the manifest
-// records none.
+// windowsSource reports whether entryPath was written from a Windows source,
+// as the root rule judges it (pathReading): by the manifest's SourcePath, by
+// entryPath itself, or under a root of "." or none by every path the
+// manifest records (#1836, #1886 review round 2). Only an absolute Windows
+// root counted, so a Windows writer's relative root's `\` paths restored
+// flat on POSIX.
 func (se *SelectiveExtractor) windowsSource(entryPath string) bool {
-	if se.manifest.SourcePath != "" {
-		return windowsSourcePath(se.manifest.SourcePath)
-	}
-	return windowsSourcePath(entryPath)
+	return se.paths().windowsFile(entryPath)
+}
+
+// paths is how se reads its manifest's paths (readingOf), judged once.
+func (se *SelectiveExtractor) paths() pathReading {
+	se.readingOnce.Do(func() { se.reading = readingOf(se.manifest.SourcePath, se.manifest.Files) })
+	return se.reading
 }
 
 // slashPath returns a manifest path in slash form (#1047). An archive written
@@ -957,7 +994,11 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	entries := make([]*FileEntry, len(targets))
 	resolveErrs := make([]error, len(targets))
 	for i, target := range targets {
-		entries[i], resolveErrs[i] = se.resolveEntryErr(target)
+		var slashed bool
+		entries[i], slashed, resolveErrs[i] = se.resolveTarget(target)
+		if slashed && len(stats.Slashed) < maxRecordedErrors {
+			stats.Slashed = append(stats.Slashed, se.slashedNote(target, destDir, entries[i]))
+		}
 	}
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
@@ -1448,6 +1489,60 @@ func (se *SelectiveExtractor) resolveEntry(target string) *FileEntry {
 // first suffix match used to win, so --file a/b.txt silently restored x/a/b.txt
 // when y/a/b.txt also existed.
 func (se *SelectiveExtractor) resolveEntryErr(target string) (*FileEntry, error) {
+	e, _, err := se.resolveTarget(target)
+	return e, err
+}
+
+// resolveTarget is resolveEntryErr, saying whether target was found only
+// with its `\` read as separators (slashed).
+//
+// #1836: a target spelled as a Windows path, as `sub\y.txt` copied from a
+// Windows writer, names the file a POSIX shell's `\` doesn't. It is read as
+// written first, since a POSIX name may hold a `\`, and only when nothing
+// matches it so is it read slashed. #1886 review round 2: restore then says
+// which file it took it for (RestoreStats.Slashed), unless the file is a
+// Windows writer's (windowsSource), whose `\` is a separator: the target
+// named it exactly (round 3).
+func (se *SelectiveExtractor) resolveTarget(target string) (e *FileEntry, slashed bool, err error) {
+	e, err = se.resolveAsWritten(target)
+	if e != nil || err != nil || !windowsPath(target) {
+		return e, false, err
+	}
+	e, err = se.resolveAsWritten(strings.ReplaceAll(target, `\`, "/"))
+	return e, e != nil && !se.windowsSource(e.Path), err
+}
+
+// SlashedTargets returns what RestoreStats.Slashed says of the targets of a
+// restore into destDir, which a dry run doesn't make, or a command that
+// resolves its targets before it restores them (download --files) doesn't
+// pass it (#1886 review round 3). A target that doesn't resolve is left out.
+func (se *SelectiveExtractor) SlashedTargets(targets []string, destDir string) []string {
+	var out []string
+	for _, target := range targets {
+		e, slashed, err := se.resolveTarget(target)
+		if err == nil && slashed && len(out) < maxRecordedErrors {
+			out = append(out, se.slashedNote(target, destDir, e))
+		}
+	}
+	return out
+}
+
+// slashedNote is the RestoreStats.Slashed entry of target, which names e
+// only with its `\` read as separators: "target as path", with path where a
+// restore into destDir writes e (#1886 review round 3). The path e records
+// is the uploading host's, and read as this host's it names another file.
+// An entry with no safe path component, which the restore refuses, is named
+// by the path it records.
+func (se *SelectiveExtractor) slashedNote(target, destDir string, e *FileEntry) string {
+	segs, err := se.restoreSegments(e.Path)
+	if err != nil {
+		return target + " as the file recorded as " + e.Path
+	}
+	return target + " as " + filepath.Join(append([]string{destDir}, segs...)...)
+}
+
+// resolveAsWritten is resolveEntryErr with target read as it is written.
+func (se *SelectiveExtractor) resolveAsWritten(target string) (*FileEntry, error) {
 	if entry := se.query.FindFile(target); entry != nil {
 		return entry, nil
 	}

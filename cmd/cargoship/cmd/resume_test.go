@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -226,7 +227,7 @@ func TestCleanCompletedStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	n, err := cleanCompletedStates()
+	n, err := cleanCompletedStates(io.Discard)
 	if err != nil || n != 1 {
 		t.Fatalf("cleanCompletedStates = %d, %v; want 1, nil", n, err)
 	}

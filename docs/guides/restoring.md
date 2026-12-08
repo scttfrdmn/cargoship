@@ -66,6 +66,15 @@ matches by file name; if more than one file matches, the restore is refused and
 the candidates are listed, so it never picks one silently. `cargoship list` shows
 the recorded paths.
 
+Since v0.52.0, a `--file` holding a `\`, such as `sub\y.txt` copied from a
+Windows listing, is matched as written first, since on macOS and Linux a file
+name may hold a `\`. If no file matches it that way, its `\` is read as a
+separator. For a version uploaded from macOS or Linux, the restore then says on
+stderr which file it took the target for, and where under the output directory
+it wrote it. A Windows writer's version uses `\` as its separator, so there the
+target names the file exactly and nothing is said. `restore --dry-run` and
+`download --files` say the same.
+
 `--hash` looks the hash up among the MD5s CargoShip records as it uploads each
 file, in the same pass that takes the file's SHA-256. They are recorded whenever
 per-file checksums are on, which is the default. An upload made with
@@ -164,7 +173,11 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   files would be written under their whole path. Since v0.52.0 restore refuses it
   (exit `1`), and restore, `list` and `verify` name each directory and the
   versions that record it. `--allow-mixed-roots` restores it anyway
-  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). The same holds
+  ([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)). A Windows
+  writer's root is compared without case, as NTFS and SMB compare names:
+  `C:\Data` and `c:\data` are one root, so a chain of both restores, each file
+  at its place under it, while the names under it keep their case
+  ([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)). The same holds
   for:
   - **A compacted chain.** `dataset prune` refuses to compact such a chain, in a
     dry run too, unless `--allow-mixed-roots`. A compacted chain is one manifest
@@ -181,6 +194,12 @@ The manifest is checked too, before anything is written. Since v0.51.0:
   - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
     would write `.dvc` files for the copies a newer version replaced. `dvc
     stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
+  - **`info --json` and `list --json`.** They warn on stderr too, and say it in
+    a `mixed_source_roots` field
+    ([#1827](https://github.com/scttfrdmn/cargoship/issues/1827); see
+    [Inspecting](/guides/inspecting)). `info --json`'s stdout is still the
+    version's manifest as stored, with the field after its own members. A
+    chain it can't resolve gets a warning on stderr, and doesn't fail it.
   - **`restore jobs download`.** A job keeps the restore's `--allow-mixed-roots`.
     One saved without it, as every job before v0.52.0 was, is refused and stays
     ready for a run with the flag.

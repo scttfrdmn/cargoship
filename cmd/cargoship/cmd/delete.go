@@ -21,6 +21,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -59,6 +60,13 @@ The delete command removes an entire upload from S3:
    except one another upload's manifest names: that is kept, and reported
 6. Deletes the manifest file
 7. Shows summary of deleted objects and the space freed
+
+When a budget store exists, what S3 confirms it deleted closes the upload's
+entries in the accrual ledger, and those of any upload whose objects its
+manifest names, booking the rest of a storage class's minimum storage
+duration for data deleted before it ends. What is still stored after the
+delete, by a listing made then, stays open. If that early deletion takes or
+keeps a cost budget over its limit, delete warns; it doesn't refuse.
 
 A multipart upload there that received a part in the last 15 minutes is a
 run still storing a chunk, so delete refuses until none has. If S3 refuses to
@@ -510,9 +518,19 @@ Examples:
 			// left.
 			fmt.Printf("\n🗑️  Deleting %d objects...\n", len(objectKeys))
 
+			// #1473: what S3 confirms deleted closes the upload's accrual
+			// entries, from listings of its roots made just before and after
+			// the deletion, on every way out once it has begun; and those of
+			// the uploads whose objects its manifest names, as a compacted
+			// one names its former ancestors' (#1941 review, F2).
+			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys)
+			var confirmed []string
+			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
+
 			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
 			deletedCount, failed, err := deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
+			confirmed = confirmedKeys(first, deletedCount, failed)
 			if err != nil {
 				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(objectKeys), err)
 			}
@@ -521,6 +539,7 @@ Examples:
 			if !manifestKept {
 				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
 				deletedCount += n
+				confirmed = append(confirmed, confirmedKeys(manifestKeys, n, mfailed)...)
 				if err != nil {
 					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(objectKeys), err)
 				}
@@ -1166,18 +1185,27 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 // DeleteObjects limit), returning the count successfully deleted. Per-key S3
 // errors are collected into the returned error but do not stop later batches.
 func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, error) {
+	deleted, _, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, keys)
+	return deleted, err
+}
+
+// deleteS3ObjectsConfirmed is deleteS3Objects, with the keys S3 confirmed
+// deleted (confirmedKeys), for the budget store's record of the deletion
+// (#1473).
+func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []string, error) {
 	deleted, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
+	confirmed := confirmedKeys(keys, deleted, failed)
 	if err != nil {
-		return deleted, err
+		return deleted, confirmed, err
 	}
 	if len(failed) > 0 {
 		errs := make([]string, 0, len(failed))
 		for _, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
 		}
-		return deleted, fmt.Errorf("%d object(s) failed to delete: %s", len(errs), strings.Join(errs, "; "))
+		return deleted, confirmed, fmt.Errorf("%d object(s) failed to delete: %s", len(errs), strings.Join(errs, "; "))
 	}
-	return deleted, nil
+	return deleted, confirmed, nil
 }
 
 // unreadableManifest is an upload whose manifest exists but couldn't be read.
@@ -1716,12 +1744,20 @@ func isFinalManifestName(name string) bool {
 // every version stored at the other from the delete guard, and finding the ID
 // by the first "uploads" segment misparsed a prefix that has one of its own.
 func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest, []unreadableManifest, error) {
+	manifests, unreadable, _, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
+	return manifests, unreadable, err
+}
+
+// listUploadManifestSources is listUploadManifestsChecked, and also returns,
+// by upload ID, the object each manifest was read from, with its ETag.
+func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest,
+	[]unreadableManifest, map[string]manifest.ManifestSource, error) {
 	ids, _, err := listUploadIDs(ctx, s3Client, bucket, prefix)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	manifests, unreadable := readFinalManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
-	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), nil
+	manifests, unreadable, sources := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), sources, nil
 }
 
 // listUploadIDs returns the IDs of the uploads under prefix that have a final
@@ -1771,10 +1807,19 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 // can't be read is unreadable (#919).
 func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
+	manifests, unreadable, _ := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	return manifests, unreadable
+}
+
+// readFinalManifestSources is readFinalManifests, and also returns, by upload
+// ID, the object each manifest was read from, with its ETag.
+func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	ids []string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource) {
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
+	sources := make(map[string]manifest.ManifestSource, len(ids))
 	for _, id := range ids {
-		m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, id)
+		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id, manifest.DownloadOptions{ETag: true})
 		if err != nil {
 			if !manifest.IsNotFound(err) {
 				unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
@@ -1782,8 +1827,9 @@ func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 			continue
 		}
 		manifests = append(manifests, m)
+		sources[id] = src
 	}
-	return manifests, unreadable
+	return manifests, unreadable, sources
 }
 
 // readPartialManifests reads the partial manifest of each interrupted upload

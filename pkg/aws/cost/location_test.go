@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
 
 // TestUploadLocation pins the one form an upload's location takes in its
@@ -50,6 +52,55 @@ func TestCanonicalLocation(t *testing.T) {
 		require.NoError(t, err, "%q", tc.in)
 		assert.Equal(t, tc.want, got, "%q", tc.in)
 	}
+}
+
+// TestParseLocation: a location is s3://bucket[/prefix], its prefix without
+// slashes at either end, and UploadLocation of its parts is its one form.
+func TestParseLocation(t *testing.T) {
+	for loc, want := range map[string][2]string{
+		"s3://b":       {"b", ""},
+		"s3://b/":      {"b", ""},
+		"s3://b/p/q/":  {"b", "p/q"},
+		"s3://b//p":    {"b", "p"},
+		"s3://b/p/q/r": {"b", "p/q/r"},
+	} {
+		bucket, prefix, err := ParseLocation(loc)
+		require.NoError(t, err, loc)
+		assert.Equal(t, want, [2]string{bucket, prefix}, loc)
+		canonical, err := canonicalLocation(loc)
+		require.NoError(t, err, loc)
+		assert.Equal(t, canonical, UploadLocation(bucket, prefix), loc)
+	}
+	for _, loc := range []string{"", "b/p", "s3://", "s3:///p", "s3://b/p\n", "https://b/p"} {
+		_, _, err := ParseLocation(loc)
+		assert.Error(t, err, "%q", loc)
+	}
+}
+
+// TestRecordCompletedUpload_WarnsWithoutALocation: every record site gives
+// its upload's location now (#1867 review, note 3), so an entry recorded
+// with none is a site that didn't, and says so: reconcile then checks it
+// only under a --location given. One with a location says nothing.
+func TestRecordCompletedUpload_WarnsWithoutALocation(t *testing.T) {
+	store, _ := localTestStore(t)
+	var log bytes.Buffer
+	m := testManager(t, store, &log)
+	ctx := context.Background()
+	usage := func(loc string) []ClassUsage {
+		return []ClassUsage{{StorageClass: config.StorageClassStandard, SizeBytes: 1 << 20, Objects: 1, Location: loc}}
+	}
+
+	require.NoError(t, m.RecordCompletedUploadByClass(ctx, "at", usage("s3://data/genomics"), "us-east-1", "at", "p", nil))
+	assert.NotContains(t, log.String(), "without its location")
+
+	require.NoError(t, m.RecordCompletedUploadByClass(ctx, "none", usage(""), "us-east-1", "none", "p", nil))
+	assert.Contains(t, log.String(), "recorded without its location")
+	assert.Contains(t, log.String(), "job_id=none")
+	assert.Contains(t, log.String(), "--location")
+
+	log.Reset()
+	require.NoError(t, m.RecordCompletedUpload(ctx, "single", 1<<20, 1, config.StorageClassStandard, "us-east-1", "single", "p", nil))
+	assert.Contains(t, log.String(), "job_id=single", "RecordCompletedUpload takes no location")
 }
 
 // TestRecordCompletedUpload_KeepsTheLocation is the #1444 plan's PR 4 in

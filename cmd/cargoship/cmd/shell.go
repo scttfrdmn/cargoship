@@ -163,8 +163,9 @@ func shellView(m *manifest.Manifest) (*manifest.Manifest, map[string]string) {
 	view := *m
 	view.Files = make([]manifest.FileEntry, len(m.Files))
 	paths := make(map[string]string, len(m.Files))
+	restorePath := manifest.RestoreRelativePathFunc(m)
 	for i, f := range m.Files {
-		rel, err := manifest.RestoreRelativePath(m, f.Path)
+		rel, err := restorePath(f.Path)
 		if err != nil {
 			// No safe name to restore to: shown as recorded, and get says
 			// why a restore refuses it.

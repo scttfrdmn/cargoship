@@ -205,6 +205,27 @@ A link to the same directory counts as the same directory. Upload without
 to record the chain anyway, with a warning. `restore` then refuses it without
 `--allow-mixed-roots`, and `list` and `info` name its roots.
 
+A Windows directory spelled with other case is the same directory: `C:\data`
+and `c:\data`, `C:\Data` and `C:\data`, or `\\server\share` and
+`\\SERVER\share`. NTFS and SMB compare names without case, and Windows keeps
+the case you type, so such an upload builds on the version
+([#1826](https://github.com/scttfrdmn/cargoship/issues/1826)), and each file the
+newer version stores replaces the older version's. The names under the root
+keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
+Linux root is compared with its case, even on a case-insensitive volume such as
+macOS's default, so spell it as the version records it.
+
+Since v0.52.0 the same holds for a `--prev-manifest` whose chain already doesn't
+share one root, even when it is a version of the directory being uploaded
+([#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). There are two such
+chains: one whose versions already record two roots (made with
+`--allow-mixed-roots`, or before v0.52.0), and one that `dataset prune`
+compacted into a manifest with files outside the root it records. Building on
+either exits `2` without uploading anything, unless `--allow-mixed-roots`,
+which builds on it with the readers' warning. Before, both were built on without
+a word, and readers then warned about the chain and restore refused it. A run
+that finds no changes uploads nothing, and isn't refused.
+
 Since v0.52.0 the version it builds on is checked before anything is uploaded,
 as `sync` checks its own
 ([#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). The first check
@@ -254,8 +275,16 @@ first, as described above.
   stored, the upload exits `1` without uploading anything
   ([#1746](https://github.com/scttfrdmn/cargoship/issues/1746)), as `sync`
   does. Since v0.52.0 a run with no changes checks this too, before it says
-  "No changes", at the cost of one listing of the version's `uploads/<id>/`
-  each run. Before, it exited 0, every run, on a version no restore can read
+  "No changes". Each run then reads the version's manifest and lists its
+  `uploads/<id>/`, which takes one LIST request per 1,000 objects there,
+  since S3 lists at most 1,000 a request. A direct upload stores an object
+  for each file, so a no-change run on a direct-upload version of 1,000,000
+  files costs 1,000 LIST requests; a chunked version has an object for each
+  chunk. A version that builds on others costs more on each run: the run
+  also reads the manifest of each version in its chain, and lists the whole
+  `uploads/<id>/` of each earlier version that holds a file it skips as
+  unchanged, at the same one LIST request per 1,000 objects. Before, it
+  exited 0, every run, on a version no restore can read
   in full ([#1818](https://github.com/scttfrdmn/cargoship/issues/1818)). If a
   delete of the version was interrupted, the message names the
   `cargoship delete` that finishes it.
@@ -266,9 +295,10 @@ first, as described above.
   saved before a rebalance names chunks that are gone, and the version is
   still healthy. If S3 or KMS refuses to read that manifest, the
   `--prev-manifest` file is checked instead, with a warning. In that case a
-  refusal can't tell a rebalance from a delete, so it doesn't say to delete
-  the version. Download its manifest again with a role that can read it, or
-  upload without `--incremental`. A role that can't list the destination
+  refusal can't tell a rebalance from a delete, so it names the version's
+  delete only to finish one you ran, and says not to run it otherwise.
+  Download its manifest again with a role that can read it, or upload
+  without `--incremental`. A role that can't list the destination
   skips this check.
 
 The version it builds on is checked again just before the new manifest is
@@ -302,7 +332,17 @@ direct dataset into chunks too, and the upload warns of it the same way. No
 full version helps there:
 [`dataset prune`](/guides/inspecting#datasets-and-versions) refuses a
 dataset that holds any version with an encrypted manifest, whatever it would
-keep. Before, each incremental chose afresh from the tree, so one after the
+keep. That warning replaces the advice above when `--direct-upload=false` or
+`--direct-upload-threshold-mb 0` is set with `--encrypt-manifest`. Since
+v0.52.0 an `--encrypt-manifest` incremental of a chunked dataset whose
+versions have plaintext manifests warns too
+([#1888](https://github.com/scttfrdmn/cargoship/issues/1888)):
+
+```text
+⚠️  --encrypt-manifest gives this dataset a version with an encrypted manifest, and `dataset prune` refuses a dataset that holds one, whatever it would keep, so from this version on this dataset can't be pruned
+```
+
+Before, each incremental chose afresh from the tree, so one after the
 tree grew past a direct-mode threshold, or with a chunk-only flag, mixed the
 dataset's modes.
 

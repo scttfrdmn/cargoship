@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,13 +32,15 @@ type uploadEmulator struct {
 	bucket string
 }
 
-// newUploadEmulator points the CLI's AWS config at the emulator for this test
-// and creates a fresh bucket.
+// newUploadEmulator points the CLI's AWS config at the emulator for this test,
+// gives the test a data directory (and so a budget store) of its own unless
+// it has one, and creates a fresh bucket.
 func newUploadEmulator(t *testing.T) *uploadEmulator {
 	t.Helper()
 	if substrateURL == "" {
 		t.Skip("needs the emulator: these tests drive the upload command against an in-process S3/KMS")
 	}
+	isolateDataHome(t)
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 	t.Setenv("AWS_ACCESS_KEY_ID", "test")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
@@ -228,8 +231,10 @@ func TestRewriteFinalManifest(t *testing.T) {
 	t.Run("encrypted upload is rewritten encrypted", func(t *testing.T) {
 		m := newManifest("rw-enc")
 		m.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key, ManifestEncrypted: true, ManifestKMSKeyID: key}
+		var stored manifest.SentObject
+		require.NoError(t, m.UploadToS3WithEncryption(ctx, e.s3, e.kms, true, manifest.RecordSent(&stored)))
 		annotate(m)
-		require.NoError(t, rewriteFinalManifest(ctx, e.s3, e.kms, m, true))
+		require.NoError(t, rewriteFinalManifest(ctx, io.Discard, e.s3, e.kms, m, true, stored))
 		assert.Equal(t, []string{"rw-enc/uploads/u-1/manifest.encrypted.json.gz"}, e.keys(t, "rw-enc"))
 		got, err := manifest.DownloadFromS3WithDecryption(ctx, e.s3, e.kms, e.bucket, "rw-enc", "u-1")
 		require.NoError(t, err)
@@ -240,14 +245,45 @@ func TestRewriteFinalManifest(t *testing.T) {
 	t.Run("encrypted upload without a KMS client is refused, not written in plaintext", func(t *testing.T) {
 		m := newManifest("rw-nokms")
 		m.Encryption = &manifest.EncryptionMetadata{Enabled: true, DataKMSKeyID: key, ManifestEncrypted: true, ManifestKMSKeyID: key}
-		require.Error(t, rewriteFinalManifest(ctx, e.s3, nil, m, true))
+		require.Error(t, rewriteFinalManifest(ctx, io.Discard, e.s3, nil, m, true, manifest.SentObject{}))
 		assert.Empty(t, e.keys(t, "rw-nokms"))
 	})
 
 	t.Run("plaintext upload is rewritten in plaintext", func(t *testing.T) {
 		m := newManifest("rw-plain")
+		var stored manifest.SentObject
+		require.NoError(t, m.UploadToS3(ctx, e.s3, true, manifest.RecordSent(&stored)))
 		annotate(m)
-		require.NoError(t, rewriteFinalManifest(ctx, e.s3, nil, m, false))
+		require.NoError(t, rewriteFinalManifest(ctx, io.Discard, e.s3, nil, m, false, stored))
 		assert.Equal(t, []string{"rw-plain/uploads/u-1/manifest.json.gz"}, e.keys(t, "rw-plain"))
+		got, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "rw-plain", "u-1")
+		require.NoError(t, err)
+		require.NotNil(t, got.Files[0].DVCMetadata)
+	})
+
+	// #1853: a manifest another command rewrote after the upload stored it,
+	// such as a balance, which deleted the chunks it vacated, is left as it
+	// is: the rewrite would name those chunks.
+	t.Run("a manifest another command rewrote since is left as it is", func(t *testing.T) {
+		m := newManifest("rw-changed")
+		var stored manifest.SentObject
+		require.NoError(t, m.UploadToS3(ctx, e.s3, true, manifest.RecordSent(&stored)))
+		other := newManifest("rw-changed")
+		other.Files[0].Path = "/src/balanced.txt"
+		require.NoError(t, other.UploadToS3(ctx, e.s3, true))
+		annotate(m)
+		err := rewriteFinalManifest(ctx, io.Discard, e.s3, nil, m, false, stored)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "changed after this upload stored it")
+		got, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "rw-changed", "u-1")
+		require.NoError(t, err)
+		assert.Equal(t, "/src/balanced.txt", got.Files[0].Path, "the other command's manifest stays")
+	})
+
+	t.Run("an upload whose stored manifest isn't known isn't rewritten", func(t *testing.T) {
+		m := newManifest("rw-unknown")
+		annotate(m)
+		require.Error(t, rewriteFinalManifest(ctx, io.Discard, e.s3, nil, m, false, manifest.SentObject{}))
+		assert.Empty(t, e.keys(t, "rw-unknown"))
 	})
 }

@@ -72,6 +72,7 @@ Examples:
 	// budget-checked commands enforce from.
 	for _, sub := range []*cobra.Command{
 		newBudgetStatusCmd(&store), newBudgetSetCmd(&store), newBudgetListCmd(&store), newBudgetRemoveCmd(&store),
+		newBudgetReconcileCmd(&store),
 	} {
 		run := sub.RunE
 		sub.RunE = func(c *cobra.Command, args []string) error {

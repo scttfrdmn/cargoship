@@ -21,6 +21,15 @@ extension is treated as a directory, so every file under it takes the stage. A
 `dvc.yaml` anywhere else in the tree is not read. Once recorded, the `dvc`
 subcommands below can read it back.
 
+The stage names are written by storing the manifest again once the upload has
+stored it. Since v0.52.0 that rewrite is stored only if the manifest is still the
+one the upload stored. When another command changed it first, such as a
+`balance` of the upload, the upload warns `DVC annotation manifest re-upload
+failed`, and the manifest is left as that command stored it, without the stage
+names. Before, the rewrite replaced it, and named the chunks the balance had
+deleted. A store that gives no ETag for the manifest leaves nothing to check
+against, so the rewrite is a plain one, and the upload warns that it can't check.
+
 ## Inspecting stages
 
 ### `dvc stages` — list pipeline stages
@@ -79,6 +88,14 @@ directory can be given as the second argument or with `--output-dir` (default
 `dvc-files`). `cargoship upload --generate-dvc-files` writes the same sidecars
 straight after an upload. The `--cache-dir` and `--dvc-cache-dir` flags those
 two commands used to list are deprecated: they never had an effect.
+
+Since v0.52.0, a Windows writer's version is laid out as `restore` lays it out,
+on any OS. Each `\` in its paths is read as a separator, and an absolute path's
+drive is dropped. So under the root `C:\data`, `C:\data\sub\y.txt` gets
+`sub/y.txt.dvc`. In a version with no root, `D:\data\x.txt` gets
+`data/x.txt.dvc`. A relative root (`.\data`, `data`, `.`) is laid out the same
+way. Before, on macOS and Linux each such path was one file name, holding the
+whole Windows path. `dvc status` looks each local file up at the same path.
 
 CargoShip takes each file's MD5 as it uploads it, in the same pass that takes
 its SHA-256, whenever per-file checksums are on (the default). A file with no

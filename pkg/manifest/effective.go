@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 )
@@ -286,6 +287,65 @@ func NextFullVersion(ctx context.Context, latest *Manifest, all []*Manifest) (da
 	return id, top + 1, true
 }
 
+// OnlyHead reports whether latest is the only head of its dataset among all
+// (#1890 review round 4): the one version of the dataset that no other
+// continues, as `dataset prune` links them (descendantIndex). all is every
+// manifest stored alongside latest, as for NextFullVersion. A full version
+// written in place of latest records it (ReplacesManifestID) only then. In
+// a forked dataset, latest, the highest-numbered head a `sync --force`
+// replaces, may be another writer's tip, as when two agents shared a writer
+// id: a full version recorded as continuing it would let a delete recorded
+// after it excuse that writer's only copy of a file. A version whose dataset
+// can't be told is taken for one of latest's, so the answer is no. latest is
+// read as all stores it, when all holds it: a caller's latest may be the
+// dataset as of it, merged.
+func OnlyHead(ctx context.Context, latest *Manifest, all []*Manifest) bool {
+	if latest == nil {
+		return false
+	}
+	byID := make(map[string]*Manifest, len(all)+1)
+	for _, m := range all {
+		byID[m.UploadID] = m
+	}
+	if stored, found := byID[latest.UploadID]; found {
+		latest = stored
+	} else {
+		byID[latest.UploadID] = latest
+	}
+	fetch := func(_ context.Context, id string) (*Manifest, error) {
+		if m, found := byID[id]; found {
+			return m, nil
+		}
+		return nil, fmt.Errorf("manifest %s is not among those listed", id)
+	}
+	id, err := DatasetIDOf(ctx, latest, fetch)
+	if err != nil {
+		return false
+	}
+	versions := []*Manifest{latest}
+	seen := map[string]bool{latest.UploadID: true}
+	for _, m := range all {
+		if seen[m.UploadID] {
+			continue
+		}
+		seen[m.UploadID] = true
+		mid, err := DatasetIDOf(ctx, m, fetch)
+		if err != nil {
+			return false
+		}
+		if mid == id {
+			versions = append(versions, m)
+		}
+	}
+	children, _ := descendantIndex(versions)
+	for i := range versions {
+		if (len(children[i]) == 0) != (i == 0) {
+			return false
+		}
+	}
+	return true
+}
+
 // MergeChain merges a newest-first chain (from ResolveChain) into one effective
 // manifest describing the full current dataset: files unioned newest-wins per
 // path, deletes tombstoned, chunks the union (by S3Key) of those a surviving
@@ -308,6 +368,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// #1018: a split file has one entry per part (FileEntry.PartIndex), all with
 	// its path. The version that decides a path supplies all of its parts; keying
 	// by path alone kept only the first part.
+	//
+	// #1826: a Windows writer's version whose root is the newest version's
+	// but for case keys its paths by the newest version's spelling of the
+	// root (mergeKeys).
+	key := mergeKeys(chain)
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
 	for depth, mm := range chain {
@@ -318,11 +383,11 @@ func MergeChain(chain []*Manifest) *Manifest {
 		stores := make(map[string]bool, len(mm.Files))
 		for _, f := range mm.Files {
 			if f.S3Key != "" {
-				stores[filepath.ToSlash(f.Path)] = true
+				stores[key(depth, f.Path)] = true
 			}
 		}
 		for _, p := range mm.DeletedPaths {
-			if k := filepath.ToSlash(p); !decided[k] && !stores[k] {
+			if k := key(depth, p); !decided[k] && !stores[k] {
 				decided[k] = true // tombstone: decided, not added
 			}
 		}
@@ -336,7 +401,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 			if f.S3Key == "" {
 				continue
 			}
-			k := filepath.ToSlash(f.Path)
+			k := key(depth, f.Path)
 			part := k + "#" + strconv.Itoa(f.PartIndex)
 			if (decided[k] && !won[k]) || taken[part] {
 				continue
@@ -404,6 +469,56 @@ func MergeChain(chain []*Manifest) *Manifest {
 	return &eff
 }
 
+// mergeKeys returns how MergeChain keys path p of chain[depth]: in slash
+// form (#1004), and, when that version is a Windows writer's whose root is
+// the newest version's but for case, with the root spelled as the newest
+// version spells it (#1826). NTFS and SMB compare names without case, and
+// GetFullPathName keeps the case the user typed, so `C:\Data` and `c:\data`
+// are one root, and `C:\Data\x` and `c:\data\x` one file, of which the
+// newest mention wins. The names under the root keep their case: two that
+// differ only in it can be two files, in a case-sensitive directory or a
+// POSIX restore of one. A path that isn't under its root as spelled, but
+// for case, keeps its spelling.
+func mergeKeys(chain []*Manifest) func(depth int, p string) string {
+	plain := func(_ int, p string) string { return filepath.ToSlash(p) }
+	if len(chain) < 2 || chain[0] == nil || chain[0].SourcePath == "" {
+		return plain
+	}
+	roots := chainRootsOf(chain)
+	to := roots[0].key
+	from := make([]string, len(chain)) // the root key respelled at each depth, or ""
+	respell := false
+	for d, r := range roots {
+		// same holds of two keys that differ only in case when either is a
+		// Windows writer's, and then both are (chainRootsOf). Each rune of
+		// one is then of the width of the other's at that place
+		// (sameButCase), so the respelling below lines up byte for byte: a
+		// `\` it copies lands on a "/" of the newest root. A case pair of
+		// two widths is two roots.
+		if d > 0 && r.ok && r.key != to && r.same(roots[0]) {
+			from[d], respell = r.key, true
+		}
+	}
+	if !respell {
+		return plain
+	}
+	return func(depth int, p string) string {
+		old := from[depth]
+		n := len(old)
+		if old == "" || len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' ||
+			!sameButCase(slashed(true, p[:n]), old) {
+			return filepath.ToSlash(p)
+		}
+		b := []byte(to)
+		for i := range n {
+			if p[i] == '\\' {
+				b[i] = '\\' // the separator as the path spells it
+			}
+		}
+		return filepath.ToSlash(string(b) + p[n:])
+	}
+}
+
 // ChainRoot is a source root (SourcePath) that versions of a chain record,
 // and those versions' upload IDs, newest first.
 type ChainRoot struct {
@@ -431,30 +546,33 @@ type ChainRoot struct {
 // with its files spelled so, and it is `\\srv\share`; but one no version of
 // which records a file so is /srv/share, as a ghostship writer on POSIX
 // recorded a root configured so (uncRoot, #1833 review).
+//
+// #1826: a Windows writer's roots that differ only in case are one root:
+// `C:\data` and `c:\data`, `C:\Data` and `C:\data`, `\\server\share` and
+// `\\SERVER\share`. NTFS and SMB compare names without case, and
+// GetFullPathName keeps the case the user typed, so each spelling names one
+// directory. A macOS or Linux root is compared with its case, even on a
+// case-insensitive volume such as macOS's default, so spell it as the
+// version records it (rootOf.same).
 func MixedSourceRoots(chain []*Manifest) []ChainRoot {
-	// The UNC roots of chain, by key. A version whose files say its root is
-	// one says it of every version that records the root spelled as one,
-	// including one that records no file, as a deletion-only version.
-	unc := make(map[string]bool)
-	for _, m := range chain {
-		if m != nil && m.SourcePath != "" && uncRoot(m.SourcePath, m.Files) {
-			unc[rootKey(m.SourcePath, true)] = true
-		}
-	}
+	// A version whose files say its root is a UNC one, or a Windows
+	// writer's, says it of every version that records the root so, but for
+	// case, including one that records no file, as a deletion-only version
+	// (chainRootsOf).
+	of := chainRootsOf(chain)
 	var roots []ChainRoot
-	at := make(map[string]int)
-	for _, m := range chain {
-		if m == nil || m.SourcePath == "" {
+	var keys []rootOf
+	for i, m := range chain {
+		if !of[i].ok {
 			continue
 		}
-		k := rootKey(m.SourcePath, unc[rootKey(m.SourcePath, true)])
-		i, ok := at[k]
-		if !ok {
-			i = len(roots)
-			at[k] = i
+		j := slices.IndexFunc(keys, of[i].same)
+		if j < 0 {
+			j = len(roots)
+			keys = append(keys, of[i])
 			roots = append(roots, ChainRoot{SourcePath: m.SourcePath})
 		}
-		roots[i].UploadIDs = append(roots[i].UploadIDs, m.UploadID)
+		roots[j].UploadIDs = append(roots[j].UploadIDs, m.UploadID)
 	}
 	if len(roots) < 2 {
 		return nil

@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,6 +40,16 @@ type DeltaResult struct {
 	Modified []FileInfo // Files that changed (size or mtime)
 	Deleted  []string   // Files in manifest but not in local filesystem
 	Same     []FileInfo // Files that haven't changed
+	// NotRegular are the paths the scan now finds as a symbolic link or a
+	// special file (SyncOptions.SkippedPaths) where the previous manifest
+	// records a file, or under which it records files, as at a directory
+	// that is now a link, sorted by path (#1864). One stands for all the
+	// files at or under it. They are no change: a version records nothing
+	// there, so the previous version's copies stand, as `upload
+	// --incremental` keeps them (#1818). `sync --track-deletes` recorded them
+	// deleted, so the dataset no longer restored them, while upload kept
+	// them. A caller warns of each path once (NotRegularPath.Note).
+	NotRegular []NotRegularPath
 }
 
 // SyncOptions configures delta detection behavior (Issue #148)
@@ -55,6 +68,13 @@ type SyncOptions struct {
 	// and then discarding. This field exists for callers that supply their own file
 	// list. It was inert until #716.
 	IgnorePatterns []string
+
+	// SkippedPaths are the entries the scan skipped for not being regular
+	// files, as LocalTree.SkippedPaths holds them (#1864). A previous file at
+	// one of their paths, or under one, is reported in DeltaResult.NotRegular,
+	// and never as deleted. nil, as from a caller with only a file list,
+	// judges no path that way: such a file is deleted, as before.
+	SkippedPaths map[string]fs.FileMode
 }
 
 // RelativeToSource returns entryPath relative to sourcePath when it sits under it,
@@ -71,31 +91,56 @@ type SyncOptions struct {
 // "/srv/./data" recorded it with "/srv/data/a.txt". Neither matched, so the next
 // cycle's delta saw every file as new, and restore wrote each under its whole
 // path. A path that was under the root as recorded relates exactly as before.
+//
+// #1826: under an absolute or drive-relative Windows root (`C:\Data`,
+// "C:foo", `\\srv\share`), a path that is under neither is compared once
+// more, cleaned, with the root's case folded: `c:\data\x` is x. NTFS and SMB
+// compare names without case, and GetFullPathName keeps the case the user
+// typed, so a chain whose versions spell the root two ways holds the newer
+// spelling's root with the older one's paths once it is merged. A POSIX root
+// keeps its case. A reader that knows a version is a Windows writer's by its
+// files, as restore does (pathReading.folds), folds a relative root too.
 func RelativeToSource(sourcePath, entryPath string) string {
+	return relativeTo(sourcePath, entryPath, windowsSourcePath(sourcePath) || hasDrive(sourcePath))
+}
+
+// relativeTo is RelativeToSource, the root's case folded last when fold
+// says the root has no case (#1826).
+func relativeTo(sourcePath, entryPath string, fold bool) string {
 	if sourcePath == "" {
 		return entryPath
 	}
 	e := filepath.ToSlash(entryPath)
 	s := filepath.ToSlash(sourcePath)
 	// As recorded first, so a path that was under the root relates exactly as
-	// it did; then both cleaned.
-	if rel, ok := underSourceRoot(strings.TrimRight(s, "/"), e); ok {
+	// it did; then both cleaned; then, for a root without case, cleaned and
+	// folded.
+	if rel, ok := underSourceRoot(strings.TrimRight(s, "/"), e, false); ok {
 		return rel
 	}
-	if rel, ok := underSourceRoot(strings.TrimRight(path.Clean(s), "/"), path.Clean(e)); ok {
+	r, c := strings.TrimRight(path.Clean(s), "/"), path.Clean(e)
+	if rel, ok := underSourceRoot(r, c, false); ok {
+		return rel
+	}
+	if !fold {
+		return entryPath
+	}
+	if rel, ok := underSourceRoot(r, c, true); ok {
 		return rel
 	}
 	return entryPath
 }
 
 // underSourceRoot returns e relative to r, both in slash form, when e is r or
-// under it at a segment boundary. e that is r is its base name.
-func underSourceRoot(r, e string) (string, bool) {
-	if e == r {
+// under it at a segment boundary, r compared without case when fold says so.
+// e that is r is its base name.
+func underSourceRoot(r, e string, fold bool) (string, bool) {
+	same := func(a, b string) bool { return a == b || fold && sameButCase(a, b) }
+	if same(e, r) {
 		return path.Base(e), true
 	}
-	if strings.HasPrefix(e, r+"/") {
-		return strings.TrimPrefix(e, r+"/"), true
+	if n := len(r); len(e) > n && e[n] == '/' && same(e[:n], r) {
+		return e[n+1:], true
 	}
 	return "", false
 }
@@ -161,6 +206,37 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		}
 	}
 
+	// #1864: a previous file whose path is now a link or a special file isn't
+	// stored, and its copy stands, as upload keeps it (#1818), so it is no
+	// deletion. Nor is one under such a path, as under a directory that is
+	// now a link or a Windows junction, which the scan doesn't walk into. With
+	// delete tracking or without, each path is reported once, so a caller
+	// warns of it.
+	if len(opts.SkippedPaths) > 0 {
+		kept := make(map[string]*NotRegularPath)
+		for key, file := range manifestFiles {
+			at, mode, ok := skippedAtOrAbove(opts.SkippedPaths, key)
+			if !ok {
+				continue
+			}
+			p := kept[at]
+			if p == nil {
+				p = &NotRegularPath{At: at, Type: mode}
+				kept[at] = p
+			}
+			p.Dir = p.Dir || at != key
+			p.Files++
+			if file.S3Key == "" {
+				p.Unstored++
+			}
+			delete(manifestFiles, key)
+		}
+		for _, p := range kept {
+			result.NotRegular = append(result.NotRegular, *p)
+		}
+		sort.Slice(result.NotRegular, func(i, j int) bool { return result.NotRegular[i].At < result.NotRegular[j].At })
+	}
+
 	// Track deleted files if requested
 	if opts.TrackDeletes {
 		// Emit the stored (full) FileEntry.Path so tombstones match the manifest
@@ -181,6 +257,18 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 // which is what the pipeline's include filter compares against.
 func deltaKey(p string) string {
 	return filepath.ToSlash(p)
+}
+
+// skippedAtOrAbove finds key, a previous file's delta key, or the nearest
+// directory above it in skipped, and returns that path and its type bits
+// (#1864).
+func skippedAtOrAbove(skipped map[string]fs.FileMode, key string) (string, fs.FileMode, bool) {
+	for p := key; p != "." && p != "/" && p != ""; p = path.Dir(p) {
+		if mode, ok := skipped[p]; ok {
+			return p, mode, true
+		}
+	}
+	return "", 0, false
 }
 
 // hasChanged determines if a local file has changed compared to manifest entry
@@ -281,6 +369,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get absolute path: %w", err)
 	}
+	tree.Root = absRoot
 
 	// #705: paths the walk could not read. Collected rather than returned immediately so
 	// the error names the full extent of the problem instead of whichever path happened
@@ -392,7 +481,7 @@ func ScanLocalTree(rootPath string, excludePatterns []string) (*LocalTree, error
 			return nil
 		}
 		if !info.Mode().IsRegular() {
-			tree.skip(path, info.Mode())
+			tree.skipUnder(path, relPath, info.Mode())
 			return nil
 		}
 
@@ -649,6 +738,19 @@ func samePath(a, b string) bool {
 type UnreadableManifest struct {
 	UploadID string
 	Err      error
+	// Dependents are the uploads, among the manifests that could be read,
+	// whose chain runs through this one (DependentUploads): later versions
+	// that don't restore without it (#1849 review). The furthest down the
+	// chain first, then the latest created, then by ID (round 3): an order
+	// `cargoship delete` takes them in, since none builds on one before it.
+	Dependents []string
+	// MaybeDependents are the uploads, among the manifests that could be
+	// read, whose chain runs into another manifest that can't be read before
+	// it ends, so whether it runs through this one is unknown (#1849 review
+	// round 3). In Dependents' order, at most MaxNamedSkipped of them
+	// (round 4): MaybeDependentCount is how many there are.
+	MaybeDependents     []string
+	MaybeDependentCount int
 }
 
 // UnreadableManifestsError reports manifests that ListAllManifests listed but
@@ -794,9 +896,143 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	}
 
 	if len(unreadable) > 0 {
+		dependentsOfUnreadable(unreadable, manifests)
 		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
 	}
 	return manifests, nil
+}
+
+// chainStop is where the walk of a readable manifest's chain stopped at a
+// manifest that can't be read: that upload, and how many versions back.
+type chainStop struct {
+	m    *Manifest
+	at   string
+	back int
+}
+
+// stopAt is where the walk back from a version's parent stopped: at at, the
+// upload that can't be read, back versions back, or nowhere when at is "".
+type stopAt struct {
+	at   string
+	back int
+}
+
+// next is s for the version one further down the chain.
+func (s stopAt) next() stopAt {
+	if s.at == "" {
+		return s
+	}
+	return stopAt{at: s.at, back: s.back + 1}
+}
+
+// dependentsOfUnreadable sets the Dependents and MaybeDependents of each
+// unreadable manifest, from the chains of the readable ones (#1849 review
+// round 3). A chain is walked back to the first manifest it can't read: its
+// version builds on that one, and on none or any of the others, which can't
+// be told. A chain that ends, or reaches a manifest that isn't listed, runs
+// through none of them. As DependentUploads, the walk guards against a cycle.
+//
+// Round 4: each version's chain was walked back on its own, and every
+// unreadable manifest held every other one's possible dependents, so at
+// 10000 manifests of each it took 5.8 s and 10.7 GiB, and a NAS container
+// was OOM-killed instead of printing the refusal. A version's stop is now
+// its parent's, one further back, so each chain is walked once, and
+// MaybeDependents names at most MaxNamedSkipped.
+func dependentsOfUnreadable(unreadable []UnreadableManifest, readable []*Manifest) {
+	byID := make(map[string]*Manifest, len(readable))
+	for _, m := range readable {
+		if m != nil && m.UploadID != "" {
+			byID[m.UploadID] = m
+		}
+	}
+	isUnreadable := make(map[string]bool, len(unreadable))
+	for _, u := range unreadable {
+		isUnreadable[u.UploadID] = true
+	}
+	// stopOf is the stop of each listed version, once its chain is walked.
+	stopOf := make(map[string]stopAt, len(byID))
+	visited := map[string]bool{}
+	var path []*Manifest
+	walk := func(m *Manifest) stopAt {
+		if s, ok := stopOf[m.UploadID]; ok && byID[m.UploadID] == m {
+			return s
+		}
+		path = path[:0]
+		clear(visited)
+		var s stopAt // of the last version on path
+		for cur := m; ; {
+			path = append(path, cur)
+			prev := cur.PreviousManifestID
+			if prev == "" {
+				break
+			}
+			if isUnreadable[prev] {
+				s = stopAt{at: prev, back: 1}
+				break
+			}
+			parent, ok := byID[prev]
+			if !ok {
+				break
+			}
+			if done, ok := stopOf[prev]; ok {
+				s = done.next()
+				break
+			}
+			if visited[prev] {
+				break // a cycle, which runs through none
+			}
+			visited[prev] = true
+			cur = parent
+		}
+		for i := len(path) - 1; i >= 0; i-- {
+			if v := path[i]; byID[v.UploadID] == v {
+				stopOf[v.UploadID] = s
+			}
+			if i > 0 {
+				s = s.next()
+			}
+		}
+		return s
+	}
+	var stops []chainStop
+	for _, m := range readable {
+		if m == nil {
+			continue
+		}
+		if s := walk(m); s.at != "" {
+			stops = append(stops, chainStop{m: m, at: s.at, back: s.back})
+		}
+	}
+	// The furthest down a chain first, which a delete of the versions given
+	// up must go in, then the latest created, then by ID.
+	slices.SortStableFunc(stops, func(a, b chainStop) int {
+		if c := cmp.Compare(b.back, a.back); c != 0 {
+			return c
+		}
+		if c := b.m.CreatedAt.Compare(a.m.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.m.UploadID, a.m.UploadID)
+	})
+	dependents := make(map[string][]string, len(unreadable))
+	for _, s := range stops {
+		dependents[s.at] = append(dependents[s.at], s.m.UploadID)
+	}
+	for i := range unreadable {
+		id := unreadable[i].UploadID
+		unreadable[i].Dependents = dependents[id]
+		unreadable[i].MaybeDependentCount = len(stops) - len(dependents[id])
+		// The stops at id before MaxNamedSkipped others are found are at
+		// most id's own, so the scans together read each stop about once.
+		for _, s := range stops {
+			if len(unreadable[i].MaybeDependents) == MaxNamedSkipped {
+				break
+			}
+			if s.at != id {
+				unreadable[i].MaybeDependents = append(unreadable[i].MaybeDependents, s.m.UploadID)
+			}
+		}
+	}
 }
 
 // SummaryString returns a human-readable summary of delta results
@@ -1056,6 +1292,22 @@ type DeletionCapError struct {
 	// than against the dataset.
 	LastScanRecord string
 	LastScanAt     time.Time
+	// UnusableRecord, set on a Full refusal, is the file that records the
+	// writer's count but can't be used, so the version was checked against
+	// the dataset (#1923). Deleting it is the way past for a source whose
+	// files are really gone, as it is for LastScanRecord.
+	UnusableRecord string
+	// CapOnce, when set, says why the way past the refusal is to raise the
+	// cap for one cycle and not to delete a record (#1928 review round 2):
+	// there is none to delete, or deleting it leaves the check as it is.
+	CapOnce string
+}
+
+// capOnceWay is the way past a refusal whose cap is to be raised for one
+// cycle, for why (DeletionCapError.CapOnce).
+func (e *DeletionCapError) capOnceWay() string {
+	return fmt.Sprintf("raise the cap with %s for this one cycle (100 turns it off), and put it back once the full "+
+		"version is written: %s", e.OptIn, e.CapOnce)
 }
 
 // LastScanReset says how to delete LastScanRecord, the way past a refusal
@@ -1065,18 +1317,28 @@ type DeletionCapError struct {
 // through `docker compose exec`. The path is absolute, since the commands
 // run from another directory (round 4), and quoted for a shell.
 func (e *DeletionCapError) LastScanReset() string {
+	return recordRemoval("the record of that count", e.LastScanRecord)
+}
+
+// UnusableRecordReset is LastScanReset for UnusableRecord (#1923).
+func (e *DeletionCapError) UnusableRecordReset() string {
+	return recordRemoval("the record of how many files this writer's cycles found, which can't be used", e.UnusableRecord)
+}
+
+// recordRemoval says how to delete record, which what names.
+func recordRemoval(what, record string) string {
 	// A record path rooted with "/" is kept as it is: it is the agent's
 	// own path, and a container's on a Windows host, where filepath.Abs
 	// would give it the host's drive (#1639 round 4).
-	record := e.LastScanRecord
 	if !filepath.IsAbs(record) && !strings.HasPrefix(record, "/") {
 		if abs, err := filepath.Abs(record); err == nil {
 			record = abs
 		}
 	}
 	q := shellQuote(record)
-	return fmt.Sprintf("delete the record of that count, with `docker compose exec ghostship rm %s` from the directory "+
-		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose", q, q)
+	return fmt.Sprintf("delete %s, with `docker compose exec ghostship rm %s` from the directory "+
+		"that holds the compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose",
+		what, q, q)
 }
 
 // Percent is Deleted as a percentage of PreviousFiles, rounded up, so a
@@ -1096,25 +1358,38 @@ func shellQuote(s string) string {
 
 func (e *DeletionCapError) Error() string {
 	if e.LastScanRecord != "" {
+		way := fmt.Sprintf("%s: the next cycle uploads the full version and records the count it finds. Or raise the "+
+			"cap with %s (100 turns it off)", e.LastScanReset(), e.OptIn)
+		if e.CapOnce != "" {
+			way = e.capOnceWay()
+		}
 		return fmt.Sprintf("refusing to upload a full version of %s: its scan found %s, %d fewer than the %d this "+
 			"writer's cycles found at %s (%d%%, over the %d%% cap). A full version builds on no earlier version, so the "+
 			"files it leaves out drop out of the dataset from it on, and a later dataset prune deletes their data. Check "+
 			"that %s is fully mounted (in a container, that every bind mount's source exists), and whether new "+
-			"exclude_patterns leave the files out. If they are really gone, %s: the next cycle uploads the full version "+
-			"and records the count it finds. Or raise the cap with %s (100 turns it off)",
+			"exclude_patterns leave the files out. If they are really gone, %s",
 			e.Root, countNoun(int64(e.PreviousFiles-e.Deleted), "file", "files"), e.Deleted, e.PreviousFiles,
 			e.LastScanAt.UTC().Format(time.RFC3339),
-			e.Percent(), e.MaxPercent, e.Root, e.LastScanReset(), e.OptIn)
+			e.Percent(), e.MaxPercent, e.Root, way)
 	}
 	if e.Full {
+		way := fmt.Sprintf("raise the cap with %s (100 turns it off)", e.OptIn)
+		if e.CapOnce != "" {
+			way = e.capOnceWay()
+		}
+		if e.UnusableRecord != "" {
+			// #1923: the dataset stood in for a count that can't be used.
+			way = fmt.Sprintf("%s: it was checked against the dataset for want of that count, and the next cycle "+
+				"uploads the full version and records the count it finds. Or %s", e.UnusableRecordReset(), way)
+		}
 		return fmt.Sprintf("refusing to upload a full version of %s without %d of the %d files of the version it replaces "+
 			"(upload %s; %d%%, over the %d%% cap). A full version builds on no earlier version, so the files it leaves "+
 			"out drop out of the dataset from it on, with or without delete tracking, and a later dataset prune deletes "+
 			"their data. A source that is partly missing, such as a share with a sub-mount gone, looks like this. So do "+
 			"a file renamed only in case, new excludes, files deleted by a sync without --track-deletes (the dataset "+
 			"still holds them), and a chain whose versions were synced from different source roots (#1713). Check the "+
-			"source; if those files are really gone, raise the cap with %s (100 turns it off)",
-			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, e.OptIn)
+			"source; if those files are really gone, %s",
+			e.Root, e.Deleted, e.PreviousFiles, e.PreviousUploadID, e.Percent(), e.MaxPercent, way)
 	}
 	return fmt.Sprintf("refusing to record %d of the %d files in the previous version of %s deleted (%d%%, over the %d%% cap). "+
 		"A source that is partly missing, such as a share with a sub-mount gone, looks like a mass deletion, and a later "+
@@ -1166,13 +1441,19 @@ func PrepareSyncPlan(ctx context.Context, s3Client *s3.Client, bucket, prefix, s
 	}
 
 	// Scan local filesystem
-	localFiles, err := ScanLocalFiles(sourcePath)
+	tree, err := ScanLocalTree(sourcePath, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan local files: %w", err)
 	}
 
-	// Compute delta against previous manifest
-	delta, err := ComputeDelta(localFiles, previousManifest, opts)
+	// Compute delta against previous manifest. #1864: with the entries the
+	// scan skipped, as sync and ghostship run compute it, so a file that is
+	// now a link isn't taken for a deleted one.
+	deltaOpts := *opts
+	if deltaOpts.SkippedPaths == nil {
+		deltaOpts.SkippedPaths = tree.SkippedPaths
+	}
+	delta, err := ComputeDelta(tree.Files, previousManifest, &deltaOpts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compute delta: %w", err)
 	}

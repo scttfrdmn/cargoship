@@ -119,9 +119,9 @@ cargoship dataset diff s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b0
 
 ```
 Dataset 20261203-9f3a6c2e1b0d4f57 — 2 version(s):
-VER    UPLOAD ID                    TYPE          FILES       SIZE  CREATED
-v2     20260722-5118bfdd            incremental       1        4 B  now
-v1     20261203-9f3a6c2e1b0d4f57            full              4       37 B  1 day ago
+VER    UPLOAD ID                    TYPE          FILES       SIZE  CREATED           MANIFEST
+v2     20261204-5118bfdd0c2e7a41    incremental       1        4 B  now               plain
+v1     20261203-9f3a6c2e1b0d4f57    full              4       37 B  1 day ago         encrypted
 ```
 
 The dataset ID is the upload ID of its first version. A plain upload is a dataset
@@ -131,10 +131,48 @@ that version uploaded, not the whole dataset. In `dataset list` they are the
 whole dataset, every version merged (since v0.47.0; they used to be the newest
 version's own counts).
 
+Since v0.52.0, `dataset versions` has a `MANIFEST` column, and its `--json` the
+`manifest_encrypted` and `readable` fields
+([#1937](https://github.com/scttfrdmn/cargoship/issues/1937)). They say which
+versions have an encrypted manifest (`--encrypt-manifest`), which
+`dataset prune` refuses a dataset for. Only its own manifest names a version's
+dataset, so without `kms:Decrypt` on the key of an encrypted one, the command
+can't tell which dataset it belongs to. It lists such a version, as
+`encrypted, unreadable` (`"readable": false`), only when its dataset is known
+without it: the dataset's first version, whose upload ID is the dataset ID, or
+one that a version it read builds on. Its version, type, files, size and time
+are then unknown, shown as `—` (zero or empty in `--json`), and a warning on
+stderr names it with its error. Another warning names each of the other
+encrypted manifests under the prefix that it couldn't decrypt, since any of
+them could be a version of the dataset. Only a denial counts: S3 denying the
+manifest's GET, or KMS denying the Decrypt of its data key. An encrypted
+manifest that can't be read for any other reason (a throttle, a KMS error, or
+an `InvalidCiphertextException` from its binding to its upload, which a
+manifest copied from another upload fails) isn't listed, and the warning for
+manifests that couldn't be read names it with its error. A key policy that
+allows `kms:Decrypt` only for a given encryption context also denies a
+manifest that isn't this upload's, so there a substitution reads as a denial,
+and the version is listed as `encrypted, unreadable`. The warning that names
+it still gives KMS's error.
+
 `list` and `info` on an incremental version's upload show the whole dataset as of
 that version, as `restore` and `download` do (since v0.51.0; they used to show
 only the files that version uploaded). `info` also prints what the version stored
 itself, and `list --json` adds it as `version_files` and `version_bytes`.
+
+When a dataset's files don't share one source root (a chain uploaded from more
+than one directory, see
+[Restoring](/guides/restoring#restoring-a-dataset-version)), `list` and `info`
+warn, and since v0.52.0 `list --json` and `info --json` say so on stderr and
+in a `mixed_source_roots` field
+([#1827](https://github.com/scttfrdmn/cargoship/issues/1827)). It holds `roots`,
+each root with the `upload_ids` of the versions that record it, newest first;
+or, for a compacted chain, `outside_root`: the root the manifest records, how
+many `files` aren't under it, and the `first` of them. `info --json` adds the
+field after the manifest's own members. The field is left out when the files
+share one root. When `info --json` can't resolve the version's chain, it still
+prints the version's manifest, says why on stderr, and adds
+`"mixed_source_roots_unknown": true` in place of the field.
 
 To restore a version, see
 [Restoring a dataset version](/guides/restoring#restoring-a-dataset-version). To
@@ -148,6 +186,103 @@ cargoship dataset prune s3://my-bucket/archives --dataset-id 20261203-9f3a6c2e1b
 
 `prune` refuses to compact a chain that mixes direct and chunked versions, and
 datasets with encrypted manifests; see [Incremental sync](/guides/sync#tracking-deletions).
+
+Since v0.52.0, the compaction reads the version and the versions it builds on
+again, and stores the self-contained manifest only if the version's manifest is
+still the one it read (`If-Match` on the ETag it read). Once that is stored, it
+checks the versions it builds on again. When another command rewrote one of
+them meanwhile, such as a `balance` that stored its rebalanced manifest and
+deleted the chunks it vacated, the compaction isn't stored, or is undone, and
+its `.pre-compact.bak` is removed. Once an undo is stored, the versions are
+checked once more: when one was removed meanwhile, the error names it, says a
+restore of the version can't get past it, and keeps the backup. When another
+command removed one before the check, such as a `delete`, or a `prune` of a
+release before v0.52.0, the compaction stands: it is then the only manifest
+that names what that version stored, and the error says whether every object
+it names is still stored. When the check fails (S3 refuses it, or the
+compacted manifest can't be read back), the compaction and its
+`.pre-compact.bak` are both kept, and the error names the backup to store as
+the version's manifest again if a version was rewritten meanwhile. Each way
+prune deletes nothing and exits `1`, saying to run it again. Before, it stored
+a manifest that named the chunks the balance had deleted, so the version's
+files no longer restored, and it said the version was compacted.
+
+The compaction is stored at `<prefix>/uploads/<id>/`, with its
+`.pre-compact.bak` beside it. A version that a release before v0.44.0 stored
+at the legacy `<prefix>//uploads/<id>/`, for a prefix given with a trailing
+slash, has its manifest there removed once the compaction is stored, as
+`balance --execute` removes it, so the version keeps one manifest. Both
+commands store a version's manifest at the normalized key, on condition that
+the manifest there is still the one they read, so of a prune and a balance
+that read the same manifest of one version, the one whose write lands second
+fails, and stores nothing. A balance may also read the compaction itself and
+store its manifest over it while prune removes the legacy original. Prune
+stores the compaction again when that removal took it too, as on a store
+that keeps both keys in one file, but only while the compaction is still
+there, so the balance's manifest stands. Prune then deletes nothing, keeps
+the `.pre-compact.bak`, and exits `1`. The error says not to store the backup
+over the balance's manifest, to check the version with `verify --deep`, and,
+if that fails, not to prune the dataset or delete the version until it is
+repaired ([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). It
+says the same when storing the compaction again fails for another reason, as
+what is there then can't be told. A balance does the same with its own
+manifest: it stores it again after removing the legacy original only while
+it is still there, so of two balances of one such upload, the second's
+manifest stands, and the first keeps the chunks it vacated and exits `1`.
+Nothing names those chunks then, so it lists them, to delete once `verify
+--deep` passes on the upload; it says so too when another command, such as
+delete, removed the manifest meanwhile.
+Before v0.52.0 the legacy original stayed, with the backup beside it.
+Readers read the compacted manifest, which they look for first, and prune reads
+a backup beside either key.
+
+Once its check finds the compaction good, or standing, the compaction records
+that on its `.pre-compact.bak`, as the user metadata
+`cargoship-compaction: checked`. Until then, the prune that made the backup may
+still undo the compaction, which builds the version on the versions the backup
+builds on again. When the check fails, or the undo does, the backup may be the
+only manifest of the version as it was, and the error says to store it again.
+So a version whose backup doesn't record its check builds on those versions
+too. Another prune keeps them, and prints a `⚠️ Keep: version …` line on stderr
+that names the backup and its LastModified, which is when its compaction began.
+It prunes whatever else it would, says `Nothing to prune` when nothing else is
+left, and exits `1`, in a dry run too. A backup a release before v0.52.0 made
+records nothing, so it counts as one whose compaction may still be undone.
+
+Prune reads the HEAD of the backup beside each self-contained kept version, at
+both keys its manifest may have, and its GET only when the HEAD records no
+check. A backup that a lifecycle rule moved to an archive storage class
+(GLACIER, DEEP_ARCHIVE, or an Intelligent-Tiering archive tier) can't be read
+until it is restored. When such a backup records no check, prune stops with an
+error that says to restore it, or to copy it elsewhere and delete it.
+
+A prune leaves such a backup while it runs. It leaves it for good when it is
+interrupted, when it can't check its compaction or record that it did, or when
+it can't undo the compaction; in each case that prune says so. If no prune is
+running (compare the backup's LastModified with when the last one ran), copy
+the backup elsewhere and delete it, then run prune again. Before it deletes
+anything, that run checks that every object the kept versions name is stored.
+If it finds an object the compacted version names missing, the compaction named
+an object that another command deleted, such as a `balance` of a version it
+merged. Store the copy at the key the warning names, where the version's
+manifest is read from, and the version is as it was before the compaction. A
+version another prune compacted while this one ran isn't compacted again.
+
+Before it deletes anything, prune lists the versions again. It deletes nothing
+and exits `1` when a kept version builds on one it removes: through its
+manifest as stored then, such as one an undo stored again, or through a backup
+that doesn't record its check. It also checks that every object the kept
+versions name is stored. It lists the objects of each upload a kept version
+names an object in, one LIST request per 1,000 objects there, as `delete` lists
+what it deletes. For an upload with an object it doesn't find there, it lists
+the upload's legacy `<prefix>//uploads/<id>/` location as well, where a release
+before v0.44.0 stored the objects of a prefix given with a trailing slash. When
+one isn't stored (another command
+deleted it while prune ran, or an interrupted `delete` did), prune deletes
+nothing, exits `1`, and names the version and the objects. Without these
+checks, a second `prune` during a compaction removed the version the
+compaction's undo then built the kept version on, and with a `balance` during
+the compaction too, every file of the kept version was lost.
 A kept range that starts at a full version compacts nothing, so it prunes
 whatever mode the older versions were stored in.
 
@@ -244,7 +379,10 @@ Run `balance` again to rebalance the upload as the other run left it. Before,
 both runs stored their manifest, and the one stored last named none of the
 other run's new chunks, which were left in place, billed, with nothing naming
 them, and neither run said so. An S3-compatible store that doesn't implement
-conditional writes gets a plain write, as before.
+conditional writes gets a plain write, as before. Since v0.52.0, a manifest read with no
+ETag, which a store or proxy may drop, leaves nothing to condition the write on,
+so it is a plain one, and `balance`, `dataset prune` and `upload --dvc-auto`
+print a warning that says so.
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that
