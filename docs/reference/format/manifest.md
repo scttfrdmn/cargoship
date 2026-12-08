@@ -369,6 +369,19 @@ a compaction by its `dataset prune`) drops both. That leaves the entries it
 wrote unrecorded and the manifest unmarked, which is what it must be: that
 release may have changed them.
 
+Since v0.52.0 each chunk a balance stores also carries the S3 user metadata
+`cargoship-rebalance: by-key` (the header `x-amz-meta-cargoship-rebalance`). It
+says that the balance read each file it moved from the chunk the file's entry
+named ([#1938](https://github.com/scttfrdmn/cargoship/issues/1938)), so the
+chunk can't hold another version's bytes. It is on the chunk object, which no
+compaction rewrites, so it stays where a compaction by an earlier release drops
+`rebalanced_from`. It is sent with the chunk's PutObject, so it needs no
+permission beyond `s3:PutObject` and no request of its own. S3 keeps it when
+the chunk is copied in place under the default `COPY` metadata directive, as a
+change of storage class with `aws s3 cp --storage-class` is, and through
+lifecycle transitions. A copy with `--metadata-directive REPLACE` drops it,
+which leaves the chunk as unvouched as an older balance's.
+
 ### The `Metadata` map
 
 Several attributes are carried as string keys in the `metadata` map rather than

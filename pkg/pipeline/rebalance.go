@@ -978,6 +978,9 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 		ContentType:  aws.String("application/x-tar"),
 		StorageClass: storageClass,
 		Tagging:      chunkTagging(tagChunks), // #1077: opt-in lifecycle tag
+		// #1940: this balance read each file from the chunk its entry's key
+		// names (#1938), which an older compaction can't erase from the chunk.
+		Metadata: map[string]string{manifest.RebalanceChunkMetaKey: manifest.RebalanceChunkByKey},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload chunk to S3: %w", err)

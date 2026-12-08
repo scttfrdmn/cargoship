@@ -47,3 +47,21 @@ func IsRebalanceChunkKey(prefix, bucket, key string) bool {
 func isDecimal(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
+
+// RebalanceChunkMetaKey is the user metadata
+// (x-amz-meta-cargoship-rebalance) that balance --execute stores each chunk
+// it writes with, from v0.52.0, and RebalanceChunkByKey its value (#1940).
+// It says that the balance that wrote the chunk read each file it moved from
+// the chunk that file's entry's key names (#1938), so the chunk can't hold
+// another version's bytes as one an older balance wrote of a compacted
+// version can (#1930). The manifest records that per file
+// (FileEntry.RebalancedFrom), but a compaction by an older release drops it;
+// the mark is on the chunk object, which no compaction rewrites. It is sent
+// with the chunk's PutObject, so it needs no permission beyond s3:PutObject,
+// and S3 keeps it on a copy in place under the default COPY metadata
+// directive, such as a change of storage class, and through a lifecycle
+// transition.
+const (
+	RebalanceChunkMetaKey = "cargoship-rebalance"
+	RebalanceChunkByKey   = "by-key"
+)
