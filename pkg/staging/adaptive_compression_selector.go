@@ -1006,8 +1006,15 @@ type CompressionLearningEngine struct {
 	trainingData     []*CompressionTrainingPoint
 	modelWeights     map[string]float64
 	featureExtractor *FeatureExtractor
-	predictionCache  map[string]*CachedPrediction
 	config           *AdaptiveCompressionConfig
+
+	// predictionCache has its own lock, cacheMu (#1742). The selector
+	// predicts under its read lock, so selections run at once and each
+	// one writes the cache: under that shared lock alone, two selections
+	// were a data race, and concurrent map writes are fatal. A cached
+	// prediction isn't changed once it is stored.
+	cacheMu         sync.Mutex
+	predictionCache map[string]*CachedPrediction
 }
 
 // CompressionTrainingPoint represents a training data point for ML learning.
@@ -1073,12 +1080,14 @@ func (cle *CompressionLearningEngine) PredictOptimalAlgorithm(
 
 	// Cache the prediction
 	cacheKey := cle.generateCacheKey(contentProfile, networkCondition, context)
+	cle.cacheMu.Lock()
 	cle.predictionCache[cacheKey] = &CachedPrediction{
 		Algorithm:  algorithm,
 		Confidence: confidence,
 		Reasoning:  reasoning,
 		Timestamp:  time.Now(),
 	}
+	cle.cacheMu.Unlock()
 
 	return &MLRecommendation{
 		Algorithm:  algorithm,
@@ -1171,7 +1180,10 @@ func (cle *CompressionLearningEngine) GetConfidence(
 ) float64 {
 	// Check cache first
 	cacheKey := cle.generateCacheKey(contentProfile, networkCondition, &CompressionContext{})
-	if cached, exists := cle.predictionCache[cacheKey]; exists {
+	cle.cacheMu.Lock()
+	cached, exists := cle.predictionCache[cacheKey]
+	cle.cacheMu.Unlock()
+	if exists {
 		// Decay confidence over time
 		age := time.Since(cached.Timestamp)
 		decay := 1.0 - (float64(age) / float64(time.Hour*24))
