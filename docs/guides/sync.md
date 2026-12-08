@@ -634,9 +634,15 @@ endpoint in front of it, answers without an ETag leaves such a rewrite unseen,
 so it is refused before anything is stored
 ([#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). A store whose
 listings give no ETags, as some S3-compatible stores' don't while their reads
-do, costs one HEAD of that manifest per sync, which gives the ETag to compare;
-one that gives none to a HEAD either is refused as a store that reports no
-ETags, since a rewrite can't be told there. The next
+do, costs two HEADs of that manifest per sync, which give the ETag to compare:
+one after the first listing, and one at the write, since the listing there
+can't show a rewrite of the manifest since the read either, as a `dataset
+prune` compaction makes in place
+([#2026](https://github.com/scttfrdmn/cargoship/issues/2026)). Before, the
+check at the write on such a store didn't see that rewrite. A store that gives
+no ETag to a HEAD either is refused as one that reports no ETags, since a
+rewrite can't be told there. An `upload --incremental`, and a resume of one,
+check the version they build on the same way. The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full

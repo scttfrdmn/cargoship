@@ -2961,6 +2961,9 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so its data objects were checked against "+
 				"the --prev-manifest file, which names them as they were when it was saved\n", role.version(p.uploadID), unread)
 		}
+		if err == nil && unread == nil {
+			p.holdUnlistedRead(src) // #2026
+		}
 		return err
 	}
 	if unread == nil {
@@ -2981,9 +2984,19 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
 						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
 				}
-				now[src.Key] = readETag(now[src.Key], src.ETag)
-				dropStoredSinceTheRead(now, p.objects, manifest.ManifestReadOrder(p.prefix, p.uploadID), src.Key)
+				first := p.objects
 				p.objects = now
+				if listed, ok := now[src.Key]; ok && listed == "" {
+					// #2026: a listing that gives no ETag, as an
+					// S3-compatible store's may, is read again by a HEAD,
+					// as a sync's is (holdUnlisted).
+					if err := p.holdUnlisted(ctx, src, role.version(p.uploadID)); err != nil {
+						return err
+					}
+				} else {
+					now[src.Key] = readETag(listed, src.ETag)
+				}
+				dropStoredSinceTheRead(now, first, manifest.ManifestReadOrder(p.prefix, p.uploadID), src.Key)
 			}
 			return err
 		}

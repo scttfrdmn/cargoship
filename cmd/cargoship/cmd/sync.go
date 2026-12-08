@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"sort"
@@ -1162,6 +1163,12 @@ type syncParent struct {
 	// not this machine's (#1847 review round 2), and nil when the snapshot
 	// wasn't listed with times.
 	modified map[string]time.Time
+	// unlisted is the ETag, by key, of each manifest object a read parsed
+	// and judged that objects holds with the "" of a listing that gave no
+	// ETag, as an S3-compatible store's may while its reads give one
+	// (#2026). A listing can't show such an object rewritten, so the check
+	// at the write reads it again by a HEAD (headUnlisted).
+	unlisted map[string]string
 }
 
 // snapshotSyncParent records the stored state of upload uploadID, the version
@@ -1226,7 +1233,7 @@ func (p *syncParent) holdRead(ctx context.Context, read manifest.ManifestSource)
 	}
 	switch listed, ok := p.objects[read.Key]; {
 	case ok && listed == "":
-		if err := p.holdUnlisted(ctx, read); err != nil {
+		if err := p.holdUnlisted(ctx, read, fmt.Sprintf("upload %s, %s", p.uploadID, syncBuildsOn.name)); err != nil {
 			return err
 		}
 	default:
@@ -1247,22 +1254,74 @@ func (p *syncParent) holdRead(ctx context.Context, read manifest.ManifestSource)
 // listing: either is held as read, which the check at the write sees. A
 // HEAD that gives no ETag either is a store that reports none, where a
 // rewrite can't be told, so the sync is refused, as that, not as a rewrite.
-func (p *syncParent) holdUnlisted(ctx context.Context, read manifest.ManifestSource) error {
+// version names the version read, for those errors.
+//
+// #2026: the read's ETag is kept in unlisted too, so the check at the
+// write sees a rewrite after the HEAD, which a listing that gives no ETag
+// can't show. An incremental upload's check holds the manifest it read
+// after a second listing of its version the same way.
+func (p *syncParent) holdUnlisted(ctx context.Context, read manifest.ManifestSource, version string) error {
 	head, err := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(read.Key)})
 	switch {
 	case manifest.IsNotFound(err):
 		p.objects[read.Key] = read.ETag
 	case err != nil:
-		return fmt.Errorf("read the ETag of s3://%s/%s, the manifest of upload %s, %s, which its listing gave "+
-			"none for: %w", p.bucket, read.Key, p.uploadID, syncBuildsOn.name, err)
+		return fmt.Errorf("read the ETag of s3://%s/%s, the manifest of %s, which its listing gave none for: %w",
+			p.bucket, read.Key, version, err)
 	case aws.ToString(head.ETag) == "":
-		return fmt.Errorf("the store reports no ETags: neither the listing of the objects of upload %s, %s, "+
-			"nor a HEAD of s3://%s/%s, its manifest, gave one, so a rewrite of the manifest between its read and "+
-			"that listing can't be detected (#1978), and nothing was stored. S3 reports one for every object; an "+
-			"endpoint in front of it that drops ETags, as a proxy or an S3-compatible store may, has to pass them on",
-			p.uploadID, syncBuildsOn.name, p.bucket, read.Key)
+		return fmt.Errorf("the store reports no ETags: neither the listing of the objects of %s, nor a HEAD of "+
+			"s3://%s/%s, its manifest, gave one, so a rewrite of the manifest between its read and that listing "+
+			"can't be detected (#1978), and nothing was stored. S3 reports one for every object; an endpoint in "+
+			"front of it that drops ETags, as a proxy or an S3-compatible store may, has to pass them on",
+			version, p.bucket, read.Key)
 	case strings.Trim(aws.ToString(head.ETag), `"`) != strings.Trim(read.ETag, `"`):
 		p.objects[read.Key] = read.ETag
+	default:
+		p.holdUnlistedRead(read)
+	}
+	return nil
+}
+
+// holdUnlistedRead keeps read's ETag in unlisted when the snapshot holds
+// its key with the "" of a listing that gave none (#2026), for headUnlisted.
+// A read that reported none either is left out: there is nothing to
+// compare a HEAD with.
+func (p *syncParent) holdUnlistedRead(read manifest.ManifestSource) {
+	if listed, ok := p.objects[read.Key]; !ok || listed != "" || read.ETag == "" {
+		return
+	}
+	if p.unlisted == nil {
+		p.unlisted = make(map[string]string)
+	}
+	p.unlisted[read.Key] = read.ETag
+}
+
+// headUnlisted reads again by a HEAD each key of unlisted that now, the
+// listing at the write, gives no ETag for either (#2026), as an S3-compatible
+// store's listing may: one request a key, on such a store only. An ETag
+// other than the one held, quotes aside, is a rewrite since the read, as a
+// `dataset prune` compaction makes in place, and goes into now, so compare
+// sees it; a key gone by the HEAD is left out of now, as gone. A HEAD that
+// fails, or gives no ETag where one did before, can't show the manifest
+// unchanged, so it is an error.
+func (p *syncParent) headUnlisted(ctx context.Context, now map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(p.unlisted)) {
+		if cur, ok := now[k]; !ok || cur != "" {
+			continue
+		}
+		head, err := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(k)})
+		switch {
+		case manifest.IsNotFound(err):
+			delete(now, k)
+		case err != nil:
+			return fmt.Errorf("read the ETag of s3://%s/%s, its manifest, which its listing gave none for: %w",
+				p.bucket, k, err)
+		case aws.ToString(head.ETag) == "":
+			return fmt.Errorf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, gave none "+
+				"either, so a rewrite of it since it was read can't be detected (#2026)", p.bucket, k)
+		case strings.Trim(aws.ToString(head.ETag), `"`) != strings.Trim(p.unlisted[k], `"`):
+			now[k] = aws.ToString(head.ETag)
+		}
 	}
 	return nil
 }
@@ -1831,10 +1890,15 @@ func hasFinalManifest(objects map[string]string) bool {
 
 // verify returns nil when every object the snapshot recorded is still stored,
 // unchanged, and a *parentChangedError otherwise. A listing that fails is a
-// refusal too: the parent can't be shown to be there.
+// refusal too: the parent can't be shown to be there. On a store whose
+// listing gives no ETag for a manifest read, a HEAD reads it again
+// (headUnlisted, #2026), and one that fails can't show it unchanged either.
 func (p *syncParent) verify(ctx context.Context) error {
 	now, err := p.list(ctx)
 	if err != nil {
+		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
+	}
+	if err := p.headUnlisted(ctx, now); err != nil { // #2026
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
 	}
 	if changed := p.compare(now); changed != nil {
