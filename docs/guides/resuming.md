@@ -130,7 +130,9 @@ whole upload:
   trailing slash (`p/`). The resume keeps each chunk its manifest names
   however the store lists it, so on a store that maps keys onto a
   filesystem, which lists `p//uploads/…` as `p/uploads/…`, it doesn't take
-  them for a stopped run's.
+  them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
+  apart from `p/uploads/<upload-id>/`, it sweeps both
+  ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -153,7 +155,20 @@ version, though the interrupted run stored it
   in new chunks. Once the final manifest is stored, the old chunk is deleted;
   in direct mode, the file's own object is. Before v0.52.0 the version listed
   the deleted file and kept the chunk, so its other files were stored, and
-  billed, twice.
+  billed, twice. A chunk replaced because its files changed is deleted the
+  same way. One deleted from a class with a minimum storage duration is
+  booked as the sweep's deletions are (above), in the same `💰 Budget store:
+  closed …` line ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+  Its class is the one S3 lists it in, with or without `--auto-tier`, so a
+  chunk a lifecycle rule moved since it was stored, to `GLACIER` after 90 days
+  for one, is booked there. The resume reads it with one `HeadObject` of each
+  object it deletes, before the delete, on a bound of its own. If a read
+  fails, is denied or runs out of time, it warns once and books the class
+  configured, and the delete still goes out; if a lifecycle rule moved the
+  object, S3 may then bill more than is booked. The warning names the first
+  error S3 denied, if it denied any, so a policy to fix isn't hidden, and
+  once the bound runs out no more reads are sent. An object S3 doesn't hold
+  (a 404) is booked as nothing.
 - A version built on another (`upload --incremental`, or a sync resumed with
   `cargoship resume`) leaves it out too. If the sync tracks deletes
   (`--track-deletes`), the version records the file deleted, as a sync of the

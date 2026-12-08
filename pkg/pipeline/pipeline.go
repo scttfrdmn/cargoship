@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1306,8 +1307,9 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.storedManifest = sent
 			p.manifestMu.Unlock()
 		}
-		p.addUndeleted(result) // #1959
-		result.Swept = p.swept // #2004
+		p.addUndeleted(result)                     // #1959
+		result.Swept = p.swept                     // #2004
+		result.ReplacedDeleted = p.replacedDeleted // #2049
 	}
 
 	return result
@@ -1471,6 +1473,15 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // deletes nothing: the writer's role can't, by design, so each resume warned
 // of each object. The sweep's one line names them, and counts them
 // (reportUnnamed).
+//
+// #2049: what it deletes is counted, by the class each object was in, in
+// Result.ReplacedDeleted, so the budget books the early deletion of one
+// deleted from a class with a minimum storage duration, as `cargoship
+// delete` and the sweep do. Its class is the one S3 holds it in, read before
+// the delete with a HEAD of its own key, on a bound of its own, with or
+// without --auto-tier (replacedClasses, review M1 and round 2). One S3
+// doesn't hold is still sent the delete, and is booked as neither deleted
+// nor left.
 func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
 		return
@@ -1483,13 +1494,14 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		return
 	}
 	left := p.replacedObjects()
-	objects := make([]types.ObjectIdentifier, 0, len(left))
-	for _, o := range left {
-		objects = append(objects, types.ObjectIdentifier{Key: aws.String(o.key)})
+	keys := slices.Sorted(maps.Keys(left))
+	objects := make([]types.ObjectIdentifier, 0, len(keys))
+	for _, key := range keys {
+		objects = append(objects, types.ObjectIdentifier{Key: aws.String(key)})
 	}
-	failed := 0
+	classes, gone := p.replacedClasses(ctx, client, keys)
+	deleted := 0
 	warn := func(key, why string) {
-		failed++
 		o, ok := left[key]
 		what := "a stored object this resume left out of the manifest"
 		if ok {
@@ -1498,26 +1510,41 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it stays billed "+
 			"until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
 		if ok {
-			p.noteUndeleted(ctx, o)
+			p.noteUndeletedIn(classes[key], o.bytes, 1)
 		}
 	}
 	for i := 0; i < len(objects); i += 1000 {
 		batch := objects[i:min(i+1000, len(objects))]
+		refused := map[string]string{}
 		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: aws.String(p.config.S3Bucket),
 			Delete: &types.Delete{Objects: batch, Quiet: aws.Bool(true)},
 		})
 		if err != nil {
 			for _, o := range batch {
-				warn(aws.ToString(o.Key), err.Error())
+				refused[aws.ToString(o.Key)] = err.Error()
 			}
-			continue
+		} else {
+			for _, e := range out.Errors {
+				refused[aws.ToString(e.Key)] = aws.ToString(e.Code) + ": " + aws.ToString(e.Message)
+			}
 		}
-		for _, e := range out.Errors {
-			warn(aws.ToString(e.Key), aws.ToString(e.Code)+": "+aws.ToString(e.Message))
+		for _, id := range batch {
+			key := aws.ToString(id.Key)
+			why, refusedKey := refused[key]
+			switch {
+			case gone[key]:
+				// #2056 review round 2 (N1): S3 doesn't hold it, so it was
+				// billed for nothing, and is booked as neither.
+			case refusedKey:
+				warn(key, why)
+			default:
+				p.noteReplacedDeleted(classes[key], left[key].bytes)
+				deleted++
+			}
 		}
 	}
-	if deleted := len(objects) - failed; deleted > 0 {
+	if deleted > 0 {
 		p.infof("🧹 Deleted %d stored %s this resume left out of the manifest\n", deleted,
 			plural(deleted, "object", "objects"))
 	}
