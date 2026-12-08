@@ -42,22 +42,34 @@ func TestExecuteRebalancing_MarksAChunkOnlyWhenEachFileRecordsItsOrigin(t *testi
 	for _, tc := range []struct {
 		name   string
 		moves  func(m *manifest.Manifest) *RebalancePlan
-		setup  func(m *manifest.Manifest)
+		setup  func(m *manifest.Manifest, s *chunkStore)
 		marked bool
 	}{
 		{name: "a file moved out of a rebalance chunk with no origin", moves: movesOf},
+		// #1995 review round 2: and read first. The file with no origin
+		// was always the last moved into the chunk (its source key sorts
+		// after v1's), so a mark taken from the last file alone passed.
+		{name: "a file moved out of a rebalance chunk with no origin, read first", moves: movesOf,
+			setup: func(m *manifest.Manifest, s *chunkStore) {
+				const first = "uploads/v0/shard-0/chunk-rebalance-5.tar" // a merged member's, before v1's
+				s.objects["p/"+first] = s.objects["p/"+m.Files[0].S3Key]
+				delete(s.objects, "p/"+m.Files[0].S3Key)
+				m.Chunks[1].S3Key, m.Files[0].S3Key = first, first
+			}},
 		{name: "only a file of the upload's own chunk", marked: true, moves: func(m *manifest.Manifest) *RebalancePlan {
 			plan := movesOf(m)
 			plan.Moves = plan.Moves[1:] // c.txt
 			return plan
 		}},
 		{name: "a file moved out of a rebalance chunk that records its origin", marked: true, moves: movesOf,
-			setup: func(m *manifest.Manifest) { m.Files[0].RebalancedFrom = "uploads/v2/shard-0/chunk-0.tar" }},
+			setup: func(m *manifest.Manifest, _ *chunkStore) {
+				m.Files[0].RebalancedFrom = "uploads/v2/shard-0/chunk-0.tar"
+			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, store := misbalancedPair(t)
 			if tc.setup != nil {
-				tc.setup(m)
+				tc.setup(m, store)
 			}
 			config := &RebalanceConfig{S3Client: store.client(t), Bucket: "b", Prefix: "p", UploadID: "v2", CompressionType: "none"}
 
