@@ -100,7 +100,7 @@ Examples:
 			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
 				return err
 			}
-			if err := checkCacheGB(cacheGB); err != nil {
+			if err := checkCacheGB(cmd, cacheGB); err != nil {
 				return err
 			}
 			asOf, err := parseVersionFlags(datasetID, version, asOfStr) // #1463

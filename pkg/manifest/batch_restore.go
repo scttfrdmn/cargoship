@@ -194,6 +194,14 @@ type SelectiveExtractor struct {
 	// SetConcurrency.
 	concurrency int
 
+	// buffered is the bytes the extractor's groups hold in memory at once,
+	// each an object it reads whole (objectReader), bounded by
+	// maxBufferedBytes (#2024); bufferedPeak is the most it has held.
+	// bufferCap, when above 0, replaces maxBufferedBytes, for a test.
+	buffered     atomic.Int64
+	bufferedPeak atomic.Int64
+	bufferCap    int64
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -1421,14 +1429,46 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 // file that uploaded fine could not be restored on an ordinary host.
 const maxBufferedObject = 64 << 20
 
+// maxBufferedBytes caps the bytes a restore's groups hold in memory at once,
+// across all of them (#2024): four objects of maxBufferedObject. Each of up
+// to DefaultRestoreConcurrency groups read its object of 64 MiB or less
+// whole, so a restore of large unframed chunks held about 16 of them, 1 GiB
+// and more, which a 2 GB host can't spare. A group whose object would take
+// the restore past the cap streams it instead, as it streams a larger one,
+// so the bound doesn't grow with the chunk size or the concurrency.
+const maxBufferedBytes = 4 * maxBufferedObject
+
+// reserveBuffer reserves n of the bytes the extractor's groups may hold in
+// memory (maxBufferedBytes, #2024), and reports whether it could; a group
+// that can't streams its object instead. release gives them back.
+func (se *SelectiveExtractor) reserveBuffer(n int64) bool {
+	limit := int64(maxBufferedBytes)
+	if se.bufferCap > 0 {
+		limit = se.bufferCap
+	}
+	for {
+		cur := se.buffered.Load()
+		if cur+n > limit {
+			return false
+		}
+		if se.buffered.CompareAndSwap(cur, cur+n) {
+			for peak := se.bufferedPeak.Load(); cur+n > peak && !se.bufferedPeak.CompareAndSwap(peak, cur+n); {
+				peak = se.bufferedPeak.Load()
+			}
+			return true
+		}
+	}
+}
+
 // objectReader returns a reader over the object at s3Key and a func to call
 // when done with it (#1034). The bytes come from the cache, when the
 // extractor keeps one; or from a download held in memory (and cached, by an
 // extractor that keeps a cache), when the object turns out to be at most
-// maxBufferedObject; or else straight from the response body. Either way the
-// read is bounded and checked as openChunkStream describes, so a body that is
-// cut short or runs past its bound fails the read in progress and the file
-// being written is discarded.
+// maxBufferedObject and the restore's groups hold less than maxBufferedBytes
+// (#2024); or else straight from the response body. Either way the read is
+// bounded and checked as openChunkStream describes, so a body that is cut
+// short or runs past its bound fails the read in progress and the file being
+// written is discarded.
 func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, stats *RestoreStats) (io.Reader, func(), error) {
 	if data := se.cache.get(s3Key); data != nil {
 		return bytes.NewReader(data), func() {}, nil
@@ -1437,24 +1477,54 @@ func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, st
 	if err != nil {
 		return nil, nil, err
 	}
-	if size > maxBufferedObject {
+	// #2024: an object of unreported size reserves the most it can buffer.
+	reserve := size
+	if size < 0 {
+		reserve = maxBufferedObject + 1
+	}
+	if size > maxBufferedObject || !se.reserveBuffer(reserve) {
 		atomic.AddInt64(&stats.ChunksDownloaded, 1)
 		return body, func() { _ = body.Close() }, nil
 	}
+	release := func() { se.buffered.Add(-reserve) }
 	// Small, or of unreported size: read up to the buffering limit, and keep
 	// (and cache) the bytes when that turns out to be the whole object.
-	head, err := io.ReadAll(io.LimitReader(body, maxBufferedObject+1))
+	head, err := readHead(body, size)
 	if err != nil {
 		_ = body.Close()
+		release()
 		return nil, nil, fmt.Errorf("read S3 body %q: %w", s3Key, err)
 	}
 	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 	if int64(len(head)) <= maxBufferedObject {
 		_ = body.Close()
 		se.cache.put(s3Key, head)
-		return bytes.NewReader(head), func() {}, nil
+		return bytes.NewReader(head), release, nil
 	}
-	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close() }, nil
+	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close(); release() }, nil
+}
+
+// readHead reads body, an object of size bytes (-1 when unreported), up to
+// maxBufferedObject+1 bytes. #2024: of a reported size it reads into one
+// buffer of that size, where io.ReadAll grew its buffer as it read, so a
+// group held about twice its object; it reads on past the size only if the
+// body runs on, as io.ReadAll would have.
+func readHead(body io.Reader, size int64) ([]byte, error) {
+	if size < 0 {
+		return io.ReadAll(io.LimitReader(body, maxBufferedObject+1))
+	}
+	head := make([]byte, size)
+	if _, err := io.ReadFull(body, head); err != nil {
+		return nil, err
+	}
+	rest, err := io.ReadAll(io.LimitReader(body, maxBufferedObject+1-size))
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) > 0 {
+		head = append(head, rest...)
+	}
+	return head, nil
 }
 
 // openChunkStream opens the object at s3Key and returns its body and reported

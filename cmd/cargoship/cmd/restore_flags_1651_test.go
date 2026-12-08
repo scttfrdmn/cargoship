@@ -62,12 +62,12 @@ func TestRestoreFlags_BadValuesAreUsageErrors(t *testing.T) {
 		{"restore --max-restore-cost 0", []string{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "0"}, "--max-restore-cost must be more than 0"},
 		{"restore --max-restore-cost -1", []string{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "-1"}, "--max-restore-cost must be more than 0"},
 		{"restore --max-restore-cost NaN", []string{"restore", restoreFlagUpload, "SRC", "--all", "--max-restore-cost", "NaN"}, "--max-restore-cost must be more than 0"},
-		{"restore --cache-gb -1", []string{"restore", restoreFlagUpload, "SRC", "--all", "--cache-gb", "-1"}, "--cache-gb must be 0"},
+		{"restore --cache-gb -1", []string{"restore", restoreFlagUpload, "SRC", "--all", "--cache-gb", "-1"}, "--cache-gb has no effect on cargoship restore"},
 		{"browse --restore-days 0", []string{"browse", restoreFlagUpload, "SRC", "--restore-days", "0"}, "--restore-days must be 1 or more"},
 		{"browse --max-restore-cost 0", []string{"browse", restoreFlagUpload, "SRC", "--max-restore-cost", "0"}, "--max-restore-cost must be more than 0"},
-		{"browse --cache-gb -1", []string{"browse", restoreFlagUpload, "SRC", "--cache-gb", "-1"}, "--cache-gb must be 0"},
+		{"browse --cache-gb -1", []string{"browse", restoreFlagUpload, "SRC", "--cache-gb", "-1"}, "--cache-gb has no effect on cargoship browse"},
 		{"shell --cache-gb -1", []string{"shell", restoreFlagUpload, "--cache-gb", "-1"}, "--cache-gb must be 0"},
-		{"restore jobs download --cache-gb -1", []string{"restore", "jobs", "download", "job1", "--cache-gb", "-1"}, "--cache-gb must be 0"},
+		{"restore jobs download --cache-gb -1", []string{"restore", "jobs", "download", "job1", "--cache-gb", "-1"}, "--cache-gb has no effect on cargoship restore jobs download"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reqs, err := runRestoreFlagCmd(t, tc.args...)
