@@ -1,0 +1,645 @@
+package manifest
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/klauspost/compress/zstd"
+)
+
+// RebalanceCheckClient is what CheckRebalancedFiles reads with: the HEAD of
+// a backup or a chunk, and the GET of a backup or a chunk.
+type RebalanceCheckClient interface {
+	HeadObject(ctx context.Context, in *s3.HeadObjectInput, opts ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
+	GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error)
+}
+
+// CompactionBackupSuffix is the suffix of the backup a prune stores of a
+// version's manifest, beside it, before it compacts the version (#1013):
+// uploads/<id>/manifest.json.gz.pre-compact.bak.
+const CompactionBackupSuffix = ".pre-compact.bak"
+
+// orderSkew is how close a balance chunk's uploaded_at (the client's clock)
+// and a backup's LastModified (S3's) may be before their order is unknown
+// (#1940 design, §5.4).
+const orderSkew = 15 * time.Minute
+
+// MovedFile is a file a balance before v0.52.0 moved that a check of a
+// manifest's balanced files reports (#1940).
+type MovedFile struct {
+	// Path is the file's path in the dataset.
+	Path string `json:"path"`
+	// Key is the rebalance chunk its entry names, as the manifest records it.
+	Key string `json:"key"`
+	// Original is the chunk whose copy of the file it was compared with, as
+	// the manifest records it, when one was found.
+	Original string `json:"original,omitempty"`
+	// Why says what the check found.
+	Why string `json:"why"`
+}
+
+// RebalanceCheckResult is what CheckRebalancedFiles found in one stored
+// manifest.
+type RebalanceCheckResult struct {
+	// UploadID is the manifest's upload.
+	UploadID string `json:"upload_id"`
+	// CheckedBy is the release that marked the manifest checked
+	// (RebalanceCheck), "" when it isn't: such a manifest isn't checked again.
+	CheckedBy string `json:"checked_by,omitempty"`
+	// Unrecorded counts the entries that name a rebalance chunk and record no
+	// origin, as a balance before v0.52.0 left them.
+	Unrecorded int `json:"unrecorded"`
+	// ByOrder counts those the order of the balance and the compaction
+	// clears: the balance ran on a manifest of one upload's chunks.
+	ByOrder int `json:"by_order"`
+	// ByMark counts those in a chunk a balance of v0.52.0 or later marked
+	// (RebalanceChunkMetaKey).
+	ByMark int `json:"by_mark"`
+	// ByContent counts those whose bytes a per-file checksum, a duplicate's
+	// hash, or the copy in their original chunk vouches for.
+	ByContent int `json:"by_content"`
+	// Misbalanced are the files whose bytes aren't their own (#1930).
+	Misbalanced []MovedFile `json:"misbalanced,omitempty"`
+	// Unresolved are the files at risk that nothing vouches for.
+	Unresolved []MovedFile `json:"unresolved,omitempty"`
+	// OrderUnknown are the files whose balance can't be ordered against the
+	// compaction and that nothing vouches for: a warning, not a failure.
+	OrderUnknown []MovedFile `json:"order_unknown,omitempty"`
+}
+
+// Failed reports whether the check found a misbalanced or an unresolved file.
+func (r *RebalanceCheckResult) Failed() bool {
+	return len(r.Misbalanced) > 0 || len(r.Unresolved) > 0
+}
+
+// orderVerdict is what the order evidence says of an unrecorded entry
+// (#1940 design, rule 3).
+type orderVerdict int
+
+const (
+	orderClean orderVerdict = iota
+	orderAtRisk
+	orderUnknown
+)
+
+// CheckRebalancedFiles checks the files of m, a manifest as stored (not a
+// merged chain), that a balance of a release from v0.31.0 to v0.51.1 moved
+// (#1940): each entry that names a rebalance chunk (IsRebalanceChunkKey) and
+// records no RebalancedFrom. Such a balance of a manifest that listed more
+// than one upload's chunks, as a compaction's does, could read a file from
+// another version's chunk of the same ID (#1930), so its new chunk holds
+// another version's bytes under the file's name.
+//
+// The check needs no per-file checksum. Each such entry is judged first by
+// when the balance ran against the compaction (rule 3 of the design), from
+// what survives: the upload the chunk's key names, the backup a prune leaves
+// beside a version it compacts, and the times recorded. Then an entry it
+// doesn't clear is cleared by the chunk's mark, which a balance of v0.52.0 or
+// later stores (RebalanceChunkMetaKey), or by its content: a per-file
+// checksum, a duplicate's hash, or its copy in the original chunk (the
+// manifest's own chunk, not a rebalance one, that holds the path with the
+// entry's size and mtime). Bytes that differ from that copy, or from the
+// checksum, are Misbalanced. What is left is Unresolved when the order says
+// it is at risk, and OrderUnknown when the order can't be told.
+//
+// Only Files[].S3Key and Chunks[].S3Key are evidence; the deduplication
+// index's FileReferences never are: their keys are those of the upload, and
+// go stale with any balance. A manifest a check marked (RebalanceCheck) isn't
+// checked again. bucket and readPrefix are where m is read from, which a
+// copied archive's differ from what it records.
+func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manifest, bucket, readPrefix string) (*RebalanceCheckResult, error) {
+	r := &RebalanceCheckResult{UploadID: m.UploadID}
+	if m.RebalanceCheck != nil {
+		r.CheckedBy = m.RebalanceCheck.CargoshipVersion
+		return r, nil
+	}
+	var entries []*FileEntry
+	for i := range m.Files {
+		if f := &m.Files[i]; f.RebalancedFrom == "" && IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key) {
+			entries = append(entries, f)
+		}
+	}
+	r.Unrecorded = len(entries)
+	if len(entries) == 0 {
+		return r, nil
+	}
+	ck := &rebalanceChecker{c: c, m: m, bucket: bucket, readPrefix: readPrefix,
+		backups: map[string]*backupInfo{}, marks: map[string]bool{}}
+
+	type pending struct {
+		f       *FileEntry
+		verdict orderVerdict
+	}
+	var left []pending
+	for _, f := range entries {
+		v, err := ck.order(ctx, f)
+		if err != nil {
+			return nil, err
+		}
+		if v == orderClean {
+			r.ByOrder++
+			continue
+		}
+		marked, err := ck.marked(ctx, f.S3Key)
+		if err != nil {
+			return nil, err
+		}
+		if marked {
+			r.ByMark++
+			continue
+		}
+		left = append(left, pending{f, v})
+	}
+	if len(left) == 0 {
+		return r, nil
+	}
+
+	// Each chunk is read once, for the members of it the content checks need.
+	want := map[string]map[string]int64{}
+	need := func(key string, f *FileEntry) {
+		if want[key] == nil {
+			want[key] = map[string]int64{}
+		}
+		want[key][memberName(f)] = memberSize(f)
+	}
+	for _, p := range left {
+		need(p.f.S3Key, p.f)
+		if expectedHash(m, p.f) == "" {
+			for _, o := range ck.candidates(p.f) {
+				need(o, p.f)
+			}
+		}
+	}
+	chunks := map[string]*chunkRead{}
+	for _, key := range sortedKeys(want) {
+		got, err := ck.readMembers(ctx, key, want[key])
+		if err != nil {
+			return nil, err
+		}
+		chunks[key] = got
+	}
+
+	for _, p := range left {
+		found, ok := ck.vouch(p.f, chunks)
+		switch {
+		case ok:
+			r.ByContent++
+		case found.misbalanced:
+			r.Misbalanced = append(r.Misbalanced, found.MovedFile)
+		case p.verdict == orderAtRisk:
+			r.Unresolved = append(r.Unresolved, found.MovedFile)
+		default:
+			r.OrderUnknown = append(r.OrderUnknown, found.MovedFile)
+		}
+	}
+	return r, nil
+}
+
+// rebalanceChecker holds what CheckRebalancedFiles has read of m's bucket.
+type rebalanceChecker struct {
+	c          RebalanceCheckClient
+	m          *Manifest
+	bucket     string
+	readPrefix string
+	e1         *bool
+	backups    map[string]*backupInfo // by upload ID
+	marks      map[string]bool        // by chunk key, as recorded
+}
+
+// backupInfo is a compaction's backup beside an upload's manifest: whether
+// it is stored, when, and, once read, the manifest it holds.
+type backupInfo struct {
+	stored   bool
+	modified time.Time
+	m        *Manifest
+}
+
+// order is what rule 3 of the #1940 design says of f, an entry naming the
+// rebalance chunk R = uploads/U/... of m, whose upload is V.
+func (ck *rebalanceChecker) order(ctx context.Context, f *FileEntry) (orderVerdict, error) {
+	m := ck.m
+	u := uploadOfKey(m.Prefix, m.Bucket, f.S3Key)
+	if u == m.UploadID {
+		if !ck.namesOtherUploads() {
+			return orderClean, nil // balanced while plain, or never compacted
+		}
+		b, err := ck.backup(ctx, u, true)
+		if err != nil {
+			return 0, err
+		}
+		switch {
+		case !b.stored:
+			return orderUnknown, nil // §5.1: the backup is gone
+		case namesOtherUploads(b.m):
+			return orderAtRisk, nil // a relocated copy's backup: multi-upload already
+		case namesKey(b.m, ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)):
+			return orderClean, nil // balanced while plain, then compacted
+		}
+		return orderAtRisk, nil // balanced after the compaction
+	}
+	// R is under a merged member's ID: a balance of U's own manifest made it.
+	b, err := ck.backup(ctx, u, false)
+	if err != nil {
+		return 0, err
+	}
+	if !b.stored {
+		return orderClean, nil // U shows no compaction (§5.2's residual)
+	}
+	at := ck.uploadedAt(f.S3Key)
+	switch {
+	case at.IsZero():
+		return orderUnknown, nil
+	case at.Sub(b.modified).Abs() <= orderSkew:
+		return orderUnknown, nil // §5.4: clock skew
+	case at.Before(b.modified):
+		return orderClean, nil // U balanced while plain, then compacted and merged
+	}
+	return orderAtRisk, nil // U compacted, then balanced
+}
+
+// namesOtherUploads reports, once, whether m names a chunk of an upload but
+// its own (E1).
+func (ck *rebalanceChecker) namesOtherUploads() bool {
+	if ck.e1 == nil {
+		e1 := namesOtherUploads(ck.m)
+		ck.e1 = &e1
+	}
+	return *ck.e1
+}
+
+// namesOtherUploads reports whether m names, by Files[].S3Key or
+// Chunks[].S3Key, a chunk under another upload's uploads/<id>/: a compaction
+// does, merging its versions. The deduplication index isn't read
+// (FileReferences): its keys are the upload's own, and go stale.
+func namesOtherUploads(m *Manifest) bool {
+	other := func(key string) bool {
+		u := uploadOfKey(m.Prefix, m.Bucket, key)
+		return u != "" && u != m.UploadID
+	}
+	for i := range m.Chunks {
+		if other(m.Chunks[i].S3Key) {
+			return true
+		}
+	}
+	for i := range m.Files {
+		if other(m.Files[i].S3Key) {
+			return true
+		}
+	}
+	return false
+}
+
+// namesKey reports whether m names the object key (ResolveObjectKey) in a
+// file's or a chunk's key.
+func namesKey(m *Manifest, key string) bool {
+	for i := range m.Chunks {
+		if ResolveObjectKey(m.Prefix, m.Bucket, m.Chunks[i].S3Key) == key {
+			return true
+		}
+	}
+	for i := range m.Files {
+		if ResolveObjectKey(m.Prefix, m.Bucket, m.Files[i].S3Key) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// uploadOfKey is the <id> of the uploads/<id>/ a chunk key of a manifest
+// that records prefix and bucket is under, "" when it isn't under one.
+func uploadOfKey(prefix, bucket, key string) string {
+	rel := ResolveObjectKey(prefix, bucket, key)
+	if p := strings.Trim(prefix, "/"); p != "" {
+		var ok bool
+		if rel, ok = strings.CutPrefix(rel, p+"/"); !ok {
+			return ""
+		}
+	}
+	rel = strings.TrimLeft(rel, "/")
+	rest, ok := strings.CutPrefix(rel, "uploads/")
+	if !ok {
+		return ""
+	}
+	id, _, ok := strings.Cut(rest, "/")
+	if !ok {
+		return ""
+	}
+	return id
+}
+
+// backup HEADs, once, the compaction backup beside upload id's manifest,
+// and reads it when read is true.
+func (ck *rebalanceChecker) backup(ctx context.Context, id string, read bool) (*backupInfo, error) {
+	b := ck.backups[id]
+	key := UploadKey(ck.readPrefix, id, ManifestFileNameGZ) + CompactionBackupSuffix
+	if b == nil {
+		b = &backupInfo{}
+		head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
+		switch {
+		case err == nil:
+			b.stored, b.modified = true, aws.ToTime(head.LastModified)
+		case !isNotFound(err):
+			return nil, fmt.Errorf("couldn't check for the compaction backup s3://%s/%s, which tells when upload %s "+
+				"was balanced (#1940): %w", ck.bucket, key, id, err)
+		}
+		ck.backups[id] = b
+	}
+	if read && b.stored && b.m == nil {
+		out, err := ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
+		if err != nil {
+			return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
+		}
+		data, err := io.ReadAll(io.LimitReader(out.Body, MaxManifestObjectBytes))
+		_ = out.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
+		}
+		if b.m, err = FromJSONAuto(data); err != nil {
+			return nil, fmt.Errorf("couldn't parse the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
+		}
+	}
+	return b, nil
+}
+
+// uploadedAt is the uploaded_at m records of the chunk at key, zero when it
+// lists none there.
+func (ck *rebalanceChecker) uploadedAt(key string) time.Time {
+	want := ResolveObjectKey(ck.m.Prefix, ck.m.Bucket, key)
+	for i := range ck.m.Chunks {
+		if c := &ck.m.Chunks[i]; ResolveObjectKey(ck.m.Prefix, ck.m.Bucket, c.S3Key) == want {
+			return c.UploadedAt
+		}
+	}
+	return time.Time{}
+}
+
+// objectKey is the key the chunk recorded as key is read at.
+func (ck *rebalanceChecker) objectKey(key string) string {
+	return ResolveObjectKeyAt(ck.m.Prefix, ck.readPrefix, ck.m.Bucket, key)
+}
+
+// marked reports, HEADing it once, whether the chunk recorded as key carries
+// the mark of a balance of v0.52.0 or later (RebalanceChunkMetaKey).
+func (ck *rebalanceChecker) marked(ctx context.Context, key string) (bool, error) {
+	if v, ok := ck.marks[key]; ok {
+		return v, nil
+	}
+	obj := ck.objectKey(key)
+	head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(obj)})
+	if err != nil && !isNotFound(err) {
+		return false, fmt.Errorf("couldn't HEAD the balance's chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
+	}
+	v := err == nil && head.Metadata[RebalanceChunkMetaKey] == RebalanceChunkByKey
+	ck.marks[key] = v
+	return v, nil
+}
+
+// candidates are the chunks of m, as recorded, that may be f's original: not
+// a rebalance chunk, and listing f's path.
+func (ck *rebalanceChecker) candidates(f *FileEntry) []string {
+	var keys []string
+	for i := range ck.m.Chunks {
+		c := &ck.m.Chunks[i]
+		if IsRebalanceChunkKey(ck.m.Prefix, ck.m.Bucket, c.S3Key) {
+			continue
+		}
+		for _, p := range c.FilePaths {
+			if p == f.Path {
+				keys = append(keys, c.S3Key)
+				break
+			}
+		}
+	}
+	return keys
+}
+
+// chunkMember is a tar member a check read: its header, and the SHA-256 of
+// its bytes when its size is the one wanted.
+type chunkMember struct {
+	hdr  *tar.Header
+	sum  string
+	read bool
+}
+
+// chunkRead is what a check read of one chunk: the members it wanted, or why
+// it couldn't be read.
+type chunkRead struct {
+	members  map[string]*chunkMember
+	archived string // the archived chunk's detail, "" when it was read
+}
+
+// compressedSize is the CompressedSize m records for the chunk at key, 0
+// when it lists none there.
+func (ck *rebalanceChecker) compressedSize(key string) int64 {
+	want := ResolveObjectKey(ck.m.Prefix, ck.m.Bucket, key)
+	for i := range ck.m.Chunks {
+		if c := &ck.m.Chunks[i]; ResolveObjectKey(ck.m.Prefix, ck.m.Bucket, c.S3Key) == want {
+			return c.CompressedSize
+		}
+	}
+	return 0
+}
+
+// readMembers reads the chunk recorded as key, and hashes those of its
+// members named in want whose size is the one want gives: the bytes stream
+// through the hash, so a large file isn't held in memory. A chunk that isn't
+// stored has no members; one in an archival class that isn't restored says
+// so. The read is bounded as deep verify's is (CSH-SEC-003).
+func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want map[string]int64) (*chunkRead, error) {
+	obj := ck.objectKey(key)
+	got := &chunkRead{members: map[string]*chunkMember{}}
+	out, err := ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(obj)})
+	if isNotFound(err) {
+		return got, nil
+	}
+	if class, tier, ok := archivedObject(err); ok {
+		got.archived = archivedDetail("its chunk", obj, class, tier)
+		return got, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("couldn't read chunk s3://%s/%s to check a balanced file (#1940): %w", ck.bucket, obj, err)
+	}
+	defer func() { _ = out.Body.Close() }()
+	what := "chunk object " + obj
+	limit := objectReadLimit(ck.compressedSize(key))
+	if err := checkContentLength(out.ContentLength, limit, what); err != nil {
+		return nil, fmt.Errorf("couldn't read chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
+	}
+	var in io.Reader = &limitedBody{r: out.Body, max: limit, what: what}
+	switch chunkCompression(obj, ck.m.CompressionType) {
+	case "zstd":
+		dec, err := zstd.NewReader(in, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return nil, fmt.Errorf("couldn't decode chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
+		}
+		defer dec.Close()
+		in = dec
+	case "gzip":
+		gz, err := gzip.NewReader(in)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't decode chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
+		}
+		defer func() { _ = gz.Close() }()
+		in = gz
+	}
+	tr := tar.NewReader(in)
+	for len(got.members) < len(want) {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("couldn't read chunk s3://%s/%s (#1940): %w", ck.bucket, obj, err)
+		}
+		size, ok := want[hdr.Name]
+		if !ok || got.members[hdr.Name] != nil {
+			continue
+		}
+		mem := &chunkMember{hdr: hdr}
+		if hdr.Size == size {
+			h := sha256.New()
+			if _, err := io.Copy(h, tr); err != nil {
+				return nil, fmt.Errorf("couldn't read %s in chunk s3://%s/%s (#1940): %w", hdr.Name, ck.bucket, obj, err)
+			}
+			mem.sum, mem.read = hex.EncodeToString(h.Sum(nil)), true
+		}
+		got.members[hdr.Name] = mem
+	}
+	return got, nil
+}
+
+// vouchResult is what the content of an entry showed.
+type vouchResult struct {
+	MovedFile
+	misbalanced bool
+}
+
+// vouch checks f's bytes in its rebalance chunk, chunks[f.S3Key], against
+// its checksum, or, with none, against its copy in its original chunk. ok is
+// true when they are vouched for.
+func (ck *rebalanceChecker) vouch(f *FileEntry, chunks map[string]*chunkRead) (vouchResult, bool) {
+	name := memberName(f)
+	res := vouchResult{MovedFile: MovedFile{Path: f.Path, Key: f.S3Key}}
+	if c := chunks[f.S3Key]; c.archived != "" {
+		res.Why = c.archived
+		return res, false
+	}
+	moved := chunks[f.S3Key].members[name]
+	if moved == nil {
+		res.Why = "its chunk doesn't hold it, or isn't stored"
+		return res, false
+	}
+	size := memberSize(f)
+	if !moved.read {
+		res.misbalanced = true
+		res.Why = fmt.Sprintf("its chunk holds %d bytes of it, and its entry records %d", moved.hdr.Size, size)
+		return res, false
+	}
+	if want := expectedHash(ck.m, f); want != "" {
+		if strings.EqualFold(moved.sum, want) {
+			return res, true
+		}
+		res.misbalanced = true
+		res.Why = "its bytes don't match its recorded SHA-256"
+		return res, false
+	}
+	var matches, archived []string
+	for _, o := range ck.candidates(f) {
+		if chunks[o].archived != "" {
+			archived = append(archived, o)
+			continue
+		}
+		if c := chunks[o].members[name]; c != nil && c.read && sameSecond(c.hdr.ModTime, f.ModTime) {
+			matches = append(matches, o)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		res.Why = "no per-file checksum, and no stored chunk of the manifest holds it with its size and mtime"
+		if len(archived) > 0 {
+			res.Why += fmt.Sprintf(" that can be read; archived, and not restored: %s. Restore them, then run "+
+				"verify --deep again", strings.Join(archived, ", "))
+		}
+		return res, false
+	case 1:
+	default:
+		first := chunks[matches[0]].members[name].sum
+		for _, o := range matches[1:] {
+			if chunks[o].members[name].sum != first {
+				res.Why = fmt.Sprintf("no per-file checksum, and %d stored chunks hold it with its size and mtime, "+
+					"with different bytes: %s", len(matches), strings.Join(matches, ", "))
+				return res, false
+			}
+		}
+	}
+	res.Original = matches[0]
+	if chunks[matches[0]].members[name].sum == moved.sum {
+		return res, true
+	}
+	res.misbalanced = true
+	res.Why = "its bytes differ from those of its original chunk"
+	return res, false
+}
+
+// sameSecond reports whether a tar header's mtime, a, is an entry's, b, to
+// the second. A header the archiver writes holds b rounded to the nearest
+// second (archive/tar, with no format chosen), so the two are less than a
+// second apart, either way.
+func sameSecond(a, b time.Time) bool {
+	return a.Sub(b).Abs() < time.Second
+}
+
+// expectedHash is the SHA-256 f's bytes must have, "" when nothing records
+// one: its per-file checksum, or a duplicate's hash of its original, by
+// which restore finds it (#970).
+func expectedHash(m *Manifest, f *FileEntry) string {
+	if f.TotalParts > 1 {
+		return "" // a part of a split file: the checksum is the whole file's
+	}
+	if f.Checksum != "" && (m.ChecksumAlgorithm == "" || m.ChecksumAlgorithm == ChecksumAlgorithmSHA256) {
+		return f.Checksum
+	}
+	if f.IsDuplicate && f.DuplicateOfHash != "" {
+		return f.DuplicateOfHash
+	}
+	return ""
+}
+
+// memberName is the tar member that holds f: its path, or for a part of a
+// split file, the part's name.
+func memberName(f *FileEntry) string {
+	if f.TotalParts > 1 {
+		return fmt.Sprintf("%s.part%d", f.Path, f.PartIndex)
+	}
+	return f.Path
+}
+
+// memberSize is the size of the tar member that holds f: a split file's
+// part holds Length bytes of it.
+func memberSize(f *FileEntry) int64 {
+	if f.TotalParts > 1 && f.Length > 0 {
+		return f.Length
+	}
+	return f.Size
+}
+
+// sortedKeys returns m's keys in order.
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

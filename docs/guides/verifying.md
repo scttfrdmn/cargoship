@@ -139,6 +139,83 @@ separately from missing and corrupted) and the verification fails, because nothi
 in that object was read. Restore it (`cargoship restore` requests the retrieval),
 then run `verify --deep` again.
 
+### Files an old balance moved
+
+A `balance` of a release from v0.31.0 to v0.51.1 of a version that `dataset
+prune` compacted could store another version's bytes under a file's name
+([#1930](https://github.com/scttfrdmn/cargoship/issues/1930)): it read the
+file from the first chunk with the ID of its own, and a compacted version holds
+a chunk 0 of each version it merged. It stored those bytes under a digest of
+the chunk it built, so with no per-file checksum (`sync` before v0.38.0, or
+`--no-file-checksums`) the chunk and file checks above pass it, and `restore`
+restores the other version's bytes.
+
+Since v0.52.0 `--deep` checks each file such a balance moved, in each version's
+manifest as stored: an entry that names a `chunk-rebalance-*` chunk and records
+no origin (`rebalanced_from`), as no balance before v0.52.0 records one
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). Each is judged
+in this order:
+
+1. **When it was balanced, against the compaction.** A version balanced while
+   it named only its own chunks can't hold another version's bytes, and is
+   clean without reading them. That is so of a version prune never compacted,
+   of a `sync --force` full version, and of one balanced and then compacted:
+   the `.pre-compact.bak` backup prune leaves beside a version it compacts
+   names the balance's chunk. A file a balance moved after the compaction is
+   at risk. So is one under a version prune merged into this one, balanced
+   after that version's own compaction, by its chunk's `uploaded_at` against
+   the backup's `LastModified`.
+2. **The chunk's mark.** A balance of v0.52.0 or later stores the user
+   metadata `cargoship-rebalance: by-key` on each chunk it builds of files that
+   each record their origin. A chunk with it is clean, though an older prune
+   dropped the origins when it merged the version.
+3. **The content.** The file's per-file SHA-256, or for a duplicate its
+   original's, vouches for it. With none, it is compared with its copy in the
+   chunk it came from: the version's chunk, not a balance's, that lists its
+   path with a member of its size and mtime. The mtime matches to the second:
+   the archiver's tar header holds it rounded to the nearest second, so the
+   two may be up to a second apart, either way.
+
+What is left is reported under `🔎 Files a balance before v0.52.0 moved`:
+
+- **MISBALANCED**: its bytes differ from its checksum, or from its copy in its
+  original chunk, or its size from its entry's. Restoring it restores those
+  bytes.
+- **UNRESOLVED**: it is at risk, and nothing vouches for it: no checksum, and
+  no stored chunk holds it with its size and mtime (the balance deleted the
+  chunk it vacated), or two hold it with different bytes, or a chunk it needs
+  is archived and not restored.
+
+Either fails `--deep` with `❌ Balanced files FAIL`, exit `1`. Don't prune,
+delete or balance that version, which can remove the chunks that hold the
+files' own bytes. If the source still holds the files, `sync --force` stores a
+full version with their own bytes. If the bucket has S3 Versioning, the
+manifest's noncurrent version from before the balance names the original
+chunks, as a last resort.
+
+A file whose order can't be told, because the compaction's backup is gone or
+the balance and the compaction were within 15 minutes of each other, and that
+nothing vouches for, is a warning, `⚠️  order unknown: N moved files`, with exit
+`0`. The remedy is the same.
+
+One case reads as clean: a version prune compacted, balanced by such a release,
+then merged into a later version by another prune, with no per-file checksums
+and that version's backup gone. Where a checksum exists, `--deep` still finds
+wrong bytes. A manifest marked checked (`rebalance_check`) isn't checked again.
+
+The check adds requests to `--deep` only for the files such a balance moved,
+and reads data only for those the order and the mark don't clear:
+
+- None for a version whose manifest names only its own chunks.
+- For a version that names another upload's chunks, as a compacted one does,
+  a HEAD of the `.pre-compact.bak` beside each upload a moved file's chunk is
+  under, and a GET of the version's own.
+- For each moved file the order doesn't clear, a HEAD of its chunk, for the
+  mark.
+- For each one the mark doesn't clear either, a GET of its chunk, and with no
+  per-file checksum, of each chunk that lists its path. Each chunk is read
+  once.
+
 ### A plaintext manifest beside KMS-encrypted data
 
 An encrypted manifest (`--encrypt-manifest`) is authenticated by its KMS key.
