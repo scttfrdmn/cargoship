@@ -17,6 +17,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	"github.com/dustin/go-humanize"
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -542,7 +543,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
 		})
 		if err != nil {
-			if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, "", []error{err}); refused != nil {
+			if refused := refusedCycleVersion(ctx, p, "", []error{err}); refused != nil {
 				return nil, refused
 			}
 			if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -1482,7 +1483,7 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 	// Do NOT cache a partial upload. Its manifest would list files as stored that
 	// never landed, and the next delta would skip them forever — the one failure mode
 	// of this feature that loses data rather than wasting bandwidth.
-	if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
+	if refused := refusedCycleVersion(ctx, p, result.UploadID, result.Errors); refused != nil {
 		return refused // #1506
 	}
 	// #1622: with the first error's text, since the pipeline doesn't print
@@ -1492,6 +1493,77 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 		return fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0])
 	}
 	return fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
+}
+
+// refusedShown is how many of a refused cycle's objects its failure names.
+const refusedShown = 20
+
+// refusedCycleVersion is refusedVersion for a ghostship cycle (#2039). A
+// fleet writer's role is delete-free by design (fleet.WriterIAMPolicy), so
+// the DeleteObjects refusedVersion sends was refused: what the cycle stored
+// stayed, billed, and nothing recorded it in the budget ledger, which erred
+// low, though the gate enforces on it (#1987). As a cycle's resume deletes
+// nothing (#2004), neither does this. It lists the cycle's own uploads/<id>/,
+// which the role may, records what is there in the ledger, as the cycle
+// records what it stores, and its failure, the one line the agent logs and
+// the heartbeat carries, names those objects: by count and bytes, and the
+// first refusedShown keys, saying a role with s3:DeleteObject can delete
+// them. A listing that fails is said instead. It returns nil for a failure
+// that isn't the parent check's refusal.
+func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, errs []error) error {
+	changed := refusedChange(errs)
+	if changed == nil {
+		return nil
+	}
+	if uploadID == "" {
+		return fmt.Errorf("sync failed: %w", changed)
+	}
+	root := "s3://" + p.bucket + "/" + manifest.UploadKey(p.prefix, uploadID, "")
+	left, err := uploadRootHeld(ctx, p.s3Client, p.bucket, p.prefix, uploadID)
+	if err != nil {
+		return fmt.Errorf("sync failed: %w. This writer's role can't delete, by design, what this cycle stored under "+
+			"%s, and it couldn't be listed (%v): any object there stays billed, and the budget doesn't count it",
+			changed, root, err)
+	}
+	if len(left) == 0 {
+		return fmt.Errorf("sync failed: %w", changed)
+	}
+	counts := ""
+	if p.costMgr != nil && budgetStoreExists() {
+		counts = ", and the budget counts them"
+		if len(left) == 1 {
+			counts = ", and the budget counts it"
+		}
+		if rerr := p.costMgr.RecordCompletedUploadByClass(ctx, uploadID,
+			heldUsage(left, p.storageClass, cost.UploadLocation(p.bucket, p.prefix)), p.region, uploadID, p.projectID,
+			nil); rerr != nil {
+			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
+		}
+	}
+	keys := make([]string, 0, min(len(left), refusedShown))
+	for _, o := range left[:min(len(left), refusedShown)] {
+		keys = append(keys, "s3://"+p.bucket+"/"+o.key)
+	}
+	more := ""
+	if n := len(left) - refusedShown; n > 0 {
+		more = fmt.Sprintf(", and %d more", n)
+	}
+	stay := "They stay"
+	if len(left) == 1 {
+		stay = "It stays"
+	}
+	return fmt.Errorf("sync failed: %w. This writer's role can't delete, by design, the %d %s (%s) this cycle stored "+
+		"under %s, which no manifest names. %s billed%s; a role with s3:DeleteObject can delete %s: %s%s",
+		changed, len(left), plural(len(left), "object", "objects"), humanize.IBytes(uint64(heldBytes(left))), root,
+		stay, counts, pronoun(len(left)), strings.Join(keys, ", "), more)
+}
+
+// pronoun is "it" for one object, "them" for any other count.
+func pronoun(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
 }
 
 // resumableState reports whether uploadID has a local resume state that a

@@ -622,6 +622,13 @@ a version chained to a manifest that was gone, which didn't restore. Sync lists
 the previous version's objects when it reads it, and again just before it writes
 its own manifest. If one of them is gone or was rewritten, the sync records
 nothing, deletes the objects it stored, and fails, naming that version. Since
+v0.52.0, if that delete fails, the failure gives the count and bytes of the
+objects it leaves, which no manifest names, and the budget counts them, so the
+record errs high, not low; before, nothing counted them
+([#2039](https://github.com/scttfrdmn/cargoship/issues/2039)). A
+[`ghostship`](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)
+cycle deletes nothing, since the writer's role can't: it names what it stored,
+and the budget counts it. Since
 v0.52.0 a manifest of that version stored since at a key a read tries first
 counts as a rewrite too, as one at the current location beside the legacy one
 read, or under an encrypted name beside the plaintext one read: readers now

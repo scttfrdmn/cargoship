@@ -588,7 +588,7 @@ version instead.
 				})
 				if err != nil {
 					// It stores nothing but its manifest, so nothing is left to delete.
-					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}); refused != nil {
+					if refused := refusedVersion(ctx, s3Client, bucket, prefix, "", []error{err}, nil); refused != nil {
 						return refused
 					}
 					if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -733,8 +733,19 @@ version instead.
 			}
 			if err := syncResultError(result); err != nil {
 				// #1506: the parent changed, so the version wasn't recorded and
-				// what it stored is removed.
-				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors); refused != nil {
+				// what it stored is removed. #2039: what that delete leaves is
+				// recorded, as this sync would record what it stored.
+				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
+					func(left []rootObject) bool {
+						if projectID == "" && !budgetStoreExists() {
+							return false
+						}
+						recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+							storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
+							uploadID: result.UploadID, usage: heldUsage(left, storageClass, cost.UploadLocation(bucket, prefix)),
+							location: cost.UploadLocation(bucket, prefix)})
+						return true
+					}); refused != nil {
 					return refused
 				}
 				return err
@@ -1989,17 +2000,29 @@ func (e *parentChangedError) Error() string {
 
 func (e *parentChangedError) Unwrap() error { return e.err }
 
+// refusedChange returns the *parentChangedError among errs, the parent
+// check's refusal of the version (#1506), or nil when there is none.
+func refusedChange(errs []error) *parentChangedError {
+	var changed *parentChangedError
+	for _, err := range errs {
+		if errors.As(err, &changed) {
+			return changed
+		}
+	}
+	return nil
+}
+
 // refusedVersion returns the sync's failure when its parent check refused
 // the version (one of errs is a *parentChangedError), after deleting what the
 // sync stored under its own uploads/<uploadID>/: no manifest names those
 // objects, so nothing else can need them. It returns nil for any other failure.
-func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error) error {
-	var changed *parentChangedError
-	for _, err := range errs {
-		if errors.As(err, &changed) {
-			break
-		}
-	}
+//
+// #2039: what a delete that fails leaves stays billed, and nothing else
+// counts it, so it is listed again and given to record, which records it in
+// the budget ledger and reports whether it did. record may be nil.
+func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
+	record func([]rootObject) bool) error {
+	changed := refusedChange(errs)
 	if changed == nil {
 		return nil
 	}
@@ -2007,10 +2030,85 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 		return fmt.Errorf("sync failed: %w", changed)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/, and nothing names them: %v",
-			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+		counted := ""
+		if left, lerr := uploadRootHeld(ctx, client, bucket, prefix, uploadID); lerr == nil && len(left) > 0 &&
+			record != nil && record(left) {
+			counted = fmt.Sprintf(" (%d, %s, which the budget counts)", len(left), humanize.IBytes(uint64(heldBytes(left))))
+		}
+		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
+			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, counted, err)
 	}
 	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+}
+
+// rootObject is an object under an upload's own uploads/<id>/: its key, its
+// bytes, and the storage class S3 lists it in.
+type rootObject struct {
+	key   string
+	bytes int64
+	class string
+}
+
+// uploadRootHeld lists the objects under upload uploadID's own roots,
+// current and pre-#1012 (uploadRoots), sorted by key.
+func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) ([]rootObject, error) {
+	var held []rootObject
+	for _, root := range uploadRoots(prefix, uploadID) {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				held = append(held, rootObject{key: aws.ToString(o.Key), bytes: aws.ToInt64(o.Size), class: string(o.StorageClass)})
+			}
+		}
+	}
+	sort.Slice(held, func(i, j int) bool { return held[i].key < held[j].key })
+	return held, nil
+}
+
+// heldBytes is the bytes objects hold.
+func heldBytes(objects []rootObject) int64 {
+	var n int64
+	for _, o := range objects {
+		n += o.bytes
+	}
+	return n
+}
+
+// heldUsage is what the budget ledger records of objects, which no manifest
+// names, stored under location: their bytes and count in each class S3 lists
+// them in, storageClass for one it lists in none (#2039). Their bytes are
+// what S3 stores, so they are the stored bytes too (#1702).
+func heldUsage(objects []rootObject, storageClass, location string) []cost.ClassUsage {
+	byClass := map[cargoconfig.StorageClass]*cost.ClassUsage{}
+	var classes []cargoconfig.StorageClass
+	for _, o := range objects {
+		class := cargoconfig.StorageClass(o.class)
+		if class == "" {
+			class = cargoconfig.StorageClass(storageClass)
+		}
+		if class == "" {
+			class = cargoconfig.StorageClassStandard
+		}
+		u := byClass[class]
+		if u == nil {
+			u = &cost.ClassUsage{StorageClass: class, Location: location}
+			byClass[class] = u
+			classes = append(classes, class)
+		}
+		u.SizeBytes += o.bytes
+		u.StoredBytes += o.bytes
+		u.Objects++
+	}
+	slices.Sort(classes)
+	usage := make([]cost.ClassUsage, 0, len(classes))
+	for _, c := range classes {
+		usage = append(usage, *byClass[c])
+	}
+	return usage
 }
 
 // deleteUploadRoot deletes every object under upload uploadID's own
