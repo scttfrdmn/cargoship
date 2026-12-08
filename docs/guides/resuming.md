@@ -493,8 +493,12 @@ may have stored`.
   it does so also when only the objects the upload stored show the mode: it
   was interrupted before its first partial-manifest save, and its local resume
   state isn't on this host
-  ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)). Before, that
-  resume said it packed every file into chunks, and resumed direct. The resume
+  ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)), or records no
+  mode, as every state v0.46.0 and earlier saved
+  ([#2022](https://github.com/scttfrdmn/cargoship/issues/2022)). An `upload
+  --resume` of such a state with a flag that shapes chunks, such as
+  `--shard-count`, does the same. Before, that resume said it packed every
+  file into chunks, and resumed direct. The resume
   lists the upload's objects once, and keeps the mode that listing shows. If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,

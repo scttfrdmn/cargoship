@@ -1,10 +1,46 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
+
+// listedResumeMode judges chunkFlags, the chunk flags a resume of upload id
+// under bucket and prefix was given, when nothing records how the upload
+// stores its files: the objects it stored say (pipeline.ListedTransferMode).
+// A direct upload refuses them, exit 2, restart naming how to start a new
+// upload instead, and a listing that fails refuses them, exit 1
+// (listedModeUnknownError). Otherwise it returns the mode the listing found,
+// "" for neither or both, and listed true: the pipeline keeps it
+// (pipeline.KeepListedTransferMode), and doesn't list again. Without chunk
+// flags it lists nothing, and the pipeline lists the upload as it always has.
+//
+// #1856: `create upload --resume` of an upload with no local state here.
+// #2022: and a resume of one whose local state records no mode, as every
+// state v0.46.0 and earlier saved, with nothing stored recorded, as when the
+// run was interrupted before its first partial-manifest save. Neither
+// command listed it: listed direct, each said it packed every file into
+// chunks and the pipeline resumed direct, ignoring the flag, and with the
+// listing denied, each resumed into chunks and left the direct objects
+// stored named by no manifest, and billed.
+func listedResumeMode(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string,
+	chunkFlags []string, restart string) (mode string, listed bool, err error) {
+	if len(chunkFlags) == 0 {
+		return "", false, nil
+	}
+	if mode, err = pipeline.ListedTransferMode(ctx, client, bucket, prefix, id); err != nil {
+		return "", false, listedModeUnknownError(id, chunkFlags, err)
+	}
+	if mode == resume.TransferModeDirect {
+		return "", false, directChunkFlagsErrorOr(id, chunkFlags, restart)
+	}
+	return mode, true, nil
+}
 
 // resumeTransferMode returns the transfer mode the interrupted upload st
 // recorded, which `upload --resume` keeps (#1282), after checking the upload's
