@@ -168,9 +168,18 @@ cargoship dvc status ./ml-project s3://ml-datasets/project-x/uploads/<id> --stag
 `dvc status` reports each file as `unchanged`, `modified`, or `missing` versus
 the manifest's content hashes — a quick way to see what's drifted since the
 archive was made. It looks each file up at its path relative to the uploaded
-directory, so pass the same directory you uploaded. A file whose entry has no
-content hash reports `cannot compare (no checksum)`. Add `--json` to any of
-these for scripting.
+directory, so pass the same directory you uploaded: a path that isn't a
+directory is refused. Three statuses say a file wasn't compared:
+
+- `cannot compare (no checksum)`: its entry has no content hash.
+- `cannot compare (not a regular file)`: it's a link, a directory, a FIFO or a
+  device. `dvc status` follows no link, so check a checkout made with DVC's
+  `copy`, `reflink` or `hardlink` cache type, not `symlink`.
+- `cannot compare (unreadable)`: it can't be read, or a directory on its path
+  is a link (on Windows, a junction or mount point too). The reason goes to
+  stderr.
+
+Add `--json` to any of these for scripting.
 
 ### Step 3 — Restore a whole stage, or a commit
 
