@@ -45,15 +45,24 @@ func TestStore_Like_ReadsOnlyRegularFiles(t *testing.T) {
 			defer close(done)
 			got, err = s.Like(k, same)
 		}()
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			// Let the blocked read finish, then fail.
-			if w, werr := os.OpenFile(fifo, os.O_WRONLY, 0); werr == nil { // #nosec G304 -- the test's own FIFO
+		// Every 10 s, an open of the FIFO for writing that doesn't wait
+		// finds Like there, blocked reading it, and lets the read finish:
+		// a failure. One that finds no reader (ENXIO) is a Like that is slow,
+		// not blocked, so the test waits on (#2034 review round 3). A
+		// blocking open there would wait for a reader that never comes.
+		for waiting := true; waiting; {
+			select {
+			case <-done:
+				waiting = false
+			case <-time.After(10 * time.Second):
+				w, werr := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- the test's own FIFO
+				if werr != nil {
+					continue
+				}
 				_ = w.Close()
+				<-done
+				t.Fatal("Like read a FIFO named for an entry, and blocked on it")
 			}
-			<-done
-			t.Fatal("Like read a FIFO named for an entry, and blocked on it")
 		}
 		require.NoError(t, err)
 		assert.Empty(t, got)
