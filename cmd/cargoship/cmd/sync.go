@@ -1676,6 +1676,13 @@ func (p *syncParent) verify(ctx context.Context) error {
 
 // compare returns nil when now, the parent's objects as listed again, holds
 // every object the snapshot recorded, unchanged, and what changed otherwise.
+//
+// #1967: and no final manifest at a key a read tries before every one the
+// snapshot holds (manifest.ManifestReadOrder), as one a rewrite stored at the
+// current key beside the legacy one judged, when its RemoveLegacyManifests
+// failed, or under an encrypted name beside the plaintext one judged. Only
+// the snapshot's keys were compared, so the write went ahead though a reader
+// resolves the version by that one now. It is a rewrite.
 func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
@@ -1686,6 +1693,14 @@ func (p *syncParent) compare(now map[string]string) *parentChangedError {
 		case !ok:
 			gone++
 		case cur != etag:
+			rewritten++
+		}
+	}
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		if _, ok := p.objects[k]; ok {
+			break
+		}
+		if _, ok := now[k]; ok {
 			rewritten++
 		}
 	}
