@@ -262,10 +262,14 @@ type sweptObject struct {
 // unnamedObjects lists the data objects under each of roots (sweepRoots)
 // that keep (sweepKeeps) holds in neither form, as listed nor collapsed
 // (listedKey), and that S3 dates before cutoff, and the keys of the partial
-// manifests there. An object a store lists under both roots, as one that
-// maps keys onto a filesystem can, is taken once, by its listedKey. A
-// listing that fails doesn't stop the next root's; the first that failed is
-// returned, its root with its error, with what the others listed.
+// manifests there. A key listed under both roots, as by a store that ignores
+// a listing's Prefix, is taken once. #2049 review L2: it was taken once by
+// its listedKey, but on S3 p/uploads/<id>/x and p//uploads/<id>/x are two
+// objects, so a stopped run's leftover under the second root stayed, billed
+// and named nowhere. A store that maps keys onto a filesystem lists the
+// collapsed key, which only the first root holds. A listing that fails
+// doesn't stop the next root's; the first that failed is returned, its root
+// with its error, with what the others listed.
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, cutoff time.Time,
 	keep map[string]bool) (left []sweptObject, partials []string, failed string, err error) {
 	seen := map[string]bool{}
@@ -283,10 +287,10 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 			for _, o := range page.Contents {
 				key := aws.ToString(o.Key)
 				rel, under := strings.CutPrefix(key, base)
-				if !under || seen[listedKey(key)] {
+				if !under || seen[key] {
 					continue
 				}
-				seen[listedKey(key)] = true
+				seen[key] = true
 				if rel == manifest.PartialManifestFileNameGZ || rel == manifest.PartialEncryptedManifestFileNameGZ {
 					partials = append(partials, key)
 					continue

@@ -3,6 +3,8 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"maps"
+	"os"
 	"sync"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -50,6 +52,51 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 		return class
 	}
 	return rule
+}
+
+// replacedClasses returns the storage class of each object of left, which
+// the interrupted run stored and deleteReplaced deletes, as S3 lists it, by
+// key. #2049 review M1: it took resumedClass's, which without --auto-tier is
+// the class configured, with nothing listed. A lifecycle rule can have moved
+// the object since, to GLACIER at 90 days under the archive-optimization
+// template, so its early deletion was booked in the class configured, and
+// the rest of its minimum was dropped. The sweep and `cargoship delete` book
+// the class S3 lists, and so does this now, with or without --auto-tier: it
+// lists each of the upload's roots (sweepRoots), so a state whose prefix
+// stores its chunks under the legacy root is listed there too, which
+// resumedClass doesn't. A key no listing shows, or what a listing that fails
+// leaves out, which it warns of, falls back to the class configured.
+func (p *Pipeline) replacedClasses(ctx context.Context, left map[string]replacedObject) map[string]types.StorageClass {
+	configured := types.StorageClass(p.config.S3StorageClass)
+	listed := map[string]types.StorageClass{}
+	if client, ok := p.config.S3Client.(listObjectsAPI); ok && len(left) > 0 {
+		for _, root := range p.sweepRoots() {
+			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "⚠️  Could not list the storage classes of the stored objects this resume "+
+					"deletes (%v); the budget books the early deletion of one it doesn't list in %s, the class "+
+					"configured\n", err, classOrStandard(configured))
+			}
+			maps.Copy(listed, byKey)
+		}
+	}
+	classes := make(map[string]types.StorageClass, len(left))
+	for key := range left {
+		class, ok := listed[key]
+		if !ok {
+			class = configured
+		}
+		classes[key] = class
+	}
+	return classes
+}
+
+// classOrStandard is class, or STANDARD for "", as S3 reads no class.
+func classOrStandard(class types.StorageClass) types.StorageClass {
+	if class == "" {
+		return types.StorageClassStandard
+	}
+	return class
 }
 
 // resumedChunkClass is resumedClass for the stored chunk a resume skips job

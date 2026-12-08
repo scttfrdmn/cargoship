@@ -149,6 +149,12 @@ version, though the interrupted run stored it
   same way. One deleted from a class with a minimum storage duration is
   booked as the sweep's deletions are (above), in the same `💰 Budget store:
   closed …` line ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+  Its class is the one S3 lists it in, with or without `--auto-tier`, so a
+  chunk a lifecycle rule moved since it was stored, to `GLACIER` after 90 days
+  for one, is booked there. The resume lists the upload's objects for it, one
+  request per 1,000 objects, only when it deletes a replaced chunk or a
+  deleted file's object. If that listing fails, it warns and books the class
+  configured.
 - A version built on another (`upload --incremental`, or a sync resumed with
   `cargoship resume`) leaves it out too. If the sync tracks deletes
   (`--track-deletes`), the version records the file deleted, as a sync of the

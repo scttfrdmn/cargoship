@@ -666,16 +666,11 @@ func TestSweepWith_ALegacyRoot(t *testing.T) {
 // deleted from GLACIER_IR, as it does the sweep's. What S3 refused is
 // counted in Undeleted, as before.
 func TestDeleteReplaced_CountsWhatItDeletedByClass(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/xml")
-		_, _ = io.WriteString(w, `<DeleteResult><Error><Key>p/uploads/u/shard-1/chunk-4.tar.zst</Key>`+
-			`<Code>AccessDenied</Code><Message>refused</Message></Error></DeleteResult>`)
-	}))
-	t.Cleanup(srv.Close)
-	client := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
-		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")})
+	store := &replacedStore{refused: []string{"p/uploads/u/shard-1/chunk-4.tar.zst"},
+		listed: map[string]types.ObjectStorageClass{"p/uploads/u/shard-1/chunk-3.tar.zst": types.ObjectStorageClassGlacierIr,
+			"p/uploads/u/shard-1/chunk-4.tar.zst": types.ObjectStorageClassGlacierIr}}
 	p := sweepPipeline(time.Now())
-	p.config.S3Client, p.config.S3StorageClass = client, "GLACIER_IR"
+	p.config.S3Client, p.config.S3StorageClass = store.client(t), "GLACIER_IR"
 	p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"},
 		{S3Key: "uploads/u/shard-1/chunk-4.tar.zst"}}
 	p.resumeIdx = &resumeIndex{perChunkBytes: map[string]int64{"uploads/u/shard-1/chunk-3.tar.zst": 4096,

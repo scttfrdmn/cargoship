@@ -1474,8 +1474,8 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // #2049: what it deletes is counted, by the class each object was in, in
 // Result.ReplacedDeleted, so the budget books the early deletion of one
 // deleted from a class with a minimum storage duration, as `cargoship
-// delete` and the sweep do. Its class is taken before the delete
-// (resumedClass), which may list the upload's objects under --auto-tier.
+// delete` and the sweep do. Its class is the one S3 lists it in, read before
+// the delete (replacedClasses, review M1), with or without --auto-tier.
 func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
 		return
@@ -1489,11 +1489,10 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	}
 	left := p.replacedObjects()
 	objects := make([]types.ObjectIdentifier, 0, len(left))
-	classes := make(map[string]types.StorageClass, len(left))
 	for _, o := range left {
 		objects = append(objects, types.ObjectIdentifier{Key: aws.String(o.key)})
-		classes[o.key] = p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass))
 	}
+	classes := p.replacedClasses(ctx, left)
 	failed := 0
 	warn := func(key, why string) {
 		failed++
