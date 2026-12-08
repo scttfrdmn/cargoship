@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -72,6 +73,24 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 	}
 	ix.nextChunkID = maxID + 1
 	return ix
+}
+
+// storedPaths returns the paths of the files the resumed upload stored, each
+// once, sorted; nil for a run that resumes nothing.
+func (ix *resumeIndex) storedPaths() []string {
+	if ix == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(ix.entries))
+	var out []string
+	for _, e := range ix.entries {
+		if !seen[e.Path] {
+			seen[e.Path] = true
+			out = append(out, e.Path)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // storedChunkFor returns the stored chunk holding exactly files, unchanged.

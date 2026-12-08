@@ -175,8 +175,16 @@ Each state file contains upload progress, configuration, and file hashes.
 				return err
 			}
 
+			// #1959 review round 1 (F1): what the source holds now, not the
+			// interrupted run's plan, so a file renamed since is stored under
+			// its new name.
+			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient)
+			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
+				incrementalWay{resumed: state.UploadID, by: resumeByCommand}); err != nil {
+				return err
+			}
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
-			pipe, err := pipeline.NewPipeline(newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient))
+			pipe, err := pipeline.NewPipeline(cfg)
 			if err != nil {
 				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
 					return nil // completed since the check above

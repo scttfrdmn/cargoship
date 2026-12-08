@@ -3,6 +3,9 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
+	"slices"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -98,6 +101,56 @@ func (p *Pipeline) addUndeleted(r *Result) {
 		sum.Objects += t.Objects
 		r.StoredByClass[class] = sum
 	}
+}
+
+// droppedNamed is how many of the files a resume left out noteDropped names.
+const droppedNamed = 10
+
+// noteDropped tells w which files the resume of m left out because the
+// source no longer has them (#1959 review round 1, F3): dropped, the entries
+// WithoutEntries left out, by how many files they are, then the paths of the
+// first droppedNamed, relative to m's source root. It says nothing when there
+// are none. A version that tracks deletes records them deleted
+// (WithTombstones), and the note says so.
+func noteDropped(w io.Writer, m *manifest.Manifest, dropped []manifest.FileEntry) {
+	var paths []string
+	seen := make(map[string]bool, len(dropped))
+	for _, f := range dropped {
+		if !seen[f.Path] {
+			seen[f.Path] = true
+			paths = append(paths, f.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return
+	}
+	slices.Sort(paths)
+	n := len(paths)
+	them := plural(n, "it", "them")
+	and := ""
+	if m.PreviousManifestID != "" && m.TrackDeletes != nil && *m.TrackDeletes {
+		and = ", and records " + them + " deleted"
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d %s upload %s stored %s not in %s now, so the resume leaves %s out of the upload%s:\n",
+		n, plural(n, "file", "files"), m.UploadID, plural(n, "is", "are"), m.SourcePath, them, and)
+	for _, path := range paths[:min(len(paths), droppedNamed)] {
+		_, _ = fmt.Fprintf(w, "     %s\n", relToSource(m.SourcePath, path))
+	}
+	if n := len(paths) - droppedNamed; n > 0 {
+		_, _ = fmt.Fprintf(w, "     and %d more\n", n)
+	}
+}
+
+// relToSource is path, a manifest entry's, relative to root, the manifest's
+// source root, both slash-separated; path itself when it isn't below root.
+func relToSource(root, path string) string {
+	if root == "" {
+		return path
+	}
+	if rel, ok := strings.CutPrefix(path, strings.TrimSuffix(root, "/")+"/"); ok && rel != "" {
+		return rel
+	}
+	return path
 }
 
 // plural returns one when n is 1, and many otherwise.

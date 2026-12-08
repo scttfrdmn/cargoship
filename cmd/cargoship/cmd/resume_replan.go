@@ -1,0 +1,180 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
+)
+
+// replanResume sets the change set of cfg, the resume of state's interrupted
+// upload, to what an uninterrupted run of the source as it is now would store
+// (#1959 review round 1, F1): the files to upload (IncludeOnlyFiles) and, for
+// a sync that tracks deletes, the paths to record deleted (DeletedPaths).
+// `cargoship resume` and `create upload --resume` applied the change set the
+// interrupted run had worked out (ApplyUploadSettings). A file renamed since
+// was then left out under its old name, as one the source no longer has, and
+// not stored under its new one, so the dataset held its content under
+// neither. `upload --resume --incremental` works its change set out again,
+// from its --prev-manifest (planIncrementalFrom); these resumes now do too,
+// from the version the upload builds on, read from the destination.
+//
+//   - A full version stores every file the source has: its change set is
+//     cleared, so the scan takes the whole tree, as a full run's does.
+//   - A version built on another is planned against that version's chain as
+//     `upload --incremental` plans it. A file the interrupted plan had that
+//     the source still has stays in, so a change only `sync --checksum`
+//     found isn't lost. With TrackDeletes, the deletions are what the sync
+//     would record now (manifest.ComputeDelta).
+//   - When the version it builds on can't be read, the resume is refused,
+//     naming that version, and stores nothing.
+//   - When the plan has no file to store, the resume is refused, and keeps
+//     its state: the files it was storing are gone from the source, which is
+//     what a volume that isn't mounted looks like. An empty change set would
+//     make the pipeline store every file.
+//
+// root is the source root the run scans, way how past a refusal.
+func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
+	state *resume.UploadState, cfg *pipeline.PipelineConfig, root string, way incrementalWay) error {
+	s := state.Settings
+	if s == nil {
+		return nil
+	}
+	if s.PreviousUploadID == "" {
+		cfg.IncludeOnlyFiles = nil
+		return nil
+	}
+	id := s.PreviousUploadID
+	store := syncManifestStore{s3: client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix,
+		parent: parentCheck{notes: warn}}
+	prev, _, err := store.readVersion(ctx, id, state.EncryptManifest)
+	if err != nil {
+		return fmt.Errorf("resume refused: upload %s is a version of upload %s, and a resume works out again what it "+
+			"stores, against that version's files, but upload %s's manifest can't be read: %w. Nothing was stored; "+
+			"fix that and run %s again", state.UploadID, id, id, err, way.by)
+	}
+	fetch := store.fetcherFor(prev)
+	plan, err := planIncrementalFrom(ctx, warn, prev, root, fetch, func(context.Context, *manifest.Manifest) error {
+		return nil // resumeGuards judged it, as every resume's
+	})
+	if err != nil {
+		return fmt.Errorf("resume refused: %w", err)
+	}
+	if plan, err = trustChainPlan(ctx, warn, plan, root, fetch, func(cctx context.Context, p *incrementalPlan) error {
+		if _, err := store.guardedChain(cctx, p.prev, way.chain()); err != nil {
+			return err
+		}
+		return chainSkipsStored(cctx, client, state.Bucket, state.Prefix, p)
+	}); err != nil {
+		return fmt.Errorf("resume refused: %w", err)
+	}
+	files := keptPlanned(plan.files, s.IncludeOnlyFiles, root)
+	if len(files) == 0 {
+		return &nothingLeftError{uploadID: state.UploadID, prevUploadID: id, root: root,
+			planned: len(s.IncludeOnlyFiles), upload: uploadURL(state.Bucket, state.Prefix, state.UploadID)}
+	}
+	var deleted []string
+	if s.TrackDeletes != nil && *s.TrackDeletes {
+		if deleted, err = deletedSince(ctx, prev, fetch, root, s.ExcludePatterns); err != nil {
+			return fmt.Errorf("resume refused: upload %s tracks deletes, and what was deleted since upload %s can't be "+
+				"worked out: %w. Nothing was stored", state.UploadID, id, err)
+		}
+	}
+	if !slices.Equal(files, sortedCopy(s.IncludeOnlyFiles)) || !slices.Equal(deleted, sortedCopy(s.DeletedPaths)) {
+		_, _ = fmt.Fprintf(warn, "📝 %s changed since upload %s was interrupted: it now stores %d %s, and records %d %s "+
+			"deleted, as a run of the source as it is now would (it was %d and %d)\n", root, state.UploadID,
+			len(files), plural(len(files), "file", "files"), len(deleted), plural(len(deleted), "path", "paths"),
+			len(s.IncludeOnlyFiles), len(s.DeletedPaths))
+	}
+	cfg.IncludeOnlyFiles, cfg.DeletedPaths = files, deleted
+	return nil
+}
+
+// keptPlanned is planned, the files a plan made now stores, with those of
+// before, the interrupted run's plan, that are still regular files under
+// root, sorted. A plan made now compares by size and modification time, or
+// by the MD5 a version records, and so misses a change that only `sync
+// --checksum` found; the interrupted run may have stored that file, and left
+// out, it would be dropped from the version and its stored copy deleted.
+func keptPlanned(planned, before []string, root string) []string {
+	set := make(map[string]bool, len(planned)+len(before))
+	for _, f := range planned {
+		set[f] = true
+	}
+	for _, f := range before {
+		if set[f] {
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(root, f)); err == nil && fi.Mode().IsRegular() {
+			set[f] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for f := range set {
+		out = append(out, f)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// deletedSince returns the paths a sync of root that tracks deletes would
+// record deleted, on prev: the files prev's chain, merged as a restore merges
+// it, has and the tree doesn't (manifest.ComputeDelta, as sync works them
+// out).
+func deletedSince(ctx context.Context, prev *manifest.Manifest, fetch manifest.ChainFetcher, root string,
+	excludes []string) ([]string, error) {
+	merged, err := manifest.ResolveEffective(ctx, prev, fetch)
+	if err != nil {
+		return nil, fmt.Errorf("read the versions upload %s builds on: %w", prev.UploadID, err)
+	}
+	tree, err := manifest.ScanLocalTree(root, excludes)
+	if err != nil {
+		return nil, fmt.Errorf("scan %s: %w", root, err)
+	}
+	delta, err := manifest.ComputeDelta(tree.Files, merged, &manifest.SyncOptions{TrackDeletes: true,
+		SkippedPaths: tree.SkippedPaths})
+	if err != nil {
+		return nil, fmt.Errorf("compare %s with upload %s: %w", root, prev.UploadID, err)
+	}
+	return sortedCopy(delta.Deleted), nil
+}
+
+// sortedCopy returns a sorted copy of s, nil for an empty s.
+func sortedCopy(s []string) []string {
+	if len(s) == 0 {
+		return nil
+	}
+	out := slices.Clone(s)
+	slices.Sort(out)
+	return out
+}
+
+// nothingLeftError refuses the resume of an incremental upload whose plan,
+// made again (replanResume), has no file to store (#1959 review round 1): none
+// of the planned files the interrupted run was storing is in the source, and
+// nothing else in it changed since the version the upload builds on. That is
+// what a volume that isn't mounted, or another directory, looks like, so the
+// resume keeps its state and deletes nothing.
+type nothingLeftError struct {
+	uploadID, prevUploadID, root, upload string
+	planned                              int
+}
+
+// Error says what the source lacks, and the two ways on.
+func (e *nothingLeftError) Error() string {
+	return fmt.Sprintf("resume refused: none of the %d %s upload %s was storing is in %s now, and nothing else in it has "+
+		"changed since upload %s, the version it builds on. Check that the volume is mounted and that %s is the "+
+		"directory the upload is of; nothing was stored or deleted, and the resume state is kept. If the source really "+
+		"is as it should be, the upload has nothing left to store: remove its resume state with `cargoship resume "+
+		"clean %s`, and delete what it stored with `cargoship delete %s`", e.planned, plural(e.planned, "file", "files"),
+		e.uploadID, e.root, e.prevUploadID, e.root, e.uploadID, e.upload)
+}

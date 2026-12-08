@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -228,6 +229,35 @@ func directDeletedFile(t *testing.T) *deletedFileCase {
 	return c
 }
 
+// byWayOfALink returns src by way of a link to the directory it is in, as
+// /tmp is on macOS. The scan doesn't follow a root that is a link itself.
+func byWayOfALink(t *testing.T, src string) string {
+	t.Helper()
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(filepath.Dir(src), link))
+	return filepath.Join(link, filepath.Base(src))
+}
+
+// inOtherCase returns src with the case of its parent's letters swapped, the
+// same directory on a file system that compares names without case, as
+// macOS's and Windows' do by default; elsewhere the test is skipped.
+func inOtherCase(t *testing.T, src string) string {
+	t.Helper()
+	dir, base := filepath.Split(src)
+	variant := filepath.Join(strings.Map(func(r rune) rune {
+		if u := unicode.ToUpper(r); u != r {
+			return u
+		}
+		return unicode.ToLower(r)
+	}, dir), base)
+	a, errA := os.Stat(src)
+	b, errB := os.Stat(variant)
+	if errA != nil || errB != nil || !os.SameFile(a, b) {
+		t.Skipf("%s is on a file system that compares names by case", src)
+	}
+	return variant
+}
+
 // TestResume_AStoredFileDeletedBeforeTheResume pins #1959. A file the
 // interrupted run stored, then deleted from the source, kept its entry in the
 // final manifest, bound to the stored chunk, so the chunk stayed too, and its
@@ -237,16 +267,27 @@ func directDeletedFile(t *testing.T) *deletedFileCase {
 // held it is deleted once the final manifest is stored, a chunk or a direct
 // file's. An object it can't delete is said on stderr, and the run's result
 // counts it, so the budget ledger records what S3 holds.
+//
+// #1959 review round 1: the files left out are named on stderr (F3). A
+// resume given the source by another spelling, by way of a link or a case
+// variant (F2), scans it by the spelling the upload records: it found none
+// of the stored files, left them all out, and stored them again under paths
+// outside the root the manifest records, which a restore wrote out by their
+// whole path.
 func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		setup       func(t *testing.T) *deletedFileCase
 		deletesFail bool
+		alias       func(t *testing.T, src string) string // the source as the resume is given it
 	}{
 		{name: "chunked", setup: chunkedDeletedFile},
 		{name: "direct", setup: directDeletedFile},
 		{name: "chunked, the delete refused", setup: chunkedDeletedFile, deletesFail: true},
 		{name: "direct, the delete refused", setup: directDeletedFile, deletesFail: true},
+		{name: "chunked, by way of a link", setup: chunkedDeletedFile, alias: byWayOfALink},
+		{name: "direct, by way of a link", setup: directDeletedFile, alias: byWayOfALink},
+		{name: "chunked, in other case", setup: chunkedDeletedFile, alias: inOtherCase},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := tc.setup(t)
@@ -255,14 +296,22 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 			if tc.deletesFail {
 				rt = failDeletes{next: rt}
 			}
-			p, err := NewPipeline(c.resumeOf(f.client(rt)))
+			cfg := c.resumeOf(f.client(rt))
+			root := c.src
+			if tc.alias != nil {
+				root = tc.alias(t, c.src)
+				cfg.SourcePath = root
+			}
+			p, err := NewPipeline(cfg)
 			require.NoError(t, err)
 			var r2 *Result
 			stderr := captureStderr(t, func() {
-				r2, err = p.Run(f.ctx, c.src)
+				r2, err = p.Run(f.ctx, root)
 			})
 			require.NoError(t, err)
 			require.True(t, r2.Success, "resume errors: %v", r2.Errors)
+			assert.Contains(t, stderr, fmt.Sprintf("⚠️  1 file upload %s stored is not in %s now, so the resume leaves it "+
+				"out of the upload:\n     %s\n", c.uploadID, filepath.ToSlash(c.src), c.deleted), "the file left out, named")
 
 			m, err := manifest.DownloadFromS3(f.ctx, f.plain, f.bucket, c.prefix, c.uploadID)
 			require.NoError(t, err)
@@ -359,7 +408,8 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 			require.NoError(t, filepath.Walk(out, func(p string, info os.FileInfo, err error) error {
 				if err == nil && !info.IsDir() {
 					b, rerr := os.ReadFile(p)
-					restored[filepath.Base(p)] = b
+					rel, _ := filepath.Rel(out, p)
+					restored[filepath.ToSlash(rel)] = b // where the restore put it: the source is flat
 					return rerr
 				}
 				return err
@@ -370,6 +420,68 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 				require.NoError(t, err)
 				assert.True(t, bytes.Equal(want, restored[name]), "%s restored wrong or missing", name)
 			}
+		})
+	}
+}
+
+// TestResume_RefusedWhenTheSourceHasNoneOfItsStoredFiles pins #1959 review
+// round 1's refusal. A resume whose source holds none of the files the
+// interrupted run stored, a volume that isn't mounted or another directory,
+// left each of them out of the version and deleted the objects that held
+// them. It is now refused before it stores or deletes anything, naming the
+// root the upload records and the way on, and its resume state is kept.
+func TestResume_RefusedWhenTheSourceHasNoneOfItsStoredFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) *deletedFileCase
+		other bool // the source holds other files than the stored ones
+	}{
+		{name: "chunked, the source empty", setup: chunkedDeletedFile},
+		{name: "chunked, other files", setup: chunkedDeletedFile, other: true},
+		{name: "direct, other files", setup: directDeletedFile, other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.setup(t)
+			f := c.f
+			before := storedDataObjects(f.ctx, t, f.plain, f.bucket, c.prefix, c.uploadID)
+			require.NotEmpty(t, before)
+			require.NoError(t, os.Rename(c.src, c.src+".away"))
+			require.NoError(t, os.Mkdir(c.src, 0o750))
+			if tc.other {
+				writeRandomFiles(t, c.src, "other", 5, 4*1024)
+			}
+
+			p, err := NewPipeline(c.resumeOf(f.client(http.DefaultTransport)))
+			require.NoError(t, err)
+			var r2 *Result
+			stderr := captureStderr(t, func() {
+				r2, err = p.Run(f.ctx, c.src)
+			})
+			require.Error(t, err, "result: %+v", r2)
+			msg := err.Error()
+			assert.Contains(t, msg, "and none of them is there now", "what the source lacks")
+			assert.Contains(t, msg, " from "+filepath.ToSlash(c.src)+",", "the root the upload records")
+			assert.Contains(t, msg, "nothing was stored or deleted, and the resume state is kept")
+			assert.Contains(t, msg, "`cargoship resume clean "+c.uploadID+"`", "the way on, for a source that really is empty")
+			assert.NotContains(t, stderr, "out of the upload")
+
+			assert.Equal(t, before, storedDataObjects(f.ctx, t, f.plain, f.bucket, c.prefix, c.uploadID),
+				"nothing stored or deleted")
+			_, err = manifest.DownloadFromS3(f.ctx, f.plain, f.bucket, c.prefix, c.uploadID)
+			assert.Error(t, err, "no final manifest")
+			_, err = manifest.DownloadPartialManifestFromS3(f.ctx, f.plain, f.bucket, c.prefix, c.uploadID)
+			assert.NoError(t, err, "the partial manifest is kept for the resume once the source is back")
+
+			// With the source back, the resume goes ahead.
+			require.NoError(t, os.RemoveAll(c.src))
+			require.NoError(t, os.Rename(c.src+".away", c.src))
+			p, err = NewPipeline(c.resumeOf(f.client(http.DefaultTransport)))
+			require.NoError(t, err)
+			_ = captureStderr(t, func() {
+				r2, err = p.Run(f.ctx, c.src)
+			})
+			require.NoError(t, err)
+			assert.True(t, r2.Success, "resume errors: %v", r2.Errors)
 		})
 	}
 }

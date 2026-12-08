@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -75,21 +77,32 @@ func (e *uploadEmulator) heldUnder(t *testing.T, prefix, id string) (objects, by
 // and each other one once. The resume now leaves the file and the chunk out,
 // and deletes the chunk, so what each resume records, bytes and objects, is
 // what S3 holds under the upload.
+//
+// #1959 review round 1, M8: with the delete refused, the chunk stays, and
+// each resume records it too.
 func TestResumes_AStoredFileDeletedRecordWhatS3Holds(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		resume func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error)
-	}{
-		{"cargoship resume", func(t *testing.T, _ *uploadEmulator, _, _, id string) (string, error) {
+	type resumeCase struct {
+		name           string
+		resume         func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error)
+		deletesRefused bool
+	}
+	var cases []resumeCase
+	for _, rc := range []resumeCase{
+		{name: "cargoship resume", resume: func(t *testing.T, _ *uploadEmulator, _, _, id string) (string, error) {
 			return runResumeCmd(t, id)
 		}},
-		{"upload --resume", func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
+		{name: "upload --resume", resume: func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
 			return e.upload(t, src, prefix, "--resume", "--project", "delproj")
 		}},
-		{"create upload --resume", func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+		{name: "create upload --resume", resume: func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
 			return runCreateUploadDirs(t, e, src, "--prefix", prefix, "--resume", "--upload-id", id, "--project", "delproj")
 		}},
 	} {
+		refused := rc
+		refused.name, refused.deletesRefused = rc.name+", the delete refused", true
+		cases = append(cases, rc, refused)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			useBudgetStore(t)
@@ -110,6 +123,21 @@ func TestResumes_AStoredFileDeletedRecordWhatS3Holds(t *testing.T) {
 			}
 			require.NotEmpty(t, deleted, "the interrupted upload must have stored a file")
 			require.NoError(t, os.Remove(filepath.Join(src, deleted)))
+			if tc.deletesRefused {
+				// As a policy that denies s3:DeleteObject answers.
+				proxyEndpoint(t, func(w http.ResponseWriter, r *http.Request) bool {
+					if r.Method != http.MethodPost || !r.URL.Query().Has("delete") {
+						return false
+					}
+					w.Header().Set("Content-Type", "application/xml")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>` +
+						`<Message>Access Denied (cargoship-test 1959)</Message></Error>`))
+					return true
+				})
+				cargoconfig.ClearGlobalCache()
+				t.Cleanup(cargoconfig.ClearGlobalCache)
+			}
 
 			out, err := tc.resume(t, e, src, prefix, id)
 			require.NoError(t, err, out)
@@ -118,6 +146,11 @@ func TestResumes_AStoredFileDeletedRecordWhatS3Holds(t *testing.T) {
 			assert.Len(t, m.Files, interruptedFiles-1, "the version lists the files of the source")
 
 			objects, held := e.heldUnder(t, prefix, id)
+			if tc.deletesRefused {
+				assert.Equal(t, int64(len(m.Chunks)+1), objects, "the chunk that held the deleted file stays")
+			} else {
+				assert.Equal(t, int64(len(m.Chunks)), objects, "the chunk that held the deleted file is deleted")
+			}
 			var raw, recorded int64
 			for _, en := range ledgerEntriesOf(t, id) {
 				raw += en.RawBytes

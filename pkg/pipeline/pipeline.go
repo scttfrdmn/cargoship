@@ -413,6 +413,13 @@ func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 		return nil, fmt.Errorf("refusing to resume upload %s: it is an upload of %s, not of %s",
 			p.config.UploadID, p.resumeSource, filepath.ToSlash(rootPath))
 	}
+	// #1959 review round 1 (F2): and spelled as the upload records it.
+	if root := resumeRoot(p.resumeSource, rootPath); root != rootPath {
+		rootPath, p.config.SourcePath = root, root
+	}
+	if err := p.refuseNoStoredFiles(); err != nil {
+		return nil, err
+	}
 
 	// #1436: before the first write, since S3 overwrites without asking.
 	if err := p.checkUploadIDUnused(ctx); err != nil {
@@ -1332,6 +1339,7 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 	if p.resumeIdx != nil {
 		manifestData, dropped = manifestData.WithoutEntries(builder.Unscanned())
 		manifestData = manifestData.WithTombstones(dropped)
+		noteDropped(os.Stderr, manifestData, dropped)
 	}
 	// #1440: a stored chunk this resume uploaded again holds no file the
 	// manifest restores. The builder keeps it, so a partial manifest saved if

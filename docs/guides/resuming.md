@@ -100,6 +100,49 @@ version, though the interrupted run stored it
   upload, so the record errs high, not low. Delete it with
   `aws s3 rm s3://<bucket>/<key>`. Before v0.52.0 the line was on stdout, and
   the budget didn't count the object.
+- Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
+  are not in <source> now, so the resume leaves them out of the upload:`,
+  then the first ten paths, relative to the source, and `and <k> more`. A
+  version that tracks deletes adds `, and records them deleted`.
+
+Since v0.52.0 that holds on every resume
+([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)):
+
+- **The files to store are worked out again.** `cargoship resume` and
+  `create upload --resume` of an upload that builds on another version
+  (`upload --incremental`, or a sync) compare the source with that version
+  when they start, as `upload --resume --incremental` does, instead of taking
+  the files the interrupted run planned to store. A file added, changed or
+  renamed since the interruption is stored; with `--track-deletes`, a file
+  deleted since is recorded deleted. A file the interrupted run planned that
+  is still in the source stays in, so a change only `sync --checksum` found
+  isn't lost. When the plan differs, the resume says so on stderr:
+  `📝 <source> changed since upload <id> was interrupted: …`. If the version
+  it builds on can't be read, the resume exits `1`, names that version, and
+  stores nothing. Before v0.52.0 a file renamed since the interruption was
+  left out under its old name and not stored under its new one, so the
+  version held its content under neither name. A full upload's resume
+  scans the whole tree, as it did.
+- **The source as the upload records it.** A resume given the source by
+  another spelling of the same directory, a case variant on a file system
+  that ignores case or a path through a symbolic link, scans it as the upload
+  recorded it. Before v0.52.0 it found none of the stored files, deleted the
+  objects that held them, and stored them again under paths a restore wrote
+  out in full (`Volumes/Data/src/a.dat` under the restore directory).
+- **A source with none of the stored files is refused.** If the interrupted
+  run stored at least one file and the source holds none of them now, as a
+  volume that isn't mounted or another directory doesn't, the resume exits
+  `1` before it stores or deletes anything, and keeps its resume state. The
+  message names the source the upload records. Check that the volume is
+  mounted and that it is the directory the upload is of, then resume again.
+  If the source really is empty now, the upload has nothing to finish: remove
+  its state with `cargoship resume clean <upload-id>`, delete what it stored
+  with `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>`, and
+  start a fresh upload. `cargoship resume` and `create upload --resume` of an
+  incremental upload refuse the same way when none of the files it was
+  storing is in the source and nothing else changed since the version it
+  builds on. Before v0.52.0 such a resume left every stored file out of the
+  version, deleted the objects that held them, and exited 0.
 
 ## Re-run the same command
 
@@ -361,8 +404,9 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   `--incremental` or `--prev-manifest` disagrees exits `2`: a full upload resumed
   with `--incremental`, an incremental one resumed without it, or one resumed
   with the manifest of another upload. Re-run the command the upload was started
-  with, use `cargoship resume <upload-id>` (which takes the change set from the
-  saved state), or start a new upload with `--force-restart`. Before v0.52.0
+  with, use `cargoship resume <upload-id>` (which takes the version it builds
+  on from the saved state, and works the change set out again against it), or
+  start a new upload with `--force-restart`. Before v0.52.0
   these resumes exited 0. A full upload resumed with `--incremental` was
   recorded with no parent, holding only some of its files.
   - An interrupted `cargoship sync` saves its state the same way, with the
