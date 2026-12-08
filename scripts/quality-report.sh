@@ -11,8 +11,13 @@
 #                         none, as the hook's lint has none)
 #
 # Exit codes: 0 = the score meets QUALITY_THRESHOLD; 1 = it is below it;
-# 2 = no score: a tool the report scores by failed, as it says on stderr.
+# 2 = no score: a step failed, as it says on stderr.
 set -euo pipefail
+
+# scored is set once the score is made, so only the threshold's exit is
+# 1; failed_by_name once fail_report has said why there is none.
+scored=0
+failed_by_name=0
 
 # fail_report MESSAGE [FILE]: ends the report, exit 2, with MESSAGE and the
 # failed tool's own words in FILE (#1947). A tool that couldn't run isn't a
@@ -21,12 +26,34 @@ fail_report() {
     echo -e "${RED:-}quality-report.sh: $1${NC:-}" >&2
     if [ -n "${2:-}" ]; then
         cat "$2" >&2
-        rm -f "$2"
     fi
-    rm -f "${REPORT_FILE:-}"
+    failed_by_name=1
     exit 2
 }
-# Any other command that fails ends the report the same way, by its line.
+
+# on_exit removes the report's temporary files, and the JSON report of a
+# run with no score. #1947 review round 3: a step that failed inside a
+# function (add_metric's write, the score's sum, display_metric's printf)
+# ended the report by set -e with its own status, often 1, which the hook
+# reads as a score below the threshold; the ERR trap below doesn't reach a
+# function without errtrace, and set -E would reach into $(...) too. Any
+# exit before the score but fail_report's is now 2, and says so.
+on_exit() {
+    local rc=$? f
+    for f in "${go_files_list:-}" "${gofmt_errors:-}" "${lint_errors:-}"; do
+        if [ -n "$f" ]; then rm -f "$f"; fi
+    done
+    if [ "$rc" = 0 ] || [ "$scored" = 1 ]; then
+        return
+    fi
+    if [ -n "${REPORT_FILE:-}" ]; then rm -f "$REPORT_FILE"; fi
+    if [ "$failed_by_name" != 1 ]; then
+        echo -e "${RED:-}quality-report.sh: a step failed (exit $rc), so the report has no score${NC:-}" >&2
+    fi
+    exit 2
+}
+trap on_exit EXIT
+# A command of the report's own that fails ends it by its line.
 trap 'fail_report "line $LINENO failed (exit $?), so the report has no score"' ERR
 
 # Colors for output
@@ -111,14 +138,29 @@ display_metric() {
 # 1. Go Format Check (20 points)
 # #1947: a file gofmt can't parse fails the report by name. Under pipefail
 # it ended the report with gofmt's own line and no word from the report.
+# Round 3: the files git tracks (and the working tree still has), not
+# find's: in the main checkout find walked .claude/worktrees, so another
+# checkout's half-edited file failed the hook, and its unformatted files
+# counted. gofmt runs on them directly, so its own exit status is the one
+# reported (xargs gave its own: 1 on BSD, 123 on GNU).
 echo -e "${BLUE}📝 Checking code formatting...${NC}"
+go_files_list=$(mktemp)
+if ! git ls-files -z -- '*.go' ':!:vendor/*' >"$go_files_list"; then
+    fail_report "git ls-files failed, so the report has no format count: run it in a git checkout"
+fi
+go_files=()
+while IFS= read -r -d '' go_file; do
+    if [ -e "$go_file" ]; then go_files+=("$go_file"); fi
+done <"$go_files_list"
 gofmt_errors=$(mktemp)
-gofmt_out=$(find . -name "*.go" -not -path "./vendor/*" -not -path "./pkg/mod/*" -print0 | xargs -0 gofmt -l 2>"$gofmt_errors") &&
-    gofmt_rc=0 || gofmt_rc=$?
+gofmt_out=""
+gofmt_rc=0
+if [ "${#go_files[@]}" -gt 0 ]; then
+    gofmt_out=$(gofmt -l "${go_files[@]}" 2>"$gofmt_errors") || gofmt_rc=$?
+fi
 if [ "$gofmt_rc" != 0 ]; then
     fail_report "gofmt failed (exit $gofmt_rc), so the report has no format count. It can't parse:" "$gofmt_errors"
 fi
-rm -f "$gofmt_errors"
 gofmt_issues=$(grep -c . <<<"$gofmt_out" || true)
 gofmt_score=$(echo "20 - $gofmt_issues" | bc)
 if [ "$gofmt_score" -lt 0 ]; then gofmt_score=0; fi
@@ -135,8 +177,10 @@ if [ "$govet_rc" = 0 ]; then
     govet_score=20
     govet_issues=0
 else
-    # A failed vet is never 0 issues, though it printed no line with one.
-    govet_issues=$(grep -c ":" <<<"$govet_out" || true)
+    # Its issue lines only (round 3): not `go: downloading ...` or a
+    # package header. A failed vet is never 0 issues, though it printed no
+    # line with one.
+    govet_issues=$(grep -cE '^(vet: )?[^[:space:]]+:[0-9]+(:[0-9]+)?: ' <<<"$govet_out" || true)
     if [ "$govet_issues" -lt 1 ]; then govet_issues=1; fi
     govet_score=$(echo "20 - $govet_issues" | bc)
     if [ "$govet_score" -lt 0 ]; then govet_score=0; fi
@@ -158,7 +202,7 @@ display_metric "Go Vet" "$govet_score" 20 "($govet_issues issues)"
 echo -e "${BLUE}🔧 Running golangci-lint...${NC}"
 if [ -n "${QUALITY_LINT_ISSUES:-}" ]; then
     lint_issues=$QUALITY_LINT_ISSUES
-    echo "Using the pre-commit hook's golangci-lint run ($lint_issues issues)"
+    echo "Using the supplied golangci-lint count, QUALITY_LINT_ISSUES=$lint_issues, not linting again"
     lint_score=$(echo "25 - $lint_issues / 2" | bc)
     if [ "$lint_score" -lt 0 ]; then lint_score=0; fi
 elif command -v golangci-lint >/dev/null 2>&1; then
@@ -166,7 +210,8 @@ elif command -v golangci-lint >/dev/null 2>&1; then
     if [ -n "${QUALITY_LINT_TIMEOUT:-}" ]; then lint_args+=("--timeout=$QUALITY_LINT_TIMEOUT"); fi
     lint_args+=(./...)
     lint_errors=$(mktemp)
-    lint_out=$(golangci-lint "${lint_args[@]}" 2>"$lint_errors") && lint_rc=0 || lint_rc=$?
+    lint_rc=0
+    lint_out=$(golangci-lint "${lint_args[@]}" 2>"$lint_errors") || lint_rc=$?
     case "$lint_rc" in
     0)
         lint_issues=0
@@ -183,7 +228,6 @@ elif command -v golangci-lint >/dev/null 2>&1; then
         fail_report "golangci-lint failed (exit $lint_rc), so the report has no lint count:" "$lint_errors"
         ;;
     esac
-    rm -f "$lint_errors"
     lint_score=$(echo "25 - $lint_issues / 2" | bc)
     if [ "$lint_score" -lt 0 ]; then lint_score=0; fi
 else
@@ -281,7 +325,11 @@ fi
 
 # Set exit code based on grade (optional threshold)
 THRESHOLD=${QUALITY_THRESHOLD:-70}
-if (( $(echo "$percentage < $THRESHOLD" | bc -l) )); then
+# Round 3: the comparison is made outside the if, so a bc that fails ends the
+# report (2) rather than reading as a pass; from here an exit is the score's.
+below=$(echo "$percentage < $THRESHOLD" | bc -l)
+scored=1
+if [ "$below" = 1 ]; then
     echo -e "${RED}⚠️  Quality score below threshold ($THRESHOLD%)${NC}"
     exit 1
 fi
