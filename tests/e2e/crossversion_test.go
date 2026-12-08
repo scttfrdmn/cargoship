@@ -36,12 +36,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	kmstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -283,10 +286,16 @@ func TestCrossVersionKnownCorruptArchivesAreNotSilentlyAccepted(t *testing.T) {
 
 // TestCrossVersionFixtureCoverage keeps the fixture corpus honest.
 //
-// The guarantee is only as old as the oldest fixture, so a corpus that quietly
-// stops growing is a guarantee that quietly stops covering recent releases. This
-// asserts the released versions the CHANGELOG knows about are represented, from
-// the first version fixtures exist for onward.
+// The guarantee covers only the sets the tests actually read. This asserts
+// that every committed version has both layouts; that every set directory
+// holds a fixture.json, since a capture that failed before writing one leaves
+// objects nothing reads; and that the committed sets are exactly those the
+// generator's extraFixtureSets table captures.
+//
+// It doesn't check the corpus against CHANGELOG's releases: the corpus holds
+// one release per format or layout change, not every release (see
+// DEFAULT_VERSIONS in scripts/gen-archive-fixtures.sh), and a release's
+// fixtures can only be made once its binary is published.
 func TestCrossVersionFixtureCoverage(t *testing.T) {
 	have := map[string]bool{}
 	for _, v := range committedFixtureVersions(t) {
@@ -303,6 +312,11 @@ func TestCrossVersionFixtureCoverage(t *testing.T) {
 			dir := filepath.Join(archivesDir, v, layout)
 			if _, err := os.Stat(dir); err != nil {
 				t.Errorf("%s: missing the %q layout; both read paths must be covered", v, layout)
+			}
+		}
+		for _, set := range committedFixtureSets(t, v) {
+			if _, err := os.Stat(filepath.Join(archivesDir, v, set, "fixture.json")); err != nil {
+				t.Errorf("%s/%s: no fixture.json, so no test reads its objects (%v); regenerate the set or remove it", v, set, err)
 			}
 		}
 	}
@@ -448,22 +462,39 @@ func restoreObjectTree(t *testing.T, bucket, dir string) {
 // key.
 //
 // An encrypted manifest is bound to the bucket it was written in (#568), so
-// every test replays one there, and a second replay finds the bucket made: the
-// emulator answers BucketAlreadyExists for its one account's bucket.
+// every test replays an encrypted fixture there, and a second replay finds the
+// bucket made: the emulator answers BucketAlreadyExists for its one account's
+// bucket. A plain fixture gets a bucket of its own, so for one that is a
+// collision.
 func replayFixture(t *testing.T, bucket, dir string) {
 	t.Helper()
+	records := fixtureKMSRecords(t, dir)
 	if err := createBucket(substrateURL, bucket); err != nil {
 		var owned *s3types.BucketAlreadyOwnedByYou
 		var exists *s3types.BucketAlreadyExists
-		if !errors.As(err, &owned) && !errors.As(err, &exists) {
+		if records == nil || (!errors.As(err, &owned) && !errors.As(err, &exists)) {
 			t.Fatalf("create bucket: %v", err)
 		}
 	}
 	restoreObjectTree(t, bucket, dir)
+	if records == nil {
+		return
+	}
+	for k, v := range records {
+		if err := substrateState.Put(context.Background(), kmsNamespace, k, []byte(v)); err != nil {
+			t.Fatalf("replay KMS state %s: %v", k, err)
+		}
+	}
+	checkReplayedKMSKey(t, dir, records)
+}
 
+// fixtureKMSRecords returns the KMS records an encrypted fixture keeps in
+// kms-state.json, or nil for a plain fixture.
+func fixtureKMSRecords(t *testing.T, dir string) map[string]string {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dir, kmsStateFile))
 	if os.IsNotExist(err) {
-		return
+		return nil
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -472,17 +503,94 @@ func replayFixture(t *testing.T, bucket, dir string) {
 	if err := json.Unmarshal(data, &records); err != nil {
 		t.Fatalf("parse %s in %s: %v", kmsStateFile, dir, err)
 	}
-	for k, v := range records {
-		if err := substrateState.Put(context.Background(), kmsNamespace, k, []byte(v)); err != nil {
-			t.Fatalf("replay KMS state %s: %v", k, err)
+	if len(records) == 0 {
+		t.Fatalf("%s in %s holds no KMS record", kmsStateFile, dir)
+	}
+	return records
+}
+
+// checkReplayedKMSKey proves, through the KMS API, that the emulator takes the
+// key an encrypted fixture's records replayed: DescribeKey finds it enabled,
+// and a data key it generates decrypts to the same bytes.
+//
+// kms-state.json holds substrate's own record of the key, in substrate's
+// format. A substrate that stores KMS keys another way would take the records
+// without complaint, and the restore would then fail to decrypt the manifest,
+// which reads as a cargoship format regression. This fails first, and says
+// what it is.
+func checkReplayedKMSKey(t *testing.T, dir string, records map[string]string) {
+	t.Helper()
+	// captureKMSKey keeps the records whose state key ends in the key's ID.
+	ids := map[string]bool{}
+	for k := range records {
+		ids[k[strings.LastIndex(k, "/")+1:]] = true
+	}
+	var keyID string
+	for id := range ids {
+		keyID = id
+	}
+	fail := func(step string, err error) {
+		t.Helper()
+		t.Fatalf("the emulator (substrate %s) doesn't take the KMS key %s/%s replays: %s: %v\n"+
+			"%s holds substrate's own record of the key: namespace %q, state keys key:<account>/<region>/<key ID>, "+
+			"and the record's JSON. If substrate changed that format, convert %s to it. This is the test's replay "+
+			"failing, not a cargoship format regression.",
+			substrateVersion(), dir, kmsStateFile, step, err, kmsStateFile, kmsNamespace, kmsStateFile)
+	}
+	if len(ids) != 1 {
+		fail("read the records", fmt.Errorf("they name %d keys, want 1", len(ids)))
+	}
+	ctx := context.Background()
+	client := fixtureKMSClient()
+	desc, err := client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(keyID)})
+	if err != nil {
+		fail("DescribeKey", err)
+	}
+	if desc.KeyMetadata == nil || !desc.KeyMetadata.Enabled {
+		fail("DescribeKey", errors.New("the key isn't enabled"))
+	}
+	dk, err := client.GenerateDataKey(ctx, &kms.GenerateDataKeyInput{
+		KeyId:   aws.String(keyID),
+		KeySpec: kmstypes.DataKeySpecAes256,
+	})
+	if err != nil {
+		fail("GenerateDataKey", err)
+	}
+	pt, err := client.Decrypt(ctx, &kms.DecryptInput{CiphertextBlob: dk.CiphertextBlob})
+	if err != nil {
+		fail("Decrypt", err)
+	}
+	if !bytes.Equal(pt.Plaintext, dk.Plaintext) {
+		fail("Decrypt", errors.New("the data key decrypted to other bytes"))
+	}
+}
+
+// fixtureKMSClient is a KMS client for the emulator.
+func fixtureKMSClient() *kms.Client {
+	return kms.NewFromConfig(aws.Config{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(substrateURL),
+		Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
+	})
+}
+
+// substrateVersion is the emulator module's version in this test binary.
+func substrateVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == "github.com/scttfrdmn/substrate" {
+				return dep.Version
+			}
 		}
 	}
+	return "(unknown version)"
 }
 
 // --- small helpers ----------------------------------------------------------
 
-// committedFixtureSets lists the sets committed for version: its
-// subdirectories that hold a fixture.json, sorted.
+// committedFixtureSets lists the sets committed for version: all its
+// subdirectories, sorted. One without a fixture.json is listed too, so the
+// tests that read it fail on it rather than skip it.
 func committedFixtureSets(t *testing.T, version string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(archivesDir, version))
@@ -491,7 +599,7 @@ func committedFixtureSets(t *testing.T, version string) []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if _, err := os.Stat(filepath.Join(archivesDir, version, e.Name(), "fixture.json")); e.IsDir() && err == nil {
+		if e.IsDir() {
 			out = append(out, e.Name())
 		}
 	}

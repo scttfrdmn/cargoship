@@ -48,7 +48,9 @@ func TestCrossVersionDeepVerify(t *testing.T) {
 				algDir = filepath.Join(archivesDir, version, "chunked")
 				algFM = loadFixtureManifest(t, algDir)
 			}
-			if fixtureChecksumAlgorithm(t, algDir, algFM) != "sha256" {
+			if alg := fixtureChecksumAlgorithm(t, algDir, algFM); alg != "sha256" {
+				t.Logf("skipping %s/%s: its manifest records checksum algorithm %q, not sha256, so verify --deep can't pass it",
+					version, set, alg)
 				continue
 			}
 			ran++

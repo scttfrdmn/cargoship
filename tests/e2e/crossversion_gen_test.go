@@ -15,17 +15,21 @@
 // nothing. Every request the binary sends the emulator goes through
 // emulatorFront, which logs it, and every request bound anywhere else meets
 // proxyTrap, which records it and fails it. A generation run fails on the
-// first recorded proxy connection, and -v prints the emulator's log of each
-// command.
+// first recorded proxy connection or on a request not signed with the dummy
+// key, and -v prints the emulator's log of each command. Before any of that,
+// the binary must match the release's published checksums.txt.
 package e2e
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -100,9 +104,18 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 		t.Fatal("refusing to run released binaries with a real-AWS opt-in set; unset it")
 	}
 
+	// Every binary is checked before any runs.
+	versions := strings.Fields(versionList)
+	for _, version := range versions {
+		if err := verifyReleaseBinary(filepath.Join(binDir, version), version); err != nil {
+			t.Fatalf("%s: refusing to run the binary: %v", version, err)
+		}
+	}
+
 	front := startEmulatorFront(t, substrateURL)
 	trap := startProxyTrap(t)
-	trap.selfTest(t)
+	trap.selfTest(t, front.url)
+	frontBefore := front.count()
 	// The last check, after every set: an attempt recorded late still fails
 	// the run.
 	t.Cleanup(func() {
@@ -111,11 +124,8 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 		}
 	})
 
-	for _, version := range strings.Fields(versionList) {
+	for _, version := range versions {
 		bin := filepath.Join(binDir, version, "cargoship")
-		if _, err := os.Stat(bin); err != nil {
-			t.Fatalf("%s: binary not staged at %s: %v", version, bin, err)
-		}
 		t.Run(version+"/version", func(t *testing.T) {
 			r := newReleaseRun(t, version, bin, front, trap)
 			// A silent asset mismatch would label fixtures with the wrong
@@ -131,8 +141,97 @@ func TestGenerateArchiveFixtures(t *testing.T) {
 			})
 		}
 	}
-	t.Logf("released binaries sent %d request(s), all to the emulator, and made %d proxy connection(s)",
-		front.count(), trap.count())
+	t.Logf("released binaries sent %d request(s), all to the emulator and signed with the dummy key, and made %d proxy connection(s)",
+		front.count()-frontBefore, trap.count())
+}
+
+// verifyReleaseBinary checks the binary staged in dir against the release's
+// published checksums: dir holds the release asset for version
+// (cargoship_<version>_<os>_<arch>.tar.gz), the release's checksums.txt, and
+// the cargoship extracted from the asset. checksums.txt must name the asset
+// exactly once with its SHA-256, and the binary must be the asset's cargoship,
+// byte for byte. scripts/gen-archive-fixtures.sh checks the asset before it
+// extracts it; this checks again, and the binary too, because the generator
+// can be run on a directory staged any other way.
+func verifyReleaseBinary(dir, version string) error {
+	assets, err := filepath.Glob(filepath.Join(dir, "cargoship_"+strings.TrimPrefix(version, "v")+"_*.tar.gz"))
+	if err != nil {
+		return err
+	}
+	if len(assets) != 1 {
+		return fmt.Errorf("want one release asset in %s, found %d %v", dir, len(assets), assets)
+	}
+	asset := assets[0]
+	sums, err := os.ReadFile(filepath.Join(dir, "checksums.txt"))
+	if err != nil {
+		return fmt.Errorf("read the release's checksums: %w", err)
+	}
+	var want []string
+	for _, line := range strings.Split(string(sums), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(f[1], "*") == filepath.Base(asset) {
+			want = append(want, strings.ToLower(f[0]))
+		}
+	}
+	if len(want) != 1 {
+		return fmt.Errorf("checksums.txt has %d entries for %s, want 1", len(want), filepath.Base(asset))
+	}
+	raw, err := os.ReadFile(asset)
+	if err != nil {
+		return err
+	}
+	if got := sha256Hex(raw); got != want[0] {
+		return fmt.Errorf("%s has SHA-256 %s; checksums.txt says %s", filepath.Base(asset), got, want[0])
+	}
+
+	member, err := tarMember(raw, "cargoship")
+	if err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(asset), err)
+	}
+	bin, err := os.ReadFile(filepath.Join(dir, "cargoship"))
+	if err != nil {
+		return err
+	}
+	if sha256Hex(bin) != sha256Hex(member) {
+		return fmt.Errorf("%s/cargoship isn't the cargoship in %s", dir, filepath.Base(asset))
+	}
+	return nil
+}
+
+// tarMember returns the content of the one regular file named name in the
+// gzipped tar archive raw.
+func tarMember(raw []byte, name string) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	tr := tar.NewReader(zr)
+	var found []byte
+	n := 0
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		if hdr.Typeflag != tar.TypeReg || path.Clean(hdr.Name) != name {
+			continue
+		}
+		n++
+		if found, err = io.ReadAll(tr); err != nil {
+			return nil, err
+		}
+	}
+	if n != 1 {
+		return nil, fmt.Errorf("holds %d files named %s, want 1", n, name)
+	}
+	return found, nil
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // generateFixture has one released binary write one fixture set and copies
@@ -342,7 +441,25 @@ func (r *releaseRun) run(t *testing.T, args ...string) (stdout, stderr string, e
 		t.Fatalf("%s %s connected through the proxy, so a request left for somewhere other than the emulator: %v\n%s%s",
 			r.version, strings.Join(args, " "), attempts, outBuf.String(), errBuf.String())
 	}
+	if err := signedWithDummyKey(reqs); err != nil {
+		t.Fatalf("%s %s: %v", r.version, strings.Join(args, " "), err)
+	}
 	return outBuf.String(), errBuf.String(), err
+}
+
+// dummyAccessKey is the only access key a released binary is given.
+const dummyAccessKey = "test"
+
+// signedWithDummyKey fails on a request that isn't signed with the dummy
+// access key: one unsigned, or signed with a key the binary found somewhere
+// other than its environment.
+func signedWithDummyKey(reqs []frontRequest) error {
+	for _, q := range reqs {
+		if q.AccessKey != dummyAccessKey {
+			return fmt.Errorf("sent the emulator %s signed with access key %q, not the dummy %q", q, q.AccessKey, dummyAccessKey)
+		}
+	}
+	return nil
 }
 
 // mustRun is run, failing the test on a non-zero exit. It returns stdout and
@@ -638,12 +755,7 @@ const kmsNamespace = "kms"
 // ARN.
 func createFixtureKMSKey(t *testing.T, description string) string {
 	t.Helper()
-	client := kms.NewFromConfig(aws.Config{
-		Region:       "us-east-1",
-		BaseEndpoint: aws.String(substrateURL),
-		Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
-	})
-	out, err := client.CreateKey(context.Background(), &kms.CreateKeyInput{
+	out, err := fixtureKMSClient().CreateKey(context.Background(), &kms.CreateKeyInput{
 		Description: aws.String("cargoship cross-version fixture " + description),
 	})
 	if err != nil {
@@ -694,10 +806,11 @@ type emulatorFront struct {
 	reqs []frontRequest
 }
 
-// frontRequest is one logged request: the service and Region it was signed
-// for, and the operation.
+// frontRequest is one logged request: the access key it was signed with, the
+// service and Region it was signed for, and the operation. An unsigned
+// request has no access key.
 type frontRequest struct {
-	Service, Region, Op, Method, Path string
+	AccessKey, Service, Region, Op, Method, Path string
 }
 
 func (q frontRequest) String() string {
@@ -726,11 +839,13 @@ func startEmulatorFront(t *testing.T, target string) *emulatorFront {
 
 func (f *emulatorFront) record(req *http.Request) {
 	q := frontRequest{Method: req.Method, Path: req.URL.Path, Service: "unsigned"}
-	if _, scope, ok := strings.Cut(req.Header.Get("Authorization"), "Credential="); ok {
-		scope, _, _ = strings.Cut(scope, ",")
-		if parts := strings.Split(scope, "/"); len(parts) == 5 {
-			q.Region, q.Service = parts[2], parts[3]
-		}
+	// A header signature, or a presigned URL's.
+	scope := req.URL.Query().Get("X-Amz-Credential")
+	if _, cred, ok := strings.Cut(req.Header.Get("Authorization"), "Credential="); ok {
+		scope, _, _ = strings.Cut(cred, ",")
+	}
+	if parts := strings.Split(scope, "/"); len(parts) == 5 {
+		q.AccessKey, q.Region, q.Service = parts[0], parts[2], parts[3]
 	}
 	switch target := req.Header.Get("X-Amz-Target"); {
 	case target != "":
@@ -883,35 +998,185 @@ func (p *proxyTrap) since(n int) []string {
 
 func (p *proxyTrap) all() []string { return p.since(0) }
 
-// selfTest shows the trap catches a request bound off the loopback, so its
-// zero count means none was made: it sends one through the trap to a name
-// that can't resolve, and expects the request to fail and be recorded. It
-// then clears the record.
-func (p *proxyTrap) selfTest(t *testing.T) {
+// selfTest shows a released binary's environment sends anything bound off
+// the loopback to the trap, so the trap's zero count means nothing was. It
+// re-runs this test binary as TestFixtureProxyHelper with isolatedEnv's
+// environment, and the helper sends a request to a name that can't resolve
+// through Go's default transport, which reads the proxy variables as a
+// released binary's does. The trap must record that CONNECT and fail it. A
+// misspelt proxy variable, or a NO_PROXY that covers the name, would let the
+// request go direct and fail this. It then clears the record.
+func (p *proxyTrap) selfTest(t *testing.T, endpoint string) {
 	t.Helper()
-	proxy, err := url.Parse(p.url)
+	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{
-		Transport: &http.Transport{Proxy: http.ProxyURL(proxy)},
-		Timeout:   10 * time.Second,
-	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://egress-check.invalid/", nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, self, "-test.run=^TestFixtureProxyHelper$", "-test.count=1", "-test.v")
+	cmd.Env = append(isolatedEnv(t, endpoint, p.url), proxyHelperEnv+"=1")
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the proxy self-test's helper failed: %v\n%s", err, out)
 	}
-	resp, err := client.Do(req)
-	if err == nil {
-		_ = resp.Body.Close()
-		t.Fatal("a request through the proxy trap succeeded")
+	if !bytes.Contains(out, []byte("--- PASS: TestFixtureProxyHelper")) {
+		t.Fatalf("the proxy self-test's helper didn't run:\n%s", out)
 	}
 	got := p.all()
 	if len(got) != 1 || !strings.Contains(got[0], "CONNECT egress-check.invalid:443") {
-		t.Fatalf("the proxy trap recorded %v for one CONNECT to egress-check.invalid:443", got)
+		t.Fatalf("in a released binary's environment, a request to egress-check.invalid reached the proxy trap as %v; want one CONNECT", got)
 	}
 	p.mu.Lock()
 	p.attempts = nil
 	p.mu.Unlock()
-	t.Logf("proxy trap at %s: a request through it fails and is recorded (%s)", p.url, got[0])
+	t.Logf("proxy trap at %s: in a released binary's environment, a request bound off the loopback goes to it and fails (%s)", p.url, got[0])
+}
+
+// proxyHelperEnv marks a run of this test binary as the proxy self-test's
+// helper. TestMain then starts no emulator and builds nothing.
+const proxyHelperEnv = "CARGOSHIP_FIXTURE_PROXY_HELPER"
+
+// TestFixtureProxyHelper is selfTest's helper, not a test of its own: it skips
+// unless selfTest runs it. It sends a request to a name that can't resolve
+// through http.DefaultClient, which honours HTTPS_PROXY and NO_PROXY, and
+// requires it to fail.
+func TestFixtureProxyHelper(t *testing.T) {
+	if os.Getenv(proxyHelperEnv) == "" {
+		t.Skip("the proxy self-test's helper; selfTest runs it")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://egress-check.invalid/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("a request to egress-check.invalid succeeded")
+	}
+	t.Logf("a request to egress-check.invalid failed, as it must: %v", err)
+}
+
+// TestFixtureIsolationSelfTest runs the generator's isolation checks without a
+// released binary, so CI keeps them working: the proxy trap's self-test in a
+// released binary's environment, and the front's record of who signed a
+// request.
+func TestFixtureIsolationSelfTest(t *testing.T) {
+	front := startEmulatorFront(t, substrateURL)
+	trap := startProxyTrap(t)
+	trap.selfTest(t, front.url)
+	if n := trap.count(); n != 0 {
+		t.Fatalf("the self-test left %d attempt(s) recorded", n)
+	}
+
+	// Two signed requests through the front: one with the dummy key, which
+	// passes, and one with another key, which must not.
+	for _, key := range []string{dummyAccessKey, "AKIAOTHERKEY"} {
+		before := front.count()
+		client := s3.NewFromConfig(aws.Config{
+			Region:       "us-east-1",
+			BaseEndpoint: aws.String(front.url),
+			Credentials:  credentials.NewStaticCredentialsProvider(key, "secret", ""),
+		}, func(o *s3.Options) { o.UsePathStyle = true })
+		_, _ = client.HeadBucket(context.Background(), &s3.HeadBucketInput{Bucket: aws.String("isolation-self-test")})
+		reqs := front.since(before)
+		if len(reqs) != 1 || reqs[0].AccessKey != key || reqs[0].Service != "s3" || reqs[0].Region != "us-east-1" ||
+			reqs[0].Op != "HeadBucket" {
+			t.Fatalf("the front recorded %+v for one HeadBucket signed with %q", reqs, key)
+		}
+		err := signedWithDummyKey(reqs)
+		if (key == dummyAccessKey) != (err == nil) {
+			t.Errorf("signedWithDummyKey(a request signed with %q) = %v", key, err)
+		}
+	}
+	if err := signedWithDummyKey([]frontRequest{{Service: "unsigned", Method: http.MethodGet, Path: "/"}}); err == nil {
+		t.Error("signedWithDummyKey passed an unsigned request")
+	}
+}
+
+// TestVerifyReleaseBinary pins the checks the generator makes before it runs a
+// downloaded binary, on a staged release it builds itself.
+func TestVerifyReleaseBinary(t *testing.T) {
+	const version = "v0.99.0"
+	const asset = "cargoship_0.99.0_darwin_arm64.tar.gz"
+	bin := []byte("the released binary")
+	tarball := func(t *testing.T, members map[string][]byte) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(zw)
+		names := make([]string, 0, len(members))
+		for name := range members {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(members[name])), Typeflag: tar.TypeReg}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tw.Write(members[name]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	good := tarball(t, map[string][]byte{"cargoship": bin, "LICENSE": []byte("license")})
+	entry := func(b []byte, name string) string { return sha256Hex(b) + "  " + name + "\n" }
+
+	tests := []struct {
+		name    string
+		asset   []byte // nil: no asset staged
+		sums    string
+		binary  []byte
+		wantErr string // empty: verifies
+	}{
+		{name: "matches", asset: good, sums: entry([]byte("other"), "checksums.sbom") + entry(good, asset), binary: bin},
+		{name: "binary-mode marker", asset: good, sums: sha256Hex(good) + " *" + asset + "\n", binary: bin},
+		{name: "no asset", sums: entry(good, asset), binary: bin, wantErr: "want one release asset"},
+		{name: "no entry", asset: good, sums: entry(good, "cargoship_0.99.0_linux_arm64.tar.gz"), binary: bin,
+			wantErr: "0 entries"},
+		{name: "two entries", asset: good, sums: entry(good, asset) + entry(good, asset), binary: bin, wantErr: "2 entries"},
+		{name: "asset differs", asset: tarball(t, map[string][]byte{"cargoship": []byte("swapped")}), sums: entry(good, asset),
+			binary: bin, wantErr: "checksums.txt says"},
+		{name: "binary isn't the asset's", asset: good, sums: entry(good, asset), binary: []byte("swapped"),
+			wantErr: "isn't the cargoship in"},
+		{name: "asset holds no cargoship", asset: tarball(t, map[string][]byte{"LICENSE": []byte("x")}),
+			binary: bin, wantErr: "holds 0 files named cargoship"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			sums := tt.sums
+			if tt.asset != nil {
+				if err := os.WriteFile(filepath.Join(dir, asset), tt.asset, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if sums == "" {
+					sums = entry(tt.asset, asset)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "checksums.txt"), []byte(sums), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "cargoship"), tt.binary, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err := verifyReleaseBinary(dir, version)
+			switch {
+			case tt.wantErr == "" && err != nil:
+				t.Fatalf("verifyReleaseBinary = %v, want nil", err)
+			case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+				t.Fatalf("verifyReleaseBinary = %v, want an error containing %q", err, tt.wantErr)
+			}
+		})
+	}
 }

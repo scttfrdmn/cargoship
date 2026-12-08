@@ -18,7 +18,8 @@
 # serve it back from the emulator exactly as it was written.
 #
 # A released binary is an AWS client, so this script never runs one: it only
-# downloads them. The Go generator runs each one against the in-process
+# downloads them, with the release's checksums.txt, and refuses any asset that
+# file doesn't vouch for. The Go generator runs each one against the in-process
 # emulator with an environment built from nothing (temporary HOME and XDG
 # directories, empty AWS config and credentials files, dummy credentials, the
 # emulator as the only endpoint, and a proxy that fails and records anything
@@ -67,6 +68,14 @@ case "$(uname -m)" in
   *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
 esac
 
+if command -v sha256sum >/dev/null; then
+  sha256check() { sha256sum -c -; }
+elif command -v shasum >/dev/null; then
+  sha256check() { shasum -a 256 -c -; }
+else
+  echo "sha256sum or shasum required" >&2; exit 1
+fi
+
 bindir="$(mktemp -d)"
 trap 'rm -rf "$bindir"' EXIT
 
@@ -75,9 +84,22 @@ for v in "${VERSIONS[@]}"; do
   bare="${v#v}"
   asset="cargoship_${bare}_${os}_${arch}.tar.gz"
   echo "  $v → $asset"
-  gh release download "$v" -p "$asset" -D "$bindir" --clobber
   mkdir -p "$bindir/$v"
-  tar xzf "$bindir/$asset" -C "$bindir/$v"
+  gh release download "$v" -p "$asset" -p checksums.txt -D "$bindir/$v" --clobber
+  # Refuse an asset the release's published checksums.txt doesn't vouch for:
+  # it must name the asset exactly once, with a SHA-256 the asset matches.
+  # The generator checks again, and checks the extracted binary is the
+  # asset's, before it runs anything.
+  entry="$(awk -v a="$asset" '$2 == a || $2 == "*" a' "$bindir/$v/checksums.txt")"
+  if [ "$(printf '%s' "$entry" | grep -c .)" -ne 1 ]; then
+    echo "::error::$v: checksums.txt doesn't name $asset exactly once" >&2
+    exit 1
+  fi
+  if ! (cd "$bindir/$v" && printf '%s\n' "$entry" | sha256check); then
+    echo "::error::$v: $asset doesn't match the release's checksums.txt" >&2
+    exit 1
+  fi
+  tar xzf "$bindir/$v/$asset" -C "$bindir/$v"
   # The generator checks the binary reports the version asked for, in the
   # isolated environment: running it here would give it this shell's.
 done
