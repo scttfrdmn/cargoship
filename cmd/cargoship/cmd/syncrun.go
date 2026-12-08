@@ -129,6 +129,15 @@ type syncRunResult struct {
 	// keeps that until the dataset's next full version (#1798 review round
 	// 1). Empty otherwise.
 	ModeNote string
+	// SnapshotNote says that the snapshot of the version a cycle builds on
+	// couldn't be saved, when the cycle left nothing to resume (#1906). That
+	// matters only to a resume, so the heartbeat doesn't carry it, and the
+	// agent logs it: at info for a cycle that completed, and at warn for one
+	// that failed and left no state to resume from either (#1965 review N2).
+	// A state directory that stays broken was otherwise seen nowhere. It is
+	// set on a failed cycle's result too, which is then not nil. Empty
+	// otherwise.
+	SnapshotNote string
 	// ModeWarning says that the cycle's version mixes its dataset's transfer
 	// modes: --encrypt-manifest packed an incremental of a dataset whose
 	// versions are direct objects into chunks, and from then on `dataset
@@ -583,49 +592,53 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	// found it. #1848: a snapshot that couldn't be saved matters only to that
 	// resume, so it is named with the failure of a cycle that left a state to
 	// resume from, which the heartbeat's last_error carries. A cycle that
-	// completed leaves none, and said so in its warning all the same. One that
+	// completed leaves none, so the agent only logs it (#1906). One that
 	// couldn't be removed is named either way.
 	var snapNote strings.Builder
 	dropSnapshot := saveParentSnapshot(&snapNote, pc.UploadID, parent, resume.CycleGhostship)
 	saveNote := noteText(snapNote.String())
 	snapNote.Reset()
-	result, err := pipe.Run(ctx, p.sourcePath)
-	resumable := resume.StateExists(pc.UploadID)
+	result, runErr := pipe.Run(ctx, p.sourcePath)
+	// #1965 review I1: a cycle that completed left nothing to resume, even
+	// when it could neither delete its state nor mark it completed (#1438),
+	// as when Windows AV holds the file, or it is immutable.
+	resumable := (runErr != nil || !result.Success) && resumableState(pc.UploadID)
 	dropSnapshot()
 	snapshotNote := noteText(snapNote.String())
 	if resumable {
 		snapshotNote = joinWarnings(saveNote, snapshotNote)
 	}
-	if err != nil {
-		return nil, withNote(fmt.Errorf("sync run: %w", err), snapshotNote)
-	}
-	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
-		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote,
-		ModeWarning: modeWarning, CostNote: builtOnNote}
-	if !result.Success {
+	var res *syncRunResult
+	if runErr == nil {
+		res = &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
+			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote,
+			ModeWarning: modeWarning, CostNote: builtOnNote}
 		// #1854: a failed cycle records no version, so it mixes nothing,
 		// unless its manifest may be stored (#1622). The next cycle may then
 		// build on that chunked version and say nothing, so the warning
 		// stands, and the agent logs it with the failure.
-		if unconfirmedManifest(result) == nil {
+		if !result.Success && unconfirmedManifest(result) == nil {
 			res.ModeWarning = ""
 		}
-		// Do NOT cache a partial upload. Its manifest would list files as stored that
-		// never landed, and the next delta would skip them forever — the one failure mode
-		// of this feature that loses data rather than wasting bandwidth.
-		if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
-			return res, withNote(refused, snapshotNote) // #1506
+	}
+	// #1906: every failure returns here, so none drops the note.
+	if err := cycleFailure(ctx, p, result, runErr); err != nil {
+		if !resumable && saveNote != "" {
+			// #1965 review N2: nothing resumes this cycle either, and the
+			// note went nowhere, so a state directory that stays broken,
+			// which makes every interrupted cycle upload again what it
+			// stored, showed nowhere. The agent logs it at warn.
+			if res == nil {
+				res = &syncRunResult{}
+			}
+			res.SnapshotNote = unsavedSnapshot(saveNote) + "; the cycle failed, and left no local resume state either"
 		}
-		// #1622: with the first error's text, since the pipeline doesn't print
-		// an unconfirmed manifest's; the agent logs it and puts it in the
-		// heartbeat. The next cycle is the rerun.
-		if len(result.Errors) > 0 {
-			return res, withNote(fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0]),
-				snapshotNote)
-		}
-		return res, withNote(fmt.Errorf("sync completed with %d error(s)", len(result.Errors)), snapshotNote)
+		return res, withNote(err, snapshotNote)
 	}
 	res.ParentWarning = joinWarnings(res.ParentWarning, snapshotNote)
+	if !resumable && saveNote != "" {
+		res.SnapshotNote = unsavedSnapshot(saveNote) + "; the cycle completed, so it left nothing to resume"
+	}
 
 	// #991: record what this cycle stored against the writer, so its quota
 	// fills. The gate above used to be the only budget call, so a per-writer
@@ -1324,10 +1337,25 @@ func readFiles(cached *manifest.Manifest, prefix string) map[string]int {
 
 // joinWarnings is a and b, for one heartbeat warning, with "; " between
 // them when both are set.
+func joinWarnings(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + "; " + b
+}
+
 // noteText is a warning line as a heartbeat carries it: without its
 // "⚠️  " and its newline.
 func noteText(line string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "⚠️  "))
+}
+
+// unsavedSnapshot is note, saveParentSnapshot's of a snapshot it couldn't
+// save, without what a resume of the cycle doesn't see, for a cycle that
+// left nothing to resume (#1906).
+func unsavedSnapshot(note string) string {
+	unsaved, _, _ := strings.Cut(note, ", so a resume of ")
+	return unsaved
 }
 
 // withNote is err followed by note, or err for none (#1848). errors.Is and
@@ -1339,11 +1367,38 @@ func withNote(err error, note string) error {
 	return fmt.Errorf("%w; %s", err, note)
 }
 
-func joinWarnings(a, b string) string {
-	if a == "" || b == "" {
-		return a + b
+// cycleFailure is the failure of a cycle whose pipeline returned result and
+// runErr, or nil when it succeeded. runOneSync returns each with the note of
+// a snapshot the cycle couldn't save (#1906): a return of its own dropped it.
+func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result, runErr error) error {
+	switch {
+	case runErr != nil:
+		return fmt.Errorf("sync run: %w", runErr)
+	case result.Success:
+		return nil
 	}
-	return a + "; " + b
+	// Do NOT cache a partial upload. Its manifest would list files as stored that
+	// never landed, and the next delta would skip them forever — the one failure mode
+	// of this feature that loses data rather than wasting bandwidth.
+	if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
+		return refused // #1506
+	}
+	// #1622: with the first error's text, since the pipeline doesn't print
+	// an unconfirmed manifest's; the agent logs it and puts it in the
+	// heartbeat. The next cycle is the rerun.
+	if len(result.Errors) > 0 {
+		return fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0])
+	}
+	return fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
+}
+
+// resumableState reports whether uploadID has a local resume state that a
+// resume takes up: one that can be read and isn't marked completed (#1906).
+// A completed cycle whose state couldn't be deleted is marked completed
+// instead (#1438), and nothing resumes it.
+func resumableState(uploadID string) bool {
+	st, err := resume.LoadState(uploadID)
+	return err == nil && st != nil && !st.IsComplete()
 }
 
 // missingObjects returns the keys, sorted, that stored doesn't hold.

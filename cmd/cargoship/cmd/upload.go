@@ -2560,12 +2560,16 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 			version = fmt.Sprintf("the version this cycle builds on (upload %s)", p.uploadID)
 			run = fmt.Sprintf("this cycle (upload %s)", uploadID)
 		}
+		// #1906: a resume without it still sees the version deleted, and
+		// its data objects gone (#1746); a rewrite before it goes unseen.
 		_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume of %s doesn't see "+
-			"a change to it made before the resume\n", version, err, run)
+			"a rewrite of it made before the resume, by `dataset prune` or `balance --execute`\n", version, err, run)
 		return func() {}
 	}
 	return func() {
-		if resume.StateExists(uploadID) {
+		// #1965 review N3: only a state a resume takes up keeps it, not one
+		// marked completed (#1438), nor one that can't be read.
+		if resumableState(uploadID) {
 			return
 		}
 		if err := resume.DeleteParentSnapshot(uploadID); err != nil {
