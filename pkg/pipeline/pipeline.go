@@ -405,8 +405,26 @@ func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
 	st.Settings.Tags = maps.Clone(config.Tags)
 }
 
+// closeTransporter ends the background goroutines of the run's transporter,
+// if NewPipelineTransporter made it (#1991): its staging and adaptive
+// transporters start them as they are built. The transporter still uploads
+// after it, so a caller can run another pipeline with it. A transporter made
+// any other way is the caller's to close, so it is left alone. Close's error
+// is dropped: it can only say a background goroutine didn't stop cleanly,
+// which doesn't touch the upload, and the context Close cancels ends them
+// anyway.
+func (p *Pipeline) closeTransporter() {
+	if a, ok := p.config.Transporter.(*transporterAdapter); ok {
+		_ = a.Close()
+	}
+}
+
 // Run executes the pipeline
 func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
+	// #1991: a staging or adaptive transporter's background goroutines end
+	// with the run, however it returns.
+	defer p.closeTransporter()
+
 	// #1435: a resume scans the source its upload records, whatever SourcePath
 	// NewPipeline was given.
 	if p.resumeSource != "" && !sameSourcePath(p.resumeSource, rootPath) {
