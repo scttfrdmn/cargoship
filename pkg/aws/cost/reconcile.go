@@ -744,13 +744,13 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		}
 		return nil
 	case absent && len(elsewhere) > 0:
-		why := fmt.Sprintf("none of its upload is under %q", key)
+		where := fmt.Sprintf("its upload is stored under %s, not under %q, where it is recorded", strings.Join(quoted(elsewhere), ", "), key)
 		if ls.BucketMissing {
-			why = fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
+			where += fmt.Sprintf(", whose bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
 		}
 		for _, i := range scoped {
-			p.skip(&p.out.Entries[i], key, ReconcileMoved, why+", but its upload is stored under "+strings.Join(quoted(elsewhere), ", ")+
-				", which this run lists: it may have been moved there, so it stays open, and the data there isn't adopted beside it")
+			p.skip(&p.out.Entries[i], key, ReconcileMoved, where+": it may have been moved there, so it stays open, counted at its recorded rate, "+
+				"and nothing needs to be done for its cost; the data there isn't adopted beside it, and it is closed once no location listed holds its upload")
 		}
 		for _, k := range elsewhere {
 			p.tracked[[2]string{k, g.upload}] = true

@@ -68,8 +68,10 @@ It leaves an entry as it is, and says why, when it can't tell:
   moved          none of the upload is where its entry is recorded, or its
                  bucket is gone, but another location listed holds it, which
                  none of its open entries is recorded under: it may have been
-                 moved there, so its entries stay open, and the data there
-                 isn't adopted beside them.
+                 moved there, so its entries stay open, counted at their
+                 recorded rates (nothing needs to be done for cost), and the
+                 data there isn't adopted beside them. They close once no
+                 location listed holds it.
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked

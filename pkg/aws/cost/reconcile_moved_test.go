@@ -19,6 +19,12 @@ import (
 // another upload's entry.
 const movedTo = "s3://m/x"
 
+// movedReasonEnd is how a moved entry's reason ends: what the user needs to
+// know is that its entries stay open at their recorded rates, so nothing
+// needs doing for cost, and when they close (#1969 review, round 2).
+const movedReasonEnd = "it may have been moved there, so it stays open, counted at its recorded rate, and nothing needs to be done " +
+	"for its cost; the data there isn't adopted beside it, and it is closed once no location listed holds its upload"
+
 // movedListings is testLocation, listing nothing of "up-a", and movedTo,
 // listing it, 1 GiB in STANDARD and in GLACIER, beside upload "up-c".
 func movedListings() []ReconcileListing {
@@ -85,8 +91,7 @@ func TestPlanReconcile_AnUploadMovedElsewhereIsntClosed(t *testing.T) {
 			}
 			assert.Equal(t, ReconcileMoved, skips["a"].Code)
 			assert.Equal(t, testLocation, skips["a"].Location)
-			assert.Equal(t, `none of its upload is under "`+testLocation+`", but its upload is stored under "`+movedTo+
-				`", which this run lists: it may have been moved there, so it stays open, and the data there isn't adopted beside it`, skips["a"].Reason)
+			assert.Equal(t, `its upload is stored under "`+movedTo+`", not under "`+testLocation+`", where it is recorded: `+movedReasonEnd, skips["a"].Reason)
 		})
 	}
 }
@@ -119,8 +124,8 @@ func TestPlanReconcile_ALocatedEntryOfAnUploadMovedElsewhere(t *testing.T) {
 		_, rep := planOf(t, ReconcileRequest{Listings: listings, BucketsGone: []string{"b"}}, e[0], e[1])
 		assert.Empty(t, rep.Changes)
 		require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep))
-		assert.Equal(t, `bucket "b" is gone, as S3 answered and you confirmed (--bucket-gone), but its upload is stored under "`+movedTo+
-			`", which this run lists: it may have been moved there, so it stays open, and the data there isn't adopted beside it`, rep.Skipped[0].Reason)
+		assert.Equal(t, `its upload is stored under "`+movedTo+`", not under "`+testLocation+
+			`", where it is recorded, whose bucket "b" is gone, as S3 answered and you confirmed (--bucket-gone): `+movedReasonEnd, rep.Skipped[0].Reason)
 	})
 	t.Run("stored in two other places", func(t *testing.T) {
 		const also = "s3://a/x"
@@ -128,7 +133,7 @@ func TestPlanReconcile_ALocatedEntryOfAnUploadMovedElsewhere(t *testing.T) {
 		listings = append(listings, listingAt(also, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", gib, 1))}))
 		_, rep := planOf(t, ReconcileRequest{Listings: listings}, entries()...)
 		require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep))
-		assert.Contains(t, rep.Skipped[0].Reason, `stored under "`+also+`", "`+movedTo+`", which`, "sorted")
+		assert.Contains(t, rep.Skipped[0].Reason, `stored under "`+also+`", "`+movedTo+`", not under`, "sorted")
 	})
 	t.Run("a copy with its own entry", func(t *testing.T) {
 		copied := locatedEntry("d", "p", config.StorageClassStandard, gib, gib, 1)

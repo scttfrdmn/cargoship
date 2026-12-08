@@ -878,9 +878,12 @@ with its code and the reason:
   bucket is gone, but another location this run lists holds the upload, and
   none of the upload's open entries is recorded there. It may have been moved
   there outside CargoShip, so its entries stay open, and the data there isn't
-  adopted beside them, which would count it twice. They are reported, naming
-  where it is, on each run that lists it there, and closed once no location
-  listed holds it.
+  adopted beside them, which would count it twice. They are counted at their
+  recorded rates, so nothing needs to be done for cost: only their recorded
+  location is stale. They are reported, naming where the upload is, on each
+  run that lists it there, and closed once no location listed holds it.
+  Moving them to where the upload is listed is
+  [#1979](https://github.com/scttfrdmn/cargoship/issues/1979).
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
   upload can't be matched to one entry, or its location can't be listed. An
   upload whose entries are in more than one project is still closed, `gone`
