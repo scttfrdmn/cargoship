@@ -158,18 +158,19 @@ It leaves an entry as it is, and says why, when it can't tell:
                  what it copies, so the listing can't date the move. Nothing
                  is booked: its entries stay open at their recorded rate,
                  and the data there isn't adopted, until a run with --adopt
-                 can bound it. Where the latest listing of where it is now
-                 that a run with --apply recorded found none of the upload
-                 there, the copy was made after it: the data there is opened
-                 from the later of that listing and its earliest
-                 LastModified there (from the listing, for a class all of
-                 whose data there was last modified after the entries' data
-                 was written), and the entries are closed at the snapshot,
-                 which errs high. Or --moved-at UPLOAD=TIME dates it. TIME is
-                 when the copy there was made, between when the latest of
-                 the entries was recorded, or that listing, and the
-                 snapshot: the data there is opened from TIME, and the
-                 entries are closed then, or where a later snapshot saw them.
+                 can bound it. Where a listing of where it is now that a run
+                 with --apply recorded found none of the upload there, the
+                 copy was made after the latest such listing, however many
+                 found it there since: the data there is opened from the
+                 later of that listing and its earliest LastModified there
+                 (from the listing, for a class any of whose data there was
+                 last modified after the entries' data was written), and the
+                 entries are closed at the snapshot, which errs high. Or
+                 --moved-at UPLOAD=TIME dates it. TIME is when the copy
+                 there was made, between when the latest of the entries was
+                 recorded, or that listing, and the snapshot: the data there
+                 is opened from TIME, and the entries are closed then, or
+                 where a later snapshot saw them.
                  If the old copy was deleted well after TIME, its cost from
                  then to its deletion, past the last snapshot that saw it,
                  isn't booked. A run that doesn't list where it is now closes
@@ -220,7 +221,9 @@ it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release 
 #1012 put some), paginated, which needs only s3:ListBucket on each bucket.
 Every object under uploads/&lt;id&gt;/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
-accrual ledger (accrual/*), and only with --apply. With a project it lists
+accrual ledger and its listing record (accrual/* on an S3 store; on a local
+store, budgets.accrual.json and budgets.accrual-listings.json beside its
+file), and only with --apply. With a project it lists
 every project's locations too, so it judges that project's entries as a run
 of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops

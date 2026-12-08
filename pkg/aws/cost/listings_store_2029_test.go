@@ -44,10 +44,15 @@ func listingStores(t *testing.T) map[string]func(t *testing.T) (BudgetStore, lis
 
 // TestListingStores_KeepTheLatestListingOfEachLocation: an absent record is
 // none; a record reads back; a later listing of a location replaces it, an
-// earlier one doesn't, and other locations are kept.
+// earlier one doesn't, and other locations are kept. Each upload the first
+// listing recorded found is first listed then, with no absence before; the
+// later listing carries each upload it finds there too, its times
+// unchanged, drops each it doesn't, and gives each new one the earlier
+// listing as its last absence, as it does one that returns (#2066 review).
 func TestListingStores_KeepTheLatestListingOfEachLocation(t *testing.T) {
 	t1 := reconcileAt.Add(-48 * time.Hour)
 	t2 := reconcileAt.Add(-24 * time.Hour)
+	t3 := reconcileAt.Add(-12 * time.Hour)
 	for name, mk := range listingStores(t) {
 		t.Run(name, func(t *testing.T) {
 			_, ls, _ := mk(t)
@@ -55,36 +60,57 @@ func TestListingStores_KeepTheLatestListingOfEachLocation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, got)
 
-			require.NoError(t, ls.recordListings([]ListingRecord{
-				{Location: movedTo, At: t1, Uploads: []string{"up-a", "up-b"}},
-				{Location: testLocation, At: t1},
+			require.NoError(t, ls.recordListings([]listingSeen{
+				{location: movedTo, at: t1, uploads: []string{"up-a", "up-b"}},
+				{location: testLocation, at: t1},
 			}))
-			require.NoError(t, ls.recordListings([]ListingRecord{{Location: movedTo, At: t2, Uploads: []string{"up-c"}}}))
-			require.NoError(t, ls.recordListings([]ListingRecord{{Location: testLocation, At: t1.Add(-time.Hour), Uploads: []string{"up-x"}}}))
+			require.NoError(t, ls.recordListings([]listingSeen{{location: movedTo, at: t2, uploads: []string{"up-a", "up-c"}}}))
+			require.NoError(t, ls.recordListings([]listingSeen{{location: testLocation, at: t1.Add(-time.Hour), uploads: []string{"up-x"}}}))
 			got, err = ls.loadListings()
 			require.NoError(t, err)
 			assert.Equal(t, map[string]ListingRecord{
-				movedTo:      {Location: movedTo, At: t2, Uploads: []string{"up-c"}},
+				movedTo: {Location: movedTo, At: t2, Uploads: []ListingUpload{
+					{Upload: "up-a", FirstListedAt: t1},
+					{Upload: "up-c", FirstListedAt: t2, LastAbsentAt: t1},
+				}},
 				testLocation: {Location: testLocation, At: t1},
 			}, got)
+
+			require.NoError(t, ls.recordListings([]listingSeen{{location: movedTo, at: t3, uploads: []string{"up-a", "up-b", "up-c"}}}))
+			got, err = ls.loadListings()
+			require.NoError(t, err)
+			assert.Equal(t, []ListingUpload{
+				{Upload: "up-a", FirstListedAt: t1},
+				{Upload: "up-b", FirstListedAt: t3, LastAbsentAt: t2},
+				{Upload: "up-c", FirstListedAt: t2, LastAbsentAt: t1},
+			}, got[movedTo].Uploads, "up-b returned, absent at t2")
 		})
 	}
 }
 
 // TestListingStores_RefuseARecordTheyCantRead: a record that doesn't parse
 // or isn't in form is refused as corrupt, and never written over; one a
-// newer cargoship wrote says so.
+// newer cargoship wrote says so. An upload's times are in form where
+// last_absent_at, if any, is before first_listed_at, which is no later than
+// the listing (#2066 review).
 func TestListingStores_RefuseARecordTheyCantRead(t *testing.T) {
 	for name, mk := range listingStores(t) {
 		for doc, want := range map[string]error{
 			`{`:                ErrBudgetStoreCorrupt,
 			`{"listings": []}`: ErrBudgetStoreCorrupt,
 			`{"format": 2}`:    errAccrualNewerFormat,
-			`{"format": 1, "listings": [{"location": "s3://m/x/", "at": "2027-01-01T00:00:00Z"}]}`:                                                        ErrBudgetStoreCorrupt,
-			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "0001-01-01T00:00:00Z"}]}`:                                                         ErrBudgetStoreCorrupt,
-			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": ["b", "a"]}]}`:                                  ErrBudgetStoreCorrupt,
-			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": ["a", "a"]}]}`:                                  ErrBudgetStoreCorrupt,
-			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": [""]}]}`:                                        ErrBudgetStoreCorrupt,
+			`{"format": 1, "listings": [{"location": "s3://m/x/", "at": "2027-01-01T00:00:00Z"}]}`:                                               ErrBudgetStoreCorrupt,
+			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "0001-01-01T00:00:00Z"}]}`:                                                ErrBudgetStoreCorrupt,
+			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": ["a"]}]}`:                              ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "b", "first_listed_at": "2027-01-01T00:00:00Z"}, {"upload": "a", "first_listed_at": "2027-01-01T00:00:00Z"}`): ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a", "first_listed_at": "2027-01-01T00:00:00Z"}, {"upload": "a", "first_listed_at": "2027-01-01T00:00:00Z"}`): ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "", "first_listed_at": "2027-01-01T00:00:00Z"}`):                                                              ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a"}`):                                                                                                                 ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a", "first_listed_at": "2027-01-02T00:00:00Z"}`):                                                                      ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a", "first_listed_at": "2027-01-01T00:00:00Z", "last_absent_at": "2027-01-01T00:00:00Z"}`):                            ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a", "first_listed_at": "2026-12-01T00:00:00Z", "last_absent_at": "2026-12-02T00:00:00Z"}`):                            ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a", "first_listed_at": "2026-12-01T00:00:00Z", "last_absent_at": "the day before"}`):                                  ErrBudgetStoreCorrupt,
+			listingDoc(`{"upload": "a", "first_listed_at": 7}`):                                                                                           ErrBudgetStoreCorrupt,
 			`{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z"}, {"location": "s3://m/x", "at": "2027-01-02T00:00:00Z"}]}`: ErrBudgetStoreCorrupt,
 			`{"format": 1, "listings": [{"location": "s3://n/x", "at": "2027-01-01T00:00:00Z"}, {"location": "s3://m/x", "at": "2027-01-02T00:00:00Z"}]}`: ErrBudgetStoreCorrupt,
 		} {
@@ -93,10 +119,16 @@ func TestListingStores_RefuseARecordTheyCantRead(t *testing.T) {
 				write([]byte(doc))
 				_, err := ls.loadListings()
 				require.ErrorIs(t, err, want)
-				require.ErrorIs(t, ls.recordListings([]ListingRecord{{Location: movedTo, At: reconcileAt}}), want, "never written over")
+				require.ErrorIs(t, ls.recordListings([]listingSeen{{location: movedTo, at: reconcileAt}}), want, "never written over")
 			})
 		}
 	}
+}
+
+// listingDoc is a record of one listing of s3://m/x, at the start of 2027,
+// whose uploads are uploads, JSON objects.
+func listingDoc(uploads string) string {
+	return `{"format": 1, "listings": [{"location": "s3://m/x", "at": "2027-01-01T00:00:00Z", "uploads": [` + uploads + `]}]}`
 }
 
 // racingS3 is an S3 whose first PUT of key finds another writer's record
@@ -122,27 +154,32 @@ func (r *racingS3) PutObject(ctx context.Context, in *s3.PutObjectInput, opts ..
 
 // TestS3ListingStore_MergesARacingRecord: a record another run saved
 // between this one's read and its write is merged, location by location,
-// keeping the later listing of each, not overwritten.
+// keeping the later listing of each, not overwritten; and each upload's
+// times are worked out against the record as the retry read it, not as the
+// first attempt did (#2066 review): there was no record of movedTo then,
+// which would have left up-b with no absence, bounding nothing, but the
+// racing run's listing found none of it there.
 func TestS3ListingStore_MergesARacingRecord(t *testing.T) {
 	isolateBudgetStore(t)
 	f := newFakeS3()
 	s := newTestS3Store(f)
 	a := accrualStoreFor(s).(*s3AccrualStore)
+	t1 := reconcileAt.Add(-time.Hour)
 	other, err := encodeListings(map[string]ListingRecord{
-		testLocation: {Location: testLocation, At: reconcileAt, Uploads: []string{"up-a"}},
-		movedTo:      {Location: movedTo, At: reconcileAt.Add(-time.Hour)},
+		testLocation: {Location: testLocation, At: reconcileAt, Uploads: []ListingUpload{{Upload: "up-a", FirstListedAt: reconcileAt}}},
+		movedTo:      {Location: movedTo, At: t1},
 	})
 	require.NoError(t, err)
 	a.client = &racingS3{fakeS3: f, key: a.listingsKey(), other: other}
-	require.NoError(t, a.recordListings([]ListingRecord{
-		{Location: movedTo, At: reconcileAt, Uploads: []string{"up-b"}},
-		{Location: testLocation, At: reconcileAt.Add(-time.Hour)},
+	require.NoError(t, a.recordListings([]listingSeen{
+		{location: movedTo, at: reconcileAt, uploads: []string{"up-b"}},
+		{location: testLocation, at: t1},
 	}))
 	got, err := a.loadListings()
 	require.NoError(t, err)
 	assert.Equal(t, map[string]ListingRecord{
-		testLocation: {Location: testLocation, At: reconcileAt, Uploads: []string{"up-a"}},
-		movedTo:      {Location: movedTo, At: reconcileAt, Uploads: []string{"up-b"}},
+		testLocation: {Location: testLocation, At: reconcileAt, Uploads: []ListingUpload{{Upload: "up-a", FirstListedAt: reconcileAt}}},
+		movedTo:      {Location: movedTo, At: reconcileAt, Uploads: []ListingUpload{{Upload: "up-b", FirstListedAt: reconcileAt, LastAbsentAt: t1}}},
 	}, got)
 }
 
@@ -185,8 +222,8 @@ func TestManager_ReconcileRecordsWhatItListed(t *testing.T) {
 			require.NoError(t, err)
 			t1 := at.Add(-2 * time.Hour)
 			assert.Equal(t, map[string]ListingRecord{
-				testLocation: {Location: testLocation, At: t1, Uploads: []string{"up-a"}},
-				movedTo:      {Location: movedTo, At: t1, Uploads: []string{"up-c"}},
+				testLocation: {Location: testLocation, At: t1, Uploads: []ListingUpload{{Upload: "up-a", FirstListedAt: t1}}},
+				movedTo:      {Location: movedTo, At: t1, Uploads: []ListingUpload{{Upload: "up-c", FirstListedAt: t1}}},
 				missing:      {Location: missing, At: t1},
 			}, got)
 
@@ -197,6 +234,7 @@ func TestManager_ReconcileRecordsWhatItListed(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, at, got[testLocation].At)
 			assert.Equal(t, at, got[movedTo].At)
+			assert.Equal(t, []ListingUpload{{Upload: "up-c", FirstListedAt: t1}}, got[movedTo].Uploads, "carried, its times unchanged")
 			assert.Equal(t, t1, got[missing].At, "its older record is kept")
 
 			l := testManager(t, s, nil).AccrualLedger()
@@ -211,7 +249,6 @@ func TestManager_ReconcileRecordsWhatItListed(t *testing.T) {
 // the move, opening the copy from that listing and closing "a" at its own
 // snapshot.
 func TestManager_AnEarlierListingBoundsALaterMove(t *testing.T) {
-	ctx := context.Background()
 	at := time.Now().UTC().Truncate(time.Second)
 	t0 := at.AddDate(0, 0, -10)
 	for name, mk := range listingStores(t) {
@@ -222,11 +259,11 @@ func TestManager_AnEarlierListingBoundsALaterMove(t *testing.T) {
 			seedAccrual(t, s, a)
 			written := a.Start.Add(-time.Minute)
 			copy := movedUploadAt(dataIn("GLACIER_IR", gib, 1), written, written)
-			_, err := testManager(t, s, nil).Reconcile(ctx, ReconcileRequest{At: t0, MinAge: DefaultReconcileMinAge, Given: []string{movedTo},
+			_, err := reconcileStarted(t, s, ReconcileRequest{At: t0, MinAge: DefaultReconcileMinAge, Given: []string{movedTo},
 				Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-a": copy}), listingAt(movedTo, nil)}}, true)
 			require.NoError(t, err)
 
-			rep, err := testManager(t, s, nil).Reconcile(ctx, ReconcileRequest{Project: "p", Adopt: true, At: at, MinAge: DefaultReconcileMinAge,
+			rep, err := reconcileStarted(t, s, ReconcileRequest{Project: "p", Adopt: true, At: at, MinAge: DefaultReconcileMinAge,
 				Given: []string{movedTo}, Listings: []ReconcileListing{listingAt(testLocation, nil), listingAt(movedTo, map[string]ListedUpload{"up-a": copy})}}, true)
 			require.NoError(t, err)
 			require.Equal(t, []ReconcileCode{ReconcileMovedClosed, ReconcileMovedOpened}, codesOf(rep))
@@ -237,6 +274,16 @@ func TestManager_AnEarlierListingBoundsALaterMove(t *testing.T) {
 	}
 }
 
+// reconcileStarted runs req, at its own At, on a new Manager of s, begun as
+// `budget reconcile` begins it (StartReconcile), so the listing record it
+// reads is the store's before req's listings.
+func reconcileStarted(t *testing.T, s BudgetStore, req ReconcileRequest, apply bool) (ReconcileReport, error) {
+	t.Helper()
+	m := testManager(t, s, nil)
+	req.Start = m.StartReconcile()
+	return m.Reconcile(context.Background(), req, apply)
+}
+
 // failingListings is an accrual store whose listing record can be read but
 // not written.
 type failingListings struct {
@@ -244,14 +291,14 @@ type failingListings struct {
 	listingStore
 }
 
-func (failingListings) recordListings([]ListingRecord) error {
+func (failingListings) recordListings([]listingSeen) error {
 	return errors.New("the store went away")
 }
 
 // TestManager_AListingRecordThatIsntWrittenFailsTheRun: a run with --apply
 // whose ledger is written but whose listing record isn't fails (exit 1),
-// saying so; the ledger stays written, and the next move is bounded by the
-// older record.
+// saying so, with the report of what the ledger got (#2066 review, L2); the
+// ledger stays written, and the next move is bounded by the older record.
 func TestManager_AListingRecordThatIsntWrittenFailsTheRun(t *testing.T) {
 	ctx := context.Background()
 	at := time.Now().UTC().Truncate(time.Second)
@@ -260,14 +307,18 @@ func TestManager_AListingRecordThatIsntWrittenFailsTheRun(t *testing.T) {
 	e.Start, e.AccrueFrom = at.AddDate(0, 0, -3), at.AddDate(0, 0, -3)
 	seedAccrual(t, s, e)
 	ls := accrualStoreFor(s).(listingStore)
-	require.NoError(t, ls.recordListings([]ListingRecord{{Location: testLocation, At: at.Add(-48 * time.Hour)}}))
+	require.NoError(t, ls.recordListings([]listingSeen{{location: testLocation, at: at.Add(-48 * time.Hour)}}))
 
 	m := testManager(t, s, nil)
 	m.accrual.store = failingListings{accrualStore: m.accrual.store, listingStore: m.accrual.store.(listingStore)}
-	_, err := m.Reconcile(ctx, goneRequest(at), true)
-	require.Error(t, err)
+	rep, err := m.Reconcile(ctx, goneRequest(at), true)
+	require.ErrorIs(t, err, ErrListingsNotRecorded)
 	assert.Contains(t, err.Error(), "the accrual ledger was written")
-	assert.Contains(t, err.Error(), "but the listing record wasn't, so a later move made by S3 Replication is bounded by an earlier listing, or none")
+	assert.Contains(t, err.Error(), "but the listing record wasn't written, so a later move made by S3 Replication is bounded by an earlier listing, or none")
+	assert.True(t, rep.Apply)
+	assert.True(t, rep.Written, "the report says what the ledger got")
+	assert.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(rep))
+	assert.Zero(t, rep.ListingsRecorded)
 	assert.Len(t, storedEntry(t, s, e.ID).Closes, 1, "the ledger stays written")
 	got, err := ls.loadListings()
 	require.NoError(t, err)

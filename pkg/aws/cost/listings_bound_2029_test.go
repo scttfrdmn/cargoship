@@ -15,9 +15,15 @@ import (
 // bounded by an earlier listing a reconcile with --apply recorded of where
 // the upload is now, that found none of it there.
 
-// listingOfMovedTo is a record of movedTo, listed at at, finding uploads.
+// listingOfMovedTo is a record of movedTo, listed at at, finding uploads
+// (sorted), each first listed then, with no listing before: the first of
+// movedTo recorded.
 func listingOfMovedTo(at time.Time, uploads ...string) map[string]ListingRecord {
-	return map[string]ListingRecord{movedTo: {Location: movedTo, At: at, Uploads: uploads}}
+	r := ListingRecord{Location: movedTo, At: at}
+	for _, u := range uploads {
+		r.Uploads = append(r.Uploads, ListingUpload{Upload: u, FirstListedAt: at})
+	}
+	return map[string]ListingRecord{movedTo: r}
 }
 
 // TestPlanReconcile_AListingBoundsAReplicatedMove: "a", recorded 40 days
@@ -87,25 +93,27 @@ func TestPlanReconcile_AClassRewrittenAfterTheCopyIsBoundedByTheListing(t *testi
 	assert.Equal(t, t0, from[config.StorageClassStandard], "the listing: its LastModified is a rewrite's")
 	for _, c := range rep.Changes[2:] {
 		if c.Class == config.StorageClassStandard {
-			assert.Contains(t, c.Detail, "was all last modified after its entries' data was written")
+			assert.Contains(t, c.Detail, `some of its data here in "STANDARD" was last modified after its entries' data was written`)
 		}
 	}
 }
 
 // TestPlanReconcile_AReplicatedMoveNoListingBounds: no record of movedTo,
-// one from the snapshot or later, or one that found the upload there
-// already (a copy beside its source then, not a move), bounds nothing: the
-// move books nothing, as before, and the reason says why and names
-// --moved-at. So does a move from before the record was kept.
+// one from the snapshot or later, or one whose first recorded listing found
+// the upload there already, and so no recorded listing found none of it
+// (#2066 review), bounds nothing: the move books nothing, as before, and
+// the reason says why and names --moved-at. So does a move from before the
+// record was kept.
 func TestPlanReconcile_AReplicatedMoveNoListingBounds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		listed map[string]ListingRecord
 		why    string
 	}{
-		"no record":            {nil, fmt.Sprintf("no reconcile with --apply recorded a listing of %q before this one", movedTo)},
-		"a record of another":  {map[string]ListingRecord{testLocation: {Location: testLocation, At: daysBefore(10)}}, "no reconcile with --apply recorded a listing"},
-		"one at the snapshot":  {listingOfMovedTo(reconcileAt), "no reconcile with --apply recorded a listing"},
-		"one finding it there": {listingOfMovedTo(daysBefore(10), "up-a", "up-z"), "found the upload there already"},
+		"no record":           {nil, fmt.Sprintf("no reconcile with --apply recorded a listing of %q before this one", movedTo)},
+		"a record of another": {map[string]ListingRecord{testLocation: {Location: testLocation, At: daysBefore(10)}}, "no reconcile with --apply recorded a listing"},
+		"one at the snapshot": {listingOfMovedTo(reconcileAt), "no reconcile with --apply recorded a listing"},
+		"the first finding it there": {listingOfMovedTo(daysBefore(10), "up-a", "up-z"), fmt.Sprintf("the first listing of %q that a reconcile "+
+			"with --apply recorded, at %s, found the upload there already, and each recorded since did too", movedTo, daysBefore(10).Format(time.RFC3339))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a, listings := replicatedA()

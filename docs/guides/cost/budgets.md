@@ -1452,42 +1452,63 @@ deletion of the old copy, nor the new copy's minimum.
 `--apply` records, beside the accrual ledger, each location it listed in
 full: its snapshot, and the uploads storing data there (the listing record,
 `accrual/v1/listings.json` on an S3 store, `budgets.accrual-listings.json`
-beside a local store's file). Where the latest listing of where the upload
-is now found none of it there, the copy was made after that listing, and no
-copy of an object is made before the object was written, which S3
-Replication keeps as its LastModified. So a run of the project with
-`--adopt` books the move:
+beside a local store's file). For each upload, it keeps when a recorded
+listing first found it there, and the recorded listing just before that,
+which found none of it: its last absence there. Both are written once, and
+later listings that find the upload there carry them unchanged. Every
+object of the upload there was copied after its last absence, and no copy
+of an object is made before the object was written, which S3 Replication
+keeps as its LastModified. So a run of the project with `--adopt` books the
+move:
 
-- each class there is opened (`moved_opened`) from the later of that listing
-  and the earliest LastModified of its data there, which never errs low: it
-  errs high by the new copy's rate from then to the copy;
+- each class there is opened (`moved_opened`) from the later of the
+  upload's last absence there and the earliest LastModified of its data
+  there, which never errs low: it errs high by the new copy's rate from then
+  to the copy;
 - the entries are closed (`moved_closed`) at this run's snapshot, with the
   rest of their minimum, which errs high by the old copy's rate from its
   deletion to the snapshot.
 
-Both errors are within the time between the two listings. A class all of
-whose data there was last modified after the entries' data was written, as
-the ledger knows it, was rewritten there after the copy, such as by an
-in-place copy that changed its class, so its LastModified bounds nothing:
-it is opened from the listing instead. A class whose earliest object there
-was rewritten in place after the copy, but no later than the ledger knows
-the entries' data was written (a later correction of their size can move
-that), isn't caught that way, and errs low by the time from the copy to the
+Both errors are within the time from the upload's last absence there to
+this run. A class any of whose data there was last modified after the
+entries' data was written, as the ledger knows it, was rewritten there
+after the copy, at least in part, such as by an in-place copy that changed
+its class. Its earliest LastModified may then be a rewritten object's copy,
+made after its own source was written, so LastModified bounds nothing: it is
+opened from the last absence instead. A class whose objects there were
+rewritten in place after the copy, each no later than the ledger knows the
+entries' data was written (a later correction of their size can move that),
+isn't caught that way, and errs low by up to the time from the copy to the
 rewrite. No CargoShip operation does that: one that writes a moved upload's
 objects there records an entry of the upload there, and the upload isn't
 moved there then. On a store whose replication stamps each copy with the
 time it was made, the earliest LastModified is the first copy's, so the
-bound is exact.
+opening is exact; the entries' close still errs high, to the snapshot.
+
+**What keeps a bound, and what ends it.** Any run with `--apply` that lists
+the location after the copy keeps the upload's last absence there: a run
+without `--adopt`, another project's run, the project's own run while the
+move waits (no final manifest yet, or within `--min-age`), or a run that
+lists the copy beside its source, before the source is deleted. So a run
+without `--adopt` reports a move a listing bounds as one the project's run
+with `--adopt` books, and that run books it, however many runs list the
+location in between. A recorded listing that finds none of the upload there
+drops its times; if it is copied there again, the bound is that listing. A
+run reads the record when it begins, before it lists anything, so a listing
+another run records meanwhile doesn't bound this run's move: that listing
+may have come after this run's, and after the copy this run found was
+deleted, which would err low.
 
 A move to a location no run with `--apply` listed before the copy, such as
-one made before this release, or one whose latest recorded listing found
-the upload there already (a copy beside its source, not a move then), books
-nothing, as above, and the reason says why. Give the location where the
-upload will be copied with `--location` on runs with `--apply` before the
-copy, so a later move there is bounded. A listing S3 denied, or one of a
-bucket S3 says is missing, isn't recorded, and that location's older record
-stands. A run without `--adopt` reports a move a listing bounds as one the
-project's run with `--adopt` books.
+one made before this release, or one where the first recorded listing found
+the upload there already, as each since did, books nothing, as above, and
+the reason says why. Give the location where the upload will be copied with
+`--location` on runs with `--apply` before the copy, so a later move there
+is bounded. A listing S3 denied, or one of a bucket S3 says is missing,
+isn't recorded, and that location's older record stands. On a local store,
+the record's times are the snapshot this machine's clock gives, not S3's:
+a clock ahead of S3's dates each last absence that much late, which can err
+low by as much. On an S3 store, they are S3's.
 
 `--moved-at UPLOAD=TIME`, with `--adopt` and a project, dates it where you
 know when the copy was made, bounded or not:
@@ -1508,16 +1529,22 @@ nothing, when it isn't given with `--adopt` and a project, when the run
 finds no move of the upload's entries in the project, when that move is
 dated from its listing (not one made with replication) or can't be booked
 for another reason, or when TIME is before the latest of the entries the
-move closes was recorded, before a recorded listing that found none of the
-upload where it is now, or after the snapshot. Uploads it doesn't name that
-were moved with replication book nothing unless a listing bounds them, and
-other moves are booked from their listings, on the same run.
+move closes was recorded, before the upload's last absence where it is now
+(a recorded listing that found none of it there), or after the snapshot.
+Uploads it doesn't name that were moved with replication book nothing
+unless a listing bounds them, and other moves are booked from their
+listings, on the same run.
 
 The listing record is written after the ledger. If that write fails, the
-run exits 1, saying the ledger was written, or had nothing to change, and
-the record wasn't; the older record stands, which bounds a later move less
-tightly, or not at all, and never wrongly. A run with `--apply` whose
-ledger has nothing to change still records its listings, and says so.
+run prints what the ledger got and exits 1, saying the ledger was written,
+or had nothing to change, and the record wasn't; the older record stands,
+which bounds a later move less tightly, or not at all, and never wrongly. A
+run with `--apply` whose ledger has nothing to change still records its
+listings, and says so. A record that can't be read, corrupt or written by a
+newer cargoship, is never written over. A dry run warns of it and is
+bounded by no listing; a run with `--apply` is refused. Moving the record
+aside is safe: without it, no listing bounds a move until a run with
+`--apply` records another.
 
 **A run that doesn't list where the upload is now** can't see it there, and
 closes its entries as `gone`, at its snapshot, as it closes any entry whose

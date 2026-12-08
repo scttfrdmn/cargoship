@@ -181,11 +181,29 @@ type ReconcileRequest struct {
 	// opens records (AccrualHand). It is given with Attribute, and only
 	// with it.
 	Note string
-	// listed is the listing record (ListingRecord), by location, as the
-	// store held it when the run began: Reconcile reads it. A move made by
-	// S3 Replication to a location whose latest listing found none of the
-	// upload is bounded by it (bounded, #2029).
+	// Start is how the run began (StartReconcile), before any of Listings:
+	// the listing record as the store held it then, which bounds a move
+	// made by S3 Replication (#2066 review, M1). A request without one is
+	// bounded by no listing, and still records its own.
+	Start ReconcileStart
+	// listed is the listing record (ListingRecord), by location: Start's.
+	// A move made by S3 Replication to a location a recorded listing found
+	// none of the upload at is bounded by it (bounded, #2029).
 	listed map[string]ListingRecord
+}
+
+// ReconcileStart is how a reconcile began (StartReconcile): its snapshot,
+// on the budget store's clock, and the listing record as the store held it
+// then. The record is read before any of the run's listings begins, so each
+// listing it bounds a move by was made, and recorded, before the run's own.
+// One recorded after the run listed a location could have found none of an
+// upload whose copy the run found there, deleted between the two listings,
+// and date that copy after it was made, which errs low (#2066 review, M1).
+type ReconcileStart struct {
+	// At is the snapshot (ReconcileSnapshot), which the request's At is.
+	At     time.Time
+	listed map[string]ListingRecord
+	unread error // why the record couldn't be read, or nil
 }
 
 // ReconcileAttribute is one --attribute UPLOAD:CLASS=TIME: upload UploadID's
@@ -513,7 +531,17 @@ type ReconcileReport struct {
 	// missing (ListingRecord, #2029). It is written beside the ledger, so it
 	// is counted apart from Written.
 	ListingsRecorded int `json:"listings_recorded,omitempty"`
+	// ListingRecordUnread is, for a run without --apply, why the listing
+	// record can't be read, so that no listing bounds a move on it, and a
+	// run with --apply is refused until it is moved aside (#2066 review,
+	// L3); "" where it was read, or there is none.
+	ListingRecordUnread string `json:"listing_record_unread,omitempty"`
 }
+
+// ErrListingsNotRecorded is a reconcile with --apply whose ledger was
+// written, or had nothing to change, but whose listing record wasn't. The
+// report returned with it says what the ledger got (#2066 review, L2).
+var ErrListingsNotRecorded = errors.New("the listing record wasn't written")
 
 // ErrMovedAt is a ReconcileRequest.MovedAt the run can't use: without
 // Adopt, for an upload whose move this run doesn't find made by S3
@@ -1876,19 +1904,22 @@ type movedData struct {
 }
 
 // moveBound is how a move made by S3 Replication is opened at one location
-// where the latest listing a reconcile with --apply recorded found none of
-// its upload (bounded, #2029): the copy was made after that listing, and
-// no copy of an object is made before the object was written, which S3
-// Replication keeps as its LastModified. So each class is opened from the
-// later of the listing and its earliest LastModified there, which never
-// errs low; or from the listing, where every object of the class there was
-// last modified after the entries' data was written (rewritten), since its
-// LastModified is then a rewrite's, not the source's, which may be after
-// the copy.
+// where a listing a reconcile with --apply recorded found none of its
+// upload (bounded, #2029): every object of it there now was copied after
+// the latest such listing (ListingRecord.absentSince), and no copy of an
+// object is made before the object was written, which S3 Replication keeps
+// as its LastModified. So each class is opened from the later of that
+// listing and its earliest LastModified there, which never errs low; or
+// from the listing, where any object of the class there was last modified
+// after the entries' data was written (rewritten), since its LastModified
+// is then a rewrite's, not the source's, and the class's earliest may be a
+// copy made after its own source's (#2066 review, L1).
 type moveBound struct {
-	listing   ListingRecord
+	location  string
+	absent    time.Time            // the listing that found none of the upload there
 	starts    map[string]time.Time // each class's start
 	oldest    map[string]time.Time // each class's earliest LastModified there
+	newest    map[string]time.Time // and its latest
 	written   time.Time            // the latest the entries' data was written
 	rewritten map[string]bool
 }
@@ -1899,15 +1930,15 @@ func (b *moveBound) detail(class string, from []string, project string) string {
 	head := fmt.Sprintf("the data of an upload moved here by S3 Replication from %s, where its entries are closed at the snapshot "+
 		"(moved_closed), adopted into project %q from %s: S3 Replication keeps the LastModified of what it copies, so the listing can't "+
 		"date the copy, but a reconcile with --apply listed %q at %s and found none of its upload, so it was copied after then",
-		strings.Join(quoted(from), ", "), project, b.starts[class].UTC().Format(time.RFC3339), b.listing.Location,
-		b.listing.At.UTC().Format(time.RFC3339))
+		strings.Join(quoted(from), ", "), project, b.starts[class].UTC().Format(time.RFC3339), b.location,
+		b.absent.UTC().Format(time.RFC3339))
 	if b.rewritten[class] {
-		return head + fmt.Sprintf("; its data here in %q was all last modified after its entries' data was written, as the ledger knows it "+
-			"(%s), as early as %s, so it was rewritten here after the copy, and its LastModified bounds nothing: it is opened from the listing, "+
-			"which errs high", class, b.written.UTC().Format(time.RFC3339), b.oldest[class].UTC().Format(time.RFC3339))
+		return head + fmt.Sprintf("; some of its data here in %q was last modified after its entries' data was written, as the ledger knows "+
+			"it (%s), as late as %s, so it was rewritten here after the copy, and LastModified bounds nothing: it is opened from the listing, "+
+			"which errs high", class, b.written.UTC().Format(time.RFC3339), b.newest[class].UTC().Format(time.RFC3339))
 	}
 	which := "the listing"
-	if b.starts[class].Equal(b.oldest[class]) && b.oldest[class].After(b.listing.At) {
+	if b.starts[class].Equal(b.oldest[class]) && b.oldest[class].After(b.absent) {
 		which = "its earliest LastModified"
 	}
 	return head + fmt.Sprintf(", and no copy is made before what it copies was written: the earliest LastModified of its data here in %q, %s. "+
@@ -1918,31 +1949,36 @@ func (b *moveBound) detail(class string, from []string, project string) string {
 // bounded is how each location the move of upload (plan) adopts data at
 // is opened where listings bound a move made by S3 Replication (moveBound,
 // #2029), or why they don't: no reconcile with --apply recorded a listing
-// of one before this run's snapshot, or the latest that did found the
-// upload there already, a copy beside its source then, not a move.
+// of one before this run began, or each recorded listing of it, from the
+// first, found the upload there. A recorded listing that found it there,
+// a copy beside its source then, keeps the bound of the one before that
+// found none of it, however many runs list it since (#2066 review, H1).
 func (p *reconcilePlan) bounded(upload string, plan movePlan) (map[string]*moveBound, string) {
 	out := map[string]*moveBound{}
 	for _, k := range slices.Sorted(maps.Keys(plan.classes)) {
 		r, ok := p.req.listed[k]
-		switch {
-		case !ok || !r.At.Before(p.at):
+		if !ok || !r.At.Before(p.at) {
 			return nil, fmt.Sprintf("no reconcile with --apply recorded a listing of %q before this one, which would bound when the copy "+
 				"there was made: a run with --apply that lists it (--location %s) before a copy is made there bounds a later one", k, k)
-		case r.holds(upload):
-			return nil, fmt.Sprintf("the latest listing of %q that a reconcile with --apply recorded, at %s, found the upload there already, "+
-				"so it bounds no copy made since", k, r.At.UTC().Format(time.RFC3339))
+		}
+		absent, ok := r.absentSince(upload)
+		if !ok {
+			first, _ := r.upload(upload)
+			return nil, fmt.Sprintf("the first listing of %q that a reconcile with --apply recorded, at %s, found the upload there already, "+
+				"and each recorded since did too, so no recorded listing found none of it there, which would bound when the copy there was made",
+				k, first.FirstListedAt.UTC().Format(time.RFC3339))
 		}
 		u := p.req.Listings[p.byKey[k]].Uploads[upload]
-		b := &moveBound{listing: r, starts: map[string]time.Time{}, oldest: map[string]time.Time{}, written: plan.written,
-			rewritten: map[string]bool{}}
+		b := &moveBound{location: k, absent: absent, starts: map[string]time.Time{}, oldest: map[string]time.Time{},
+			newest: map[string]time.Time{}, written: plan.written, rewritten: map[string]bool{}}
 		for _, c := range plan.classes[k] {
-			o := u.Data[c].Oldest
-			b.oldest[c], b.starts[c] = o, r.At
+			d := u.Data[c]
+			b.oldest[c], b.newest[c], b.starts[c] = d.Oldest, d.Newest, absent
 			switch {
-			case o.After(plan.written):
+			case d.Newest.After(plan.written) || d.Oldest.After(plan.written):
 				b.rewritten[c] = true
-			case o.After(r.At):
-				b.starts[c] = o
+			case d.Oldest.After(absent):
+				b.starts[c] = d.Oldest
 			}
 		}
 		out[k] = b
@@ -1954,11 +1990,12 @@ func (p *reconcilePlan) bounded(upload string, plan movePlan) (map[string]*moveB
 func boundNote(bounds map[string]*moveBound) string {
 	var each []string
 	for _, k := range slices.Sorted(maps.Keys(bounds)) {
-		each = append(each, fmt.Sprintf("%q at %s", k, bounds[k].listing.At.UTC().Format(time.RFC3339)))
+		each = append(each, fmt.Sprintf("%q at %s", k, bounds[k].absent.UTC().Format(time.RFC3339)))
 	}
 	return "; S3 Replication keeps the LastModified of what it copies, so the listing can't date the move, but it is bounded by the listing " +
 		"that a reconcile with --apply recorded of where its upload is now, which found none of it there (" + strings.Join(each, ", ") +
-		"): that run opens the data there from the later of that listing and its earliest LastModified there, and closes it at its snapshot"
+		"): that run opens the data there from the later of that listing and its earliest LastModified there, and closes it at its snapshot. " +
+		"Later listings keep that bound while the upload's data stays there"
 }
 
 // movePlan is how a run with --adopt books a moved upload (unmovable): the
@@ -2062,9 +2099,13 @@ func (p *reconcilePlan) planMoves() error {
 			// A copy can't be made before a listing that found none of its
 			// upload where it is now (#2029).
 			for _, k := range slices.Sorted(maps.Keys(plan.classes)) {
-				if r, ok := p.req.listed[k]; ok && r.At.Before(p.at) && !r.holds(upload) && at.Before(r.At) {
+				r, ok := p.req.listed[k]
+				if !ok || !r.At.Before(p.at) {
+					continue
+				}
+				if absent, ok := r.absentSince(upload); ok && at.Before(absent) {
 					return fmt.Errorf("%w %s: it is before %s, when a reconcile with --apply listed %q and found none of the upload there, "+
-						"so the copy there was made after then", ErrMovedAt, movedAtArg(upload, at), r.At.UTC().Format(time.RFC3339), k)
+						"so the copy there was made after then", ErrMovedAt, movedAtArg(upload, at), absent.UTC().Format(time.RFC3339), k)
 				}
 			}
 		}
@@ -3630,13 +3671,10 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 		return ReconcileReport{}, fmt.Errorf("the accrual ledger can't be reconciled: %w", err)
 	}
 	ls, _ := b.store.(listingStore)
-	if ls != nil {
-		listed, err := ls.loadListings()
-		if err != nil {
-			return ReconcileReport{}, fmt.Errorf("reconcile: read the listing record: %w", err)
-		}
-		req.listed = listed
+	if req.Start.unread != nil && apply {
+		return ReconcileReport{}, fmt.Errorf("reconcile: read the listing record: %w", req.Start.unread)
 	}
+	req.listed = req.Start.listed
 	records := listingsOf(req)
 	pricer := b.pricer
 	pricer.live = b.lookup.at(ctx)
@@ -3651,7 +3689,10 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 		if _, _, err := plan(b.view); err != nil {
 			return ReconcileReport{}, err
 		}
-		if ls != nil {
+		switch {
+		case req.Start.unread != nil:
+			rep.ListingRecordUnread = req.Start.unread.Error()
+		case ls != nil:
 			rep.ListingsRecorded = len(records)
 		}
 		return rep, nil
@@ -3669,14 +3710,14 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	}
 	// The record is written after the ledger, so a failure leaves an older
 	// one, which bounds a later move less tightly, or not at all, and never
-	// wrongly (#2029).
+	// wrongly (#2029). The report says what the ledger got (L2).
 	if err := ls.recordListings(records); err != nil {
 		ledger := "the accrual ledger had nothing to change"
 		if wrote {
 			ledger = "the accrual ledger was written"
 		}
-		return ReconcileReport{}, fmt.Errorf("reconcile: %s, but the listing record wasn't, so a later move made by S3 Replication is "+
-			"bounded by an earlier listing, or none: %w", ledger, err)
+		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none: %w",
+			ledger, ErrListingsNotRecorded, err)
 	}
 	rep.ListingsRecorded = len(records)
 	return rep, nil
@@ -3700,6 +3741,22 @@ func (m *Manager) ReconcileSnapshot() time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.storeNowLocked()
+}
+
+// StartReconcile begins a reconcile, before any of its listings: its
+// snapshot (ReconcileSnapshot), and the listing record as the store holds
+// it now (ReconcileStart), which the request carries as Start. A record
+// that can't be read is no bound, and refuses a run with --apply (#2066
+// review, M1 and L3).
+func (m *Manager) StartReconcile() ReconcileStart {
+	b := m.accrualBook()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := ReconcileStart{At: b.storeNowLocked()}
+	if ls, ok := b.store.(listingStore); ok {
+		st.listed, st.unread = ls.loadListings()
+	}
+	return st
 }
 
 // ReconcileLocations is the locations of project's open entries (every
