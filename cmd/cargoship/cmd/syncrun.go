@@ -1193,6 +1193,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
 				"again as a full version of the dataset instead of chaining to it"}, nil
 		}
+		// #1984: and records which of the versions it reads a prune left
+		// without a manifest, for the next cycle's emptiedByBalance.
+		if err == nil {
+			note, rErr := recordPruned(ctx, p, cached, rec, emptied)
+			if rErr != nil {
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rErr)
+			}
+			warning = joinWarnings(warning, note)
+		}
 		// #1638: a version an interrupted delete left without its data is
 		// gone as far as the dataset goes. The writer can't read the version
 		// before it to build on, as a sync that reads its manifests does once
@@ -1720,6 +1729,18 @@ func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manife
 // isn't seen otherwise. An entry without an S3 time, from a build before it
 // kept one, keeps #1643's rule: as the judgment is kept, a balance it can't
 // place in time would stand the check down for good.
+//
+// #1984: and only a version the entry records pruned (recordPruned) is
+// taken for emptied. A balance never removes a manifest, so a version whose
+// manifest a cycle since the entry's last record of it still listed was
+// deleted, whatever balance ran since: a finished balance, or the chunk of
+// an interrupted one a compaction whose check isn't recorded has its
+// manifest after (#1976 review rounds 3 and 4), stood the check down for a
+// `delete --allow-dependents` of it. Each version gone must be recorded so,
+// or the cycle uploads a full version. It names as deleted only those that
+// aren't when a balance since the entry may have emptied the others. An
+// entry that records none, as one a build before this saves doesn't, takes
+// every one for deleted.
 func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	parent *syncParent, gone []string) (deleted, emptied []string, note string, err error) {
 	emptied = rec.Emptied
@@ -1728,12 +1749,21 @@ func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Man
 			deleted = append(deleted, id)
 		}
 	}
-	if len(deleted) == 0 || rec.Listed.IsZero() {
+	var unpruned []string
+	for _, id := range deleted {
+		if !slices.Contains(rec.Pruned, id) {
+			unpruned = append(unpruned, id)
+		}
+	}
+	if len(deleted) == 0 || rec.Listed.IsZero() || len(unpruned) == len(deleted) {
 		return deleted, emptied, "", nil
 	}
 	proof, err := balanceProofSince(ctx, p, cached, rec, parent)
-	if err != nil || proof == "" {
+	switch {
+	case err != nil || proof == "":
 		return deleted, emptied, "", err
+	case len(unpruned) > 0: // the cycle says which were deleted, not those the balance emptied
+		return unpruned, emptied, "", nil
 	}
 	return nil, judgedEmptied(emptied, deleted), emptiedWarning(p, deleted, proof), nil
 }
@@ -1784,20 +1814,20 @@ func balanceProofSince(ctx context.Context, p syncRunParams, cached *manifest.Ma
 func emptiedWarning(p syncRunParams, ids []string, proof string) string {
 	what := fmt.Sprintf("%s, a version the dataset this source's manifest cache builds on reads files from, has "+
 		"nothing left under its uploads/%s/", uploadList(ids), ids[0])
-	it := "it"
+	it, was := "it", "it was"
 	if len(ids) > 1 {
 		what = fmt.Sprintf("%s, versions the dataset this source's manifest cache builds on reads files from, have "+
 			"nothing left under their uploads/<id>/", uploadList(ids))
-		it = "them"
+		it, was = "them", "they were"
 	}
 	return fmt.Sprintf("%s in s3://%s/%s, not even a manifest, as a `cargoship delete --allow-dependents` would leave "+
 		"%s. But S3 lists s3://%s/%s, a chunk a `cargoship balance --execute` stored since this writer cached the dataset, "+
 		"with its version's manifest written after it, and a `dataset prune` compacted the dataset, which leaves the "+
 		"chunks of a version whose manifest it removes for a balance to move. So this cycle takes %s for emptied by "+
 		"that balance, not deleted, and builds on the dataset as before, and it says so until a cycle with a change "+
-		"records that. If %s was deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
+		"records that. If %s deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
 		"--deep`, run where its manifests can be read, and if it doesn't restore, %s", what, p.bucket, p.prefix, it,
-		p.bucket, proof, it, it, fleetForceSync(p, "for a full version of the dataset"))
+		p.bucket, proof, it, was, fleetForceSync(p, "for a full version of the dataset"))
 }
 
 // judgedEmptied is prev, the versions an entry records as judged emptied by
@@ -3334,5 +3364,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		enc:              p.enc, // #990
 		ghostship:        true,  // #1625 review round 3
 		trackDeletes:     p.trackDeletes,
+		allowEmptySource: p.allowEmptySource, // #1959 review round 2
+		maxDeletePercent: p.maxDeletePercent, // #1959 review round 2
 	}
 }

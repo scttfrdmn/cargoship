@@ -1,0 +1,162 @@
+package pipeline
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// replacedDirectFiles returns those of dropped, the entries a resume left out
+// of m because the source no longer has their files (WithoutEntries), whose
+// objects it deletes once m is stored (#1959). In direct mode each file is an
+// object of its own, and it is deleted unless an entry m lists, a duplicate's,
+// names it too. A chunked upload's entries are in chunks, which
+// WithoutUnboundChunks leaves out once no file is bound to them.
+func (p *Pipeline) replacedDirectFiles(m *manifest.Manifest, dropped []manifest.FileEntry) []manifest.FileEntry {
+	if len(dropped) == 0 || p.directUploader == nil {
+		return nil
+	}
+	bound := make(map[string]bool, len(m.Files))
+	for _, f := range m.Files {
+		for _, k := range []string{f.S3Key, f.OriginalS3Key} {
+			if k != "" {
+				bound[k] = true
+			}
+		}
+	}
+	var out []manifest.FileEntry
+	for _, f := range dropped {
+		if f.S3Key == "" || bound[f.S3Key] {
+			continue
+		}
+		bound[f.S3Key] = true
+		out = append(out, f)
+	}
+	return out
+}
+
+// replacedObject is a stored object a resume left out of its final manifest:
+// its key, what it is, and the bytes the budget counts of it.
+type replacedObject struct {
+	key   string
+	what  string
+	bytes int64
+}
+
+// replacedObjects returns the objects of p.replacedChunks and
+// p.replacedFiles, by key. A chunk counts the bytes of the files the
+// interrupted run stored in it, as one a resume skips does; a direct file,
+// its size.
+func (p *Pipeline) replacedObjects() map[string]replacedObject {
+	out := make(map[string]replacedObject, len(p.replacedChunks)+len(p.replacedFiles))
+	for _, c := range p.replacedChunks {
+		key := objectKeyFor(p.config.S3Prefix, c.S3Key)
+		var bytes int64
+		if p.resumeIdx != nil {
+			bytes = p.resumeIdx.perChunkBytes[c.S3Key]
+		}
+		out[key] = replacedObject{key: key, what: "a stored chunk this resume left out of the manifest", bytes: bytes}
+	}
+	for _, f := range p.replacedFiles {
+		out[f.S3Key] = replacedObject{key: f.S3Key, bytes: f.Size,
+			what: fmt.Sprintf("the stored copy of %s, a file the source no longer has", f.Path)}
+	}
+	return out
+}
+
+// noteUndeleted counts o, an object deleteReplaced couldn't delete, in its
+// storage class (#1959): the class S3 lists it in under --auto-tier, as a
+// resume finds a stored chunk's (resumedClass), and the upload's otherwise.
+func (p *Pipeline) noteUndeleted(ctx context.Context, o replacedObject) {
+	class := p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass))
+	if class == "" {
+		class = types.StorageClassStandard
+	}
+	if p.undeleted == nil {
+		p.undeleted = make(map[types.StorageClass]ClassTotal, 1)
+	}
+	t := p.undeleted[class]
+	t.Bytes += o.bytes
+	t.Objects++
+	p.undeleted[class] = t
+}
+
+// addUndeleted adds what deleteReplaced couldn't delete to r (#1959): to
+// Undeleted, and to StoredByClass, under the class each is in.
+func (p *Pipeline) addUndeleted(r *Result) {
+	for class, t := range p.undeleted {
+		r.Undeleted.Bytes += t.Bytes
+		r.Undeleted.Objects += t.Objects
+		if r.StoredByClass == nil {
+			r.StoredByClass = make(map[types.StorageClass]ClassTotal, 1)
+		}
+		sum := r.StoredByClass[class]
+		sum.Bytes += t.Bytes
+		sum.Objects += t.Objects
+		r.StoredByClass[class] = sum
+	}
+}
+
+// droppedNamed is how many of the files a resume left out noteDropped names.
+const droppedNamed = 10
+
+// noteDropped tells w which files the resume of m left out because the
+// source no longer has them (#1959 review round 1, F3): dropped, the entries
+// WithoutEntries left out, by how many files they are, then the paths of the
+// first droppedNamed, relative to m's source root. It says nothing when there
+// are none. A version that tracks deletes records them deleted
+// (WithTombstones), and the note says so.
+func noteDropped(w io.Writer, m *manifest.Manifest, dropped []manifest.FileEntry) {
+	var paths []string
+	seen := make(map[string]bool, len(dropped))
+	for _, f := range dropped {
+		if !seen[f.Path] {
+			seen[f.Path] = true
+			paths = append(paths, f.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return
+	}
+	slices.Sort(paths)
+	n := len(paths)
+	them := plural(n, "it", "them")
+	and := ""
+	if m.PreviousManifestID != "" && m.TrackDeletes != nil && *m.TrackDeletes {
+		and = ", and records " + them + " deleted"
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d %s upload %s stored %s not in %s now, so the resume leaves %s out of the upload%s:\n",
+		n, plural(n, "file", "files"), m.UploadID, plural(n, "is", "are"), m.SourcePath, them, and)
+	for _, path := range paths[:min(len(paths), droppedNamed)] {
+		_, _ = fmt.Fprintf(w, "     %s\n", relToSource(m.SourcePath, path))
+	}
+	if n := len(paths) - droppedNamed; n > 0 {
+		_, _ = fmt.Fprintf(w, "     and %d more\n", n)
+	}
+}
+
+// relToSource is path, a manifest entry's, relative to root, the manifest's
+// source root, both slash-separated; path itself when it isn't below root.
+func relToSource(root, path string) string {
+	if root == "" {
+		return path
+	}
+	if rel, ok := strings.CutPrefix(path, strings.TrimSuffix(root, "/")+"/"); ok && rel != "" {
+		return rel
+	}
+	return path
+}
+
+// plural returns one when n is 1, and many otherwise.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
