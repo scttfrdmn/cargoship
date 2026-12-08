@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -227,7 +231,12 @@ func createPipelineRunE(cmd *cobra.Command, args []string) error {
 // runCreateUpload is create upload, writing each directory's JSON result
 // line, under --progress-format json, to results.
 func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error {
-	ctx := context.Background()
+	// #1898: the command's context, which each directory's run (below) is
+	// cancelled through. It was context.Background(), with no signal handling.
+	ctx := cmd.Context()
+	if ctx == nil { // the command was not run through Execute
+		ctx = context.Background()
+	}
 
 	// Get flags
 	bucket, _ := cmd.Flags().GetString("bucket")
@@ -412,6 +421,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	pipelineConfig.S3Client = s3Client
 	pipelineConfig.S3StorageClass = storageClass
 	pipelineConfig.KMSKeyID = kmsKeyID // #1459: chunks, direct objects and the manifest
+	// #1896: the resume state records the project, which a resume keeps. It
+	// recorded none, so `cargoship resume` recorded the upload under none.
+	pipelineConfig.ProjectID = projectID
 
 	// Issue #30: AI file-type detection, if configured.
 	pipelineConfig.MagikaConfig = magikaConfigFromViper()
@@ -465,7 +477,18 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		readPartial := func(ctx context.Context, id string) (*manifest.Manifest, error) {
 			return manifest.DownloadPartialManifestFromS3(ctx, s3Client, bucket, prefix, id)
 		}
-		detectedID, err := autoDetectResumeUploadID(ctx, s3Client, readPartial, bucket, prefix, sourceDirs[0], cmd.ErrOrStderr())
+		// #1977 review round 2 (Low 2): and the upload's local resume state,
+		// as upload --resume finds it.
+		local, skipped, lerr := resume.DetectInterruptedUpload(sourceDirs[0], bucket, prefix)
+		// #1977 review round 3 (L2a): and of each state it couldn't read,
+		// which may be the upload's (#1906).
+		warnSkippedStates(cmd.ErrOrStderr(), skipped)
+		if lerr != nil {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  The local resume states couldn't be read (%v); only the partial "+
+				"manifests in S3 are considered\n", lerr)
+		}
+		detectedID, err := autoDetectResumeUploadID(ctx, s3Client, readPartial, bucket, prefix, sourceDirs[0], local,
+			cmd.ErrOrStderr())
 		if err != nil {
 			return fmt.Errorf("failed to auto-detect upload ID: %w", err)
 		}
@@ -530,7 +553,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 					storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)}),
 				unchanged: func(stored *manifest.Manifest) error {
 					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
-						cmd.Flags().Changed("storage-class"), s3Client, bucket, prefix)
+						cmd.Flags().Changed("storage-class"), projectID, cmd.Flags().Changed("project"), s3Client, bucket, prefix)
 				},
 				// Round 7 (I2): the new upload keeps the encryption the
 				// completed one was stored with, unless this run names its own.
@@ -570,6 +593,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				"run it with --upload-id %s instead.\n", done.UploadID, sourceDirs[0], newID, done.UploadID, newID)
 		}
 	}
+	var keptTags map[string]string // #1957 review round 4: the --tag values the resume records, resumeTags'
 	if resumeMode {
 		started, partialOnly, err := found.encryption(ctx, s3Client, bucket, prefix)
 		if err != nil {
@@ -610,18 +634,27 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// --storage-class's, STANDARD by default, so the rest of a GLACIER
 			// upload was stored in STANDARD and priced there, and the shard
 			// count. Its tiers and transfer mode are the state's settings,
-			// applied below (ApplyUploadSettings).
-			kept, kerr := keptOnResume(found.keptFrom(started), createResumeAsked(cmd, found.local,
+			// applied below (ApplyUploadSettings). #1896: and the project.
+			from, kerr := found.keptFrom(ctx, s3Client, bucket, prefix, started, storageClass,
+				cmd.Flags().Changed("storage-class"), cmd.ErrOrStderr())
+			if kerr != nil {
+				return kerr
+			}
+			kept, kerr := keptOnResume(from, createResumeAsked(cmd, found.local,
 				encryptionFlags{kmsKeyID: kmsKeyID, keySet: cmd.Flags().Changed("kms-key-id"), configKeyID: settings.KMSKeyID},
 				storageClass))
 			if kerr != nil {
 				return kerr
 			}
-			kmsKeyID, storageClass = kept.kmsKeyID, kept.storageClass
+			kmsKeyID, storageClass, projectID, keptTags = kept.kmsKeyID, kept.storageClass, kept.project, kept.tags
 			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount
 			}
+			// #1968: and the chunk size, which ApplyUploadSettings doesn't
+			// apply: it is outside the state's settings.
+			pipelineConfig.ForceChunkSizeMB = kept.chunkSizeMB
+			found.warnChunkSizeUnrecorded(cmd.ErrOrStderr(), cmd.Flags().Changed("chunk-size-mb"))
 		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -664,6 +697,18 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return err
 			default:
 				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				// #1957 review round 3: the project the resume kept, the state's
+				// or, for a state that records none, --project's. It gates and
+				// records the upload, and ApplyUploadSettings put the state's,
+				// "", back, so the re-saved state recorded none, and the next
+				// resume took its own --project, or none.
+				pipelineConfig.ProjectID = projectID
+				// Round 4 (Low 5): and its tags, resumeTags': the state's while it
+				// records a project, and else the run's, which create upload
+				// takes none of. ApplyUploadSettings put the state's back, so a
+				// state that records tags and no project labelled Q's record
+				// with them.
+				pipelineConfig.Tags = keptTags
 				pipeline.KeepRecordedAccesses(pipelineConfig.TierSelector, resumed) // #1825, #1835 review round 4
 				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 			}
@@ -705,6 +750,21 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// run. A Pipeline is single-use (its channels close when a run ends) and its
 	// SourcePath confines reads to one tree, so running one pipeline for a second
 	// directory panicked with "close of closed channel".
+	//
+	// #1898: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
+	// it keeps what it stored, saves the partial manifest and the resume
+	// state, and exits 130 or 143. It ran on a context nothing cancelled,
+	// so a signal killed it mid-run and saved nothing. #1977 review round 2
+	// (Low 1): one handler for the whole run, so a signal between two
+	// directories' uploads, or as one completes, stops the run before the
+	// next. A handler for each pipeline run caught one that landed as its
+	// upload completed, and the run uploaded the rest and exited 0; one
+	// between them had none.
+	runCtx, caughtSignal, stopSignals := cancelOnSignal(ctx)
+	defer stopSignals()
+	// lastID is the upload of the last directory the run finished, and warned
+	// whether a signal was said to arrive after it (#1977 review round 3).
+	lastID, warned := "", false
 	for i, sourceDir := range sourceDirs {
 		dirConfig := *pipelineConfig
 		dirConfig.SourcePath = sourceDir // replaces the first directory's, set above
@@ -728,6 +788,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if err := printCompletedJSON(results, progressFormat, sourceDir, done); err != nil {
 				return err
 			}
+			lastID = done.UploadID
 			continue
 		}
 		if err != nil {
@@ -737,7 +798,19 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			pipe.SetProgressCallback(progressCallback)
 		}
 
-		result, err := pipe.Run(ctx, sourceDir)
+		if sig := caughtSignal(); sig != nil {
+			return notStartedDir(sig, args, i, dirConfig.ResumeUploadID)
+		}
+		result, err := pipe.Run(runCtx, sourceDir)
+		sig := caughtSignal()
+		if interruptedRun(sig, result, err) {
+			return interruptedDir(&InterruptedError{Signal: sig, UploadID: dirConfig.UploadID}, args, i)
+		}
+		if sig != nil {
+			// The run had already completed: the upload stands.
+			warnLateSignal(cmd.ErrOrStderr(), sig, dirConfig.UploadID)
+			warned = true
+		}
 		if err != nil {
 			return fmt.Errorf("pipeline failed for %s: %w", sourceDir, err)
 		}
@@ -853,6 +926,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
 			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
 			location: cost.UploadLocation(bucket, prefix),
+			// #1896: with the upload's --tag values, as `cargoship resume`
+			// records them: the state's, which a resume applies; none for a new
+			// upload, which create upload takes none for.
+			tags: pipelineConfig.Tags,
 		})
 
 		// Print newline after progress display (if TUI mode was active)
@@ -881,10 +958,82 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				return err
 			}
 		}
+		lastID = result.UploadID
+	}
+	// #1977 review round 3: and one after the last directory's run, as it
+	// recorded the cost and printed the result, which the check before the
+	// next directory's run never saw. It was taken in silence, exit 0.
+	if sig := caughtSignal(); sig != nil && !warned {
+		warnLateSignal(cmd.ErrOrStderr(), sig, lastID)
 	}
 
 	return nil
 }
+
+// warnLateSignal warns on w that sig arrived once upload id was complete,
+// which it stands (#1898).
+func warnLateSignal(w io.Writer, sig os.Signal, id string) {
+	_, _ = fmt.Fprintf(w, "⚠️  %s arrived after upload %s completed; the upload is complete\n", signalName(sig), id)
+}
+
+// interruptedDir is the error for a run of args[i], one of create upload's
+// SOURCE_DIRs, that a signal stopped (#1898).
+func interruptedDir(stopped *InterruptedError, args []string, i int) error {
+	if len(args) == 1 {
+		return stopped
+	}
+	return &createInterruptedError{InterruptedError: stopped, dir: args[i], done: args[:i], left: args[i+1:]}
+}
+
+// notStartedDir is the error for a run of create upload's SOURCE_DIRs that a
+// signal stopped before args[i]'s upload started (#1977 review round 2): it
+// stopped no upload, so it names none to resume. resumeID is the upload a
+// `--resume` run was to continue, "" for a new upload: round 3 (F1), that
+// upload is as it was, so the error is the one a stop of its run gives, which
+// says to run the command again with --resume and names it, in a --json
+// error too. It said to upload the directory without --resume, which starts
+// another upload and leaves that one's stored chunks behind.
+func notStartedDir(sig os.Signal, args []string, i int, resumeID string) error {
+	if resumeID != "" {
+		return interruptedDir(&InterruptedError{Signal: sig, UploadID: resumeID}, args, i)
+	}
+	return &createInterruptedError{InterruptedError: &InterruptedError{Signal: sig}, done: args[:i], left: args[i:]}
+}
+
+// createInterruptedError is a create upload of several directories that
+// SIGINT or SIGTERM stopped (#1898). Each directory is its own upload, and
+// --resume takes one SOURCE_DIR, so "run the same command with --resume" is
+// refused: it names the directory to resume alone, and the directories the
+// run completed and didn't start. It unwraps to the *InterruptedError, so it
+// exits 130 or 143.
+type createInterruptedError struct {
+	*InterruptedError
+	dir        string   // the SOURCE_DIR whose upload was stopped, "" when it stopped none (notStartedDir)
+	done, left []string // the SOURCE_DIRs uploaded before it, and not started
+}
+
+// Error names the signal, the command that continues the stopped upload, and
+// the other directories.
+func (e *createInterruptedError) Error() string {
+	msg := fmt.Sprintf("upload %s of %s interrupted by %s: the chunks stored so far and the resume state are kept; "+
+		"run the same command with --resume and %s as its only SOURCE_DIR to continue it",
+		e.UploadID, e.dir, signalName(e.Signal), e.dir)
+	if e.dir == "" {
+		msg = fmt.Sprintf("create upload interrupted by %s before the upload of %s started; it stopped no upload",
+			signalName(e.Signal), e.left[0])
+	}
+	if len(e.done) > 0 {
+		msg += ". Completed: " + strings.Join(e.done, ", ")
+	}
+	if len(e.left) > 0 {
+		msg += ". Not started (upload without --resume): " + strings.Join(e.left, ", ")
+	}
+	return msg
+}
+
+// Unwrap returns the *InterruptedError, whose exit code is 130 for SIGINT and
+// 143 for SIGTERM.
+func (e *createInterruptedError) Unwrap() error { return e.InterruptedError }
 
 // createCompletedKept holds a `create upload --resume` of found's upload, which
 // a resume found completed (done) with its directory unchanged since, to what
@@ -898,10 +1047,13 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 // 2. create upload takes no --auto-tier, and keeps a tiered upload's tiers.
 // Without a local state the class can't be checked, since the final manifest
 // doesn't record it, so a --storage-class is refused: it would be taken, and
-// not known to be the upload's.
+// not known to be the upload's. #1896: and the project the local state
+// records (resumeProject), project being --project and projectSet whether it
+// was passed. With no local state no project is recorded, so --project's is
+// taken.
 func createCompletedKept(ctx context.Context, found *createResumeFound, done *pipeline.CompletedUploadError,
 	stored *manifest.Manifest, resumeKey func(*resume.UploadState) (string, error), storageClass string, classSet bool,
-	client *s3.Client, bucket, prefix string) error {
+	project string, projectSet bool, client *s3.Client, bucket, prefix string) error {
 	started := storedEncryption(done, prefix, stored, nil)
 	if found.local != nil {
 		var err error
@@ -920,9 +1072,12 @@ func createCompletedKept(ctx context.Context, found *createResumeFound, done *pi
 		}
 		return nil
 	}
+	const restart = "or run it without --resume to start a new upload"
 	tiered := found.local.Settings != nil && found.local.Settings.Tier != nil
-	_, err := resumeStorageClassOr(found.local, storageClass, classSet, tiered,
-		"or run it without --resume to start a new upload")
+	if _, err := resumeStorageClassOr(found.local, storageClass, classSet, tiered, restart); err != nil {
+		return err
+	}
+	_, err := resumeProject(found.local, project, projectSet, restart)
 	return err
 }
 
@@ -1175,21 +1330,255 @@ func (f *createResumeFound) transferMode() string {
 // (keptOnResume, #1887): upload f.id's local resume state, which records its
 // storage class, shard count and settings, or else started, the encryption
 // its partial manifest records (encryption). When both are there they record
-// the same encryption, since encryption refuses one that doesn't. Without the
-// local state the class isn't known, so --storage-class's is taken. The shard
-// count is the one the partial manifest records, which the pipeline keeps
-// (keepStoredShardCount), so a --shards that names another is refused, as with
-// the state (#1895 review round 2): it was accepted, and ignored.
-func (f *createResumeFound) keptFrom(started *resume.UploadState) *resume.UploadState {
+// the same encryption, since encryption refuses one that doesn't.
+//
+// Without the local state the shard count is the one the partial manifest
+// records, which the pipeline keeps (keepStoredShardCount), so a --shards
+// that names another is refused, as with the state (#1895 review round 2): it
+// was accepted, and ignored. #1896: and the class is the one the objects the
+// upload stored are in (listedClasses, partialOnlyClass), since no manifest
+// records it. It was --storage-class's, so the rest of a GLACIER upload went
+// to STANDARD, as on another host. storageClass is --storage-class's, and
+// classSet whether it was passed; warn takes partialOnlyClass's warnings.
+func (f *createResumeFound) keptFrom(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix string,
+	started *resume.UploadState, storageClass string, classSet bool, warn io.Writer) (*resume.UploadState, error) {
 	if f.local != nil {
-		return f.local
+		return f.local, nil
 	}
-	if f.partial != nil && f.partial.ShardCount > 0 {
-		kept := *started
-		kept.ShardCount = f.partial.ShardCount
-		return &kept
+	if f.partial == nil {
+		return started, nil
 	}
-	return started
+	classes, err := listedClasses(ctx, client, bucket, prefix, f.id)
+	kept, err := partialOnlyClass(started, classes, err, storageClass, classSet, warn)
+	if err != nil {
+		return nil, err
+	}
+	if f.partial.ShardCount > 0 {
+		withCount := *kept
+		withCount.ShardCount = f.partial.ShardCount
+		kept = &withCount
+	}
+	return kept, nil
+}
+
+// listedClasses returns the storage classes the data objects of upload id
+// under bucket/prefix are stored in, sorted: its chunks (shard-N/) and its
+// direct objects (files/), as a listing of the upload reports them (#1896).
+// One listing request per 1,000 objects reads them all; an object S3 reports
+// in no class is STANDARD.
+func listedClasses(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string) ([]string, error) {
+	base := manifest.UploadKey(prefix, id, "")
+	seen := map[string]bool{}
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(base)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, base, err)
+		}
+		for _, o := range page.Contents {
+			rel := strings.TrimPrefix(aws.ToString(o.Key), base)
+			if !strings.HasPrefix(rel, "shard-") && !strings.HasPrefix(rel, "files/") {
+				continue // its manifests
+			}
+			class := string(o.StorageClass)
+			if class == "" {
+				class = string(types.StorageClassStandard)
+			}
+			seen[class] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+// partialOnlyClass returns started, the encryption a `create upload --resume`
+// found upload started.UploadID with by its partial manifest alone, with the
+// storage class the objects it stored are in (classes, listed with listErr),
+// for keptOnResume to keep, and to refuse a --storage-class that names another
+// (#1896). storageClass is --storage-class's, and classSet whether it was
+// passed. It is never guessed:
+//   - Nothing stored yet: there is nothing to keep, so the state records none
+//     and --storage-class's is taken.
+//   - A listing that fails: with --storage-class, which then names the class,
+//     a warning on warn; without it, an error (exit 1).
+//
+// #1957 review round 3 (I1): the listing shows the class each object is in
+// now, and a lifecycle rule moves objects to colder classes (CargoShip's own
+// templates move chunks to GLACIER_IR at 30 days and DEEP_ARCHIVE at 180). No
+// manifest records the class each chunk was written in, so a stalled upload's
+// listing can show classes it wasn't written in. It exited 2 blaming
+// --auto-tier, or refused the --storage-class it was started with. Now:
+//   - A --storage-class whose objects lifecycle can have moved into every
+//     class listed (lifecycleMoves) is kept: the rest is stored in it. A
+//     listed class other than it gets a warning that lifecycle may have moved
+//     those objects, or the upload was --auto-tier.
+//   - Without --storage-class, one class is kept, with a warning when it is
+//     one a lifecycle rule moves objects into (any but STANDARD).
+//   - Objects in more than one class, without --storage-class, or with one
+//     that no lifecycle rule moves objects from into all of them, exit 2: an
+//     --auto-tier upload's tiers are recorded only in its local state, and
+//     the class is never guessed. The message names both causes, and the
+//     --storage-class that resumes it (lifecycleSource), when one does: a
+//     class a lifecycle rule moves objects from into all of them, a lower
+//     bound of the class the upload was started in. Round 4 (F1): S3's
+//     transitions (lifecycleMoves) aren't a line, so for some listings no
+//     listed class is one, and the class named is unlisted.
+//
+// A tiered upload whose stored objects are all in one class so far can't be
+// told from an untiered one: the rest goes to that class.
+func partialOnlyClass(started *resume.UploadState, classes []string, listErr error, storageClass string, classSet bool,
+	warn io.Writer) (*resume.UploadState, error) {
+	id := started.UploadID
+	kept := func(class string) *resume.UploadState {
+		return &resume.UploadState{UploadID: id, KMSKeyID: started.KMSKeyID, EncryptManifest: started.EncryptManifest,
+			StorageClass: class}
+	}
+	switch {
+	case listErr != nil && classSet:
+		_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and its storage class couldn't be checked (%v): "+
+			"the rest is stored in the --storage-class given, which must be the class it was started in\n", id, listErr)
+		return started, nil
+	case listErr != nil:
+		return nil, fmt.Errorf("upload %s has no local resume state here, and its stored objects couldn't be listed to find "+
+			"the storage class it was started in: %w. Pass --storage-class CLASS naming that class, or run it without "+
+			"--resume to start a new upload", id, listErr)
+	case len(classes) == 0:
+		return started, nil
+	case classSet && lifecycleMovesAll(storageClass, classes):
+		if moved := slices.DeleteFunc(slices.Clone(classes), func(c string) bool { return c == storageClass }); len(moved) > 0 {
+			// Round 4: all of them, when none is in --storage-class.
+			some := "some of its stored objects are in"
+			if len(moved) == len(classes) {
+				some = "its stored objects are all in"
+			}
+			_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and %s %s, not --storage-class %s: "+
+				"a lifecycle rule may have moved them, or it was started with --auto-tier, which create upload doesn't "+
+				"take. The rest is stored in %s\n", id, some, joinAnd(moved), storageClass, storageClass)
+		}
+		return kept(storageClass), nil
+	case len(classes) == 1 && !classSet:
+		if classes[0] != string(types.StorageClassStandard) {
+			_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and its stored objects are all in %s, so "+
+				"the rest is stored in %s. A lifecycle rule may have moved them there from the class the upload was started "+
+				"in; if so, pass --storage-class naming that class\n", id, classes[0], classes[0])
+		}
+		return kept(classes[0]), nil
+	case len(classes) == 1:
+		// keptOnResume refuses the --storage-class, naming the listed class.
+		return kept(classes[0]), nil
+	}
+	// #1957 review round 3: the refusal names the --storage-class that resumes
+	// it, so a lifecycle-moved upload is resumed by running it again.
+	resumeIt := "No lifecycle rule moves objects from one class into all of them"
+	switch from, unlisted := lifecycleSource(classes); {
+	case from != "" && unlisted:
+		// Round 4 (F1): no listed class is one lifecycle moves objects from
+		// into the others, as GLACIER_IR and ONEZONE_IA aren't.
+		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s or a warmer class, "+
+			"the class it was started in: a lifecycle rule moves objects from %s into each of them, and from none of "+
+			"them into %s", from, from, plural(len(classes)-1, "the other", "all the others"))
+	case from != "":
+		// Round 4 (Low 4): the class named is a lower bound.
+		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s, or the class the "+
+			"upload was started in, if warmer (a lifecycle rule moves objects only to colder classes)", from)
+	}
+	if classSet {
+		return nil, fmt.Errorf("%w: upload %s stores its objects in %s, and a lifecycle rule moves no object stored in "+
+			"--storage-class %s to all of them, so it wasn't started in %s: it was started in another class, or with "+
+			"--auto-tier, which create upload doesn't take. %s. An --auto-tier upload's tiers are recorded only in its "+
+			"local resume state, so resume one with `cargoship resume %s` on the host that started it. Or run it without "+
+			"--resume to start a new upload", ErrUsage, id, joinAnd(classes), storageClass, storageClass, resumeIt, id)
+	}
+	return nil, fmt.Errorf("%w: upload %s stores its objects in %s: it was started with --auto-tier, which picks each "+
+		"one's class, or a lifecycle rule moved some of them. %s. An --auto-tier upload's tiers are recorded only in its "+
+		"local resume state, so resume one with `cargoship resume %s` on the host that started it. Or run it without "+
+		"--resume to start a new upload", ErrUsage, id, joinAnd(classes), resumeIt, id)
+}
+
+// lifecycleOrder lists the classes S3's lifecycle rules move objects
+// between, warmest first (#1957 review round 3).
+var lifecycleOrder = []string{
+	string(types.StorageClassStandard), string(types.StorageClassStandardIa),
+	string(types.StorageClassIntelligentTiering), string(types.StorageClassOnezoneIa),
+	string(types.StorageClassGlacierIr), string(types.StorageClassGlacier), string(types.StorageClassDeepArchive),
+}
+
+// lifecycleMoves is the classes a lifecycle rule can move an object stored in
+// each class to, as S3's "Supported lifecycle transitions" lists them (#1957
+// review round 4, F1). They aren't a line: ONEZONE_IA and GLACIER_IR move to
+// GLACIER and DEEP_ARCHIVE only, so neither to the other. INTELLIGENT_TIERING
+// is its Frequent and Infrequent Access tiers'. A class with no entry moves
+// nowhere.
+var lifecycleMoves = map[string][]string{
+	string(types.StorageClassStandard): {string(types.StorageClassStandardIa), string(types.StorageClassIntelligentTiering),
+		string(types.StorageClassOnezoneIa), string(types.StorageClassGlacierIr), string(types.StorageClassGlacier),
+		string(types.StorageClassDeepArchive)},
+	string(types.StorageClassStandardIa): {string(types.StorageClassIntelligentTiering), string(types.StorageClassOnezoneIa),
+		string(types.StorageClassGlacierIr), string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassIntelligentTiering): {string(types.StorageClassOnezoneIa), string(types.StorageClassGlacierIr),
+		string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassOnezoneIa): {string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassGlacierIr): {string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassGlacier):   {string(types.StorageClassDeepArchive)},
+}
+
+// lifecycleMovesAll reports whether every class in classes is from, or one a
+// lifecycle rule can move an object stored in from to (lifecycleMoves).
+func lifecycleMovesAll(from string, classes []string) bool {
+	for _, c := range classes {
+		if c != from && !slices.Contains(lifecycleMoves[from], c) {
+			return false
+		}
+	}
+	return true
+}
+
+// lifecycleSource returns a class a lifecycle rule can have moved objects from
+// into every class in classes: the --storage-class that partialOnlyClass keeps
+// for them, which a refusal names. It is one of classes when one is (at most
+// one can be: no rule moves an object back). Else it is the coldest class
+// that is (unlisted true): for GLACIER_IR and ONEZONE_IA, INTELLIGENT_TIERING,
+// though STANDARD_IA and STANDARD are too. It is "" when no class is, as when
+// a class no rule moves objects into is listed beside another.
+func lifecycleSource(classes []string) (class string, unlisted bool) {
+	if len(classes) == 1 {
+		return classes[0], false
+	}
+	for _, c := range classes {
+		if lifecycleMovesAll(c, classes) {
+			return c, false
+		}
+	}
+	for i := len(lifecycleOrder) - 1; i >= 0; i-- {
+		if lifecycleMovesAll(lifecycleOrder[i], classes) {
+			return lifecycleOrder[i], true
+		}
+	}
+	return "", false
+}
+
+// joinAnd joins items as a list in a sentence: "a", "a and b", "a, b and c".
+func joinAnd(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
+}
+
+// warnChunkSizeUnrecorded warns on w, for a resume of an upload found by its
+// partial manifest alone, that nothing here records the chunk size it was
+// started with (#1975 review): its local resume state does, and the partial
+// manifest doesn't. Without --chunk-size-mb, flagSet false, the rest is
+// packed in adaptive sizes, so the chunks it stored are found only if it was
+// packed so too.
+func (f *createResumeFound) warnChunkSizeUnrecorded(w io.Writer, flagSet bool) {
+	if f.local != nil || flagSet || f.partial == nil || len(f.partial.Chunks) == 0 {
+		return
+	}
+	n := len(f.partial.Chunks)
+	_, _ = fmt.Fprintf(w, "⚠️  Upload %s has no local resume state here, and its partial manifest doesn't record the chunk "+
+		"size it was started with, so the rest is packed in adaptive sizes. If it was started with --chunk-size-mb, "+
+		"the %d %s it stored %s none of this run's, and their files are stored again: pass the same --chunk-size-mb "+
+		"to resume it\n", f.id, n, plural(n, "chunk", "chunks"), plural(n, "matches", "match"))
 }
 
 // createResumeAsked is what the flags of a `create upload --resume` ask of
@@ -1206,9 +1595,12 @@ func createResumeAsked(cmd *cobra.Command, local *resume.UploadState, enc encryp
 	if cmd.Flags().Changed("shards") {
 		shards, _ = cmd.Flags().GetInt("shards")
 	}
+	project, _ := cmd.Flags().GetString("project")
+	chunkSizeMB, _ := cmd.Flags().GetInt64("chunk-size-mb")
 	return resumeAsked{by: resumeByCreate, encryption: enc, storageClass: storageClass,
 		autoTier: local != nil && local.Settings != nil && local.Settings.Tier != nil,
-		changed:  cmd.Flags().Changed, shardCount: shards}
+		changed:  cmd.Flags().Changed, shardCount: shards, project: project,
+		chunkSizeMB: int(chunkSizeMB), noLocalState: local == nil}
 }
 
 // localResumeState returns upload id's local resume state, nil when none is
@@ -1280,12 +1672,20 @@ type partialReader func(ctx context.Context, uploadID string) (*manifest.Manifes
 // manifest can't be read without its KMS key, which create upload doesn't take,
 // so such an upload is never chosen, but it is named: on warn when a plaintext
 // upload is resumed instead, and in the error when none is.
+//
+// #1977 review round 2 (Low 2): local is the local resume state of source to
+// bucket/prefix (resume.DetectInterruptedUpload), nil when none is saved, and
+// its upload is a candidate too, as of when the state was last saved. A run
+// stopped before it recorded its first chunk saves that state alone, with no
+// partial manifest, so the "run the same command with --resume" its error
+// gave found nothing to resume.
 func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APIClient, read partialReader,
-	bucket, prefix, source string, warn io.Writer) (string, error) {
+	bucket, prefix, source string, local *resume.UploadState, warn io.Writer) (string, error) {
 	type partial struct {
 		id        string
 		modified  time.Time
 		encrypted bool
+		local     bool // the local state's upload, which has no partial manifest
 	}
 	partials := map[string]*partial{}
 	completed := map[string]bool{}
@@ -1322,11 +1722,19 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 		}
 	}
 
-	candidates := make([]*partial, 0, len(partials))
+	candidates := make([]*partial, 0, len(partials)+1)
 	for id, p := range partials {
 		if !completed[id] {
 			candidates = append(candidates, p)
 		}
+	}
+	if l := local; l != nil && !l.IsComplete() && !completed[l.UploadID] && partials[l.UploadID] == nil &&
+		filepath.Clean(l.SourceDir) == filepath.Clean(source) && l.Bucket == bucket && l.Prefix == prefix {
+		modified := l.LastSave
+		if modified.IsZero() {
+			modified = l.StartTime
+		}
+		candidates = append(candidates, &partial{id: l.UploadID, modified: modified, encrypted: l.EncryptManifest, local: true})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if !candidates[i].modified.Equal(candidates[j].modified) {
@@ -1342,13 +1750,15 @@ func autoDetectResumeUploadID(ctx context.Context, lister s3.ListObjectsV2APICli
 			encrypted = append(encrypted, c.id)
 			continue
 		}
-		m, err := read(ctx, c.id)
-		if err != nil {
-			return "", fmt.Errorf("read the partial manifest of upload %s (pass --upload-id to choose the upload): %w", c.id, err)
-		}
-		if pipeline.ResumeTargetMismatch(m, source, bucket, prefix) != nil {
-			others++
-			continue
+		if !c.local {
+			m, err := read(ctx, c.id)
+			if err != nil {
+				return "", fmt.Errorf("read the partial manifest of upload %s (pass --upload-id to choose the upload): %w", c.id, err)
+			}
+			if pipeline.ResumeTargetMismatch(m, source, bucket, prefix) != nil {
+				others++
+				continue
+			}
 		}
 		if len(encrypted) > 0 {
 			_, _ = fmt.Fprintf(warn, "⚠️  Newer interrupted upload(s) with an encrypted manifest (--encrypt-manifest) were not considered: %s. "+

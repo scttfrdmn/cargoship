@@ -26,6 +26,12 @@ func TestPrunedRewriteLostWarning_SaysWhyTheObjectIsLost(t *testing.T) {
 		assert.Contains(t, w, "s3://b/p still reads all of them")
 		assert.Contains(t, w, "uploads every file again as a full version")
 		assert.NotContains(t, w, "cargoship delete s3://")
+		// #1901 item 2: and the cause that loses nothing, which the
+		// troubleshooting row names.
+		assert.Contains(t, w, "unless a `cargoship balance --execute` moved their files and this writer recorded "+
+			"its new chunks before the objects were deleted")
+		assert.Contains(t, w, "A cycle that ran while the balance was underway records them so")
+		assert.Contains(t, w, "a vacated chunk the balance left in place was removed by hand")
 	}
 }
 
