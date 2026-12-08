@@ -120,8 +120,11 @@ Delete names them, in a dry run too. When every other
 version records that its sync doesn't track deletes, the dataset promises
 that a file deleted from the source stays in the backup, so the delete is
 refused, as dataset prune refuses the same loss, and checked again after the
-prompt; --allow-dropping-files deletes it anyway. A version written before
-v0.52.0 records neither, so it only warns.
+prompt; --allow-dropping-files deletes it anyway. --allow-dependents doesn't
+override this refusal: with it, a delete also needs --allow-dropping-files when
+the dataset's syncs don't track deletes, since the dependents it leaves
+unrestorable keep none of the files. A version written before v0.52.0 records
+neither, so it only warns.
 
 An upload under a fleet writer's prefix, [BASE/]writers/<id>/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
@@ -272,17 +275,6 @@ Examples:
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				fmt.Print(w)
 			}
-			// #1891: and the files it takes out of its dataset. Nothing
-			// depends on a version that a later full version replaced, so the
-			// guard let its delete drop the files that full version left out,
-			// which dataset prune refuses to drop. An interrupted upload, or
-			// one with no manifest, is no version of a dataset.
-			var drops *deleteDrops
-			if interrupted == nil && orphan == nil {
-				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, keysToDelete, allowDropping); err != nil {
-					return err
-				}
-			}
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -315,6 +307,23 @@ Examples:
 			}
 			objectKeys := append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 			storedSize := present.total(objectKeys)
+
+			// #1891: and the files it takes out of its dataset. Nothing
+			// depends on a version that a later full version replaced, so the
+			// guard let its delete drop the files that full version left out,
+			// which dataset prune refuses to drop. An interrupted upload, or
+			// one with no manifest, is no version of a dataset.
+			// #1742 (the #1988 review): planned from the objects the delete
+			// removes. Planned from every key the upload may have, before the
+			// listing, a kept version that reads its file at an earlier
+			// release's key kept as another upload's lost it, and the delete
+			// was refused for a file that stays.
+			var drops *deleteDrops
+			if interrupted == nil && orphan == nil {
+				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, objectKeys, allowDropping); err != nil {
+					return err
+				}
+			}
 
 			if relocated {
 				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
@@ -547,24 +556,25 @@ Examples:
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
-			// #1891: a version written meanwhile may leave out what this one
-			// holds, as a sync --force does.
-			if !ownLast {
-				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, keysToDelete, drops,
-					prefixURL(bucket, prefix), allowDropping); err != nil {
-					return err
-				}
-			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
 			kept, keptBy = append(kept, keptNow...), unionIDs(keptBy, keptByNow)
+			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
+			// #1891: a version written meanwhile may leave out what this one
+			// holds, as a sync --force does. #1742: planned from the objects
+			// the delete removes, as re-checked.
+			if !ownLast {
+				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, objectKeys, drops,
+					prefixURL(bucket, prefix), allowDropping); err != nil {
+					return err
+				}
+			}
 			if ownLast {
 				if err := recheckOwn(); err != nil {
 					return err
 				}
 			}
-			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 
 			// #1616: first the multipart uploads a run left open. One S3
 			// refuses to abort (a role without s3:AbortMultipartUpload)
@@ -658,7 +668,9 @@ Examples:
 	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
-		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)")
+		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, "+
+			"and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version "+
+			"holds also needs --allow-dropping-files)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")

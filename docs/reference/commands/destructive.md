@@ -54,7 +54,8 @@ same script.
     deletes it anyway. A version written before v0.52.0 records neither, so
     `delete` only names the files. Under `--allow-unreadable`, when the
     version's chain runs through a manifest that can't be read, `delete` says
-    which files it drops can't be told.
+    which files it drops can't be told. When another version's chain does,
+    `delete` counts that version as holding none of the files, and names it.
   - `--allow-unreadable` overrides the refusal when a manifest under the prefix
     can't be read. Since v0.52.0 it also deletes an interrupted upload whose own
     partial manifest can't be read: every object under its `uploads/<id>/`,
