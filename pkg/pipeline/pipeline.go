@@ -412,6 +412,8 @@ func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
 
 // Run executes the pipeline
 func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
+	// #2004: the sweep of a resumed upload leaves what S3 dates from here on.
+	p.runStarted = time.Now()
 	// #1435: a resume scans the source its upload records, whatever SourcePath
 	// NewPipeline was given.
 	if p.resumeSource != "" && !sameSourcePath(p.resumeSource, rootPath) {
@@ -1283,6 +1285,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.manifestMu.Unlock()
 		}
 		p.addUndeleted(result) // #1959
+		result.Swept = p.swept // #2004
 	}
 
 	return result
@@ -1412,6 +1415,11 @@ func (p *Pipeline) finishManifestWrite(ctx context.Context) {
 	p.deletePartialManifest(cctx)
 	p.deleteLocalState()
 	p.deleteReplaced(cctx)
+	// #2004: then what a stopped run left that no manifest names. On a bound
+	// of its own, which a signal cuts short: the manifest is stored.
+	sctx, scancel := context.WithTimeout(ctx, sweepTimeout)
+	defer scancel()
+	p.sweepResumed(sctx, p.GetManifest())
 }
 
 // storedChunkKeys returns the keys of the chunks the interrupted upload had
@@ -2625,8 +2633,21 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		keys = append(keys, p.partialManifestKeys()...)
 	}
 
+	// #2004: only a key S3 holds counts. One the run sent a PUT for that never
+	// landed (#1628), or a partial manifest it never saved, deletes as a
+	// no-op, and was counted deleted.
+	held := p.heldKeys(ctx, s3Client)
+	heldIn := func(batch []string) (n int) {
+		for _, k := range batch {
+			if held(k) {
+				n++
+			}
+		}
+		return n
+	}
+
 	// DeleteObjects supports up to 1000 keys per request
-	incomplete := &CleanupIncompleteError{Bucket: p.config.S3Bucket, Total: len(keys)}
+	incomplete := &CleanupIncompleteError{Bucket: p.config.S3Bucket, Total: heldIn(keys)}
 	for i := 0; i < len(keys); i += 1000 {
 		end := i + 1000
 		if end > len(keys) {
@@ -2651,28 +2672,36 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		})
 		if err != nil {
 			// Best effort: the other batches are still tried.
-			fmt.Printf("⚠️  Could not delete %d objects: %v\n", len(batch), err)
+			if n := heldIn(batch); n > 0 {
+				fmt.Printf("⚠️  Could not delete %d objects: %v\n", n, err)
+			}
 			code := "RequestFailed"
 			var apiErr smithy.APIError
 			if errors.As(err, &apiErr) {
 				code = apiErr.ErrorCode()
 			}
 			for _, k := range batch {
-				incomplete.Failed = append(incomplete.Failed, CleanupFailure{Key: k, Code: code, Message: err.Error()})
+				if held(k) {
+					incomplete.Failed = append(incomplete.Failed, CleanupFailure{Key: k, Code: code, Message: err.Error()})
+				}
 			}
 			continue
 		}
 		// #1359: DeleteObjects answers 200 even when it deleted none of the keys,
 		// and lists each one it couldn't delete under Errors. They used to be
 		// counted as deleted, so cleanup reported every key and "complete".
+		// #2004: a key S3 doesn't hold leaves nothing, refused or not.
 		refused := 0
 		for _, e := range out.Errors {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
+			if !held(f.Key) {
+				continue
+			}
 			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)
 			refused++
 		}
-		incomplete.Deleted += len(batch) - refused
+		incomplete.Deleted += heldIn(batch) - refused
 	}
 
 	if len(incomplete.Failed) == 0 {
@@ -2682,6 +2711,27 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 	fmt.Printf("⚠️  Cleanup incomplete: deleted %d of %d objects; %d are left in S3, billed, with no manifest to find them by\n",
 		incomplete.Deleted, incomplete.Total, incomplete.Total-incomplete.Deleted)
 	return incomplete
+}
+
+// heldKeys reports whether S3 holds a key under the upload's own
+// uploads/<id>/, which it lists once (#2004). A key outside it is taken as
+// held, and so is every key when the listing fails, as cleanup counted them
+// before.
+func (p *Pipeline) heldKeys(ctx context.Context, client s3.ListObjectsV2APIClient) func(string) bool {
+	base := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
+	listed := map[string]bool{}
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
+		Prefix: aws.String(base)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return func(string) bool { return true }
+		}
+		for _, o := range page.Contents {
+			listed[aws.ToString(o.Key)] = true
+		}
+	}
+	return func(k string) bool { return listed[k] || !strings.HasPrefix(k, base) }
 }
 
 // CleanupFailure is one object a failed upload's cleanup couldn't delete.

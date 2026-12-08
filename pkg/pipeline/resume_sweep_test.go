@@ -1,0 +1,316 @@
+package pipeline
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// fakeSweep is the S3 the sweep sees (sweepAPI): one page of objects and one
+// of multipart uploads, each upload's parts, and the deletes and aborts asked
+// for, which it records.
+type fakeSweep struct {
+	objects    []types.Object
+	listErr    error
+	uploads    []types.MultipartUpload
+	uploadsErr error
+	parts      map[string][]types.Part // by upload ID
+	partsErr   map[string]error
+	deleteErr  error
+	refuse     map[string]string // key → the code DeleteObjects lists it under Errors with
+	abortErr   map[string]error  // by upload ID
+
+	deleted, aborted []string
+}
+
+func (f *fakeSweep) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
+	*s3.ListObjectsV2Output, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	return &s3.ListObjectsV2Output{Contents: f.objects}, nil
+}
+
+func (f *fakeSweep) ListMultipartUploads(_ context.Context, _ *s3.ListMultipartUploadsInput, _ ...func(*s3.Options)) (
+	*s3.ListMultipartUploadsOutput, error) {
+	if f.uploadsErr != nil {
+		return nil, f.uploadsErr
+	}
+	return &s3.ListMultipartUploadsOutput{Uploads: f.uploads}, nil
+}
+
+func (f *fakeSweep) ListParts(_ context.Context, in *s3.ListPartsInput, _ ...func(*s3.Options)) (*s3.ListPartsOutput, error) {
+	if err := f.partsErr[aws.ToString(in.UploadId)]; err != nil {
+		return nil, err
+	}
+	return &s3.ListPartsOutput{Parts: f.parts[aws.ToString(in.UploadId)]}, nil
+}
+
+func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, _ ...func(*s3.Options)) (
+	*s3.DeleteObjectsOutput, error) {
+	if f.deleteErr != nil {
+		return nil, f.deleteErr
+	}
+	out := &s3.DeleteObjectsOutput{}
+	for _, o := range in.Delete.Objects {
+		k := aws.ToString(o.Key)
+		if code, ok := f.refuse[k]; ok {
+			out.Errors = append(out.Errors, types.Error{Key: o.Key, Code: aws.String(code), Message: aws.String("refused")})
+			continue
+		}
+		f.deleted = append(f.deleted, k)
+	}
+	return out, nil
+}
+
+func (f *fakeSweep) AbortMultipartUpload(_ context.Context, in *s3.AbortMultipartUploadInput, _ ...func(*s3.Options)) (
+	*s3.AbortMultipartUploadOutput, error) {
+	if err := f.abortErr[aws.ToString(in.UploadId)]; err != nil {
+		return nil, err
+	}
+	f.aborted = append(f.aborted, aws.ToString(in.UploadId))
+	return &s3.AbortMultipartUploadOutput{}, nil
+}
+
+// sweepPipeline is a resumed run of upload u under prefix p that started at
+// started.
+func sweepPipeline(started time.Time) *Pipeline {
+	return &Pipeline{config: &PipelineConfig{S3Bucket: "b", S3Prefix: "p", UploadID: "u", ResumeUploadID: "u",
+		UseRealS3: true, Quiet: true}, runStarted: started}
+}
+
+func object(key string, size int64, at time.Time) types.Object {
+	return types.Object{Key: aws.String(key), Size: aws.Int64(size), LastModified: aws.Time(at)}
+}
+
+// TestSweepObjects pins which objects a resume's sweep deletes (#2004): a
+// data object under the upload's own uploads/<id>/ that no manifest names,
+// that this run didn't send and deleteReplaced didn't handle, dated before
+// the second this run started. The rest are kept.
+func TestSweepObjects(t *testing.T) {
+	started := time.Date(2026, 12, 7, 12, 0, 0, 500_000_000, time.UTC)
+	before, after := started.Add(-time.Hour), started.Add(time.Minute)
+	m := &manifest.Manifest{
+		Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}},
+		Files: []manifest.FileEntry{
+			{Path: "/src/a", S3Key: "uploads/u/shard-0/chunk-0.tar.zst"},
+			{Path: "/src/d", S3Key: "p/uploads/u/files/d"},
+			{Path: "/src/dup", S3Key: "p/uploads/u/files/d", OriginalS3Key: "p/uploads/u/files/orig"},
+		},
+	}
+	f := &fakeSweep{objects: []types.Object{
+		object("p/uploads/u/shard-0/chunk-0.tar.zst", 10, before),                      // named
+		object("p/uploads/u/files/d", 11, before),                                      // named
+		object("p/uploads/u/files/orig", 12, before),                                   // a duplicate's
+		object("p/uploads/u/shard-2/chunk-5.tar.zst", 13, before),                      // this run sent it
+		object("p/uploads/u/shard-1/chunk-3.tar.zst", 14, before),                      // deleteReplaced's
+		object("p/uploads/u/manifest.json.gz", 15, before),                             // not data
+		object("p/uploads/u/shard-3/chunk-8.tar.zst", 16, after),                       // dated after the run started
+		object("p/uploads/u/shard-3/chunk-9.tar.zst", 17, started),                     // in the second it started
+		{Key: aws.String("p/uploads/u/shard-3/chunk-10.tar.zst"), Size: aws.Int64(18)}, // undated
+		object("p/uploads/other/shard-0/chunk-1.tar.zst", 19, before),                  // another upload's
+		object("p/uploads/u/shard-1/chunk-999.tar.zst", 100, before),                   // a stopped run's
+		object("p/uploads/u/files/left", 200, before),                                  // a stopped run's
+	}}
+	p := sweepPipeline(started)
+	p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+	p.multiPrefixUploader.noteSent("uploads/u/shard-2/chunk-5.tar.zst")
+	p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"}}
+
+	p.sweepWith(context.Background(), f, m)
+	sort.Strings(f.deleted)
+	assert.Equal(t, []string{"p/uploads/u/files/left", "p/uploads/u/shard-1/chunk-999.tar.zst"}, f.deleted)
+	assert.Equal(t, SweepTotal{Objects: 2, Bytes: 300}, p.swept)
+	assert.Empty(t, p.undeleted, "nothing was left")
+}
+
+// TestSweepObjects_ARefusedDeleteIsCounted: a delete S3 refuses, key by key
+// or the whole request, doesn't fail the run. Each object left is said on
+// stderr and counted in Result.Undeleted, in its class, so the ledger errs
+// high; the others are swept.
+func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
+	started := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	glacier := object("p/uploads/u/shard-1/chunk-998.tar.zst", 20, before)
+	glacier.StorageClass = types.ObjectStorageClassGlacierIr
+	objects := []types.Object{object("p/uploads/u/shard-0/chunk-999.tar.zst", 10, before), glacier}
+
+	t.Run("key by key", func(t *testing.T) {
+		f := &fakeSweep{objects: objects, refuse: map[string]string{"p/uploads/u/shard-1/chunk-998.tar.zst": "AccessDenied"}}
+		p := sweepPipeline(started)
+		p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-1/chunk-998.tar.zst, which a stopped "+
+			"run stored and no manifest names: AccessDenied: refused. It stays billed until you delete it; the budget "+
+			"counts it")
+		assert.NotContains(t, stderr, "chunk-999")
+		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10}, p.swept)
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted)
+	})
+	t.Run("the whole request", func(t *testing.T) {
+		f := &fakeSweep{objects: objects, deleteErr: errors.New("AccessDenied: denied")}
+		p := sweepPipeline(started)
+		p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-0/chunk-999.tar.zst")
+		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-1/chunk-998.tar.zst")
+		assert.Zero(t, p.swept)
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10},
+			types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted)
+	})
+	t.Run("the listing", func(t *testing.T) {
+		f := &fakeSweep{listErr: errors.New("AccessDenied: no list"), uploadsErr: errors.New("AccessDenied: no list")}
+		p := sweepPipeline(started)
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+		assert.Contains(t, stderr, "Could not list s3://b/p/uploads/u/ to remove what a stopped run left there")
+		assert.Contains(t, stderr, "Could not list the multipart uploads under s3://b/p/uploads/u/")
+		assert.Empty(t, f.deleted)
+		assert.Zero(t, p.swept)
+	})
+}
+
+func mpu(key, id string, at time.Time) types.MultipartUpload {
+	return types.MultipartUpload{Key: aws.String(key), UploadId: aws.String(id), Initiated: aws.Time(at)}
+}
+
+func part(size int64, at time.Time) types.Part {
+	return types.Part{Size: aws.Int64(size), LastModified: aws.Time(at)}
+}
+
+// TestSweepUploads pins which multipart uploads the sweep aborts (#2004): one
+// under the upload initiated before this run started and quiet for the quiet
+// period. One still receiving parts is left, said and counted; one that is
+// gone is passed over; one whose abort is refused is said and counted.
+func TestSweepUploads(t *testing.T) {
+	now := time.Now()
+	started := now.Add(-time.Minute)
+	old := now.Add(-time.Hour)
+	f := &fakeSweep{
+		uploads: []types.MultipartUpload{
+			mpu("p/uploads/u/shard-0/chunk-997.tar.zst", "quiet", old),
+			mpu("p/uploads/u/shard-0/chunk-996.tar.zst", "active", old),
+			mpu("p/uploads/u/shard-0/chunk-995.tar.zst", "gone", old),
+			mpu("p/uploads/u/shard-0/chunk-994.tar.zst", "refused", old),
+			mpu("p/uploads/u/shard-0/chunk-993.tar.zst", "late", now),    // initiated after the run started
+			mpu("p/uploads/other/shard-0/chunk-1.tar.zst", "other", old), // a server that ignores Prefix
+			{Key: aws.String("p/uploads/u/shard-0/chunk-992.tar.zst"), UploadId: aws.String("undated")},
+		},
+		parts: map[string][]types.Part{
+			"quiet":   {part(5, old), part(7, old.Add(time.Minute))},
+			"active":  {part(9, now.Add(-time.Minute))},
+			"refused": {part(11, old)},
+		},
+		partsErr: map[string]error{"gone": &types.NoSuchUpload{}},
+		abortErr: map[string]error{"refused": errors.New("AccessDenied: no abort")},
+	}
+	p := sweepPipeline(started)
+	stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, "p/uploads/u/", started) })
+	assert.Equal(t, []string{"quiet"}, f.aborted)
+	assert.Equal(t, SweepTotal{Uploads: 1, UploadBytes: 12}, p.swept)
+	assert.Contains(t, stderr, "Left the multipart upload of s3://b/p/uploads/u/shard-0/chunk-996.tar.zst: it "+
+		"received a part 1m0s ago, so a run may still be storing it")
+	assert.Contains(t, stderr, "Could not abort the multipart upload of s3://b/p/uploads/u/shard-0/chunk-994.tar.zst")
+	for _, k := range []string{"chunk-995", "chunk-993", "chunk-992", "other", "chunk-997"} {
+		assert.NotContains(t, stderr, k)
+	}
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 20}}, p.undeleted,
+		"the active upload's parts and the refused one's, and no object")
+}
+
+// TestSweepWith_SaysWhatItRemoved: the sweep says what it removed, by count
+// and bytes, unless the run is quiet; it says nothing when it removed
+// nothing.
+func TestSweepWith_SaysWhatItRemoved(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-time.Hour)
+	f := &fakeSweep{
+		objects: []types.Object{object("p/uploads/u/shard-0/chunk-999.tar.zst", 3000, old),
+			object("p/uploads/u/shard-1/chunk-998.tar.zst", 2000, old)},
+		uploads: []types.MultipartUpload{mpu("p/uploads/u/shard-0/chunk-997.tar.zst", "quiet", old)},
+		parts:   map[string][]types.Part{"quiet": {part(24, old)}},
+	}
+	p := sweepPipeline(now)
+	p.config.Quiet = false
+	out := captureStdout2004(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
+	assert.Equal(t, "🧹 Removed 2 objects (4.9 KiB) and 1 open multipart upload (24 B of parts) that a stopped run "+
+		"left under upload u, which no manifest names\n", out)
+
+	p = sweepPipeline(now)
+	p.config.Quiet = false
+	assert.Empty(t, captureStdout2004(t, func() { p.sweepWith(context.Background(), &fakeSweep{}, &manifest.Manifest{}) }))
+}
+
+// TestSweepResumed_OnlyAResumeWhoseManifestNamesWhatItStored: the sweep runs
+// only for a resume, and only when the manifest names what the run stored:
+// the single-prefix uploader's chunks are never recorded, so it would take
+// each for a stopped run's (#2004).
+func TestSweepResumed_OnlyAResumeWhoseManifestNamesWhatItStored(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/xml")
+		if r.URL.Query().Has("uploads") {
+			_, _ = io.WriteString(w, `<ListMultipartUploadsResult/>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<ListBucketResult/>`)
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")})
+	for _, tc := range []struct {
+		name string
+		set  func(p *Pipeline)
+		want bool
+	}{
+		{"a resume with the multi-prefix uploader", func(p *Pipeline) { p.multiPrefixUploader = &S3MultiPrefixUploaderStage{} }, true},
+		{"a resume with the direct uploader", func(p *Pipeline) { p.directUploader = &DirectUploaderStage{} }, true},
+		{"not a resume", func(p *Pipeline) {
+			p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+			p.config.ResumeUploadID = ""
+		}, false},
+		{"the single-prefix uploader", func(p *Pipeline) { p.s3Uploader = &S3UploaderStage{} }, false},
+		{"no uploader", func(*Pipeline) {}, false},
+		{"no run start", func(p *Pipeline) {
+			p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+			p.runStarted = time.Time{}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			requests = 0
+			mu.Unlock()
+			p := sweepPipeline(time.Now())
+			p.config.S3Client = client
+			tc.set(p)
+			p.sweepResumed(context.Background(), &manifest.Manifest{})
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Equal(t, tc.want, requests > 0, "%d requests", requests)
+		})
+	}
+}
+
+func TestSweptBytes(t *testing.T) {
+	for n, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 5000: "4.9 KiB",
+		3 << 20: "3.0 MiB", 5 << 30: "5.0 GiB"} {
+		assert.Equal(t, want, sweptBytes(n), "%d", n)
+	}
+}
