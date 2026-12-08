@@ -1288,7 +1288,9 @@ func listedClasses(ctx context.Context, client s3.ListObjectsV2APIClient, bucket
 //   - Objects in more than one class, without --storage-class, or with one
 //     that no lifecycle rule moves objects from into all of them, exit 2: an
 //     --auto-tier upload's tiers are recorded only in its local state, and
-//     the class is never guessed. The message names both causes.
+//     the class is never guessed. The message names both causes, and the
+//     --storage-class that resumes it, the warmest class listed
+//     (lifecycleSource), when one does.
 //
 // A tiered upload whose stored objects are all in one class so far can't be
 // told from an untiered one: the rest goes to that class.
@@ -1327,19 +1329,24 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 	case len(classes) == 1:
 		// keptOnResume refuses the --storage-class, naming the listed class.
 		return kept(classes[0]), nil
-	case classSet:
+	}
+	// #1957 review round 3: the refusal names the --storage-class that resumes
+	// it, so a lifecycle-moved upload is resumed by running it again.
+	resumeIt := "No one --storage-class accounts for all of them"
+	if from := lifecycleSource(classes); from != "" {
+		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s, the warmest of them", from)
+	}
+	if classSet {
 		return nil, fmt.Errorf("%w: upload %s stores its objects in %s, and a lifecycle rule moves no object stored in "+
 			"--storage-class %s to all of them, so it wasn't started in %s: it was started in another class, or with "+
-			"--auto-tier, which create upload doesn't take. Pass --storage-class naming the class it was started in; an "+
-			"--auto-tier upload's tiers are recorded only in its local resume state, so resume one with `cargoship resume "+
-			"%s` on the host that started it. Or run it without --resume to start a new upload", ErrUsage, id,
-			joinAnd(classes), storageClass, storageClass, id)
+			"--auto-tier, which create upload doesn't take. %s. An --auto-tier upload's tiers are recorded only in its "+
+			"local resume state, so resume one with `cargoship resume %s` on the host that started it. Or run it without "+
+			"--resume to start a new upload", ErrUsage, id, joinAnd(classes), storageClass, storageClass, resumeIt, id)
 	}
 	return nil, fmt.Errorf("%w: upload %s stores its objects in %s: it was started with --auto-tier, which picks each "+
-		"one's class, or a lifecycle rule moved some of them. Pass --storage-class naming the class it was started in; "+
-		"an --auto-tier upload's tiers are recorded only in its local resume state, so resume one with `cargoship resume "+
-		"%s` on the host that started it. Or run it without --resume to start a new upload", ErrUsage, id,
-		joinAnd(classes), id)
+		"one's class, or a lifecycle rule moved some of them. %s. An --auto-tier upload's tiers are recorded only in its "+
+		"local resume state, so resume one with `cargoship resume %s` on the host that started it. Or run it without "+
+		"--resume to start a new upload", ErrUsage, id, joinAnd(classes), resumeIt, id)
 }
 
 // lifecycleOrder is S3's lifecycle transition order: a rule moves an object
@@ -1364,6 +1371,25 @@ func lifecycleMovesAll(from string, classes []string) bool {
 		}
 	}
 	return true
+}
+
+// lifecycleSource returns the class a lifecycle rule can have moved objects
+// from into every class in classes, the warmest of them in lifecycleOrder:
+// the --storage-class partialOnlyClass keeps for them. It is "" when no class
+// is, as when one outside the order is listed beside another.
+func lifecycleSource(classes []string) string {
+	if len(classes) == 1 {
+		return classes[0]
+	}
+	for _, c := range lifecycleOrder {
+		if slices.Contains(classes, c) {
+			if lifecycleMovesAll(c, classes) {
+				return c
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 // joinAnd joins items as a list in a sentence: "a", "a and b", "a, b and c".

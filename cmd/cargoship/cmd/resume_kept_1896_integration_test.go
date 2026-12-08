@@ -122,12 +122,44 @@ func TestCreateUploadResume_FromThePartialManifestKeepsTheClass(t *testing.T) {
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
 		require.Error(t, err, out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-		// #1957 review round 3: or a lifecycle rule moved some.
+		// #1957 review round 3: or a lifecycle rule moved some, and the
+		// refusal names the --storage-class that resumes it then.
 		assert.ErrorContains(t, err, "stores its objects in GLACIER and STANDARD_IA: it was started with --auto-tier, which "+
-			"picks each one's class, or a lifecycle rule moved some of them. Pass --storage-class naming the class it was "+
-			"started in")
+			"picks each one's class, or a lifecycle rule moved some of them. If a lifecycle rule moved them, resume it "+
+			"with --storage-class STANDARD_IA, the warmest of them")
 		assert.ErrorContains(t, err, "`cargoship resume "+id+"` on the host that started it")
 		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+
+		out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "STANDARD_IA")
+		require.NoError(t, err, "run again with the --storage-class it named: %s", out)
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+		require.NoError(t, err)
+		require.Len(t, m.Files, interruptedFiles)
+	})
+
+	// #1957 review round 3: the listing counts the upload's data objects
+	// only. Its manifests are always STANDARD, so counting its partial
+	// manifest made a GLACIER_IR upload's listing STANDARD and GLACIER_IR,
+	// which its own --storage-class can't explain.
+	t.Run("its partial manifest isn't counted", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "create-partial-class-1957-manifests"
+		src := interruptedSource(t)
+		id := e.partialOnlyUpload(t, src, prefix, func(cfg *pipeline.PipelineConfig) { cfg.S3StorageClass = "GLACIER_IR" })
+		h, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(manifest.UploadKey(prefix, id, manifest.PartialManifestFileNameGZ))})
+		require.NoError(t, err, "the partial manifest is there")
+		require.Contains(t, []types.StorageClass{"", types.StorageClassStandard}, h.StorageClass, "and in STANDARD")
+		require.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacierIR}, keysOf(e.storedByClass(t, prefix)))
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "GLACIER_IR")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "stored objects", "no class warning")
+		assert.NotContains(t, out, "lifecycle rule")
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+		require.NoError(t, err)
+		require.Len(t, m.Files, interruptedFiles)
+		assert.Equal(t, []cargoconfig.StorageClass{cargoconfig.StorageClassGlacierIR}, keysOf(e.storedByClass(t, prefix)))
 	})
 
 	t.Run("a listing that fails", func(t *testing.T) {
@@ -479,4 +511,69 @@ func TestCreateUploadResume_RecordsItsProjectInTheState(t *testing.T) {
 	require.NoError(t, err, out)
 	require.NotNil(t, state.Settings)
 	assert.Equal(t, project, state.Settings.ProjectID, "the state the resume saved records its --project")
+}
+
+// TestResumes_RecordAFoundCompletedUploadWithItsTags pins #1957 review round
+// 3 for a resume that finds its upload completed (#1934). An upload whose
+// final manifest's response was lost records nothing, and the resume that
+// finds it stored records it, under the project its state records. It took
+// the resume's --tag values, though: none without --project, and a --tag
+// that names others, which the resume then refuses, recorded those. The
+// record takes the upload's own now, as a resume that completes it does.
+func TestResumes_RecordAFoundCompletedUploadWithItsTags(t *testing.T) {
+	tagged := func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+		return e.upload(t, src, prefix, "--project", "p", "--tag", "env=x")
+	}
+	for _, tc := range []struct {
+		name   string
+		first  func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error)
+		resume func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error)
+		want   map[string]string
+		exit   int // the resume's exit code
+	}{
+		{name: "upload --resume", first: tagged, want: map[string]string{"env": "x"},
+			resume: func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
+				return e.upload(t, src, prefix, "--resume")
+			}},
+		{name: "create upload --resume", first: tagged, want: map[string]string{"env": "x"},
+			resume: func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+				return e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+			}},
+		{name: "cargoship resume", first: tagged, want: map[string]string{"env": "x"},
+			resume: func(t *testing.T, _ *uploadEmulator, _, _, id string) (string, error) {
+				return runResumeCmd(t, id)
+			}},
+		{name: "upload --resume with another --tag", exit: ExitUsage,
+			first: func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+				return e.upload(t, src, prefix, "--project", "p")
+			},
+			resume: func(t *testing.T, e *uploadEmulator, src, prefix, _ string) (string, error) {
+				return e.upload(t, src, prefix, "--resume", "--project", "p", "--tag", "env=y")
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			runBudgetCmd(t, "set", "p", "--volume", "1")
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("lost-cost-tags-1957-%d", time.Now().UnixNano())
+			id := e.loseUploadsManifestResponse(t, src, prefix, tc.first)
+
+			out, err := tc.resume(t, e, src, prefix, id)
+			if tc.exit != 0 {
+				require.Error(t, err, out)
+				assert.Equal(t, tc.exit, ExitCode(err), "%v", err)
+				assert.ErrorContains(t, err, "was started with no --tag, and --tag is env=y")
+			} else {
+				require.NoError(t, err, out)
+				require.Contains(t, out, "already completed", "the resume must have found the upload stored")
+			}
+			e.assertRecordedOnce(t, prefix, id, "p", cargoconfig.StorageClassStandard, lostCostBytes(lostCostFiles))
+			recorded := recordedByClass(t, "p")
+			require.Len(t, recorded, 1, "%v", recorded)
+			for _, r := range recorded {
+				assert.Equal(t, tc.want, r.Tags, "the --tag values the upload was started with")
+			}
+		})
+	}
 }

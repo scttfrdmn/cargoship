@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"strings"
 
@@ -173,7 +174,8 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 // The record is c, as the run would make it for an upload it stored
 // (recordCompletedCost): its region, tags and location. Its project is the
 // one the upload's state records, as every resume records it (#1896's
-// resumeProject), or else c's. The upload's storage class is its state's,
+// resumeProject), with the --tag values it records (resumeTags, #1957 review
+// round 3), or else c's. The upload's storage class is its state's,
 // and its size what its files hold, as a resume records it
 // (resumedUploadBytes), in the objects its manifest names (manifestObjects).
 // The manifest doesn't record which class each object is in, so an
@@ -188,9 +190,11 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	case err == nil:
 		// The design call on #1951 and #1957: under the project the upload
 		// was started under. A `upload --resume --project Q` recorded it
-		// under Q.
+		// under Q. #1957 review round 3: with the --tag values it was started
+		// with, which follow the project (resumeTags). A resume without
+		// --project recorded none, and one with another --tag its own.
 		if s := state.Settings; s != nil && s.ProjectID != "" {
-			c.projectID = s.ProjectID
+			c.projectID, c.tags = s.ProjectID, maps.Clone(s.Tags)
 		}
 	case !resume.StateExists(id):
 		return // none on this machine: another host's to record

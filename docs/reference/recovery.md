@@ -319,8 +319,9 @@ cycle that builds on the version. It records it as it records an upload of its
 own, with the budget rules that apply to any upload: it records when it has a
 project or a budget store exists, and a ghostship cycle only into a budget store
 that exists. The project is the one the upload's resume state records, the one
-it was started under, as every resume takes it; the run's own `--project` only
-when the state records none. A dry run records nothing. It records only what
+it was started under, as every resume takes it, with the `--tag` values the
+state records; the run's own `--project` and `--tag` only when the state
+records no project. A dry run records nothing. It records only what
 this machine's resume state names, and only while the budget has no entry of the
 upload, so a second run records nothing. A ghostship agent reads the budget
 store again before it checks, so it doesn't record a version that a resume or a

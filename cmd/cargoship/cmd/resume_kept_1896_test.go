@@ -153,12 +153,20 @@ func TestPartialOnlyClass(t *testing.T) {
 			"STANDARD", "", 0, ""}, // keptOnResume refuses the flag
 		{"two classes", []string{"GLACIER", "STANDARD"}, nil, "STANDARD", false, "",
 			"stores its objects in GLACIER and STANDARD: it was started with --auto-tier, which picks each one's class, or " +
-				"a lifecycle rule moved some of them. Pass --storage-class naming the class it was started in", ExitUsage, ""},
+				"a lifecycle rule moved some of them. If a lifecycle rule moved them, resume it with --storage-class " +
+				"STANDARD, the warmest of them. An --auto-tier upload's", ExitUsage, ""},
+		{"two cold classes", []string{"DEEP_ARCHIVE", "GLACIER_IR"}, nil, "STANDARD", false, "",
+			"resume it with --storage-class GLACIER_IR, the warmest of them", ExitUsage, ""},
+		{"a class outside lifecycle's order, beside another", []string{"GLACIER", "REDUCED_REDUNDANCY"}, nil, "STANDARD",
+			false, "", "or a lifecycle rule moved some of them. No one --storage-class accounts for all of them. An " +
+				"--auto-tier upload's", ExitUsage, ""},
 		{"two classes, with the warmer as --storage-class", []string{"GLACIER_IR", "STANDARD"}, nil, "STANDARD", true,
 			"STANDARD", "", 0, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD"},
 		{"two classes, with the colder as --storage-class", []string{"GLACIER_IR", "STANDARD"}, nil, "GLACIER_IR", true, "",
 			"stores its objects in GLACIER_IR and STANDARD, and a lifecycle rule moves no object stored in --storage-class " +
-				"GLACIER_IR to all of them, so it wasn't started in GLACIER_IR", ExitUsage, ""},
+				"GLACIER_IR to all of them, so it wasn't started in GLACIER_IR: it was started in another class, or with " +
+				"--auto-tier, which create upload doesn't take. If a lifecycle rule moved them, resume it with " +
+				"--storage-class STANDARD, the warmest of them. An --auto-tier upload's", ExitUsage, ""},
 		{"a class outside lifecycle's order", []string{"GLACIER"}, nil, "REDUCED_REDUNDANCY", true, "GLACIER", "", 0, ""},
 		{"a listing that fails, without --storage-class", nil, denied, "STANDARD", false, "",
 			"couldn't be listed to find the storage class it was started in: AccessDenied. Pass --storage-class CLASS", ExitError, ""},
@@ -173,6 +181,14 @@ func TestPartialOnlyClass(t *testing.T) {
 				assert.Equal(t, tc.exit, ExitCode(err), "%v", err)
 				assert.ErrorContains(t, err, tc.refused)
 				assert.ErrorContains(t, err, "u")
+				// #1957 review round 3: the --storage-class it names resumes it.
+				if named := lifecycleSource(tc.classes); tc.listErr == nil && named != "" {
+					assert.Contains(t, err.Error(), "--storage-class "+named+", the warmest of them")
+					warn.Reset()
+					again, err := partialOnlyClass(started, tc.classes, nil, named, true, &warn)
+					require.NoError(t, err, "a run again with --storage-class %s", named)
+					assert.Equal(t, named, again.StorageClass)
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -184,6 +200,25 @@ func TestPartialOnlyClass(t *testing.T) {
 				assert.Contains(t, warn.String(), tc.warned)
 			}
 		})
+	}
+}
+
+// TestLifecycleSource covers the --storage-class a refusal of several
+// listed classes names (#1957 review round 3): the warmest of them, when a
+// lifecycle rule can have moved objects from it into the others.
+func TestLifecycleSource(t *testing.T) {
+	for _, tc := range []struct {
+		classes []string
+		want    string
+	}{
+		{[]string{"GLACIER", "STANDARD"}, "STANDARD"},
+		{[]string{"DEEP_ARCHIVE", "GLACIER_IR", "STANDARD_IA"}, "STANDARD_IA"},
+		{[]string{"GLACIER_IR"}, "GLACIER_IR"},
+		{[]string{"REDUCED_REDUNDANCY"}, "REDUCED_REDUNDANCY"},
+		{[]string{"GLACIER", "REDUCED_REDUNDANCY"}, ""},
+		{[]string{"EXPRESS_ONEZONE", "REDUCED_REDUNDANCY"}, ""},
+	} {
+		assert.Equal(t, tc.want, lifecycleSource(tc.classes), "%v", tc.classes)
 	}
 }
 

@@ -187,7 +187,10 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
     listed class, such as `GLACIER` for objects in `STANDARD`, exits `2`.
   - Objects in more than one class, without a `--storage-class` that explains
     them, exit `2`. They are an `--auto-tier` upload's, or lifecycle moved some
-    of them. Pass `--storage-class` naming the class the upload was started in.
+    of them. The message names the `--storage-class` that resumes the upload if
+    lifecycle moved them: the warmest class listed, such as `STANDARD` for
+    objects in `STANDARD` and `GLACIER_IR`. Only the objects an upload stored
+    count, not its manifests, which are always in `STANDARD`.
     `create upload` takes no `--auto-tier`, and only the local state records an
     `--auto-tier` upload's tiers, so resume one with `cargoship resume
     <upload-id>` on the host that started it, or start a new upload.
