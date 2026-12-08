@@ -1367,7 +1367,10 @@ budget gate would let through. A move waits only for its own data: another
 project's data at the same location, in a class that is that project's, is
 reported as that project's run would book it. An upload that never completes leaves the
 move waiting, its entries counted at their recorded rate, until its data is
-deleted.
+deleted. A move refused for good doesn't wait, whether that data is ready or
+not: where an entry of its upload is under a location the run doesn't list,
+or the data isn't the project's to adopt, the first run reports that
+refusal ([#2053](https://github.com/scttfrdmn/cargoship/issues/2053)).
 
 The data where the upload is now may still be adopted when the move is
 refused for good, not waiting: when it is the project's, by its class, and

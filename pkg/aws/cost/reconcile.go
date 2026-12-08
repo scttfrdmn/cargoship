@@ -2117,7 +2117,9 @@ func (p *reconcilePlan) ownedClasses(key, upload, project string) []string {
 //     locations, or which data is theirs can't be told.
 //   - The data at each location holding it must be adoptable, as untracked
 //     data is, and its listing must give when the data in each class
-//     adopted was stored, which dates the move.
+//     adopted was stored, which dates the move. Where it isn't ready yet,
+//     the move waits (moveWait), unless it is refused for good (refusedFor),
+//     which is reported then, whatever the data's readiness (#2053).
 //   - Where the upload's open entries are in more than one project, each
 //     moved entry's class must be in the data at each location, and that
 //     data the run's project's by its class (owner, #1979 review, round 2).
@@ -2161,9 +2163,15 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 			}
 		}
 		u := p.req.Listings[p.byKey[k]].Uploads[upload]
-		if code, why := p.unadoptableFor(project, upload, u, all, p.owners(upload, all)); code != "" {
+		owners := p.owners(upload, all)
+		if code, why := p.unadoptableFor(project, upload, u, all, owners); code != "" {
 			var plan movePlan
 			if code == ReconcileNoFinalManifest || code == ReconcileRecent {
+				// A move refused for good doesn't wait for data it can't read
+				// yet, so the refusal is reported on the first run (#2053).
+				if refused := p.refusedFor(project, upload, all, owners); refused != "" {
+					return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, refused)
+				}
 				plan.waits = &moveWait{project: project, key: k, why: why}
 			}
 			return plan, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
