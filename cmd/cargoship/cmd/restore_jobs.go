@@ -309,13 +309,12 @@ with --allow-mixed-roots.`,
 				return refusal
 			}
 
-			maxCacheBytes := cacheGB * 1024 * 1024 * 1024
 			// SetBucket/SetPrefix: fetch from where the job's manifest was read,
 			// not the location recorded in the manifest (#335, #1032). #1560:
 			// as restore, refuse data whose plaintext manifest isn't stored
 			// under the data's KMS key, or whose chain has one (#1615).
 			storage := es.readGuard(s3Client, bucket, actualPrefix, uploadID, trustPlaintext)
-			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).SetPrefix(actualPrefix).
+			se := oneCallExtractor(m, storage).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
 				SetExisting(existing.policy()).
@@ -400,6 +399,7 @@ with --allow-mixed-roots.`,
 	}
 
 	cmd.Flags().Int64Var(&cacheGB, "cache-gb", 10, cacheGBUsage)
+	deprecateCacheGB(cmd)
 	cmd.Flags().StringVar(&outputOverride, "output", "", "Restore into this directory instead of the one saved with the job")
 	existing.add(cmd)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)  // #1560

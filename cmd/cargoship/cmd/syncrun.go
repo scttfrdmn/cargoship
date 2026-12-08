@@ -111,7 +111,8 @@ type syncRunResult struct {
 	CacheNote string
 	// CostNote carries a failure to record the cycle's cost against the writer's
 	// budget (#991), or the cost of the version it builds on when nothing
-	// recorded that (#1934), for the caller to log. The bytes are in S3 either
+	// recorded that (#1934), or a part of the cycle the budget gate couldn't
+	// price (#1987 review), for the caller to log. The bytes are in S3 either
 	// way.
 	CostNote string
 	// ParentWarning says, for the heartbeat, that the version this cycle
@@ -172,8 +173,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
-	// Both are nil unless the cycle read S3.
+	// Both are nil unless the cycle read S3. read is the manifest object the
+	// version it builds on was read from then, for that version's snapshot
+	// (#1978).
 	var chain, listed []*manifest.Manifest
+	var read manifest.ManifestSource
 	adoptErr := adoptCacheEntryAsWritten(p) // #1939
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
@@ -181,7 +185,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// Resolve the chain to the effective dataset first — the same view restore and
 		// verify already use, and the same lookup `cargoship sync` makes (#992).
 		pred, err := resolveSyncPredecessor(ctx, store, p.sourcePath)
-		chain, listed = pred.chain, pred.listed
+		chain, listed, read = pred.chain, pred.listed, pred.read
 		return pred.dataset, err
 	})
 	if prev.err != nil {
@@ -270,7 +274,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	switch {
 	case previousManifest != nil && deltaSource == deltaSourceS3:
 		var err error
-		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
+		if parent, err = snapshotReadParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID, read); err != nil {
 			return nil, err
 		}
 		// #1638: a version an interrupted delete left without its data is
@@ -627,9 +631,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		load := budgetLoad{sizeGB: float64(deltaBytes) / (1024 * 1024 * 1024),
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
-		if err := enforceBudgetCaps(ctx, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load); err != nil {
-			return nil, err
+		// #1987 review: a load the gate couldn't price is the cycle's
+		// CostNote, for the agent to log, or its refusal's.
+		var gateNote strings.Builder
+		gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		if gateErr != nil {
+			return nil, withNote(gateErr, noteText(gateNote.String()))
 		}
+		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
 	pipe, err := pipeline.NewPipeline(pc)

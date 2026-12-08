@@ -167,7 +167,7 @@ Examples:
 				if costMgr != nil {
 					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64) error {
 						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects}
-						return enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
+						return enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
 					}
 				}
 			}

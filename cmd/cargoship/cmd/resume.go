@@ -115,7 +115,7 @@ Each state file contains upload progress, configuration, and file hashes.
 					classes = autoTierClasses(cfg.TierSelector)
 				}
 				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects, classes: classes}
-				if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
+				if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
 					return err
 				}
 			}
