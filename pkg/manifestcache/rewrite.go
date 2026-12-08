@@ -41,6 +41,15 @@ type Rewrite struct {
 	// machine's: a balance since stores chunks S3 lists as written then or
 	// after.
 	Listed time.Time `json:"listed,omitzero"`
+	// Manifests are the version's final manifests S3 listed then, by key,
+	// with the ETag it listed each with, and none when that isn't known
+	// (#1859). A writer that can't read its manifests takes the version's
+	// data as rewritten while a balance's chunks stand in for what it moved,
+	// so the record says which manifest is the rewrite's: another one
+	// listed later, with no balance chunk stored since, was written over it.
+	// It is optional, so it needs no schema bump: a build that doesn't know
+	// it drops it.
+	Manifests map[string]string `json:"manifests,omitempty"`
 }
 
 // rewritesFile is a source's Rewrites as stored.

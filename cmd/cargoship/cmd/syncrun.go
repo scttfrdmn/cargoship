@@ -1213,10 +1213,11 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 // Each recorded version keeps an S3 time for this (Rewrite.Listed).
 //
 // #1757 round 2: found are the versions the cycle found rewritten when it
-// re-validated its expired entry (rewrittenOrLost, balancedReplacements).
-// The dataset reads files from them as stored, so each is recorded as the
-// parent is when it is a rewrite, in place of what an earlier cycle listed,
-// and named in the warning.
+// re-validated its expired entry (rewrittenOrLost). The dataset reads files
+// from them as stored, so each is recorded as the parent is when it is a
+// rewrite, in place of what an earlier cycle listed, and named in the
+// warning. #1859: each record lists the version's final manifests as listed,
+// so a later expiry sees one written over them (manifestReplacedSince).
 func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manifest, cp cachedParentCheck,
 	found []*syncParent) (cachedParentCheck, error) {
 	k := cacheKeyFor(p)
@@ -1229,8 +1230,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 	}
 	// listed is each version this cycle found rewritten, as it listed it:
 	// the parent, when it is one, and those re-validation found. The parent
-	// is among those when a balance left every data object the entry names
-	// of it, which only re-validation judges (#1843 review round 2).
+	// is among those when re-validation found its data rewritten too.
 	listed := make(map[string]*syncParent, len(found)+1)
 	for _, v := range found {
 		listed[v.uploadID] = v
@@ -1303,7 +1303,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 	}
 	for _, id := range slices.Sorted(maps.Keys(listed)) {
 		r := manifestcache.Rewrite{UploadID: id, At: time.Now(), Objects: listed[id].dataObjects(),
-			Listed: listed[id].newest()}
+			Listed: listed[id].newest(), Manifests: listed[id].finalManifests()}
 		// #1801: the dataset as of the parent reads every file the parent
 		// stores, so each of its objects holds one. A version under it keeps
 		// the count recorded while it was the parent, as long as it is stored
@@ -1770,9 +1770,13 @@ type expiredCheck struct {
 //     records is judged from the listing, up to its first compacted version
 //     (expiredListing.throughCompaction), and each version's manifest must be
 //     listed as the object the entry records of it, by key, size and ETag
-//     (#1830), unless a compaction or a balance rewrote it. An entry that
-//     records no chain can't be judged, nor can one with no record of a
-//     manifest it can't read, and gets a full version.
+//     (#1830), unless a compaction rewrote it, or a balance whose chunks
+//     stand in for data the entry names did, and no manifest was written
+//     over the one recorded of it since (#1859). A manifest that isn't the
+//     one recorded beside every data object the entry names is replaced,
+//     whatever balance chunks are beside it. An entry that records no chain
+//     can't be judged, nor can one with no record of a manifest it can't
+//     read, and gets a full version.
 //
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
@@ -1825,30 +1829,65 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		sort.Strings(chk.gone)
 	}
 	var found []*syncParent
-	recorded := recordedObjects(p)
-	if chk.missing, chk.unjudged, found, err = rewrittenOrLost(ctx, p, entry, listed.missing, recorded); err != nil {
+	records := rewriteRecords(p)
+	if chk.missing, chk.unjudged, found, err = rewrittenOrLost(ctx, p, entry, listed.missing,
+		recordedObjects(records)); err != nil {
 		return fail(err)
 	}
 	if walk.denied != nil {
 		// #1830: what the walk didn't read is judged from the listing, so a
-		// manifest replaced in place must show. One a compaction or a balance
-		// rewrote is as it stands now.
+		// manifest replaced in place must show. One a compaction rewrote is as
+		// it stands now, and so is one a balance rewrote: rewrittenOrLost
+		// found the balance's chunks in place of data the entry names.
 		rewrote := map[string]bool{compacted: true}
 		for _, id := range walk.chain {
 			rewrote[id] = true
 		}
+		// #1859: but those chunks stand in for that data at every expiry
+		// after, so a manifest written over the balance's went unchecked.
+		// One that isn't the manifest the record of the version lists, with
+		// no balance since, is replaced: the stamps may still be those of the
+		// manifest before the balance, as when a cycle within the entry's age
+		// recorded the version, and that manifest may be what was put back.
+		named := namedObjects(entry, p.prefix)
+		for _, r := range records {
+			for _, k := range r.Objects {
+				named[k] = true
+			}
+		}
+		var since []string
 		for _, v := range found {
-			rewrote[v.uploadID] = true
+			switch r, ok := records[v.uploadID]; {
+			case !ok:
+				// Found rewritten by this cycle: rewrittenOrLost judged the
+				// balance, and checkRewrites records it, with its manifests.
+				rewrote[v.uploadID] = true
+			case len(r.Manifests) == 0:
+				// #1859: a record that lists no manifest, as a v0.52.0 build
+				// before #1859 writes it, can't say which manifest is the
+				// balance's, so the version's manifest is checked against
+				// the entry's stamp of it, as any other version's is: a
+				// refresh when it is the one stamped, a full version
+				// otherwise, never taken as it stands.
+			default:
+				rewrote[v.uploadID] = true
+				if slices.Contains(chain, v.uploadID) && v.manifestReplacedSince(r.Listed, r.Manifests, named) {
+					since = append(since, v.uploadID)
+				}
+			}
 		}
+		// #1859: a manifest that isn't the one recorded, beside every data
+		// object the entry names, is replaced, whatever chunk-rebalance-*
+		// chunks are beside it. A balance that moves files out of chunks it
+		// keeps, or whose delete of a vacated chunk failed, leaves that, but
+		// so does one interrupted before its manifest write, whose chunks
+		// stay, once that manifest is written over: a listing doesn't tell
+		// them apart. The full version is then a cost, not a loss (#1997
+		// tracks a mark a listing would tell them apart by). #1843 review
+		// round 2 took them all for a balance.
 		chk.replaced, chk.unstamped = listed.unrecorded(chain, prev.expiredStamps, rewrote)
-		// #1843 review round 2: a balance that moves files out of a chunk it
-		// keeps, or whose delete of a vacated chunk failed, leaves every data
-		// object the entry names, so rewrittenOrLost didn't judge it.
-		var balanced []*syncParent
-		if chk.replaced, balanced, err = balancedReplacements(ctx, p, entry, chk.replaced, recorded); err != nil {
-			return fail(err)
-		}
-		found = append(found, balanced...)
+		chk.replaced = append(chk.replaced, since...)
+		sort.Strings(chk.replaced)
 	}
 	if len(chk.missing) > 0 || len(chk.gone) > 0 || len(chk.replaced) > 0 || len(chk.unstamped) > 0 {
 		return prev, chk, nil
@@ -2189,47 +2228,9 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 	return lost, unjudged, found, nil
 }
 
-// balancedReplacements judges replaced, the versions of an expired entry's
-// chain whose manifest isn't the object the entry records (#1830), as
-// rewrittenOrLost judges one whose data objects are missing (#1843 review
-// round 2). A balance rewrites the manifest of the version it balances, and
-// may leave every data object the entry names: it moved files out of a chunk
-// it kept, or its delete of a vacated chunk failed. A version whose root
-// holds what `cargoship balance --execute` leaves of it, its own chunks
-// beside those the entry names (syncParent.balanced), was rewritten by a
-// balance, and is returned in found, as listed, for checkRewrites to record.
-// The rest are returned in still, in order, as is one whose manifest is gone
-// since the listing. The version's own chunks are judged as rewrittenOrLost
-// judges them (#1843 review round 3, ownChunks).
-func balancedReplacements(ctx context.Context, p syncRunParams, entry *manifest.Manifest,
-	replaced []string, recorded map[string][]string) (still []string, found []*syncParent, err error) {
-	for _, id := range replaced {
-		v, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, id)
-		var changed *parentChangedError
-		switch {
-		case errors.As(err, &changed):
-			still = append(still, id)
-			continue
-		case err != nil:
-			return nil, nil, err
-		}
-		var lost []string
-		var dl *parentDataLostError
-		if errors.As(v.checkData(entry), &dl) {
-			lost = dl.lost
-		}
-		if v.balanced(entry, lost, v.unnamedData(entry), ownChunks(v, entry, recorded)) {
-			found = append(found, v)
-			continue
-		}
-		still = append(still, id)
-	}
-	return still, found, nil
-}
-
 // ownChunks is what balanced takes for an object v itself stored, as
-// rewrittenOrLost and balancedReplacements judge v, a version of entry's
-// chain (#1843 review round 3): supersededChunk, by recorded's record of v.
+// rewrittenOrLost judges v, a version of entry's chain (#1843 review round
+// 3): supersededChunk, by recorded's record of v.
 // For entry's head it is nil, as checkCachedParent judges the parent. entry
 // is the dataset as of its head, so it names every chunk the head stored;
 // only an older version's chunks go unnamed, when a later version replaced
@@ -2241,11 +2242,11 @@ func ownChunks(v *syncParent, entry *manifest.Manifest, recorded map[string][]st
 	return v.supersededChunk(recorded[v.uploadID])
 }
 
-// recordedObjects returns, by upload ID, the objects checkRewrites recorded
-// under the roots of each version the writer found rewritten (#1843 review
-// round 3). None when nothing is recorded, or the record can't be used:
-// checkRewrites says so, and the cycle uploads a full version.
-func recordedObjects(p syncRunParams) map[string][]string {
+// rewriteRecords returns, by upload ID, what checkRewrites recorded of
+// each version the writer found rewritten (#1843 review round 3, #1859).
+// None when nothing is recorded, or the record can't be used: checkRewrites
+// says so, and the cycle uploads a full version.
+func rewriteRecords(p syncRunParams) map[string]manifestcache.Rewrite {
 	if p.manifestCache == nil {
 		return nil
 	}
@@ -2253,9 +2254,19 @@ func recordedObjects(p syncRunParams) map[string][]string {
 	if err != nil {
 		return nil
 	}
-	out := make(map[string][]string, len(rewrites))
+	out := make(map[string]manifestcache.Rewrite, len(rewrites))
 	for _, r := range rewrites {
-		out[r.UploadID] = r.Objects
+		out[r.UploadID] = r
+	}
+	return out
+}
+
+// recordedObjects returns, by upload ID, the objects records list under the
+// roots of each version (rewriteRecords).
+func recordedObjects(records map[string]manifestcache.Rewrite) map[string][]string {
+	out := make(map[string][]string, len(records))
+	for id, r := range records {
+		out[id] = r.Objects
 	}
 	return out
 }
@@ -2316,9 +2327,15 @@ func (c expiredCheck) why(p syncRunParams) (why, next string) {
 			uploadList(c.gone), isAre(len(c.gone))))
 	}
 	if len(c.replaced) > 0 {
+		// #1859: and a balance that kept every chunk leaves that, beside its
+		// chunks, as one interrupted before its manifest write leaves its
+		// chunks beside one written over outside CargoShip.
 		lost = append(lost, fmt.Sprintf("the manifest of %s, which a restore of it reads, %s been replaced since "+
 			"this writer recorded it: another object, by size or ETag, is at its key, such as one written over it "+
-			"or a copy of another version's manifest", uploadList(c.replaced), hasHave(len(c.replaced))))
+			"or a copy of another version's manifest. A `cargoship balance --execute` that kept every chunk the "+
+			"entry names leaves that too, and this writer can't tell its chunk-rebalance-* chunks from those of a "+
+			"balance stopped before its manifest write, so after such a balance the full version is a cost, not a "+
+			"loss", uploadList(c.replaced), hasHave(len(c.replaced))))
 	}
 	if len(c.unstamped) > 0 {
 		lost = append(lost, fmt.Sprintf("the entry records no size and ETag of the manifest of %s, which a "+

@@ -1280,6 +1280,46 @@ func (p *syncParent) isCompactionBackup(k string) bool {
 	return false
 }
 
+// finalManifests returns the final manifests the snapshot holds, at the keys
+// a read of the version tries (manifest.ManifestReadOrder), with the ETag S3
+// listed each with, and nil when it holds none (#1859).
+func (p *syncParent) finalManifests() map[string]string {
+	var out map[string]string
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		if etag, ok := p.objects[k]; ok {
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[k] = etag
+		}
+	}
+	return out
+}
+
+// manifestReplacedSince reports whether a final manifest of the snapshot's
+// version was written over the ones a record of it lists, with no balance
+// since (#1859). manifests are the final manifests the record lists, by key
+// with their ETags (manifestcache.Rewrite.Manifests), and listed is the
+// record's S3 time. A final manifest the snapshot holds that isn't one of
+// manifests, by key and ETag, was written since, and it is a balance's only
+// when a chunk named as a balance names its chunks, that named doesn't hold,
+// is listed as written at listed or after (balancedSince, #1847's rule: a
+// tie is taken for a balance since). For a record that lists no manifest,
+// as a v0.52.0 build before #1859 writes it, it judges none replaced:
+// revalidateExpired checks such a version's manifest against the entry's
+// stamp instead.
+func (p *syncParent) manifestReplacedSince(listed time.Time, manifests map[string]string, named map[string]bool) bool {
+	if len(manifests) == 0 {
+		return false
+	}
+	for k, etag := range p.finalManifests() {
+		if rec, ok := manifests[k]; !ok || strings.Trim(rec, `"`) != strings.Trim(etag, `"`) {
+			return !p.balancedSince(named, listed)
+		}
+	}
+	return false
+}
+
 // checkData returns a *parentDataLostError when m, the dataset as of the
 // parent as the sync read it, names data objects under the parent's own
 // uploads/<id>/ that the snapshot holds at none of the keys a read of m finds
