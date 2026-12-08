@@ -78,3 +78,35 @@ func TestBatchRestore_ACopyIsFoundWhateverCameFirst(t *testing.T) {
 		}
 	}
 }
+
+// TestBatchRestore_ThreeSpellingsOfTheRootAreOnePlace pins #2017 review
+// round 4's L2: a file under three spellings of its root, C:\Data, c:\data
+// and C:\DATA, all of its bytes, is one place with three copies. A restore
+// writes the copy under the root as recorded and names the other two, once
+// each, and list says so of one place.
+func TestBatchRestore_ThreeSpellingsOfTheRootAreOnePlace(t *testing.T) {
+	a0 := entry1972(`C:\Data\x.txt`, 4, march1972(1, 10, 0))
+	a1, a2 := a0, a0
+	a1.Path, a2.Path = `c:\data\x.txt`, `C:\DATA\x.txt`
+	m := caseVersion1982("t", "", `C:\Data`, "uploads/t/chunk", a0, a1, a2)
+
+	got := CopiesUnderRootSpellings(m)
+	require.Len(t, got, 1, "one place")
+	assert.Equal(t, []string{a0.Path, a1.Path, a2.Path}, got[0].Copies)
+	assert.Equal(t, a0.Path, got[0].Written, "the copy under the root as recorded")
+
+	notes, err := NewSelectiveExtractor(m, nil, 0).CheckKeepCopies(paths(m.Files))
+	require.NoError(t, err)
+	assert.Len(t, notes, 2, "one note for each copy left out: %q", notes)
+
+	dest, stats, err := restore1972(t, m, []*Manifest{m})
+	require.NoError(t, err)
+	require.Zero(t, stats.Failed, "%v", stats.Errors)
+	assert.Equal(t, int64(1), stats.Restored)
+	assert.Equal(t, int64(2), stats.CopiesLeftOut)
+	assert.Equal(t, notes, stats.Copies, "the notes CheckKeepCopies gave")
+	assert.Equal(t, int64(4), sizeOf(t, dest, "x.txt"))
+	entries, err := os.ReadDir(dest)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
+}

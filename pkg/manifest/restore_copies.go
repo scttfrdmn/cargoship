@@ -351,8 +351,9 @@ func CopiesUnderRootSpellings(m *Manifest) []SpelledCopies {
 
 // readInDoubleQuotes is the characters some shell reads even within double
 // quotes: sh, bash and zsh read $, `, \, " and ! (history); PowerShell reads
-// $, ` and "; cmd reads % and !.
-const readInDoubleQuotes = "$`\\\"!%"
+// $, ` and ", and takes the curly quotes ‘ ’ “ ” „ for quotes too (#2017
+// review round 4); cmd reads % and !.
+const readInDoubleQuotes = "$`\\\"!%‘’“”„"
 
 // keepCopyExample offers the --keep-copy that names the copy recorded as p,
 // as a refusal and list's note offer it: "such as --keep-copy ARG (…)". ARG

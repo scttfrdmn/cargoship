@@ -139,6 +139,34 @@ func TestOutputCollisions_FoldsOnlyBetweenFiles(t *testing.T) {
 	}
 }
 
+// TestOutputCollisions_TwoVersionsFilesAtOneFlattenedPathCollide pins #2017
+// review round 4's L1: a newer version's a\x.txt and an older version's
+// b\x.txt, which it left alone, are two files that --flatten puts at one
+// path. They aren't a rename across versions, whose names differ only as the
+// destination folds them, so the older isn't superseded, which under
+// --newest-name-wins would leave b\x.txt silently unrestored: it is one
+// collision, in either order, on a destination that folds case or not.
+func TestOutputCollisions_TwoVersionsFilesAtOneFlattenedPathCollide(t *testing.T) {
+	dest := t.TempDir()
+	newer := entry1972(`C:\Data\a\x.txt`, 4, march1972(2, 10, 0))
+	older := entry1972(`C:\Data\b\x.txt`, 5, march1972(1, 10, 0))
+	older.chainDepth = 1
+	for _, order := range permutations1972(2) {
+		for _, fold := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%v, fold %v", order, fold), func(t *testing.T) {
+				entries := inOrder1972([]FileEntry{newer, older}, order)
+				se := NewSelectiveExtractor(&Manifest{SourcePath: `C:\Data`, Files: derefs1972(entries)}, nil, 0).
+					SetFlatten(true).SetNewestNameWins(true)
+				superseded, _, err := se.outputCollisions(dest, entries, fold, false)
+				require.Error(t, err, "b\\x.txt is another file, not an older name for a\\x.txt")
+				assert.ErrorContains(t, err, "refusing to restore: 1 output path collision(s)")
+				assert.ErrorContains(t, err, "or without --flatten")
+				assert.Empty(t, superseded)
+			})
+		}
+	}
+}
+
 // derefs1972 is entries' files.
 func derefs1972(entries []*FileEntry) []FileEntry {
 	out := make([]FileEntry, len(entries))

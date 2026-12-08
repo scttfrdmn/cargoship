@@ -154,9 +154,9 @@ cargoship restore s3://my-bucket/archives/uploads/<id> ./restored --all \
 
 The refusal's example double-quotes a path that holds a space or a character
 such as `&` or `(`, which every shell then passes as it is. For a path that
-holds `$`, a backtick, `!` or `%` (such as `$RECYCLE.BIN`), it asks you to
-quote the path for your shell, since some shell reads each of those even in
-double quotes. In sh, bash, zsh and PowerShell, single quotes do it:
+holds `$`, a backtick, `!`, `%` or a curly quote (such as `$RECYCLE.BIN`), it
+asks you to quote the path for your shell, since some shell reads each of
+those even in double quotes. In sh, bash, zsh and PowerShell, single quotes do it:
 `--keep-copy 'C:/$RECYCLE.BIN/x.txt'`.
 
 Of copies with the same bytes, `--keep-copy` chooses the copy that is read. A

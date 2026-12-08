@@ -301,6 +301,11 @@ func TestKeepCopyExample(t *testing.T) {
 		"/srv/data/a\"b.txt":            "/srv/data/a\"b.txt" + quoteIt(`"`),
 		`C:\Data\one word, $two!.txt`:   "C:/Data/one word, $two!.txt" + quoteIt("$ and !"),
 		`C:\Data\no-special-chars.json`: "C:/Data/no-special-chars.json" + asIs,
+		// #2017 review round 4: PowerShell takes curly quotes for quotes.
+		"C:\\Data\\it\u2018s.txt":     "C:/Data/it\u2018s.txt" + quoteIt("\u2018"),
+		"C:\\Data\\it\u2019s.txt":     "C:/Data/it\u2019s.txt" + quoteIt("\u2019"),
+		"C:\\Data\\\u201cx\u201d.txt": "C:/Data/\u201cx\u201d.txt" + quoteIt("\u201c and \u201d"),
+		"C:\\Data\\\u201ex.txt":       "C:/Data/\u201ex.txt" + quoteIt("\u201e"),
 	} {
 		assert.Equal(t, "such as --keep-copy "+want, keepCopyExample(p), p)
 	}
