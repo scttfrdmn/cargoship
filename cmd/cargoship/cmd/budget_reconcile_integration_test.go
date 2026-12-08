@@ -129,7 +129,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 		"measured: the size an upload of the same files recorded")
 	out, err = reconcileCLI(t, "p", "--apply")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+	assert.Contains(t, out, "Nothing to change in the accrual ledger, so nothing was written to it.", "idempotent")
 
 	t.Run("class transition", func(t *testing.T) {
 		e.restoreClass(t, "rec", moved, types.StorageClassGlacier)
@@ -146,7 +146,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 
 		out, err = reconcileCLI(t, "p", "--apply")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+		assert.Contains(t, out, "Nothing to change in the accrual ledger, so nothing was written to it.", "idempotent")
 	})
 
 	t.Run("out-of-band delete", func(t *testing.T) {
@@ -160,7 +160,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 
 		out, err = reconcileCLI(t, "p", "--apply")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+		assert.Contains(t, out, "Nothing to change in the accrual ledger, so nothing was written to it.", "idempotent")
 	})
 
 	t.Run("missing prefix", func(t *testing.T) {
@@ -172,7 +172,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 
 		out, err = reconcileCLI(t, "p", "--apply")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent: nothing is listed, so no listing is recorded")
 	})
 
 	t.Run("missing bucket", func(t *testing.T) {
@@ -195,7 +195,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 
 		out, err = reconcileCLI(t, "p", "--apply")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent: nothing is listed, so no listing is recorded")
 	})
 }
 
@@ -216,7 +216,7 @@ func TestBudgetReconcile_EmulatorReprices(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "fallback_price")
 	assert.Contains(t, out, "the AWS Price List didn't answer for STANDARD in "+testRegion)
-	assert.Contains(t, out, "Nothing to change, so nothing was written.")
+	assert.Contains(t, out, "Nothing to change in the accrual ledger, so nothing was written to it.")
 	assert.Empty(t, openEntriesOf(t, id)[cargoconfig.StorageClassStandard].Repricings)
 
 	home := t.TempDir()
@@ -240,6 +240,6 @@ func TestBudgetReconcile_EmulatorReprices(t *testing.T) {
 
 	out, err = reconcileCLI(t, "p", "--apply")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+	assert.Contains(t, out, "Nothing to change in the accrual ledger, so nothing was written to it.", "idempotent")
 	assert.Len(t, openEntriesOf(t, id)[cargoconfig.StorageClassStandard].Repricings, 1)
 }

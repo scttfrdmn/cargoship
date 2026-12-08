@@ -141,7 +141,7 @@ func assertReconciledClean(t *testing.T, msg string) {
 	t.Helper()
 	out, err := reconcileCLI(t, "p")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Nothing to change.", "%s: the ledger holds what is stored:\n%s", msg, out)
+	assert.Contains(t, out, "Nothing to change in the accrual ledger.", "%s: the ledger holds what is stored:\n%s", msg, out)
 	assert.NotContains(t, out, string(cost.ReconcileSharedClass), msg)
 }
 

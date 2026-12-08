@@ -709,8 +709,8 @@ records.
 
 | Store | The accrual ledger |
 |---|---|
-| a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
-| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)) and the re-attributes and closes by hand under way ([changing an entry by hand](#changing-an-accrual-entry-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+| a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name), and reconcile's [listing record](#a-move-made-with-s3-replication), `budgets.accrual-listings.json` |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)) and the re-attributes and closes by hand under way ([changing an entry by hand](#changing-an-accrual-entry-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`, and reconcile's [listing record](#a-move-made-with-s3-replication), `prefix/accrual/v1/listings.json`, which a budget gate doesn't read; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
 
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
@@ -1006,7 +1006,7 @@ zero-width space, shows as an escape.
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
-| `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of the project's entries of it when the move ended, which charges the rest of each one's minimum storage duration there, and a new entry for its data where it is now, per class, from when its copy there in that class began, or from when `--moved-at` dates the copy, at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |
+| `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of the project's entries of it when the move ended, which charges the rest of each one's minimum storage duration there, and a new entry for its data where it is now, per class, from when its copy there in that class began, or from when `--moved-at` dates the copy, or, for a copy made by S3 Replication, from the later of an earlier listing that found none of it there and its earliest LastModified there, the entries then closed at the snapshot ([bounded](#a-move-made-with-s3-replication)), at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |
 | `attributed` | with `--adopt` and `--attribute UPLOAD:CLASS=TIME`, data counted by no project's budget, whose it is no run can tell | a new entry for it in the project named, from TIME, at that location's region, recorded as made by hand with `--note` ([attributing it by hand](#attributing-uncounted-data-by-hand)) |
 | `repriced` | its data didn't change, but the AWS Price List or a price override prices it otherwise, or the contract pricing changed its net price | a re-pricing of its entry: the new rate from the snapshot on ([re-pricing](#re-pricing)) |
 
@@ -1456,15 +1456,81 @@ guard rests on the recording machine's clock: one behind S3's by more than
 the time from the upload's last object to its record can make a replica
 look like a copy made by hand.
 
-Nothing of such a move is booked, on any run, with or without `--adopt`:
-the entries stay open, `replica`, counted at their recorded rates where they
-are recorded, and the data where the upload is now is reported `replica`,
-not adopted. No later run books it another way: its entries aren't closed as
-`gone`, corrected or re-priced while that data is listed, nor is the data
-there opened from its LastModified. So until you date the move, the ledger
-counts the upload at its old location's rate, not its new one's, and books
-no early deletion of the old copy, nor the new copy's minimum.
-`--moved-at UPLOAD=TIME`, with `--adopt` and a project, books it:
+Nothing of such a move is booked, with or without `--adopt`, unless an
+earlier listing bounds it (below): the entries stay open, `replica`, counted
+at their recorded rates where they are recorded, and the data where the
+upload is now is reported `replica`, not adopted. No later run books it
+another way: its entries aren't closed as `gone`, corrected or re-priced
+while that data is listed, nor is the data there opened from its
+LastModified. So until the move is bounded or dated, the ledger counts the
+upload at its old location's rate, not its new one's, and books no early
+deletion of the old copy, nor the new copy's minimum.
+
+**An earlier listing bounds it**
+([#2029](https://github.com/scttfrdmn/cargoship/issues/2029)). Each run with
+`--apply` records, beside the accrual ledger, each location it listed in
+full: its snapshot, and the uploads storing data there (the listing record,
+`accrual/v1/listings.json` on an S3 store, `budgets.accrual-listings.json`
+beside a local store's file). For each upload, it keeps when a recorded
+listing first found it there, and the recorded listing just before that,
+which found none of it: its last absence there. Both are written once, and
+later listings that find the upload there carry them unchanged. Every
+object of the upload there was copied after its last absence, and no copy
+of an object is made before the object was written, which S3 Replication
+keeps as its LastModified. So a run of the project with `--adopt` books the
+move:
+
+- each class there is opened (`moved_opened`) from the later of the
+  upload's last absence there and the earliest LastModified of its data
+  there, which never errs low: it errs high by the new copy's rate from then
+  to the copy;
+- the entries are closed (`moved_closed`) at this run's snapshot, with the
+  rest of their minimum, which errs high by the old copy's rate from its
+  deletion to the snapshot.
+
+Both errors are within the time from the upload's last absence there to
+this run. A class any of whose data there was last modified after the
+entries' data was written, as the ledger knows it, was rewritten there
+after the copy, at least in part, such as by an in-place copy that changed
+its class. Its earliest LastModified may then be a rewritten object's copy,
+made after its own source was written, so LastModified bounds nothing: it is
+opened from the last absence instead. A class whose objects there were
+rewritten in place after the copy, each no later than the ledger knows the
+entries' data was written (a later correction of their size can move that),
+isn't caught that way, and errs low by up to the time from the copy to the
+rewrite. No CargoShip operation does that: one that writes a moved upload's
+objects there records an entry of the upload there, and the upload isn't
+moved there then. On a store whose replication stamps each copy with the
+time it was made, the earliest LastModified is the first copy's, so the
+opening is exact; the entries' close still errs high, to the snapshot.
+
+**What keeps a bound, and what ends it.** Any run with `--apply` that lists
+the location after the copy keeps the upload's last absence there: a run
+without `--adopt`, another project's run, the project's own run while the
+move waits (no final manifest yet, or within `--min-age`), or a run that
+lists the copy beside its source, before the source is deleted. So a run
+without `--adopt` reports a move a listing bounds as one the project's run
+with `--adopt` books, and that run books it, however many runs list the
+location in between. A recorded listing that finds none of the upload there
+drops its times; if it is copied there again, the bound is the latest
+listing that found none of it. A run reads the record when it begins, before it lists anything, so a listing
+another run records meanwhile doesn't bound this run's move: that listing
+may have come after this run's, and after the copy this run found was
+deleted, which would err low.
+
+A move to a location no run with `--apply` listed before the copy, such as
+one made before this release, or one where the first recorded listing found
+the upload there already, as each since did, books nothing, as above, and
+the reason says why. Give the location where the upload will be copied with
+`--location` on runs with `--apply` before the copy, so a later move there
+is bounded. A listing S3 denied, or one of a bucket S3 says is missing,
+isn't recorded, and that location's older record stands. On a local store,
+the record's times are the snapshot this machine's clock gives, not S3's:
+a clock ahead of S3's dates each last absence that much late, which can err
+low by as much. On an S3 store, they are S3's.
+
+`--moved-at UPLOAD=TIME`, with `--adopt` and a project, dates it where you
+know when the copy was made, bounded or not:
 
 ```bash
 cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31T09:00:00Z --apply
@@ -1482,9 +1548,33 @@ nothing, when it isn't given with `--adopt` and a project, when the run
 finds no move of the upload's entries in the project, when that move is
 dated from its listing (not one made with replication) or can't be booked
 for another reason, or when TIME is before the latest of the entries the
-move closes was recorded, or after the snapshot. Uploads it doesn't name
-that were moved with replication book nothing, and other moves are booked
-from their listings, on the same run.
+move closes was recorded, before the upload's last absence where it is now
+(a recorded listing that found none of it there), or after the snapshot.
+Uploads it doesn't name that were moved with replication book nothing
+unless a listing bounds them, and other moves are booked from their
+listings, on the same run.
+
+The listing record is written after the ledger. If that write fails, the
+run prints what the ledger got and exits 1, saying the ledger was written,
+or had nothing to change, and the record wasn't; the older record stands,
+which bounds a later move less tightly, or not at all, and never wrongly. A
+run with `--apply` whose ledger has nothing to change still records its
+listings, and says so. The count it gives (`listings_recorded`) leaves out
+a location whose record is of a later listing already, another run's,
+which stands; a dry run counts against the record as it began.
+
+A record that can't be read is never written over. A dry run warns of it,
+and its `replica` reasons say so, and it is bounded by no listing; a run
+with `--apply` is refused, and writes nothing. What to do depends on why,
+and the message says which:
+
+- written by a newer cargoship: upgrade. Moving it aside would lose the
+  newer release's record.
+- S3 denied the read: grant `s3:GetObject` on the store's `accrual/*`, or
+  run as an identity that has it.
+- the read failed: retry once the store can be read.
+- corrupt: move it aside, which is safe. Without it, no listing bounds a
+  move until a run with `--apply` records another.
 
 **A run that doesn't list where the upload is now** can't see it there, and
 closes its entries as `gone`, at its snapshot, as it closes any entry whose

@@ -72,7 +72,10 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began, but a move's, which are dated when the move was made.
+listing began, but a move's, which are dated when the move was made. With
+--apply it also records, beside the accrual ledger, each location it listed
+in full, at the snapshot, with the uploads storing data there (the listing
+record), which bounds a later move there made by S3 Replication (replica).
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -213,13 +216,21 @@ It leaves an entry as it is, and says why, when it can't tell:
                  was written (when they were recorded, or a later correction
                  found more of it): S3 Replication keeps the LastModified of
                  what it copies, so the listing can't date the move. Nothing
-                 is booked, on this run or any later one: its entries stay
-                 open at their recorded rate, and the data there isn't
-                 adopted, until a run with --adopt and --moved-at
-                 UPLOAD=TIME dates it. TIME is when the copy there was made,
-                 between when the latest of the entries was recorded and the
-                 snapshot: the data there is opened from TIME, and the
-                 entries are closed then, or where a later snapshot saw them.
+                 is booked: its entries stay open at their recorded rate,
+                 and the data there isn't adopted, until a run with --adopt
+                 can bound it. Where a listing of where it is now that a run
+                 with --apply recorded found none of the upload there, the
+                 copy was made after the latest such listing, however many
+                 found it there since: the data there is opened from the
+                 later of that listing and its earliest LastModified there
+                 (from the listing, for a class any of whose data there was
+                 last modified after the entries' data was written), and the
+                 entries are closed at the snapshot, which errs high. Or
+                 --moved-at UPLOAD=TIME dates it. TIME is when the copy
+                 there was made, between when the latest of the entries was
+                 recorded, or that listing, and the snapshot: the data there
+                 is opened from TIME, and the entries are closed then, or
+                 where a later snapshot saw them.
                  If the old copy was deleted well after TIME, its cost from
                  then to its deletion, past the last snapshot that saw it,
                  isn't booked. A run that doesn't list where it is now closes
@@ -270,7 +281,9 @@ it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
 #1012 put some), paginated, which needs only s3:ListBucket on each bucket.
 Every object under uploads/<id>/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
-accrual ledger (accrual/*), and only with --apply. With a project it lists
+accrual ledger and its listing record (accrual/* on an S3 store; on a local
+store, budgets.accrual.json and budgets.accrual-listings.json beside its
+file), and only with --apply. With a project it lists
 every project's locations too, so it judges that project's entries as a run
 of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops
@@ -481,7 +494,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// failure, and a denied listing of its project's own locations, stops it.
 	mine := setOf(append(mgr.ReconcileLocations(o.project), given...))
 	locations := slices.Sorted(maps.Keys(setOf(append(mgr.ReconcileLocations(""), given...))))
-	at := mgr.ReconcileSnapshot()
+	// The listing record is read before any listing begins, so no record
+	// written after this run lists a location bounds its move there
+	// (#2066 review, M1).
+	start := mgr.StartReconcile()
+	at := start.At
 	listings := make([]cost.ReconcileListing, 0, len(locations))
 	var unlisted []string
 	for _, loc := range locations {
@@ -520,12 +537,15 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
-		Attribute: attribute, Note: o.note,
+		Attribute: attribute, Note: o.note, Start: start,
 	}, o.apply)
 	if errors.Is(err, cost.ErrMovedAt) || errors.Is(err, cost.ErrAttribute) {
 		return fmt.Errorf("%w: %w; nothing was changed", ErrUsage, err)
 	}
-	if err != nil {
+	// A listing record that wasn't written leaves the ledger as written:
+	// the report says what it got, and the run exits 1 (#2066 review, L2).
+	unrecorded := errors.Is(err, cost.ErrListingsNotRecorded)
+	if err != nil && !unrecorded {
 		return err
 	}
 	if o.jsonOutput {
@@ -539,16 +559,24 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	}
 	if o.stderr != nil {
 		warnUncounted(o.stderr, rep)
+		if rep.ListingRecordUnread != "" {
+			_, _ = fmt.Fprintf(o.stderr, "warning: the listing record can't be read, so no listing bounds a move made by S3 Replication on this "+
+				"run, and a run with --apply is refused: %s\n", rep.ListingRecordUnread)
+		}
+	}
+	var failed error // the listing record's, which exits 1 too
+	if unrecorded {
+		failed = err
 	}
 	if rep.Unreconciled > 0 {
 		var buckets []string
 		for _, b := range missingBuckets(rep) {
 			buckets = append(buckets, strconv.Quote(b))
 		}
-		return fmt.Errorf("%d entries in buckets S3 says don't exist (%s) were left open, unreconciled; once you've confirmed a bucket is gone, run again with --bucket-gone BUCKET",
-			rep.Unreconciled, strings.Join(buckets, ", "))
+		return errors.Join(failed, fmt.Errorf("%d entries in buckets S3 says don't exist (%s) were left open, unreconciled; once you've confirmed a bucket is gone, run again with --bucket-gone BUCKET",
+			rep.Unreconciled, strings.Join(buckets, ", ")))
 	}
-	return nil
+	return failed
 }
 
 // setOf is ss as a set.
@@ -869,9 +897,14 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 
 	p("\n")
 	sighted := rep.SightingsRecorded > 0 || rep.SightingsRemoved > 0
+	listed := rep.ListingsRecorded > 0 // written beside the ledger (#2029)
 	switch {
+	case len(rep.Changes) == 0 && !sighted && rep.Apply && listed:
+		p("Nothing to change in the accrual ledger, so nothing was written to it.\n")
 	case len(rep.Changes) == 0 && !sighted && rep.Apply:
 		p("Nothing to change, so nothing was written.\n")
+	case len(rep.Changes) == 0 && !sighted && listed:
+		p("Nothing to change in the accrual ledger.\n")
 	case len(rep.Changes) == 0 && !sighted:
 		p("Nothing to change.\n")
 	case !rep.Apply:
@@ -882,6 +915,14 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 			p(", with the adoption of %d legacy records, as every save of the ledger saves it", rep.AdoptionsSaved)
 		}
 		p(".\n")
+	}
+	switch {
+	case listed && rep.Apply:
+		p("Recorded the listing of %d locations beside the accrual ledger, which bounds a later move to them made by S3 Replication.\n",
+			rep.ListingsRecorded)
+	case listed:
+		p("--apply records the listing of %d locations beside the accrual ledger, which bounds a later move to them made by S3 Replication.\n",
+			rep.ListingsRecorded)
 	}
 	for _, c := range tabled {
 		how := ""
