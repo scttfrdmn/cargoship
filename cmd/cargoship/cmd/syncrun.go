@@ -2573,6 +2573,19 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 			"compacts: a restore reads none of the versions before it", walk.denied, compacted, preCompactBackupSuffix)
 	}
 	stamps := listed.stamps(chain, prev.expiredStamps)
+	// #2074: the cycle's chain check (checkCachedParent) judges the chain
+	// this re-validation judged, with the stamps the refresh records, not
+	// the expired entry's. Given those, the first expiry after a `dataset
+	// prune` compacted a version and removed one below it found that one
+	// gone, cut the chain at the compaction, and recorded the cut
+	// (RecordChain) with the compacted version's stamp from before the
+	// prune, over the compaction's, which the refresh had just recorded. The
+	// next expiry then judged the compaction again from its backup alone
+	// (rewrittenByCompaction), and took any manifest written over it since,
+	// of any size but the backup's, for it. A dry run's check judges what a
+	// cycle that isn't one would.
+	recorded := prev.recorded
+	recorded.Chain, recorded.Stamps, recorded.ChainUnread = slices.Clone(chain), stamps, ""
 	if !p.dryRun {
 		// #2005 review F3: a version found rewritten is recorded before the
 		// refresh, as listed now, so a writer stopped between the refresh
@@ -2587,7 +2600,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		}
 	}
 	return previousManifestResolution{manifest: entry, source: deltaSourceCache, note: note, refreshed: true,
-		rewritten: found, recorded: prev.recorded}, expiredCheck{}, nil
+		rewritten: found, recorded: recorded}, expiredCheck{}, nil
 }
 
 // recordFirstSight saves a record of each of found, the versions an expiry
@@ -3431,7 +3444,8 @@ type previousManifestResolution struct {
 	expiredStamps map[string]manifest.ObjectStamp
 	// recorded is what the entry of a manifest read from the cache, or of
 	// expired, records besides it: its S3 time and the versions it judged
-	// emptied by a balance are checkCachedParent's (#1861).
+	// emptied by a balance are checkCachedParent's (#1861). Of expired
+	// refreshed, its chain and stamps are those the refresh records (#2074).
 	recorded manifestcache.Recorded
 	// refreshed is set when expired was listed as stored and is the manifest
 	// diffed against (#1757).
