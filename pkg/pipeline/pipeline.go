@@ -379,6 +379,7 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 	switch {
 	case err == nil && st.Bucket == config.S3Bucket && st.Prefix == config.S3Prefix &&
 		sameSourcePath(st.SourceDir, config.SourcePath):
+		keepRunProject(st, config)
 		return st
 	case err == nil:
 		fmt.Fprintf(os.Stderr, "⚠️  The local resume state of upload %s records another source or destination, so "+
@@ -388,6 +389,20 @@ func localUploadState(config *PipelineConfig) *resume.UploadState {
 			config.ResumeUploadID, err)
 	}
 	return NewUploadState(config)
+}
+
+// keepRunProject records config's project, with its tags, in st, the state
+// a resumed run continues, when st records none (#1957 review round 3). A
+// resume of such a state gates and records the upload under the run's
+// --project (the CLI's resumeProject), but the state it saved still recorded
+// none, so the next resume took its own --project, or none. A state with no
+// settings, one saved before #1011, records none.
+func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
+	if st.Settings == nil || st.Settings.ProjectID != "" || config.ProjectID == "" {
+		return
+	}
+	st.Settings.ProjectID = config.ProjectID
+	st.Settings.Tags = maps.Clone(config.Tags)
 }
 
 // Run executes the pipeline

@@ -39,20 +39,25 @@ func TestRewriteLostWarning_TheDeleteOrderIsTheChainsNotTheRefusals(t *testing.T
 	_, err := e.upload(t, src, prefix)
 	require.NoError(t, err)
 	x := e.newUploadID(t, prefix)
-	y1 := incremental(x, "two", x)
-	// Y2 builds on Y1. Its ID's random part is drawn per upload, so draw until
-	// it sorts after Y1's, as one of two versions of a day does: the refusal
-	// then names Y1 first, against the chain. A Y2 that sorts first builds on
-	// nothing else, so its delete isn't refused.
-	var y2 string
+	// Y2 builds on Y1. An ID's random part is drawn per upload, so draw both
+	// until Y1's sorts first, as one of two versions of a day does: the
+	// refusal then names Y1 first, against the chain. A pair that sorts the
+	// other way is deleted, Y2 first, as a delete refuses a version another
+	// builds on. Each pair sorts so half the time, so no cap is needed.
+	// Drawing Y2 alone against one Y1 failed whenever Y1's random part was
+	// high: 31 draws all sorted first in about 1 run in 32 (#1985).
+	var y1, y2 string
 	for i := 0; ; i++ {
+		y1 = incremental(x, fmt.Sprintf("two, draw %d", i), x)
 		y2 = incremental(y1, fmt.Sprintf("three, draw %d", i), x, y1)
 		if y1 < y2 {
+			t.Logf("pair %d: Y1 %s sorts before Y2 %s", i+1, y1, y2)
 			break
 		}
-		require.Less(t, i, 30, "no draw of Y2's ID sorted after Y1's")
-		out, err := runOut(t, NewDeleteCmd(), url(y2), "--region", testRegion, "--yes")
-		require.NoError(t, err, out)
+		for _, id := range []string{y2, y1} {
+			out, err := runOut(t, NewDeleteCmd(), url(id), "--region", testRegion, "--yes")
+			require.NoError(t, err, "delete of %s:\n%s", id, out)
+		}
 	}
 
 	k := prefix + "/uploads/" + x + "/k"

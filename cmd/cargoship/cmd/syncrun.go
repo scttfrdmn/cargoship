@@ -1505,7 +1505,10 @@ func prunedRewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []s
 		"held one of the %s the dataset read from under it then, and the dataset in s3://%s/%s still reads all of "+
 		"them. A prune keeps every object that holds a file the dataset reads, and no version the dataset reads holds "+
 		"a chunk a `cargoship balance --execute` stored since then that this writer hasn't recorded, as a balance "+
-		"that moved them would, so these were lost: removed outside CargoShip, or expired by a lifecycle rule. "+
+		"that moved them would, so these were lost: removed outside CargoShip, or expired by a lifecycle rule, "+
+		"unless a `cargoship balance --execute` moved their files and this writer recorded its new chunks before "+
+		"the objects were deleted. A cycle that ran while the balance was underway records them so, as does one "+
+		"that ran before a vacated chunk the balance left in place was removed by hand, and then nothing was lost. "+
 		"This writer can't read its manifests to check further, so this cycle uploads every file again as a full "+
 		"version of the dataset instead of chaining to it", r.UploadID, r.At.UTC().Format(time.RFC3339), len(gone), len(r.Objects), r.UploadID,
 		gone[0], files, p.bucket, p.prefix)
@@ -2411,7 +2414,7 @@ func otherRootWarning(p syncRunParams, parent *manifest.Manifest, local []manife
 
 // rootSplit is a dataset split by the source root it records (#1870 review
 // round 2). own is the dataset with only the files a scan of that root
-// relates to (manifest.RelativeToSource): the ones a delta matches with the
+// relates to (manifest.SourceRelative, #1943): the ones a delta matches with the
 // scan, and so the ones the deletion guard counts. other names the stored
 // files of other roots, as a chain of two roots holds (#1713), sorted: a
 // scan of the root never holds them, so a guard that counted them refused
@@ -2428,9 +2431,11 @@ func splitByRoot(dataset *manifest.Manifest) rootSplit {
 	own.Files = make([]manifest.FileEntry, 0, len(dataset.Files))
 	seen := make(map[string]bool)
 	var other []string
+	place := manifest.SourceRelative(dataset) // #1943: as the delta places them
 	for _, f := range dataset.Files {
+		_, under := place(f.Path)
 		switch {
-		case dataset.SourcePath == "" || manifest.RelativeToSource(dataset.SourcePath, f.Path) != f.Path:
+		case dataset.SourcePath == "" || under:
 			own.Files = append(own.Files, f)
 		case f.S3Key != "" && !seen[f.Path]: // a split file once; one never stored is never restored (#902)
 			seen[f.Path] = true

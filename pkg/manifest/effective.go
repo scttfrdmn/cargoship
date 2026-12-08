@@ -435,6 +435,9 @@ func MergeChain(chain []*Manifest) *Manifest {
 	}
 
 	eff := *newest // copy top-level metadata from the newest manifest
+	// #1940: a check of balanced files vouches for the manifest it marks,
+	// and the merged one holds the older versions' entries too.
+	eff.RebalanceCheck = nil
 	eff.Files = make([]FileEntry, 0, len(fileByPath))
 	var totalBytes int64
 	for _, parts := range fileByPath {

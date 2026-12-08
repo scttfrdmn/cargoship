@@ -133,12 +133,25 @@ A resume chunks the whole source again, and skips a stored chunk only when one
 of its own chunks holds exactly that chunk's files. Once the source changes
 between the runs (a file removed or changed, or a new file among a stored
 chunk's files), the resume uploads the other files of that stored chunk
-again, and has no record of them. Each of them that is unchanged is tiered in
-the class its stored chunk is in, which the resume reads from its one listing
-of the upload's objects, under both `--tier-strategy` values. Under
-`youngest-file` a chunk is in its warmest file's class, so that class is never
-colder than the file's own. A file whose stored chunk the listing doesn't show
-is tiered by its own access time.
+again. It has no record of most of them, and each of those that is unchanged
+is tiered in the class its stored chunk is in, which the resume reads from its
+one listing of the upload's objects, under both `--tier-strategy` values. Some
+keep their record: a file split across chunks, and every file once a
+partial-manifest save is unsure. Under `tier-aware` those take their stored
+chunk's class too, and under `youngest-file` they are tiered by their record.
+A `youngest-file` chunk is in its warmest file's class, so that class is never
+colder than the file's own, unless a lifecycle rule has moved the stored chunk
+since (from `STANDARD` to `STANDARD_IA` at 30 days, for example).
+
+A file whose stored chunk the listing doesn't show is tiered by its own access
+time at the resume. So is one whose stored chunk is in a class `--auto-tier`
+can't pick: `INTELLIGENT_TIERING`, `GLACIER_IR` or `ONEZONE_IA`. The
+interrupted run's read can have refreshed that access time, and under
+`youngest-file` one such recent file makes its whole new chunk `STANDARD`.
+CargoShip's [`intelligent-tiering` lifecycle template](/guides/cost/lifecycle)
+(with `--tag-chunks`) moves chunks into `INTELLIGENT_TIERING` at day 0, so a
+resume of an upload under it, after the source changed, tiers those files this
+way.
 
 Before v0.51.0 the shard estimate's read could send its samples to STANDARD
 whatever their age, wherever that read updated the access time

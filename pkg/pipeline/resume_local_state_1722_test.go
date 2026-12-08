@@ -95,6 +95,40 @@ func TestLocalUploadState(t *testing.T) {
 		assert.Equal(t, id, st.UploadID)
 		assert.Zero(t, st.CompletedFiles)
 	})
+
+	// #1957 review round 3: a continued state that records no project takes
+	// the run's, with its tags, which the resume gates and records under. One
+	// that records a project keeps it, and one with no settings gets none.
+	t.Run("the run's project, in a continued state that records none", func(t *testing.T) {
+		id := saveState(t, "b")
+		cfg := config(id, true)
+		cfg.ProjectID, cfg.Tags = "q", map[string]string{"env": "x"}
+		st := localUploadState(cfg)
+		require.NotNil(t, st.Settings)
+		assert.Equal(t, "q", st.Settings.ProjectID)
+		assert.Equal(t, map[string]string{"env": "x"}, st.Settings.Tags)
+		assert.True(t, st.Settings.TagChunks, "and the settings it records")
+	})
+	t.Run("a continued state's own project", func(t *testing.T) {
+		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
+		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
+			Bucket: "b", Prefix: "p", Settings: &resume.UploadSettings{ProjectID: "p1", Tags: map[string]string{"env": "y"}}}))
+		cfg := config(id, true)
+		cfg.ProjectID, cfg.Tags = "q", map[string]string{"env": "x"}
+		st := localUploadState(cfg)
+		assert.Equal(t, "p1", st.Settings.ProjectID)
+		assert.Equal(t, map[string]string{"env": "y"}, st.Settings.Tags)
+	})
+	t.Run("a continued state with no settings", func(t *testing.T) {
+		id := fmt.Sprintf("u-1722-%d", time.Now().UnixNano())
+		t.Cleanup(func() { _ = resume.DeleteState(id) })
+		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, StartTime: start, SourceDir: src,
+			Bucket: "b", Prefix: "p"}))
+		cfg := config(id, true)
+		cfg.ProjectID = "q"
+		assert.Nil(t, localUploadState(cfg).Settings, "a state saved before #1011 records none")
+	})
 }
 
 // TestInterruptedMessage pins #1722: the interrupt message said "the resume
