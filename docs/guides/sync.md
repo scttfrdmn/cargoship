@@ -641,9 +641,16 @@ prune` compaction makes in place
 ([#2026](https://github.com/scttfrdmn/cargoship/issues/2026)). Before, the
 check at the write on such a store didn't see that rewrite. A store that gives
 no ETag to a HEAD either is refused as one that reports no ETags, since a
-rewrite can't be told there. An `upload --incremental`, and a resume of one,
-check the version they build on the same way. The next
-run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
+rewrite can't be told there. An `upload --incremental` on such a store makes
+the same two HEADs: one after its read of the manifest, since its first
+listing comes before that read, and one at the write. Before it stores
+anything, it refuses a read of the manifest that gives no ETag, and a HEAD
+that gives none. So does a resume of one that lists the version afresh,
+because the upload saved no snapshot of it. A resume that compares the
+version with the snapshot its upload saved still compares listings, so on such
+a store it doesn't see a rewrite of the manifest since the upload started
+([a known gap](https://github.com/scttfrdmn/cargoship/issues/2026#issuecomment-7513103220)).
+The next run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
 version in the same dataset when that version was deleted. Since v0.52.0 it also

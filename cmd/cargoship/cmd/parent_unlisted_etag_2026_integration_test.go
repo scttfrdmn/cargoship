@@ -12,6 +12,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,19 +26,28 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
+// stripMore2026 is what else a stripAndRewrite2026 takes the ETag out of:
+// the answer to a GET (read) or a HEAD (head) of path, a manifest's. Requests
+// that store an object under uploads, a prefix's uploads/ path, are counted.
+type stripMore2026 struct {
+	path, uploads string
+	read, head    bool
+}
+
 // stripAndRewrite2026 is a proxy in front of upstream whose listings give no
 // ETags, as an S3-compatible store's may while its reads give one, as
-// newETagStripper2014's do. It runs rewrite once, after upstream answers
-// the first request when holds for, before that answer reaches the client.
-// stripped counts the listings it took ETags out of, and rewrites the runs
-// of rewrite.
+// newETagStripper2014's do, and more (stripMore2026). It runs rewrite once,
+// after upstream answers the first request when holds for, before that
+// answer reaches the client. stripped counts the listings it took ETags out
+// of, rewrites the runs of rewrite, and stores the PUTs and multipart
+// uploads under more.uploads.
 type stripAndRewrite2026 struct {
-	url                string
-	stripped, rewrites atomic.Int32
+	url                        string
+	stripped, rewrites, stores atomic.Int32
 }
 
 func newStripAndRewrite2026(t *testing.T, upstream string, when func(*http.Request) bool,
-	rewrite func(context.Context) error) *stripAndRewrite2026 {
+	rewrite func(context.Context) error, more stripMore2026) *stripAndRewrite2026 {
 	t.Helper()
 	target, err := url.Parse(upstream)
 	require.NoError(t, err)
@@ -45,6 +55,14 @@ func newStripAndRewrite2026(t *testing.T, upstream string, when func(*http.Reque
 	sr := &stripAndRewrite2026{}
 	proxy.ModifyResponse = func(r *http.Response) error {
 		req := r.Request
+		switch {
+		case more.uploads != "" && strings.HasPrefix(req.URL.Path, more.uploads) &&
+			(req.Method == http.MethodPut || req.Method == http.MethodPost && req.URL.Query().Has("uploads")):
+			sr.stores.Add(1)
+		case req.URL.Path == more.path && (more.read && req.Method == http.MethodGet ||
+			more.head && req.Method == http.MethodHead):
+			r.Header.Del("ETag")
+		}
 		if req.Method == http.MethodGet && req.URL.Query().Get("list-type") == "2" {
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
@@ -84,15 +102,22 @@ func manifestPath2026(e *uploadEmulator, prefix, id string) string {
 // comes (holdUnlisted), and for an incremental upload, the snapshot's
 // listing, before the manifest is read.
 func afterRootListed2026(e *uploadEmulator, prefix, id, method string) func(*http.Request) bool {
+	return nthAfterRootListed2026(e, prefix, id, method, 1)
+}
+
+// nthAfterRootListed2026 is afterRootListed2026 holding for the nth such
+// request only.
+func nthAfterRootListed2026(e *uploadEmulator, prefix, id, method string, n int32) func(*http.Request) bool {
 	root := manifest.UploadsPrefix(prefix) + id + "/"
 	path := manifestPath2026(e, prefix, id)
 	var listed atomic.Bool
+	var seen atomic.Int32
 	return func(req *http.Request) bool {
 		if req.Method == http.MethodGet && req.URL.Query().Get("prefix") == root {
 			listed.Store(true)
 			return false
 		}
-		return req.Method == method && req.URL.Path == path && listed.Load()
+		return req.Method == method && req.URL.Path == path && listed.Load() && seen.Add(1) == n
 	}
 }
 
@@ -171,14 +196,17 @@ func newHeadCounter2026(t *testing.T, upstream string, e *uploadEmulator, prefix
 // makes after the snapshot's listing on any store: none for a sync, and for
 // an incremental upload the one that finds the manifest of the version it
 // builds on. snapshotHeads is how many more it makes before the write's on
-// a store whose listings give no ETags: a sync's #2014 HEAD, and none for
-// an incremental upload, which reads the manifest after that listing.
+// a store whose listings give no ETags: a sync's #2014 HEAD, and an
+// incremental upload's after its read (holdIncrementalRead, #2026 review M).
+// unchanged is what a refusal for a write's HEAD that gives no ETag says of
+// the manifest, when the run says it (#2026 review nit).
 var writeHeadReaders2026 = []struct {
 	parentReader1978
 	baseHeads, snapshotHeads int32
+	unchanged                string
 }{
-	{parentReaders1978[0], 0, 1},
-	{parentReaders1978[1], 0, 1},
+	{parentReaders1978[0], 0, 1, ""},
+	{parentReaders1978[1], 0, 1, ""},
 	{parentReader1978{"upload --incremental", func(t *testing.T, e *uploadEmulator, src string) (string, func(string) error) {
 		const prefix = "incr-write-head-2026"
 		_, err := e.upload(t, src, prefix, "--direct-upload=false")
@@ -192,16 +220,18 @@ var writeHeadReaders2026 = []struct {
 			}
 			return nil
 		}
-	}}, 1, 0},
+	}}, 1, 1, "it can't be shown unchanged"},
 }
 
 // TestSync_TheWritesHeadOfAnUnlistedManifest pins how the check at the
 // write reads a manifest its listing gives no ETag for (#2026). It is one
 // HEAD, on such a store only: a store whose listings give ETags gets none
 // after the snapshot's listing, and one whose listings don't gets this one,
-// after a sync's #2014 HEAD. A HEAD at the write that gives no ETag, where
-// the read gave one, can't show the manifest unchanged, and one that finds
-// it gone is a delete: either refuses the write.
+// after a sync's #2014 HEAD, or an incremental upload's after its read
+// (#2026 review M). A HEAD at the write that gives no ETag, where the read
+// gave one, can't show the manifest unchanged, and an incremental upload
+// says so, not that it can't be shown to be there (#2026 review nit). One
+// that finds it gone is a delete. Either refuses the write.
 func TestSync_TheWritesHeadOfAnUnlistedManifest(t *testing.T) {
 	for _, r := range writeHeadReaders2026 {
 		t.Run(r.name, func(t *testing.T) {
@@ -244,6 +274,10 @@ func TestSync_TheWritesHeadOfAnUnlistedManifest(t *testing.T) {
 					t.Log(err)
 					assert.ErrorContains(t, err, tc.refusal)
 					assert.ErrorContains(t, err, "upload "+v1)
+					assert.NotContains(t, err.Error(), "can't be shown to be there", "the listing showed it there")
+					if tc.atWrite == writeHeadNoETag2026 && r.unchanged != "" {
+						assert.ErrorContains(t, err, r.unchanged)
+					}
 					assert.Len(t, vs, 1, "the new version wasn't recorded")
 				})
 			}
@@ -330,7 +364,7 @@ func TestSync_ACompactionAfterTheSnapshotOnAStoreListingNoETagsIsRefused(t *test
 			require.Len(t, vs, 1)
 			v1 := vs[0].UploadID
 			sr := newStripAndRewrite2026(t, substrateURL, afterRootListed2026(e, prefix, v1, http.MethodHead),
-				rewriteAfterTheRead1978(e, prefix, v1))
+				rewriteAfterTheRead1978(e, prefix, v1), stripMore2026{})
 
 			touchFile(t, src, "a.txt", "cargoship-test 2026 a, version two\n", time.Now().Add(-time.Hour))
 			err := again(sr.url)
@@ -344,26 +378,87 @@ func TestSync_ACompactionAfterTheSnapshotOnAStoreListingNoETagsIsRefused(t *test
 		})
 	}
 
-	t.Run("upload --incremental", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		const prefix = "incr-unlisted-compacted-2026"
-		src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2026 a\n",
-			"b.txt": "cargoship-test 2026 b\n"})
-		_, err := e.upload(t, src, prefix, "--direct-upload=false")
-		require.NoError(t, err)
-		v1 := e.newUploadID(t, prefix)
-		prev := e.prevManifestFile(t, prefix, v1)
-		sr := newStripAndRewrite2026(t, substrateURL, afterRootListed2026(e, prefix, v1, http.MethodGet),
-			rewriteAfterTheRead1978(e, prefix, v1))
-		endpointFor1625(t, sr.url)
+	// #2026 review M: an incremental upload HEADs the manifest after its
+	// read, which sees a rewrite after the read, and again at the write,
+	// which sees one after that HEAD. The first is the HEAD after the one
+	// that finds the manifest of the version it builds on.
+	for _, tc := range []struct {
+		name   string
+		method string
+		n      int32
+	}{
+		{"upload --incremental, a rewrite after its read", http.MethodGet, 1},
+		{"upload --incremental, a rewrite after the HEAD that holds its read", http.MethodHead, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "incr-unlisted-compacted-2026"
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2026 a\n",
+				"b.txt": "cargoship-test 2026 b\n"})
+			_, err := e.upload(t, src, prefix, "--direct-upload=false")
+			require.NoError(t, err)
+			v1 := e.newUploadID(t, prefix)
+			prev := e.prevManifestFile(t, prefix, v1)
+			sr := newStripAndRewrite2026(t, substrateURL, nthAfterRootListed2026(e, prefix, v1, tc.method, tc.n),
+				rewriteAfterTheRead1978(e, prefix, v1), stripMore2026{})
+			endpointFor1625(t, sr.url)
 
-		touchFile(t, src, "a.txt", "cargoship-test 2026 a, version two\n", time.Now().Add(-time.Hour))
-		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--incremental", "--prev-manifest", prev)
-		require.Positive(t, sr.stripped.Load(), "the store's listings gave no ETags:\n%s", out)
-		require.Positive(t, sr.rewrites.Load(), "the manifest was never read after the version was listed:\n%s", out)
-		require.Error(t, err, "the manifest judged isn't the one stored:\n%s", out)
-		t.Log(err)
-		assert.ErrorContains(t, err, "upload "+v1+", --prev-manifest) was rewritten (as a dataset prune compacts a version)")
-		assert.ErrorContains(t, err, "so it was not recorded")
-	})
+			touchFile(t, src, "a.txt", "cargoship-test 2026 a, version two\n", time.Now().Add(-time.Hour))
+			out, err := e.upload(t, src, prefix, "--direct-upload=false", "--incremental", "--prev-manifest", prev)
+			require.Positive(t, sr.stripped.Load(), "the store's listings gave no ETags:\n%s", out)
+			require.Positive(t, sr.rewrites.Load(), "the manifest was never rewritten:\n%s", out)
+			require.Error(t, err, "the manifest judged isn't the one stored:\n%s", out)
+			t.Log(err)
+			assert.ErrorContains(t, err, "upload "+v1+", --prev-manifest) was rewritten (as a dataset prune compacts a version)")
+			assert.ErrorContains(t, err, "so it was not recorded")
+		})
+	}
+}
+
+// TestUpload_AnIncrementalThatCantHoldItsReadIsRefusedBeforeStoring pins
+// #2026 review M and L1. On a store whose listings give no ETags, an
+// `upload --incremental` holds the manifest it read by a HEAD after the
+// read. A read that gave no ETag either left nothing to compare: a
+// compaction after it was missed, and the version recorded on the rewritten
+// manifest. A store whose HEADs give none, while its reads do, failed at the
+// write, after the upload stored everything, and so on every run. Both are
+// refused before anything is stored now, as a sync refuses them.
+func TestUpload_AnIncrementalThatCantHoldItsReadIsRefusedBeforeStoring(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		read, head bool
+		refusal    string
+	}{
+		{name: "a read with no ETag", read: true, refusal: "when it was read to check that its data objects are " +
+			"stored, and the listing of its objects gave none either, so a rewrite of it after the read can't be " +
+			"told (#2026), and this run stored nothing"},
+		{name: "HEADs with no ETag", head: true, refusal: "the store reports no ETags: neither the listing of the " +
+			"objects of the version this upload builds on (upload "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "incr-unheld-read-2026"
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2026 a\n",
+				"b.txt": "cargoship-test 2026 b\n"})
+			_, err := e.upload(t, src, prefix, "--direct-upload=false")
+			require.NoError(t, err)
+			v1 := e.newUploadID(t, prefix)
+			prev := e.prevManifestFile(t, prefix, v1)
+			path := manifestPath2026(e, prefix, v1)
+			sr := newStripAndRewrite2026(t, substrateURL, afterRootListed2026(e, prefix, v1, http.MethodGet),
+				rewriteAfterTheRead1978(e, prefix, v1), stripMore2026{path: path,
+					uploads: "/" + e.bucket + "/" + manifest.UploadsPrefix(prefix), read: tc.read, head: tc.head})
+			endpointFor1625(t, sr.url)
+
+			touchFile(t, src, "a.txt", "cargoship-test 2026 a, version two\n", time.Now().Add(-time.Hour))
+			out, err := e.upload(t, src, prefix, "--direct-upload=false", "--incremental", "--prev-manifest", prev)
+			require.Positive(t, sr.stripped.Load(), "the store's listings gave no ETags:\n%s", out)
+			require.Error(t, err, "the manifest judged can't be shown to be the one stored:\n%s", out)
+			t.Log(err)
+			assert.ErrorContains(t, err, tc.refusal)
+			assert.ErrorContains(t, err, "upload "+v1)
+			assert.Zero(t, sr.stores.Load(), "nothing is stored before the refusal")
+			assert.Len(t, deletionTestVersions(t, e, prefix), 1, "the new version wasn't recorded")
+		})
+	}
 }
