@@ -32,6 +32,17 @@ type deleteDrops struct {
 	// version's chain runs through (--allow-unreadable), so what it drops
 	// can't be told (#1891 review round 2), or "".
 	unreadable string
+	// unreadKept are the kept versions of the dataset whose chains run
+	// through a manifest that couldn't be read (--allow-unreadable). Each is
+	// counted as holding none of the files, so files it may hold are among
+	// them (#1742, the #1988 review).
+	unreadKept []unreadKept
+}
+
+// unreadKept is a kept version, uploadID, whose chain runs through upload
+// through, whose manifest couldn't be read.
+type unreadKept struct {
+	uploadID, through string
 }
 
 // planDeleteDrops plans the delete of m, stored as upload uploadID under
@@ -95,8 +106,17 @@ func planDeleteDrops(ctx context.Context, m *manifest.Manifest, uploadID string,
 	if len(files) == 0 {
 		return nil, nil
 	}
+	// #1742 (the #1988 review): a kept version whose chain can't be read
+	// keeps none of the files. That errs on the side of naming them, so the
+	// plan says which version it couldn't read.
+	var unread []unreadKept
+	for _, v := range keep {
+		if id := unreadableAncestor(v, g); id != "" {
+			unread = append(unread, unreadKept{uploadID: v.UploadID, through: id})
+		}
+	}
 	return &deleteDrops{dataset: dataset, uploadID: uploadID, files: files, promised: plan.KeepsDeletedFiles(),
-		keepLast: manifest.KeepLastOf(ctx, members, m, fetch)}, nil
+		keepLast: manifest.KeepLastOf(ctx, members, m, fetch), unreadKept: unread}, nil
 }
 
 // unreadableAncestor returns the upload among g's unreadable manifests that
@@ -209,6 +229,10 @@ func (d *deleteDrops) report(w io.Writer, allow bool) {
 	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s is the last version of dataset %s that holds %d file(s) no other version holds without it, "+
 		"and no version recorded deleted: %s. Deleting it takes them out of the backup.\n",
 		d.uploadID, d.dataset, len(d.files), namedList(d.files))
+	for _, u := range d.unreadKept {
+		_, _ = fmt.Fprintf(w, "   Upload %s, a version of the dataset, is counted as holding none of them: its version chain "+
+			"runs through upload %s, whose manifest couldn't be read (--allow-unreadable).\n", u.uploadID, u.through)
+	}
 	switch {
 	case !d.promised:
 	case allow:
@@ -235,10 +259,24 @@ func (d *deleteDrops) refusal(pruneURL string, allow bool) error {
 	return fmt.Errorf("refusing to delete %s: every other version of its dataset (dataset ID %s) records that its sync "+
 		"doesn't track deletes (sync, or ghostship run, without --track-deletes), so a file deleted from the source stays "+
 		"in the backup, and this is the last version that holds %d file(s) no other version holds without it and no version recorded "+
-		"deleted: %s. Either a later full version left them out, as a full version leaves out the files deleted locally "+
+		"deleted: %s%s. Either a later full version left them out, as a full version leaves out the files deleted locally "+
 		"(sync --force uploads one, and so do the sync and ghostship cycles that `cargoship dataset prune --help` names), "+
 		"or they are new in this version. Restore them from upload %s if they matter; pass --allow-dropping-files to "+
-		"delete it anyway%s", d.uploadID, d.dataset, len(d.files), namedList(d.files), d.uploadID, prune)
+		"delete it anyway%s", d.uploadID, d.dataset, len(d.files), namedList(d.files), d.unreadNote(), d.uploadID, prune)
+}
+
+// unreadNote names, for the refusal, the kept versions counted as holding
+// none of the files because their chains can't be read, or is "".
+func (d *deleteDrops) unreadNote() string {
+	if len(d.unreadKept) == 0 {
+		return ""
+	}
+	parts := make([]string, len(d.unreadKept))
+	for i, u := range d.unreadKept {
+		parts[i] = fmt.Sprintf("upload %s, through upload %s", u.uploadID, u.through)
+	}
+	return " (a kept version whose chain runs through a manifest that couldn't be read is counted as holding none of them: " +
+		strings.Join(parts, "; ") + ")"
 }
 
 // prefixURL is the S3 URL of prefix in bucket.

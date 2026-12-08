@@ -49,7 +49,10 @@ deleted locally: the delete takes them out of the backup. It names them, in a
 version records that its sync doesn't track deletes, which promises that a file
 deleted from the source stays in the backup, `delete` refuses, before and again
 after the prompt, and exits `1`. Restore the files from the upload first if they
-matter; `--allow-dropping-files` deletes it anyway.
+matter; `--allow-dropping-files` deletes it anyway. `--allow-dependents` doesn't
+override this refusal: when the dataset's syncs don't track deletes, a delete
+with `--allow-dependents` also needs `--allow-dropping-files`, since the
+dependents it leaves unrestorable keep none of the files.
 
 Since v0.51.0 an interrupted upload, which has only a partial manifest, is
 deleted the same way, unless its partial manifest, or since v0.52.0 anything

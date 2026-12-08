@@ -75,8 +75,11 @@ Delete names them, in a dry run too. When every other
 version records that its sync doesn't track deletes, the dataset promises
 that a file deleted from the source stays in the backup, so the delete is
 refused, as dataset prune refuses the same loss, and checked again after the
-prompt; --allow-dropping-files deletes it anyway. A version written before
-v0.52.0 records neither, so it only warns.
+prompt; --allow-dropping-files deletes it anyway. --allow-dependents doesn't
+override this refusal: with it, a delete also needs --allow-dropping-files when
+the dataset's syncs don't track deletes, since the dependents it leaves
+unrestorable keep none of the files. A version written before v0.52.0 records
+neither, so it only warns.
 
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
@@ -120,7 +123,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
-      --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
+      --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, the delete also needs --allow-dropping-files)
       --allow-dropping-files   Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
       --allow-relocated        Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
       --allow-unreadable       Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
