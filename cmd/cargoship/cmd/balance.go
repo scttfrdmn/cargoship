@@ -73,13 +73,24 @@ records nothing, and budget reconcile counts any new chunks it kept in the
 upload's own entry, reported as unattributed.
 
 When --execute fails before the updated manifest is stored, it deletes the
-new chunks it wrote, and the previous manifest stays as it was. So does an
-interrupt while it writes chunks. Each run's new chunks have keys of their own,
-so its cleanup can't delete another run's, and a retry writes new ones. When
+new chunks it wrote, and the previous manifest stays as it was. Each run's
+new chunks have keys of their own, so its cleanup can't delete another run's,
+and a retry writes new ones. When
 the manifest's write fails but S3 may still store it (no answer, a timeout, or
 a 5xx), or the manifest can't be read back, the new chunks are kept. A new
 chunk it keeps, or can't delete, is named in the error: once the upload's
 manifest doesn't name it, delete it.
+
+SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
+write, at the question or while it writes chunks, it deletes the new chunks it
+wrote, leaves the manifest as it was, and exits 130 for SIGINT or 143 for
+SIGTERM. A signal while the write is in flight reads the manifest back, as a
+write with no answer does: when S3 stored it, the balance stands, as below;
+otherwise the new chunks are kept and named, and it exits 130 or 143. Once the
+manifest is stored, the balance stands: it finishes removing the chunks it
+vacated (given up to a minute after the signal), warns that the signal arrived
+after the manifest was stored, and exits 0. A second signal ends it at once,
+which can leave the new chunks it wrote, named by nothing.
 
 --execute stores the updated manifest only if it is still the one the run
 read (an S3 conditional write), so of two overlapping runs on one upload only
@@ -172,7 +183,12 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("%w: unsupported --format %q (want table or json)", ErrUsage, balanceFormat)
 	}
 
-	ctx := context.Background()
+	// #1994: the command's context, which runRebalancing cancels on SIGINT or
+	// SIGTERM. It was context.Background(), with no signal handling.
+	ctx := cmd.Context()
+	if ctx == nil { // the command was not run through Execute
+		ctx = context.Background()
+	}
 
 	// Load AWS configuration (#986: --region, else AWS_REGION / the profile,
 	// else the bucket's region)
@@ -271,6 +287,21 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+	// #1994: SIGINT or SIGTERM stops an execution as it stops an upload
+	// (#1244). Before the updated manifest is stored, the run deletes the new
+	// chunks it wrote, on a context the signal doesn't reach, leaves the
+	// manifest as it was, and exits 130 or 143 (interruptedBalance). Once it
+	// is stored, the balance stands: the rest runs on the grace context, and
+	// the signal is said to have arrived after. There was no handler, so a
+	// signal ended the run at once, and the new chunks it had written were
+	// left, billed, named by nothing. After the first signal the default
+	// handling is back, so a second ends the run at once.
+	caught := func() os.Signal { return nil }
+	if !dryRun {
+		var stopSignals func()
+		ctx, caught, stopSignals = cancelOnSignal(ctx)
+		defer stopSignals()
+	}
 	// #1852: a store that gave no ETag leaves the manifest's write nothing to
 	// condition on, so it is a plain one.
 	if !dryRun && !src.GuardsWriteOf(m, false) {
@@ -300,7 +331,11 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		CompressionType:    m.CompressionType,
 		TagChunks:          balanceTagChunks, // #1077: opt-in lifecycle tag on new chunks
 		Confirm: func(class types.StorageClass, sources []pipeline.SourceChunk) error {
-			confirmErr = confirmRebalance(cmd.InOrStdin(), out, class, sources, balanceYes, time.Now())
+			// #1994: a signal at the question stops the run; waiting on the
+			// answer, it waited on.
+			confirmErr = unlessStopped(ctx, func() error {
+				return confirmRebalance(cmd.InOrStdin(), out, class, sources, balanceYes, time.Now())
+			})
 			return confirmErr
 		},
 	}
@@ -310,6 +345,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	var refused *pipeline.RefusalError
 	switch {
 	case err == nil:
+	case caught() != nil:
+		return interruptedBalance(caught(), uploadID, result, err)
 	case confirmErr != nil, errors.As(err, &refused):
 		return err // refused or declined before anything was written
 	default:
@@ -381,6 +418,10 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		var err error
 		if readBack, ours, changed, err = rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix,
 			uploadID, &sent, result.NewChunkKeys, werr, refused); err != nil {
+			if sig := caught(); sig != nil {
+				return &balanceInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: uploadID},
+					stage: "as it stored its updated manifest", cause: err}
+			}
 			return err
 		}
 		if changed {
@@ -400,6 +441,14 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	interrupted := ctx
 	ctx, cancelGrace := pipeline.GraceContext(ctx)
 	defer cancelGrace()
+	// #1994: a signal from here on doesn't undo the balance, whatever the
+	// rest does. It is said once, last.
+	defer func() {
+		if sig := caught(); sig != nil {
+			_, _ = fmt.Fprintf(errOut, "⚠️  %s arrived after the updated manifest of %s was stored; the balance stands, "+
+				"and this run finished what followed first\n", signalName(sig), uploadID)
+		}
+	}()
 
 	// #1473: the manifest naming the new chunks is stored, so the budget
 	// store records them, and what S3 confirms deleted of the vacated chunks,
@@ -506,7 +555,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// stored, stays there; say so, as delete and prune do.
 	printKeptPriors(out, result.KeptPriorKeys)
 
-	if interrupted.Err() != nil {
+	if interrupted.Err() != nil && caught() == nil {
 		p("⚠️  Interrupted once the updated manifest was stored, so this run finished what followed first\n")
 	}
 	p("✅ Rebalancing complete!\n")
@@ -732,6 +781,52 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, buck
 	if c := ed.caveat(); c != "" {
 		p("\n%s\n", c)
 	}
+}
+
+// unlessStopped returns what confirm returns, or, once ctx is done first,
+// an error saying so (#1994): confirm may wait on an answer nobody gives,
+// and is left to it.
+func unlessStopped(ctx context.Context, confirm func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- confirm() }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("stopped at the question, before anything was written: %w", ctx.Err())
+	}
+}
+
+// balanceInterruptedError is a balance --execute that SIGINT or SIGTERM
+// stopped before its updated manifest was stored (#1994). It unwraps to the
+// *InterruptedError, so it exits 130 or 143, and to cause, what the run's
+// stop left: the new chunks it deleted, or those it kept, named.
+type balanceInterruptedError struct {
+	*InterruptedError
+	stage string // when the signal stopped it
+	cause error
+}
+
+// Error names the upload, the signal and when it stopped the run, then what
+// that left.
+func (e *balanceInterruptedError) Error() string {
+	return fmt.Sprintf("balance of %s interrupted by %s %s: %v", e.UploadID, signalName(e.Signal), e.stage, e.cause)
+}
+
+// Unwrap returns the *InterruptedError and the cause.
+func (e *balanceInterruptedError) Unwrap() []error { return []error{e.InterruptedError, e.cause} }
+
+// interruptedBalance is the error of a balance --execute of upload id whose
+// RebalanceShards, which wrote result's new chunks (result is nil when it
+// wrote none), failed with err once sig stopped it (#1994). The manifest
+// isn't written before RebalanceShards returns, so it is as it was, and the
+// new chunks are deleted, or named in err.
+func interruptedBalance(sig os.Signal, id string, result *pipeline.RebalanceResult, err error) error {
+	stage := "before its updated manifest was stored, so the manifest is as it was"
+	if result == nil || len(result.NewChunkKeys) == 0 {
+		stage = "before it wrote anything, so the upload is as it was"
+	}
+	return &balanceInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: id}, stage: stage, cause: err}
 }
 
 // confirmRebalance is balance --execute's RebalanceConfig.Confirm: it says
