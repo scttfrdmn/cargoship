@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // sizesBuilder1822 records the size the direct uploader tells the manifest
@@ -25,10 +26,10 @@ type sizesBuilder1822 struct {
 	sizes map[string]int64
 }
 
-func (b *sizesBuilder1822) RecordDirectFile(path string, _ int, _, _ string, size int64, _ time.Time) {
+func (b *sizesBuilder1822) RecordDirect(path string, r manifest.DirectFileRecord) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.sizes[path] = size
+	b.sizes[path] = r.Size
 }
 
 // TestDirectUpload_CountsTheBytesItSent pins #1822 review round 1 (I1). A

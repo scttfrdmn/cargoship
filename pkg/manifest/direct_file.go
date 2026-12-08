@@ -15,10 +15,14 @@ import (
 func (b *Builder) RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	f := b.fileByPath(path)
-	if f == nil {
-		return
+	if f := b.fileByPath(path); f != nil {
+		b.recordDirectFile(f, shardID, s3Key, checksum, size, modTime)
 	}
+}
+
+// recordDirectFile is RecordDirectFile for f, the entry of the file. The
+// caller holds b.mu.
+func (b *Builder) recordDirectFile(f *FileEntry, shardID int, s3Key, checksum string, size int64, modTime time.Time) {
 	f.S3Key, f.ShardID, f.ChunkID = s3Key, shardID, 0 // direct mode: no chunking
 	if checksum != "" {
 		f.Checksum = checksum
@@ -28,6 +32,46 @@ func (b *Builder) RecordDirectFile(path string, shardID int, s3Key, checksum str
 		f.Size = size
 	}
 	f.ModTime = modTime
+}
+
+// DirectFileRecord is what a direct upload stored for one file: its object,
+// and what was sent to it.
+type DirectFileRecord struct {
+	ShardID int
+	S3Key   string
+	// Checksum is the SHA-256 of the bytes sent, and ContentHash their MD5,
+	// for DVC (#987). Each is "" when checksums are off, which leaves the
+	// entry's as it was.
+	Checksum, ContentHash string
+	// Size and ModTime are the size and modification time of the bytes sent
+	// (#1015).
+	Size    int64
+	ModTime time.Time
+	// Mode is the file's Unix mode bits (UnixModeBits), which a direct object
+	// has no tar header to carry (#1241).
+	Mode uint32
+}
+
+// RecordDirect records r, the object a direct upload stored for the file at
+// path, holding the builder's lock once for all of it (#1628). The uploader
+// called RecordDirectFile, SetFileContentHash and SetFileMode one after
+// another, and a partial-manifest snapshot (SnapshotJSON) taken between them
+// listed the file as stored with no mode or MD5. A resume keeps a stored
+// file's entry as the partial manifest records it, so restore then wrote the
+// file 0644 whatever its mode had been. Thread-safe.
+func (b *Builder) RecordDirect(path string, r DirectFileRecord) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	f := b.fileByPath(path)
+	if f == nil {
+		return
+	}
+	b.recordDirectFile(f, r.ShardID, r.S3Key, r.Checksum, r.Size, r.ModTime)
+	if r.ContentHash != "" {
+		f.ContentHash = r.ContentHash
+	}
+	mode := r.Mode
+	f.Mode = &mode
 }
 
 // SetFileMode records the Unix mode bits of a direct-upload file at path
