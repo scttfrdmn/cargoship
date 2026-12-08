@@ -119,6 +119,54 @@ to a non-loopback address (such as `:9090`) unless you pass
 [Observability & tracing](/guides/features/observability) for the exporters and metric
 names.
 
+### Logs
+
+Logs, warnings and the error line a command exits with go to stderr. stdout carries
+each command's results and its `--json` output.
+
+- **Interactive commands**, every command but the two agents, log in a text format for
+  people: `8:33PM ERRO cargoship 🚢 : error executing command, quitting error="…"`.
+  Its layout isn't a contract, so don't parse it. Since v0.52.0 an error raised before
+  a command starts, such as an unknown flag, an argument count or an unknown
+  `--context`, is logged the same way
+  ([#1651](https://github.com/scttfrdmn/cargoship/issues/1651)). Before, it was logged
+  as `2026/12/04 20:33:00 ERROR …`.
+- **The agents**, [`ghostship run`](/enterprise/ghost-ship) and `fleet monitor`, log in
+  logfmt: one record per line, as `key=value` pairs. It is their machine format. Read
+  it with a logfmt parser, such as Loki's `| logfmt`. CloudWatch Logs Insights
+  discovers fields only in JSON logs and AWS services' logs, so extract them with its
+  `parse` command. A record looks like this:
+
+```text
+time=2026-12-07T16:47:09.123-08:00 level=WARN msg="config refresh refused; keeping last-good" component=ghostship writer_id=lab-nas-1 err="…"
+```
+
+| Field | Value |
+|-------|-------|
+| `time` | When the record was written: RFC 3339, with milliseconds and the zone offset. |
+| `level` | `INFO`, `WARN` or `ERROR`. |
+| `msg` | What happened, in words. |
+| `component` | `ghostship` for `ghostship run`, `fleet-monitor` for `fleet monitor`. |
+| `writer_id` | In `ghostship run`, on every record: the writer's ID, or `(single-writer)` for an agent run without one. In `fleet monitor`, on a record about one writer: that writer. |
+
+Other keys follow, named for what they hold, such as `err`, `version` and `source`. A
+value is quoted when it's empty, or when it has a space, a quote, an `=`, a control
+character below U+0020 such as a newline or a tab, or a non-ASCII character that isn't
+printable in it.
+
+Within 0.x this format is stable only as far as this section says. The fields in the
+table keep their names and meanings. A release may add keys, and may reword a `msg`, so
+match on the fields, not on the wording.
+
+Not every line an agent writes is logfmt, and these lines aren't part of the format:
+
+- `ghostship run`'s startup lines, written before its logger exists, are plain text:
+  `warning: …`, including the warning that it runs without the writer lock, and
+  `config error: <field>: <message>`.
+- The error line an agent exits with is in the interactive format.
+- Lines logged by the library code a cycle runs, such as the S3 uploader's, are in the
+  interactive format.
+
 ## Scheduled runs
 
 - **Back up a directory repeatedly with `cargoship sync`**, which uploads only new and

@@ -290,6 +290,22 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   count the local resume state records, or, with no state on this host, the
   one the partial manifest records. Before, it kept the upload's count and
   ignored the flag.
+- **Chunk size** (since v0.52.0). An upload started with `create upload
+  --chunk-size-mb N` resumes with chunks of `N` MB, on every resume, so the
+  resume packs the files as the first run did and skips the chunks it stored
+  ([#1968](https://github.com/scttfrdmn/cargoship/issues/1968)). One started
+  without it resumes with adaptive sizes. A `create upload --resume` whose
+  `--chunk-size-mb` names another size, or any size for an adaptive upload,
+  exits `2`, and says so when the upload's state, saved before v0.51.0,
+  records a `--chunk-size-mb` that wasn't applied. With only the partial
+  manifest (on another host, or with the local resume state lost), nothing
+  records the size, so the flag's is taken: pass the first run's
+  `--chunk-size-mb` again, or the resume sizes the chunks adaptively and
+  stores every file again. Such a resume without `--chunk-size-mb` warns that
+  the chunks it stored are found only if it was started with adaptive sizes.
+  Before v0.52.0 only `cargoship resume` kept the size: `upload --resume` and
+  `create upload --resume` sized the chunks adaptively, matched none of the
+  stored ones, and stored every file again.
 - **The version it builds on** (since v0.52.0). An upload started with
   `--incremental` resumes as a version of the upload its `--prev-manifest`
   named, and a full upload resumes as a full one. An `upload --resume` whose

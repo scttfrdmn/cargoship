@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -591,7 +590,10 @@ const rebalancedChunkName = "chunk-rebalance-"
 // balance made, recorded by its relative key, or a chunk at a bucket root
 // recorded by a key that isn't relative or a URL before format 2.1.
 func mayBeAtPriorKey(c *ChunkEntry, manifestVersion, recordedPrefix string) bool {
-	if isRelativeChunkKey(c.S3Key) && strings.HasPrefix(path.Base(c.S3Key), rebalancedChunkName) {
+	// #1966 review, N3: a chunk balance made (IsRebalanceChunkKey), recorded
+	// by its relative key, as balance records it. One recorded scoped under
+	// the prefix, as a relocated read re-roots it, is read at that key only.
+	if isRelativeChunkKey(c.S3Key) && IsRebalanceChunkKey(recordedPrefix, "", c.S3Key) {
 		return true
 	}
 	key := strings.TrimLeft(c.S3Key, "/")

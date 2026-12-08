@@ -160,6 +160,7 @@ func RelocateUploadID(m *Manifest, requested string) {
 	for i := range m.Files {
 		m.Files[i].S3Key = reroot(m.Files[i].S3Key)
 		m.Files[i].OriginalS3Key = reroot(m.Files[i].OriginalS3Key)
+		m.Files[i].RebalancedFrom = reroot(m.Files[i].RebalancedFrom) // #1940
 	}
 	for i := range m.Shards {
 		m.Shards[i].Prefix = reroot(m.Shards[i].Prefix)
