@@ -25,7 +25,7 @@ import (
 // movedUploadAt is an upload stored with a final manifest, its data copied
 // there from first to last.
 func movedUploadAt(data map[string]ListedClass, first, last time.Time) ListedUpload {
-	return ListedUpload{Data: data, Manifest: true, Newest: last, Oldest: first, NewestData: last}
+	return ListedUpload{Data: datedAt(data, first, last), Manifest: true, Newest: last}
 }
 
 // movedFrom is testLocation, listing nothing of "up-a", and movedTo, in
@@ -305,7 +305,7 @@ func TestPlanReconcile_TwoProjectsEachMoveTheirOwn(t *testing.T) {
 	assert.Empty(t, entryByID(t, out, "q1").Closes, "q's entry isn't p's to change")
 	require.Len(t, rep.Untracked, 1)
 	assert.Equal(t, movedTo, rep.Untracked[0].Location)
-	assert.Equal(t, dataIn("GLACIER", gib, 1), rep.Untracked[0].Data)
+	assert.Equal(t, dataIn("GLACIER", gib, 1), undated(rep.Untracked[0].Data))
 	assert.Contains(t, rep.Untracked[0].Reason, `entry "q1" (project "q"`)
 	assert.Contains(t, rep.Untracked[0].Reason, `budget reconcile "q" --adopt`)
 
@@ -326,7 +326,7 @@ func TestPlanReconcile_TwoProjectsEachMoveTheirOwn(t *testing.T) {
 			}
 			if run.Project != "q" {
 				require.Len(t, rep.Untracked, 1, "the GLACIER GiB is reported where p's entry stands for the STANDARD one")
-				assert.Equal(t, dataIn("GLACIER", gib, 1), rep.Untracked[0].Data)
+				assert.Equal(t, dataIn("GLACIER", gib, 1), undated(rep.Untracked[0].Data))
 				assert.Contains(t, rep.Untracked[0].Reason, `budget reconcile "q" --adopt`)
 			}
 		})
@@ -370,7 +370,7 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 				`and none of its data there is in %q`, movedTo, tc.class))
 			require.Len(t, rep.Untracked, 1, tc.project)
 			assert.Equal(t, ReconcileMixedProjects, rep.Untracked[0].Code)
-			assert.Equal(t, dataIn("DEEP_ARCHIVE", 2*gib, 2), rep.Untracked[0].Data)
+			assert.Equal(t, dataIn("DEEP_ARCHIVE", 2*gib, 2), undated(rep.Untracked[0].Data))
 			assert.Contains(t, rep.Untracked[0].Reason, `("p", "q")`)
 		}
 	})
@@ -381,7 +381,7 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 		assert.Equal(t, config.StorageClassStandard, rep.Changes[1].Class)
 		require.Len(t, rep.Untracked, 1)
 		assert.Equal(t, ReconcileMixedProjects, rep.Untracked[0].Code)
-		assert.Equal(t, dataIn("DEEP_ARCHIVE", gib, 1), rep.Untracked[0].Data)
+		assert.Equal(t, dataIn("DEEP_ARCHIVE", gib, 1), undated(rep.Untracked[0].Data))
 
 		later, rep, err := planReconcile(out, ReconcileRequest{Project: "q", Adopt: true, At: reconcileAt.Add(24 * time.Hour), Listings: listings}, testOpen, nil)
 		require.NoError(t, err)
@@ -413,12 +413,14 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 		assert.Empty(t, rep.Changes, "pm isn't closed, and nothing is opened in p")
 		assert.Empty(t, entryByID(t, out, "pm").Closes)
 		require.Equal(t, []ReconcileCode{ReconcileMixedProjects}, skipCodes(rep))
-		assert.Equal(t, `none of its upload's data here is in "STANDARD" now, and its data here in classes none of its entries is in `+
-			`may be what another project's entries stand for, moved here ("q"), so whether its data is in another class now can't be told: `+
-			`it stays open, counted at its recorded rate`, rep.Skipped[0].Reason)
+		assert.Equal(t, `none of its upload's data here is in "STANDARD" now, and its upload's data here in "GLACIER", which none of its `+
+			`entries here is in, may be what entries of "p", "q" stand for, so whether its data is in another class now can't be told: `+
+			`it stays open, counted at its recorded rate, which errs high, until each of those projects books what is its own by its class `+
+			`(budget reconcile "q" --adopt), and a run of project "p" then reconciles it`, rep.Skipped[0].Reason,
+			"the reason names the way out (#1979 review, round 3, nit)")
 		require.Len(t, rep.Untracked, 1)
 		assert.Equal(t, ReconcileMixedProjects, rep.Untracked[0].Code)
-		assert.Equal(t, dataIn("GLACIER", 2*gib, 2), rep.Untracked[0].Data)
+		assert.Equal(t, dataIn("GLACIER", 2*gib, 2), undated(rep.Untracked[0].Data))
 		assert.Contains(t, rep.Untracked[0].Reason, `entries of "p", "q" may each stand for its data here in "GLACIER"`)
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -15,9 +16,15 @@ import (
 )
 
 // moveUpload moves every object of upload id from under prefix from to
-// under prefix to, as an operator moving it outside CargoShip would.
+// under prefix to, as an operator moving it outside CargoShip would. It
+// copies in the second after the upload was recorded: S3 lists
+// LastModified to the second, and a copy in the same second as the
+// record can't be told from one made by S3 Replication, which keeps the
+// LastModified of what it copies, so reconcile books no move of it
+// (replica, #1979 review, round 3).
 func (e *uploadEmulator) moveUpload(t *testing.T, from, to, id string) {
 	t.Helper()
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second)))
 	root := from + "/uploads/" + id + "/"
 	var moved []string
 	for _, k := range e.keys(t, from) {

@@ -38,9 +38,28 @@ func dataIn(class string, bytes, objects int64) map[string]ListedClass {
 }
 
 // storedUpload is an upload with a final manifest and data, stored long
-// before the snapshot, when the tests' entries were recorded.
+// before the snapshot: an hour after the tests' entries were recorded, so
+// that where it was moved to, it was copied there then, not replicated
+// (#1979 review, round 3).
 func storedUpload(data map[string]ListedClass) ListedUpload {
-	return ListedUpload{Data: data, Manifest: true, Newest: recordedAt, Oldest: recordedAt, NewestData: recordedAt}
+	at := recordedAt.Add(time.Hour)
+	return ListedUpload{Data: datedAt(data, at, at), Manifest: true, Newest: at}
+}
+
+// undated is data without the times its objects were written, to compare
+// with dataIn.
+func undated(data map[string]ListedClass) map[string]ListedClass {
+	return datedAt(data, time.Time{}, time.Time{})
+}
+
+// datedAt is data with each class's objects written from first to last.
+func datedAt(data map[string]ListedClass, first, last time.Time) map[string]ListedClass {
+	out := make(map[string]ListedClass, len(data))
+	for class, m := range data {
+		m.Oldest, m.Newest = first, last
+		out[class] = m
+	}
+	return out
 }
 
 // listingAt is a listing of loc.
@@ -277,25 +296,25 @@ func TestPlanReconcile_Resize(t *testing.T) {
 		detail               string
 	}{
 		"a raw-basis entry is measured": {
-			entry: locatedEntry("a", "p", ir, 10*gib, 0, 10), listed: ListedClass{6 * gib, 10},
+			entry: locatedEntry("a", "p", ir, 10*gib, 0, 10), listed: ListedClass{Bytes: 6 * gib, Objects: 10},
 			detail: "measured: it was priced on its raw size (its past stays as recorded)",
 		},
 		"a raw-basis entry with no object count": {
-			entry: locatedEntry("a", "p", ir, 10*gib, 0, 0), listed: ListedClass{6 * gib, 10},
+			entry: locatedEntry("a", "p", ir, 10*gib, 0, 0), listed: ListedClass{Bytes: 6 * gib, Objects: 10},
 			detail: "measured: it was priced on its raw size (its past stays as recorded)",
 		},
 		"a measured entry's shrink is deleted": {
-			entry: locatedEntry("a", "p", ir, 10*gib, 8*gib, 8), listed: ListedClass{6 * gib, 6},
+			entry: locatedEntry("a", "p", ir, 10*gib, 8*gib, 8), listed: ListedClass{Bytes: 6 * gib, Objects: 6},
 			deleted: [2]int64{2 * gib, 2}, closedBytes: 2 * gib, closedN: 2,
 			detail: "corrected to the size listed",
 		},
 		"a raw-basis entry's fall in objects is deleted, at the average size left": {
-			entry: locatedEntry("a", "p", ir, 10*gib, 0, 10), listed: ListedClass{3 * gib, 6},
+			entry: locatedEntry("a", "p", ir, 10*gib, 0, 10), listed: ListedClass{Bytes: 3 * gib, Objects: 6},
 			deleted: [2]int64{2 * gib, 4}, closedBytes: 4 * gib, closedN: 4,
 			detail: "measured: it was priced on its raw size (its past stays as recorded)",
 		},
 		"a measured entry's rise": {
-			entry: locatedEntry("a", "p", ir, 10*gib, 6*gib, 6), listed: ListedClass{7 * gib, 7},
+			entry: locatedEntry("a", "p", ir, 10*gib, 6*gib, 6), listed: ListedClass{Bytes: 7 * gib, Objects: 7},
 			detail: "corrected to the size listed",
 		},
 	} {

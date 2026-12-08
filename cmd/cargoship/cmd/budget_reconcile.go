@@ -41,6 +41,8 @@ type reconcileOptions struct {
 	verbose     bool // list each entry not re-priced, not just their count
 	minAge      time.Duration
 	region      string
+	// movedAt is each --moved-at UPLOAD=TIME (parseMovedAt).
+	movedAt []string
 	// stderr is where a warning goes: a location only other projects'
 	// entries name that S3 denied listing. nil discards it; the report
 	// names it either way.
@@ -104,16 +106,18 @@ For each upload it finds one of these, each with a code that --json gives:
                  below) is reconciled as S3 bills a move, a copy to the new
                  location and a delete at the old one once each object is
                  copied: the project's entries of it are closed when the move
-                 ended, the latest LastModified of its data where it is now,
-                 or later where a snapshot the ledger holds saw them, which
-                 charges the rest of each one's minimum there, and
+                 ended, the latest LastModified of its data where it is now in
+                 the classes adopted, or later where a snapshot the ledger
+                 holds saw them, which charges the rest of each one's minimum
+                 there, and
   moved_opened   its data is opened in the project named where it is now,
-                 per class, from the earliest LastModified of its data there,
-                 at that location's region, with a minimum of its own. That
-                 errs high by at most the dearer class's rate over the move,
-                 from the first copy to the last, and low only if the old
-                 copy was deleted after the move ended and after every
-                 snapshot that saw it. A move that ended before the months
+                 per class, from the earliest LastModified of its data there
+                 in that class, at that location's region, with a minimum of
+                 its own. That errs high by at most the dearer of the two
+                 rates over the move, from the first copy to the last, and low
+                 only if the old copy was deleted after the move ended and
+                 after every snapshot that saw it. A move made with S3
+                 Replication isn't dated so (replica). A move that ended before the months
                  the ledger has settled is closed where they end, which errs
                  high. Where the upload's entries are in more than one
                  project, only the data in the classes of the project's own
@@ -175,9 +179,24 @@ It leaves an entry as it is, and says why, when it can't tell:
                  objects, the data there isn't reported; otherwise it is
                  reported untracked. With --adopt they are moved
                  (moved_closed, moved_opened), unless the data there can't
-                 be adopted yet, or an entry of the upload with no location
-                 can't be closed with them: then they stay, and the reason
-                 says why.
+                 be adopted yet, its listing gives no times, or an entry of
+                 the upload with no location can't be closed with them: then
+                 they stay, and the reason says why.
+  replica        it was moved, but its data where it is now was last
+                 modified no later than the ledger knows its entries' data
+                 was written (when they were recorded, or a later correction
+                 found more of it): S3 Replication keeps the LastModified of
+                 what it copies, so the listing can't date the move. Nothing
+                 is booked, on this run or any later one: its entries stay
+                 open at their recorded rate, and the data there isn't
+                 adopted, until a run with --adopt and --moved-at
+                 UPLOAD=TIME dates it. TIME is when the copy there was made,
+                 between when the latest of the entries was recorded and the
+                 snapshot: the data there is opened from TIME, and the
+                 entries are closed then, or where a later snapshot saw them.
+                 If the old copy was deleted well after TIME, its cost from
+                 then to its deletion, past the last snapshot that saw it,
+                 isn't booked.
   unlisted       with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
@@ -185,10 +204,13 @@ It leaves an entry as it is, and says why, when it can't tell:
                  names the location and the permission a run needs to list
                  it.
   mixed_projects, shared_class, empty_objects, bad_location
-                 its upload can't be matched to one entry, or listed. Data
-                 moved where the upload's entries are in more than one
-                 project, in a class that is no one project's, is reported
-                 mixed_projects, naming them, and isn't adopted.
+                 its upload can't be matched to one entry, or listed. Where
+                 the upload's entries are in more than one project, data in a
+                 class none of the entries under its location is in, and that
+                 is no one project's, is reported mixed_projects, naming them,
+                 and isn't adopted; an entry there none, or less, of whose
+                 data is in its class now stays open while that data may be
+                 its own, and the reason names the runs that tell.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location
@@ -231,6 +253,9 @@ Examples:
   # Close the entries in a bucket you deleted
   cargoship budget reconcile --bucket-gone old-bucket --apply
 
+  # Book an upload moved with S3 Replication, copied on 31 January
+  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
+
   # The plan as JSON, with a code for each change
   cargoship budget reconcile --json
 `,
@@ -251,11 +276,40 @@ Examples:
 		"A bucket you confirm is gone: close its entries though S3's NoSuchBucket alone doesn't (repeatable)")
 	cmd.Flags().DurationVar(&o.minAge, "min-age", cost.DefaultReconcileMinAge,
 		"Leave uploads recorded, or closed, this recently before the snapshot for a later run")
+	cmd.Flags().StringArrayVar(&o.movedAt, "moved-at", nil,
+		"UPLOAD=TIME: when the copy where upload UPLOAD is now was made, for a move made with S3 Replication, which its listing can't date (RFC 3339, or a date in UTC); with --adopt (repeatable)")
 	cmd.Flags().StringVar(&o.region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&o.jsonOutput, "json", false, "Output as JSON")
 	cmd.Flags().BoolVarP(&o.verbose, "verbose", "v", false,
 		"List each entry not re-priced (fallback_price), not just how many there are for each reason")
 	return cmd
+}
+
+// parseMovedAt is each --moved-at UPLOAD=TIME (args) by upload: TIME in RFC
+// 3339, or a date, midnight UTC. A malformed one, or an upload given twice,
+// is a usage error.
+func parseMovedAt(args []string) (map[string]time.Time, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]time.Time, len(args))
+	for _, arg := range args {
+		upload, at, ok := strings.Cut(arg, "=")
+		if !ok || upload == "" || at == "" {
+			return nil, fmt.Errorf("%w: --moved-at %q isn't UPLOAD=TIME", ErrUsage, arg)
+		}
+		t, err := time.Parse(time.RFC3339, at)
+		if err != nil {
+			if t, err = time.Parse(time.DateOnly, at); err != nil {
+				return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+			}
+		}
+		if _, dup := out[upload]; dup {
+			return nil, fmt.Errorf("%w: --moved-at names upload %q twice", ErrUsage, upload)
+		}
+		out[upload] = t.UTC()
+	}
+	return out, nil
 }
 
 // s3ReconcileLister lists each bucket with a client of its own, which
@@ -297,6 +351,13 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		if b == "" || strings.ContainsAny(b, "/:") {
 			return fmt.Errorf("%w: --bucket-gone %q isn't a bucket name", ErrUsage, b)
 		}
+	}
+	movedAt, err := parseMovedAt(o.movedAt)
+	switch {
+	case err != nil:
+		return err
+	case len(movedAt) > 0 && !o.adopt:
+		return fmt.Errorf("%w: --moved-at dates a move that a run with --adopt books; give --adopt (budget reconcile PROJECT --adopt --moved-at UPLOAD=TIME)", ErrUsage)
 	}
 
 	mgr, err := loadCostManagerAt(ctx, store)
@@ -351,8 +412,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	}
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
-		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted,
+		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
 	}, o.apply)
+	if errors.Is(err, cost.ErrMovedAt) {
+		return fmt.Errorf("%w: %w; nothing was changed", ErrUsage, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -410,14 +474,6 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 			case isUploadControlObject(name):
 				u.Other++
 			default:
-				// A move's copy began at its data's earliest LastModified,
-				// and ended at its latest (#1979 review, round 2).
-				if !t.IsZero() && (u.Oldest.IsZero() || t.Before(u.Oldest)) {
-					u.Oldest = t
-				}
-				if t.After(u.NewestData) {
-					u.NewestData = t
-				}
 				class := listedClassOf(o)
 				if u.Data == nil {
 					u.Data = map[string]cost.ListedClass{}
@@ -425,6 +481,15 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 				d := u.Data[class]
 				d.Bytes += aws.ToInt64(o.Size)
 				d.Objects++
+				// A move's copy in each class began at its data's earliest
+				// LastModified there, and ended at its latest (#1979 review,
+				// rounds 2 and 3).
+				if !t.IsZero() && (d.Oldest.IsZero() || t.Before(d.Oldest)) {
+					d.Oldest = t
+				}
+				if t.After(d.Newest) {
+					d.Newest = t
+				}
 				u.Data[class] = d
 				// #1473: a balance's chunk is counted in its cohort.
 				if _, m, ok := parseBalanceChunkName(name); ok {

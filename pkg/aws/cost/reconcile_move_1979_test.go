@@ -70,7 +70,7 @@ func TestPlanReconcile_AnAdoptRunMovesAMovedUpload(t *testing.T) {
 			a := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
 			a.Start, a.AccrueFrom = tc.start, tc.start
 			listings := movedTo1979(tc.there)
-			listings[1].Uploads["up-a"] = ListedUpload{Data: tc.there, Manifest: true, Newest: copied, Oldest: copied, NewestData: copied}
+			listings[1].Uploads["up-a"] = ListedUpload{Data: datedAt(tc.there, copied, copied), Manifest: true, Newest: copied}
 			out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, a)
 			require.Equal(t, []ReconcileCode{ReconcileMovedClosed, ReconcileMovedOpened}, codesOf(rep))
 			assert.Empty(t, rep.Skipped)
@@ -81,7 +81,8 @@ func TestPlanReconcile_AnAdoptRunMovesAMovedUpload(t *testing.T) {
 			assert.Equal(t, testLocation, closed.Location)
 			assert.Equal(t, copied, closed.At)
 			assert.Equal(t, `its upload is stored under "`+movedTo+`", not under "`+testLocation+`", where it is recorded: moved there, `+
-				`which S3 bills as a copy there and a delete here: it is closed when the move ended, as the last of its upload's data stored there dates it, `+
+				`which S3 bills as a copy there and a delete here: it is closed when the move ended, as the last of its upload's data stored there `+
+				`in the classes adopted dates it, `+
 				`or when a later snapshot saw it here, with the rest of its minimum, and the data there adopted into project "p" (moved_opened)`,
 				closed.Detail)
 			closedA := entryByID(t, out, "a")
@@ -104,9 +105,9 @@ func TestPlanReconcile_AnAdoptRunMovesAMovedUpload(t *testing.T) {
 			assert.Equal(t, copied, rep.Changes[1].At)
 			assert.Equal(t, movedRegion, o.Region, "priced at the region it is stored in now, as adoption prices it")
 			assert.Equal(t, `the data of an upload moved here from "`+testLocation+`", where its entries are closed when the move ended (moved_closed), `+
-				`adopted into project "p" from when the first of it was stored here, as S3 bills the copy: the move is counted high by at most `+
-				`the dearer class's rate over it, from the first copy here to the last, and low only if the old copy was deleted after the move ended, `+
-				`and after every snapshot that saw it`, rep.Changes[1].Detail)
+				`adopted into project "p" from when the first of it in its class was stored here, as S3 bills the copy: the move is counted high `+
+				`by at most the dearer of the two rates over it, from the first copy here to the last, and low only if the old copy was deleted `+
+				`after the move ended, and after every snapshot that saw it`, rep.Changes[1].Detail)
 
 			want := a.monthly(gib, 1).Times(storageMonths(tc.start, latest(copied, a.minimumEnd()))).
 				Plus(o.monthly(o.StoredBytes, o.Objects).Times(storageMonths(copied, horizon)))
@@ -161,7 +162,7 @@ func TestPlanReconcile_AMoveClosesItsLooseEntries(t *testing.T) {
 		assert.Equal(t, "b", rep.Changes[1].EntryID)
 		assert.Equal(t, `it has no location, and its upload, moved, is stored only under "`+movedTo+`", whose data is adopted into project "p" (moved_opened): `+
 			`what it stood for is gone from "`+testLocation+`", or is that data, so it is closed when the move ended, with the rest of its minimum`, rep.Changes[1].Detail)
-		assert.Equal(t, recordedAt, rep.Changes[1].At, "when the move ended, as the data there dates it")
+		assert.Equal(t, recordedAt.Add(time.Hour), rep.Changes[1].At, "when the move ended, as the data there dates it (storedUpload)")
 		assert.Positive(t, rep.Changes[1].EarlyDeletion.ListCost, "the rest of b's GLACIER minimum is booked")
 		for _, id := range []string{"a", "b"} {
 			e := entryByID(t, out, id)
