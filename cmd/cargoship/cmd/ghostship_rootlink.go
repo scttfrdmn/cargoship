@@ -203,6 +203,22 @@ func linkInPath(path string) string {
 	return ""
 }
 
+// cacheKeyPathAsWritten is the source path an agent before v0.52.0 keyed the
+// manifest cache entry of watch path path by, given dir, the directory
+// watchRoot gives for it now (#1939). It was the directory watchRoot gave
+// then: path as written, or for a link it followed, what EvalSymlinks gives
+// for path, which is relative for a relative path through relative links.
+// dir when that can't be read.
+func cacheKeyPathAsWritten(path, dir string) string {
+	if dir == path {
+		return dir
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return dir
+}
+
 // absAsWritten makes path absolute without cleaning it, which would take a
 // ".." after a link as text (#1614). A relative path is joined to the working
 // directory. On Windows a path can also be relative to a drive: \data is on

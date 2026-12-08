@@ -511,6 +511,7 @@ func validatePhase3_3Improvement(baseline, optimized Phase3_3Metrics) error {
 // BenchmarkPipeline_Phase5_FileSplitting validates Phase 5 adaptive file splitting (Issue #69)
 // Expected: 23% improvement over baseline (311s → <240s) with 100 files @ 56GB
 func BenchmarkPipeline_Phase5_FileSplitting(b *testing.B) {
+	b.Skip("file splitting isn't supported: NewPipeline refuses ChunkingConfig.EnableFileSplitting (#1628)")
 	if !enableS3IntegrationTests() {
 		b.Skip("S3 integration tests disabled (set CARGOSHIP_ENABLE_S3_INTEGRATION_TESTS=1)")
 	}

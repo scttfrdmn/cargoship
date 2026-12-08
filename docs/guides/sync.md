@@ -610,7 +610,12 @@ it does. Nothing reserves that version, and before v0.51.0 the sync then recorde
 a version chained to a manifest that was gone, which didn't restore. Sync lists
 the previous version's objects when it reads it, and again just before it writes
 its own manifest. If one of them is gone or was rewritten, the sync records
-nothing, deletes the objects it stored, and fails, naming that version. The next
+nothing, deletes the objects it stored, and fails, naming that version. Since
+v0.52.0 a manifest of that version stored since at a key a read tries first
+counts as a rewrite too, as one at the current location beside the legacy one
+read, or under an encrypted name beside the plaintext one read: readers now
+resolve the version by it
+([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
