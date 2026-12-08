@@ -179,18 +179,28 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
     was started in.
   - A `--storage-class` from which a lifecycle rule can have moved objects
     into every class listed is kept, so the rest is stored in it. S3's rules
-    move objects only along `STANDARD`, `STANDARD_IA`, `INTELLIGENT_TIERING`,
-    `ONEZONE_IA`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`. The resume warns of
-    each listed class that isn't `--storage-class`'s: a lifecycle rule may have
-    moved those objects, or the upload was started with `--auto-tier`.
+    move objects only to colder classes, and not to every colder one
+    ([supported lifecycle transitions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html#supported-lifecycle-transitions)):
+    `STANDARD` moves to any; `STANDARD_IA` to `INTELLIGENT_TIERING`,
+    `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE`;
+    `INTELLIGENT_TIERING` to `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and
+    `DEEP_ARCHIVE`; `ONEZONE_IA` and `GLACIER_IR` to `GLACIER` and
+    `DEEP_ARCHIVE` only, so neither to the other; `GLACIER` to `DEEP_ARCHIVE`.
+    The resume warns of the listed classes that aren't `--storage-class`'s: a
+    lifecycle rule may have moved those objects, or the upload was started
+    with `--auto-tier`.
   - A `--storage-class` that no lifecycle rule moves objects from into the
     listed class, such as `GLACIER` for objects in `STANDARD`, exits `2`.
   - Objects in more than one class, without a `--storage-class` that explains
     them, exit `2`. They are an `--auto-tier` upload's, or lifecycle moved some
     of them. The message names the `--storage-class` that resumes the upload if
-    lifecycle moved them: the warmest class listed, such as `STANDARD` for
-    objects in `STANDARD` and `GLACIER_IR`. Only the objects an upload stored
-    count, not its manifests, which are always in `STANDARD`.
+    lifecycle moved them: the listed class a rule moves objects from into the
+    others, such as `STANDARD` for objects in `STANDARD` and `GLACIER_IR`. When
+    no listed class is one, as for `GLACIER_IR` and `ONEZONE_IA`, it names the
+    coldest class that is (`INTELLIGENT_TIERING` there), or a warmer one. The
+    class named is the coldest the upload can have been started in: pass the
+    class it was started in if that was warmer. Only the objects an upload
+    stored count, not its manifests, which are always in `STANDARD`.
     `create upload` takes no `--auto-tier`, and only the local state records an
     `--auto-tier` upload's tiers, so resume one with `cargoship resume
     <upload-id>` on the host that started it, or start a new upload.

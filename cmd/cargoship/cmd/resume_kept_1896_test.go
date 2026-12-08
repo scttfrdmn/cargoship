@@ -147,26 +147,40 @@ func TestPartialOnlyClass(t *testing.T) {
 		{"nothing stored", nil, nil, "STANDARD", false, "", "", 0, ""},
 		{"one class, and its own --storage-class", []string{"GLACIER"}, nil, "GLACIER", true, "GLACIER", "", 0, ""},
 		{"one class lifecycle moved --storage-class's objects to", []string{"GLACIER_IR"}, nil, "STANDARD", true, "STANDARD",
-			"", 0, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD: a lifecycle rule may have " +
+			"", 0, "its stored objects are all in GLACIER_IR, not --storage-class STANDARD: a lifecycle rule may have " +
 				"moved them, or it was started with --auto-tier, which create upload doesn't take. The rest is stored in STANDARD"},
+		// #1957 review round 4 (F1): S3 moves no ONEZONE_IA object to
+		// GLACIER_IR, so keptOnResume refuses the flag, naming GLACIER_IR.
+		{"one class no lifecycle rule moves ONEZONE_IA's objects to", []string{"GLACIER_IR"}, nil, "ONEZONE_IA", true,
+			"GLACIER_IR", "", 0, ""},
 		{"one class no lifecycle rule moves --storage-class's objects to", []string{"STANDARD"}, nil, "GLACIER", true,
 			"STANDARD", "", 0, ""}, // keptOnResume refuses the flag
 		{"two classes", []string{"GLACIER", "STANDARD"}, nil, "STANDARD", false, "",
 			"stores its objects in GLACIER and STANDARD: it was started with --auto-tier, which picks each one's class, or " +
 				"a lifecycle rule moved some of them. If a lifecycle rule moved them, resume it with --storage-class " +
-				"STANDARD, the warmest of them. An --auto-tier upload's", ExitUsage, ""},
+				"STANDARD, or the class the upload was started in, if warmer (a lifecycle rule moves objects only to colder classes). An --auto-tier upload's", ExitUsage, ""},
 		{"two cold classes", []string{"DEEP_ARCHIVE", "GLACIER_IR"}, nil, "STANDARD", false, "",
-			"resume it with --storage-class GLACIER_IR, the warmest of them", ExitUsage, ""},
+			"resume it with --storage-class GLACIER_IR, or the class the upload was started in, if warmer (a lifecycle rule moves objects only to colder classes)", ExitUsage, ""},
+		// Round 4 (F1): neither moves to the other, so the class named is
+		// unlisted: the coldest that moves to both.
+		{"two classes neither moves to", []string{"GLACIER_IR", "ONEZONE_IA"}, nil, "STANDARD", false, "",
+			"If a lifecycle rule moved them, resume it with --storage-class INTELLIGENT_TIERING or a warmer class, the " +
+				"class it was started in: a lifecycle rule moves objects from INTELLIGENT_TIERING into each of them, and " +
+				"from none of them into the other. An --auto-tier upload's", ExitUsage, ""},
+		{"three classes two of them don't move to", []string{"GLACIER", "GLACIER_IR", "ONEZONE_IA"}, nil, "STANDARD",
+			false, "", "resume it with --storage-class INTELLIGENT_TIERING or a warmer class, the class it was started " +
+				"in: a lifecycle rule moves objects from INTELLIGENT_TIERING into each of them, and from none of them " +
+				"into another", ExitUsage, ""},
 		{"a class outside lifecycle's order, beside another", []string{"GLACIER", "REDUCED_REDUNDANCY"}, nil, "STANDARD",
-			false, "", "or a lifecycle rule moved some of them. No one --storage-class accounts for all of them. An " +
-				"--auto-tier upload's", ExitUsage, ""},
+			false, "", "or a lifecycle rule moved some of them. No lifecycle rule moves objects from one class into all " +
+				"of them. An --auto-tier upload's", ExitUsage, ""},
 		{"two classes, with the warmer as --storage-class", []string{"GLACIER_IR", "STANDARD"}, nil, "STANDARD", true,
 			"STANDARD", "", 0, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD"},
 		{"two classes, with the colder as --storage-class", []string{"GLACIER_IR", "STANDARD"}, nil, "GLACIER_IR", true, "",
 			"stores its objects in GLACIER_IR and STANDARD, and a lifecycle rule moves no object stored in --storage-class " +
 				"GLACIER_IR to all of them, so it wasn't started in GLACIER_IR: it was started in another class, or with " +
 				"--auto-tier, which create upload doesn't take. If a lifecycle rule moved them, resume it with " +
-				"--storage-class STANDARD, the warmest of them. An --auto-tier upload's", ExitUsage, ""},
+				"--storage-class STANDARD, or the class the upload was started in, if warmer (a lifecycle rule moves objects only to colder classes). An --auto-tier upload's", ExitUsage, ""},
 		{"a class outside lifecycle's order", []string{"GLACIER"}, nil, "REDUCED_REDUNDANCY", true, "GLACIER", "", 0, ""},
 		{"a listing that fails, without --storage-class", nil, denied, "STANDARD", false, "",
 			"couldn't be listed to find the storage class it was started in: AccessDenied. Pass --storage-class CLASS", ExitError, ""},
@@ -182,8 +196,8 @@ func TestPartialOnlyClass(t *testing.T) {
 				assert.ErrorContains(t, err, tc.refused)
 				assert.ErrorContains(t, err, "u")
 				// #1957 review round 3: the --storage-class it names resumes it.
-				if named := lifecycleSource(tc.classes); tc.listErr == nil && named != "" {
-					assert.Contains(t, err.Error(), "--storage-class "+named+", the warmest of them")
+				if named, _ := lifecycleSource(tc.classes); tc.listErr == nil && named != "" {
+					assert.Contains(t, err.Error(), "resume it with --storage-class "+named)
 					warn.Reset()
 					again, err := partialOnlyClass(started, tc.classes, nil, named, true, &warn)
 					require.NoError(t, err, "a run again with --storage-class %s", named)
@@ -204,26 +218,37 @@ func TestPartialOnlyClass(t *testing.T) {
 }
 
 // TestLifecycleSource covers the --storage-class a refusal of several
-// listed classes names (#1957 review round 3): the warmest of them, when a
-// lifecycle rule can have moved objects from it into the others.
+// listed classes names (#1957 review round 3): one a lifecycle rule can have
+// moved objects from into the others. Round 4 (F1): one of them when one is,
+// and else the coldest unlisted one, as for GLACIER_IR and ONEZONE_IA, which
+// S3 moves to neither.
 func TestLifecycleSource(t *testing.T) {
 	for _, tc := range []struct {
-		classes []string
-		want    string
+		classes  []string
+		want     string
+		unlisted bool
 	}{
-		{[]string{"GLACIER", "STANDARD"}, "STANDARD"},
-		{[]string{"DEEP_ARCHIVE", "GLACIER_IR", "STANDARD_IA"}, "STANDARD_IA"},
-		{[]string{"GLACIER_IR"}, "GLACIER_IR"},
-		{[]string{"REDUCED_REDUNDANCY"}, "REDUCED_REDUNDANCY"},
-		{[]string{"GLACIER", "REDUCED_REDUNDANCY"}, ""},
-		{[]string{"EXPRESS_ONEZONE", "REDUCED_REDUNDANCY"}, ""},
+		{[]string{"GLACIER", "STANDARD"}, "STANDARD", false},
+		{[]string{"DEEP_ARCHIVE", "GLACIER_IR", "STANDARD_IA"}, "STANDARD_IA", false},
+		{[]string{"GLACIER_IR"}, "GLACIER_IR", false},
+		{[]string{"REDUCED_REDUNDANCY"}, "REDUCED_REDUNDANCY", false},
+		{[]string{"GLACIER", "REDUCED_REDUNDANCY"}, "", false},
+		{[]string{"EXPRESS_ONEZONE", "REDUCED_REDUNDANCY"}, "", false},
+		{[]string{"GLACIER_IR", "ONEZONE_IA"}, "INTELLIGENT_TIERING", true},
+		{[]string{"DEEP_ARCHIVE", "GLACIER_IR", "ONEZONE_IA"}, "INTELLIGENT_TIERING", true},
+		{[]string{"GLACIER_IR", "INTELLIGENT_TIERING", "ONEZONE_IA"}, "INTELLIGENT_TIERING", false},
+		{[]string{"INTELLIGENT_TIERING", "STANDARD_IA"}, "STANDARD_IA", false},
+		{[]string{"DEEP_ARCHIVE", "ONEZONE_IA"}, "ONEZONE_IA", false},
 	} {
-		assert.Equal(t, tc.want, lifecycleSource(tc.classes), "%v", tc.classes)
+		got, unlisted := lifecycleSource(tc.classes)
+		assert.Equal(t, tc.want, got, "%v", tc.classes)
+		assert.Equal(t, tc.unlisted, unlisted, "%v", tc.classes)
 	}
 }
 
-// TestLifecycleMovesAll covers S3's lifecycle transition order: a rule moves
-// an object only to a colder class.
+// TestLifecycleMovesAll covers S3's lifecycle transitions: a rule moves an
+// object only to a colder class, and (#1957 review round 4, F1) not to every
+// one: ONEZONE_IA and GLACIER_IR move to GLACIER and DEEP_ARCHIVE only.
 func TestLifecycleMovesAll(t *testing.T) {
 	for _, tc := range []struct {
 		from    string
@@ -238,6 +263,14 @@ func TestLifecycleMovesAll(t *testing.T) {
 		{"DEEP_ARCHIVE", []string{"DEEP_ARCHIVE"}, true},
 		{"REDUCED_REDUNDANCY", []string{"REDUCED_REDUNDANCY"}, true},
 		{"REDUCED_REDUNDANCY", []string{"GLACIER"}, false},
+		{"ONEZONE_IA", []string{"GLACIER_IR"}, false},
+		{"GLACIER_IR", []string{"ONEZONE_IA"}, false},
+		{"ONEZONE_IA", []string{"GLACIER", "DEEP_ARCHIVE"}, true},
+		{"INTELLIGENT_TIERING", []string{"ONEZONE_IA", "GLACIER_IR", "GLACIER", "DEEP_ARCHIVE"}, true},
+		{"INTELLIGENT_TIERING", []string{"STANDARD_IA"}, false},
+		{"STANDARD_IA", []string{"INTELLIGENT_TIERING", "ONEZONE_IA"}, true},
+		{"STANDARD", []string{"STANDARD_IA", "INTELLIGENT_TIERING", "ONEZONE_IA", "GLACIER_IR"}, true},
+		{"DEEP_ARCHIVE", []string{"GLACIER"}, false},
 		{"STANDARD", []string{"EXPRESS_ONEZONE"}, false},
 	} {
 		assert.Equal(t, tc.want, lifecycleMovesAll(tc.from, tc.classes), "%s to %v", tc.from, tc.classes)

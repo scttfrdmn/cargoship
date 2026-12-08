@@ -126,7 +126,8 @@ func TestCreateUploadResume_FromThePartialManifestKeepsTheClass(t *testing.T) {
 		// refusal names the --storage-class that resumes it then.
 		assert.ErrorContains(t, err, "stores its objects in GLACIER and STANDARD_IA: it was started with --auto-tier, which "+
 			"picks each one's class, or a lifecycle rule moved some of them. If a lifecycle rule moved them, resume it "+
-			"with --storage-class STANDARD_IA, the warmest of them")
+			"with --storage-class STANDARD_IA, or the class the upload was started in, if warmer (a lifecycle rule "+
+			"moves objects only to colder classes)")
 		assert.ErrorContains(t, err, "`cargoship resume "+id+"` on the host that started it")
 		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
 
@@ -230,7 +231,8 @@ func TestCreateUploadResume_ALifecycleMoveIsNotAnotherClass(t *testing.T) {
 
 		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "STANDARD")
 		require.NoError(t, err, out)
-		assert.Contains(t, out, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD: a lifecycle "+
+		// Round 4: all of them.
+		assert.Contains(t, out, "its stored objects are all in GLACIER_IR, not --storage-class STANDARD: a lifecycle "+
 			"rule may have moved them")
 		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
 		require.NoError(t, err)
@@ -272,6 +274,55 @@ func TestCreateUploadResume_ALifecycleMoveIsNotAnotherClass(t *testing.T) {
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "some of its stored objects are in GLACIER_IR, not --storage-class STANDARD: a lifecycle "+
 			"rule may have moved them, or it was started with --auto-tier")
+		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+		require.NoError(t, err)
+		require.Len(t, m.Files, interruptedFiles)
+	})
+
+	// #1957 review round 4 (F1): S3's transitions aren't a line. No rule
+	// moves a ONEZONE_IA object to GLACIER_IR, so --storage-class ONEZONE_IA
+	// can't explain a GLACIER_IR upload. It was kept, and the rest stored in
+	// ONEZONE_IA.
+	t.Run("a --storage-class no rule moves objects from into the listed class", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "create-partial-lifecycle-1957-onezone"
+		src := interruptedSource(t)
+		id := e.partialOnlyUpload(t, src, prefix, func(cfg *pipeline.PipelineConfig) { cfg.S3StorageClass = "GLACIER_IR" })
+		before := e.keys(t, prefix)
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--storage-class", "ONEZONE_IA")
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, "upload "+id+" was started with --storage-class GLACIER_IR, and --storage-class is ONEZONE_IA")
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+	})
+
+	// And for objects in GLACIER_IR and ONEZONE_IA neither listed class is
+	// the one lifecycle moved them from. The refusal named ONEZONE_IA, which
+	// can't explain GLACIER_IR; it names the coldest class that moves to
+	// both, which resumes it.
+	t.Run("two classes neither moves to", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "create-partial-lifecycle-1957-neither"
+		src := interruptedSource(t)
+		id := e.partialOnlyUpload(t, src, prefix, func(cfg *pipeline.PipelineConfig) { cfg.S3StorageClass = "GLACIER_IR" })
+		_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key:          aws.String(manifest.UploadKey(prefix, id, "shard-1/chunk-999.tar.zst")),
+			Body:         bytes.NewReader([]byte("cargoship-test a chunk lifecycle moved to ONEZONE_IA")),
+			StorageClass: types.StorageClassOnezoneIa})
+		require.NoError(t, err)
+		before := e.keys(t, prefix)
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.Error(t, err, out)
+		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+		assert.ErrorContains(t, err, "stores its objects in GLACIER_IR and ONEZONE_IA")
+		assert.ErrorContains(t, err, "If a lifecycle rule moved them, resume it with --storage-class INTELLIGENT_TIERING "+
+			"or a warmer class, the class it was started in")
+		assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+
+		out, err = e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id,
+			"--storage-class", "INTELLIGENT_TIERING")
+		require.NoError(t, err, "run again with the --storage-class it named: %s", out)
+		assert.Contains(t, out, "its stored objects are all in GLACIER_IR and ONEZONE_IA, not --storage-class INTELLIGENT_TIERING")
 		m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
 		require.NoError(t, err)
 		require.Len(t, m.Files, interruptedFiles)
@@ -576,4 +627,77 @@ func TestResumes_RecordAFoundCompletedUploadWithItsTags(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCreateUploadResume_TagsFollowTheProjectItKeeps pins #1957 review round
+// 4, Low 5. A state that records no project takes the resume's --project,
+// and its tags are the run's, as resumeTags keeps them: create upload takes
+// no --tag, so none. ApplyUploadSettings put the state's tags back, so an
+// upload started with --tag and no --project was recorded under Q with them.
+func TestCreateUploadResume_TagsFollowTheProjectItKeeps(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	const prefix, project = "create-resume-tags-1957-r4", "create-resume-tags-1957-r4"
+	src := interruptedSource(t)
+	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.Tags = map[string]string{"env": "x"} // --tag with no --project, which labelled nothing
+	})
+	state, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.NotNil(t, state.Settings)
+	require.Empty(t, state.Settings.ProjectID)
+	require.Equal(t, map[string]string{"env": "x"}, state.Settings.Tags, "the state records the tags")
+	runBudgetCmd(t, "set", project, "--cost", "1000")
+
+	out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id, "--project", project)
+	require.NoError(t, err, out)
+	recorded := recordedByClass(t, project)
+	require.Len(t, recorded, 1, "%v", recorded)
+	for _, r := range recorded {
+		assert.Empty(t, r.Tags, "the run's tags, which create upload takes none of")
+	}
+}
+
+// TestUploadResume_ACompletedFindWarnsOfTagsWithoutProject pins #1957 review
+// round 4's nit: an `upload --resume --tag` with no project that finds its
+// upload completed returned before #1044's warning that --tag has no effect
+// without --project, though it records the upload (#1934).
+func TestUploadResume_ACompletedFindWarnsOfTagsWithoutProject(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("marked completed %v", marked), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("lost-cost-tagwarn-1957-%d", time.Now().UnixNano())
+			id := e.loseUploadsManifestResponse(t, src, prefix,
+				func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+					return e.upload(t, src, prefix)
+				})
+			if marked {
+				require.NoError(t, resume.MarkCompleted(id))
+			}
+			out, err := e.upload(t, src, prefix, "--resume", "--tag", "env=x")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "already completed", "the resume must have found the upload stored")
+			assert.Contains(t, out, "--tag has no effect without --project")
+		})
+	}
+
+	// The record is the state's project's, so a --tag that names its tags
+	// labels it, with no --project.
+	t.Run("a state that records a project", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		useBudgetStore(t)
+		src := writeSourceTree(t, lostCostFiles)
+		prefix := fmt.Sprintf("lost-cost-tagwarn-1957-p-%d", time.Now().UnixNano())
+		e.loseUploadsManifestResponse(t, src, prefix,
+			func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+				return e.upload(t, src, prefix, "--project", "p", "--tag", "env=x")
+			})
+		out, err := e.upload(t, src, prefix, "--resume", "--tag", "env=x")
+		require.NoError(t, err, out)
+		require.Contains(t, out, "already completed", "the resume must have found the upload stored")
+		assert.NotContains(t, out, "--tag has no effect without --project")
+	})
 }

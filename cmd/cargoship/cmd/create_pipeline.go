@@ -576,6 +576,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				"run it with --upload-id %s instead.\n", done.UploadID, sourceDirs[0], newID, done.UploadID, newID)
 		}
 	}
+	var keptTags map[string]string // #1957 review round 4: the --tag values the resume records, resumeTags'
 	if resumeMode {
 		started, partialOnly, err := found.encryption(ctx, s3Client, bucket, prefix)
 		if err != nil {
@@ -628,7 +629,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if kerr != nil {
 				return kerr
 			}
-			kmsKeyID, storageClass, projectID = kept.kmsKeyID, kept.storageClass, kept.project
+			kmsKeyID, storageClass, projectID, keptTags = kept.kmsKeyID, kept.storageClass, kept.project, kept.tags
 			pipelineConfig.KMSKeyID, pipelineConfig.S3StorageClass = kmsKeyID, storageClass
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount
@@ -681,6 +682,12 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 				// "", back, so the re-saved state recorded none, and the next
 				// resume took its own --project, or none.
 				pipelineConfig.ProjectID = projectID
+				// Round 4 (Low 5): and its tags, resumeTags': the state's while it
+				// records a project, and else the run's, which create upload
+				// takes none of. ApplyUploadSettings put the state's back, so a
+				// state that records tags and no project labelled Q's record
+				// with them.
+				pipelineConfig.Tags = keptTags
 				pipeline.KeepRecordedAccesses(pipelineConfig.TierSelector, resumed) // #1825, #1835 review round 4
 				pipelineConfig.S3Client = incrementalGuard(parent, s3Client, role, numbered)
 			}
@@ -1289,8 +1296,11 @@ func listedClasses(ctx context.Context, client s3.ListObjectsV2APIClient, bucket
 //     that no lifecycle rule moves objects from into all of them, exit 2: an
 //     --auto-tier upload's tiers are recorded only in its local state, and
 //     the class is never guessed. The message names both causes, and the
-//     --storage-class that resumes it, the warmest class listed
-//     (lifecycleSource), when one does.
+//     --storage-class that resumes it (lifecycleSource), when one does: a
+//     class a lifecycle rule moves objects from into all of them, a lower
+//     bound of the class the upload was started in. Round 4 (F1): S3's
+//     transitions (lifecycleMoves) aren't a line, so for some listings no
+//     listed class is one, and the class named is unlisted.
 //
 // A tiered upload whose stored objects are all in one class so far can't be
 // told from an untiered one: the rest goes to that class.
@@ -1314,9 +1324,14 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 		return started, nil
 	case classSet && lifecycleMovesAll(storageClass, classes):
 		if moved := slices.DeleteFunc(slices.Clone(classes), func(c string) bool { return c == storageClass }); len(moved) > 0 {
-			_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and some of its stored objects are in %s, "+
-				"not --storage-class %s: a lifecycle rule may have moved them, or it was started with --auto-tier, which "+
-				"create upload doesn't take. The rest is stored in %s\n", id, joinAnd(moved), storageClass, storageClass)
+			// Round 4: all of them, when none is in --storage-class.
+			some := "some of its stored objects are in"
+			if len(moved) == len(classes) {
+				some = "its stored objects are all in"
+			}
+			_, _ = fmt.Fprintf(warn, "⚠️  Upload %s has no local resume state here, and %s %s, not --storage-class %s: "+
+				"a lifecycle rule may have moved them, or it was started with --auto-tier, which create upload doesn't "+
+				"take. The rest is stored in %s\n", id, some, joinAnd(moved), storageClass, storageClass)
 		}
 		return kept(storageClass), nil
 	case len(classes) == 1 && !classSet:
@@ -1332,9 +1347,18 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 	}
 	// #1957 review round 3: the refusal names the --storage-class that resumes
 	// it, so a lifecycle-moved upload is resumed by running it again.
-	resumeIt := "No one --storage-class accounts for all of them"
-	if from := lifecycleSource(classes); from != "" {
-		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s, the warmest of them", from)
+	resumeIt := "No lifecycle rule moves objects from one class into all of them"
+	switch from, unlisted := lifecycleSource(classes); {
+	case from != "" && unlisted:
+		// Round 4 (F1): no listed class is one lifecycle moves objects from
+		// into the others, as GLACIER_IR and ONEZONE_IA aren't.
+		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s or a warmer class, "+
+			"the class it was started in: a lifecycle rule moves objects from %s into each of them, and from none of "+
+			"them into %s", from, from, plural(len(classes)-1, "the other", "another"))
+	case from != "":
+		// Round 4 (Low 4): the class named is a lower bound.
+		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s, or the class the "+
+			"upload was started in, if warmer (a lifecycle rule moves objects only to colder classes)", from)
 	}
 	if classSet {
 		return nil, fmt.Errorf("%w: upload %s stores its objects in %s, and a lifecycle rule moves no object stored in "+
@@ -1349,47 +1373,66 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 		"--resume to start a new upload", ErrUsage, id, joinAnd(classes), resumeIt, id)
 }
 
-// lifecycleOrder is S3's lifecycle transition order: a rule moves an object
-// only to a class after its own (#1957 review round 3).
+// lifecycleOrder lists the classes S3's lifecycle rules move objects
+// between, warmest first (#1957 review round 3).
 var lifecycleOrder = []string{
 	string(types.StorageClassStandard), string(types.StorageClassStandardIa),
 	string(types.StorageClassIntelligentTiering), string(types.StorageClassOnezoneIa),
 	string(types.StorageClassGlacierIr), string(types.StorageClassGlacier), string(types.StorageClassDeepArchive),
 }
 
+// lifecycleMoves is the classes a lifecycle rule can move an object stored in
+// each class to, as S3's "Supported lifecycle transitions" lists them (#1957
+// review round 4, F1). They aren't a line: ONEZONE_IA and GLACIER_IR move to
+// GLACIER and DEEP_ARCHIVE only, so neither to the other. INTELLIGENT_TIERING
+// is its Frequent and Infrequent Access tiers'. A class with no entry moves
+// nowhere.
+var lifecycleMoves = map[string][]string{
+	string(types.StorageClassStandard): {string(types.StorageClassStandardIa), string(types.StorageClassIntelligentTiering),
+		string(types.StorageClassOnezoneIa), string(types.StorageClassGlacierIr), string(types.StorageClassGlacier),
+		string(types.StorageClassDeepArchive)},
+	string(types.StorageClassStandardIa): {string(types.StorageClassIntelligentTiering), string(types.StorageClassOnezoneIa),
+		string(types.StorageClassGlacierIr), string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassIntelligentTiering): {string(types.StorageClassOnezoneIa), string(types.StorageClassGlacierIr),
+		string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassOnezoneIa): {string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassGlacierIr): {string(types.StorageClassGlacier), string(types.StorageClassDeepArchive)},
+	string(types.StorageClassGlacier):   {string(types.StorageClassDeepArchive)},
+}
+
 // lifecycleMovesAll reports whether every class in classes is from, or one a
-// lifecycle rule can move an object stored in from to (lifecycleOrder). A
-// class outside the order is only itself.
+// lifecycle rule can move an object stored in from to (lifecycleMoves).
 func lifecycleMovesAll(from string, classes []string) bool {
-	i := slices.Index(lifecycleOrder, from)
 	for _, c := range classes {
-		if c == from {
-			continue
-		}
-		if j := slices.Index(lifecycleOrder, c); i < 0 || j <= i {
+		if c != from && !slices.Contains(lifecycleMoves[from], c) {
 			return false
 		}
 	}
 	return true
 }
 
-// lifecycleSource returns the class a lifecycle rule can have moved objects
-// from into every class in classes, the warmest of them in lifecycleOrder:
-// the --storage-class partialOnlyClass keeps for them. It is "" when no class
-// is, as when one outside the order is listed beside another.
-func lifecycleSource(classes []string) string {
+// lifecycleSource returns a class a lifecycle rule can have moved objects from
+// into every class in classes: the --storage-class that partialOnlyClass keeps
+// for them, which a refusal names. It is one of classes when one is (at most
+// one can be: no rule moves an object back). Else it is the coldest class
+// that is (unlisted true): for GLACIER_IR and ONEZONE_IA, INTELLIGENT_TIERING,
+// though STANDARD_IA and STANDARD are too. It is "" when no class is, as when
+// a class no rule moves objects into is listed beside another.
+func lifecycleSource(classes []string) (class string, unlisted bool) {
 	if len(classes) == 1 {
-		return classes[0]
+		return classes[0], false
 	}
-	for _, c := range lifecycleOrder {
-		if slices.Contains(classes, c) {
-			if lifecycleMovesAll(c, classes) {
-				return c
-			}
-			return ""
+	for _, c := range classes {
+		if lifecycleMovesAll(c, classes) {
+			return c, false
 		}
 	}
-	return ""
+	for i := len(lifecycleOrder) - 1; i >= 0; i-- {
+		if lifecycleMovesAll(lifecycleOrder[i], classes) {
+			return lifecycleOrder[i], true
+		}
+	}
+	return "", false
 }
 
 // joinAnd joins items as a list in a sentence: "a", "a and b", "a, b and c".

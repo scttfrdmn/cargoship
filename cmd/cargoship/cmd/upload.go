@@ -538,6 +538,9 @@ Examples:
 						if nothing {
 							_, _ = fmt.Fprintf(cmd.OutOrStdout(), "   To upload %s again, as a new upload, run the command "+
 								"without --resume.\n", absPath)
+							// #1957 review round 4: #1044's warning, as a run
+							// that uploads gives it, for the record made here.
+							warnTagsWithoutProject(cmd.ErrOrStderr(), uploadTags, recordedProject(detectedState, dvcProject))
 							jsonRes.setCompleted(done)
 							return nil
 						}
@@ -582,6 +585,7 @@ Examples:
 								return serr
 							}
 							if nothing {
+								warnTagsWithoutProject(cmd.ErrOrStderr(), uploadTags, recordedProject(detectedState, dvcProject))
 								jsonRes.setCompleted(done)
 								return nil
 							}
@@ -626,10 +630,7 @@ Examples:
 			// upgrade. #1957 review round 3: after the resume is settled, since
 			// a resume records under the project its state records (#1896),
 			// which --project needn't name.
-			if len(uploadTags) > 0 && dvcProject == "" {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "⚠️  --tag has no effect without --project: tags label the project's cost "+
-					"record, and are not stored in the manifest or on the objects")
-			}
+			warnTagsWithoutProject(cmd.ErrOrStderr(), uploadTags, dvcProject)
 			// #1624 review round 3: a new upload, with its own key. The check
 			// above was skipped if an interrupted upload could be resumed.
 			if resumeUploadID == "" {
@@ -1994,6 +1995,25 @@ func resumeProject(state *resume.UploadState, project string, projectSet bool, r
 			"resume it without --project, or with %s, %s", ErrUsage, state.UploadID, started, is, started, restart)
 	}
 	return started, nil
+}
+
+// warnTagsWithoutProject warns on w that tags, the --tag flags, have no effect
+// when the run records its cost under no project (#1044).
+func warnTagsWithoutProject(w io.Writer, tags []string, project string) {
+	if len(tags) > 0 && project == "" {
+		_, _ = fmt.Fprintln(w, "⚠️  --tag has no effect without --project: tags label the project's cost "+
+			"record, and are not stored in the manifest or on the objects")
+	}
+}
+
+// recordedProject is the project a run that found state's upload completed
+// records it under (recordFoundCompleted): the one the state records, or else
+// project, --project's (#1957 review round 4).
+func recordedProject(state *resume.UploadState, project string) string {
+	if state != nil && state.Settings != nil && state.Settings.ProjectID != "" {
+		return state.Settings.ProjectID
+	}
+	return project
 }
 
 // resumeTags returns the --tag values a resume of state records the upload's
