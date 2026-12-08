@@ -115,6 +115,12 @@ func TestSyncParent_CompactionOf(t *testing.T) {
 			map[string]int64{k.mf: 300, k.bak: 7}, unsized, true},
 		{"no size recorded, a backup of another ETag", map[string]string{k.mf: `"m2"`, k.bak: `"m0"`},
 			map[string]int64{k.mf: 300, k.bak: 100}, unsized, false},
+		// #2057: a copy of the backup, put back with a new ETag (SSE-KMS, a
+		// multipart write), is no compaction.
+		{"a manifest at the backup's size", map[string]string{k.mf: `"m2-1"`, k.bak: `"x"`},
+			map[string]int64{k.mf: 100, k.bak: 100}, sized, false},
+		{"no size recorded, a manifest at the backup's size", map[string]string{k.mf: `"m2-1"`, k.bak: `"m1"`},
+			map[string]int64{k.mf: 7, k.bak: 7}, unsized, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &syncParent{prefix: "p", uploadID: r3ID, objects: tc.objects, sizes: tc.sizes}

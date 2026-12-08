@@ -1437,9 +1437,13 @@ func (p *syncParent) unrecordedManifest(manifests map[string]string) string {
 // lists there: of its size (r.ManifestSizes), or of its ETag when r records
 // no size (#2005 review F2). A compaction rewrites the manifest a balance
 // stored, so its own isn't the one recorded, and it isn't one written over
-// it. A manifest written over the compaction's isn't told from it, as #1830
-// doesn't tell one written over a compaction from the entry's stamp. A
-// snapshot with no final manifest r doesn't list reports false.
+// it. A manifest listed at the backup's size is a copy of the backup, as
+// expiredListing.rewrittenByCompaction judges one, and no compaction (#2057):
+// the backup put back with the backup kept has a new ETag under SSE-KMS or
+// as a multipart write. A manifest written over the compaction's otherwise
+// isn't told from it, as #1830 doesn't tell one written over a compaction
+// from the entry's stamp. A snapshot with no final manifest r doesn't list
+// reports false.
 func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
 	compacted := false
 	for k, etag := range p.finalManifests() {
@@ -1449,6 +1453,10 @@ func (p *syncParent) compactionOf(r manifestcache.Rewrite) bool {
 		}
 		bak, backed := p.objects[k+preCompactBackupSuffix]
 		if !ok || !backed {
+			return false
+		}
+		listed, listedSized := p.sizes[k]
+		if bakSize, bakSized := p.sizes[k+preCompactBackupSuffix]; listedSized && bakSized && listed == bakSize {
 			return false
 		}
 		if size, sized := r.ManifestSizes[k]; sized {
