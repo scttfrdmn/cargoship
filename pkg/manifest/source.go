@@ -1171,14 +1171,28 @@ func (g *ManifestStorageGuard) manifestOf(ctx context.Context, id string) *store
 // object it read: the plaintext read sync makes of a dataset whose manifests
 // aren't encrypted, so it can judge them (#1629).
 func DownloadPlaintextWithSource(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
-	m, key, err := downloadPlaintextManifest(ctx, s3Client, bucket, prefix, uploadID)
+	return DownloadPlaintextWithOptions(ctx, s3Client, bucket, prefix, uploadID, DownloadOptions{})
+}
+
+// DownloadPlaintextWithOptions is DownloadPlaintextWithSource with opts, as
+// DownloadFromS3WithOptions takes them (#1796): opts.ETag sets
+// ManifestSource.ETag to the ETag of the object read. opts.AllowRelocated
+// isn't taken: a manifest that records another upload ID is refused, as
+// DownloadPlaintextWithSource refuses it.
+func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
+	opts DownloadOptions) (*Manifest, ManifestSource, error) {
+	m, key, etag, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
 	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
 		return nil, ManifestSource{}, err
 	}
-	return m, ManifestSource{Bucket: bucket, Key: key}, nil
+	src := ManifestSource{Bucket: bucket, Key: key}
+	if opts.ETag {
+		src.ETag = etag
+	}
+	return m, src, nil
 }
 
 // LocateManifest returns upload uploadID's final manifest object of the form
