@@ -425,7 +425,8 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 			assert.Equal(t, `none of its upload's data here is in "STANDARD" now, and its upload's data here in "GLACIER", which none of its `+
 				`entries here is in, may be what entries of "p", "q" stand for, so whether its data is in another class now can't be told, `+
 				`and no run books that data, which is no one project's by its class: it stays open, counted at its recorded rate, which `+
-				`errs high, for as long as that data is listed here so; no command closes an accrual entry`, s.Reason,
+				`errs high where a lifecycle rule moved its data into a colder class, as one does, and low where a copy moved it into a `+
+				`dearer one, for as long as that data is listed here so; no command closes an accrual entry`, s.Reason,
 				"the hold persists, and the reason names no way out")
 			assert.NotContains(t, s.Reason, "budget reconcile")
 			require.Len(t, rep.Untracked, 1)
@@ -440,9 +441,10 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 // and G8): "a" was moved to movedTo and to s3://n/x, both listed. S3 bills
 // both copies, so the move closes "a" once and adopts the data at each. But
 // with no final manifest at s3://n/x, the second in order, the data there
-// can't be adopted yet: the move books nothing, "a" stays moved, naming
-// why, and nothing is opened there. Checking the first location alone
-// (mutant G8) opened it.
+// can't be adopted yet: the move books nothing, and nothing is opened there.
+// Checking the first location alone (mutant G8) opened it. The data at
+// movedTo, which "a" counts no more than, is adopted in its place, from the
+// snapshot, so "a" is closed then, gone, not left beside it (round 4, F3).
 func TestPlanReconcile_AMoveToTwoLocations(t *testing.T) {
 	const n = "s3://n/x"
 	copied := daysBefore(30)
@@ -468,11 +470,15 @@ func TestPlanReconcile_AMoveToTwoLocations(t *testing.T) {
 		out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings(false)}, a)
 		for _, c := range rep.Changes {
 			assert.NotEqual(t, ReconcileMovedClosed, c.Code)
+			assert.NotEqual(t, ReconcileMovedOpened, c.Code)
 			assert.NotEqual(t, n, c.Location, "nothing is opened at %s", n)
 		}
-		assert.Empty(t, entryByID(t, out, "a").Closes)
-		require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep))
-		assert.Contains(t, rep.Skipped[0].Reason, `the data under "`+n+`" isn't adopted: it has no final manifest`)
+		require.ElementsMatch(t, []ReconcileCode{ReconcileAdopted, ReconcileGone}, codesOf(rep))
+		closedA := entryByID(t, out, "a")
+		end, ok := closedA.ClosedAt()
+		require.True(t, ok)
+		assert.Equal(t, reconcileAt, end, "closed at the snapshot, from when the data adopted at movedTo is counted")
+		assert.Empty(t, skipCodes(rep))
 	})
 }
 

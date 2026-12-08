@@ -112,7 +112,15 @@ func TestPlanReconcile_AnUploadMovedElsewhereIsntClosed(t *testing.T) {
 			}
 			assert.Equal(t, ReconcileMoved, skips["a"].Code)
 			assert.Equal(t, testLocation, skips["a"].Location)
-			assert.Equal(t, `its upload is stored under "`+movedTo+`", not under "`+testLocation+`", where it is recorded: `+movedCovered(tc.sibling), skips["a"].Reason)
+			why := movedCovered(tc.sibling)
+			if tc.sibling != "p" {
+				// A run of q with --adopt can't close p's "b" with "a", so
+				// it refuses a's move, and the reason names no run that
+				// books it (#1979 review, round 4, F6).
+				why = `it may have been moved there, so it stays open, counted at its recorded rate, and its move can't be booked: ` +
+					`entry "b" (project "p", with no location) may stand for part of its upload, and a run of project "q" doesn't change it`
+			}
+			assert.Equal(t, `its upload is stored under "`+movedTo+`", not under "`+testLocation+`", where it is recorded: `+why, skips["a"].Reason)
 		})
 	}
 }

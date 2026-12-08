@@ -69,7 +69,7 @@ func TestPlanReconcile_AReplicaOfAClosedEntryIsntBooked(t *testing.T) {
 	}
 	_, _, err = planReconcile(gone, req(closed.Add(-time.Hour)), testOpen, nil)
 	require.ErrorIs(t, err, ErrMovedAt, "before a's close, which books its storage to there")
-	assert.Contains(t, err.Error(), "it isn't between "+closed.Format(time.RFC3339)+", when its entries under")
+	assert.Contains(t, err.Error(), "it isn't between "+closed.Format(time.RFC3339)+`, when project "p"'s entries under`)
 	_, _, err = planReconcile(gone, req(at.Add(time.Second)), testOpen, nil)
 	require.ErrorIs(t, err, ErrMovedAt, "after the snapshot")
 
@@ -139,14 +139,20 @@ func TestPlanReconcile_AClassChangeAfterADatedMoveIsBooked(t *testing.T) {
 }
 
 // TestPlanReconcile_AReplicaOfAnotherProjectsClosedEntries: the closed
-// entries a replica at movedTo may be a copy of are q's, or p's and q's. A
-// run of p reports it replica, naming q's run, or, for both, that whose it
-// is can't be told; its --moved-at is refused. Before, p's run adopted it.
+// entries a replica at movedTo may be a copy of are q's, or p's and q's in
+// one class. A run of p reports it replica, naming q's run, or, for both,
+// that whose it is can't be told; its --moved-at is refused. Before, p's run
+// adopted it. Where p's and q's were in different classes, each class is
+// its project's (TestPlanReconcile_AReplicaOfTwoProjectsIsAttributedByClass,
+// round 4, F4).
 func TestPlanReconcile_AReplicaOfAnotherProjectsClosedEntries(t *testing.T) {
 	written := daysBefore(40).Add(-time.Minute)
 	q1 := locatedEntry("q1", "q", config.StorageClassGlacier, gib, gib, 1)
 	q1.UploadID, q1.Start, q1.AccrueFrom = "up-a", daysBefore(40), daysBefore(40)
 	q1 = goneAt(q1, daysBefore(10))
+	q2 := locatedEntry("q2", "q", config.StorageClassGlacierIR, gib, gib, 1)
+	q2.UploadID, q2.Start, q2.AccrueFrom = "up-a", daysBefore(40), daysBefore(40)
+	q2 = goneAt(q2, daysBefore(10))
 	a, _ := replicatedA()
 	a = goneAt(a, daysBefore(10))
 	for name, tc := range map[string]struct {
@@ -155,8 +161,8 @@ func TestPlanReconcile_AReplicaOfAnotherProjectsClosedEntries(t *testing.T) {
 		contains string
 	}{
 		"q's": {entries: []AccrualEntry{q1}, data: dataIn("GLACIER", gib, 1), contains: `budget reconcile "q" --adopt --moved-at up-a=TIME`},
-		"p's and q's": {entries: []AccrualEntry{a, q1}, data: map[string]ListedClass{"GLACIER": {Bytes: gib, Objects: 1}, "GLACIER_IR": {Bytes: gib, Objects: 1}},
-			contains: `its entries there are in projects "p", "q", so whose it is can't be told: it isn't adopted into any of them`},
+		"p's and q's": {entries: []AccrualEntry{a, q2}, data: dataIn("GLACIER_IR", 2*gib, 2),
+			contains: `entries of "p", "q" were in "GLACIER_IR", so whose it is can't be told: it isn't adopted into any of them`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			listings := movedFrom(movedUploadAt(tc.data, written, written))

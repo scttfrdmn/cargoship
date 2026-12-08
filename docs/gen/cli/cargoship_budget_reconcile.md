@@ -125,7 +125,12 @@ It leaves an entry as it is, and says why, when it can't tell:
                  (moved_closed, moved_opened), unless the data there can't
                  be adopted yet, its listing gives no times, or an entry of
                  the upload with no location can't be closed with them: then
-                 they stay, and the reason says why.
+                 they stay, and the reason says why. A run without --adopt
+                 gives that reason too, naming no run, where a run with
+                 --adopt would refuse the move. Where such a move stays, but
+                 data where the upload is now is adopted, its entries that
+                 data counts all of, in their class, are closed as gone then,
+                 at the snapshot, so they aren't counted beside it.
   replica        it was moved, but its data where it is now was last
                  modified no later than the ledger knows its entries' data
                  was written (when they were recorded, or a later correction
@@ -147,6 +152,14 @@ It leaves an entry as it is, and says why, when it can't tell:
                  adopted or opened in another class, until --moved-at dates
                  it, at or after their close, to which their storage is
                  booked. Give that location with --location until then.
+                 Where those entries are in more than one project, each
+                 class there is the project's whose entries were in it, and
+                 each project dates its own, at or after its entries' close.
+                 Where entries of more than one were in it, or none was,
+                 whose it is can't be told: no run books it, and every run
+                 reports it, and warns on stderr, as counted by no project's
+                 budget, with its rate and a month of it. That errs low, and
+                 the budget gate doesn't see it.
   unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,

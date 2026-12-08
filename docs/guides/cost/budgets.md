@@ -1031,7 +1031,8 @@ with its code and the reason:
     data there is reported untracked, naming the entry that stays open.
 
   With `--adopt`, its entries stay `moved` only when the move can't be
-  booked, and the reason says why.
+  booked, and the reason says why. Where a run with `--adopt` would refuse
+  the move, a run without it gives that reason, and names no run.
 - `replica`: it was `moved`, but its data where the upload is now was last
   modified no later than the ledger knows its entries' data was written, so
   the move may have been made with S3 Replication, and its listing can't
@@ -1041,6 +1042,9 @@ with its code and the reason:
   `--moved-at` dates the move
   ([replication](#a-move-made-with-s3-replication)). Data that may be such
   a copy of what entries already closed stood for is reported `replica` too.
+  Where whose that copy is can't be told, it is reported as counted by no
+  project's budget, with its rate and a month of it: that errs low, and the
+  budget gate doesn't see it.
 - `unlisted`: in a run with a project, none of the upload is stored where
   the entry is recorded, or its bucket is gone, but S3 denied listing a
   location where only other projects' entries are recorded. The upload may
@@ -1257,11 +1261,14 @@ class there now isn't closed, or corrected, while data there in a class
 none of the entries there is in is another project's, or no one's: its data
 may be there, in another class, and closing it would leave its share to the
 other project, or to no one. It stays open as `mixed_projects`, counted at
-its recorded rate, which errs high. Such an entry may stand for data in any
+its recorded rate. That errs high where a lifecycle rule moved its data into
+a colder class, as one does, and low where a copy moved it into a dearer
+one. Such an entry may stand for data in any
 class there, so that data is no one project's by its class, and no run books
 it: no project's move is booked there, and the entry stays open for as long
-as that data is listed there so. No command closes an accrual entry today,
-so nothing else ends it.
+as that data is listed there so. No command closes an accrual entry today
+([#2036](https://github.com/scttfrdmn/cargoship/issues/2036) tracks one), so
+nothing else ends it.
 
 Say project P's entry is recorded where the upload is now, in STANDARD, and
 a lifecycle rule moved its data there into GLACIER; and project Q's entry,
@@ -1287,9 +1294,23 @@ reason says why. That happens when:
   stored under more than one location listed. Closing the rest without it
   would leave it beside the data adopted, counted twice for good.
 
-When only such an entry stops the move, and the data there counts more than
-the upload's entries, as when it is in another class, `--adopt` adopts it
-beside them. That errs high until the next run closes them as `gone`.
+A run without `--adopt` reports such a move as `moved` too, with the reason
+a run of the entries' project with `--adopt` would refuse it, and names no
+run, since none books it.
+
+The data where the upload is now may still be adopted when the move isn't
+booked: when it is the project's, by its class, and adoptable, as untracked
+data is. That happens when an entry of the upload with no location stops the
+move, or another location the upload may have been moved to holds data that
+isn't the project's. The moved entries that data counts all of, in their
+class, in bytes and objects, are then closed as `gone`, at the snapshot, in
+the same run, since it is adopted in their place from then. So the ledger
+counts their old rate in place of the new one until the snapshot.
+
+A moved entry the data adopted counts less of stays open, `moved`, beside it,
+since it may stand for more than that data. Part of what it counts is then
+counted twice, which errs high. It stays open while another location it may
+have been moved to holds its upload, and closes as `gone` once none does.
 
 A move made with S3 Replication books nothing either, until `--moved-at`
 dates it, and its entries are `replica`, not `moved`
@@ -1368,9 +1389,27 @@ reported `replica`, and the reason names when those entries were closed.
 that close, since their storage is booked to there. So the old copy is
 counted to its close and the new one from TIME, and never both at once. From
 when the copy was really made to the close, the ledger counts the old
-copy's rate, not the new one's. If those entries are another project's, the
-reason names that project's run. If they are in more than one project,
-whose the copy is can't be told, so no run books it while it is listed.
+copy's rate, not the new one's. That errs low when the new class or region
+is dearer, and high when the old one is. If those entries are another
+project's, the reason names that project's run.
+
+If they are in more than one project, each class of the copy is attributed
+to the project whose entries were in that class, and each project dates its
+own share with `--moved-at` in its own run. That share's TIME must be at or
+after the close of that project's entries. So with P's entry in GLACIER_IR
+and Q's in GLACIER, P's run books the GLACIER_IR copy and Q's run books the
+GLACIER one. An open entry of the upload elsewhere counts too: a copy in its
+class may be a copy of it.
+
+Where entries of more than one project were in a class, or none was, whose
+that copy is can't be told, and no run books it. It is reported on every run,
+in a section of its own, as counted by no project's budget. The report gives
+its size, its class, its rate there and an estimate of a month of it at that
+rate (`rate` and `uncounted_monthly` with `--json`). Each run also warns on
+stderr. **That errs low, and the budget gate doesn't see it,** so a budget
+may let through spend this copy should have counted. Budget for it
+separately: no command attributes it by hand yet
+([#2036](https://github.com/scttfrdmn/cargoship/issues/2036) tracks one).
 
 Two cases are reconciled as before:
 - **A class change.** Where an entry there has less of its data in its
@@ -1386,10 +1425,13 @@ own data, whether its entries elsewhere are open or closed. Where an entry
 of the upload is recorded where the copy is, in the class the copy is in,
 the copy is booked as that entry's growth (`resized`), from the snapshot.
 The entries it was copied from are closed as `gone`, at the snapshot too,
-once their data is deleted. So the copy is counted from the snapshot, not
-from when it was made, which errs low, and a move's copy isn't counted
-before the old copy's close. `--moved-at` can't date it: the run finds no
-move of the upload to book, so it exits 2.
+once their data is deleted. Until the snapshot, the ledger counts the old
+copy's rate in place of the new copy's, so it is off by at most the dearer
+of the two rates from the copy to the snapshot: high when the old class (or
+region) is dearer, low otherwise. S3 billed both copies from the copy to the
+old copy's deletion, and the ledger counts one of them at a time.
+`--moved-at` can't date it: the run finds no move of the upload to book, so
+it exits 2.
 
 Give the location where the upload is now with `--location` on each run
 until the move is dated, so its entries aren't closed as `gone` meanwhile.

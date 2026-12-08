@@ -181,7 +181,12 @@ It leaves an entry as it is, and says why, when it can't tell:
                  (moved_closed, moved_opened), unless the data there can't
                  be adopted yet, its listing gives no times, or an entry of
                  the upload with no location can't be closed with them: then
-                 they stay, and the reason says why.
+                 they stay, and the reason says why. A run without --adopt
+                 gives that reason too, naming no run, where a run with
+                 --adopt would refuse the move. Where such a move stays, but
+                 data where the upload is now is adopted, its entries that
+                 data counts all of, in their class, are closed as gone then,
+                 at the snapshot, so they aren't counted beside it.
   replica        it was moved, but its data where it is now was last
                  modified no later than the ledger knows its entries' data
                  was written (when they were recorded, or a later correction
@@ -203,6 +208,14 @@ It leaves an entry as it is, and says why, when it can't tell:
                  adopted or opened in another class, until --moved-at dates
                  it, at or after their close, to which their storage is
                  booked. Give that location with --location until then.
+                 Where those entries are in more than one project, each
+                 class there is the project's whose entries were in it, and
+                 each project dates its own, at or after its entries' close.
+                 Where entries of more than one were in it, or none was,
+                 whose it is can't be told: no run books it, and every run
+                 reports it, and warns on stderr, as counted by no project's
+                 budget, with its rate and a month of it. That errs low, and
+                 the budget gate doesn't see it.
   unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
@@ -437,6 +450,9 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	} else {
 		printReconcile(w, rep, o.verbose)
 	}
+	if o.stderr != nil {
+		warnUncounted(o.stderr, rep)
+	}
 	if rep.Unreconciled > 0 {
 		var buckets []string
 		for _, b := range missingBuckets(rep) {
@@ -606,6 +622,31 @@ func shortID(id string) string {
 	return id[:min(len(id), 12)]
 }
 
+// warnUncounted warns on w of each of rep's data no project's budget counts
+// (ReconcileUntrackedData.Uncounted), whatever the report's format: a run
+// can't tell whose it is, so the ledger errs low, and the budget gate
+// doesn't see it, on every run while it is listed so (#1979 review, round
+// 4, F4).
+func warnUncounted(w io.Writer, rep cost.ReconcileReport) {
+	for _, u := range rep.Untracked {
+		if u.Uncounted == nil {
+			continue
+		}
+		_, _ = fmt.Fprintf(w, "warning: %s of %s under %q (upload %q) is counted by no project's budget, about $%.2f a month (net), "+
+			"and the budget gate doesn't see it: whose it is can't be told by its class; see the report\n",
+			formatBytes(u.Bytes), strings.Join(quotedClasses(u.Data), ", "), u.Location, u.UploadID, u.Uncounted.NetCost)
+	}
+}
+
+// quotedClasses is data's classes, quoted and sorted.
+func quotedClasses(data map[string]cost.ListedClass) []string {
+	var out []string
+	for _, c := range slices.Sorted(maps.Keys(data)) {
+		out = append(out, strconv.Quote(c))
+	}
+	return out
+}
+
 // printReconcile writes rep as text. The entries not re-priced are counted
 // by reason, and listed one by one only when verbose: with the Price List
 // down, that is every unchanged entry.
@@ -693,10 +734,33 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 			p("  %-13s %q (project %q, %q, entry %s): %s\n", s.Code, s.UploadID, s.Project, s.Class, shortID(s.EntryID), s.Reason)
 		}
 	}
-	if len(rep.Untracked) > 0 {
+	var tracked, uncounted []cost.ReconcileUntrackedData
+	for _, u := range rep.Untracked {
+		if u.Uncounted != nil {
+			uncounted = append(uncounted, u)
+			continue
+		}
+		tracked = append(tracked, u)
+	}
+	if len(tracked) > 0 {
 		p("\nUntracked (no open entry stands for it):\n")
-		for _, u := range rep.Untracked {
+		for _, u := range tracked {
 			p("  %-13s %q under %q: %s in %d objects: %s\n", u.Code, u.UploadID, u.Location, formatBytes(u.Bytes), u.Objects, u.Reason)
+		}
+	}
+	if len(uncounted) > 0 {
+		var month float64
+		for _, u := range uncounted {
+			month += u.Uncounted.NetCost
+		}
+		p("\nCounted by no project's budget, so the ledger errs low, and the budget gate doesn't see it: about $%.2f a month (net):\n", month)
+		for _, u := range uncounted {
+			rate := 0.0
+			if u.Rate != nil {
+				rate = u.Rate.Net
+			}
+			p("  %q under %q: %s of %s at $%.4f a GB-month (net): about $%.2f a month: %s\n", u.UploadID, u.Location, formatBytes(u.Bytes),
+				strings.Join(quotedClasses(u.Data), ", "), rate, u.Uncounted.NetCost, u.Reason)
 		}
 	}
 	if len(rep.Unattributed) > 0 {
