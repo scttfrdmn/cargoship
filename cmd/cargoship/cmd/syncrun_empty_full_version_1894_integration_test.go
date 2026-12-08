@@ -110,8 +110,10 @@ func readsFromGone1894(t *testing.T, e *uploadEmulator) emptyFull1894 {
 	require.NoError(t, err)
 	require.Equal(t, deltaSourceCache, res.DeltaSource, "the write-only writer diffs against its cache")
 	v1, head := first.Result.UploadID, res.Result.UploadID
+	// #1891 review round 2: head no longer resolves without v1, so it keeps
+	// none of v1's files, and its sync doesn't track deletes.
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v1, "--yes", "--allow-dependents",
-		"--region", testRegion)
+		"--allow-dropping-files", "--region", testRegion)
 	require.NoError(t, err, out)
 	emptySource1894(t, src)
 	return emptyFull1894{p: p, root: p.sourcePath, replaced: head, cause: "upload " + head + ", the version this " +

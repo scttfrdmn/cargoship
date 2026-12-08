@@ -330,6 +330,17 @@ v0.52.0 records none, and continues the versions below it only when they form
 one line, with no fork. In each case a copy whose branch isn't known is taken
 for unrecorded, and the prune is refused.
 
+`cargoship delete` of one version judges it the same way
+([#1891](https://github.com/scttfrdmn/cargoship/issues/1891)): the version is
+the one removed, and every other version of its dataset is kept. No version
+builds on the one before a full version, so deleting it used to remove the
+files the full version left out from the backup with no word, and exit `0`. Since
+v0.52.0 the delete names each file only that version holds and no version
+recorded deleted, in a dry run too, and when every other version records that
+its sync doesn't track deletes, it is refused unless `--allow-dropping-files`.
+When the version is the dataset's oldest, the refusal also names the `dataset
+prune --keep-last` that removes it alone.
+
 ### An empty or shrinking source is refused
 
 An unmounted share's mount point is an empty directory, and so is the directory

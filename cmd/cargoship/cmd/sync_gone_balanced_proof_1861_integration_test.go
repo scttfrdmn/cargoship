@@ -38,11 +38,14 @@ func twoVersionsWriter1976(t *testing.T, e *uploadEmulator) (p syncRunParams, sr
 }
 
 // deleteAllowingDependents runs `cargoship delete --allow-dependents` of
-// upload id under p's prefix.
+// upload id under p's prefix, with --allow-dropping-files (#1891): a version
+// that builds on id keeps none of its files once id is gone, so the delete
+// drops them from a dataset whose syncs keep deleted files, and these tests
+// are of an operator who deletes it anyway.
 func deleteAllowingDependents(t *testing.T, e *uploadEmulator, p syncRunParams, id string) {
 	t.Helper()
 	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+id, "--yes", "--allow-dependents",
-		"--region", testRegion)
+		"--allow-dropping-files", "--region", testRegion)
 	require.NoError(t, err, out)
 	require.Empty(t, e.keysUnder(t, p.prefix, id))
 }
