@@ -30,11 +30,6 @@ type RebalanceCheckClient interface {
 // uploads/<id>/manifest.json.gz.pre-compact.bak.
 const CompactionBackupSuffix = ".pre-compact.bak"
 
-// orderSkew is how close a balance chunk's uploaded_at (the client's clock)
-// and a backup's LastModified (S3's) may be before their order is unknown
-// (#1940 design, §5.4).
-const orderSkew = 15 * time.Minute
-
 // MovedFile is a file a balance before v0.52.0 moved that a check of a
 // manifest's balanced files reports (#1940).
 type MovedFile struct {
@@ -103,8 +98,9 @@ const (
 //
 // The check needs no per-file checksum. Each such entry is judged first by
 // when the balance ran against the compaction (rule 3 of the design), from
-// what survives: the upload the chunk's key names, the backup a prune leaves
-// beside a version it compacts, and the times recorded. Then an entry it
+// what survives: the upload the chunk's key names, and the backup a prune
+// leaves beside a version it compacts, of the manifest it compacted, which
+// names the chunk when the balance came first. Then an entry it
 // doesn't clear is cleared by the chunk's mark, which a balance of v0.52.0 or
 // later stores (RebalanceChunkMetaKey), or by its content: a per-file
 // checksum, a duplicate's hash, or its copy in the original chunk (the
@@ -219,64 +215,66 @@ type rebalanceChecker struct {
 }
 
 // backupInfo is what the compaction backups beside an upload's manifest
-// show: whether one is stored, at either key the manifest may have, when the
-// earliest was, and, once read, the manifests they hold. A version a release
-// before v0.44.0 stored at "<prefix>//uploads/" (#1012) has its manifest
-// there, and a prune before v0.52.0 left its backup beside it; a later
-// prune stores one at "<prefix>/uploads/" (#2032 review round 2).
+// show: whether one is stored, at either key the manifest may have, and the
+// manifests they hold. A version a release before v0.44.0 stored at
+// "<prefix>//uploads/" (#1012) has its manifest there, and a prune before
+// v0.52.0 left its backup beside it; a later prune stores one at
+// "<prefix>/uploads/" (#2032 review round 2).
 type backupInfo struct {
-	keys     []string // the backups stored, by UploadsPrefixes
-	earliest time.Time
-	ms       []*Manifest // the manifests they hold, once read
+	keys       []string    // the backups stored, by UploadsPrefixes
+	ms         []*Manifest // the manifests they hold
+	unreadable bool        // one is gone at its GET, or isn't a manifest
 }
 
 // order is what rule 3 of the #1940 design says of f, an entry naming the
-// rebalance chunk R = uploads/U/... of m, whose upload is V.
+// rebalance chunk R = uploads/U/... of m, whose upload is V. A balance is
+// clean when it ran on a manifest of one upload's chunks: when the upload it
+// balanced, U, was never compacted, or was compacted after, which a backup of
+// U's plain manifest, before the compaction, naming R shows. Each prune that
+// compacted U left such a backup beside U's manifest. A balance of V or of
+// a merged member is judged alike (#2032 review round 2, F2): by the
+// backup's content, not its LastModified, which a copy of the archive
+// rewrites.
 func (ck *rebalanceChecker) order(ctx context.Context, f *FileEntry) (orderVerdict, error) {
 	m := ck.m
 	u := uploadOfKey(m.Prefix, m.Bucket, f.S3Key)
-	if u == m.UploadID {
-		if !ck.namesOtherUploads() {
-			return orderClean, nil // balanced while plain, or never compacted
-		}
-		b, err := ck.backup(ctx, u, true)
-		if err != nil {
-			return 0, err
-		}
-		if len(b.keys) == 0 {
-			return orderUnknown, nil // §5.1: the backup is gone
-		}
-		// Of two backups, either clears the entry only as one of a plain
-		// manifest that names R: one that names other uploads is a relocated
-		// copy's, or a later compaction's, multi-upload already.
-		r := ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
-		for _, bm := range b.ms {
-			if !namesOtherUploads(bm) && namesKey(bm, r) {
-				return orderClean, nil // balanced while plain, then compacted
-			}
-		}
-		return orderAtRisk, nil // balanced after the compaction
+	own := u == m.UploadID
+	e1 := own && ck.namesOtherUploads()
+	if own && !e1 && m.PreviousManifestID != "" {
+		return orderClean, nil // an incremental version: never a compaction's output, nor balanced as one
 	}
-	// R is under a merged member's ID: a balance of U's own manifest made it.
-	b, err := ck.backup(ctx, u, false)
+	// #2032 review round 2, F1: a full version that names only its own
+	// chunks may have been compacted, and then balanced by a release from
+	// v0.42.0 to v0.51.1, which dropped the other uploads' chunks it read
+	// files from: only its backup tells.
+	b, err := ck.backup(ctx, u)
 	if err != nil {
 		return 0, err
 	}
-	if len(b.keys) == 0 {
-		return orderClean, nil // U shows no compaction (§5.2's residual)
-	}
-	// Against U's first compaction: R made after it may hold another
-	// version's bytes, whichever compaction the later backup is of.
-	at := ck.uploadedAt(f.S3Key)
 	switch {
-	case at.IsZero():
-		return orderUnknown, nil
-	case at.Sub(b.earliest).Abs() <= orderSkew:
-		return orderUnknown, nil // §5.4: clock skew
-	case at.Before(b.earliest):
-		return orderClean, nil // U balanced while plain, then compacted and merged
+	case len(b.keys) == 0 && e1:
+		return orderUnknown, nil // §5.1: the backup is gone
+	case len(b.keys) == 0:
+		// Never compacted; or, of a merged member, compacted and its backup
+		// gone (§5.2's residual).
+		return orderClean, nil
 	}
-	return orderAtRisk, nil // U compacted, then balanced
+	// Of two backups, either clears the entry only as one of a plain
+	// manifest that names R: one that names other uploads is a relocated
+	// copy's, or a later compaction's, multi-upload already.
+	r := ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
+	v := orderAtRisk
+	for _, bm := range b.ms {
+		if !namesOtherUploads(bm) && namesKey(bm, r) {
+			v = orderClean // balanced while plain, then compacted
+		}
+	}
+	// A backup stored that can't be read clears nothing: what it holds may
+	// say at risk. What the others hold may still say so.
+	if b.unreadable && (v == orderClean || len(b.ms) == 0) {
+		return orderUnknown, nil
+	}
+	return v, nil
 }
 
 // namesOtherUploads reports, once, whether m names a chunk of an upload but
@@ -350,60 +348,60 @@ func uploadOfKey(prefix, bucket, key string) string {
 }
 
 // backup HEADs, once, the compaction backups beside upload id's manifest, at
-// each key it may have (backupInfo), and reads them when read is true. A HEAD
-// that fails but as a missing object's does is an error: a backup that may be
-// stored isn't taken as gone.
-func (ck *rebalanceChecker) backup(ctx context.Context, id string, read bool) (*backupInfo, error) {
-	b := ck.backups[id]
-	if b == nil {
-		b = &backupInfo{}
-		for _, key := range uploadKeyCandidates(ck.readPrefix, id, ManifestFileNameGZ+CompactionBackupSuffix) {
-			head, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
-			switch {
-			case err == nil:
-				if at := aws.ToTime(head.LastModified); len(b.keys) == 0 || at.Before(b.earliest) {
-					b.earliest = at
-				}
-				b.keys = append(b.keys, key)
-			case !isNotFound(err):
-				return nil, fmt.Errorf("couldn't check for the compaction backup s3://%s/%s, which tells when upload %s "+
-					"was balanced (#1940): %w", ck.bucket, key, id, err)
-			}
-		}
-		ck.backups[id] = b
+// each key it may have (backupInfo), and reads each one stored. A HEAD or a
+// GET that fails but as a missing object's does is an error: a backup that
+// may be stored isn't taken as gone. One a HEAD finds and a GET then doesn't,
+// or that isn't a manifest, is unreadable.
+func (ck *rebalanceChecker) backup(ctx context.Context, id string) (*backupInfo, error) {
+	if b := ck.backups[id]; b != nil {
+		return b, nil
 	}
-	for _, key := range b.keys[len(b.ms):] {
-		if !read {
-			break // a member's backups are only HEADed
+	b := &backupInfo{}
+	for _, key := range uploadKeyCandidates(ck.readPrefix, id, ManifestFileNameGZ+CompactionBackupSuffix) {
+		_, err := ck.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
+		switch {
+		case err == nil:
+			b.keys = append(b.keys, key)
+		case !isNotFound(err):
+			return nil, fmt.Errorf("couldn't check for the compaction backup s3://%s/%s, which tells when upload %s "+
+				"was balanced (#1940): %w", ck.bucket, key, id, err)
 		}
-		out, err := ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
+	}
+	for _, key := range b.keys {
+		bm, err := ck.readBackup(ctx, key)
 		if err != nil {
-			return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
+			return nil, err
 		}
-		data, err := io.ReadAll(io.LimitReader(out.Body, MaxManifestObjectBytes))
-		_ = out.Body.Close()
-		if err != nil {
-			return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
-		}
-		bm, err := FromJSONAuto(data)
-		if err != nil {
-			return nil, fmt.Errorf("couldn't parse the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
+		if bm == nil {
+			b.unreadable = true
+			continue
 		}
 		b.ms = append(b.ms, bm)
 	}
+	ck.backups[id] = b
 	return b, nil
 }
 
-// uploadedAt is the uploaded_at m records of the chunk at key, zero when it
-// lists none there.
-func (ck *rebalanceChecker) uploadedAt(key string) time.Time {
-	want := ResolveObjectKey(ck.m.Prefix, ck.m.Bucket, key)
-	for i := range ck.m.Chunks {
-		if c := &ck.m.Chunks[i]; ResolveObjectKey(ck.m.Prefix, ck.m.Bucket, c.S3Key) == want {
-			return c.UploadedAt
-		}
+// readBackup reads the compaction backup at key: nil when it is gone, or
+// isn't a manifest.
+func (ck *rebalanceChecker) readBackup(ctx context.Context, key string) (*Manifest, error) {
+	out, err := ck.c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(ck.bucket), Key: aws.String(key)})
+	switch {
+	case isNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
 	}
-	return time.Time{}
+	data, err := io.ReadAll(io.LimitReader(out.Body, MaxManifestObjectBytes))
+	_ = out.Body.Close()
+	if err != nil {
+		return nil, fmt.Errorf("couldn't read the compaction backup s3://%s/%s (#1940): %w", ck.bucket, key, err)
+	}
+	bm, err := FromJSONAuto(data)
+	if err != nil {
+		return nil, nil //nolint:nilerr // a backup that isn't a manifest clears nothing; order() says so
+	}
+	return bm, nil
 }
 
 // objectKey is the key the chunk recorded as key is read at first; restore

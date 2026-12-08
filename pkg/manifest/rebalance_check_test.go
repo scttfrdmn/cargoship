@@ -30,12 +30,14 @@ type checkStore struct {
 	archived map[string]bool
 	fail     map[string]error // by key: what a HEAD or GET of it returns
 	failHead map[string]error // by key: what a HEAD of it returns
+	failGet  map[string]error // by key: what a GET of it returns
 	gets     []string
+	heads    []string
 }
 
 func newCheckStore() *checkStore {
 	return &checkStore{objects: map[string][]byte{}, modified: map[string]time.Time{}, meta: map[string]map[string]string{},
-		archived: map[string]bool{}, fail: map[string]error{}, failHead: map[string]error{}}
+		archived: map[string]bool{}, fail: map[string]error{}, failHead: map[string]error{}, failGet: map[string]error{}}
 }
 
 func (s *checkStore) put(key string, body []byte, at time.Time) {
@@ -55,6 +57,7 @@ func checkNotFound() error {
 
 func (s *checkStore) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
 	key := aws.ToString(in.Key)
+	s.heads = append(s.heads, key)
 	if err := s.failHead[key]; err != nil {
 		return nil, err
 	}
@@ -73,6 +76,9 @@ func (s *checkStore) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...fu
 	key := aws.ToString(in.Key)
 	s.gets = append(s.gets, key)
 	if err := s.fail[key]; err != nil {
+		return nil, err
+	}
+	if err := s.failGet[key]; err != nil {
 		return nil, err
 	}
 	if s.archived[key] {
@@ -187,6 +193,29 @@ func plainV2(withR bool) *Manifest {
 	return m
 }
 
+// plainV1 is v1's manifest before a prune compacted it, as a member's
+// backup holds it: its own chunk, and v1Rebal when it was balanced before.
+func plainV1(withR bool) *Manifest {
+	m := &Manifest{Version: ManifestVersion, UploadID: "v1", Bucket: "b", Prefix: "p",
+		Chunks: []ChunkEntry{{ID: 0, S3Key: v1Chunk, FilePaths: []string{"a.txt", "c.txt"}}},
+		Files: []FileEntry{{Path: "a.txt", Size: int64(len(aV1)), ModTime: v1Time, S3Key: v1Chunk},
+			{Path: "c.txt", Size: int64(len(cBody)), ModTime: v1Time, S3Key: v1Chunk}}}
+	if withR {
+		m.Chunks = append(m.Chunks, ChunkEntry{ID: 3, ShardID: 1, S3Key: v1Rebal, FilePaths: []string{"a.txt"}})
+		m.Files[0].S3Key = v1Rebal
+	}
+	return m
+}
+
+// compactedV1 is v1's manifest after a prune compacted it over v0, as the
+// backup of a later compaction holds it: it names v0's chunk, and v1Rebal.
+func compactedV1() *Manifest {
+	m := plainV1(true)
+	m.Chunks = append(m.Chunks, ChunkEntry{ID: 0, S3Key: "uploads/v0/shard-0/chunk-0.tar", FilePaths: []string{"b.txt"}})
+	m.Files = append(m.Files, FileEntry{Path: "b.txt", Size: 1, S3Key: "uploads/v0/shard-0/chunk-0.tar"})
+	return m
+}
+
 // TestCheckRebalancedFiles pins #1940's detection, rule 3 of its design: an
 // entry a balance before v0.52.0 moved (a rebalance chunk, no origin) is
 // judged by when it was balanced against the compaction, then by the
@@ -289,23 +318,123 @@ func TestCheckRebalancedFiles(t *testing.T) {
 			},
 			want: want{byOrder: 1, gets: []string{}},
 		},
+		// #2032 review round 2, F2: a member's order is read in its backup,
+		// as a version's own is, not in the backup's LastModified, which a
+		// copy of the archive rewrites.
 		{
-			name: "a member balanced while plain, then compacted and merged: before its backup",
+			name: "a member balanced while plain, then compacted and merged: its backup names R",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v1Rebal, aV1)
-				storeBackup(t, s, backupV1, plainV2(false), compactedAt)
+				storeBackup(t, s, backupV1, plainV1(true), compactedAt)
 				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
 			},
-			want: want{byOrder: 1, gets: []string{}},
+			want: want{byOrder: 1, gets: []string{backupV1}},
 		},
 		{
-			name: "a member compacted, then balanced, then merged: after its backup",
+			name: "a member compacted, then balanced, then merged: its backup doesn't name R",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v1Rebal, aV1)
-				storeBackup(t, s, backupV1, plainV2(false), compactedAt)
+				storeBackup(t, s, backupV1, plainV1(false), compactedAt)
 				return compacted(v1Rebal, compactedAt.Add(time.Hour))
 			},
 			want: want{misbalanced: []string{"a.txt"}},
+		},
+		{
+			name: "a member compacted, then balanced, then merged, its backup stored after R: at risk all the same",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV1)
+				storeBackup(t, s, backupV1, plainV1(false), compactedAt.Add(30*24*time.Hour))
+				return compacted(v1Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{misbalanced: []string{"a.txt"}},
+		},
+		{
+			name: "a member's backup names R in a manifest of other uploads' chunks: at risk",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV1)
+				storeBackup(t, s, backupV1, compactedV1(), compactedAt)
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{misbalanced: []string{"a.txt"}},
+		},
+		{
+			name: "a member's backup that isn't a manifest: order unknown, never clean",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				s.put(backupV1, []byte("cargoship-test 2032 not a manifest"), compactedAt)
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{unknown: []string{"a.txt"}},
+		},
+		{
+			name: "a member's backup gone at its GET: order unknown, never clean",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV1, plainV1(true), compactedAt)
+				s.failGet[backupV1] = checkNotFound()
+				return compacted(v1Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{unknown: []string{"a.txt"}},
+		},
+		{
+			name: "a version's own backup that isn't a manifest: order unknown, never clean",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				s.put(backupV2, []byte("cargoship-test 2032 not a manifest"), compactedAt)
+				return compacted(v2Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{unknown: []string{"a.txt"}},
+		},
+		{
+			name: "of two backups, one that can't be read: a plain one naming R doesn't clear it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, legacyBackupV2, plainV2(true), compactedAt)
+				s.put(backupV2, []byte("cargoship-test 2032 not a manifest"), compactedAt.Add(time.Hour))
+				return compacted(v2Rebal, compactedAt.Add(-time.Hour))
+			},
+			want: want{unknown: []string{"a.txt"}},
+		},
+		{
+			name: "of two backups, one that can't be read: a plain one not naming R says at risk",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, legacyBackupV2, plainV2(false), compactedAt)
+				s.put(backupV2, []byte("cargoship-test 2032 not a manifest"), compactedAt.Add(time.Hour))
+				return compacted(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{unresolved: []string{"a.txt"}},
+		},
+		// #2032 review round 2, F1: a balance from v0.42.0 to v0.51.1 of a
+		// compacted version read each chunk ID's files from the first chunk
+		// with that ID, an older member's, and dropped the chunks it read and
+		// vacated: the manifest names only its own chunks again, with v1's
+		// bytes in R. Its backup, stored, says it was compacted first.
+		{
+			name: "compacted, then balanced by a release that vacated each other upload's chunk: its backup says at risk",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				s.put("p/"+v2Chunk, chunkTar(t, map[string]member{"a.txt": {aV2, v2Time}}), v2Time)
+				s.put("p/"+v2Rebal, chunkTar(t, map[string]member{"a.txt": {aV1, v1Time}, "c.txt": {cBody, v1Time}}),
+					compactedAt.Add(time.Hour))
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return &Manifest{
+					Version: ManifestVersion, UploadID: "v2", Bucket: "b", Prefix: "p", ShardCount: 2,
+					Chunks: []ChunkEntry{
+						{ID: 0, ShardID: 0, S3Key: v2Chunk, FilePaths: []string{"a.txt"}},
+						{ID: 7, ShardID: 1, S3Key: v2Rebal, FilePaths: []string{"a.txt", "c.txt"}, UploadedAt: compactedAt.Add(time.Hour)},
+					},
+					Files: []FileEntry{
+						{Path: "a.txt", Size: int64(len(aV2)), ModTime: v2Time, S3Key: v2Rebal, ShardID: 1, ChunkID: 7},
+						{Path: "c.txt", Size: int64(len(cBody)), ModTime: v1Time, S3Key: v2Rebal, ShardID: 1, ChunkID: 7},
+					},
+				}
+			},
+			want: want{misbalanced: []string{"a.txt"}, unresolved: []string{"c.txt"}},
 		},
 		{
 			name: "the backup of a compacted version is gone: order unknown, and nothing vouches",
@@ -325,14 +454,14 @@ func TestCheckRebalancedFiles(t *testing.T) {
 			want: want{misbalanced: []string{"a.txt"}},
 		},
 		{
-			name: "within 15 minutes of the member's backup: order unknown",
+			name: "a member's balance within minutes of its backup: decided by the backup's content, not the times",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v1Rebal, aV2)
 				delete(s.objects, "p/"+v2Chunk)
-				storeBackup(t, s, backupV1, plainV2(false), compactedAt)
+				storeBackup(t, s, backupV1, plainV1(true), compactedAt)
 				return compacted(v1Rebal, compactedAt.Add(10*time.Minute))
 			},
-			want: want{unknown: []string{"a.txt"}},
+			want: want{byOrder: 1, gets: []string{backupV1}},
 		},
 		{
 			name: "a per-file checksum vouches without the original chunk",
@@ -480,10 +609,10 @@ func TestCheckRebalancedFiles(t *testing.T) {
 		// them (ObjectKeys), and its backup, which a prune before v0.52.0
 		// left beside that manifest, is looked for there too.
 		{
-			name: "a member compacted at its pre-#1012 key, then balanced, then merged: after its backup",
+			name: "a member compacted at its pre-#1012 key, then balanced, then merged: its backup there doesn't name R",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v1Rebal, aV1)
-				storeBackup(t, s, legacyBackupV1, plainV2(false), compactedAt)
+				storeBackup(t, s, legacyBackupV1, plainV1(false), compactedAt)
 				return compacted(v1Rebal, compactedAt.Add(time.Hour))
 			},
 			want: want{misbalanced: []string{"a.txt"}},
@@ -561,31 +690,56 @@ func TestCheckRebalancedFiles(t *testing.T) {
 		// Both keys hold a backup: a prune before v0.52.0 compacted the
 		// version read at "p//uploads/" and left its backup there, and a
 		// later prune compacted it again at "p/uploads/". The stricter
-		// reading of the two decides.
+		// reading of the two decides: a balance is clean only if a backup of
+		// the plain manifest names its chunk (#2032 review round 2, F2: a
+		// member's as a version's own).
 		{
-			name: "a member compacted at both keys, and balanced after the earlier backup: at risk",
+			name: "a member compacted at both keys, and balanced between them: the plain backup doesn't name R",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v1Rebal, aV1)
-				storeBackup(t, s, legacyBackupV1, plainV2(false), compactedAt)
-				storeBackup(t, s, backupV1, plainV2(false), compactedAt.Add(2*time.Hour))
+				storeBackup(t, s, legacyBackupV1, plainV1(false), compactedAt)
+				storeBackup(t, s, backupV1, compactedV1(), compactedAt.Add(2*time.Hour))
 				return compacted(v1Rebal, compactedAt.Add(time.Hour))
 			},
 			want: want{misbalanced: []string{"a.txt"}},
 		},
 		{
-			name: "a member compacted at both keys, the earlier at p/uploads/, and balanced between them: at risk",
+			name: "a member compacted at both keys, the plain one at p/uploads/, and balanced between them: at risk",
 			build: func(t *testing.T, s *checkStore) *Manifest {
 				storeChunks(t, s, v1Rebal, aV1)
-				storeBackup(t, s, backupV1, plainV2(false), compactedAt)
-				storeBackup(t, s, legacyBackupV1, plainV2(false), compactedAt.Add(2*time.Hour))
+				storeBackup(t, s, backupV1, plainV1(false), compactedAt)
+				storeBackup(t, s, legacyBackupV1, compactedV1(), compactedAt.Add(2*time.Hour))
 				return compacted(v1Rebal, compactedAt.Add(time.Hour))
 			},
 			want: want{misbalanced: []string{"a.txt"}},
 		},
 		{
+			name: "a member compacted at both keys: the plain backup at the pre-#1012 key names R",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v1Rebal, aV2)
+				storeBackup(t, s, legacyBackupV1, plainV1(true), compactedAt.Add(-48*time.Hour))
+				storeBackup(t, s, backupV1, compactedV1(), compactedAt)
+				return compacted(v1Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{byOrder: 1, gets: []string{backupV1, legacyBackupV1}},
+		},
+		{
+			name: "compacted at both keys: the plain backup at p/uploads/ names R, and the one at the pre-#1012 key names other uploads",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				storeBackup(t, s, backupV2, plainV2(true), compactedAt.Add(-48*time.Hour))
+				storeBackup(t, s, legacyBackupV2, compacted(v2Rebal, time.Time{}), compactedAt)
+				return compacted(v2Rebal, compactedAt.Add(-72*time.Hour))
+			},
+			want: want{byOrder: 1, gets: []string{backupV2, legacyBackupV2}},
+		},
+		{
+			// #2032 review round 2, N1: R holds v2's own bytes, so a check
+			// that read the wrong backup, and cleared nothing by order, would
+			// clear it by its content instead.
 			name: "compacted at both keys: the plain backup at the pre-#1012 key names R, and the later one names other uploads",
 			build: func(t *testing.T, s *checkStore) *Manifest {
-				storeChunks(t, s, v2Rebal, aV1)
+				storeChunks(t, s, v2Rebal, aV2)
 				storeBackup(t, s, legacyBackupV2, plainV2(true), compactedAt.Add(-48*time.Hour))
 				storeBackup(t, s, backupV2, compacted(v2Rebal, time.Time{}), compactedAt)
 				return compacted(v2Rebal, compactedAt.Add(-72*time.Hour))
@@ -643,6 +797,109 @@ func TestCheckRebalancedFiles_SkipsWhatIsntAnOldBalancesMove(t *testing.T) {
 	assert.Equal(t, "0.52.0", r.CheckedBy)
 	assert.Zero(t, r.Unrecorded)
 	assert.Empty(t, s.gets)
+}
+
+// TestCheckRebalancedFiles_ACopysTimesDecideNothing pins the #2032 review
+// round 2's F2, its probe P2. A member's balance was ordered against its
+// compaction by the backup's LastModified, but a copy of the archive (aws s3
+// sync or cp, rclone, s5cmd, S3 Batch Operations, an in-place change of
+// storage class) stores each object anew, so every backup read as later than
+// every balance, and a member compacted, then balanced, read as clean. The
+// backup's content decides.
+func TestCheckRebalancedFiles_ACopysTimesDecideNothing(t *testing.T) {
+	copyAt := compactedAt.Add(30 * 24 * time.Hour)
+	for _, tc := range []struct {
+		name        string
+		backup      *Manifest
+		byOrder     int
+		misbalanced []string
+	}{
+		{name: "the member's backup doesn't name R: misbalanced", backup: plainV1(false), misbalanced: []string{"a.txt"}},
+		{name: "the member's backup names R: clean", backup: plainV1(true), byOrder: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCheckStore()
+			s.put("q/"+v1Chunk, chunkTar(t, map[string]member{"a.txt": {aV1, v1Time}, "c.txt": {cBody, v1Time}}), copyAt)
+			s.put("q/"+v2Chunk, chunkTar(t, map[string]member{"a.txt": {aV2, v2Time}}), copyAt)
+			s.put("q/"+v1Rebal, chunkTar(t, map[string]member{"a.txt": {aV1, v2Time}}), copyAt)
+			storeBackup(t, s, "q/uploads/v1/manifest.json.gz"+CompactionBackupSuffix, tc.backup, copyAt)
+			r, err := CheckRebalancedFiles(context.Background(), s, compacted(v1Rebal, compactedAt.Add(time.Hour)), "b", "q")
+			require.NoError(t, err)
+			assert.Equal(t, tc.byOrder, r.ByOrder, "by order")
+			var got []string
+			for _, f := range r.Misbalanced {
+				got = append(got, f.Path)
+			}
+			assert.Equal(t, tc.misbalanced, got)
+		})
+	}
+}
+
+// TestCheckRebalancedFiles_WhatTheOrderCosts pins the #2032 review round 2's
+// F1 and its cost. A version that names only its own chunks was cleared
+// without a request, but a balance from v0.42.0 to v0.51.1 of a compacted
+// version could leave it naming only its own chunks. So a full version's
+// backups are HEADed, and read when stored: two HEADs, with none stored. An
+// incremental version was never a compaction's output, and costs none.
+func TestCheckRebalancedFiles_WhatTheOrderCosts(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		previous    string
+		backup      bool
+		byOrder     int
+		heads, gets []string
+		unresolved  []string
+	}{
+		{name: "an incremental version: no request", previous: "v1", byOrder: 1, heads: []string{}, gets: []string{}},
+		{name: "a full version, never compacted: a HEAD of each backup key", byOrder: 1,
+			heads: []string{backupV2, legacyBackupV2}, gets: []string{}},
+		{name: "a full version, compacted, then balanced: its backup is read, and says at risk", backup: true,
+			heads:      []string{backupV2, legacyBackupV2, "p/" + v2Rebal},
+			gets:       []string{backupV2, "p/" + v2Rebal, "p/" + v2Chunk, "p//" + v2Chunk}, // its original, gone, at each key
+			unresolved: []string{"a.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCheckStore()
+			s.put("p/"+v2Rebal, chunkTar(t, map[string]member{"a.txt": {aV2, v2Time}}), compactedAt.Add(time.Hour))
+			if tc.backup {
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+			}
+			m := plainV2(true)
+			m.PreviousManifestID = tc.previous
+			r, err := CheckRebalancedFiles(context.Background(), s, m, "b", "p")
+			require.NoError(t, err)
+			assert.Equal(t, tc.byOrder, r.ByOrder, "by order")
+			var got []string
+			for _, f := range r.Unresolved {
+				got = append(got, f.Path)
+			}
+			assert.Equal(t, tc.unresolved, got)
+			assert.ElementsMatch(t, tc.heads, s.heads, "what is HEADed")
+			assert.ElementsMatch(t, tc.gets, s.gets, "what is read")
+		})
+	}
+}
+
+// TestCheckRebalancedFiles_AFailedGetOfAStoredBackupIsAnError pins the #2032
+// review round 2's L1: a backup a HEAD finds, at either key, whose GET fails
+// but as a missing object's does, fails the check, a version's own and a
+// member's alike.
+func TestCheckRebalancedFiles_AFailedGetOfAStoredBackupIsAnError(t *testing.T) {
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	for _, tc := range []struct {
+		backup, rebalance string
+	}{{backupV2, v2Rebal}, {legacyBackupV2, v2Rebal}, {backupV1, v1Rebal}, {legacyBackupV1, v1Rebal}} {
+		t.Run(tc.backup, func(t *testing.T) {
+			s := newCheckStore()
+			storeChunks(t, s, tc.rebalance, aV2)
+			storeBackup(t, s, tc.backup, plainV2(false), compactedAt)
+			s.failGet[tc.backup] = denied
+			_, err := CheckRebalancedFiles(context.Background(), s, compacted(tc.rebalance, compactedAt.Add(time.Hour)), "b", "p")
+			require.Error(t, err)
+			assert.ErrorIs(t, err, denied)
+			assert.Contains(t, err.Error(), tc.backup)
+		})
+	}
 }
 
 // TestCheckRebalancedFiles_AReadThatFailsIsAnError: a HEAD or GET that fails

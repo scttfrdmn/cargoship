@@ -158,18 +158,23 @@ in this order:
 
 1. **When it was balanced, against the compaction.** A version balanced while
    it named only its own chunks can't hold another version's bytes, and is
-   clean without reading them. That is so of a version prune never compacted,
-   of a `sync --force` full version, and of one balanced and then compacted:
-   the `.pre-compact.bak` backup prune leaves beside a version it compacts
-   names the balance's chunk. A file a balance moved after the compaction is
-   at risk. So is one under a version prune merged into this one, balanced
-   after that version's own compaction, by its chunk's `uploaded_at` against
-   the backup's `LastModified`. A version a release before v0.44.0 stored at
-   `<prefix>//uploads/` can also have a backup there: a prune before v0.52.0
-   left one there, and a later prune stores one at `<prefix>/uploads/`. With
-   two, the stricter reading decides. A merged version's balance is clean only
-   if it came before the earlier backup. A version's own balance is clean only
-   if a backup of the plain manifest names its chunk.
+   clean without reading them. The `.pre-compact.bak` backup prune leaves
+   beside a version it compacts is that version's manifest from before the
+   compaction. When it names the balance's chunk, the balance came first, and
+   the file is clean. When it doesn't, the balance came after the compaction,
+   and the file is at risk. A file in a chunk of a version prune merged into
+   this one is judged the same way, by that version's backup. The backup's
+   content decides, not when it was stored, so a copy of the archive (`aws s3
+   sync` or `cp`, rclone, s5cmd, S3 Batch Operations, a change of storage
+   class) changes nothing. An incremental version was never compacted, and is
+   clean. So is a full version with no backup, such as one a `sync --force`
+   stored. A full version with a backup is judged by it, though its manifest
+   names only its own chunks: a balance from v0.42.0 to v0.51.1 of a compacted
+   version could drop the other versions' chunks it read files from. A version
+   a release before v0.44.0 stored at `<prefix>//uploads/` (at a bucket root,
+   `/uploads/`) can also have a backup there: a prune before v0.52.0 left one
+   there, and a later prune stores one at `<prefix>/uploads/`. With two, a
+   balance is clean only if a backup of the plain manifest names its chunk.
 2. **The chunk's mark.** A balance of v0.52.0 or later stores the user
    metadata `cargoship-rebalance: by-key` on each chunk it builds of files that
    each record their origin. A chunk with it is clean, though an older prune
@@ -198,30 +203,40 @@ full version with their own bytes. If the bucket has S3 Versioning, the
 manifest's noncurrent version from before the balance names the original
 chunks, as a last resort.
 
-A file whose order can't be told, because the compaction's backup is gone or
-the balance and the compaction were within 15 minutes of each other, and that
-nothing vouches for, is a warning, `⚠️  order unknown: N moved files`, with exit
-`0`. The remedy is the same.
+A file whose order can't be told, and that nothing vouches for, is a warning,
+`⚠️  order unknown: N moved files`, with exit `0`. Its order can't be told
+when the backup of a version that names other versions' chunks is gone, or
+when a backup is stored but can't be read: it is gone by the time it is read,
+or isn't a manifest. Such a backup clears nothing, though another backup can
+still show the file at risk. The remedy is the same.
 
-One case reads as clean: a version prune compacted, balanced by such a release,
-then merged into a later version by another prune, with no per-file checksums
-and that version's backup gone. Where a checksum exists, `--deep` still finds
-wrong bytes. A manifest marked checked (`rebalance_check`) isn't checked again.
+Two cases read as clean, with no per-file checksums and the backup gone:
+
+- a version prune compacted, balanced by such a release, then merged into a
+  later version by another prune;
+- a version prune compacted that a balance from v0.42.0 to v0.51.1 left naming
+  only its own chunks.
+
+Where a checksum exists, `--deep` still finds wrong bytes. A manifest marked
+checked (`rebalance_check`) isn't checked again.
 
 The check adds requests to `--deep` only for the files such a balance moved,
 and reads data only for those the order and the mark don't clear:
 
-- None for a version whose manifest names only its own chunks.
-- For a version that names another upload's chunks, as a compacted one does,
-  two HEADs of the `.pre-compact.bak` beside each upload a moved file's chunk
-  is under, one at each key it may have, and a GET of each of the version's
-  own that is stored.
+- None for an incremental version whose manifest names only its own chunks.
+- Otherwise, two HEADs of the `.pre-compact.bak` beside each upload a moved
+  file's chunk is under, one at `<prefix>/uploads/<id>/` and one at
+  `<prefix>//uploads/<id>/` (at a bucket root, `uploads/<id>/` and
+  `/uploads/<id>/`), and a GET of each one stored. So a full version that names
+  only its own chunks costs two HEADs.
 - For each moved file the order doesn't clear, a HEAD of its chunk, for the
   mark.
 - For each one the mark doesn't clear either, a GET of its chunk, and with no
   per-file checksum, of each chunk that lists its path. Each chunk is read
-  once, where restore reads it: an archive a release before v0.44.0 stored
-  at `<prefix>//uploads/` is read there.
+  once, where restore reads it. A chunk at the `<prefix>//uploads/` key a
+  release before v0.44.0 stored an archive at is asked for at
+  `<prefix>/uploads/` first, so its HEAD and its GET each cost one more
+  request, answered 404.
 
 ### A plaintext manifest beside KMS-encrypted data
 
