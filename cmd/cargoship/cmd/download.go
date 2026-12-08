@@ -168,6 +168,7 @@ Examples:
 				SetFlatten(flatten).
 				SetExisting(existing.policy()).
 				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetKeepCopies(existing.keepCopies).         // #1972
 				SetConcurrency(workers)                     // #1173: --workers was accepted and never read
 
 			// Step 2: Determine which files to download based on filters
@@ -276,6 +277,7 @@ Examples:
 				return fmt.Errorf("failed to download files: %w", err)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
+			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
 				return err
 			}

@@ -65,6 +65,16 @@ type RestoreStats struct {
 	// as path", path where the file is written under the destination
 	// (SlashedTargets).
 	Slashed []string
+	// CopiesLeftOut is the number of copies a restore didn't write of files
+	// that one version records under two or more spellings of a Windows
+	// source root, as a v0.51.1 dataset prune compacted a chain whose root
+	// changed case, because it wrote another copy of each at its place: a
+	// newer version's, one of the same bytes, or the one --keep-copy names
+	// (#1972).
+	CopiesLeftOut int64
+	// Copies names them, at most maxRecordedErrors, each as "path: left out
+	// for the copy written, and why".
+	Copies []string
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -208,6 +218,11 @@ type SelectiveExtractor struct {
 	// destination can't tell them apart (#1043). Off, such a restore is
 	// refused (#1433). Set with SetNewestNameWins(true).
 	newestNameWins bool
+
+	// keepCopies are the recorded paths of the copies to write of files one
+	// version records under two spellings of its source root (#1972). Set
+	// with SetKeepCopies.
+	keepCopies []string
 
 	// bucket overrides the bucket objects are fetched from. Empty means use
 	// manifest.Bucket, which is the historical behavior.
@@ -1003,13 +1018,26 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
-	superseded, err := se.checkOutputCollisions(root, destDir, entries)
+	// #1972: of one file under two spellings of the root, one copy is written.
+	superseded, copies, err := se.checkOutputCollisions(root, destDir, entries)
 	if err != nil {
 		return nil, err
 	}
 	if len(superseded) > 0 && !se.newestNameWins {
 		return nil, supersededError(superseded)
 	}
+	var leftOut map[string]bool
+	for _, c := range copies {
+		if leftOut == nil {
+			leftOut = make(map[string]bool, len(copies))
+		}
+		leftOut[c.path] = true
+		stats.CopiesLeftOut++
+		if len(stats.Copies) < maxRecordedErrors {
+			stats.Copies = append(stats.Copies, c.note)
+		}
+	}
+	// A copy left out is at the place of the one written, which is checked.
 	active := entries
 	if len(superseded) > 0 {
 		active = make([]*FileEntry, len(entries))
@@ -1033,6 +1061,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 				stats.SupersededPaths = append(stats.SupersededPaths, fmt.Sprintf("%s (by %s)", entry.Path, superseded[entry.Path]))
 			}
 			continue
+		}
+		if entry != nil && leftOut[entry.Path] {
+			continue // #1972: counted in CopiesLeftOut
 		}
 		if skip[i] {
 			stats.Skipped++
@@ -1217,16 +1248,29 @@ func supersededError(superseded map[string]string) error {
 // resolves one path, and the older is returned as superseded, mapped to the
 // name that replaced it. Two such names from one version are two files on the
 // source and still a collision.
-func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string, err error) {
+//
+// #1972: but two paths at one place under two spellings of a Windows root
+// (copiesOf), `//SRV/share/x.txt` and `//srv/share/x.txt`, are one file, as
+// a v0.51.1 dataset prune compacted a chain whose root changed case into a
+// version that holds it twice. They restore to one path on every
+// destination, and were refused as two files, with a hint that didn't help.
+// decideCopies writes one copy, or refuses with ErrTwoCopies, and copies are
+// the ones the restore leaves out.
+func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
+	copies []leftOutCopy, err error) {
 	fold := caseInsensitive(root)
 	foldNorm := normalizationInsensitive(root)
 	type claim struct {
 		path, out string
 		depth     int
+		e         *FileEntry
 	}
 	owner := make(map[string]claim, len(entries))
+	var places []*copyPlace
+	var placeAt map[string]*copyPlace // #1972: by output key
 	var collisions []string
 	n := 0
+	var byCase, byNorm bool // whether the destination's folding made a pair one path
 	for _, e := range entries {
 		if e == nil {
 			continue
@@ -1239,9 +1283,24 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		prev, seen := owner[key]
 		switch {
 		case !seen:
-			owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
+			owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth, e: e}
 		case prev.path == e.Path:
 			// Parts of one split file, or one file named twice.
+		case se.copiesOf(prev.path, e.Path):
+			// #1972: one file under two spellings of the root.
+			pl := placeAt[key]
+			if pl == nil {
+				if placeAt == nil {
+					placeAt = make(map[string]*copyPlace)
+				}
+				rel, _ := filepath.Rel(destDir, out)
+				pl = &copyPlace{rel: rel, entries: []*FileEntry{prev.e}}
+				placeAt[key] = pl
+				places = append(places, pl)
+			}
+			if !containsPath(pl.entries, e.Path) {
+				pl.entries = append(pl.entries, e)
+			}
 		case prev.out != out && prev.depth != e.chainDepth:
 			// A rename across versions: the newer name wins.
 			if superseded == nil {
@@ -1249,7 +1308,7 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 			}
 			if e.chainDepth < prev.depth {
 				superseded[prev.path] = e.Path
-				owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
+				owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth, e: e}
 			} else {
 				superseded[e.Path] = prev.path
 			}
@@ -1259,6 +1318,10 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 				rel, _ := filepath.Rel(destDir, out)
 				collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", prev.path, e.Path, rel))
 			}
+			// #1993 review round 2: the destination is named only for a pair
+			// it makes one path, not one that a root's case or --flatten does.
+			byCase = byCase || fold && outputKey(prev.out, false, foldNorm) != outputKey(out, false, foldNorm)
+			byNorm = byNorm || foldNorm && outputKey(prev.out, fold, false) != outputKey(out, fold, false)
 		}
 	}
 	// A name superseded by one that was itself superseded points at the winner.
@@ -1268,18 +1331,26 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		}
 		superseded[old] = by
 	}
-	if n == 0 {
-		return superseded, nil
+	copies, copiesErr := se.decideCopies(places)
+	if n == 0 && copiesErr == nil {
+		return superseded, copies, nil
 	}
-	hint := "restore them to separate directories or without --flatten"
-	if fold {
-		hint += "; the destination filesystem ignores case"
+	var collided error
+	if n > 0 {
+		hint := "restore them to separate directories"
+		if se.flatten {
+			hint += " or without --flatten"
+		}
+		if byCase {
+			hint += "; the destination filesystem ignores case"
+		}
+		if byNorm {
+			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+		}
+		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
+			n, hint, strings.Join(collisions, "; "))
 	}
-	if foldNorm {
-		hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
-	}
-	return nil, fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
-		n, hint, strings.Join(collisions, "; "))
+	return nil, nil, errors.Join(copiesErr, collided)
 }
 
 // outputKey is the form in which checkOutputCollisions compares output paths:

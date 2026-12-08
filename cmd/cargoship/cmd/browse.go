@@ -177,7 +177,8 @@ Examples:
 			se := manifest.NewSelectiveExtractor(m, storage, maxCacheBytes).SetBucket(bucket).
 				SetPrefix(prefix).
 				SetExisting(existing.policy()).
-				SetNewestNameWins(existing.newestNameWins) // #1433
+				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetKeepCopies(existing.keepCopies)          // #1972
 
 			// Glacier pre-flight check on the chunks needed for selected files.
 			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)
@@ -220,6 +221,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("restore failed: %w", err)
 			}
+			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "restore", stats.Restored, destDir); err != nil {
 				return err
 			}

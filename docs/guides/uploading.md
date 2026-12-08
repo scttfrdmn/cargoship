@@ -217,8 +217,10 @@ hold one file under both spellings, as a v0.51.1 `dataset prune` of such a
 chain writes one. If both copies hold the same bytes, a restore writes one of
 them. If they don't, nothing records which copy is newer, so a restore refuses
 rather than guess, naming both, and the next `sync` or `upload --incremental`
-of the source stores the file again. Where the source is gone, restore each
-copy by the path it records (`restore --file`) into a destination of its own.
+of the source stores the file again. Where the source is gone, choose the copy
+to restore with `--keep-copy` and its recorded path
+([#1972](https://github.com/scttfrdmn/cargoship/issues/1972)), or restore each
+copy by that path (`restore --file`) into a destination of its own.
 The names under the root keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
 Linux root is compared with its case, even on a case-insensitive volume such as
 macOS's default, so spell it as the version records it. When the two spellings

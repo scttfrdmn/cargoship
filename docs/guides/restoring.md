@@ -135,6 +135,26 @@ Linux filesystem) to keep both, or pass `--newest-name-wins` to restore the newe
 version's file and leave the older one out. The summary then lists every name
 that was left out.
 
+A version can hold one file twice, under two spellings of a Windows source root
+(`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
+chain whose root changed case
+([#1972](https://github.com/scttfrdmn/cargoship/issues/1972)). Both copies
+restore to `x.txt`. If they hold the same bytes, the restore writes one and
+says on stderr which it left out. A newer version's copy wins over an older
+one's. If one version's copies differ, nothing it records says which is newer,
+so the restore is refused before anything is written, naming each copy with its
+size and modification time. Pass `--keep-copy` with the recorded path of the
+copy to restore, once for each file:
+
+```bash
+cargoship restore s3://my-bucket/archives/uploads/<id> ./restored --all \
+  --keep-copy 'c:\data\x.txt'
+```
+
+A `--keep-copy` that names no such copy is refused too. A restore that waits on
+Glacier saves it with its job, and `restore jobs download --keep-copy` replaces
+it. `download` and `browse` take the flag as well.
+
 ## Integrity: verified as it restores
 
 Restore verifies content **as it writes**. Each file's SHA-256 is recomputed

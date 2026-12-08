@@ -218,7 +218,8 @@ Examples:
 				SetVerify(!noVerify).
 				SetFlatten(flatten).
 				SetExisting(existing.policy()).
-				SetNewestNameWins(existing.newestNameWins) // #1433
+				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetKeepCopies(existing.keepCopies)          // #1972
 
 			// Resolve target paths/keys.
 			var targetPaths []string
@@ -361,6 +362,7 @@ Examples:
 							job.Prefix, job.UploadID = prefix, uploadID
 							job.Flatten, job.NoVerify = flatten, noVerify
 							job.NewestNameWins = existing.newestNameWins // #1433
+							job.KeepCopies = existing.keepCopies         // #1972
 							job.AllowRelocated = allowRelocated          // #1619
 							job.AllowMixedRoots = allowMixed             // #1713 review
 							jobErr = jobStore.Save(job)
@@ -417,6 +419,7 @@ Examples:
 				_, _ = fmt.Fprintf(progress, "⚠️  %s\n", n)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Restored", stats.Slashed)
+			printCopies(cmd.ErrOrStderr(), stats)
 			if serr := storage.Err(); serr != nil {
 				written := ""
 				if stats.Restored > 0 {
@@ -443,8 +446,8 @@ Examples:
 					errs = []string{}
 				}
 				errJSON, _ := json.Marshal(errs)
-				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
-					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
+				fmt.Printf(`{"restored":%d,"failed":%d,"skipped":%d,"superseded":%d,"copies_left_out":%d,"bytes":%d,"chunks_downloaded":%d,"retrieval_cost_usd":%.4f,"egress_cost_usd":%.4f,"errors":%s}`+"\n",
+					stats.Restored, stats.Failed, stats.Skipped, stats.Superseded, stats.CopiesLeftOut, stats.Bytes, stats.ChunksDownloaded, report.EstimatedCostUSD, egressCostUSD(egress), errJSON)
 				return restoreOutcomeError(stats)
 			}
 
@@ -539,6 +542,23 @@ func parseVersionFlags(datasetID string, version int, asOfStr string) (time.Time
 func printSlashed(w io.Writer, did string, slashed []string) {
 	for _, s := range slashed {
 		_, _ = fmt.Fprintf(w, "⚠️  %s %s: no file is named so as written, so its \\ was read as a separator\n", did, s)
+	}
+}
+
+// printCopies says, on w, which copies a restore left out of files that one
+// version records under two spellings of its source root, and which copy of
+// each it wrote instead (#1972). stats.Copies names a capped number of them.
+func printCopies(w io.Writer, stats *manifest.RestoreStats) {
+	if stats.CopiesLeftOut == 0 {
+		return
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  Left out %d copy(ies) of files a version records under two spellings of its source root, "+
+		"writing one copy of each:\n", stats.CopiesLeftOut)
+	for _, c := range stats.Copies {
+		_, _ = fmt.Fprintf(w, "     %s\n", c)
+	}
+	if more := stats.CopiesLeftOut - int64(len(stats.Copies)); more > 0 {
+		_, _ = fmt.Fprintf(w, "     and %d more\n", more)
 	}
 }
 
