@@ -185,8 +185,10 @@ const (
 	// ReconcileMoved is an entry none of whose upload is stored where it is
 	// recorded, while another location listed holds the upload that none of
 	// its open entries is recorded under: it may have been moved there, so
-	// it isn't closed as gone, and the data there isn't adopted (#1969
-	// review).
+	// it isn't closed as gone (#1969 review). The data there isn't adopted
+	// beside it when it is at one such location, and the entries count at
+	// least what is stored there, class by class; otherwise it is reported
+	// untracked, and adoptable (round 3).
 	ReconcileMoved ReconcileCode = "moved"
 	// ReconcileMixedProjects is an upload whose open entries are in more than
 	// one project, with data listed, which can't be divided among them. One
@@ -202,7 +204,10 @@ const (
 	// ReconcileBadLocation is an entry whose location isn't an s3://
 	// location.
 	ReconcileBadLocation ReconcileCode = "bad_location"
-	// ReconcileUntracked is data no open entry stands for, not adopted.
+	// ReconcileUntracked is data no open entry stands for, not adopted:
+	// without Adopt, or with it when an open entry of its upload in another
+	// project, or under a location the run doesn't list, may stand for it
+	// (#1969 review, round 3).
 	ReconcileUntracked ReconcileCode = "untracked"
 	// ReconcileNoFinalManifest is untracked data with no final manifest (an
 	// upload still running, or interrupted), which Adopt doesn't open.
@@ -500,6 +505,18 @@ type reconcilePlan struct {
 	// sited is, for each upload, the locations an open entry of it is
 	// recorded under, listed or not.
 	sited map[string][]string
+	// byKey is each listing's index, by its canonical location.
+	byKey map[string]int
+	// loose is, for each upload, its open entries with no location that no
+	// group holds: ambiguous or not found, so any copy listed may be theirs.
+	loose map[string][]int
+	// opened is, for each upload, its open entries, each as project and
+	// canonical location ("" for none).
+	opened map[string][][2]string
+	// moved is the data under each listing, by upload, that open entries
+	// recorded where none of the upload is stored may stand for, but count
+	// less than: each named, as an untracked report gives it.
+	moved map[[2]string][]string
 	// tracked is the uploads under each listing an open entry stands for,
 	// or that are left for a later run.
 	tracked map[[2]string]bool
@@ -530,6 +547,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		gone:         map[string]bool{},
 		holders:      map[string][]string{},
 		sited:        map[string][]string{},
+		loose:        map[string][]int{},
+		opened:       map[string][][2]string{},
+		moved:        map[[2]string][]string{},
 		tracked:      map[[2]string]bool{},
 		named:        map[string]bool{},
 		closedRecent: map[string]bool{},
@@ -543,10 +563,16 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		p.keys = append(p.keys, key)
 		byKey[key] = i
 		p.rep.Listed = append(p.rep.Listed, ReconcileListed{Location: key, Uploads: len(ls.Uploads), BucketMissing: ls.BucketMissing})
-		for id := range ls.Uploads {
-			p.holders[id] = append(p.holders[id], key)
+		// A listing holds an upload that stores data there: a manifest,
+		// partial manifest or backup alone isn't the upload stored (#1969
+		// review, round 3).
+		for id, u := range ls.Uploads {
+			if len(u.Data) > 0 {
+				p.holders[id] = append(p.holders[id], key)
+			}
 		}
 	}
+	p.byKey = byKey
 	for _, h := range p.holders {
 		slices.Sort(h)
 	}
@@ -580,6 +606,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 			p.closedRecent[e.UploadID] = true
 		}
 		if e.Location == "" {
+			if isOpen {
+				p.opened[e.UploadID] = append(p.opened[e.UploadID], [2]string{e.Project, ""})
+			}
 			unlocated = append(unlocated, i)
 			continue
 		}
@@ -589,6 +618,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 				p.skip(e, "", ReconcileBadLocation, err.Error())
 			}
 			continue
+		}
+		if isOpen {
+			p.opened[e.UploadID] = append(p.opened[e.UploadID], [2]string{e.Project, key})
 		}
 		if isOpen && !slices.Contains(sited[e.UploadID], key) {
 			sited[e.UploadID] = append(sited[e.UploadID], key)
@@ -626,6 +658,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		if len(found) == 1 {
 			li, listed = byKey[found[0]]
 			confirmed = listed && (p.given[li] || slices.Contains(p.holders[e.UploadID], found[0]))
+		}
+		if isOpen && !confirmed {
+			p.loose[e.UploadID] = append(p.loose[e.UploadID], i)
 		}
 		switch {
 		case confirmed:
@@ -706,6 +741,8 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		return nil
 	}
 	p.tracked[[2]string{key, g.upload}] = true
+	bucket, _, _ := ParseLocation(key)
+	elsewhere, covered := p.movedElsewhere(g, open)
 	if p.req.Project != "" && !projects[p.req.Project] {
 		return nil
 	}
@@ -726,15 +763,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	// than one project, which would otherwise accrue for ever (#1913
 	// review). Not while a location this run lists holds it that none of its
 	// open entries is recorded under: it may have been moved there, and these
-	// entries stand for it (#1969 review).
-	bucket, _, _ := ParseLocation(key)
-	var elsewhere []string
-	for _, k := range p.holders[g.upload] {
-		if k != key && !slices.Contains(p.sited[g.upload], k) {
-			elsewhere = append(elsewhere, k)
-		}
-	}
-	absent := ls.BucketMissing || !listed
+	// entries stand for it (#1969 review, movedElsewhere).
 	switch {
 	case ls.BucketMissing && !p.gone[bucket]:
 		for _, i := range scoped {
@@ -743,17 +772,20 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 				"S3 says bucket %q doesn't exist, which a wrong endpoint also answers; it stays open, unless --bucket-gone %q confirms the bucket is gone", bucket, bucket))
 		}
 		return nil
-	case absent && len(elsewhere) > 0:
+	case len(elsewhere) > 0:
 		where := fmt.Sprintf("its upload is stored under %s, not under %q, where it is recorded", strings.Join(quoted(elsewhere), ", "), key)
 		if ls.BucketMissing {
 			where += fmt.Sprintf(", whose bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
 		}
 		for _, i := range scoped {
-			p.skip(&p.out.Entries[i], key, ReconcileMoved, where+": it may have been moved there, so it stays open, counted at its recorded rate, "+
-				"and nothing needs to be done for its cost; the data there isn't adopted beside it, and it is closed once no location listed holds its upload")
-		}
-		for _, k := range elsewhere {
-			p.tracked[[2]string{k, g.upload}] = true
+			e := &p.out.Entries[i]
+			why := "it counts at least what is stored there, class by class, so the data there isn't adopted beside it, " +
+				"and it is closed once no location listed holds its upload"
+			if !covered {
+				why = fmt.Sprintf("the data there is more than it counts (another class, more bytes or objects, or another copy), "+
+					"so it is reported untracked: --adopt --project %s opens entries for it beside this one, which the next run closes as gone", e.Project)
+			}
+			p.skip(e, key, ReconcileMoved, where+": it may have been moved there, so it stays open, counted at its recorded rate; "+why)
 		}
 		return nil
 	case ls.BucketMissing:
@@ -787,8 +819,13 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			}
 			return nil
 		}
+		why := fmt.Sprintf("none of its upload's objects is stored under %q", key)
+		if p.req.Project != "" {
+			why += fmt.Sprintf("; a run with --project lists only project %q's locations, and those --location names, so another project's "+
+				"location the upload may have been moved to isn't checked: a run without --project, or --location naming it, checks there", p.req.Project)
+		}
 		for _, i := range scoped {
-			p.closeWhole(i, ReconcileGone, fmt.Sprintf("none of its upload's objects is stored under %q", key))
+			p.closeWhole(i, ReconcileGone, why)
 		}
 		return nil
 	}
@@ -973,6 +1010,91 @@ func (p *reconcilePlan) change(e *AccrualEntry, code ReconcileCode, ch *Reconcil
 	p.rep.Changes = append(p.rep.Changes, c)
 }
 
+// movedElsewhere is the locations this run lists that hold g's upload,
+// where none of it is stored under g's location, and none of its open
+// entries is recorded: it may have been moved there, and g's open entries
+// (open) stand for it (#1969 review). They do when it is one location, and
+// they and the upload's loose entries count at least what it stores there,
+// class by class, in bytes and objects, so the ledger counts it no lower:
+// then the data there is tracked, and not adopted beside them. Otherwise it
+// is reported untracked, and adoptable, naming them (moved), which errs
+// high (round 3). It is decided before a run with a project leaves g, so
+// such a run doesn't adopt data another project's entries stand for. Not in
+// a bucket S3 says is missing unconfirmed (BucketsGone): the data may be
+// there still, and the copy elsewhere a second one, so it is adoptable.
+func (p *reconcilePlan) movedElsewhere(g *reconcileGroup, open []int) (elsewhere []string, covered bool) {
+	ls := p.req.Listings[g.listing]
+	key := p.keys[g.listing]
+	bucket, _, _ := ParseLocation(key)
+	if _, listed := ls.Uploads[g.upload]; ls.BucketMissing && !p.gone[bucket] || !ls.BucketMissing && listed {
+		return nil, false
+	}
+	for _, k := range p.holders[g.upload] {
+		if k != key && !slices.Contains(p.sited[g.upload], k) {
+			elsewhere = append(elsewhere, k)
+		}
+	}
+	if len(elsewhere) == 1 {
+		at := p.req.Listings[p.byKey[elsewhere[0]]].Uploads[g.upload].Data
+		if p.counts(slices.Concat(open, p.loose[g.upload]), at) {
+			p.tracked[[2]string{elsewhere[0], g.upload}] = true
+			return elsewhere, true
+		}
+	}
+	for _, k := range elsewhere {
+		for _, i := range open {
+			e := &p.out.Entries[i]
+			p.moved[[2]string{k, g.upload}] = append(p.moved[[2]string{k, g.upload}], fmt.Sprintf("entry %q (project %q, under %q)", e.ID, e.Project, key))
+		}
+	}
+	return elsewhere, false
+}
+
+// counts reports whether the open entries idx count at least what data
+// stores, class by class, in bytes and in objects, so that taking it for
+// theirs counts it no lower (#1969 review, round 3).
+func (p *reconcilePlan) counts(idx []int, data map[string]ListedClass) bool {
+	counted := map[string]ListedClass{}
+	for _, i := range idx {
+		e := &p.out.Entries[i]
+		if bytes, objects, ok := e.openSize(); ok {
+			c := counted[e.listedClass()]
+			counted[e.listedClass()] = ListedClass{Bytes: c.Bytes + bytes, Objects: c.Objects + objects}
+		}
+	}
+	for class, m := range data {
+		if c := counted[class]; c.Bytes < m.Bytes || c.Objects < m.Objects {
+			return false
+		}
+	}
+	return true
+}
+
+// othersOf is why a run with a project doesn't adopt upload's data, or "":
+// an open entry of it in another project, or under a location the run
+// doesn't list, may stand for it, and adopting it would count it in this
+// project, and close that entry as gone on a run that lists every
+// location, so the upload's spend moved to this project (#1969 review,
+// round 3).
+func (p *reconcilePlan) othersOf(upload string) string {
+	for _, o := range p.opened[upload] {
+		_, listed := p.byKey[o[1]]
+		switch {
+		case o[0] != p.req.Project:
+			where := "with no location"
+			if o[1] != "" {
+				where = fmt.Sprintf("under %q", o[1])
+			}
+			return fmt.Sprintf("its upload has an open entry in project %q, %s, which may stand for it, so a run with --project %q doesn't adopt it: "+
+				"--adopt --project %s adopts it there", o[0], where, p.req.Project, o[0])
+		case o[1] != "" && !listed:
+			return fmt.Sprintf("its upload has an open entry under %q, which this run doesn't list, and which may stand for it, so it isn't adopted: "+
+				"a run that lists it (--location %s) checks there", o[1], o[1])
+		}
+	}
+	return ""
+}
+
 // untracked reports, or with Adopt opens entries for, the data under each
 // location listed that no open entry stands for.
 func (p *reconcilePlan) untracked() error {
@@ -983,7 +1105,8 @@ func (p *reconcilePlan) untracked() error {
 		key := p.keys[li]
 		for _, upload := range slices.Sorted(maps.Keys(ls.Uploads)) {
 			u := ls.Uploads[upload]
-			if len(u.Data) == 0 || p.tracked[[2]string{key, upload}] || p.named[upload] {
+			moved := p.moved[[2]string{key, upload}]
+			if len(u.Data) == 0 || p.tracked[[2]string{key, upload}] || p.named[upload] && len(moved) == 0 {
 				continue
 			}
 			var bytes, objects int64
@@ -991,11 +1114,17 @@ func (p *reconcilePlan) untracked() error {
 				bytes, objects = bytes+m.Bytes, objects+m.Objects
 			}
 			x := ReconcileUntrackedData{Location: key, UploadID: upload, Data: u.Data, Bytes: bytes, Objects: objects}
+			beside := ""
+			if len(moved) > 0 {
+				beside = "; " + strings.Join(moved, ", ") + ", where none of its upload is stored, stays open (moved): it may stand for part of this, but counts less"
+			}
 			switch {
 			case p.closedRecent[upload]:
 				x.Code, x.Reason = ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
 			case !p.req.Adopt:
-				x.Code, x.Reason = ReconcileUntracked, "no open entry stands for it; --adopt with a project opens it there"
+				x.Code, x.Reason = ReconcileUntracked, "no open entry stands for it; --adopt with a project opens it there"+beside
+			case p.othersOf(upload) != "":
+				x.Code, x.Reason = ReconcileUntracked, p.othersOf(upload)+beside
 			case !u.Manifest:
 				x.Code, x.Reason = ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
 			case !u.Newest.Before(p.cutoff):
@@ -1003,7 +1132,7 @@ func (p *reconcilePlan) untracked() error {
 			default:
 				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
 					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted,
-						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project), nil); err != nil {
+						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project)+beside, nil); err != nil {
 						return err
 					}
 				}

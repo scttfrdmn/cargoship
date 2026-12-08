@@ -877,11 +877,21 @@ with its code and the reason:
 - `moved`: none of the upload is stored where the entry is recorded, or its
   bucket is gone, but another location this run lists holds the upload, and
   none of the upload's open entries is recorded there. It may have been moved
-  there outside CargoShip, so its entries stay open, and the data there isn't
-  adopted beside them, which would count it twice. They are counted at their
-  recorded rates, so nothing needs to be done for cost: only their recorded
-  location is stale. They are reported, naming where the upload is, on each
-  run that lists it there, and closed once no location listed holds it.
+  there outside CargoShip, so its entries stay open, counted at their
+  recorded rates. They are reported, naming where the upload is, on each run
+  that lists it there, and closed once no location listed holds it. Whether
+  the data there is adopted beside them depends on what they count:
+  - If the upload is at one such location, and its open entries, with any of
+    its entries that have no location, count at least what is stored there,
+    class by class, in bytes and in objects, the data there isn't adopted
+    beside them, which would count it twice.
+  - Otherwise they may count less than is stored: it is in another class
+    there, or is larger, or is stored at more than one location. Then the
+    data there is reported untracked, naming the entry that stays open, and
+    `--adopt` opens entries for it beside them. That counts it twice until
+    the next run, which closes the stale entries as `gone`: it errs high,
+    never low.
+
   Moving them to where the upload is listed is
   [#1979](https://github.com/scttfrdmn/cargoship/issues/1979).
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
@@ -939,6 +949,14 @@ project, was closed within it:
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
 ```
 
+A run with a project doesn't adopt data whose upload has an open entry in
+another project, or under a location the run doesn't list: that entry may
+stand for it. The data is reported untracked, and the reason names the entry,
+and the run that adopts it or checks there. Nor is a copy under another
+location marked `moved` while its entries' bucket is `bucket_not_found`: it
+is reported untracked and adoptable, which errs high until `--bucket-gone`
+closes the entries in the missing bucket.
+
 **Where it errs, and which way:**
 
 - **A versioned bucket errs low.** A delete there leaves a delete marker, and
@@ -970,8 +988,15 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   ([above](#deleting-data-closes-its-entries)) matches an entry with no
   location by its upload ID alone. Say you copied an upload elsewhere outside
   CargoShip, with `aws s3 sync`, and then deleted the copy. The deletion
-  closes the entry, which stood for the original, still stored. Once `--min-age` has passed, `budget reconcile
-  <project> --location <original> --adopt --apply` opens it again.
+  closes the entry, which stood for the original, still stored. Once
+  `--min-age` has passed, `budget reconcile <project> --location <original>
+  --adopt --apply` opens it again.
+- **A run with a project can err low on data moved to another project's
+  location.** It lists only that project's locations and those `--location`
+  names. An upload moved outside CargoShip to a location that only another
+  project's entries are recorded under isn't seen there, so its entry is
+  closed as `gone`. The reason says so: a run without a project, or
+  `--location` naming that location, checks there.
 - It doesn't see incomplete multipart uploads.
 
 It doesn't re-price an entry whose data didn't change

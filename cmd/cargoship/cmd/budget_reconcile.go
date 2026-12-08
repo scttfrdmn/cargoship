@@ -116,20 +116,28 @@ It leaves an entry as it is, and says why, when it can't tell:
                  bucket is gone, but another location listed holds it, which
                  none of its open entries is recorded under: it may have been
                  moved there, so its entries stay open, counted at their
-                 recorded rates (nothing needs to be done for cost), and the
-                 data there isn't adopted beside them. They close once no
-                 location listed holds it.
+                 recorded rates, and close once no location listed holds it.
+                 If it is at one such location, and they count at least what
+                 is stored there, class by class, in bytes and objects, the
+                 data there isn't adopted beside them. Otherwise it is
+                 reported untracked, and --adopt opens entries for it beside
+                 them, which errs high until the next run closes these.
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
-(untracked, no_final_manifest, recent).
+(untracked, no_final_manifest, recent). A run with a project doesn't adopt
+data whose upload has an open entry in another project, or under a location
+it doesn't list: that entry may stand for it.
 
 It lists the locations of the open entries, and each --location: under each
 it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
 #1012 put some), paginated, which needs only s3:ListBucket on each bucket.
 Every object under uploads/<id>/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
-accrual ledger (accrual/*), and only with --apply.
+accrual ledger (accrual/*), and only with --apply. With a project it lists
+only that project's locations and each --location, so an upload moved to a
+location only another project's entries are recorded under is closed as gone,
+which errs low: a run without a project checks there.
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
