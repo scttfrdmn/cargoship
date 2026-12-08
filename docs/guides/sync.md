@@ -604,6 +604,20 @@ delete, so their objects stay. `cargoship delete` removes them by the upload's
 URL (see
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
 
+An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
+([Resuming](/guides/resuming)). A file it stored that is deleted from the
+source before the resume is left out of the version. With `--track-deletes`
+the version records the file deleted, as a sync would, so the dataset no
+longer has it. Without, the previous version's copy stands, as it does for any
+file a sync without `--track-deletes` finds deleted. Before v0.52.0 the version
+listed the deleted file, so the dataset restored the copy the interrupted run
+stored ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). The
+resume compares the source with the previous version again when it starts, so
+a file changed, added or renamed since the interruption is stored too, and,
+with `--track-deletes`, one deleted since is recorded deleted. A source that
+holds none of the files the interrupted sync stored is refused: see
+[Resuming](/guides/resuming).
+
 A sync whose manifest write fails reads the manifest back before it deletes
 anything, since S3 may have stored it and only the responses were lost
 ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). If the manifest
@@ -675,6 +689,9 @@ into chunks under its own root, and the dataset still restores. So the writer ta
 an empty root for a balance since the entry, not for a delete, only when all of these
 hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
 
+- A cycle recorded the version as one a prune left: objects under its roots, and
+  no final manifest ([#1984](https://github.com/scttfrdmn/cargoship/issues/1984),
+  below).
 - A root of the dataset holds a balance chunk that the cache entry doesn't name.
   That is a root the dataset reads files from, or one of the versions the entry's
   chain records, as a compacted version whose own files the dataset no longer reads
@@ -708,23 +725,46 @@ costs one more listing request in each cycle that writes a version on another. T
 judgment costs one listing of each root of the dataset, in a cycle that finds a
 version gone.
 
-The writer can't tell such a balance from a delete since the entry. So in a dataset
-a prune compacted, a `delete --allow-dependents` of a version, after a balance and
-before the next cycle, isn't seen. The judgment stands until a full version, or
-until the entry expires, 30 days after the last cycle with a change saved it. Then
-re-validation finds the version's files gone, and the cycle uploads a full version.
-The heartbeat note is how to catch it sooner
-([#1984](https://github.com/scttfrdmn/cargoship/issues/1984) tracks closing it).
-A chunk an interrupted balance left still passes for a finished balance's in one
-case: a compaction whose check isn't recorded on its backup, because the prune
-failed the check and said so, couldn't record the check it passed and warned
-`couldn't record on s3://…, the backup of a compaction, that prune is done checking
-the compaction`, or was stopped between its write of the manifest and the check.
-The backup then lists before that write, so a chunk the balance stored between the
-two, while that prune ran, has the compaction's manifest after it.
-That prune deleted nothing, so a root of the dataset is empty only once something
-else removes what is under it, and a `delete --allow-dependents` that does so then
-isn't seen either.
+Each cycle that checks the version it builds on records, in the cache entry, which
+of the versions the dataset reads files from hold objects under their
+`uploads/<id>/` but no final manifest, as a `dataset prune` leaves a version whose
+manifest it removed ([#1984](https://github.com/scttfrdmn/cargoship/issues/1984)).
+It records that in place, so the entry's age doesn't change, and the entry a cycle
+with a change saves keeps it. A balance never removes a manifest, so a version
+whose manifest a cycle since the entry still listed was deleted, whatever balance
+ran since. So a `delete --allow-dependents` of a version after a balance, before
+the next cycle, is seen. So is one after a chunk an interrupted balance left beside
+a compaction whose check isn't recorded on its backup, because the prune failed the
+check and said so, couldn't record the check it passed and warned `couldn't record
+on s3://…, the backup of a compaction, that prune is done checking the compaction`,
+or was stopped between its write of the manifest and the check. When a version a
+balance may have emptied is gone beside one that was deleted, the heartbeat names
+the deleted one.
+
+The record costs a writer that can't read its manifests one listing per cycle for
+each version the dataset reads files from that isn't recorded yet, other than the
+version the entry names. That listing is of the version's `uploads/<id>/`, with a
+`/` delimiter, so its chunks aren't listed. A version with no manifest there, as one
+a prune removed or one a release before v0.44.0 stored, gets a second listing, of
+the `PREFIX//uploads/<id>/` such a release used. That is every cycle, in any
+dataset, as nothing a cycle already lists shows that a prune with `--keep-last 2`
+or more removed a manifest under a version it didn't compact. So a dataset that
+reads files from many versions costs as many listings each cycle. A version
+recorded isn't listed again. A prune and then a balance with no cycle
+between them still read as a delete, and the cycle after uploads a full version, a
+cost, not a loss. So does an entry a build before v0.52.0 saved, when a balance
+empties a root before a cycle of this build records it.
+
+What a cycle still can't see: a version recorded so whose remaining objects are
+removed after a balance since the entry, outside CargoShip or by a `cargoship
+delete --allow-unreadable`. `cargoship delete` keeps the objects another upload's
+manifest names. With `--allow-unreadable` it keeps only those a manifest it could
+read names, so it removes objects that only unreadable manifests name. A prune
+keeps what the versions it keeps read, so no other CargoShip command empties such
+a root. The judgment
+stands until a full version, or until the entry expires, 30 days after the last
+cycle with a change saved it. Then re-validation finds the version's files gone,
+and the cycle uploads a full version. The heartbeat note is how to catch it sooner.
 
 The other way round costs a full version, not a loss. After a balance of a
 version, a prune that compacts it before the next cycle lists its backup after the

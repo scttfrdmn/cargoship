@@ -90,6 +90,13 @@ type UploadSettings struct {
 	// resumed version's manifest records it too. Nil for an upload, and in a
 	// state saved before v0.52.0.
 	TrackDeletes *bool `json:"track_deletes,omitempty"`
+	// AllowEmptySource and MaxDeletePercent: the deletion guard the sync was
+	// run with (#1450), so a resume that works the version's deletions out
+	// again (#1959 review round 2) holds them to the same guard. Zero in a
+	// state saved before v0.52.0, which is the default guard: no empty source,
+	// and manifest.DefaultMaxDeletePercent.
+	AllowEmptySource bool `json:"allow_empty_source,omitempty"`
+	MaxDeletePercent int  `json:"max_delete_percent,omitempty"`
 	// Replaces: the upload a full version written in place of an
 	// incremental one replaced as HEAD (#1890 review round 3), so the resumed
 	// version's manifest records it too. "" for any other upload, and in a

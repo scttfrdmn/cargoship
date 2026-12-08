@@ -656,6 +656,8 @@ version instead.
 				tagChunks:        tagChunks, // #1077
 				shardCount:       shardCount,
 				trackDeletes:     trackDeletes,
+				allowEmptySource: allowEmptySource, // #1959 review round 2
+				maxDeletePercent: maxDeletePercent, // #1959 review round 2
 				shardStrategy:    shardStrategy,
 				compressionLevel: effectiveCompression,
 				sourcePath:       absPath,
@@ -881,6 +883,11 @@ type syncPipelineParams struct {
 	// files (parentTransferMode), which the incremental keeps; "" for a full
 	// version, which chooses afresh (#1798 review round 1).
 	parentMode string
+	// allowEmptySource and maxDeletePercent are the deletion guard the sync
+	// runs with (#1450), which its resume state saves so a resume that works
+	// the deletions out again guards them the same way (#1959 review round 2).
+	allowEmptySource bool
+	maxDeletePercent int
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -1010,6 +1017,8 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	cfg.PreviousUploadID = p.previousUploadID
 	cfg.DeletedPaths = p.deletedPaths
 	cfg.TrackDeletes = &p.trackDeletes // #1757
+	// #1959 review round 2: the guard, for a resume that plans again.
+	cfg.AllowEmptySource, cfg.MaxDeletePercent = p.allowEmptySource, p.maxDeletePercent
 
 	// #521: dataset-versioning identity, inherited from the predecessor.
 	cfg.DatasetID = p.datasetID

@@ -259,7 +259,7 @@ func TestResumeStorageClass_AutoTierOnAnOldState(t *testing.T) {
 // delete refuses an upload whose partial manifest was saved in the last 5
 // minutes, as a running upload's is. The message says so.
 func TestNothingToResume_SaysDeleteWaits(t *testing.T) {
-	err := nothingToResume("b", "p", "20261205-nothing", "20261205-prev")
+	err := nothingToResume("b", "p", "20261205-nothing", "20261205-prev", 0)
 	require.Error(t, err)
 	assert.ErrorContains(t, err, "cargoship delete s3://b/p/uploads/20261205-nothing")
 	assert.ErrorContains(t, err, "5 minutes")
