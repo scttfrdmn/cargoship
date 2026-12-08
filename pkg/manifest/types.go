@@ -373,6 +373,12 @@ type FileEntry struct {
 	// merged view carries the newest manifest's Version while holding older
 	// versions' files. Not serialized.
 	fullKey bool
+
+	// unordered is whether this entry is one of two copies of a file that
+	// one version holds under two spellings of its root, which nothing
+	// orders (#1982). placeFiles sets it on the entry it keeps at the place.
+	// Not serialized.
+	unordered bool
 }
 
 // RebalanceCheck is the mark a check of a manifest's balanced files leaves
