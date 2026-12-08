@@ -1374,8 +1374,16 @@ not, and the first run reports that refusal
 entry of its upload under a location the run doesn't list. It also covers an
 entry of its upload with no location that can't be closed in the move: either
 the upload is stored under more than one location listed, or the entry is
-another project's. While an entry of its upload is under a location the run
-doesn't list, no run adopts its data anywhere. Every run, with `--adopt` or
+another project's. And it covers a copy whose data is ready, where the
+upload's entries are in more than one project and which of that data is the
+project's can't be told: a ready copy's classes are final, so another copy
+that isn't ready yet doesn't hold that refusal back. A wait holds back the
+adoption of the upload's other copies, and a refusal doesn't, so a ready
+copy that is the project's is adopted on the first run, as the next
+paragraph says, not on the run after the other copy is ready.
+
+While an entry of its upload is under a location the run doesn't list, no
+run adopts its data anywhere. Every run, with `--adopt` or
 without, reports that first for each copy of it, before the data isn't
 ready or an entry was recorded or closed within `--min-age`. Only a run that
 lists that location changes it.

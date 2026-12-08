@@ -2119,8 +2119,9 @@ func (p *reconcilePlan) ownedClasses(key, upload, project string) []string {
 //     data is, and its listing must give when the data in each class
 //     adopted was stored, which dates the move. Where it isn't ready yet,
 //     the move waits (moveWait), unless it is refused for good (refusedFor,
-//     looseRefusal), which is reported then, whatever the data's readiness
-//     (#2053).
+//     looseRefusal), or by a later copy's data, which is ready: either is
+//     reported then, whatever the data's readiness (#2053, and #2059
+//     review, round 2).
 //   - Where the upload's open entries are in more than one project, each
 //     moved entry's class must be in the data at each location, and that
 //     data the run's project's by its class (owner, #1979 review, round 2).
@@ -2156,6 +2157,8 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 	}
 	multi := len(p.uploadProjects(upload)) > 1
 	plan := movePlan{classes: map[string][]string{}}
+	var wait *moveWait // for the first copy whose data isn't ready yet
+	waitWhy := ""
 	for _, k := range moves[0].to {
 		all := slices.Clone(s)
 		for _, x := range p.standingFor(k, upload) {
@@ -2166,19 +2169,25 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 		u := p.req.Listings[p.byKey[k]].Uploads[upload]
 		owners := p.owners(upload, all)
 		if code, why := p.unadoptableFor(project, upload, u, all, owners); code != "" {
-			var plan movePlan
-			if code == ReconcileNoFinalManifest || code == ReconcileRecent {
-				// A move refused for good doesn't wait for data it can't read
-				// yet, so the refusal is reported on the first run (#2053).
-				if refused := p.refusedFor(project, upload, all, owners); refused != "" {
-					return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, refused)
-				}
-				if refused := p.looseRefusal(upload, project); refused != "" {
-					return movePlan{}, refused
-				}
-				plan.waits = &moveWait{project: project, key: k, why: why}
+			if code != ReconcileNoFinalManifest && code != ReconcileRecent {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
 			}
-			return plan, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
+			// A move refused for good doesn't wait for data it can't read
+			// yet, so the refusal is reported on the first run (#2053).
+			if refused := p.refusedFor(project, upload, all, owners); refused != "" {
+				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, refused)
+			}
+			if refused := p.looseRefusal(upload, project); refused != "" {
+				return movePlan{}, refused
+			}
+			// Its classes may change while its upload runs, so they aren't
+			// checked yet; a later copy's, which is ready, are final, and
+			// one that refuses the move for good is reported first (#2059
+			// review, round 2).
+			if wait == nil {
+				wait, waitWhy = &moveWait{project: project, key: k, why: why}, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
+			}
+			continue
 		}
 		free := p.free(k, upload)
 		for _, x := range s {
@@ -2204,6 +2213,9 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 				return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: its listing gives no time it was stored, so when it was moved can't be told", k)
 			}
 		}
+	}
+	if wait != nil {
+		return movePlan{waits: wait}, waitWhy
 	}
 	entries := make([]int, 0, len(s)+len(p.loose[upload]))
 	for _, x := range s {

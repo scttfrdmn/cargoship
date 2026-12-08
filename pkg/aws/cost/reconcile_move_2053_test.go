@@ -135,3 +135,83 @@ func TestPlanReconcile_ALooseEntryRefusedForGoodDoesntWait(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanReconcile_ALooseRefusalDoesntHoldBackAReadyCopy (#2059 review,
+// round 2): "a" was moved to movedTo, whose copy is ready and counts all of
+// it, and to s3://a/x, whose copy has no final manifest. Its upload's loose
+// entry "c" can't be closed in the move for good: the upload is under two
+// locations listed, or "c" is q's. A refusal holds back none of the move's
+// other copies, as a wait does (markWaiting), so the run with --adopt adopts
+// the ready copy at movedTo on the first run, and closes "a" as gone in its
+// place, at the snapshot: the booking the run after s3://a/x's data is
+// ready made before. The copy at s3://a/x isn't adopted until it is ready.
+func TestPlanReconcile_ALooseRefusalDoesntHoldBackAReadyCopy(t *testing.T) {
+	const unready = "s3://a/x"
+	copied := daysBefore(30)
+	notYet := movedUploadAt(dataIn("GLACIER_IR", gib, 1), copied, copied)
+	notYet.Manifest = false
+	listings := append(movedFrom(movedUploadAt(dataIn("GLACIER_IR", gib, 1), copied, copied)),
+		listingAt(unready, map[string]ListedUpload{"up-a": notYet}))
+	a := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	for _, project := range []string{"p", "q"} {
+		t.Run("the loose entry is "+project+"'s", func(t *testing.T) {
+			c := siblingOf("c", project, config.StorageClassStandard)
+			out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings, MinAge: DefaultReconcileMinAge}, a, c)
+			require.Equal(t, []ReconcileCode{ReconcileAdopted, ReconcileGone}, codesOf(rep), "booked on the first run")
+			assert.Equal(t, movedTo, rep.Changes[0].Location)
+			assert.Equal(t, "a", rep.Changes[1].EntryID)
+			gone := entryByID(t, out, "a")
+			end, closed := gone.ClosedAt()
+			require.True(t, closed)
+			assert.Equal(t, reconcileAt, end, "closed at the snapshot, from when the copy is counted in its place")
+			assert.Empty(t, entryByID(t, out, "c").Closes, "the loose entry stays open")
+			for _, u := range rep.Untracked {
+				assert.Equal(t, unready, u.Location, "only the copy that isn't ready is left")
+				assert.Equal(t, ReconcileNoFinalManifest, u.Code)
+			}
+		})
+	}
+}
+
+// TestPlanReconcile_AReadyCopysClassRefusalIsntHeldByAWait (#2059 review,
+// round 2): up-a's entries are p's "a", in GLACIER_IR, and q's "q", in
+// STANDARD, both moved from testLocation. The copy at s3://a/x, which sorts
+// first, has both classes and no final manifest; the copy at movedTo is
+// ready and holds STANDARD only. Which of movedTo's data is p's can't be
+// told, since none of it is in "a"'s class there, and a ready copy's
+// classes are final, so p's move is refused for good on the first run,
+// naming movedTo. Before, it waited for s3://a/x's data, and named movedTo
+// only once that data was ready.
+func TestPlanReconcile_AReadyCopysClassRefusalIsntHeldByAWait(t *testing.T) {
+	const unready = "s3://a/x"
+	copied := daysBefore(30)
+	notYet := movedUploadAt(map[string]ListedClass{"GLACIER_IR": {Bytes: gib, Objects: 1}, "STANDARD": {Bytes: gib, Objects: 1}}, copied, copied)
+	notYet.Manifest = false
+	listings := append(movedFrom(movedUploadAt(dataIn("STANDARD", gib, 1), copied, copied)),
+		listingAt(unready, map[string]ListedUpload{"up-a": notYet}))
+	a := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	q := locatedEntry("q", "q", config.StorageClassStandard, gib, gib, 1)
+	q.UploadID = "up-a"
+	for _, adopt := range []bool{true, false} {
+		t.Run(fmt.Sprintf("adopt %v", adopt), func(t *testing.T) {
+			out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: adopt, Listings: listings, MinAge: DefaultReconcileMinAge}, a, q)
+			for _, c := range rep.Changes {
+				assert.NotEqual(t, ReconcileMovedClosed, c.Code, "nothing is closed in a move")
+				assert.NotEqual(t, ReconcileMovedOpened, c.Code)
+			}
+			assert.Empty(t, entryByID(t, out, "a").Closes, "the source entry stays open")
+			var why string
+			for _, s := range rep.Skipped {
+				if s.EntryID == "a" {
+					why = s.Reason
+					assert.Equal(t, ReconcileMoved, s.Code)
+				}
+			}
+			assert.Contains(t, why, `the data under "`+movedTo+`" isn't adopted: its upload's entries are in more than one project`,
+				"named on the first run")
+			assert.Contains(t, why, `none of its data there is in "GLACIER_IR", the class of entry "a"`)
+			assert.NotContains(t, why, "waits", "a move refused for good doesn't wait")
+			assert.NotContains(t, why, `the data under "`+unready+`" isn't adopted`)
+		})
+	}
+}
