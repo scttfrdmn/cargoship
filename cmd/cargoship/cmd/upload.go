@@ -1040,17 +1040,23 @@ Examples:
 				// that isn't mounted looks like, the resume is refused and keeps
 				// its state, as `cargoship resume` refuses it (replanResume).
 				// It removed the state, saying nothing had changed.
-				if noChanges && resumed != nil && resumed.Settings != nil {
-					if before := resumed.Settings.IncludeOnlyFiles; len(before) > 0 && len(keptPlanned(nil, before, absPath)) == 0 {
+				// Round 3: with them there, as the version it builds on has them,
+				// there is nothing to upload, and storing them would only copy
+				// that version's.
+				if noChanges && resumeUploadID != "" {
+					var planned, present int
+					if resumed != nil && resumed.Settings != nil {
+						before := resumed.Settings.IncludeOnlyFiles
+						planned, present = len(before), len(keptPlanned(nil, before, absPath))
+					}
+					if planned > 0 && present == 0 {
 						return &nothingLeftError{uploadID: resumeUploadID, prevUploadID: prevUploadID, root: absPath,
-							planned: len(before), upload: uploadURL(bucket, prefix, resumeUploadID),
+							planned: planned, upload: uploadURL(bucket, prefix, resumeUploadID),
 							again: incrementalWay{resumed: resumeUploadID}.again(resumeUploadID)}
 					}
-				}
-				// #1623 review; #1889: after the counts and notes, as a run with
-				// no changes prints them.
-				if noChanges && resumeUploadID != "" {
-					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID)
+					// #1623 review; #1889: after the counts and notes, as a run
+					// with no changes prints them.
+					return nothingToResume(bucket, prefix, resumeUploadID, prevUploadID, planned-present)
 				}
 				// #1002: an empty change set means there is nothing to upload. It
 				// reached the pipeline as an empty IncludeOnlyFiles, which the
@@ -3826,12 +3832,19 @@ func resumeIncremental(st *resume.UploadState, incremental bool, prev *manifest.
 // it again. Its state is removed; its objects are named for `cargoship
 // delete`, which refuses an upload that stored something too recently to be
 // told from a running one, so the message says how long to wait (#1628
-// review).
-func nothingToResume(bucket, prefix, uploadID, prevUploadID string) error {
+// review). gone is how many of the files it was uploading the source no
+// longer has (#1959 review round 3): an incremental upload records no
+// deletion, so they are no change either, and the message says so. With
+// none of them there the resume is refused instead (nothingLeftError).
+func nothingToResume(bucket, prefix, uploadID, prevUploadID string, gone int) error {
 	root := fmt.Sprintf("s3://%s/%s%s", bucket, manifest.UploadsPrefix(prefix), uploadID)
+	as := "the files it was uploading are as they were"
+	if gone > 0 {
+		as = fmt.Sprintf("the files it was uploading that the source still has are as they were, and an incremental "+
+			"upload records no deletion of the %d %s the source no longer has", gone, plural(gone, "file", "files"))
+	}
 	what := fmt.Sprintf("upload %s, the upload this run resumes, has nothing left to upload: nothing has changed since "+
-		"upload %s, the version it builds on, so the files it was uploading are as they were. It isn't recorded as a "+
-		"version", uploadID, prevUploadID)
+		"upload %s, the version it builds on, so %s. It isn't recorded as a version", uploadID, prevUploadID, as)
 	del := fmt.Sprintf("Delete what it stored with `cargoship delete %s` once %d minutes have passed since its partial "+
 		"manifest was saved (%d since it stored anything, if it saved none): delete refuses an upload that may still "+
 		"be running", root, int(interruptedQuietPeriod/time.Minute), int(orphanQuietPeriod/time.Minute))

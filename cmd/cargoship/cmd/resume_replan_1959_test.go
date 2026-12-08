@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -133,6 +134,39 @@ func TestNothingLeftError(t *testing.T) {
 	assert.NotContains(t, msg, "nothing else in it has changed")
 	gone.gone = 3
 	assert.Contains(t, gone.Error(), "3 files of upload 20261207-prev, the version it builds on, are gone")
+}
+
+// TestNothingToResume_SaysWhatTheSourceHas pins #1959 review round 3: an
+// `upload --resume --incremental` whose files are as the version it builds
+// on has them has nothing to upload, and says so truly when some of them are
+// gone from the source too, which an incremental upload records no deletion
+// of. Either way it names the interrupted upload for `cargoship delete`, and
+// removes the state.
+func TestNothingToResume_SaysWhatTheSourceHas(t *testing.T) {
+	for _, tc := range []struct {
+		gone      int
+		want, not string
+	}{
+		{0, "so the files it was uploading are as they were. It isn't recorded as a version", "no deletion"},
+		{1, "so the files it was uploading that the source still has are as they were, and an incremental upload " +
+			"records no deletion of the 1 file the source no longer has. It isn't", ""},
+		{3, "records no deletion of the 3 files the source no longer has", ""},
+	} {
+		id := fmt.Sprintf("20261207-gone%d", tc.gone)
+		require.NoError(t, resume.SaveState(&resume.UploadState{UploadID: id, Bucket: "b", Prefix: "p"}))
+		err := nothingToResume("b", "p", id, "20261207-prev", tc.gone)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "upload "+id+", the upload this run resumes, has nothing left to upload: nothing "+
+			"has changed since upload 20261207-prev, the version it builds on")
+		assert.ErrorContains(t, err, tc.want)
+		if tc.not != "" {
+			assert.NotContains(t, err.Error(), tc.not)
+		}
+		assert.ErrorContains(t, err, "`cargoship delete s3://b/p/uploads/"+id+"`")
+		assert.ErrorContains(t, err, "its resume state was removed")
+		_, serr := resume.LoadState(id)
+		assert.Error(t, serr, "the state is removed")
+	}
 }
 
 // TestIncrementalWay_Again pins the command each resume's refusal says to

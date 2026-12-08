@@ -98,6 +98,82 @@ func TestResumes_TheDeletionsWorkedOutAgainAreRecorded(t *testing.T) {
 	}
 }
 
+// TestResumes_AStateFromBeforeKeepsItsDeletions pins tracksDeletes' rule
+// (#1959 review rounds 2 and 3). A state saved before v0.52.0 records no
+// TrackDeletes, and no cycle. One that records deletions is a sync's that
+// tracks them, and a resume works them out again as for one that says so.
+// Taken as a sync's that doesn't, it worked out none, and since the
+// deletions worked out again replace the partial manifest's, a restore
+// brought the deleted file back.
+func TestResumes_AStateFromBeforeKeepsItsDeletions(t *testing.T) {
+	const name = "f2500.dat" // unchanged since the first version
+	for _, rc := range replanResumes {
+		t.Run(rc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := fmt.Sprintf("resume-legacy-1959-%d", time.Now().UnixNano())
+			src, id, _ := interruptedTrackedSync(t, e, prefix, name, func(cfg *pipeline.PipelineConfig) {
+				cfg.TrackDeletes, cfg.SyncCycle = nil, ""
+			})
+			st, err := resume.LoadState(id)
+			require.NoError(t, err)
+			require.Nil(t, st.Settings.TrackDeletes, "a state saved before v0.52.0")
+			require.Len(t, st.Settings.DeletedPaths, 1)
+
+			out, err := rc.resume(t, e, src, prefix, id)
+			require.NoError(t, err, out)
+			m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+			require.NoError(t, err)
+			assert.Equal(t, st.Settings.DeletedPaths, m.DeletedPaths, "the deletion is kept")
+			got := restoredTree(t, e, prefix, id)
+			_, has := got[name]
+			assert.False(t, has, "the deleted file doesn't restore")
+			assert.Equal(t, snapshotTree(t, src), got, "a restore is the source as it is")
+		})
+	}
+}
+
+// TestUpload_ResumeWithNothingLeftSaysWhatTheSourceHas pins #1959 review
+// round 3's condition on keeping nothingToResume: an `upload --resume
+// --incremental` whose files are as the version it builds on has them has
+// nothing to upload, and when some of them are gone from the source too,
+// which an incremental upload records no deletion of, its message says so,
+// rather than that the files are all as they were. It names the interrupted
+// upload for `cargoship delete`, and removes the state.
+func TestUpload_ResumeWithNothingLeftSaysWhatTheSourceHas(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	prefix := fmt.Sprintf("resume-none-left-1959-%d", time.Now().UnixNano())
+	src := interruptedSource(t)
+	_, err := e.upload(t, src, prefix, "--direct-upload=false")
+	require.NoError(t, err)
+	base := e.newUploadID(t, prefix)
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, base)
+	require.NoError(t, err)
+	var files []string
+	for i := 0; i < 2*interruptedFiles/3; i++ {
+		files = append(files, fmt.Sprintf("f%04d.dat", i))
+	}
+	id := fmt.Sprintf("20261207-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.SyncType, cfg.PreviousUploadID = manifest.SyncTypeIncremental, base
+		cfg.IncludeOnlyFiles = files // as base has them
+		cfg.DatasetID, cfg.VersionOrdinal = m.DatasetID, 2
+		cfg.AllowMixedRoots = new(bool)
+	})
+	for _, f := range files[:3] {
+		require.NoError(t, os.Remove(filepath.Join(src, f)))
+	}
+
+	out, err := e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, base))
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "upload "+id+", the upload this run resumes, has nothing left to upload")
+	assert.ErrorContains(t, err, "the files it was uploading that the source still has are as they were, and an "+
+		"incremental upload records no deletion of the 3 files the source no longer has")
+	assert.ErrorContains(t, err, "`cargoship delete s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"`")
+	_, serr := resume.LoadState(id)
+	assert.Error(t, serr, "its state is removed")
+}
+
 // loseOverTheCap deletes 1,600 of the 3,000 files of the version an
 // interruptedTrackedSync builds on, 53%: the 1,000 the interrupted run left
 // as they were and 600 of the 2,000 it was storing.

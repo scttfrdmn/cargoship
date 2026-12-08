@@ -436,9 +436,11 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
     exits `1`, removes the upload's local state, and names the
     `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>` that removes
     what it stored. Before, it exited 0 as "No changes" and left both behind,
-    so the next run found the upload again. If none of the files it was
-    uploading is in the source at all, as when the volume isn't mounted, it
-    exits `1` and keeps the state instead, as
+    so the next run found the upload again. A file it was uploading that the
+    source no longer has is no change either, since an incremental upload
+    records no deletion; the message says how many there are. If none of the
+    files it was uploading is in the source at all, as when the volume isn't
+    mounted, it exits `1` and keeps the state instead, as
     [How it works](#how-it-works) describes for a source with none of the
     stored files.
 - **The saved state, once complete.** A completed resume removes the local state
