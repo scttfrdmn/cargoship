@@ -114,13 +114,21 @@ moved from another version's chunk, and store those bytes as the file
 does, and points each one that holds another version's bytes (MISBALANCED)
 back at its original chunk: the chunk of the version that holds it with the
 bytes its per-file checksum records or, with none, with its size and mtime
-(to the second). With no checksum, a file is pointed back only when the
-chunk it was moved into provably holds another version's bytes: a size other
-than the file's, or the bytes of another copy of the file the version lists.
-A same-size copy stored in the same second can be another version's once the
-file's own chunk is gone, and the moved file may hold its own bytes. Restore
-then reads its own bytes and header again. It writes no data object, and the
-chunk the file was moved into stays listed, so prune and delete reclaim it.
+(to the second). Restore then reads its own bytes and header again. With no
+checksum, a file is pointed back only when the chunk it was moved into
+provably holds another version's bytes: a size other than the file's, or the
+bytes of another copy of the file the version lists. A same-size copy stored
+in the same second can be another version's once the file's own chunk is
+gone, and the moved file may hold its own bytes. That proves what the chunk
+it was moved into holds, not that the copy pointed back at is the file's
+own, which its size and mtime still pick: with its own chunk gone, a file
+stored again at the same size within a second is pointed at another
+version's copy, and the version marked, when its content went back to an
+older version's, or the chunk it was moved into holds another size. Where
+that matters, keep per-file checksums (the default, unless
+--no-file-checksums): with them, --repair picks the copy by its bytes. It
+writes no data object, and the chunk the file was moved into stays listed,
+so prune and delete reclaim it.
 A file its content vouches for records its original chunk, so it isn't
 checked again. Once each moved file is cleared or repaired, the version is
 marked checked, and a second run changes nothing. A file it can neither vouch
@@ -131,10 +139,12 @@ checked with those recorded as unresolved.
 --repair is a dry run unless --execute. --execute stores the repaired
 manifest only if it is still the one the run read, removes a pre-#1012 copy
 of it, as --execute does, and reads it back to check it. Run on a version
-already marked, it removes a pre-#1012 copy a failed run left. A dry run exits 1
-when it finds a MISBALANCED or an UNRESOLVED file; --execute exits 1 when
-an UNRESOLVED file, or a MISBALANCED one it can't repair, is left that the
-version's mark doesn't record. An ORDER UNKNOWN file is a warning, exit 0, as
+already marked, it removes a pre-#1012 copy a failed run left. It keeps a
+copy S3 stored after the manifest, and says why: a release before v0.44.0
+may have stored it since, as the only manifest that names its chunks. A dry
+run exits 1 when it finds a MISBALANCED or an UNRESOLVED file; --execute
+exits 1 when an UNRESOLVED file, or a MISBALANCED one it can't repair, is
+left that the version's mark doesn't record. An ORDER UNKNOWN file is a warning, exit 0, as
 in verify --deep. --format json reports what it found and did.
 
 Examples:

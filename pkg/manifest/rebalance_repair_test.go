@@ -11,6 +11,15 @@ import (
 
 var repairedAt = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
 
+// A third version, v0, for the rows that list one: its chunk holds a.txt
+// with aV2's size, its own bytes and its own mtime.
+const (
+	aV0     = "cargoship-test 1940 a as v0 stored it\n"
+	v0Chunk = "uploads/v0/shard-0/chunk-0.tar"
+)
+
+var v0Time = time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+
 // repairable is v2's compacted manifest after the old balance, as compacted
 // gives it, with its two shards' statistics as the balance left them.
 func repairable(rebalanceKey string, at time.Time) *Manifest {
@@ -107,6 +116,41 @@ func TestRepairRebalancedFiles(t *testing.T) {
 				return m
 			},
 			want: want{unrepaired: []string{"a.txt"}, why: "its rebalance chunk holds no other version's copy of it"},
+		},
+		{
+			// #2063 review round 2, R1 (the reviewer's E3): the probe above,
+			// with a third version, v0, listed, whose copy of a.txt has its
+			// size and other bytes than R's. Only a copy with R's bytes shows
+			// R was filled from another version.
+			name: "misbalanced, no per-file checksum, another listed copy holding other bytes than its rebalance chunk: not repaired",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				s.put("p/"+v1Chunk, chunkTar(t, map[string]member{"a.txt": {aV1, v2Time}, "c.txt": {cBody, v1Time}}), v1Time)
+				s.put("p/"+v0Chunk, chunkTar(t, map[string]member{"a.txt": {aV0, v0Time}}), v0Time)
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Chunks = append(m.Chunks, ChunkEntry{ID: 0, ShardID: 0, S3Key: v0Chunk, FilePaths: []string{"a.txt"}})
+				m.Files[0].ModTime = v2Time.Add(300 * time.Millisecond)
+				return m
+			},
+			want: want{unrepaired: []string{"a.txt"}, why: "its rebalance chunk holds no other version's copy of it"},
+		},
+		{
+			// #2063 review round 2, nit (the reviewer's E4): genuine damage,
+			// R holding v1's bytes, but a lifecycle rule archived v1's chunk,
+			// the copy that would show it. The reason names that chunk, as it
+			// names an archived original, since restoring it makes the file
+			// repairable.
+			name: "misbalanced, no per-file checksum, the copy its rebalance chunk holds archived: not repaired, and says to restore it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1)
+				storeV2Chunk(t, s, member{aV2, v2Time})
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				s.archived["p/"+v1Chunk] = true
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{unrepaired: []string{"a.txt"},
+				why: "archived, and not restored, so not compared with it: " + v1Chunk + ". Restore them, then run the repair again"},
 		},
 		{
 			// #2063 review round 1: an entry that isn't MISBALANCED is never

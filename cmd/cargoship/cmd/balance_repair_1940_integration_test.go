@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -436,19 +437,19 @@ func (f *repairFaults) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove pins #2063
-// review round 1, L4. The repair is stored and marks the version, but S3
-// refuses the delete of the pre-#1012 copy, which still names the rebalance
-// chunk. The run fails, and says to run it again. A rerun finds the version
-// marked, and removes the copy, though it has nothing to repair.
-func TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "balance-repair-legacy-rerun-1940"
-	_, kept, _ := misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
+// legacyCopyLeft is a version under prefix, stored at "<prefix>//uploads/"
+// by a release before v0.44.0 (#1012), that balance --repair --execute
+// repaired and marked, but whose pre-#1012 copy, which still names the
+// rebalance chunk, it couldn't remove: S3 refused the delete. That run
+// fails, and says to run it again. url is the version's, and legacy the
+// copy's key.
+func legacyCopyLeft(t *testing.T, e *uploadEmulator, prefix string) (url, kept, legacy string) {
+	t.Helper()
+	_, kept, _ = misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
 		return legacyChain(t, e, prefix, 2)
 	})
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
-	legacy := prefix + "//uploads/" + kept + "/" + manifest.ManifestFileNameGZ
+	url = "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
+	legacy = prefix + "//uploads/" + kept + "/" + manifest.ManifestFileNameGZ
 	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy),
 		Body: bytes.NewReader(e.manifestBody(t, prefix, kept))})
 	require.NoError(t, err)
@@ -460,8 +461,31 @@ func TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove(t *testing.T) 
 	assert.Contains(t, out, "f000.dat REPAIRED: points back at ", "what failed came after the repair was stored")
 	assert.NotContains(t, out, "which isn't stored")
 	require.NotNil(t, e.manifestOf(t, prefix, kept).RebalanceCheck, "the repair is stored, and marks the version")
-	_, err = e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy)})
-	require.NoError(t, err, "the pre-#1012 copy is still stored")
+	e.requireStored(t, legacy, "the pre-#1012 copy is still stored")
+	return url, kept, legacy
+}
+
+// requireStored requires key to be stored in e's bucket.
+func (e *uploadEmulator) requireStored(t *testing.T, key, msg string) {
+	t.Helper()
+	_, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+	require.NoError(t, err, msg)
+}
+
+// TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove pins #2063
+// review round 1, L4: a rerun of a version whose pre-#1012 copy a repair
+// couldn't remove (legacyCopyLeft) finds the version marked, and removes the
+// copy, though it has nothing to repair. A dry run of it removes nothing
+// (review round 2, R3).
+func TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove(t *testing.T) {
+	e := newUploadEmulator(t)
+	url, kept, legacy := legacyCopyLeft(t, e, "balance-repair-legacy-rerun-1940")
+
+	out, err := runOut(t, NewBalanceCmd(), url, "--repair", "--region", testRegion)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, kept+" was checked for the files a balance before v0.52.0 moved")
+	assert.NotContains(t, out, "pre-#1012")
+	e.requireStored(t, legacy, "a dry run removes nothing")
 
 	out, err = runOut(t, NewBalanceCmd(), url, "--repair", "--execute", "--region", testRegion)
 	require.NoError(t, err, out)
@@ -469,6 +493,60 @@ func TestBalanceRepair_ARerunRemovesThePre1012CopyItCouldntRemove(t *testing.T) 
 	assert.Contains(t, out, "Removed the pre-#1012 manifest s3://"+e.bucket+"/"+legacy)
 	_, err = e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(legacy)})
 	assert.True(t, manifest.IsNotFound(err), "the pre-#1012 copy is removed: %v", err)
+}
+
+// TestBalanceRepair_ARerunKeepsAPre1012CopyStoredAfterTheManifest pins
+// #2063 review round 2, R4. A rerun removes a pre-#1012 copy a repair left
+// (legacyCopyLeft) any time later, and by then a release before v0.44.0,
+// which reads and writes only "<prefix>//uploads/", may have stored its own
+// manifest there, naming chunks no other manifest names. So a copy S3
+// stored after the manifest is kept, and the rerun says why.
+func TestBalanceRepair_ARerunKeepsAPre1012CopyStoredAfterTheManifest(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-repair-legacy-newer-1940"
+	_, kept, legacy := legacyCopyLeft(t, e, prefix)
+
+	// S3 reports the copy stored an hour after the manifest the repair stored.
+	later := time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)
+	rt := &hookTransport{after: func(r *http.Request, resp *http.Response) {
+		if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/"+legacy) {
+			resp.Header.Set("Last-Modified", later)
+		}
+	}}
+	out, err := e.repairVia(prefix, kept, rt, balanceRepairOptions{execute: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Kept the pre-#1012 manifest s3://"+e.bucket+"/"+legacy+": S3 stored it at ")
+	assert.Contains(t, out, ", after the manifest at ")
+	assert.Contains(t, out, "a release before v0.44.0, which reads and writes only that key, may have stored it since")
+	assert.NotContains(t, out, "Removed the pre-#1012 manifest")
+	e.requireStored(t, legacy, "the copy S3 stored after the manifest is kept")
+}
+
+// TestBalanceRepair_ARerunRemovesNothingOfAManifestReadElsewhere pins #2063
+// review round 2's nit: a rerun removes the pre-#1012 copies of a marked
+// version's manifest only when it read the manifest where a repair stores
+// it. A marked version whose manifest it read elsewhere, here stored
+// uncompressed, has nothing removed, and the rerun passes.
+func TestBalanceRepair_ARerunRemovesNothingOfAManifestReadElsewhere(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	const prefix = "balance-repair-rerun-elsewhere-1940"
+	_, kept, _ := misbalancedVersion(t, e, prefix, false, func() (map[string]string, []string, string) {
+		return compactionRaceChain(t, e, prefix, 2, "--no-file-checksums")
+	})
+	out, err := e.repairVia(prefix, kept, http.DefaultTransport, balanceRepairOptions{execute: true})
+	require.NoError(t, err, out)
+	m := e.manifestOf(t, prefix, kept)
+	require.NotNil(t, m.RebalanceCheck, "the repair marks the version")
+	_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, kept, manifest.ManifestFileNameGZ))})
+	require.NoError(t, err)
+	require.NoError(t, m.UploadToS3(ctx, e.s3, false), "the marked manifest, stored uncompressed")
+
+	out, err = e.repairVia(prefix, kept, http.DefaultTransport, balanceRepairOptions{execute: true})
+	require.NoError(t, err, out)
+	assert.Contains(t, out, kept+" was checked for the files a balance before v0.52.0 moved")
+	assert.NotContains(t, out, "pre-#1012")
 }
 
 // TestBalanceRepair_AFailedReadBackSaysHowToCheckIt pins #2063 review round

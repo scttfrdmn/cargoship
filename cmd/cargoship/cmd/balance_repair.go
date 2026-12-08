@@ -289,14 +289,28 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 // normalized key as ours, as balance --execute removes one (#1171), with its
 // conditional restore (#1858 review round 7). A rerun of a repaired version
 // calls it too, so a removal that failed after the store is done then (#2063
-// review round 1, L4). lead begins each error.
+// review round 1, L4). A copy S3 stored after m is kept, and it says why: a
+// release before v0.44.0 may have stored it since, as the only manifest that
+// names its chunks (#2063 review round 2, R4). lead begins each error.
 func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
 	ours manifest.ManifestSource, bucket, lead string) error {
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
 	restore := func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours)) }
-	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore)
+	var kept []pipeline.KeptLegacyManifest
+	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore,
+		pipeline.KeepLegacyCopiesStoredAfter(&kept))
 	for _, key := range legacy {
 		_, _ = fmt.Fprintf(w, "🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
+	}
+	for _, k := range kept {
+		when := "S3 gave no LastModified to tell when it stored it"
+		if !k.Stored.IsZero() && !k.CurrentStored.IsZero() {
+			when = fmt.Sprintf("S3 stored it at %s, after the manifest at %s", k.Stored.UTC().Format(time.RFC3339),
+				k.CurrentStored.UTC().Format(time.RFC3339))
+		}
+		_, _ = fmt.Fprintf(w, "⚠️  Kept the pre-#1012 manifest s3://%s/%s: %s, and a release before v0.44.0, which "+
+			"reads and writes only that key, may have stored it since, as the only manifest that names its chunks\n",
+			bucket, k.Key, when)
 	}
 	switch {
 	case lerr == nil:

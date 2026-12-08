@@ -118,9 +118,17 @@ func RepairRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manif
 			// can be another version's once f's own chunk is gone. Only a
 			// rebalance chunk that holds another version's bytes shows f was
 			// filled from one; R may hold f's own bytes otherwise.
-			if key != "" && expectedHash(ck.m, f) == "" && !ck.holdsAnotherVersion(f, key) {
-				key, why = "", "no per-file checksum, and its rebalance chunk holds no other version's copy of it, so its "+
-					"original can't be told from another version stored in the same second"
+			if key != "" && expectedHash(ck.m, f) == "" {
+				if ok, archived := ck.holdsAnotherVersion(f, key); !ok {
+					key, why = "", "no per-file checksum, and its rebalance chunk holds no other version's copy of it, so "+
+						"its original can't be told from another version stored in the same second"
+					if len(archived) > 0 {
+						// #2063 review round 2, nit (E4): an archived copy can't be
+						// compared, and may be the one R holds.
+						why += fmt.Sprintf("; archived, and not restored, so not compared with it: %s. Restore them, then "+
+							"run the repair again", strings.Join(archived, ", "))
+					}
+				}
 			}
 			if key == "" {
 				un := p.found.MovedFile
@@ -205,25 +213,35 @@ func (ck *rebalanceChecker) original(f *FileEntry) (key string, mem *chunkMember
 // original found. An old balance that filled f from another version's chunk
 // of the same ID copied that chunk's bytes, and the chunk stays listed
 // unless the same balance vacated it. A listed rebalance chunk isn't such a
-// copy: a file moved twice can have its own bytes there.
-func (ck *rebalanceChecker) holdsAnotherVersion(f *FileEntry, orig string) bool {
+// copy: a file moved twice can have its own bytes there. When it doesn't,
+// archived are the other listed chunks it couldn't compare, as archived and
+// not restored (#2063 review round 2, nit).
+//
+// It proves nothing of orig: with f's own chunk gone, the one copy with f's
+// size and mtime can be another version's (#2063 review round 2, R2).
+func (ck *rebalanceChecker) holdsAnotherVersion(f *FileEntry, orig string) (ok bool, archived []string) {
 	name := memberName(f)
 	moved := ck.chunks[f.S3Key].members[name]
 	if moved == nil {
-		return false
+		return false, nil
 	}
 	if !moved.read {
-		return true // its size isn't its entry's
+		return true, nil // its size isn't its entry's
 	}
 	for _, o := range ck.candidates(f) {
-		if o == orig || ck.chunks[o] == nil {
+		got := ck.chunks[o]
+		switch {
+		case o == orig || got == nil:
+			continue
+		case got.archived != "":
+			archived = append(archived, o)
 			continue
 		}
-		if c := ck.chunks[o].members[name]; c != nil && c.read && c.sum == moved.sum {
-			return true
+		if c := got.members[name]; c != nil && c.read && c.sum == moved.sum {
+			return true, nil
 		}
 	}
-	return false
+	return false, archived
 }
 
 // sameMtime reports whether f's member in the chunk read at key has f's

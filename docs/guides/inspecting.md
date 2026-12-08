@@ -522,6 +522,17 @@ file's, or the same bytes as another copy of the file the version lists.
 Otherwise the file is left as it is, as MISBALANCED that it can't repair,
 since the balance's chunk may hold the file's own bytes.
 
+That proves what the balance's chunk holds, not that the copy it points the
+file back at is the file's own: the size and mtime still pick that copy. So
+when a file was stored again at the same size within a second, and its own
+chunk is gone, the copy can be another version's. If the file's content had
+gone back to an older version's, `--repair` points it at the other version's
+bytes. If the balance's chunk holds it at another size, the file is reported
+REPAIRED onto the other version's copy, though its own bytes were gone
+already. Either way the version is marked checked. Where that matters, keep
+per-file checksums (the default, unless `--no-file-checksums`): with them,
+`--repair` picks the copy by its bytes, and `verify --deep` checks each file's.
+
 ```bash
 # Show what it would repair: a dry run that stores nothing, and exits 1 when a file is damaged
 cargoship balance s3://my-bucket/.../20261203-9f3a6c2e1b0d4f57 --repair
@@ -540,7 +551,10 @@ changed the manifest meanwhile, nothing is stored and it exits `1`: run it
 again. For an upload stored at `<prefix>//uploads/` by a release before v0.44.0,
 it removes the legacy copy of the manifest, as `--execute` does. If that
 removal fails after the repair is stored, run `--repair --execute` again: it
-finds the version marked, and removes the copy. It then reads the manifest back
+finds the version marked, and removes the copy. It keeps a copy S3 stored after
+the manifest, and says why: a release before v0.44.0, which reads and writes
+only that key, may have stored it since, as the only manifest that names its
+chunks. It then reads the manifest back
 and checks each entry it changed. If that read fails, `verify --deep` checks
 what the stored manifest names; a rerun of `--repair` doesn't check the files it
 repaired again.
@@ -549,7 +563,8 @@ Some files can be neither vouched for nor repaired:
 
 - **MISBALANCED, can't be repaired:** no stored chunk holds the file's own
   bytes, or, with no checksum, the balance's chunk holds no other version's copy
-  of it.
+  of it. The reason names each chunk it couldn't read, as archived and not
+  restored: restore those, and run it again.
 - **UNRESOLVED:** no stored chunk holds the file as its entry records it, or two
   hold it with different bytes.
 - **Order unknown:** when the file was balanced, compared with the compaction,
