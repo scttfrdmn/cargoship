@@ -20,8 +20,10 @@ func createTestReporterWithHistoricalData(t *testing.T, days int, dailyCost floa
 	}
 	// Create pricing manager with nil config (will use defaults)
 	reporter := NewCostReporter(cfg, nil, nil, slog.Default())
-
-	now := time.Now()
+	// The records end at forecastTestNow, and the reports read that clock:
+	// a test reads no real clock (#1829), as #1812 pinned engineWithDaysAt's.
+	now := forecastTestNow
+	reporter.clock = func() time.Time { return now }
 
 	// Generate historical cost records based on trend
 	for i := 0; i < days; i++ {
@@ -71,6 +73,14 @@ func createTestReporterWithHistoricalData(t *testing.T, days int, dailyCost floa
 	return reporter
 }
 
+// forecastEngineAtTestNow is NewForecastEngine on the clock forecastTestNow,
+// where createTestReporterWithHistoricalData's records end (#1829).
+func forecastEngineAtTestNow(r *CostReporter) *ForecastEngine {
+	fe := NewForecastEngine(r)
+	fe.now = func() time.Time { return forecastTestNow }
+	return fe
+}
+
 // TestNewForecastEngine tests forecast engine creation
 func TestNewForecastEngine(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "stable")
@@ -83,7 +93,7 @@ func TestNewForecastEngine(t *testing.T) {
 // TestAnalyzeBurnRate_StablePattern tests burn rate analysis with stable costs
 func TestAnalyzeBurnRate_StablePattern(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	analysis, err := engine.AnalyzeBurnRate("test-project", 30)
 	require.NoError(t, err)
@@ -107,7 +117,7 @@ func TestAnalyzeBurnRate_StablePattern(t *testing.T) {
 // TestAnalyzeBurnRate_IncreasingPattern tests burn rate analysis with increasing costs
 func TestAnalyzeBurnRate_IncreasingPattern(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	analysis, err := engine.AnalyzeBurnRate("test-project", 30)
 	require.NoError(t, err)
@@ -132,7 +142,7 @@ func TestAnalyzeBurnRate_IncreasingPattern(t *testing.T) {
 // TestAnalyzeBurnRate_DecreasingPattern tests burn rate analysis with decreasing costs
 func TestAnalyzeBurnRate_DecreasingPattern(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 20.0, "decreasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	analysis, err := engine.AnalyzeBurnRate("test-project", 30)
 	require.NoError(t, err)
@@ -150,7 +160,7 @@ func TestAnalyzeBurnRate_DecreasingPattern(t *testing.T) {
 // TestAnalyzeBurnRate_VolatilePattern tests burn rate analysis with volatile costs
 func TestAnalyzeBurnRate_VolatilePattern(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "volatile")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	analysis, err := engine.AnalyzeBurnRate("test-project", 30)
 	require.NoError(t, err)
@@ -175,7 +185,7 @@ func TestAnalyzeBurnRate_VolatilePattern(t *testing.T) {
 func TestAnalyzeBurnRate_NoData(t *testing.T) {
 	cfg := &config.CostReportingConfig{Enabled: true}
 	reporter := NewCostReporter(cfg, nil, nil, slog.Default())
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	analysis, err := engine.AnalyzeBurnRate("test-project", 30)
 
@@ -187,7 +197,7 @@ func TestAnalyzeBurnRate_NoData(t *testing.T) {
 // TestGenerateForecast_Linear tests linear regression forecasting
 func TestGenerateForecast_Linear(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	forecast, err := engine.GenerateForecast("test-project", ForecastModelLinear, 90)
 	require.NoError(t, err)
@@ -233,7 +243,7 @@ func TestGenerateForecast_Linear(t *testing.T) {
 // TestGenerateForecast_Ensemble tests ensemble forecasting
 func TestGenerateForecast_Ensemble(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	forecast, err := engine.GenerateForecast("test-project", ForecastModelEnsemble, 90)
 	require.NoError(t, err)
@@ -255,7 +265,7 @@ func TestGenerateForecast_Ensemble(t *testing.T) {
 func TestGenerateForecast_InsufficientData(t *testing.T) {
 	// Only 1 day of data
 	reporter := createTestReporterWithHistoricalData(t, 1, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	forecast, err := engine.GenerateForecast("test-project", ForecastModelLinear, 30)
 
@@ -268,7 +278,7 @@ func TestGenerateForecast_InsufficientData(t *testing.T) {
 func TestPredictBudgetExhaustion(t *testing.T) {
 	// Create increasing cost pattern: $10/day growing at 10% per day
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	// Budget: $1000, Already spent: $500, Remaining: $500
 	forecast, err := engine.PredictBudgetExhaustion("test-project", 1000.0, 500.0)
@@ -290,7 +300,7 @@ func TestPredictBudgetExhaustion(t *testing.T) {
 // TestPredictBudgetExhaustion_AlreadyExhausted tests when budget is already exceeded
 func TestPredictBudgetExhaustion_AlreadyExhausted(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	// Budget: $100, Already spent: $150 (over budget)
 	forecast, err := engine.PredictBudgetExhaustion("test-project", 100.0, 150.0)
@@ -310,7 +320,7 @@ func TestPredictBudgetExhaustion_AlreadyExhausted(t *testing.T) {
 func TestPredictBudgetExhaustion_NeverExhausted(t *testing.T) {
 	// Decreasing costs
 	reporter := createTestReporterWithHistoricalData(t, 30, 5.0, "decreasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	// Budget: $10000, Already spent: $100 (plenty remaining)
 	forecast, err := engine.PredictBudgetExhaustion("test-project", 10000.0, 100.0)
@@ -329,7 +339,7 @@ func TestPredictBudgetExhaustion_NeverExhausted(t *testing.T) {
 func TestForecast_AccuracyMetrics(t *testing.T) {
 	// Perfect linear trend
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	forecast, err := engine.GenerateForecast("test-project", ForecastModelLinear, 30)
 	require.NoError(t, err)
@@ -352,7 +362,7 @@ func TestForecast_AccuracyMetrics(t *testing.T) {
 // TestConfidenceIntervals tests confidence interval calculations
 func TestConfidenceIntervals(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	analysis, err := engine.AnalyzeBurnRate("test-project", 30)
 	require.NoError(t, err)
@@ -394,7 +404,7 @@ func TestConfidenceIntervals(t *testing.T) {
 // produce materially different forecasts.
 func TestGenerateForecast_ModelsAreDistinct(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	linear, err := engine.GenerateForecast("test-project", ForecastModelLinear, 90)
 	require.NoError(t, err)
@@ -433,7 +443,7 @@ func TestGenerateForecast_Exponential(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			reporter := createTestReporterWithHistoricalData(t, 30, 10.0, tt.trend)
-			engine := NewForecastEngine(reporter)
+			engine := forecastEngineAtTestNow(reporter)
 
 			f, err := engine.GenerateForecast("test-project", ForecastModelExponential, 90)
 			require.NoError(t, err)
@@ -477,7 +487,7 @@ func TestGenerateForecast_Exponential(t *testing.T) {
 // forecast grows linearly with a constant per-day increment.
 func TestGenerateForecast_MovingAverage(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	f, err := engine.GenerateForecast("test-project", ForecastModelMovingAverage, 90)
 	require.NoError(t, err)
@@ -503,7 +513,7 @@ func TestGenerateForecast_MovingAverage(t *testing.T) {
 // of three distinct components, not linear relabeled.
 func TestGenerateForecast_EnsembleBlends(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 30, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	linear, err := engine.GenerateForecast("test-project", ForecastModelLinear, 90)
 	require.NoError(t, err)
@@ -534,7 +544,7 @@ func TestGenerateForecast_EnsembleBlends(t *testing.T) {
 // same insufficient-data error as linear rather than panicking.
 func TestGenerateForecast_ModelsInsufficientData(t *testing.T) {
 	reporter := createTestReporterWithHistoricalData(t, 1, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	for _, m := range []ForecastModel{ForecastModelExponential, ForecastModelMovingAverage, ForecastModelEnsemble} {
 		f, err := engine.GenerateForecast("test-project", m, 30)
@@ -547,7 +557,7 @@ func TestGenerateForecast_ModelsInsufficientData(t *testing.T) {
 // BenchmarkAnalyzeBurnRate benchmarks burn rate analysis
 func BenchmarkAnalyzeBurnRate(b *testing.B) {
 	reporter := createTestReporterWithHistoricalData(&testing.T{}, 90, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -558,7 +568,7 @@ func BenchmarkAnalyzeBurnRate(b *testing.B) {
 // BenchmarkGenerateForecast_Linear benchmarks linear forecasting
 func BenchmarkGenerateForecast_Linear(b *testing.B) {
 	reporter := createTestReporterWithHistoricalData(&testing.T{}, 90, 10.0, "increasing")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -569,7 +579,7 @@ func BenchmarkGenerateForecast_Linear(b *testing.B) {
 // BenchmarkGenerateForecast_Ensemble benchmarks ensemble forecasting
 func BenchmarkGenerateForecast_Ensemble(b *testing.B) {
 	reporter := createTestReporterWithHistoricalData(&testing.T{}, 90, 10.0, "stable")
-	engine := NewForecastEngine(reporter)
+	engine := forecastEngineAtTestNow(reporter)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
