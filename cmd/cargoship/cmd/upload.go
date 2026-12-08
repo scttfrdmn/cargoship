@@ -3009,7 +3009,9 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 // now. In the snapshot, the check at the write took it for the manifest
 // judged and refused nothing; out of it, that check sees it (compare). One
 // the first listing held, as an encrypted manifest beside the plaintext one
-// a plaintext-first read judged, stays.
+// a plaintext-first read judged, stays. One first didn't hold was stored
+// since, though a listing that gives no ETags lists it with the "" a
+// missing key reads as (#2014 review L1); a nil first held none.
 func dropStoredSinceTheRead(now, first map[string]string, order []string, read string) {
 	if !slices.Contains(order, read) {
 		return
@@ -3018,7 +3020,8 @@ func dropStoredSinceTheRead(now, first map[string]string, order []string, read s
 		if k == read {
 			return
 		}
-		if etag, ok := now[k]; ok && first[k] != etag {
+		etag, ok := now[k]
+		if was, held := first[k]; ok && (!held || was != etag) {
 			delete(now, k)
 		}
 	}

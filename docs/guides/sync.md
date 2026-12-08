@@ -638,7 +638,17 @@ v0.52.0 a manifest of that version stored since at a key a read tries first
 counts as a rewrite too, as one at the current location beside the legacy one
 read, or under an encrypted name beside the plaintext one read: readers now
 resolve the version by it
-([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). The next
+([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). Since v0.52.0
+so does a rewrite of its manifest between the sync's read of it and the first
+listing, which came after the read: that listing holds the ETag of the
+manifest object the sync read, not the one it lists. A read that S3, or an
+endpoint in front of it, answers without an ETag leaves such a rewrite unseen,
+so it is refused before anything is stored
+([#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). A store whose
+listings give no ETags, as some S3-compatible stores' don't while their reads
+do, costs one HEAD of that manifest per sync, which gives the ETag to compare;
+one that gives none to a HEAD either is refused as a store that reports no
+ETags, since a rewrite can't be told there. The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
