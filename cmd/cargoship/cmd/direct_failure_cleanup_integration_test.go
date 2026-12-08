@@ -91,6 +91,16 @@ type partialDeleteEndpoint struct {
 // lists it neither deleted nor refused.
 const keptQuietly = "(kept quietly)"
 
+// refusedRaw and goneRefusedRaw are the codes by which partialDeleteEndpoint
+// refuses a key with AccessDenied, writing its key raw, as S3 may: XML reads
+// a raw CR as an LF, so the refusal of "Icon\r" reads as one of "Icon\n"
+// (#2035 review round 3). By refusedRaw it keeps the key; by goneRefusedRaw
+// it deletes it all the same.
+const (
+	refusedRaw     = "(refused raw)"
+	goneRefusedRaw = "(deleted, refused raw)"
+)
+
 // newPartialDeleteEndpoint starts the proxy and points the CLI at it.
 func newPartialDeleteEndpoint(t *testing.T, e *uploadEmulator, putSuffix string, fail map[string]string) *partialDeleteEndpoint {
 	t.Helper()
@@ -139,6 +149,18 @@ func (pd *partialDeleteEndpoint) deleteObjects(w http.ResponseWriter, r *http.Re
 			if strings.HasSuffix(o.Key, suffix) {
 				code = c
 			}
+		}
+		if code == refusedRaw || code == goneRefusedRaw {
+			if code == goneRefusedRaw {
+				if _, err := e.s3.DeleteObject(r.Context(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(o.Key)}); err != nil {
+					http.Error(w, "the test proxy couldn't delete "+o.Key+": "+err.Error(), http.StatusInternalServerError)
+					return
+				}
+				pd.deleted = append(pd.deleted, o.Key)
+			}
+			pd.refused = append(pd.refused, o.Key)
+			body.WriteString("<Error><Key>" + o.Key + "</Key><Code>AccessDenied</Code><Message>refused by the test proxy</Message></Error>")
+			continue
 		}
 		if code == "" {
 			_, err := e.s3.DeleteObject(r.Context(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(o.Key)})

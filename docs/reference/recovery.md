@@ -631,14 +631,17 @@ named `Icon\r`, as macOS makes them, comes back as another key, and an answer
 holding a character XML can't carry can't be read at all; each key of such an
 answer is checked with a `HEAD` too. That applies only to a `2xx` answer. An
 error answer, such as a throttled `503`, stops the run whether it can be read
-or not, as a request that fails does. A key S3 no longer stores is deleted. One
+or not, as a request that fails does. So does a `2xx` answer cut short before
+its root element; one cut short inside it is checked key by key with a `HEAD`.
+A key S3 no longer stores is deleted. One
 still stored, or whose `HEAD` fails, as from a store or proxy that answers
 `200` with an empty body and deletes nothing, is reported as one that failed
 to delete, with the code `NotConfirmed`. It isn't counted, the budget store
 doesn't close its storage, and the command exits `1`; `delete` keeps the
 manifest, so running it again retries the rest. Each key is counted once in
 `N object(s)`, though a refusal whose key XML misread is listed beside it,
-as it came. Check how the endpoint
+as it came. Such a refusal names no key sent, so when every key sent is
+deleted, it alone isn't a failure. Check how the endpoint
 answers `DeleteObjects`. Before v0.52.0 both asked for errors only (Quiet
 mode), so such an answer read as every key deleted, and `prune` said it had
 deleted objects that were still stored.

@@ -570,28 +570,29 @@ Examples:
 
 			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
-			deletedCount, failed, err := deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
-			confirmed = confirmedKeys(first, deletedCount, failed)
+			var failed []types.Error
+			confirmed, failed, err = deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
 			if err != nil {
-				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(objectKeys), err)
+				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", len(confirmed), len(objectKeys), err)
 			}
-			attempted := first
-			manifestKept := len(failed) > 0
-			if !manifestKept {
-				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
-				deletedCount += n
-				confirmed = append(confirmed, confirmedKeys(manifestKeys, n, mfailed)...)
+			// #2035 review round 3, Low 2: a refusal whose key XML misread
+			// is no key sent; once every key sent is deleted, it is no
+			// failure.
+			left := unconfirmedCount(first, confirmed, failed)
+			if left == 0 {
+				mconfirmed, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, len(confirmed), progress)
+				confirmed = append(confirmed, mconfirmed...)
 				if err != nil {
-					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(objectKeys), err)
+					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", len(confirmed), len(objectKeys), err)
 				}
 				failed = append(failed, mfailed...)
-				attempted = objectKeys
+				left = unconfirmedCount(objectKeys, confirmed, failed)
 			}
 
 			duration := time.Since(startTime)
 
-			if len(failed) > 0 {
-				fmt.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", unconfirmedCount(objectKeys, failed))
+			if left > 0 {
+				fmt.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
 				for i, e := range failed {
 					if i == 10 {
 						fmt.Printf("   ... and %d more\n", len(failed)-10)
@@ -600,22 +601,22 @@ Examples:
 					fmt.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 				}
 			}
-			if len(failed) == 0 {
+			if left == 0 {
 				fmt.Printf("\n✅ Deletion complete!\n")
 			}
-			fmt.Printf("   Objects deleted:  %d objects\n", deletedCount)
+			fmt.Printf("   Objects deleted:  %d objects\n", len(confirmed))
 			if aborted > 0 {
 				fmt.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
 			}
-			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(attempted)-present.total(failedKeys(failed)))))
+			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(confirmed))))
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 			printKept(uploadID, kept, keptBy)
 			printKeptPriors(os.Stdout, keptPriors)
 
-			if len(failed) > 0 {
+			if left > 0 {
 				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
-				return incompleteDeleteError(uploadID, unconfirmedCount(objectKeys, failed), len(objectKeys))
+				return incompleteDeleteError(uploadID, left, len(objectKeys))
 			}
 			return nil
 		},
@@ -648,9 +649,9 @@ Examples:
 }
 
 // deleteKeyBatches deletes keys with DeleteObjects, 1,000 per request, and
-// returns how many were deleted and the per-key errors S3 reported. A request
-// that fails outright stops it with err. progress, when set, is called after
-// each batch with offset plus the count deleted so far.
+// returns the keys it confirmed deleted, in order, and the per-key errors S3
+// reported. A request that fails outright stops it with err. progress, when
+// set, is called after each batch with offset plus the count deleted so far.
 //
 // #2015: each key's result is asked for, and a key counts as deleted only
 // when the answer lists it so. In Quiet mode the answer listed only the keys
@@ -667,10 +668,13 @@ Examples:
 // that can't be read HEADs each key of its batch. A key still stored, or
 // whose HEAD fails, is a per-key error (errNotConfirmed), as a refused one
 // is. A key may then have two errors in failed (unconfirmedCount).
-func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int, progress func(int)) (int, []types.Error, error) {
+//
+// #2035 review round 3: the keys confirmed are returned as each is, not
+// inferred from the count after: a refusal XML misread can name a key of
+// another batch, and that key read as refused, and another as confirmed.
+func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int,
+	progress func(int)) (confirmed []string, failed []types.Error, err error) {
 	const batchSize = 1000 // the DeleteObjects limit
-	deleted := 0
-	var failed []types.Error
 	for i := 0; i < len(keys); i += batchSize {
 		end := min(i+batchSize, len(keys))
 		objects := make([]types.ObjectIdentifier, 0, end-i)
@@ -685,7 +689,11 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 		// of a 2xx status or an error one alike: one of a 500 cut short is
 		// one too. Only a 2xx one's keys are HEADed (#2035 review round 2,
 		// L1); an error answer, read or not, stops the batch, as a failed
-		// request does, so a throttled batch isn't HEADed key by key.
+		// request does, so a throttled batch isn't HEADed key by key. A 2xx
+		// answer cut short inside its root element is a DeserializationError,
+		// so its keys are HEADed; one cut short before its root element is
+		// read is a failed request to the SDK (unexpected EOF), so it stops
+		// the batch (#2035 review round 3).
 		unread := ""
 		var undecoded *smithy.DeserializationError
 		switch {
@@ -693,7 +701,7 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 			unread = fmt.Sprintf("the answer to its DeleteObjects couldn't be read (%v)", undecoded.Err)
 			out = &s3.DeleteObjectsOutput{}
 		case err != nil:
-			return deleted, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
+			return confirmed, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
 		}
 		gone := make(map[string]bool, len(out.Deleted))
 		for _, d := range out.Deleted {
@@ -710,7 +718,7 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 				continue
 			}
 			if gone[key] {
-				deleted++
+				confirmed = append(confirmed, key)
 				continue
 			}
 			why := unread
@@ -720,7 +728,7 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 			ok, err := keyGone(ctx, client, bucket, key)
 			switch {
 			case ok:
-				deleted++
+				confirmed = append(confirmed, key)
 				continue
 			case err != nil:
 				why += fmt.Sprintf(", and a HEAD of it failed (%v), so its delete isn't confirmed", err)
@@ -737,10 +745,10 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 			}
 		}
 		if progress != nil {
-			progress(offset + deleted)
+			progress(offset + len(confirmed))
 		}
 	}
-	return deleted, failed, nil
+	return confirmed, failed, nil
 }
 
 // answered2xx reports whether err, a request's error, came with an answer of
@@ -970,17 +978,24 @@ func failedKeys(failed []types.Error) []string {
 }
 
 // unconfirmedCount is how many of keys, the keys sent to deleteKeyBatches,
-// failed holds an error of, each counted once. failed may hold two errors of
-// one key: a refusal whose key XML misread, "Icon\n" for "Icon\r", is no key
-// sent, and the key sent has its own (#2035 review round 2, L2).
-func unconfirmedCount(keys []string, failed []types.Error) int {
-	sent := make(map[string]bool, len(keys))
+// it didn't confirm deleted (confirmed) and failed holds an error of, each
+// counted once. failed may hold two errors of one key: a refusal whose key
+// XML misread, "Icon\n" for "Icon\r", is no key sent, and the key sent has
+// its own (#2035 review round 2, L2). That refusal may name a key sent in
+// another batch, a real "Icon\n", deleted, which is confirmed; and one whose
+// key sent is gone names no key left, so a delete with no key left isn't a
+// failure (round 3, Low 2).
+func unconfirmedCount(keys, confirmed []string, failed []types.Error) int {
+	left := make(map[string]bool, len(keys))
 	for _, k := range keys {
-		sent[k] = true
+		left[k] = true
+	}
+	for _, k := range confirmed {
+		delete(left, k)
 	}
 	n := 0
 	for _, k := range failedKeys(failed) {
-		if sent[k] {
+		if left[k] {
 			n++
 		}
 	}
@@ -1352,22 +1367,21 @@ func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, ke
 }
 
 // deleteS3ObjectsConfirmed is deleteS3Objects, with the keys S3 confirmed
-// deleted (confirmedKeys), for the budget store's record of the deletion
+// deleted (deleteKeyBatches), for the budget store's record of the deletion
 // (#1473).
 func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []string, error) {
-	deleted, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
-	confirmed := confirmedKeys(keys, deleted, failed)
+	confirmed, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 	if err != nil {
-		return deleted, confirmed, err
+		return len(confirmed), confirmed, err
 	}
-	if len(failed) > 0 {
+	if n := unconfirmedCount(keys, confirmed, failed); n > 0 {
 		errs := make([]string, 0, len(failed))
 		for _, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
 		}
-		return deleted, confirmed, fmt.Errorf("%d object(s) failed to delete: %s", unconfirmedCount(keys, failed), strings.Join(errs, "; "))
+		return len(confirmed), confirmed, fmt.Errorf("%d object(s) failed to delete: %s", n, strings.Join(errs, "; "))
 	}
-	return deleted, confirmed, nil
+	return len(confirmed), confirmed, nil
 }
 
 // unreadableManifest is an upload whose manifest exists but couldn't be read.
