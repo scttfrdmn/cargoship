@@ -9,8 +9,13 @@ reassemble the original file exactly.
 
 CargoShip's upload commands (`upload`, `sync`, `create upload`, `migrate`,
 `ghostship run`) don't split files: a file larger than the chunk size gets a
-chunk of its own. The records on this page are what a reader must handle if a
-writer does split one.
+chunk of its own. Nor does the Go library's upload pipeline: since v0.52.0
+`pipeline.NewPipeline` refuses a config that sets
+`ChunkingConfig.EnableFileSplitting`
+([#1628](https://github.com/scttfrdmn/cargoship/issues/1628)). Before then, an
+upload with it set failed each split file's chunks with "changed size since
+the scan", so no version CargoShip stored holds a split file. The records on
+this page are what a reader must handle if a writer does split one.
 
 Each part carries a byte range of the original file. A file that is **not**
 split has `TotalParts` of `0` or `1` and `PartIndex` `0`; readers should treat

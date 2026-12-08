@@ -76,6 +76,15 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 	if config == nil {
 		return nil, fmt.Errorf("pipeline config cannot be nil")
 	}
+	// #1628: the chunker splits a file larger than a chunk into parts, but
+	// the archiver stores each file whole, so every part's chunk failed with
+	// "changed size since the scan" and no version holding a split file was
+	// stored. Balance and restore don't read parts either. No CargoShip
+	// command sets it; a library caller is told.
+	if config.ChunkingConfig != nil && config.ChunkingConfig.EnableFileSplitting {
+		return nil, fmt.Errorf("file splitting isn't supported: ChunkingConfig.EnableFileSplitting is set, and an " +
+			"upload stores each file whole, in one chunk (#1628)")
+	}
 
 	// Apply defaults if not specified
 	// Note: CLI now uses adaptive scaling to set these values explicitly
