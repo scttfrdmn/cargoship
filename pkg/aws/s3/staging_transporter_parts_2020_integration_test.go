@@ -89,6 +89,11 @@ func (f *finalBytesWithEOF2020) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// noProgress2020 is a reader that returns no bytes and no error, for ever.
+type noProgress2020 struct{}
+
+func (noProgress2020) Read([]byte) (int, error) { return 0, nil }
+
 // archiveBytes2020 is size bytes, one value through each 16 KiB and another
 // in the next, so a part out of place or missing changes the object's hash.
 // The staging content analysis tries every pattern length at every offset of
@@ -158,6 +163,12 @@ func assertStored2020(t *testing.T, client *s3.Client, bucket, key string, data 
 // stream, as a cut-off HTTP body, gzip or tar stream ends, uploaded as a
 // whole archive: at a part boundary, one part short. A reader that ends
 // with io.EOF before the archive's size is short too.
+//
+// #2031's review, round 3: a reader that stops making progress, returning
+// (0, nil) for ever, fails the upload with io.ErrNoProgress, where a fill
+// that took no bytes for none would loop for ever. And an archive of an exact
+// number of parts ends on a read of (0, io.EOF), which fills nothing: that
+// isn't uploaded as an empty last part.
 func TestUploadWithStaging_EachPartIsFull(t *testing.T) {
 	const partSize = 5 << 20
 	data := archiveBytes2020(2*partSize + 3<<20 + 7)
@@ -168,22 +179,36 @@ func TestUploadWithStaging_EachPartIsFull(t *testing.T) {
 	}
 	tests := []struct {
 		name    string
+		data    []byte // the archive; data when nil
 		reader  func([]byte) io.Reader
 		parts   []int  // the parts uploaded
 		wantErr string // "" when the upload stores the archive
 	}{
-		{"final bytes with EOF", func(b []byte) io.Reader { return &finalBytesWithEOF2020{r: bytes.NewReader(b)} },
-			[]int{partSize, partSize, 3<<20 + 7}, ""},
-		{"one byte a read", func(b []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(b)) },
-			[]int{partSize, partSize, 3<<20 + 7}, ""},
-		{"unexpected EOF mid-part", truncated(partSize + 1<<20), []int{partSize}, "unexpected EOF"},
-		{"unexpected EOF at a part boundary", truncated(partSize), []int{partSize}, "unexpected EOF"},
-		{"EOF before the archive's size", func(b []byte) io.Reader { return bytes.NewReader(b[:partSize+1<<20]) },
-			[]int{partSize, 1 << 20}, fmt.Sprintf("read %d bytes of the archive, but its size is %d", partSize+1<<20, len(data))},
+		{name: "final bytes with EOF", reader: func(b []byte) io.Reader { return &finalBytesWithEOF2020{r: bytes.NewReader(b)} },
+			parts: []int{partSize, partSize, 3<<20 + 7}},
+		{name: "one byte a read", reader: func(b []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(b)) },
+			parts: []int{partSize, partSize, 3<<20 + 7}},
+		{name: "an exact number of parts", data: archiveBytes2020(2 * partSize), reader: func(b []byte) io.Reader {
+			return bytes.NewReader(b)
+		}, parts: []int{partSize, partSize}},
+		{name: "unexpected EOF mid-part", reader: truncated(partSize + 1<<20), parts: []int{partSize},
+			wantErr: "unexpected EOF"},
+		{name: "unexpected EOF at a part boundary", reader: truncated(partSize), parts: []int{partSize},
+			wantErr: "unexpected EOF"},
+		{name: "EOF before the archive's size", reader: func(b []byte) io.Reader { return bytes.NewReader(b[:partSize+1<<20]) },
+			parts:   []int{partSize, 1 << 20},
+			wantErr: fmt.Sprintf("read %d bytes of the archive, but its size is %d", partSize+1<<20, len(data))},
+		{name: "a reader that stops making progress", reader: func(b []byte) io.Reader {
+			return io.MultiReader(bytes.NewReader(b[:partSize+1<<20]), noProgress2020{})
+		}, parts: []int{partSize}, wantErr: io.ErrNoProgress.Error()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			key := "archives/" + strings.ReplaceAll(tt.name, " ", "-") + ".tar.zst"
+			data := data
+			if tt.data != nil {
+				data = tt.data
+			}
 			client, bucket, parts, err := stagedUpload2020(t, key, data, tt.reader(data), partSize)
 			sizes := parts.sizes()
 			require.NotEmpty(t, sizes)
