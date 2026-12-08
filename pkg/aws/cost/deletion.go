@@ -477,12 +477,14 @@ func splitDeletion(classes map[string]DeletedClass, chunks []DeletedChunk, rs []
 }
 
 // closeEntry appends c, a close of e for d at at, to e, and reports it as
-// ch.
+// ch. A re-pricing at or after a close that ends e is dropped
+// (dropRepricingsPastClose).
 func closeEntry(e *AccrualEntry, d AccrualDeletion, loc string, at time.Time, c AccrualClose, rep *DeletionReport, ch DeletionClose) {
 	before := e.earlyDeletionBooked()
 	c.ID = deletionID(e.ID, loc, string(d.Reason), at.Format(time.RFC3339Nano))
 	c.At, c.Reason, c.By = at, d.Reason, d.By
 	e.Closes = append(e.Closes, c)
+	e.dropRepricingsPastClose()
 	after := e.earlyDeletionBooked()
 	ch.Project, ch.UploadID, ch.Class, ch.EntryID, ch.CloseID = e.Project, e.UploadID, e.listedClass(), e.ID, c.ID
 	ch.EarlyDeletion = pricelist.NewAmount(after.ListCost-before.ListCost, after.NetCost-before.NetCost)
