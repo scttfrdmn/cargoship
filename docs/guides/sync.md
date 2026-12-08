@@ -42,6 +42,18 @@ It matches by path, not by machine or dataset name, which has consequences:
 - **Moving or remounting the source** (a new mount point, a renamed parent
   directory) means nothing matches, so the next sync uploads everything as a new
   dataset. Keep the absolute path stable in scheduled runs.
+- **Spelling the path in other case** (`/Users/me/data` for `/Users/me/Data`)
+  is another path, even on a volume that compares names without case, as
+  macOS's default does, where the two are one directory. A macOS or Linux path
+  is matched with its case, so the sync uploads every file again as a new
+  dataset, and later syncs of that spelling continue the new one. Since v0.52.0
+  ([#1973](https://github.com/scttfrdmn/cargoship/issues/1973)) that sync warns
+  on stderr that the two are one directory, and names the spelling to give to
+  continue the dataset; before, it said nothing. A
+  [`ghostship`](/enterprise/ghost-ship) cycle gives the same warning in its
+  heartbeat, from its manifest cache when it can't read its manifests. A
+  link to the directory under another spelling isn't taken for such a
+  volume, and gets no warning.
 - **Two machines syncing the same path** (say `/data`) to one prefix build on each
   other's versions. The machine that wrote a version isn't compared, only the
   path. A version then holds both machines' files, and a file both machines have
