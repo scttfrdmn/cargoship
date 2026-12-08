@@ -100,6 +100,34 @@ func TestCompactionRebalanceCheck(t *testing.T) {
 			},
 		},
 		{
+			name: "a member balanced while plain, then compacted: its backup names R, so the merge is marked",
+			chain: func(t *testing.T, s *checkStore) []*Manifest {
+				storeBackup(t, s, backupV2, plainV2(true), compactedAt)
+				return []*Manifest{v3Of(false), compacted(v2Rebal, compactedAt.Add(-time.Hour))}
+			},
+			marked: true,
+		},
+		// #2065 review: a backup a lifecycle rule archived can't be read, so
+		// it clears nothing, though it would name R: order unknown, and the
+		// merge isn't marked, alone or beside a backup that names R.
+		{
+			name: "a member balanced while plain, then compacted, its backup archived: the merge isn't marked",
+			chain: func(t *testing.T, s *checkStore) []*Manifest {
+				storeBackup(t, s, backupV2, plainV2(true), compactedAt)
+				s.archived[backupV2] = true
+				return []*Manifest{v3Of(false), compacted(v2Rebal, compactedAt.Add(-time.Hour))}
+			},
+		},
+		{
+			name: "of a member's two backups, one archived: the plain one naming R doesn't clear it, so the merge isn't marked",
+			chain: func(t *testing.T, s *checkStore) []*Manifest {
+				storeBackup(t, s, legacyBackupV2, plainV2(true), compactedAt.Add(-48*time.Hour))
+				storeBackup(t, s, backupV2, plainV2(true), compactedAt)
+				s.archived[backupV2] = true
+				return []*Manifest{v3Of(false), compacted(v2Rebal, compactedAt.Add(-time.Hour))}
+			},
+		},
+		{
 			name: "a member marked checked: the unresolved paths of it the merge keeps are recorded again",
 			chain: func(t *testing.T, s *checkStore) []*Manifest {
 				v2 := compacted(v2Rebal, compactedAt.Add(time.Hour))
