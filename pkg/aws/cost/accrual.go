@@ -518,8 +518,16 @@ type AccrualLedger struct {
 	// wasn't. Sorted by entry and continuation, each once. An S3 store keeps
 	// it in meta.json, which every save writes first, so two re-attributes
 	// of one entry run at once can't both make their first save. A settle
-	// drops one whose entry is closed or gone, which nothing finishes.
+	// drops one whose entry is closed or gone, or whose continuation is
+	// closed, or settled into its project's digest: nothing is left to
+	// finish (round 2).
 	Reattributing []AccrualReattributing
+	// Closing is each close by hand under way (#2058 review, round 2): its
+	// save writes it, with the entry's close, which an S3 store writes after
+	// meta.json, which holds it. Sorted by entry and close, each once. A
+	// later change by hand drops one whose entry it finds closed, and a
+	// settle one whose entry is closed or gone.
+	Closing []AccrualClosing
 }
 
 // AccrualID returns the id of the entry for legacy record r: a hash of its
@@ -1240,6 +1248,9 @@ func (l AccrualLedger) Validate() error {
 	if err := validateReattributing(l.Reattributing); err != nil {
 		return err
 	}
+	if err := validateClosing(l.Closing); err != nil {
+		return err
+	}
 	for _, p := range slices.Sorted(maps.Keys(l.Digests)) {
 		d := l.Digests[p]
 		if err := d.Validate(); err != nil {
@@ -1365,18 +1376,20 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		out.Digests[e.Project] = d
 	}
 	// A re-attribute under way is kept while its entry is open: closed, or
-	// settled away, there is nothing for it to finish.
-	open := map[string]bool{}
-	for i := range out.Entries {
-		if _, _, ok := out.Entries[i].openSize(); ok {
-			open[out.Entries[i].ID] = true
-		}
-	}
+	// settled away, there is nothing for it to finish; nor where its
+	// continuation is closed, or settled into its project's digest (#2058
+	// review, round 2). A close under way is kept while its entry is open.
+	open := openIDs(out)
 	for _, r := range l.Reattributing {
-		if open[r.Entry] {
-			out.Reattributing = append(out.Reattributing, r)
+		if !open[r.Entry] {
+			continue
 		}
+		if continuationWritten(out, r) && !open[r.Continuation] {
+			continue
+		}
+		out.Reattributing = append(out.Reattributing, r)
 	}
+	out.Closing = doneClosing(out, l.Closing)
 	return out
 }
 

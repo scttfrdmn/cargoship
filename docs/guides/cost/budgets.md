@@ -710,7 +710,7 @@ records.
 | Store | The accrual ledger |
 |---|---|
 | a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
-| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)) and the re-attributes under way ([changing an entry by hand](#changing-an-accrual-entry-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)) and the re-attributes and closes by hand under way ([changing an entry by hand](#changing-an-accrual-entry-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
 
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
@@ -1479,8 +1479,11 @@ opened in a class beside an entry there (`class_opened`), on any run. It is
 reported `replica`, and the reason names when those entries were closed.
 
 `--moved-at UPLOAD=TIME` then opens it from TIME, which must be at or after
-that close, since their storage is booked to there. So the old copy is
-counted to its close and the new one from TIME, and never both at once. From
+that close, since their storage is booked to there, and at or after the
+latest close of the upload's entries where the copy is now, in its class,
+since that storage is booked there to then (the refusal, and the reason,
+name the time). So the old copy is counted to its close and the new one
+from TIME, and never both at once. From
 when the copy was really made to the close, the ledger counts the old
 copy's rate, not the new one's. That errs low when the new class or region
 is dearer, and high when the old one is. If those entries are another
@@ -1759,16 +1762,32 @@ of the entry since. Where a later month's settlement, or a reconcile's
 close, took the entry past `--at`, its close is at the latest of them, and
 the command says when: both projects count the data from `--at` to then,
 which errs high. Where another change closed the entry, there is no close
-to write. Where the continuation was closed since, the command is refused,
-since closing the entry too would leave the data counted by neither
-project.
+to write. Where a reconcile listing, or a delete, closed the continuation
+since, the data is gone from OTHER's count as from PROJECT's, so the
+command finishes with the entry's re-attribute close, which books no early
+deletion, since the continuation's close booked the rest of the minimum.
+Where the continuation was closed by hand, or settled into OTHER's digest,
+the command is refused, since closing the entry too would leave the data
+counted by neither project; if its data is gone, close the entry by hand
+instead, which books the rest of its minimum a second time and errs high.
 
 **One re-attribute of an entry is under way at a time.** The first save
 marks it under way in the ledger (`reattributing`, which an S3 store keeps
 in `meta.json`), and the second clears it. A re-attribute of the same entry
 begun meanwhile, from another host, say, with another `--to`, is refused
 and writes nothing, so the ledger never holds two continuations of one
-entry, which would count its data twice from `--at`.
+entry, which would count its data twice from `--at`. Where the continuation
+is closed, or settled into OTHER's digest, before the second save, the
+mark is dropped when the ledger is next settled, so the entry can be
+changed again.
+
+**Changes by hand are serialized.** A close by hand marks itself under way
+too (`closing`, also in `meta.json`), in its one save, and a later save
+clears the mark once the entry is closed. On an S3 store every change by
+hand so writes `meta.json` first, before the entries' shards, so two run at
+once from different hosts, a close and a re-attribute of one entry, say,
+don't both succeed: the second to save re-reads the ledger and is refused,
+naming the command that finishes the first if it is still under way.
 
 It exits 2, changing nothing, when:
 
@@ -1787,7 +1806,9 @@ It exits 2, changing nothing, when:
   another `--to` or `--at` (for a half-done one, the message names the
   command that finishes it);
 - for the command that finishes a half-done re-attribute, its continuation
-  was closed since.
+  was closed by hand since, or settled into OTHER's digest;
+- a close by hand of the entry is under way, and this isn't that close run
+  again (the message names the command that finishes it).
 
 Reconcile treats a hand close as any other close: it never reopens,
 corrects or re-dates it. One dated within `--min-age` holds adoption of its

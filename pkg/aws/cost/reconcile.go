@@ -2645,8 +2645,8 @@ func (cr *closedReplica) classesOf(project string) []string {
 }
 
 // advice is what books, or doesn't, upload's data in classes, which cr
-// attributes to project.
-func (cr *closedReplica) advice(upload, project string, classes []string) string {
+// attributes to project, from no earlier than from (movedAtFrom).
+func (cr *closedReplica) advice(upload, project string, classes []string, from time.Time) string {
 	by := ""
 	if len(cr.projects) > 1 {
 		by = fmt.Sprintf("its entries there are in projects %s, and only project %q's were in %s, so it is project %q's by its class: ",
@@ -2654,7 +2654,7 @@ func (cr *closedReplica) advice(upload, project string, classes []string) string
 	}
 	return fmt.Sprintf("%sit isn't adopted, on this run or any later one, until a run with --adopt dates it: budget reconcile %q --adopt "+
 		"--moved-at %s=TIME, TIME being when the copy here was made, at or after %s, when their storage is booked to",
-		by, project, upload, cr.closedBy[project].UTC().Format(time.RFC3339))
+		by, project, upload, from.UTC().Format(time.RFC3339))
 }
 
 // closedReplicaOf is upload's data under listing li that may be a copy made
@@ -2818,9 +2818,9 @@ func (p *reconcilePlan) datesClosedReplica(upload string, at time.Time) error {
 			return fmt.Errorf("%w %s: none of project %q's entries there is closed, so nothing bounds when the copy under %q was made, "+
 				"and this run doesn't book it", ErrMovedAt, arg, p.req.Project, k)
 		}
-		if lower := latest(closed, cr.startBy[p.req.Project]); at.Before(lower) || at.After(p.at) {
-			return fmt.Errorf("%w %s: it isn't between %s, when project %q's entries under %s were closed, which books their storage to then, and %s, the snapshot",
-				ErrMovedAt, arg, lower.UTC().Format(time.RFC3339), p.req.Project, strings.Join(quoted(cr.from), ", "), p.at.Format(time.RFC3339))
+		if lower, why := p.movedAtFrom(k, upload, p.req.Project, cr); at.Before(lower) || at.After(p.at) {
+			return fmt.Errorf("%w %s: it isn't between %s, %s, and %s, the snapshot",
+				ErrMovedAt, arg, lower.Format(time.RFC3339), why, p.at.Format(time.RFC3339))
 		}
 		if code, why := p.unadoptable(upload, p.req.Listings[p.byKey[k]].Uploads[upload], nil, []string{p.req.Project}); code != "" {
 			return fmt.Errorf("%w %s: this run doesn't book it: the data under %q isn't adopted: %s", ErrMovedAt, arg, k, why)
@@ -2916,8 +2916,9 @@ func (p *reconcilePlan) closedReplicated(li int, upload string, u ListedUpload, 
 			}
 			continue
 		}
+		from, _ := p.movedAtFrom(key, upload, owner, cr)
 		x := ReconcileUntrackedData{Code: ReconcileReplica, Location: key, UploadID: upload, Data: map[string]ListedClass{},
-			Reason: cr.why + "; " + cr.advice(upload, owner, classes)}
+			Reason: cr.why + "; " + cr.advice(upload, owner, classes, from)}
 		for _, class := range classes {
 			m := data[class]
 			x.Data[class], x.Bytes, x.Objects = m, x.Bytes+m.Bytes, x.Objects+m.Objects
@@ -2951,6 +2952,19 @@ func (p *reconcilePlan) attributeFrom(key, upload, class string, cr *closedRepli
 	lower := cr.booked()
 	why := fmt.Sprintf("the latest close, or record, of the entries under %s it may be a copy of, to which their storage is booked",
 		strings.Join(quoted(cr.from), ", "))
+	if here := p.closedHere(key, upload, class); here.After(lower) {
+		lower = here
+		why = fmt.Sprintf("the latest close of its upload's entries here in %q, to which their storage here is booked", class)
+	}
+	return lower.UTC(), why
+}
+
+// closedHere is the latest close of upload's entries under key in class,
+// of every project, or zero for none: their storage there is booked to
+// then, so data opened there in class from no earlier than it isn't counted
+// beside it (#2058 review, L1 and round 2).
+func (p *reconcilePlan) closedHere(key, upload, class string) time.Time {
+	var t time.Time
 	for i := range p.out.Entries {
 		e := &p.out.Entries[i]
 		if e.UploadID != upload || e.listedClass() != class {
@@ -2959,9 +2973,25 @@ func (p *reconcilePlan) attributeFrom(key, upload, class string, cr *closedRepli
 		if loc, err := canonicalLocation(e.Location); err != nil || loc != key {
 			continue
 		}
-		if end, closed := e.ClosedAt(); closed && end.After(lower) {
-			lower = end
-			why = fmt.Sprintf("the latest close of its upload's entries here in %q, to which their storage here is booked", class)
+		if end, closed := e.ClosedAt(); closed {
+			t = latest(t, end)
+		}
+	}
+	return t.UTC()
+}
+
+// movedAtFrom is the earliest --moved-at may date project's share of
+// upload's copy under key, which cr may be a copy of, and what that time is:
+// the latest close, or record, of project's entries it may be a copy of
+// (closedBy, startBy), or the latest close of the upload's entries there in
+// a class of that share, whichever is later (#2058 review, round 2).
+func (p *reconcilePlan) movedAtFrom(key, upload, project string, cr *closedReplica) (time.Time, string) {
+	lower := latest(cr.closedBy[project], cr.startBy[project])
+	why := fmt.Sprintf("when project %q's entries under %s were closed, which books their storage to then", project, strings.Join(quoted(cr.from), ", "))
+	for _, class := range cr.classesOf(project) {
+		if here := p.closedHere(key, upload, class); here.After(lower) {
+			lower = here
+			why = fmt.Sprintf("the latest close of its upload's entries under %q in %q, which books their storage there to then", key, class)
 		}
 	}
 	return lower.UTC(), why

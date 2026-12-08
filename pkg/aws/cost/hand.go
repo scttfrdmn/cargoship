@@ -253,8 +253,9 @@ type HandReport struct {
 	// which errs high (#2058 review, M2). Zero otherwise.
 	ClosesAt time.Time `json:"closes_at,omitzero"`
 	// ClosedOtherwise is whether, for such a re-attribute, another change
-	// closed the entry since its continuation was written, so there is no
-	// close to write.
+	// closed the entry, so there is no close to write: a listing's, a
+	// delete's or one by hand, made before its continuation was written or
+	// after.
 	ClosedOtherwise bool `json:"closed_otherwise,omitempty"`
 	// EarlyDeletion is what the close books at At for the rest of the
 	// entry's minimum: none for a re-attribute, whose continuation keeps it.
@@ -375,22 +376,117 @@ func validateReattributing(rs []AccrualReattributing) error {
 	return nil
 }
 
+// AccrualClosing is a close by hand under way (#2058 review, round 2): its
+// one save writes it with the entry's close, and an S3 store writes
+// meta.json, which holds it, first, with a conditional PUT, and the entry's
+// shard after. So a re-attribute of the entry, or another close of it, run
+// at once, fails its own PUT of meta.json, or reads this one: either way it
+// is refused while the entry is open, having written nothing. It stays
+// until a later save finds its entry closed (doneClosing), or a settlement
+// does.
+type AccrualClosing struct {
+	// Entry is the entry closed, and Project its project.
+	Entry   string `json:"entry"`
+	Project string `json:"project"`
+	// At is when it is closed (--at), and Close the close's id
+	// (handCloseID).
+	At    time.Time `json:"at"`
+	Close string    `json:"close"`
+}
+
+// validate reports why c isn't a close by hand under way.
+func (c AccrualClosing) validate() error {
+	switch {
+	case c.Entry == "":
+		return errors.New("it names no entry")
+	case c.Project == "":
+		return errors.New("it names no project")
+	case c.At.IsZero():
+		return errors.New("it has no time")
+	case c.Close == "":
+		return errors.New("it names no close")
+	}
+	return nil
+}
+
+// compareClosing orders closes by hand under way as the ledger sorts them:
+// by entry, then close.
+func compareClosing(a, b AccrualClosing) int {
+	return cmp.Or(strings.Compare(a.Entry, b.Entry), strings.Compare(a.Close, b.Close))
+}
+
+// validateClosing reports why cs aren't a ledger's closes by hand under
+// way: one that isn't one, or cs not sorted, each once.
+func validateClosing(cs []AccrualClosing) error {
+	for i, c := range cs {
+		if err := c.validate(); err != nil {
+			return fmt.Errorf("a close by hand under way, of entry %q: %w", c.Entry, err)
+		}
+		if i > 0 && compareClosing(cs[i-1], c) >= 0 {
+			return errors.New("each close by hand under way the ledger holds: they aren't sorted by entry and close, each once")
+		}
+	}
+	return nil
+}
+
+// openIDs is the ids of l's open entries.
+func openIDs(l AccrualLedger) map[string]bool {
+	open := map[string]bool{}
+	for i := range l.Entries {
+		if _, _, ok := l.Entries[i].openSize(); ok {
+			open[l.Entries[i].ID] = true
+		}
+	}
+	return open
+}
+
+// doneClosing is cs without those whose entry is closed in l, or gone from
+// it: their close is written, so nothing is left under way.
+func doneClosing(l AccrualLedger, cs []AccrualClosing) []AccrualClosing {
+	open := openIDs(l)
+	var out []AccrualClosing
+	for _, c := range cs {
+		if open[c.Entry] {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// continuationWritten is whether r's continuation was written: it is in
+// l's entries, or settled into its project's digest.
+func continuationWritten(l AccrualLedger, r AccrualReattributing) bool {
+	return slices.ContainsFunc(l.Entries, func(e AccrualEntry) bool { return e.ID == r.Continuation }) || l.Digests[r.To].dropped(r.Continuation)
+}
+
 // underWay is why a change by hand of entry x can't be made while another
-// re-attribute of it is under way, or half done, or "": its first save wrote
-// it under way (Reattributing) and not yet its continuation, or wrote its
-// continuation, which is open, but not the entry's close. ours is the
-// change's own continuation's id, which is neither; mine is whether this
-// change's own first save was made, too. A closed continuation is no
-// re-attribute half done (#2058 review, M2), so a stray one, closed by hand,
-// refuses nothing.
-func underWay(l AccrualLedger, x, ours string, mine bool) string {
+// re-attribute of it is under way, or half done, or a close of it is under
+// way, or "": a re-attribute's first save wrote it under way
+// (Reattributing) and not yet its continuation, or wrote its continuation,
+// which is open, but not the entry's close; or a close's save wrote it under
+// way (Closing) and the entry is open. ours is the change's own
+// continuation's id, and ourClose its close's, which are neither; mine is
+// whether this change's own first save was made, too. A closed continuation
+// is no re-attribute half done (#2058 review, M2), so a stray one, closed by
+// hand, refuses nothing; nor is one settled into its project's digest
+// (round 2).
+func underWay(l AccrualLedger, x, ours, ourClose string, mine bool) string {
 	also := ""
 	if mine {
 		also = fmt.Sprintf("; this re-attribute's first save was made too (its continuation %q), so close one of the two continuations "+
 			"by hand first (budget entry close), and then finish the other", ours)
 	}
+	if open := openIDs(l); open[x] {
+		for _, c := range l.Closing {
+			if c.Entry == x && c.Close != ourClose {
+				at := c.At.UTC().Format(time.RFC3339)
+				return fmt.Sprintf("a close by hand of entry %q at %s is under way: its save began, and may not have written the close; "+
+					"run budget entry close again with --at %s to finish it", x, at, at)
+			}
+		}
+	}
 	for _, r := range l.Reattributing {
-		if r.Entry == x && r.Continuation != ours && !slices.ContainsFunc(l.Entries, func(e AccrualEntry) bool { return e.ID == r.Continuation }) {
+		if r.Entry == x && r.Continuation != ours && !continuationWritten(l, r) {
 			from := r.From.UTC().Format(time.RFC3339)
 			return fmt.Sprintf("a re-attribute of entry %q to project %q from %s is under way: its first save began, and may have written its "+
 				"continuation %q, which counts its data from then beside the entry, which errs high; run budget entry reattribute again with "+
@@ -494,7 +590,10 @@ const (
 // entry is refused meanwhile (underWay), and a plan of the same request
 // again finishes it, whatever became of the entry since: its close is at
 // the latest of At, its settled accrual and its latest close (ClosesAt), or,
-// where another change closed it, there is nothing to close.
+// where another change closed it, there is nothing to close. A close is one
+// save, which writes it under way too (AccrualClosing), so it writes
+// meta.json first, as a re-attribute's first save does, and two changes by
+// hand of one entry run at once are serialized.
 func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) (AccrualLedger, HandReport, bool, error) {
 	if err := req.validate(now); err != nil {
 		return AccrualLedger{}, HandReport{}, false, err
@@ -539,21 +638,31 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 	// command that ends the double count (#2058 review, M2).
 	finishing := rep.Opened || mark >= 0
 	if !rep.Closed {
-		if why := underWay(out, x.ID, yID, finishing); why != "" {
+		if why := underWay(out, x.ID, yID, closeID, finishing); why != "" {
 			return AccrualLedger{}, HandReport{}, false, refuseHand("%s", why)
 		}
-		if yOpen := slices.ContainsFunc(out.Entries, func(e AccrualEntry) bool {
-			_, _, open := e.openSize()
-			return e.ID == yID && open
-		}); rep.Opened && !yOpen {
-			// Closed by hand, say, as a second continuation is: closing the
-			// entry too would leave its data counted by neither project.
+		// The continuation as the ledger holds it: one settled into its
+		// project's digest is closed, by a close that isn't known.
+		yOpen, yByHand, how := false, true, fmt.Sprintf(" and settled into project %q's digest", req.To)
+		if j := slices.IndexFunc(out.Entries, func(e AccrualEntry) bool { return e.ID == yID }); req.Op == HandReattribute && j >= 0 {
+			y := &out.Entries[j]
+			_, _, yOpen = y.openSize()
+			yByHand = slices.ContainsFunc(y.Closes, func(c AccrualClose) bool { return c.Reason == CloseHand && c.Hand.Op == HandClose })
+			how = " by hand"
+		}
+		if rep.Opened && !yOpen && yByHand {
+			// Closed by hand, say, as a second continuation is, while its
+			// data may still be listed: closing the entry too would leave it
+			// counted by neither project. One a listing or a delete closed,
+			// its data gone, or a re-attribute of its own, is finished below
+			// (#2058 review, round 2).
 			what := fmt.Sprintf("the continuation %q of entry %q, its re-attribute to project %q from %s, is closed", yID, x.ID, req.To, at.Format(time.RFC3339))
 			if _, closed := was.ClosedAt(); closed {
 				return AccrualLedger{}, HandReport{}, false, refuseHand("%s, and so is the entry: there is nothing to finish", what)
 			}
-			return AccrualLedger{}, HandReport{}, false, refuseHand("%s, so the re-attribute isn't finished: closing the entry too would leave "+
-				"its data counted by neither project, which errs low; close the entry by hand (budget entry close) if its data is gone", what)
+			return AccrualLedger{}, HandReport{}, false, refuseHand("%s%s, so the re-attribute isn't finished: closing the entry too would "+
+				"leave its data counted by neither project, which errs low. If its data is gone, close the entry by hand (budget entry close): "+
+				"that books the rest of its minimum again, where the continuation's close booked it, which errs high", what, how)
 		}
 		if !finishing {
 			if err := handTimeFits(&was, req, at); err != nil {
@@ -582,8 +691,8 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 	}
 	if !rep.Closed && phase != handOpen {
 		if end, closed := was.ClosedAt(); closed {
-			// Another change closed it since the continuation was written
-			// (handTarget lets it through only then): there is nothing to close.
+			// Another change closed it, its continuation written (handTarget
+			// lets it through only then): there is nothing to close.
 			rep.ClosedOtherwise = true
 			if end.After(at) {
 				rep.ClosesAt = end
@@ -604,12 +713,25 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 			if end.After(at) {
 				rep.ClosesAt = end
 			}
+			if req.Op == HandClose && !slices.ContainsFunc(out.Closing, func(c AccrualClosing) bool { return c.Entry == x.ID && c.Close == closeID }) {
+				// Under way, in meta.json, which an S3 store writes before
+				// the entry's shard, until a later save finds it closed
+				// (#2058 review, round 2).
+				out.Closing = append(slices.Clone(out.Closing), AccrualClosing{Entry: x.ID, Project: x.Project, At: at, Close: closeID})
+				slices.SortFunc(out.Closing, compareClosing)
+			}
 			changed = true
 		}
 	}
 	if phase != handOpen && mark >= 0 {
 		out.Reattributing = slices.Delete(slices.Clone(out.Reattributing), mark, mark+1)
 		changed = true
+	}
+	if changed {
+		// A save drops each close under way whose entry was closed before
+		// it: its close was written. Its own stays, as its entry's shard may
+		// be written after meta.json.
+		out.Closing = doneClosing(l, out.Closing)
 	}
 	if req.Op == HandClose {
 		rep.EarlyDeletion = x.earlyDeletionAt(at)

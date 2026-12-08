@@ -262,7 +262,8 @@ func TestPrintEntry_AFinishedReattributeSaysWhereItsEntryCloses(t *testing.T) {
 		"closed otherwise": {func(r *cost.HandReport) { r.ClosesAt, r.ClosedOtherwise = end, true }, []string{
 			"another change closed the entry at 2027-02-14T00:00:00Z", "--apply writes no close of it."}, "--apply writes the entry's close"},
 		"closed otherwise, written": {func(r *cost.HandReport) { r.ClosedOtherwise, r.Apply, r.Written = true, true, true }, []string{
-			"another change closed the entry since its continuation was written", "the re-attribute is no longer under way"}, ""},
+			"another change closed the entry, so there is no close of it to write", "the re-attribute is no longer under way"},
+			"since its continuation was written"},
 		"closed otherwise, nothing written": {func(r *cost.HandReport) { r.ClosedOtherwise, r.Apply = true, true }, []string{
 			"there was no close of it to write, and nothing was written"}, ""},
 	} {
