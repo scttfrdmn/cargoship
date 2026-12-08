@@ -115,8 +115,8 @@ func TestRunOneSync_AnUnsavedSnapshotIsNamedWhenTheCycleCanBeResumed(t *testing.
 		assert.Regexp(t, `^sync (completed with \d+ error|run: )`, cycleErr.Error(), "still the cycle's error, first")
 		assert.ErrorContains(t, cycleErr, snapshotNote1848, "the heartbeat's last_error says what a resume won't see")
 		assert.ErrorContains(t, cycleErr, "the snapshot of the version this cycle builds on (upload ")
-		assert.ErrorContains(t, cycleErr, "so a resume of this cycle (upload "+id+") doesn't see a change to it made "+
-			"before the resume", "named as a cycle's, whose resume is the agent's upload")
+		assert.ErrorContains(t, cycleErr, "so a resume of this cycle (upload "+id+") doesn't see a rewrite of it made "+
+			"before the resume, by `dataset prune` or `balance --execute`", "named as a cycle's, whose resume is the agent's upload")
 		assert.NotContains(t, cycleErr.Error(), "--prev-manifest", "an upload's flag, which a cycle doesn't take")
 	})
 
