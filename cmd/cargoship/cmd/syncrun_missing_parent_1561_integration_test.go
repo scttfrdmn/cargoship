@@ -218,7 +218,14 @@ func TestRunOneSync_UnlistableParentWarns(t *testing.T) {
 
 	first, err := runOneSync(ctx, p)
 	require.NoError(t, err)
-	assert.Empty(t, first.ParentWarning, "a first cycle builds on nothing")
+	// A first cycle builds on nothing. #1939: a writer that can't list its
+	// prefix can't tell it from a cycle whose manifest cache entry was lost,
+	// so it says that it starts a new dataset, and why. #1961 review: and
+	// how to grant the listing, which tells a first cycle from one that forks.
+	assert.Contains(t, first.ParentWarning, "this writer can't read its manifests under s3://"+e.bucket+"/"+p.prefix+
+		", and its manifest cache has no entry for this watch path, so this cycle starts a new dataset")
+	assert.Contains(t, first.ParentWarning, "S3 denied this writer the listing of its prefix")
+	assert.Contains(t, first.ParentWarning, "ghostship iam-policy --write-only", "it says how to grant the listing")
 	touchFile(t, src, "a.txt", "cargoship-test a, v2\n", time.Now().Add(-time.Hour))
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err, "a parent that can't be confirmed doesn't fail the cycle")
