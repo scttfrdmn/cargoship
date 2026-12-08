@@ -214,10 +214,12 @@ newer version stores replaces the older version's. A deletion that a
 `--track-deletes` sync records under either spelling removes the file
 ([#1982](https://github.com/scttfrdmn/cargoship/issues/1982)). A version can
 hold one file under both spellings, as a v0.51.1 `dataset prune` of such a
-chain writes one. If both copies hold the same bytes, it keeps one of them. If
-they don't, nothing records which copy is newer, so a restore refuses rather
-than guess, and the next sync of the file stores it again. The names under the root
-keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
+chain writes one. If both copies hold the same bytes, a restore writes one of
+them. If they don't, nothing records which copy is newer, so a restore refuses
+rather than guess, naming both, and the next `sync` or `upload --incremental`
+of the source stores the file again. Where the source is gone, restore each
+copy by the path it records (`restore --file`) into a destination of its own.
+The names under the root keep their case, so `Foo.txt` and `foo.txt` are still two files. A macOS or
 Linux root is compared with its case, even on a case-insensitive volume such as
 macOS's default, so spell it as the version records it. When the two spellings
 are one directory on such a volume, the refusal says so

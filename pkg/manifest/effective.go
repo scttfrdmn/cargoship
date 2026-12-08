@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -374,18 +373,21 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// #1826: a Windows writer's version whose root is the newest version's
 	// but for case keys its paths by the newest version's spelling of the
 	// root (mergeKeys).
-	key := mergeKeys(chain)
+	key, folds := mergeKeys(chain)
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
 	for depth, mm := range chain {
+		// #1982 review round 2: each path's key, once.
+		keys := make([]string, len(mm.Files))
 		// #1004: a manifest never tombstones a path it also stores. Its tombstones
 		// used to be applied before its files, so a version that listed a file in
 		// both (as the Windows separator mismatch produced) dropped it from the
 		// dataset, and the next sync uploaded it again.
 		stores := make(map[string]bool, len(mm.Files))
-		for _, f := range mm.Files {
-			if f.S3Key != "" {
-				stores[key(depth, f.Path)] = true
+		for i := range mm.Files {
+			keys[i] = key(depth, mm.Files[i].Path)
+			if mm.Files[i].S3Key != "" {
+				stores[keys[i]] = true
 			}
 		}
 		for _, p := range mm.DeletedPaths {
@@ -394,22 +396,30 @@ func MergeChain(chain []*Manifest) *Manifest {
 			}
 		}
 		won := make(map[string]bool)   // paths this manifest decides
-		taken := make(map[string]bool) // path#part entries taken from it
+		taken := make(map[partOf]bool) // the parts taken from it
 		full := fullKeys(mm)           // its file keys are full keys (ObjectKeys)
-		spelled := spellingsKept(mm, depth, key)
-		for _, f := range mm.Files {
+		// #1982: only a version whose paths mergeKeys respells can hold one
+		// place under two spellings; any other keys each spelling as itself.
+		var spelled map[string]string
+		if folds != nil && folds[depth] {
+			spelled = spellingsKept(mm, keys)
+		}
+		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
 			// restorable copy behind an unrestorable one, so it decides nothing.
 			if f.S3Key == "" {
 				continue
 			}
-			k := key(depth, f.Path)
-			s := slashed(true, f.Path)
-			if keep, ok := spelled[k]; ok && keep != "" && keep != s {
-				continue // #1982: another spelling of the root, of the same bytes
+			k := keys[i]
+			part := partOf{key: k, part: f.PartIndex}
+			if keep, ok := spelled[k]; ok {
+				s := slashed(true, f.Path)
+				if keep != "" && keep != s {
+					continue // #1982: another spelling of the root, of the same bytes
+				}
+				part.spelling = s // two copies of one place, each kept whole
 			}
-			part := k + "#" + s + "#" + strconv.Itoa(f.PartIndex)
 			if (decided[k] && !won[k]) || taken[part] {
 				continue
 			}
@@ -485,6 +495,14 @@ func MergeChain(chain []*Manifest) *Manifest {
 	return &eff
 }
 
+// partOf is a part of a file MergeChain takes from a version: of a place
+// (its key), under one spelling of the root when the version holds the
+// place under two of them (spellingsKept), and its PartIndex.
+type partOf struct {
+	key, spelling string
+	part          int
+}
+
 // mergeKeys returns how MergeChain keys path p of chain[depth]: in slash
 // form (#1004), and, when that version is a Windows writer's whose root is
 // the newest version's but for case, with the root spelled as the newest
@@ -505,29 +523,33 @@ func MergeChain(chain []*Manifest) *Manifest {
 // under both spellings, as a v0.51.1 compaction of such a chain does, kept
 // the other spelling's copy beside a newer version's when its root was the
 // newest one's as spelled, one place from two versions.
-func mergeKeys(chain []*Manifest) func(depth int, p string) string {
+//
+// folds[depth] reports whether it respells chain[depth]'s paths, and is nil
+// when it respells none (#1982 review round 2): only such a version can hold
+// one place under two spellings (spellingsKept).
+func mergeKeys(chain []*Manifest) (key func(depth int, p string) string, folds []bool) {
 	plain := func(_ int, p string) string { return filepath.ToSlash(p) }
 	if len(chain) < 2 || chain[0] == nil || chain[0].SourcePath == "" {
-		return plain
+		return plain, nil
 	}
 	roots := chainRootsOf(chain)
 	to := roots[0].key
 	if !roots[0].win {
-		return plain // a macOS or Linux root keeps its case (rootOf.same)
+		return plain, nil // a macOS or Linux root keeps its case (rootOf.same)
 	}
 	// same holds of two keys that differ only in case when either is a
 	// Windows writer's, and then both are (chainRootsOf). Each rune of one is
 	// then of the width of the other's at that place (sameButCase), so the
 	// respelling below lines up byte for byte: a `\` it copies lands on a "/"
 	// of the newest root. A case pair of two widths is two roots.
-	folds := make([]bool, len(chain))
+	folds = make([]bool, len(chain))
 	for d, r := range roots {
 		folds[d] = r.ok && r.same(roots[0])
 	}
 	n := len(to)
 	return func(depth int, p string) string {
 		if !folds[depth] || len(p) < n || len(p) > n && p[n] != '/' && p[n] != '\\' ||
-			!sameButCase(slashed(true, p[:n]), to) {
+			spelledAs(p[:n], to) || !sameButCase(slashed(true, p[:n]), to) {
 			return filepath.ToSlash(p)
 		}
 		b := []byte(to)
@@ -537,7 +559,19 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 			}
 		}
 		return filepath.ToSlash(string(b) + p[n:])
+	}, folds
+}
+
+// spelledAs reports whether root, a path's first len(to) bytes, is to, a
+// root key, as spelled, but for a `\` where to has a "/": then mergeKeys
+// keys the path as it is, with nothing to respell (#1982 review round 2).
+func spelledAs(root, to string) bool {
+	for i := range len(to) {
+		if c := root[i]; c != to[i] && (c != '\\' || to[i] != '/') {
+			return false
+		}
 	}
+	return true
 }
 
 // spellingsKept returns, for each place (key) where mm, at depth of a
@@ -551,24 +585,46 @@ func mergeKeys(chain []*Manifest) func(depth int, p string) string {
 // the older, and a file's modification time is the source's, which a
 // restore that keeps old times sets back. A spelling is a path in slash
 // form, so a path recorded with either separator is one spelling (#1004).
-func spellingsKept(mm *Manifest, depth int, key func(int, string) string) map[string]string {
-	at := make(map[string]map[string][]FileEntry) // key -> spelling -> entries
-	for _, f := range mm.Files {
+// keys are the keys of mm's paths.
+//
+// #1982 review round 2: it grouped every entry of every version by key and
+// spelling, so MergeChain took twice its time. It now notes each key's first
+// spelling, and groups only the entries of a key with a second one.
+func spellingsKept(mm *Manifest, keys []string) map[string]string {
+	first := make(map[string]string, len(mm.Files)) // key -> the path first stored at it
+	var multi map[string]bool                       // the keys with a second spelling
+	for i := range mm.Files {
+		f := &mm.Files[i]
 		if f.S3Key == "" {
+			continue // never stored (#902)
+		}
+		if p0, ok := first[keys[i]]; !ok {
+			first[keys[i]] = f.Path
+		} else if p0 != f.Path && slashed(true, p0) != slashed(true, f.Path) {
+			if multi == nil {
+				multi = make(map[string]bool)
+			}
+			multi[keys[i]] = true
+		}
+	}
+	if multi == nil {
+		return nil
+	}
+	at := make(map[string]map[string][]FileEntry, len(multi)) // key -> spelling -> entries
+	for i := range mm.Files {
+		f, k := &mm.Files[i], keys[i]
+		if f.S3Key == "" || !multi[k] {
 			continue
 		}
-		k, s := key(depth, f.Path), slashed(true, f.Path)
 		if at[k] == nil {
 			at[k] = make(map[string][]FileEntry)
 		}
-		at[k][s] = append(at[k][s], f)
+		s := slashed(true, f.Path)
+		at[k][s] = append(at[k][s], *f)
 	}
 	root := strings.TrimSuffix(slashed(true, mm.SourcePath), "/") + "/"
-	var kept map[string]string
+	kept := make(map[string]string, len(at))
 	for k, spellings := range at {
-		if len(spellings) < 2 {
-			continue
-		}
 		names := slices.Sorted(maps.Keys(spellings))
 		keep := names[0]
 		for _, s := range names {
@@ -582,9 +638,6 @@ func spellingsKept(mm *Manifest, depth int, key func(int, string) string) map[st
 				keep = ""
 				break
 			}
-		}
-		if kept == nil {
-			kept = make(map[string]string)
 		}
 		kept[k] = keep
 	}

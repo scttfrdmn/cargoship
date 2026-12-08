@@ -229,7 +229,10 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			}
 			p.Dir = p.Dir || at != key
 			p.Files++
-			if file.S3Key == "" {
+			switch {
+			case file.unordered:
+				p.Unordered++ // two copies stand (#1982)
+			case file.S3Key == "":
 				p.Unstored++
 			}
 			delete(manifestFiles, key)
