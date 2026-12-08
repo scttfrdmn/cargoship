@@ -151,15 +151,35 @@ func assertStored2020(t *testing.T, client *s3.Client, bucket, key string, data 
 // asked, as a pipe or a network body does, gave a part for each read, and S3
 // refuses a part under 5 MiB that isn't the last. Each part is now filled,
 // and only the last is short.
+//
+// #2031's review: an archive that ends short fails the upload, and stores
+// no object. io.ReadFull, which the first fix filled parts with, passed a
+// reader's own io.ErrUnexpectedEOF through as its short fill, so a truncated
+// stream, as a cut-off HTTP body, gzip or tar stream ends, uploaded as a
+// whole archive: at a part boundary, one part short. A reader that ends
+// with io.EOF before the archive's size is short too.
 func TestUploadWithStaging_EachPartIsFull(t *testing.T) {
 	const partSize = 5 << 20
 	data := archiveBytes2020(2*partSize + 3<<20 + 7)
+	truncated := func(at int) func([]byte) io.Reader {
+		return func(b []byte) io.Reader {
+			return io.MultiReader(bytes.NewReader(b[:at]), iotest.ErrReader(io.ErrUnexpectedEOF))
+		}
+	}
 	tests := []struct {
-		name   string
-		reader func([]byte) io.Reader
+		name    string
+		reader  func([]byte) io.Reader
+		parts   []int  // the parts uploaded
+		wantErr string // "" when the upload stores the archive
 	}{
-		{"final bytes with EOF", func(b []byte) io.Reader { return &finalBytesWithEOF2020{r: bytes.NewReader(b)} }},
-		{"one byte a read", func(b []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(b)) }},
+		{"final bytes with EOF", func(b []byte) io.Reader { return &finalBytesWithEOF2020{r: bytes.NewReader(b)} },
+			[]int{partSize, partSize, 3<<20 + 7}, ""},
+		{"one byte a read", func(b []byte) io.Reader { return iotest.OneByteReader(bytes.NewReader(b)) },
+			[]int{partSize, partSize, 3<<20 + 7}, ""},
+		{"unexpected EOF mid-part", truncated(partSize + 1<<20), []int{partSize}, "unexpected EOF"},
+		{"unexpected EOF at a part boundary", truncated(partSize), []int{partSize}, "unexpected EOF"},
+		{"EOF before the archive's size", func(b []byte) io.Reader { return bytes.NewReader(b[:partSize+1<<20]) },
+			[]int{partSize, 1 << 20}, fmt.Sprintf("read %d bytes of the archive, but its size is %d", partSize+1<<20, len(data))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -170,9 +190,19 @@ func TestUploadWithStaging_EachPartIsFull(t *testing.T) {
 			for i, n := range sizes[:len(sizes)-1] {
 				assert.Equal(t, partSize, n, "part %d of %d is full-size", i+1, len(sizes))
 			}
-			assert.Equal(t, []int{partSize, partSize, 3<<20 + 7}, sizes, "the parts the archive fills")
+			assert.Equal(t, tt.parts, sizes, "the parts uploaded")
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				assertStored2020(t, client, bucket, key, data)
+				return
+			}
+			require.Error(t, err, "an archive that ends short fails the upload")
+			assert.Contains(t, err.Error(), tt.wantErr)
+			_, err = client.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+			assert.Error(t, err, "no object is stored")
+			mpus, err := client.ListMultipartUploads(context.Background(), &s3.ListMultipartUploadsInput{Bucket: aws.String(bucket)})
 			require.NoError(t, err)
-			assertStored2020(t, client, bucket, key, data)
+			assert.Empty(t, mpus.Uploads, "the multipart upload is aborted")
 		})
 	}
 }

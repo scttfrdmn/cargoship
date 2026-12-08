@@ -2,7 +2,6 @@ package s3
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -298,16 +297,21 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		// #1742: each part has a buffer of its own. The part's staging
 		// request goes on reading it on a staging worker after StageChunks
 		// returns, so reading the next part into a shared buffer raced it.
+		//
+		// A part size of 0 fills nothing, so the loop ends at once and the
+		// size check below fails the upload; it doesn't upload empty parts
+		// for ever, as io.ReadFull's (0, nil) did. Today a transporter with
+		// one isn't made: NewStagingTransporter panics on any part size
+		// under 1 MiB (#2025).
 		buffer := make([]byte, partSize)
-		n, err := io.ReadFull(uploadCtx.Archive.Reader, buffer)
-		if err == io.EOF {
-			break
-		}
-		if errors.Is(err, io.ErrUnexpectedEOF) {
-			last = true
-		} else if err != nil {
+		n, ended, err := fillPart(uploadCtx.Archive.Reader, buffer)
+		if err != nil {
 			return nil, fmt.Errorf("failed to read chunk: %w", err)
 		}
+		if n == 0 {
+			break
+		}
+		last = ended
 
 		chunkData := buffer[:n]
 
@@ -362,7 +366,43 @@ func (st *StagingTransporter) uploadPartsWithStaging(ctx context.Context, upload
 		}
 	}
 
+	// #2031 review: an archive that ends short of its size is a failure,
+	// not an object short of it.
+	if size := uploadCtx.Archive.Size; size > 0 && uploadCtx.UploadedSize != size {
+		return nil, fmt.Errorf("read %d bytes of the archive, but its size is %d", uploadCtx.UploadedSize, size)
+	}
 	return completedParts, nil
+}
+
+// maxEmptyReads is how many reads in a row that return no bytes and no
+// error fillPart allows before it gives up, as bufio does.
+const maxEmptyReads = 100
+
+// fillPart reads r into buf until buf is full or r ends with io.EOF, and
+// reports how much it read and whether r ended (#2020). Any other error is
+// returned, io.ErrUnexpectedEOF included: from a reader it is a truncated
+// stream, as a cut-off HTTP body, gzip or tar stream returns, not the
+// archive's end (#2031 review). io.ReadFull returned a reader's own
+// io.ErrUnexpectedEOF as its own short fill, so the loop took a truncated
+// archive for a complete one.
+func fillPart(r io.Reader, buf []byte) (n int, ended bool, err error) {
+	for empty := 0; n < len(buf); {
+		m, err := r.Read(buf[n:])
+		n += m
+		switch {
+		case err == io.EOF:
+			return n, true, nil
+		case err != nil:
+			return n, false, err
+		case m > 0:
+			empty = 0
+		default:
+			if empty++; empty >= maxEmptyReads {
+				return n, false, io.ErrNoProgress
+			}
+		}
+	}
+	return n, false, nil
 }
 
 // updateStagingPerformance updates the staging system with actual performance data.
