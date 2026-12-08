@@ -41,6 +41,16 @@ was stored before the signal, the upload is complete. Before v0.51.0 such a sign
 ran the failed-upload cleanup and removed the local state, so `--resume` started
 over.
 
+A signal that lands as a run ends on its own doesn't change how it ended. An
+upload that completed is complete: the command warns that the signal arrived
+after it, and exits `0`. One that failed on its own reports its own error and
+exits `1`, with a line saying the signal arrived too, and keeps what that
+failure keeps without a signal. This holds for `upload`, `cargoship resume`,
+`create upload` and `balance --execute`. Before v0.52.0 only `upload` caught a
+signal, and such a signal could go unreported there, or turn its failure into
+an interruption: exit `130` or `143`, saying the resume state was kept and to
+run `--resume`. The other three caught none, so a signal ended them at once.
+
 Since v0.52.0, `cargoship resume <upload-id>` stops on Ctrl-C or `SIGTERM` as an
 upload does. It saves the partial manifest and the upload's local resume state,
 exits `130` or `143`, and names the command that continues it. A resume that
@@ -76,6 +86,63 @@ Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
 
+Such a run can also leave objects under the upload that no manifest names: a
+chunk, or in direct mode a file's object, stored after the last save, and the
+multipart upload of a chunk it was storing. Since v0.52.0 a resume that
+completes removes them once its final manifest is stored, by
+`cargoship delete`'s rules
+([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). Before v0.52.0
+they stayed, billed and reported nowhere, until a `cargoship delete` of the
+whole upload:
+
+- It deletes a data object under the upload's own `uploads/<upload-id>/` that
+  its manifest doesn't name and that S3 dates before the resume started.
+- It aborts a multipart upload there that was initiated before the resume
+  started and has received no part for 15 minutes. One that received a part
+  since stays, named on stderr: `⚠️  Left the multipart upload of
+  s3://<bucket>/<key>: it received a part <age> ago, so a run may still be
+  storing it. …`.
+- Anything S3 dates from the second the resume started on stays, so another
+  run of the same upload keeps what it writes.
+- It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
+  multipart uploads (<size> of parts) that a stopped run left under upload
+  <upload-id>, which no manifest names`.
+- What S3 refuses to delete or abort stays billed. The resume still completes
+  and names each one on stderr (`⚠️  Could not delete s3://<bucket>/<key>,
+  which a stopped run stored and no manifest names: …`, or `⚠️  Could not
+  abort the multipart upload of s3://<bucket>/<key>, which a stopped run left
+  open: …`). The budget records it with the upload, as it does an open
+  multipart upload left because it is still receiving parts, so the record
+  errs high, not low.
+- An object it deletes from a class with a minimum storage duration
+  (`GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`, `STANDARD_IA`, `ONEZONE_IA`) is
+  billed by S3 for the rest of that duration. The budget books it as
+  `cargoship delete` does: `💰 Budget store: closed 1 accrual entry of the
+  objects the resume removed, booking $… of early deletion …`. The minimum
+  is counted from the resume, not from when the stopped run stored the
+  object, so the booking errs high.
+- A resume interrupted once its final manifest is stored (a Ctrl-C after
+  S3's answer to that write was lost) doesn't look for what a stopped run
+  left. It says so in one line, `⚠️  Interrupted before it looked under
+  upload <upload-id> for objects a stopped run left there …`; anything left
+  stays billed until a `cargoship delete` of the upload.
+- A resume state saved before v0.44.0 can carry a prefix typed with a
+  trailing slash (`p/`). The resume keeps each chunk its manifest names
+  however the store lists it, so on a store that maps keys onto a
+  filesystem, which lists `p//uploads/…` as `p/uploads/…`, it doesn't take
+  them for a stopped run's.
+- A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
+  not even its own partial manifest or the stored chunks it left out of its
+  manifest (below), since the writer's role can't, by design. It names what it
+  leaves in one line, `⚠️  This writer's role can't delete, by design, what
+  upload <upload-id> leaves under …`, and the budget records the objects
+  ([Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
+  A cycle's state saved before v0.52.0 doesn't record that it is a cycle's,
+  so its resume sweeps as an upload's does. The writer's role refuses each
+  delete, and the resume warns of each object it leaves and counts it. The
+  role can't list the open multipart uploads either, so they are neither
+  named nor counted; the bucket's lifecycle rule aborts them.
+
 A resume that completes stores what an uninterrupted run of the source as it is
 then would store. A stored chunk whose files changed is uploaded again. Since
 v0.52.0 a file deleted from the source before the resume is left out of the
@@ -99,7 +166,9 @@ version, though the interrupted run stored it
   delete it; the budget counts it`, and the budget records it with the
   upload, so the record errs high, not low. Delete it with
   `aws s3 rm s3://<bucket>/<key>`. Before v0.52.0 the line was on stdout, and
-  the budget didn't count the object.
+  the budget didn't count the object. A resume of a `cargoship ghostship run`
+  cycle doesn't try: it names such objects in its one line about what it
+  leaves (above), and the budget counts them the same way.
 - Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
   are not in <source> now, so the resume leaves them out of the upload:`,
   then the first ten paths, relative to the source, and `and <k> more`. A
@@ -212,6 +281,13 @@ Resume is for an upload that was **killed**. An upload that fails on its own (a
 chunk that couldn't be uploaded, a file it couldn't read, a scan error) deletes the
 objects it uploaded and exits non-zero, so the next run starts over. A resumed run
 that fails keeps the chunks earlier runs stored, so you can resume it again.
+Since v0.52.0 `✅ Cleanup complete: <n> objects deleted` counts only the objects
+S3 held; before, it also counted a chunk whose upload never landed
+([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). Every key S3
+refuses to delete is still named. One that the upload's listing didn't show,
+such as a chunk whose upload landed after it, is counted apart: `S3 refused to
+delete <n> more that its listing didn't show, which a PUT that landed since
+may have stored`.
 :::
 
 ### What a resume keeps

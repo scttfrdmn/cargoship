@@ -89,12 +89,15 @@ SIGTERM. A signal while the write is in flight reads the manifest back, as a
 write with no answer does: when S3 stored it, the balance stands, as below;
 when S3 refused the write, or it was never sent, the new chunks are deleted;
 otherwise S3 may still store it, so the new chunks are kept and named. Either
-way the manifest is as it was, and it exits 130 or 143. Once the manifest is
-stored, the balance stands: it finishes removing the chunks it vacated (given
-up to a minute after the signal), warns that the signal arrived after the
-manifest was stored, and exits 0. A second signal ends it at once, which can
-leave the new chunks it wrote, named by nothing, or, once the manifest is
-stored, the chunks it vacated.
+way the manifest read back is as it was, and it exits 130 or 143. Once the
+manifest is stored, the balance stands: it finishes removing the chunks it
+vacated (given up to a minute after the signal), warns that the signal arrived
+after the manifest was stored, and exits 0, or 1 when what follows fails. A
+signal that arrives as the run fails on its own doesn't make that failure an
+interruption: it exits 1 with the run's own error, and says the signal
+arrived. A second signal ends it at once, which can leave the new chunks it
+wrote, named by nothing, or, once the manifest is stored, the chunks it
+vacated.
 
 --execute stores the updated manifest only if it is still the one the run
 read (an S3 conditional write), so of two overlapping runs on one upload only
@@ -362,9 +365,21 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// left, billed, named by nothing. After the first signal the default
 	// handling is back, so a second ends the run at once.
 	caught, stopSignals := func() os.Signal { return nil }, func() {}
+	// stored is set once the updated manifest is stored. From then on the
+	// deferred lateSignalWarning, below, says any signal.
+	stored := false
 	if !dryRun {
-		ctx, caught, stopSignals = cancelOnSignal(ctx)
-		defer stopSignals()
+		ctx, caught, stopSignals = signalHandler(ctx)
+		defer func() {
+			stopSignals()
+			// #2038 review, Low 2: a signal delivered as the run failed on
+			// its own, before the manifest was stored, is caught by this
+			// stop. It was never read, so the failure said nothing of it. It
+			// is said, as upload says it, and the failure is the run's own.
+			if sig := caught(); sig != nil && !stored && retErr != nil && !errors.As(retErr, new(*InterruptedError)) {
+				warnSignalOnFailure(errOut, sig, "the balance of "+uploadID)
+			}
+		}()
 	}
 	// #1852: a store that gave no ETag leaves the manifest's write nothing to
 	// condition on, so it is a plain one.
@@ -409,7 +424,9 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	var refused *pipeline.RefusalError
 	switch {
 	case err == nil:
-	case caught() != nil:
+	case stoppedBySignal(caught(), err):
+		// #2038 review, Low 2: only when the signal stopped it. A rebalance
+		// that failed on its own as one arrived reports its own failure.
 		return interruptedBalance(caught(), uploadID, result, err)
 	case confirmErr != nil, errors.As(err, &refused):
 		return err // refused or declined before anything was written
@@ -482,7 +499,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		var err error
 		if readBack, ours, changed, err = rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix,
 			uploadID, &sent, result.NewChunkKeys, werr, refused); err != nil {
-			if sig := caught(); sig != nil {
+			// #2038 review, Low 2: when the signal stopped the write.
+			if sig := caught(); stoppedBySignal(sig, werr) {
 				return &balanceInterruptedError{InterruptedError: &InterruptedError{Signal: sig, UploadID: uploadID},
 					stage: "as it stored its updated manifest", cause: err}
 			}
@@ -510,6 +528,7 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// first, so a signal after the check isn't caught unsaid; and that this
 	// run finished what followed is said only when it did.
 	grace := ctx
+	stored = true
 	defer func() {
 		stopSignals()
 		if sig := caught(); sig != nil {
@@ -899,13 +918,13 @@ func (s *stoppableWriter) stop() {
 // signal sig reached once its updated manifest was stored (#1994): the
 // balance stands. That this run finished what followed is said only when it
 // returned no error, err, and its grace context, grace, didn't run out
-// (#2002 review, L2).
+// (#2002 review, L2), as "the balance stands, and …" (#2038).
 func lateSignalWarning(sig os.Signal, id string, err error, grace context.Context) string {
-	what := "and this run finished what followed first"
+	what := ", and this run finished what followed first"
 	if err != nil || grace.Err() != nil {
-		what = "see above for what followed"
+		what = "; see above for what followed"
 	}
-	return fmt.Sprintf("⚠️  %s arrived after the updated manifest of %s was stored; the balance stands; %s",
+	return fmt.Sprintf("⚠️  %s arrived after the updated manifest of %s was stored; the balance stands%s",
 		signalName(sig), id, what)
 }
 

@@ -70,25 +70,31 @@ func (e *uploadEmulator) fileChunk(t *testing.T, m *manifest.Manifest, name stri
 
 // oldBalance stores, in the stored manifest of upload id at prefix, what a
 // balance of a release from v0.31.0 to v0.51.1 left when it moved f000.dat
-// (#1930): a chunk-rebalance chunk under id's root holding f000.dat as body,
-// and f000.dat's entry naming it, with no origin recorded, as no release
-// before v0.52.0 records one. Such a balance of a compacted version read the
-// file from the first chunk with the ID of its own, so body is another
-// version's bytes. With vacate, f000.dat's chunk is vacated too: each of its
-// files moves, and it is deleted, as that balance deleted the chunks it
-// vacated. It returns the rebalance chunk's key, as recorded.
+// (#1930): a chunk-rebalance chunk beside f000.dat's chunk holding f000.dat
+// as body, and f000.dat's entry naming it, with no origin recorded, as no
+// release before v0.52.0 records one. Such a balance of a compacted version
+// read the file from the first chunk with the ID of its own, so body is
+// another version's bytes. With vacate, f000.dat's chunk is vacated too:
+// each of its files moves, and it is deleted, as that balance deleted the
+// chunks it vacated. It returns the rebalance chunk's key, as recorded.
 func (e *uploadEmulator) oldBalance(t *testing.T, prefix, id string, body []byte, vacate bool) string {
+	t.Helper()
+	return e.oldBalanceOf(t, prefix, id, "f000.dat", body, vacate)
+}
+
+// oldBalanceOf is oldBalance of the file name.
+func (e *uploadEmulator) oldBalanceOf(t *testing.T, prefix, id, name string, body []byte, vacate bool) string {
 	t.Helper()
 	ctx := context.Background()
 	m := e.manifestOf(t, prefix, id)
-	srcKey, f000, fi := e.fileChunk(t, m, "f000.dat")
+	srcKey, f000, fi := e.fileChunk(t, m, name)
 	ci := -1
 	for i := range m.Chunks {
 		if manifest.ResolveObjectKey(m.Prefix, m.Bucket, m.Chunks[i].S3Key) == srcKey {
 			ci = i
 		}
 	}
-	require.GreaterOrEqual(t, ci, 0, "the manifest lists f000.dat's chunk")
+	require.GreaterOrEqual(t, ci, 0, "the manifest lists %s's chunk", name)
 	hdrs, data := e.chunkMembers(t, srcKey)
 
 	var buf bytes.Buffer
@@ -101,7 +107,7 @@ func (e *uploadEmulator) oldBalance(t *testing.T, prefix, id string, body []byte
 		}
 		b := data[h.Name]
 		if h.Name == f000 {
-			require.Len(t, body, len(b), "the other version's f000.dat is the same size")
+			require.Len(t, body, len(b), "the other version's %s is the same size", name)
 			b = body
 		}
 		hdr := *h

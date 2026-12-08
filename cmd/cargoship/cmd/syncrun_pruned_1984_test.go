@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // keyLister answers a "/"-delimited listing from keys, as S3 does: the keys
@@ -106,13 +107,20 @@ func TestPrunedVersions(t *testing.T) {
 
 // TestEmptiedWarning_OfOneAndOfTwo pins the heartbeat's note of versions
 // judged emptied by a balance for one version and for two: "If they were
-// deleted", not "If them was deleted".
+// deleted", not "If them was deleted". p has a manifest cache, as a cycle
+// that judges a version emptied does: it is on its cache (#2027).
 func TestEmptiedWarning_OfOneAndOfTwo(t *testing.T) {
-	p := syncRunParams{bucket: "b", prefix: "p", sourcePath: "/src", writerID: "w1"}
+	cache, err := manifestcache.NewStore(t.TempDir())
+	require.NoError(t, err)
+	p := syncRunParams{bucket: "b", prefix: "p", sourcePath: "/src", writerID: "w1", manifestCache: cache}
 	one := emptiedWarning(p, []string{"v1"}, "p/uploads/v2/shard-1/chunk-rebalance-1.tar.zst")
 	assert.Contains(t, one, "So this cycle takes it for emptied")
 	assert.Contains(t, one, "If it was deleted, the dataset as cached doesn't restore")
 	two := emptiedWarning(p, []string{"v1", "v2"}, "p/uploads/v3/shard-1/chunk-rebalance-1.tar.zst")
 	assert.Contains(t, two, "So this cycle takes them for emptied")
 	assert.Contains(t, two, "If they were deleted, the dataset as cached doesn't restore")
+	for _, w := range []string{one, two} {
+		assert.Contains(t, w, "rm "+shellWord(agentPath(cache.EntryPath(cacheKeyFor(p)))), "#2027: the way is removing the entry")
+		assert.NotContains(t, w, composeExec+" cargoship sync")
+	}
 }

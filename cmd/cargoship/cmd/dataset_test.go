@@ -144,14 +144,19 @@ func TestResolveSelector_DateIsLocal(t *testing.T) {
 
 // TestPrunedManifestKeys pins #1021: a pruned version's manifest keys are
 // deleted unless a kept version references the same key, as a pre-#1020 direct
-// upload's root-level manifest.json does.
+// upload's root-level manifest.json does. #2004: its partial manifests too,
+// before the final ones, which a resume that couldn't delete them left.
 func TestPrunedManifestKeys(t *testing.T) {
 	plan := &manifest.PrunePlan{
 		Prune:          []*manifest.Manifest{{UploadID: "u2"}, {UploadID: "u1"}},
 		KeepObjectKeys: map[string]bool{"ds/uploads/u1/manifest.json": true, "ds/uploads/u3/files/a": true},
 	}
 	got := prunedManifestKeys("ds", plan)
-	want := append(manifest.ManifestObjectKeys("ds", "u2"), manifest.ManifestObjectKeys("ds", "u1")...)
+	want := slices.Concat(manifest.PartialManifestObjectKeys("ds", "u2"), manifest.ManifestObjectKeys("ds", "u2"),
+		manifest.PartialManifestObjectKeys("ds", "u1"), manifest.ManifestObjectKeys("ds", "u1"))
+	if !slices.Contains(want, "ds/uploads/u2/"+manifest.PartialManifestFileNameGZ) {
+		t.Fatalf("PartialManifestObjectKeys names no partial manifest: %v", want)
+	}
 	// The kept file, and its legacy twin, which stores that map keys onto a
 	// filesystem treat as the same object.
 	want = slices.DeleteFunc(want, func(k string) bool { return k == "ds/uploads/u1/manifest.json" || k == "ds//uploads/u1/manifest.json" })

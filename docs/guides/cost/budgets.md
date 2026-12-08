@@ -1187,8 +1187,9 @@ adopts only the data in its own project's classes
 ([moves](#an-upload-moved-outside-cargoship)).
 
 A run doesn't adopt data whose upload has an open entry under a location the
-run doesn't list, since that entry may stand for it. Nor is a copy under
-another location marked `moved` while its entries' bucket is
+run doesn't list, since that entry may stand for it. It says so first, before
+any wait, because only a run that lists that location changes it. Nor is a
+copy under another location marked `moved` while its entries' bucket is
 `bucket_not_found`. That copy is reported untracked and adoptable, which
 errs high until `--bucket-gone` closes the entries in the missing bucket.
 
@@ -1367,7 +1368,25 @@ budget gate would let through. A move waits only for its own data: another
 project's data at the same location, in a class that is that project's, is
 reported as that project's run would book it. An upload that never completes leaves the
 move waiting, its entries counted at their recorded rate, until its data is
-deleted.
+deleted. A move refused for good doesn't wait, whether that data is ready or
+not, and the first run reports that refusal
+([#2053](https://github.com/scttfrdmn/cargoship/issues/2053)). That covers an
+entry of its upload under a location the run doesn't list. It also covers an
+entry of its upload with no location that can't be closed in the move: either
+the upload is stored under more than one location listed, or the entry is
+another project's. And it covers a copy whose data is ready, where the
+upload's entries are in more than one project and which of that data is the
+project's can't be told: a ready copy's classes are final, so another copy
+that isn't ready yet doesn't hold that refusal back. A wait holds back the
+adoption of the upload's other copies, and a refusal doesn't, so a ready
+copy that is the project's is adopted on the first run, as the next
+paragraph says, not on the run after the other copy is ready.
+
+While an entry of its upload is under a location the run doesn't list, no
+run adopts its data anywhere. Every run, with `--adopt` or
+without, reports that first for each copy of it, before the data isn't
+ready or an entry was recorded or closed within `--min-age`. Only a run that
+lists that location changes it.
 
 The data where the upload is now may still be adopted when the move is
 refused for good, not waiting: when it is the project's, by its class, and

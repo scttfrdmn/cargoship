@@ -296,13 +296,27 @@ func SourceRelative(m *Manifest) func(entryPath string) (rel string, under bool)
 // is left out, so a scan of the source finds the file new and stores it
 // again, and the version that does decides the place.
 func PlacedFiles(m *Manifest) map[string]FileEntry {
-	index, _ := placeFiles(m)
+	index, _ := PlacedFilesAndCopies(m)
+	return index
+}
+
+// PlacedFilesAndCopies is PlacedFiles, with the places it leaves out: those
+// where one version holds two copies of a file, under two spellings of its
+// root, that nothing orders (#1982). Both copies stand there, so a reader
+// that finds no regular file at such a place, as `upload --incremental` at a
+// link, says so (NotRegularPath.Unordered), as a sync does (#1972).
+func PlacedFilesAndCopies(m *Manifest) (index map[string]FileEntry, copies map[string]bool) {
+	index, _ = placeFiles(m)
 	for rel, e := range index {
 		if e.unordered {
+			if copies == nil {
+				copies = make(map[string]bool)
+			}
+			copies[rel] = true
 			delete(index, rel)
 		}
 	}
-	return index
+	return index, copies
 }
 
 // placeFiles is PlacedFiles, with the paths of the entries another entry
