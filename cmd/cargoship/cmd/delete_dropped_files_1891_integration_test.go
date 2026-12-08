@@ -42,6 +42,7 @@ func TestDelete_RefusesToDropAFileADatasetKeeps(t *testing.T) {
 	assert.Contains(t, err.Error(), "b.txt")
 	assert.Contains(t, err.Error(), "doesn't track deletes")
 	assert.Contains(t, err.Error(), "--allow-dropping-files")
+	assert.NotContains(t, err.Error(), "found re-checking", "refused before the prompt, not by the re-check after it")
 	assert.NotContains(t, err.Error(), "a.txt", "a.txt is in the version kept")
 	assert.NotContains(t, out, "Deletion complete")
 	require.Len(t, deletionTestVersions(t, e, prefix), 2, "nothing was deleted")
@@ -58,6 +59,45 @@ func TestDelete_RefusesToDropAFileADatasetKeeps(t *testing.T) {
 	assert.Contains(t, out, "b.txt", "the delete names what it drops")
 	assert.Contains(t, out, "Deletion complete")
 	require.Len(t, deletionTestVersions(t, e, prefix), 1)
+}
+
+// TestDelete_ADependentKeepsNoFileThroughTheDeletedVersion pins #1891
+// review round 2 (finding 1). v2 builds on v1 and adds c.txt; b.txt is then
+// deleted locally, and sync --force writes v3, a full version without it. No
+// sync tracks deletes. The plan resolved the kept versions with v1 among
+// them, so v2's chain reached b.txt through the version being deleted, and
+// `delete v1 --allow-dependents` named nothing, in a dry run too, and exited
+// 0: b.txt was then in no version a restore can read, v3 leaving it out and
+// v2's chain broken. A version whose chain passes through the deleted one
+// keeps no file.
+func TestDelete_ADependentKeepsNoFileThroughTheDeletedVersion(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "delete-dependent-drops"
+	src := writeSourceTree(t, map[string]string{"a.txt": "keep a\n", "b.txt": "keep b\n"})
+	require.NoError(t, e.sync(t, src, prefix))
+	touchFile(t, src, "c.txt", "keep c\n", time.Now().Add(-time.Hour))
+	require.NoError(t, e.sync(t, src, prefix))
+	require.NoError(t, os.Remove(filepath.Join(src, "b.txt")))
+	require.NoError(t, e.sync(t, src, prefix, "--force"))
+	vs := deletionTestVersions(t, e, prefix)
+	require.Len(t, vs, 3)
+	require.Equal(t, vs[0].UploadID, vs[1].PreviousManifestID, "v2 builds on v1")
+	require.Empty(t, vs[2].PreviousManifestID, "the test needs a full v3")
+	assertTrackDeletes(t, e, prefix, false)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + vs[0].UploadID
+
+	out, err := runOut(t, NewDeleteCmd(), url, "--dry-run", "--allow-dependents", "--region", testRegion)
+	assert.Error(t, err, "the delete drops b.txt, which only v1 and v2, through v1, hold:\n%s", out)
+	assert.Contains(t, out, "This delete would be REFUSED")
+	assert.Contains(t, out, "b.txt")
+
+	out, err = runOut(t, NewDeleteCmd(), url, "--yes", "--allow-dependents", "--region", testRegion)
+	require.Error(t, err, "the delete drops b.txt:\n%s", out)
+	assert.Contains(t, err.Error(), "refusing to delete")
+	assert.Contains(t, err.Error(), "b.txt")
+	assert.NotContains(t, err.Error(), "a.txt", "v3 holds a.txt")
+	assert.NotContains(t, err.Error(), "c.txt", "v3 holds c.txt")
+	require.Len(t, deletionTestVersions(t, e, prefix), 3, "nothing was deleted")
 }
 
 // TestDelete_AnInterruptedUploadIsNoVersionToDropFrom is #1891's control
