@@ -350,9 +350,11 @@ func TestPlanReconcile_LeavesRecentUploads(t *testing.T) {
 	assert.Equal(t, []ReconcileCode{ReconcileRecent, ReconcileRecent}, skipCodes(rep))
 }
 
-// TestPlanReconcile_NoLocation: an entry with no location is matched by its
-// upload ID under the locations given, and given the one it is found under;
-// it is never closed as gone, since it may be stored anywhere.
+// TestPlanReconcile_NoLocation: an entry with no location, of an upload no
+// other entry of which is located, is matched by its upload ID under the
+// locations given, and given the one it is found under; it is never closed
+// as gone, since it may be stored anywhere. (One whose upload's other
+// entries are located: reconcile_unlocated_test.go, #1926.)
 func TestPlanReconcile_NoLocation(t *testing.T) {
 	unlocated := func(id string) AccrualEntry {
 		e := locatedEntry(id, "p", config.StorageClassStandard, gib, gib, 1)
@@ -380,7 +382,13 @@ func TestPlanReconcile_NoLocation(t *testing.T) {
 			Given: []string{testLocation, other}}, unlocated("a"))
 		assert.Empty(t, rep.Changes)
 		assert.Equal(t, []ReconcileCode{ReconcileAmbiguous}, skipCodes(rep))
-		assert.Empty(t, rep.Untracked, "an open entry names it")
+		// It may stand for one copy, but not for both (#1969 review, round
+		// 4): each is reported, naming it.
+		require.Len(t, rep.Untracked, 2)
+		for _, x := range rep.Untracked {
+			assert.Equal(t, ReconcileUntracked, x.Code)
+			assert.Contains(t, x.Reason, `entry "a" (project "p", with no location, matched to no one location) may stand for part of it`)
+		}
 	})
 	t.Run("no location given", func(t *testing.T) {
 		_, rep := planOf(t, ReconcileRequest{}, unlocated("a"))
@@ -665,14 +673,14 @@ func TestReconcileCodes_AreStable(t *testing.T) {
 		ReconcileGone: "gone", ReconcileBucketGone: "bucket_gone", ReconcileClassClosed: "class_closed",
 		ReconcileClassOpened: "class_opened", ReconcileResized: "resized", ReconcileLocated: "located",
 		ReconcileAdopted: "adopted", ReconcileBucketNotFound: "bucket_not_found", ReconcileRecent: "recent",
-		ReconcileManifestOnly: "manifest_only", ReconcileNotFound: "not_found", ReconcileAmbiguous: "ambiguous",
+		ReconcileManifestOnly: "manifest_only", ReconcileNotFound: "not_found", ReconcileAmbiguous: "ambiguous", ReconcileMoved: "moved",
 		ReconcileMixedProjects: "mixed_projects", ReconcileSharedClass: "shared_class", ReconcileEmptyObjects: "empty_objects",
 		ReconcileBadLocation: "bad_location", ReconcileUntracked: "untracked", ReconcileNoFinalManifest: "no_final_manifest",
 	}, map[ReconcileCode]string{
 		ReconcileGone: string(ReconcileGone), ReconcileBucketGone: string(ReconcileBucketGone), ReconcileClassClosed: string(ReconcileClassClosed),
 		ReconcileClassOpened: string(ReconcileClassOpened), ReconcileResized: string(ReconcileResized), ReconcileLocated: string(ReconcileLocated),
 		ReconcileAdopted: string(ReconcileAdopted), ReconcileBucketNotFound: string(ReconcileBucketNotFound), ReconcileRecent: string(ReconcileRecent),
-		ReconcileManifestOnly: string(ReconcileManifestOnly), ReconcileNotFound: string(ReconcileNotFound), ReconcileAmbiguous: string(ReconcileAmbiguous),
+		ReconcileManifestOnly: string(ReconcileManifestOnly), ReconcileNotFound: string(ReconcileNotFound), ReconcileAmbiguous: string(ReconcileAmbiguous), ReconcileMoved: string(ReconcileMoved),
 		ReconcileMixedProjects: string(ReconcileMixedProjects), ReconcileSharedClass: string(ReconcileSharedClass), ReconcileEmptyObjects: string(ReconcileEmptyObjects),
 		ReconcileBadLocation: string(ReconcileBadLocation), ReconcileUntracked: string(ReconcileUntracked), ReconcileNoFinalManifest: string(ReconcileNoFinalManifest),
 	})
