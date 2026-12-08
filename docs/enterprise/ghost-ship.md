@@ -1390,6 +1390,13 @@ closes their record, as it closes any upload's that is gone. If the cycle can't 
 stored, its failure says so, and that the budget doesn't count it. The next cycle builds on
 the dataset as it is then, and backs up as usual.
 
+The same holds for a `cargoship resume` of an interrupted cycle whose version is refused
+while it runs: it sends no delete, names what the upload stored, and records it in the
+budget, as the resume would have recorded the completed upload. It keeps the upload's local
+resume state. On the agent's host the agent retires it as it does a failed cycle's, and
+lists the upload as unfinished; elsewhere, once what it stored is deleted, `cargoship resume
+clean <upload-id>` removes it.
+
 ::: danger Don't apply it with the AWS CLI on a shared bucket
 `aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the
 bucket, deleting other teams' rules (the class of bug CargoShip's own `lifecycle` command

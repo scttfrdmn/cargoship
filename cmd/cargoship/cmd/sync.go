@@ -738,16 +738,9 @@ version instead.
 				// what it stored is removed. #2039: what that delete leaves is
 				// recorded, as this sync would record what it stored.
 				if refused := refusedVersion(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors,
-					func(left []rootObject) bool {
-						if projectID == "" && !budgetStoreExists() {
-							return false
-						}
-						recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
-							storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-							uploadID: result.UploadID, usage: heldUsage(left, storageClass, cost.UploadLocation(bucket, prefix)),
-							location: cost.UploadLocation(bucket, prefix)})
-						return true
-					}); refused != nil {
+					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+						storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
+						uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)})); refused != nil {
 					return refused
 				}
 				return err
@@ -1135,16 +1128,17 @@ type completedCost struct {
 // does, or when a budget store exists, so the global ceiling fills too; an
 // unbudgeted sync never creates a store. mgr is the manager the gate loaded,
 // nil when the gate was skipped; one is loaded if needed. Best-effort: a
-// failure is a warning on warn, since the bytes are already in S3.
-func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) {
+// failure is a warning on warn, since the bytes are already in S3. It
+// reports whether it recorded c, and saved it.
+func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) bool {
 	if c.projectID == "" && !budgetStoreExists() {
-		return
+		return false
 	}
 	if mgr == nil {
 		var err error
 		if mgr, err = loadCostManager(ctx); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  cost tracking skipped: %v\n", err)
-			return
+			return false
 		}
 	}
 	usage := c.usage
@@ -1153,7 +1147,9 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	}
 	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
+		return false
 	}
+	return true
 }
 
 // locatedUsage is a copy of usage with each class's Location set to
@@ -2028,7 +2024,8 @@ func refusedChange(errs []error) *parentChangedError {
 //
 // #2039: what a delete that fails leaves stays billed, and nothing else
 // counts it, so it is listed again and given to record, which records it in
-// the budget ledger and reports whether it did. record may be nil.
+// the budget ledger and reports whether it did (heldRecorder). record is nil
+// when no budget records it.
 func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	record func([]rootObject) bool) error {
 	changed := refusedChange(errs)
@@ -2039,15 +2036,50 @@ func refusedVersion(ctx context.Context, client *s3.Client, bucket, prefix, uplo
 		return fmt.Errorf("sync failed: %w", changed)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		counted := ""
-		if left, lerr := uploadRootHeld(ctx, client, bucket, prefix, uploadID); lerr == nil && len(left) > 0 &&
-			record != nil && record(left) {
-			counted = fmt.Sprintf(" (%d, %s, which the budget counts)", len(left), humanize.IBytes(uint64(heldBytes(left))))
-		}
 		return fmt.Errorf("sync failed: %w. The objects this sync stored are left under s3://%s/%s%s/%s, and nothing names them: %v",
-			changed, bucket, manifest.UploadsPrefix(prefix), uploadID, counted, err)
+			changed, bucket, manifest.UploadsPrefix(prefix), uploadID,
+			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
 	}
 	return fmt.Errorf("sync failed: %w. The objects this sync stored were deleted", changed)
+}
+
+// leftCounted is what a sync's failure says of what upload uploadID left
+// once its delete failed (refusedVersion), which record records: their count
+// and bytes once the budget counts them. #2050 review round 1: a record that
+// failed said they were counted, and a listing that failed said nothing of
+// the budget; either says the budget doesn't count them now. "" when no
+// budget records them (record nil), or nothing is left.
+func leftCounted(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string,
+	record func([]rootObject) bool) string {
+	if record == nil {
+		return ""
+	}
+	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
+	switch {
+	case err != nil:
+		return fmt.Sprintf(" (they couldn't be listed again, so the budget doesn't count them: %v)", err)
+	case len(left) == 0:
+		return ""
+	case !record(left):
+		return fmt.Sprintf(" (%d, %s, which the budget doesn't count, as the warning above says)", len(left),
+			humanize.IBytes(uint64(heldBytes(left))))
+	}
+	return fmt.Sprintf(" (%d, %s, which the budget counts)", len(left), humanize.IBytes(uint64(heldBytes(left))))
+}
+
+// heldRecorder is the record a refused version's failure gives the objects
+// it leaves under its own uploads/<id>/ (#2039): it records them as c, with
+// heldUsage's usage, and reports whether it did (recordCompletedCost, which
+// warns on warn of a record that failed). It is nil when no budget records
+// them: c names no project, and no budget store exists.
+func heldRecorder(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost) func([]rootObject) bool {
+	if c.projectID == "" && !budgetStoreExists() {
+		return nil
+	}
+	return func(left []rootObject) bool {
+		c.usage = heldUsage(left, c.storageClass, c.location)
+		return recordCompletedCost(ctx, warn, mgr, c)
+	}
 }
 
 // rootObject is an object under an upload's own uploads/<id>/: its key, its
@@ -2059,9 +2091,13 @@ type rootObject struct {
 }
 
 // uploadRootHeld lists the objects under upload uploadID's own roots,
-// current and pre-#1012 (uploadRoots), sorted by key.
+// current and pre-#1012 (uploadRoots), sorted by key. #2050 review round 1:
+// each once, as uploadRootListing lists them. A store that folds "//" lists
+// the same objects under both roots, and each was counted, named and
+// recorded twice.
 func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) ([]rootObject, error) {
 	var held []rootObject
+	seen := map[string]bool{}
 	for _, root := range uploadRoots(prefix, uploadID) {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root)})
 		for pages.HasMorePages() {
@@ -2070,7 +2106,12 @@ func uploadRootHeld(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			}
 			for _, o := range page.Contents {
-				held = append(held, rootObject{key: aws.ToString(o.Key), bytes: aws.ToInt64(o.Size), class: string(o.StorageClass)})
+				k := aws.ToString(o.Key)
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				held = append(held, rootObject{key: k, bytes: aws.ToInt64(o.Size), class: string(o.StorageClass)})
 			}
 		}
 	}

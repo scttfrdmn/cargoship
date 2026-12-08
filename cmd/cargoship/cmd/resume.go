@@ -213,7 +213,12 @@ Each state file contains upload progress, configuration, and file hashes.
 				// one wasn't recorded, and what it stored is removed, as upload
 				// does. Or another upload took its version number while it ran,
 				// or that couldn't be checked.
-				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state); refused != nil {
+				// #2050 review round 1: a cycle's leftovers are recorded as the
+				// resume records the upload below.
+				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state,
+					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
+						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
+						location: cost.UploadLocation(state.Bucket, state.Prefix)})); refused != nil {
 					return refused
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's

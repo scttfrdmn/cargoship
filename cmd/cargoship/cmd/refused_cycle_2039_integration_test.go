@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // fleetWriterClient is base refusing, with AccessDenied, what a fleet
@@ -349,4 +350,117 @@ func TestRunOneSync_ARefusedVersionItCantListIsSaid(t *testing.T) {
 		"s3://%s/%s/uploads/%s/, and it couldn't be listed (", e.bucket, p.prefix, id))
 	assert.Contains(t, err.Error(), "cargoship-test 2039 denied")
 	assert.Contains(t, err.Error(), "): any object there stays billed, and the budget doesn't count it")
+}
+
+// TestResume_ARefusedResumeOfACycleDeletesNothingAndIsCounted pins #2050
+// review round 1. A `cargoship resume` of an interrupted ghostship cycle,
+// whose version a check refused because the version it builds on changed
+// while it ran, still deleted what the upload stored (refusedIncremental),
+// with a DeleteObjects a fleet writer's role refuses. What the cycle and the
+// resume stored stayed, billed, unnamed, and nothing recorded it in the
+// budget ledger. It sends no delete now, as the cycle doesn't (#2039): its
+// failure names what the upload left, the ledger counts it, and the upload's
+// local resume state is kept.
+func TestResume_ARefusedResumeOfACycleDeletesNothingAndIsCounted(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "--global", "--volume", "1")
+	prefix, parent, id := syncCycles1773[1].run(t, e, 0)
+	var known []string
+	for _, v := range deletionTestVersions(t, e, prefix) {
+		known = append(known, v.UploadID)
+	}
+	require.Contains(t, known, parent)
+
+	// A dataset prune compacts the parent while the resume stores its chunks.
+	race := newParentRace(t, e, firstDataWrite(prefix, known...), parentChanges[2].act(t, e, prefix, parent))
+	denying, denied := deletesDeniedBefore(t, race.url)
+	t.Setenv("AWS_ENDPOINT_URL", denying)
+	out, err := runResumeCmd(t, id)
+	t.Log(out)
+	require.True(t, race.fired, "the resume never stored a data object")
+	require.NoError(t, race.actErr)
+	require.Error(t, err, "the check refuses the version")
+	t.Log(err)
+
+	assert.Zero(t, denied.Load(), "deletes the writer's role refuses")
+	got, left := e.refusedCycleObjects(t, prefix, known...)
+	require.Equal(t, id, got)
+	require.NotEmpty(t, left, "the cycle and its resume stored objects, which the role can't delete")
+	var bytes int64
+	names := make([]string, len(left))
+	for i, k := range left {
+		assert.False(t, isFinalManifestName(path.Base(k)), "the refused version's manifest is stored: %s", k)
+		o, herr := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+		require.NoError(t, herr)
+		bytes += aws.ToInt64(o.ContentLength)
+		names[i] = "s3://" + e.bucket + "/" + k
+	}
+	assert.Contains(t, err.Error(), fmt.Sprintf(". This writer's role can't delete, by design, the %d %s (%s) this upload "+
+		"stored under s3://%s/%s/uploads/%s/, which no manifest names. ", len(left), plural(len(left), "object", "objects"),
+		humanize.IBytes(uint64(bytes)), e.bucket, prefix, id))
+	them := plural(len(left), "it", "them")
+	assert.Contains(t, err.Error(), "billed, and the budget counts "+them+"; a role with s3:DeleteObject can delete "+them+
+		": "+strings.Join(names, ", ")+". Upload "+id+"'s local resume state is kept")
+	assert.NotContains(t, err.Error(), "were deleted")
+	assert.True(t, resume.StateExists(id), "nothing deleted what the upload's state names, so it is kept")
+
+	var raw, objects int64
+	for _, en := range ledgerEntriesOf(t, id) {
+		raw += en.RawBytes
+		objects += en.Objects
+		assert.Equal(t, cost.UploadLocation(e.bucket, prefix), en.Location)
+	}
+	assert.Equal(t, bytes, raw, "the ledger counts the bytes left")
+	assert.Equal(t, int64(len(left)), objects, "and the objects")
+}
+
+// TestSync_ARefusedVersionsLeftoversItCantListAreSaidUncounted: #2050
+// review round 1 (nit). A refused sync that can neither delete what it
+// stored nor list it says the budget doesn't count it, as a cycle says.
+func TestSync_ARefusedVersionsLeftoversItCantListAreSaidUncounted(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "p", "--volume", "1")
+	prefix := fmt.Sprintf("refused-sync-list-2039-%d", time.Now().UnixNano())
+	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2039 a\n", "b.txt": "cargoship-test 2039 b\n"})
+	v1, parent := twoVersionSync(t, e, src, prefix)
+
+	// Once the sync stored a data object, S3 denies a listing of its root.
+	var stored atomic.Bool
+	race := newParentRace(t, e, firstDataWrite(prefix, v1, parent), func() error {
+		stored.Store(true)
+		return parentChanges[2].act(t, e, prefix, parent)()
+	})
+	target, err := url.Parse(race.url)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Has("list-type") && stored.Load() &&
+			newUploadIn(prefix, r.URL.Query().Get("prefix")+"x", v1, parent) != "" {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>`+
+				`<Message>cargoship-test 2039 denied</Message></Error>`)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	// Nor may it delete, so the pipeline's cleanup leaves what it stored too.
+	denying, _ := deletesDeniedBefore(t, srv.URL)
+	t.Setenv("AWS_ENDPOINT_URL", denying)
+	touchFile(t, src, "b.txt", "cargoship-test 2039 b, version three\n", time.Now().Add(-30*time.Minute))
+	err = runSyncCmd(t, e, src, prefix, "--project", "p")
+	require.True(t, race.fired, "the sync never stored a data object")
+	require.NoError(t, race.actErr)
+	require.Error(t, err, "the parent check refuses the version")
+	t.Log(err)
+
+	id, left := e.refusedCycleObjects(t, prefix, v1, parent)
+	require.NotEmpty(t, left, "the sync couldn't list what it stored, so it deleted none of it")
+	assert.Contains(t, err.Error(), fmt.Sprintf("The objects this sync stored are left under s3://%s/%s/uploads/%s/ "+
+		"(they couldn't be listed again, so the budget doesn't count them: ", e.bucket, prefix, id))
+	assert.Contains(t, err.Error(), "cargoship-test 2039 denied")
+	assert.Empty(t, ledgerEntriesOf(t, id))
 }

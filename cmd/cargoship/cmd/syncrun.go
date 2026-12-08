@@ -1539,19 +1539,61 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 	}
 	counts := ""
 	if p.costMgr != nil && budgetStoreExists() {
-		counts = ", and the budget counts them"
-		if len(left) == 1 {
-			counts = ", and the budget counts it"
-		}
+		counts = ", and the budget counts " + pronoun(len(left))
 		if rerr := p.costMgr.RecordCompletedUploadByClass(ctx, uploadID,
 			heldUsage(left, p.storageClass, cost.UploadLocation(p.bucket, p.prefix)), p.region, uploadID, p.projectID,
 			nil); rerr != nil {
 			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
 		}
 	}
+	return fmt.Errorf("sync failed: %w. %s", changed, heldLeft(p.bucket, root, "this cycle", left, counts))
+}
+
+// refusedCycleResume is refusedIncremental for a resume of a ghostship
+// cycle, whose check refused the version (refused), as refusedCycleVersion
+// is for the cycle itself (#2050 review round 1). A fleet writer's role
+// can't delete (fleet.WriterIAMPolicy), and a cycle's resume deletes nothing
+// (#2004), but the refusal deleted what the upload stored, with a
+// DeleteObjects the role refused, and left it unnamed and uncounted. It lists
+// the upload's own uploads/<id>/ now, records what is there with record,
+// which reports whether it did, nil when no budget records it, and names
+// it. The upload's local resume state is kept, as for a refusal before the
+// resume writes anything (keptResume): nothing deleted what it names, and
+// the agent retires it as a failed cycle's (#1907), with the upload listed
+// as unfinished.
+func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string, refused error,
+	record func([]rootObject) bool) error {
+	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
+	kept := fmt.Sprintf("Upload %s's local resume state is kept; once what it stored is deleted, "+
+		"`cargoship resume clean %s` removes it", uploadID, uploadID)
+	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
+	if err != nil {
+		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
+			"couldn't be listed (%v): any object there stays billed, and the budget doesn't count it. %s",
+			refused, root, err, kept)
+	}
+	if len(left) == 0 {
+		return fmt.Errorf("%w. Nothing was deleted. %s", refused, kept)
+	}
+	counts := ""
+	if record != nil {
+		counts = ", and the budget counts " + pronoun(len(left))
+		if !record(left) {
+			counts = fmt.Sprintf(", and the budget doesn't count %s, as the warning above says", pronoun(len(left)))
+		}
+	}
+	return fmt.Errorf("%w. %s. %s", refused, heldLeft(bucket, root, "this upload", left, counts), kept)
+}
+
+// heldLeft is what a refused version's failure says of left, the objects
+// under root, its own uploads/<id>/, which a fleet writer's role can't
+// delete (#2039): what who stored there, by count and bytes, that it stays
+// billed, what the budget makes of it (counts), and the first refusedShown
+// keys, which a role with s3:DeleteObject can delete.
+func heldLeft(bucket, root, who string, left []rootObject, counts string) string {
 	keys := make([]string, 0, min(len(left), refusedShown))
 	for _, o := range left[:min(len(left), refusedShown)] {
-		keys = append(keys, "s3://"+p.bucket+"/"+o.key)
+		keys = append(keys, "s3://"+bucket+"/"+o.key)
 	}
 	more := ""
 	if n := len(left) - refusedShown; n > 0 {
@@ -1561,10 +1603,10 @@ func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, 
 	if len(left) == 1 {
 		stay = "It stays"
 	}
-	return fmt.Errorf("sync failed: %w. This writer's role can't delete, by design, the %d %s (%s) this cycle stored "+
-		"under %s, which no manifest names. %s billed%s; a role with s3:DeleteObject can delete %s: %s%s",
-		changed, len(left), plural(len(left), "object", "objects"), humanize.IBytes(uint64(heldBytes(left))), root,
-		stay, counts, pronoun(len(left)), strings.Join(keys, ", "), more)
+	return fmt.Sprintf("This writer's role can't delete, by design, the %d %s (%s) %s stored under %s, which no "+
+		"manifest names. %s billed%s; a role with s3:DeleteObject can delete %s: %s%s", len(left),
+		plural(len(left), "object", "objects"), humanize.IBytes(uint64(heldBytes(left))), who, root, stay, counts,
+		pronoun(len(left)), strings.Join(keys, ", "), more)
 }
 
 // pronoun is "it" for one object, "them" for any other count.
