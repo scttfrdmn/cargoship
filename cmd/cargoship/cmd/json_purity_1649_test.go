@@ -79,6 +79,9 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "a.txt"), []byte("cargoship-test 1649\n"), 0o600))
 	const url = "s3://b/p/uploads/20261206-a1b2c3d4"
 	budget := []string{"budget", "set", "p1", "--cost", "5"}
+	// No entry matches offline, so a change by hand checks the failure path.
+	entry := []string{"p1", "--upload", "u", "--location", "s3://b/p", "--class", "STANDARD", "--at", "2026-01-31", "--note", "why"}
+	reattribute := append([]string{"--to", "p2"}, entry...)
 	type jsonCase struct {
 		before []string // run first, without --json
 		args   []string
@@ -87,41 +90,46 @@ func TestJSONFlag_StdoutIsOneDocument(t *testing.T) {
 		help   bool // a group: it prints its help, as it does without --json
 	}
 	cases := map[string]jsonCase{
-		"alerts config":          {ok: true},
-		"budget list":            {before: budget, ok: true},
-		"budget reconcile":       {before: budget, ok: true},
-		"budget status":          {before: budget, args: []string{"p1"}, ok: true},
-		"cost budget":            {help: true},
-		"cost benchmark-compare": {args: []string{"--size-gb", "10", "--files", "100"}, ok: true},
-		"cost budget list":       {before: budget, ok: true},
-		"cost budget reconcile":  {before: budget, ok: true},
-		"cost budget remove":     {before: budget, args: []string{"p1"}, usage: true},
-		"cost budget set":        {args: []string{"p1", "--cost", "5"}, usage: true},
-		"cost budget status":     {before: budget, args: []string{"p1"}, ok: true},
-		"cost burnrate":          {},
-		"cost estimate":          {args: []string{"--size", "1GB"}, ok: true},
-		"cost exhaustion":        {args: []string{"--budget", "100"}},
-		"cost forecast":          {},
-		"cost history":           {ok: true},
-		"cost pricing":           {ok: true},
-		"cost project":           {args: []string{"p1"}},
-		"cost projects":          {ok: true},
-		"cost report":            {ok: true},
-		"cost summary":           {args: []string{"--git-commit", "abc123"}},
-		"cost upload":            {args: []string{url}},
-		"dataset diff":           {args: []string{"s3://b/p", "--dataset-id", "d", "--from", "1", "--to", "2"}},
-		"dataset list":           {args: []string{"s3://b/p"}},
-		"dataset versions":       {args: []string{"s3://b/p", "--dataset-id", "d"}},
-		"dvc stages":             {args: []string{url}},
-		"dvc status":             {args: []string{src, url}},
-		"fleet lock-status":      {args: []string{"s3://b/p"}, ok: true}, // access denied is UNKNOWN, exit 0
-		"fleet status":           {args: []string{"s3://b/p"}},
-		"info":                   {args: []string{url}},
-		"lifecycle tag-existing": {args: []string{"s3://b/p"}},
-		"list":                   {args: []string{url}},
-		"restore":                {args: []string{url, t.TempDir(), "--all"}},
-		"sync":                   {args: []string{src, "s3://b/p", "--ignore-budget"}},
-		"upload":                 {args: []string{src, "s3://b/p", "--ignore-budget", "--tracing"}},
+		"alerts config":                 {ok: true},
+		"budget entry close":            {before: budget, args: entry},
+		"budget entry reattribute":      {before: budget, args: reattribute},
+		"cost budget entry":             {help: true},
+		"cost budget entry close":       {before: budget, args: entry},
+		"cost budget entry reattribute": {before: budget, args: reattribute},
+		"budget list":                   {before: budget, ok: true},
+		"budget reconcile":              {before: budget, ok: true},
+		"budget status":                 {before: budget, args: []string{"p1"}, ok: true},
+		"cost budget":                   {help: true},
+		"cost benchmark-compare":        {args: []string{"--size-gb", "10", "--files", "100"}, ok: true},
+		"cost budget list":              {before: budget, ok: true},
+		"cost budget reconcile":         {before: budget, ok: true},
+		"cost budget remove":            {before: budget, args: []string{"p1"}, usage: true},
+		"cost budget set":               {args: []string{"p1", "--cost", "5"}, usage: true},
+		"cost budget status":            {before: budget, args: []string{"p1"}, ok: true},
+		"cost burnrate":                 {},
+		"cost estimate":                 {args: []string{"--size", "1GB"}, ok: true},
+		"cost exhaustion":               {args: []string{"--budget", "100"}},
+		"cost forecast":                 {},
+		"cost history":                  {ok: true},
+		"cost pricing":                  {ok: true},
+		"cost project":                  {args: []string{"p1"}},
+		"cost projects":                 {ok: true},
+		"cost report":                   {ok: true},
+		"cost summary":                  {args: []string{"--git-commit", "abc123"}},
+		"cost upload":                   {args: []string{url}},
+		"dataset diff":                  {args: []string{"s3://b/p", "--dataset-id", "d", "--from", "1", "--to", "2"}},
+		"dataset list":                  {args: []string{"s3://b/p"}},
+		"dataset versions":              {args: []string{"s3://b/p", "--dataset-id", "d"}},
+		"dvc stages":                    {args: []string{url}},
+		"dvc status":                    {args: []string{src, url}},
+		"fleet lock-status":             {args: []string{"s3://b/p"}, ok: true}, // access denied is UNKNOWN, exit 0
+		"fleet status":                  {args: []string{"s3://b/p"}},
+		"info":                          {args: []string{url}},
+		"lifecycle tag-existing":        {args: []string{"s3://b/p"}},
+		"list":                          {args: []string{url}},
+		"restore":                       {args: []string{url, t.TempDir(), "--all"}},
+		"sync":                          {args: []string{src, "s3://b/p", "--ignore-budget"}},
+		"upload":                        {args: []string{src, "s3://b/p", "--ignore-budget", "--tracing"}},
 	}
 	leaves := jsonCommands(NewRootCmd(&bytes.Buffer{}))
 	for _, path := range leaves {

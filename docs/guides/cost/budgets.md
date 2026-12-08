@@ -664,7 +664,7 @@ records.
 | Store | The accrual ledger |
 |---|---|
 | a local file, `budgets.json` | `budgets.accrual.json` beside it (a store file of another name gets `.accrual.json` added to its name) |
-| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
+| `s3://bucket/prefix` | `prefix/accrual/v1/meta.json`, which also holds the global budget's [window](#budget-windows) and the first sightings of data no project's budget counts ([attributing it by hand](#attributing-uncounted-data-by-hand)), and up to 16 shards, `prefix/accrual/v1/shard-NN.json`; the local copy of an S3 store is a `budgets.accrual.json` beside the local copy of its records, which names the S3 location it copies. It is read only while S3 can't be reached, only for that location, and nothing is saved from it |
 
 No cargoship before v0.52.0 reads or writes these, and the store's own files
 keep the format they have always had, so a machine that hasn't been updated
@@ -961,6 +961,7 @@ zero-width space, shows as an escape.
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
 | `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of the project's entries of it when the move ended, which charges the rest of each one's minimum storage duration there, and a new entry for its data where it is now, per class, from when its copy there in that class began, or from when `--moved-at` dates the copy, at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |
+| `attributed` | with `--adopt` and `--attribute UPLOAD:CLASS=TIME`, data counted by no project's budget, whose it is no run can tell | a new entry for it in the project named, from TIME, at that location's region, recorded as made by hand with `--note` ([attributing it by hand](#attributing-uncounted-data-by-hand)) |
 | `repriced` | its data didn't change, but the AWS Price List or a price override prices it otherwise, or the contract pricing changed its net price | a re-pricing of its entry: the new rate from the snapshot on ([re-pricing](#re-pricing)) |
 
 **A close dates the deletion at the snapshot, so it errs high.** The data left
@@ -1272,9 +1273,9 @@ a colder class, as one does, and low where a copy moved it into a dearer
 one. Such an entry may stand for data in any
 class there, so that data is no one project's by its class, and no run books
 it: no project's move is booked there, and the entry stays open for as long
-as that data is listed there so. No command closes an accrual entry today
-([#2036](https://github.com/scttfrdmn/cargoship/issues/2036) tracks one), so
-nothing else ends it.
+as that data is listed there so, unless it is re-attributed by hand to the
+project whose data it is now ([below](#changing-an-accrual-entry-by-hand)),
+whose next run books the data.
 
 Say project P's entry is recorded where the upload is now, in STANDARD, and
 a lifecycle rule moved its data there into GLACIER; and project Q's entry,
@@ -1283,6 +1284,25 @@ is GLACIER: P's entry may stand for some of it, and Q's for the rest. P's
 run holds P's entry open (`mixed_projects`), Q's run books no move of Q's
 (`moved`), and both entries stay open at their recorded rates on every run
 while that GLACIER data is listed there.
+
+If that GLACIER data is all Q's now, re-attribute P's entry to Q, from when
+it became Q's:
+
+```bash
+cargoship budget entry reattribute P --to Q --upload 1a2b3c \
+  --location s3://new-bucket/backups --class STANDARD --at 2027-01-31 \
+  --note "Q took the dataset over" --apply
+```
+
+All of the upload's open entries are then Q's, and the hold ends. Q's next
+run closes Q's entry where the upload was as `gone`, since a Q entry is now
+recorded where the upload is, so that is no longer a move of it. It books
+the continuation's class change (`class_closed` STANDARD, `class_opened`
+GLACIER, both GiB), dated at its snapshot, as any class change is: the
+ledger counts P's GiB as STANDARD until then, which errs high where the
+rule moved it into a colder class, as one does. A run after that books
+nothing. Nothing is counted twice, and Q's budget pays for P's GiB from
+`--at`.
 
 Otherwise no part of the move is booked: the entries stay `moved`, and the
 reason says why. That happens when:
@@ -1446,11 +1466,11 @@ copy there is more than the one project's entries in it stood for, whose
 that copy is can't be told, and no run books it. It is reported on every run,
 in a section of its own, as counted by no project's budget. The report gives
 its size, its class, its rate there and an estimate of a month of it at that
-rate (`rate` and `uncounted_monthly` with `--json`). Each run also warns on
-stderr. **That errs low, and the budget gate doesn't see it,** so a budget
-may let through spend this copy should have counted. Budget for it
-separately: no command attributes it by hand yet
-([#2036](https://github.com/scttfrdmn/cargoship/issues/2036) tracks one).
+rate (`rate` and `uncounted_monthly` with `--json`), and when a run first
+listed it so (`first_listed`). Each run also warns on stderr. **That errs
+low, and the budget gate doesn't see it,** so a budget may let through
+spend this copy should have counted, until you attribute it by hand to the
+project whose it is ([below](#attributing-uncounted-data-by-hand)).
 
 Two cases are reconciled as before:
 - **A class change.** Where an entry there has less of its data in its
@@ -1477,6 +1497,54 @@ it exits 2.
 
 Give the location where the upload is now with `--location` on each run
 until the move is dated, so its entries aren't closed as `gone` meanwhile.
+
+##### Attributing uncounted data by hand
+
+Data counted by no project's budget is opened in a project by a run of
+that project with `--adopt` and `--attribute UPLOAD:CLASS=TIME`, with
+`--note` saying why:
+
+```bash
+cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2027-01-31 \
+  --note "replicated for project1, by the bucket's tags" --apply
+```
+
+The run opens UPLOAD's data in CLASS there in the project, from TIME, at
+that location's region, and reports it `attributed`. The entry is recorded
+as made by hand, with the run's snapshot and the note. Later runs
+reconcile it as any other entry, and no longer report the data as counted
+by no project's budget. `--attribute` may be given once for each upload and
+class. It is read from the right: the last `=` splits off TIME and the last
+`:` before it CLASS, so an upload ID holding either is read as given.
+
+TIME is when the copy there was made, as RFC 3339 or a date (midnight UTC).
+It is bounded on both sides:
+
+- **No earlier than the latest close, or record, of the entries it may be a
+  copy of,** in every project, since their storage is booked to there. So
+  the old copy and the new one are never both counted at once.
+- **No later than when it was first listed so.** A run with `--apply` that
+  reports data as counted by no project's budget records the snapshot that
+  first listed it there, for its upload, location and class, unless one is
+  recorded already. The report gives it, and so does the refusal. Where
+  none is recorded yet, the bound is this run's snapshot. A dry run says it
+  would record one ("first sightings ... recorded" on the summary line).
+
+So a TIME after the copy was really made errs low by at most the time from
+the copy to the first run with `--apply` that listed it. The record is
+removed when the data is attributed, or counted another way, or when a run
+that lists that location finds it gone. One at a location the run doesn't
+list, or in a bucket S3 says is missing, is kept.
+
+`--attribute` exits 2, changing nothing, when it isn't given with `--adopt`
+and a project, or without `--note`, when `--note` is given without it, when
+`--moved-at` names the same upload, when the run finds no data of UPLOAD in
+CLASS counted by no project's budget, when TIME is outside the bounds above,
+or when the data there can't be adopted yet: it has no final manifest, or
+it was stored, or an entry of its upload was recorded or closed, within
+`--min-age`. Where that data is a project's by its class, the
+refusal names the run that books it with `--moved-at`; `--moved-at` given
+for uncounted data names `--attribute`.
 
 #### Reconcile permissions
 
@@ -1565,6 +1633,88 @@ the contract pricing changed its net price. The dry run lists each one as
   reconcile: a change of the fee alone doesn't re-price an entry. An entry
   re-priced for its storage price takes the fee in force then, as a new
   upload does.
+
+### Changing an accrual entry by hand
+
+Where no reconcile run can change an entry, `budget entry` does
+([#2036](https://github.com/scttfrdmn/cargoship/issues/2036)): `close` ends
+it, and `reattribute` makes its data another project's, each from a time you
+give with `--at`. Each change is recorded as made by hand, with when the
+command ran and `--note`, so a later reconcile, or anyone reading the
+ledger, tells it from a change a listing made.
+
+```bash
+# What a close by hand would write
+cargoship budget entry close project1 --upload 1a2b3c --location s3://my-bucket/backups \
+  --class STANDARD --at 2027-01-31 --note "deleted with the bucket's console"
+
+# Make an entry's data another project's from 31 January
+cargoship budget entry reattribute project1 --to project2 --upload 1a2b3c \
+  --location s3://my-bucket/backups --class STANDARD --at 2027-01-31 \
+  --note "project2 took the dataset over" --apply
+```
+
+The entry is named by its project, `--upload`, `--location` (or
+`--no-location`, for one recorded with none) and `--class`, as reconcile
+reports it. `--entry ID`, in full or the 12 characters a report prints, picks
+one where more than one open entry matches: a balance's cohort, or two
+entries of an upload in one class. `--at` is RFC 3339 or a date (midnight
+UTC), and `--note`, at most 500 printable characters, says why. Each is a
+dry run unless `--apply` is given: it says what it would write, and each
+project's budget window total before and after, as the budget gate projects
+it, and writes nothing. `--json` gives the same as one document. A change
+the ledger holds already writes nothing again, so the same command is safe
+to run twice.
+
+- **`close`** counts the entry's storage to `--at`, and books the rest of its
+  class's minimum storage duration then as early deletion, as S3 bills a
+  delete. It is for data that is gone, or counted by another entry, where
+  no reconcile closes it. Where the data wasn't deleted, that errs high. Data that is still listed is untracked once its entry is
+  closed, so the next reconcile with `--adopt` adopts it into that run's
+  project, from the snapshot. Where the data is another project's, use
+  `reattribute` instead.
+- **`reattribute PROJECT --to OTHER`** closes the entry at `--at` with no
+  early deletion, and opens a continuation of it in OTHER. The continuation
+  keeps the entry's start, so its minimum still counts from the upload, and
+  its class, region, location, size and the rate in force at `--at`, with
+  its later re-pricings. It accrues from `--at` and books no requests, since
+  the entry did. So the two projects count what the entry counted alone:
+  PROJECT to `--at`, and OTHER from it. OTHER needs no budget set. The
+  continuation is an open entry like any other, which reconcile moves,
+  corrects, re-prices and closes; whichever project's it is when its data is
+  deleted pays the early deletion.
+
+**Only cost moves.** Volume quotas count the legacy records, which keep
+their project, so a re-attribute doesn't change either project's volume.
+With `--apply`, a change that puts a project over its cost budget is warned
+of on stderr, since the budget gate then refuses its uploads.
+
+**On an S3 store a re-attribute is two saves**, the continuation first,
+since the two projects may be in different shards. If the second fails,
+both projects count the data from `--at`, which errs high, until the same
+command is run again, which completes it; the command says so.
+
+It exits 2, changing nothing, when:
+
+- no entry of the project matches, or the one that matches isn't open, or
+  more than one does and `--entry` isn't given (the message lists them);
+- `--at` is missing or malformed, after now (the budget store's time), or
+  before the entry was recorded, before a continuation took its data over,
+  before where the ledger has settled its accrual into the project's digest,
+  or before a close a reconcile listing made of it;
+- `--note` is missing or invalid, or `--to` is missing or the entry's own
+  project;
+- the entry is a carried entry, which stands for trimmed records' totals,
+  not an upload, or, for a re-attribute, a provisional adoption the Price
+  List hasn't priced yet;
+- the entry's re-attribute is done, or half done, with another `--to` or
+  `--at` (for a half-done one, the message names the command that
+  finishes it).
+
+Reconcile treats a hand close as any other close: it never reopens,
+corrects or re-dates it. One dated within `--min-age` holds adoption of its
+upload back, as any recent close does. A dry run needs only read access to
+an S3 store; `--apply` needs its `accrual/*` permissions above.
 
 ## Common patterns
 

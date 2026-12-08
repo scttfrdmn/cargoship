@@ -62,6 +62,11 @@ const (
 	// AccrualRebalanced is an entry `balance --execute` opened for the chunks
 	// it wrote (#1473): a cohort of its upload's data, named by Chunks.
 	AccrualRebalanced AccrualOrigin = "rebalance"
+	// AccrualByHand is an entry a change by hand opened (#2036), which its
+	// Hand says: a re-attribute's continuation of another project's entry
+	// (`budget entry reattribute`), or data `budget reconcile --attribute`
+	// attributed to a project.
+	AccrualByHand AccrualOrigin = "hand"
 )
 
 // CloseReason says what closed part of an accrual entry.
@@ -82,6 +87,10 @@ const (
 	// CloseRebalance is `balance --execute`, which deletes the chunks it
 	// vacated.
 	CloseRebalance CloseReason = "rebalance"
+	// CloseHand is a change by hand (#2036), which the close's Hand says:
+	// `budget entry close`, or `budget entry reattribute`'s close of the
+	// entry whose data another project's continuation then stands for.
+	CloseHand CloseReason = "hand"
 )
 
 // Where an entry's rate came from, for AccrualRate.Source.
@@ -186,6 +195,9 @@ type AccrualClose struct {
 	// booked there. Zero on a close not settled. A re-price replays each
 	// settlement from it (AccrualEntry.folded).
 	SettledFrom time.Time `json:"settled_from,omitzero"`
+	// Hand is the change by hand a close of reason CloseHand is (#2036),
+	// zero on every other close.
+	Hand AccrualHand `json:"hand,omitzero"`
 }
 
 // AccrualEntry is one upload's data in one storage class, accruing over time
@@ -212,9 +224,13 @@ type AccrualEntry struct {
 	RecordedClass string `json:"recorded_class,omitempty"`
 	Region        string `json:"region"`
 	// RawBytes is the data protected, the record's SizeBytes: what the volume
-	// quota counts. 0 on a reconcile entry (AccrualReconciled) and a
-	// balance's (AccrualRebalanced), which stand for no record: their data
-	// was counted by its upload's record, or by none.
+	// quota counts. 0 on a reconcile entry (AccrualReconciled), a balance's
+	// (AccrualRebalanced) and an attribution (AccrualByHand), which stand for
+	// no record: their data was counted by its upload's record, or by none.
+	// A continuation's (AccrualByHand) is its entry's open size where that
+	// entry was priced on its raw size, so that it is priced, and reconciled,
+	// as its entry was; the volume quota is the legacy records', which keep
+	// their project (#2036).
 	RawBytes int64 `json:"raw_bytes"`
 	// StoredBytes is what S3 stores for it (#1702); 0 is not measured, and
 	// the entry then accrues on RawBytes (PricedBytes).
@@ -265,6 +281,9 @@ type AccrualEntry struct {
 	// fallback table. The entry keeps its one Start, so its minimum storage
 	// duration counts from there whatever its rate.
 	Repricings []AccrualRepricing `json:"repricings,omitempty"`
+	// Hand is the change by hand an entry of origin AccrualByHand was opened
+	// by (#2036), zero on every other entry.
+	Hand AccrualHand `json:"hand,omitzero"`
 }
 
 // AccrualRepricing is a change of an entry's rate at At: the price
@@ -486,6 +505,12 @@ type AccrualLedger struct {
 	// support counts as lifetime (WindowOf) and is kept as found. With no
 	// global budget in the legacy store it means nothing.
 	GlobalPeriod *config.BudgetPeriod
+	// Sightings is when an --apply reconcile first listed each upload's
+	// data under a location, in a class, that no project's budget counted
+	// (#2036): sorted by location, upload and class, each once. It bounds
+	// --attribute's TIME. It is no project's, so an S3 store keeps it in
+	// meta.json, as it does GlobalPeriod.
+	Sightings []AccrualSighting
 }
 
 // AccrualID returns the id of the entry for legacy record r: a hash of its
@@ -626,7 +651,7 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		if at.After(cur.from) {
 			spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: cur.bytes, objects: cur.objects})
 		}
-		if !c.Settled && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
+		if !c.Settled && !c.transfers() && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
 			charges = append(charges, accrualCharge{
 				at:     at,
 				amount: e.monthlyAt(e.rateAt(at), closedBytes, closedObjects).Times(storageMonths(at, minEnd)),
@@ -912,9 +937,12 @@ func (e *AccrualEntry) validate() error {
 		return err
 	}
 	switch e.Origin {
-	case AccrualFromRecord, AccrualAdopted, AccrualCarried, AccrualReconciled, AccrualRebalanced:
+	case AccrualFromRecord, AccrualAdopted, AccrualCarried, AccrualReconciled, AccrualRebalanced, AccrualByHand:
 	default:
 		return fmt.Errorf("unknown origin %q", e.Origin)
+	}
+	if err := e.validateHand(); err != nil {
+		return err
 	}
 	if err := e.validateChunks(); err != nil {
 		return err
@@ -1101,11 +1129,11 @@ func (c AccrualClose) validate() error {
 		return errors.New("the close says where it was settled from, but isn't settled")
 	}
 	switch c.Reason {
-	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile, CloseRebalance:
+	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile, CloseRebalance, CloseHand:
 	default:
 		return fmt.Errorf("the close has an unknown reason %q", c.Reason)
 	}
-	return nil
+	return c.validateHand()
 }
 
 // Cost is what d settled in [from, to): each day whose start is in the
@@ -1197,6 +1225,9 @@ func (l AccrualLedger) live() []int {
 // project's digest doesn't hold, or a Dropped list that isn't sorted with
 // each id once.
 func (l AccrualLedger) Validate() error {
+	if err := validateSightings(l.Sightings); err != nil {
+		return err
+	}
 	for _, p := range slices.Sorted(maps.Keys(l.Digests)) {
 		d := l.Digests[p]
 		if err := d.Validate(); err != nil {
@@ -1231,7 +1262,7 @@ func (l AccrualLedger) Validate() error {
 		if d.dropped(e.ID) {
 			return fmt.Errorf("accrual entry %q was dropped into project %q's digest, and is in the ledger again", e.ID, e.Project)
 		}
-		if e.AccrueFrom.After(e.Start) && d.SettledThrough.Before(e.AccrueFrom) {
+		if e.AccrueFrom.After(e.settledSince()) && d.SettledThrough.Before(e.AccrueFrom) {
 			return fmt.Errorf("accrual entry %q accrues from %s, but project %q's digest has settled only through %s",
 				e.ID, e.AccrueFrom.UTC().Format(time.RFC3339), e.Project, d.SettledThrough.UTC().Format(time.RFC3339))
 		}
@@ -1277,7 +1308,7 @@ func (l AccrualLedger) Settle(boundary, now time.Time) (AccrualLedger, error) {
 func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	b := boundary.UTC()
 	boundary = time.Date(b.Year(), b.Month(), b.Day(), 0, 0, 0, 0, time.UTC)
-	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests)), GlobalPeriod: clonePeriod(l.GlobalPeriod)}
+	out := AccrualLedger{Digests: make(map[string]AccrualDigest, len(l.Digests)), GlobalPeriod: clonePeriod(l.GlobalPeriod), Sightings: slices.Clone(l.Sightings)}
 	for p, d := range l.Digests {
 		out.Digests[p] = d.clone()
 	}
@@ -1336,7 +1367,8 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 func mergeClose(fresh, other AccrualClose) (AccrualClose, error) {
 	x, y := fresh, other
 	x.At, y.At, x.Settled, y.Settled, x.SettledFrom, y.SettledFrom = time.Time{}, time.Time{}, false, false, time.Time{}, time.Time{}
-	if x != y || !fresh.At.Equal(other.At) {
+	x.Hand, y.Hand = AccrualHand{}, AccrualHand{} // its times are compared as instants
+	if x != y || !fresh.At.Equal(other.At) || !sameHand(fresh.Hand, other.Hand) {
 		return AccrualClose{}, fmt.Errorf("two copies of close %q differ: %+v and %+v", fresh.ID, fresh, other)
 	}
 	return fresh, nil
@@ -1383,7 +1415,7 @@ func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
 	if a.Project != b.Project || a.UploadID != b.UploadID || a.Class != b.Class ||
 		a.RecordedClass != b.RecordedClass || a.Region != b.Region || a.RawBytes != b.RawBytes ||
 		a.Chunks.key() != b.Chunks.key() ||
-		!a.Start.Equal(b.Start) ||
+		!a.Start.Equal(b.Start) || !sameHand(a.Hand, b.Hand) ||
 		!adoption && (a.StoredBytes != b.StoredBytes || a.Objects != b.Objects || a.MinDays != b.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
 	}
