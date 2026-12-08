@@ -303,7 +303,13 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   chunked upload, or `--direct-upload=false` to resume a direct one, exits `2`;
   use `--force-restart` to start a new upload instead. Before v0.47.0 the mode
   was chosen again, which could leave the first run's chunks or objects stored
-  but referenced by no file.
+  but referenced by no file. A `create upload --resume` of a direct upload with
+  `--shards` or `--chunk-size-mb`, which shape chunks, exits `2`. Since v0.52.0
+  it does so also when only the objects the upload stored show the mode: it
+  was interrupted before its first partial-manifest save, and its local resume
+  state isn't on this host
+  ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)). Before, that
+  resume said it packed every file into chunks, and resumed direct.
 - **Shard count** (since v0.51.0). A resume uses the shard count the upload
   started with, not the automatic choice, which can differ on another host. A
   `--shard-count` that disagrees exits `2`. Before v0.51.0 the count was chosen
