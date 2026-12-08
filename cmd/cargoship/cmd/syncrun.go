@@ -186,6 +186,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	if adoptErr != nil {
 		prev.note = joinWarnings(prev.note, adoptErr.Error())
 	}
+	// #1952: the version the last cycle couldn't confirm it stored, when it
+	// recorded one, is looked for before the cycle builds on the cache.
+	prev, pendingWarning, pendErr := settlePendingVersion(ctx, p, prev)
+	if pendErr != nil {
+		return nil, pendErr
+	}
 	// #1757: an entry refused only for its age is listed against what is
 	// stored. When everything it names is, it is refreshed and the cycle
 	// chains on as before; otherwise the cycle uploads a full version, as it
@@ -444,6 +450,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	if delta.HasChanges() {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset, prev.unlisted)) // #1939
+		// #1952: a version the last cycle couldn't confirm it stored, not
+		// built on, gets a second version of its changes.
+		parentWarning = joinWarnings(parentWarning, pendingWarning)
+	} else {
+		cacheNote = joinWarnings(cacheNote, pendingWarning)
 	}
 	// #1864: the agent names no skipped entry, so the heartbeat says which
 	// paths where the version this cycle builds on holds files are now links
@@ -508,7 +519,12 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 			// #1933: its manifest may be stored (#1622), so it returns the
 			// result a pipeline cycle's does then: the version failed, with
 			// what the cycle says of it, its ModeWarning too (#1888), uncached.
-			// The next cycle is the rerun.
+			// The next cycle is the rerun. #1952: one that can't read its
+			// manifests looks for it first.
+			var u *pipeline.ManifestUnconfirmedError
+			if errors.As(err, &u) {
+				err = withNote(err, recordPending(p, deltaSource, m, u))
+			}
 			res.Result.Errors = []error{err}
 			return res, err
 		}
@@ -623,6 +639,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	}
 	// #1906: every failure returns here, so none drops the note.
 	if err := cycleFailure(ctx, p, result, runErr); err != nil {
+		// #1952: a cycle that can't read its manifests looks for one that may
+		// be stored first.
+		if u := unconfirmedManifest(result); u != nil {
+			err = withNote(err, recordPending(p, deltaSource, pipe.GetManifest(), u))
+		}
 		if !resumable && saveNote != "" {
 			// #1965 review N2: nothing resumes this cycle either, and the
 			// note went nowhere, so a state directory that stays broken,

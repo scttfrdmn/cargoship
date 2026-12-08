@@ -295,7 +295,17 @@ or the write's own check found another upload's manifest at the key.
   finds that version; if not, it uploads the changes again, and the first run's
   objects stay under `uploads/<upload-id>/` with no manifest, for
   `cargoship delete` to remove. A [`ghostship`](/enterprise/ghost-ship) agent
-  logs the error, and its next cycle is the rerun.
+  logs the error, and its next cycle is the rerun. Since v0.52.0 an agent
+  whose role can't read its manifests, as a policy made before v0.51.0 can't,
+  records the version first, beside its manifest cache entry
+  ([#1952](https://github.com/scttfrdmn/cargoship/issues/1952)). Its next
+  cycle lists the manifest's key, which the role may list. If S3 lists the
+  manifest the cycle sent, by its size and ETag, the cycle builds on that
+  version. If nothing is there, it uploads the changes again. Before, the next
+  cycle built on the version before, as its cache still named it, so when the
+  manifest was stored, the dataset got a second version of the same change.
+  That still happens when another object is at the key, or the listing is
+  denied, and the cycle's heartbeat warning says so.
 
 A `sync` or `ghostship` cycle whose only change is deletions writes its
 manifest itself: the version stores nothing else. Since v0.52.0 it settles a

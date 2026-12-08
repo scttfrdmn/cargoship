@@ -3,6 +3,8 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"crypto/md5" //nolint:gosec // S3's ETag of an object's bytes, compared, not for security
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -108,6 +110,18 @@ func (s *SentObject) Stamp() (stamp ObjectStamp, ok bool) {
 		return ObjectStamp{}, false
 	}
 	return ObjectStamp{Key: s.Key, Size: int64(len(s.Body)), ETag: s.ETag}, true
+}
+
+// Expected is the object a write of s would store, as a listing reports it
+// (#1952): its key, its size, and the hex MD5 of its bytes as its ETag, the
+// ETag S3 gives an object stored by one PUT that isn't under a KMS key. A
+// writer that can't read the key back lists it, and compares.
+func (s *SentObject) Expected() ObjectStamp {
+	if s == nil {
+		return ObjectStamp{}
+	}
+	sum := md5.Sum(s.Body) //nolint:gosec // MD5 is S3's ETag of the bytes, a content fingerprint, not for security
+	return ObjectStamp{Key: s.Key, Size: int64(len(s.Body)), ETag: `"` + hex.EncodeToString(sum[:]) + `"`}
 }
 
 // RecordSent records in s the object the write sends, before its first

@@ -767,11 +767,17 @@ A writer policy made with an earlier release has no `s3:GetObject` on the writer
 manifests ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). The agent works as
 before: it diffs against its manifest cache, and can't read back a manifest whose PUT
 response was lost ([#1515](https://github.com/scttfrdmn/cargoship/issues/1515)), so that
-cycle fails and the next one uploads its changes again. Its `s3:ListBucket` already
-lets it see that the version it builds on was deleted. To grant the read, regenerate the
-policy with `ghostship iam-policy … --write-only` (add `--kms-key-arn …` as before) and make
-it the attached policy. For a writer made with `--mint`, that is a new default version of
-the managed policy `cargoship-writer-<id>` under the IAM path `/cargoship/`
+cycle fails. Since v0.52.0 the cycle records the version beside its manifest cache entry,
+and the next one lists the manifest's key
+([#1952](https://github.com/scttfrdmn/cargoship/issues/1952)). It builds on the version
+when S3 lists the manifest the cycle sent there, by its size and ETag, and uploads the
+changes again when nothing is there. Before, it always uploaded them again, as a second
+version of the same change when the manifest was stored. It still does that when another
+object is at the key, or the listing is denied, and its heartbeat warning says so. Its
+`s3:ListBucket` already lets it see that the version it builds on was deleted. To grant
+the read, regenerate the policy with `ghostship iam-policy … --write-only` (add
+`--kms-key-arn …` as before) and make it the attached policy. For a writer made with
+`--mint`, that is a new default version of the managed policy `cargoship-writer-<id>` under the IAM path `/cargoship/`
 (`aws iam create-policy-version … --set-as-default`). `init --mint` won't re-mint a writer
 that exists: it refuses, so an existing writer is never re-keyed.
 :::
