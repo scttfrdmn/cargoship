@@ -1,0 +1,25 @@
+{
+  "version": "v0.44.0",
+  "layout": "chunked",
+  "set": "balanced",
+  "upload_id": "20261208-90d5eedd",
+  "prefix": "archives",
+  "manifest_key": "archives/uploads/20261208-90d5eedd/manifest.json.gz",
+  "upload_ids": [
+    "20261208-90d5eedd"
+  ],
+  "files": [
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.44.0balanced3217273286/003/big-a.bin",
+      "base": "big-a.bin",
+      "sha256": "f1839d02b263284e15044c806b4b91c54f6a62915699c66137be799b81581ef4",
+      "size": 6291456
+    },
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.44.0balanced3217273286/003/big-b.bin",
+      "base": "big-b.bin",
+      "sha256": "4954a537082cbdb3fc6be102791ffcdfb105841169c34139d323bf9fc787e51f",
+      "size": 6291456
+    }
+  ]
+}

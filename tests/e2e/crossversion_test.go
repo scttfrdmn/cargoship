@@ -8,11 +8,12 @@
 // proves self-consistency — not backward readability, which is the property
 // archival users actually depend on.
 //
-// So this file does two things:
+// So the corpus is made and read in two places:
 //
-//   - TestGenerateArchiveFixtures (opt-in, needs network + gh) drives ACTUAL
-//     RELEASED BINARIES against the emulator and captures the S3 object trees
-//     they write into testdata/archives/. Run via scripts/gen-archive-fixtures.sh.
+//   - TestGenerateArchiveFixtures (crossversion_gen_test.go; opt-in, needs
+//     network + gh) drives ACTUAL RELEASED BINARIES against the emulator and
+//     captures the S3 object trees they write into testdata/archives/. Run via
+//     scripts/gen-archive-fixtures.sh.
 //   - TestCrossVersionArchiveReadability (runs in CI) serves each committed
 //     fixture back from the emulator and restores it with CURRENT code,
 //     asserting byte-identical contents.
@@ -29,11 +30,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -42,26 +43,49 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// archivesDir holds one subdirectory per captured release.
+// archivesDir holds one subdirectory per captured release, and in each one
+// subdirectory per captured set.
 const archivesDir = "testdata/archives"
 
 // layouts are the two shapes an upload can produce. Both are captured for every
 // version because they are separate read paths in restore — a regression can hit
 // one and not the other (as the chunked-URL-restore bug in the trust epic did).
+// A release can also have extra sets (extraFixtureSets): an incremental chain,
+// a compacted chain, a balanced upload, an encrypted manifest.
 var layouts = []string{"direct", "chunked"}
 
 // fixtureManifest records what a captured archive is expected to contain, so the
 // readability test can assert byte-identity without re-deriving it from the
 // archive it is testing.
 type fixtureManifest struct {
-	Version     string        `json:"version"`      // CargoShip release that wrote it
-	Layout      string        `json:"layout"`       // "direct" or "chunked"
-	UploadID    string        `json:"upload_id"`    // the timestamped upload ID
-	Prefix      string        `json:"prefix"`       // S3 prefix under the bucket
-	ManifestKey string        `json:"manifest_key"` // key of the archive's own manifest
-	Files       []fixtureFile `json:"files"`
+	Version string `json:"version"` // CargoShip release that wrote it
+	Layout  string `json:"layout"`  // "direct" or "chunked"
+	// Set names an extra set ("chain", "compacted", "balanced", "encrypted",
+	// "encrypted-direct"); empty for the plain layouts.
+	Set         string `json:"set,omitempty"`
+	UploadID    string `json:"upload_id"`    // the upload to read: the only one, or a chain's head
+	Prefix      string `json:"prefix"`       // S3 prefix under the bucket
+	ManifestKey string `json:"manifest_key"` // key of that upload's own manifest
+	// UploadIDs is every upload the release wrote, oldest first, including any
+	// its prune then removed. Absent from fixtures older than #2007.
+	UploadIDs []string `json:"upload_ids,omitempty"`
+	// Bucket is the bucket an encrypted manifest records, which the
+	// readability test can't read from the archive without decrypting it. It
+	// is what the release's own `info --json` decoded. Empty otherwise: the
+	// bucket is read from the archive.
+	Bucket string        `json:"bucket,omitempty"`
+	Files  []fixtureFile `json:"files"`
+}
+
+// set is the fixture's set name: its directory under the version.
+func (fm fixtureManifest) set() string {
+	if fm.Set != "" {
+		return fm.Set
+	}
+	return fm.Layout
 }
 
 // fixtureFile is one expected file in a captured archive.
@@ -81,7 +105,7 @@ type fixtureFile struct {
 	Size         int64  `json:"size"`
 }
 
-// writerCorrupt marks version/layout combinations whose archives the WRITER of
+// writerCorrupt marks version/set combinations whose archives the WRITER of
 // that release produced incorrectly. Backward readability cannot be asserted for
 // them — the bytes are not in the object, so no reader could return them.
 //
@@ -115,20 +139,20 @@ func TestCrossVersionArchiveReadability(t *testing.T) {
 	t.Logf("testing %d committed archive fixture set(s): %v", len(versions), versions)
 
 	for _, version := range versions {
-		for _, layout := range layouts {
-			dir := filepath.Join(archivesDir, version, layout)
-			if _, err := os.Stat(dir); err != nil {
-				continue // that version/layout combination wasn't captured
-			}
+		for _, set := range committedFixtureSets(t, version) {
+			dir := filepath.Join(archivesDir, version, set)
 
-			if reason, corrupt := writerCorrupt[version+"/"+layout]; corrupt {
+			if reason, corrupt := writerCorrupt[version+"/"+set]; corrupt {
 				t.Logf("skipping %s/%s readability: archive is writer-corrupt (%s); covered by TestCrossVersionKnownCorruptArchivesAreNotSilentlyAccepted",
-					version, layout, reason)
+					version, set, reason)
 				continue
 			}
 
-			t.Run(version+"/"+layout, func(t *testing.T) {
+			t.Run(version+"/"+set, func(t *testing.T) {
 				fm := loadFixtureManifest(t, dir)
+				if fm.Version != version || fm.set() != set {
+					t.Fatalf("%s holds the fixture of %s/%s", dir, fm.Version, fm.set())
+				}
 
 				// Serve the captured object tree back under the bucket name the
 				// archive's OWN manifest records — not an arbitrary fresh one.
@@ -138,10 +162,7 @@ func TestCrossVersionArchiveReadability(t *testing.T) {
 				// the format. Read from the archive instead of stored in
 				// fixture.json so it cannot drift from the bytes it describes.
 				bucket := fixtureArchiveBucket(t, dir, fm)
-				if err := createBucket(substrateURL, bucket); err != nil {
-					t.Fatalf("create bucket: %v", err)
-				}
-				restoreObjectTree(t, bucket, dir)
+				replayFixture(t, bucket, dir)
 
 				uploadURL := fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, fm.Prefix, fm.UploadID)
 
@@ -199,11 +220,11 @@ func TestCrossVersionArchiveReadability(t *testing.T) {
 // one code path that could not notice. The two defects line up.
 func TestCrossVersionKnownCorruptArchivesAreNotSilentlyAccepted(t *testing.T) {
 	for key, reason := range writerCorrupt {
-		version, layout, ok := strings.Cut(key, "/")
+		version, set, ok := strings.Cut(key, "/")
 		if !ok {
 			t.Fatalf("malformed writerCorrupt key %q", key)
 		}
-		dir := filepath.Join(archivesDir, version, layout)
+		dir := filepath.Join(archivesDir, version, set)
 		if _, err := os.Stat(dir); err != nil {
 			continue
 		}
@@ -213,10 +234,7 @@ func TestCrossVersionKnownCorruptArchivesAreNotSilentlyAccepted(t *testing.T) {
 			fm := loadFixtureManifest(t, dir)
 
 			bucket := fixtureArchiveBucket(t, dir, fm)
-			if err := createBucket(substrateURL, bucket); err != nil {
-				t.Fatalf("create bucket: %v", err)
-			}
-			restoreObjectTree(t, bucket, dir)
+			replayFixture(t, bucket, dir)
 			uploadURL := fmt.Sprintf("s3://%s/%s/uploads/%s", bucket, fm.Prefix, fm.UploadID)
 
 			// verify --deep must refuse to certify an archive it cannot check.
@@ -288,6 +306,32 @@ func TestCrossVersionFixtureCoverage(t *testing.T) {
 			}
 		}
 	}
+
+	// Every extra set the generator captures is committed, and nothing else
+	// is: a set dropped from the corpus, or one left behind by a set that was
+	// renamed, would go untested without a word.
+	for v, sets := range extraFixtureSets {
+		if !have[v] {
+			t.Errorf("%s: the generator captures extra sets %v for it, but no fixture is committed", v, sets)
+		}
+	}
+	for v := range have {
+		got := map[string]bool{}
+		for _, set := range committedFixtureSets(t, v) {
+			got[set] = true
+		}
+		for _, set := range extraFixtureSets[v] {
+			if !got[set] {
+				t.Errorf("%s/%s: the generator captures it, but it isn't committed", v, set)
+			}
+		}
+		for _, set := range fixtureSets(v) {
+			delete(got, set)
+		}
+		for set := range got {
+			t.Errorf("%s/%s: committed, but the generator captures no such set for %s", v, set, v)
+		}
+	}
 }
 
 // TestCrossVersionChunkedFilesNameTheirChunkByKey pins what #1930 relies on
@@ -345,155 +389,6 @@ func TestCrossVersionChunkedFilesNameTheirChunkByKey(t *testing.T) {
 	}
 }
 
-// --- fixture generation (opt-in) --------------------------------------------
-
-// TestGenerateArchiveFixtures captures archives from released binaries. It skips
-// unless scripts/gen-archive-fixtures.sh has staged the binaries and named the
-// versions, so a normal `go test -tags e2e` run never tries to reach the network.
-func TestGenerateArchiveFixtures(t *testing.T) {
-	binDir := os.Getenv("CARGOSHIP_FIXTURE_BINDIR")
-	versionList := os.Getenv("CARGOSHIP_FIXTURE_VERSIONS")
-	if binDir == "" || versionList == "" {
-		t.Skip("fixture generation is opt-in; run scripts/gen-archive-fixtures.sh")
-	}
-
-	for _, version := range strings.Fields(versionList) {
-		bin := filepath.Join(binDir, version, "cargoship")
-		if _, err := os.Stat(bin); err != nil {
-			t.Fatalf("%s: binary not staged at %s: %v", version, bin, err)
-		}
-
-		for _, layout := range layouts {
-			t.Run(version+"/"+layout, func(t *testing.T) {
-				generateFixture(t, version, layout, bin)
-			})
-		}
-	}
-}
-
-// generateFixture runs one released binary against the emulator and copies the
-// resulting object tree into testdata/.
-func generateFixture(t *testing.T, version, layout, bin string) {
-	t.Helper()
-
-	bucket := fmt.Sprintf("gen-%s-%s", strings.ReplaceAll(version, ".", "-"), layout)
-	if err := createBucket(substrateURL, bucket); err != nil {
-		t.Fatalf("create bucket: %v", err)
-	}
-	const prefix = "archives"
-
-	src := t.TempDir()
-	files := fixtureSourceFiles(t, src, layout)
-
-	// Note deliberately NOT passed: --direct-upload-threshold-mb. Older releases
-	// accepted that flag and ignored it (the #316 no-op-flag bug), so layout is
-	// chosen by DATA SHAPE — file sizes that fall on either side of the
-	// direct-upload heuristic — which every version honors.
-	args := []string{"upload", src, fmt.Sprintf("s3://%s/%s", bucket, prefix),
-		"--region", "us-east-1", "--shard-count", "2"}
-	cmd := exec.Command(bin, args...)
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s upload failed: %v\n%s", version, err, out)
-	}
-
-	// Confirm the binary actually took the layout we intended. Asserting this is
-	// the difference between "two fixtures" and "the same fixture twice".
-	usedDirect := bytes.Contains(out, []byte("direct upload mode"))
-	if (layout == "direct") != usedDirect {
-		t.Fatalf("%s: wanted %s layout but binary used direct=%v\n%s", version, layout, usedDirect, out)
-	}
-
-	uploadID := extractUploadID(t, string(out))
-	manifestKey := fmt.Sprintf("%s/uploads/%s/manifest.json.gz", prefix, uploadID)
-
-	// Read the path strings back out of the archive's OWN manifest rather than
-	// assuming their shape. `restore --file` matches against these, and older
-	// releases record absolute source paths — an assumption here would silently
-	// address nothing.
-	recorded := manifestFilePaths(t, bucket, manifestKey)
-	if len(recorded) != len(files) {
-		t.Fatalf("%s/%s: manifest lists %d files, wrote %d", version, layout, len(recorded), len(files))
-	}
-
-	fm := fixtureManifest{
-		Version:     version,
-		Layout:      layout,
-		UploadID:    uploadID,
-		Prefix:      prefix,
-		ManifestKey: manifestKey,
-	}
-	for _, mp := range recorded {
-		base := path.Base(mp)
-		content, ok := files[base]
-		if !ok {
-			t.Fatalf("%s/%s: manifest names %q, which we never wrote", version, layout, mp)
-		}
-		sum := sha256.Sum256(content)
-		fm.Files = append(fm.Files, fixtureFile{
-			ManifestPath: mp,
-			Base:         base,
-			SHA256:       hex.EncodeToString(sum[:]),
-			Size:         int64(len(content)),
-		})
-	}
-	sort.Slice(fm.Files, func(i, j int) bool { return fm.Files[i].Base < fm.Files[j].Base })
-
-	dir := filepath.Join(archivesDir, version, layout)
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	captureObjectTree(t, bucket, dir)
-	writeFixtureManifest(t, dir, fm)
-
-	t.Logf("captured %s/%s → %s (upload %s)", version, layout, dir, uploadID)
-}
-
-// fixtureSourceFiles writes the source tree for a fixture and returns the exact
-// bytes written, keyed by name.
-//
-// Content is deterministic (a fixed byte pattern, no randomness) so regenerating
-// a version's fixture produces identical source data and the diff shows only
-// what the writer actually changed.
-func fixtureSourceFiles(t *testing.T, dir, layout string) map[string][]byte {
-	t.Helper()
-
-	pattern := func(n int, seed byte) []byte {
-		b := make([]byte, n)
-		for i := range b {
-			b[i] = byte((i*31 + int(seed)) % 251)
-		}
-		return b
-	}
-
-	files := map[string][]byte{}
-	switch layout {
-	case "direct":
-		// Small files with a small average size take the direct-upload fast path.
-		files["notes.txt"] = []byte("cross-version fixture: plain text\n")
-		files["data.bin"] = pattern(4096, 7)
-	case "chunked":
-		// Average file size >= 5 MB defeats the direct-upload heuristic in every
-		// release, so these land in the sharded tar.zst layout. The pattern
-		// compresses hard, so the committed fixture stays a couple of KB.
-		files["big-a.bin"] = pattern(6*1024*1024, 11)
-		files["big-b.bin"] = pattern(6*1024*1024, 23)
-	default:
-		t.Fatalf("unknown layout %q", layout)
-	}
-
-	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return files
-}
-
 // --- object-tree capture and replay -----------------------------------------
 
 func fixtureS3Client() *s3.Client {
@@ -503,50 +398,6 @@ func fixtureS3Client() *s3.Client {
 		Credentials:  credentials.NewStaticCredentialsProvider("test", "test", ""),
 	}
 	return s3.NewFromConfig(cfg, func(o *s3.Options) { o.UsePathStyle = true })
-}
-
-// captureObjectTree copies every object in bucket to dir, preserving key paths
-// so the tree can be replayed verbatim later.
-func captureObjectTree(t *testing.T, bucket, dir string) {
-	t.Helper()
-	ctx := context.Background()
-	client := fixtureS3Client()
-
-	var token *string
-	for {
-		page, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
-			Bucket:            aws.String(bucket),
-			ContinuationToken: token,
-		})
-		if err != nil {
-			t.Fatalf("list %s: %v", bucket, err)
-		}
-		for _, obj := range page.Contents {
-			key := aws.ToString(obj.Key)
-			body, err := client.GetObject(ctx, &s3.GetObjectInput{
-				Bucket: aws.String(bucket),
-				Key:    aws.String(key),
-			})
-			if err != nil {
-				t.Fatalf("get %s: %v", key, err)
-			}
-			data := readAllAndClose(t, body)
-
-			// The upload ID is part of the key, so keys are stored relative to
-			// the bucket root and replayed as-is.
-			dest := filepath.Join(dir, "objects", filepath.FromSlash(key))
-			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(dest, data, 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if page.IsTruncated == nil || !*page.IsTruncated {
-			break
-		}
-		token = page.NextContinuationToken
-	}
 }
 
 // restoreObjectTree uploads a captured tree back into bucket under its original
@@ -592,7 +443,61 @@ func restoreObjectTree(t *testing.T, bucket, dir string) {
 	}
 }
 
+// replayFixture creates bucket and serves the fixture in dir from it: its
+// object tree, and for an encrypted fixture the emulator's record of its KMS
+// key.
+//
+// An encrypted manifest is bound to the bucket it was written in (#568), so
+// every test replays one there, and a second replay finds the bucket made: the
+// emulator answers BucketAlreadyExists for its one account's bucket.
+func replayFixture(t *testing.T, bucket, dir string) {
+	t.Helper()
+	if err := createBucket(substrateURL, bucket); err != nil {
+		var owned *s3types.BucketAlreadyOwnedByYou
+		var exists *s3types.BucketAlreadyExists
+		if !errors.As(err, &owned) && !errors.As(err, &exists) {
+			t.Fatalf("create bucket: %v", err)
+		}
+	}
+	restoreObjectTree(t, bucket, dir)
+
+	data, err := os.ReadFile(filepath.Join(dir, kmsStateFile))
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]string
+	if err := json.Unmarshal(data, &records); err != nil {
+		t.Fatalf("parse %s in %s: %v", kmsStateFile, dir, err)
+	}
+	for k, v := range records {
+		if err := substrateState.Put(context.Background(), kmsNamespace, k, []byte(v)); err != nil {
+			t.Fatalf("replay KMS state %s: %v", k, err)
+		}
+	}
+}
+
 // --- small helpers ----------------------------------------------------------
+
+// committedFixtureSets lists the sets committed for version: its
+// subdirectories that hold a fixture.json, sorted.
+func committedFixtureSets(t *testing.T, version string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(archivesDir, version))
+	if err != nil {
+		t.Fatalf("read %s: %v", version, err)
+	}
+	var out []string
+	for _, e := range entries {
+		if _, err := os.Stat(filepath.Join(archivesDir, version, e.Name(), "fixture.json")); e.IsDir() && err == nil {
+			out = append(out, e.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
 
 // committedFixtureVersions lists the versions with fixtures on disk, sorted so
 // test output is stable.
@@ -622,8 +527,9 @@ func committedFixtureVersions(t *testing.T) []string {
 // launder away any field the current type no longer models — the exact drift it
 // exists to notice.
 type archiveManifest struct {
-	Bucket string `json:"bucket"`
-	Files  []struct {
+	Bucket             string `json:"bucket"`
+	PreviousManifestID string `json:"previous_manifest_id"`
+	Files              []struct {
 		Path string `json:"path"`
 	} `json:"files"`
 }
@@ -690,10 +596,15 @@ func findFileByBaseOrEmpty(dir, base string) string {
 }
 
 // fixtureArchiveBucket reads the bucket name out of the committed archive's own
-// manifest — the bucket restore will actually address objects in (#334).
+// manifest — the bucket restore will actually address objects in (#334). An
+// encrypted manifest can't be read without its key, so for one it is the
+// bucket fixture.json records, which the writing release decoded.
 func fixtureArchiveBucket(t *testing.T, dir string, fm fixtureManifest) string {
 	t.Helper()
 
+	if fm.Bucket != "" {
+		return fm.Bucket
+	}
 	path := filepath.Join(dir, "objects", filepath.FromSlash(fm.ManifestKey))
 	raw, err := os.ReadFile(path)
 	if err != nil {

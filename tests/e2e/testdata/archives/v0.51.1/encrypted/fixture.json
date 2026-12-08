@@ -1,0 +1,26 @@
+{
+  "version": "v0.51.1",
+  "layout": "chunked",
+  "set": "encrypted",
+  "upload_id": "20261208-db356c94f6426150",
+  "prefix": "archives",
+  "manifest_key": "archives/uploads/20261208-db356c94f6426150/manifest.encrypted.json.gz",
+  "upload_ids": [
+    "20261208-db356c94f6426150"
+  ],
+  "bucket": "gen-v0-51-1-encrypted",
+  "files": [
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.51.1encrypted3423509971/003/big-a.bin",
+      "base": "big-a.bin",
+      "sha256": "f1839d02b263284e15044c806b4b91c54f6a62915699c66137be799b81581ef4",
+      "size": 6291456
+    },
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.51.1encrypted3423509971/003/big-b.bin",
+      "base": "big-b.bin",
+      "sha256": "4954a537082cbdb3fc6be102791ffcdfb105841169c34139d323bf9fc787e51f",
+      "size": 6291456
+    }
+  ]
+}
