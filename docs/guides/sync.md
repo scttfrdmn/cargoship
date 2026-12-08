@@ -649,10 +649,21 @@ hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
   manifest at.
 - S3 lists the chunk's version's manifest as written at the chunk's time or after.
   A balance writes its manifest after its chunks, so a chunk that an interrupted
-  balance left, or that one still running stored, isn't taken for one.
-- A root of the dataset holds the `.pre-compact.bak` that a prune keeps of a
-  manifest it compacts. Only a delete or a prune removes a version's manifest, so
-  without one, no prune removed it, and the empty root is a delete's.
+  balance left, or that one still running stored, has no manifest after it.
+- In a root that holds the `.pre-compact.bak` a prune keeps of a manifest it
+  compacts, S3 lists the chunk in a later second than that backup. A compaction
+  writes the version's manifest too, after any chunk stored before it. It stores
+  the backup before that write, and once it has checked the compaction, it records
+  that on the backup, which S3 then lists as written after the compaction. A prune
+  that finds a backup beside a version doesn't compact the version. So a chunk an
+  interrupted balance left before a compaction isn't taken for a balance's, and
+  neither is one in the backup's second: a balance in the same second as a prune's
+  check costs a full version.
+- A root of the dataset holds such a backup: a final manifest's name with
+  `.pre-compact.bak` after it, directly under the version's `uploads/<id>/`, not a
+  file of a direct upload under its `files/`. Only a delete or a prune removes a
+  version's manifest, so without one, no prune removed it, and the empty root is a
+  delete's.
 
 The cycle then builds on the dataset as before. Its heartbeat names the version and
 the chunk it took for the proof, and says what to run if the version was deleted,
@@ -669,12 +680,24 @@ until the entry expires, 30 days after the last cycle with a change saved it. Th
 re-validation finds the version's files gone, and the cycle uploads a full version.
 The heartbeat note is how to catch it sooner
 ([#1984](https://github.com/scttfrdmn/cargoship/issues/1984) tracks closing it).
+A chunk an interrupted balance left still passes for a finished balance's in one
+case: a compaction whose check isn't recorded on its backup, because the prune
+failed the check and said so, or was stopped between its write of the manifest and
+the check. The backup then lists before that write, so a chunk the balance stored
+between the two, while that prune ran, has the compaction's manifest after it.
+That prune deleted nothing, so a root of the dataset is empty only once something
+else removes what is under it, and a `delete --allow-dependents` that does so then
+isn't seen either.
+
+The other way round costs a full version, not a loss. After a balance of a
+version, a prune that compacts it before the next cycle lists its backup after the
+balance's chunks, so the next cycle takes a root the balance emptied for a delete.
 
 A balance of a version other than the one the entry builds on, while a cycle runs,
 stores its chunks before the time that cycle's entry records. When it then deletes
 the chunks it vacated, the next cycle takes the root it emptied for a delete, and
 uploads a full version: a cost, not a loss. An entry written before the time was
-kept, as by v0.51.1, keeps the rule above until a cycle with a change saves it
+kept, as by v0.51.1, keeps #1643's rule until a cycle with a change saves it
 again.
 
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored

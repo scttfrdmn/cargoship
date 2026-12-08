@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // twoVersionsWriter1976 is a write-only writer with v1, of a.dat and b.dat
@@ -97,24 +101,37 @@ func TestRunOneSync_AFinishedBalanceOfAnUnprunedDatasetHidesNoDelete(t *testing.
 	assertTakenForADelete(t, e, p, res, v1, 2, want)
 }
 
-// prunedThreeVersions1976 is twoVersionsWriter1976 with v3, which adds
-// c.dat, and a `dataset prune --keep-last 2` that removed v1's manifest and
-// compacted v2, beside its .pre-compact.bak. v1's root keeps a.dat's chunk,
-// and the cycle after the prune finds nothing changed.
-func prunedThreeVersions1976(t *testing.T, e *uploadEmulator) (p syncRunParams, src, v1, v2 string,
+// threeVersionsWriter1976 is twoVersionsWriter1976 with v3, which adds
+// c.dat.
+func threeVersionsWriter1976(t *testing.T, e *uploadEmulator) (p syncRunParams, src, v1, v2 string,
 	want map[string]string) {
 	t.Helper()
-	ctx := context.Background()
 	p, src, v1, v2, want = twoVersionsWriter1976(t, e)
 	want["c.dat"] = randomText(t, 5<<20+1<<19)
 	touchFile(t, src, "c.dat", want["c.dat"], time.Now().Add(-time.Hour))
-	res, err := runOneSync(ctx, p)
+	res, err := runOneSync(context.Background(), p)
 	require.NoError(t, err)
 	require.False(t, res.NoChanges)
+	return p, src, v1, v2, want
+}
+
+// prunedThreeVersions1976 is threeVersionsWriter1976 with a `dataset prune
+// --keep-last 2` that removed v1's manifest and compacted v2, beside its
+// .pre-compact.bak. beforePrune, when not nil, runs just before the prune.
+// v1's root keeps a.dat's chunk, and the cycle after the prune finds nothing
+// changed.
+func prunedThreeVersions1976(t *testing.T, e *uploadEmulator, beforePrune func(p syncRunParams, v2 string)) (
+	p syncRunParams, src, v1, v2 string, want map[string]string) {
+	t.Helper()
+	ctx := context.Background()
+	p, src, v1, v2, want = threeVersionsWriter1976(t, e)
+	if beforePrune != nil {
+		beforePrune(p, v2)
+	}
 	pruneWriter(t, e, p, 2)
 	require.Len(t, deletionTestVersions(t, e, p.prefix), 2)
 	require.NotEmpty(t, e.keysUnder(t, p.prefix, v1), "the prune kept a.dat's chunk")
-	res, err = runOneSync(ctx, p)
+	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	require.True(t, res.NoChanges)
 	require.Empty(t, res.ParentWarning)
@@ -130,10 +147,114 @@ func prunedThreeVersions1976(t *testing.T, e *uploadEmulator) (p syncRunParams, 
 func TestRunOneSync_AnOrphanBalanceChunkInAPrunedDatasetHidesNoLoss(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
-	p, _, v1, v2, want := prunedThreeVersions1976(t, e)
+	p, _, v1, v2, want := prunedThreeVersions1976(t, e, nil)
 	nextListedSecond(t) // the orphan lists as stored after v2's compacted manifest
 	e.putObject(t, p.prefix+"/uploads/"+v2+"/shard-1/chunk-rebalance-9.tar.zst", "cargoship-test 1976 orphan")
 	deleteKeys(t, e, e.keysUnder(t, p.prefix, v1)...)
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	assertTakenForADelete(t, e, p, res, v1, 3, want)
+}
+
+// TestRunOneSync_AnOrphanBalanceChunkACompactionFollowedHidesNoLoss pins
+// #1976's review round 3, R2-L1, the reviewer's repro: the opposite order
+// to the test above. An interrupted balance left a chunk under v2's root,
+// and a `dataset prune` then compacted v2, which writes v2's manifest after
+// the chunk, so the chunk was taken for a finished balance's. When what the
+// prune kept of v1 was then removed, the next cycle chained on, its
+// heartbeat said v1 was emptied by that balance, and a restore failed on
+// v1's chunk. A compaction stores its backup before it writes the manifest,
+// and records its check on the backup after, so a chunk listed before the
+// newest backup in its root isn't a proof.
+func TestRunOneSync_AnOrphanBalanceChunkACompactionFollowedHidesNoLoss(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	p, _, v1, _, want := prunedThreeVersions1976(t, e, func(p syncRunParams, v2 string) {
+		e.putObject(t, p.prefix+"/uploads/"+v2+"/shard-1/chunk-rebalance-9.tar.zst", "cargoship-test 1976 orphan")
+	})
+	deleteKeys(t, e, e.keysUnder(t, p.prefix, v1)...)
+
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	assertTakenForADelete(t, e, p, res, v1, 3, want)
+}
+
+// TestRunOneSync_NoCompactionFollowsAChunkStoredAfterItsBackup pins what
+// #1976's review round 3 rests on: a chunk listed after the newest backup in
+// its root has no compaction's manifest write after it. A checked
+// compaction's backup lists at or after the compaction's write, as the check
+// is recorded on it after, and a second prune doesn't compact the version
+// again. A prune that finds a backup beside a version it would compact, as a
+// prune stopped before its compaction leaves one, doesn't compact it (#1905):
+// so an orphan stored after that backup has no manifest after it, and a
+// delete of v1 is seen.
+func TestRunOneSync_NoCompactionFollowsAChunkStoredAfterItsBackup(t *testing.T) {
+	t.Run("a checked compaction", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		ctx := context.Background()
+		p, _, _, v2, _ := prunedThreeVersions1976(t, e, nil)
+		key := manifest.UploadKey(p.prefix, v2, manifest.ManifestFileNameGZ)
+		objects, modified, err := uploadRootListing(ctx, e.s3, e.bucket, p.prefix, v2)
+		require.NoError(t, err)
+		require.Contains(t, modified, key+preCompactBackupSuffix)
+		assert.False(t, modified[key+preCompactBackupSuffix].Before(modified[key]),
+			"the backup lists at or after the compaction's write")
+		head, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(key + preCompactBackupSuffix)})
+		require.NoError(t, err)
+		assert.Equal(t, compactionChecked, head.Metadata[compactionMetaKey])
+
+		out, _ := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+p.prefix, "--dataset-id",
+			e.manifestOf(t, p.prefix, v2).DatasetID, "--keep-last", "2", "--force", "--region", testRegion)
+		again, modifiedAgain, err := uploadRootListing(ctx, e.s3, e.bucket, p.prefix, v2)
+		require.NoError(t, err)
+		assert.Equal(t, objects, again, "a second prune doesn't compact v2 again:\n%s", out)
+		assert.Equal(t, modified, modifiedAgain)
+	})
+	t.Run("a leftover backup", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		ctx := context.Background()
+		p, _, v1, v2, want := threeVersionsWriter1976(t, e)
+		key := manifest.UploadKey(p.prefix, v2, manifest.ManifestFileNameGZ)
+		_, err := e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+			CopySource: aws.String(e.bucket + "/" + key), Key: aws.String(key + preCompactBackupSuffix)})
+		require.NoError(t, err)
+		nextListedSecond(t) // the orphan lists as stored after the backup
+		e.putObject(t, p.prefix+"/uploads/"+v2+"/shard-1/chunk-rebalance-9.tar.zst", "cargoship-test 1976 orphan")
+		out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+p.prefix, "--dataset-id",
+			e.manifestOf(t, p.prefix, v2).DatasetID, "--keep-last", "2", "--force", "--region", testRegion)
+		require.Error(t, err, out)
+		assert.Contains(t, err.Error(), "another prune is compacting upload "+v2)
+		assert.Equal(t, v1, e.manifestOf(t, p.prefix, v2).PreviousManifestID, "v2 isn't compacted")
+		deleteAllowingDependents(t, e, p, v1)
+
+		res, err := runOneSync(ctx, p)
+		require.NoError(t, err)
+		assertTakenForADelete(t, e, p, res, v1, 3, want)
+	})
+}
+
+// TestRunOneSync_AUserFileNamedAsABackupIsNoPrunes pins #1976's review
+// round 3, N2. A direct upload stores a user's files under files/ in its
+// root, and one named manifest.json.gz.pre-compact.bak was taken for the
+// backup a `dataset prune` keeps, so a dataset no prune compacted passed for
+// one a prune had: after a finished balance of v2 since the entry, a delete
+// of v1 was taken for that balance's. A backup is directly under the
+// version's root. The file is under v2's, not under the root of v3, the
+// version the cycle builds on, where what isn't a balance's is a data loss
+// (#1638).
+func TestRunOneSync_AUserFileNamedAsABackupIsNoPrunes(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	p, _, v1, v2, want := threeVersionsWriter1976(t, e)
+	e.putObject(t, p.prefix+"/uploads/"+v2+"/files/"+manifest.ManifestFileNameGZ+preCompactBackupSuffix,
+		"cargoship-test 1976 a user's file")
+	nextListedSecond(t) // the balance's chunks list as stored after the file
+	out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
+	require.NoError(t, err, out)
+	require.NotEmpty(t, balanceChunks(t, e, p.prefix, v2), "the balance stored chunks of its own:\n%s", out)
+	deleteAllowingDependents(t, e, p, v1)
 
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
@@ -184,6 +305,7 @@ func TestRunOneSync_ABalanceOfACompactedVersionTheDatasetDoesntReadIsNoDelete(t 
 	require.False(t, res.NoChanges)
 	pruneWriter(t, e, p, 2)
 	require.Len(t, deletionTestVersions(t, e, p.prefix), 2)
+	nextListedSecond(t) // the balance's chunks list after v2's backup
 	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
 		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
 		require.NoError(t, err, out)

@@ -72,7 +72,9 @@ func TestCompare_AFinalManifestEarlierInTheReadOrder(t *testing.T) {
 // the current key and removes the legacy one, so the check at the write saw
 // one object gone and said the version "lost 1 of its 2 objects (a delete
 // removes them before the manifest)". Only its manifest moved: it was
-// rewritten. A data object gone too is still a loss.
+// rewritten. A data object gone too is still refused, and said as gone
+// beside the rewrite, not counting the manifest the rewrite removed (#1976
+// review round 3).
 func TestCompare_ALegacyManifestSupersededAtTheCurrentKey(t *testing.T) {
 	const prefix, id = "p1971", "20261207-1971"
 	legacy := manifest.UploadsPrefixes(prefix)[1] + id + "/" + manifest.ManifestFileNameGZ
@@ -88,7 +90,8 @@ func TestCompare_ALegacyManifestSupersededAtTheCurrentKey(t *testing.T) {
 
 	changed = p.compare(map[string]string{current: `"m2"`, chunk1: `"c1"`})
 	require.NotNil(t, changed)
-	assert.Equal(t, "lost 2 of its 3 objects (a delete removes them before the manifest)", changed.what)
+	assert.Equal(t, "was rewritten (its manifest replaced, as a `cargoship balance --execute` or a dataset prune "+
+		"replaces it), and 1 of its 3 objects is gone", changed.what)
 }
 
 // TestDropStoredSinceTheRead pins which final manifests the snapshot taken
