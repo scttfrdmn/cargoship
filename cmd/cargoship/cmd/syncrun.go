@@ -495,6 +495,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	if delta.HasChanges() {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset, prev.unlisted)) // #1939
+		parentWarning = joinWarnings(parentWarning, caseVariantWarning(p, prev, listed))                  // #1973
 	}
 	// #1952: a version the last cycle couldn't confirm it stored, not built
 	// on, gets a second version of its changes. Review M5: a cycle with no

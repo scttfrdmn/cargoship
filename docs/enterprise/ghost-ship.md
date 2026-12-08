@@ -1207,7 +1207,12 @@ dataset from, or it runs with `--no-manifest-cache`
 ([#1939](https://github.com/scttfrdmn/cargoship/issues/1939)). That is right on the path's
 first cycle, but after one the cycle forks the path's dataset. A writer that can't list its
 prefix can't tell the two apart, so it warns on a first cycle too, and says to give its role
-the policy `cargoship ghostship iam-policy --write-only` prints. The `warning` is the latest
+the policy `cargoship ghostship iam-policy --write-only` prints. Since v0.52.0 any writer
+also warns when a cycle starts a new dataset of a watch path that a stored dataset records
+under another spelling but for case, on a volume that compares names without case, where
+the two are one directory ([#1973](https://github.com/scttfrdmn/cargoship/issues/1973)).
+The warning names the spelling to give the `watch_paths` path. A writer that can't read
+its manifests finds that dataset in its manifest cache. The `warning` is the latest
 cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
 ([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)).

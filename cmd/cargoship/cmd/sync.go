@@ -331,8 +331,14 @@ version instead.
 						// a --force version does (#1454), and is guarded as one is
 						// against what it leaves out of it (#1639).
 						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
-					} else if !quiet {
-						fmt.Println("📝 No previous manifest found - performing full sync")
+					} else {
+						// #1973: the dataset of this directory under another spelling.
+						if w := listedCaseVariant(listed, bucket, prefix, absPath, "sync"); w != "" {
+							_, _ = fmt.Fprintf(os.Stderr, "⚠️  %s\n", w)
+						}
+						if !quiet {
+							fmt.Println("📝 No previous manifest found - performing full sync")
+						}
 					}
 					previousManifest = nil
 					syncType = manifest.SyncTypeFull
@@ -2309,9 +2315,12 @@ type syncPredecessor struct {
 
 // resolveSyncPredecessor returns what a sync of sourcePath builds on
 // (syncPredecessor). It returns errNoPreviousManifest when nothing is stored
-// yet. A chain that can't be resolved is an error of its own, never
-// errNoPreviousManifest, even when the missing ancestor reads as NoSuchKey.
-// On an error, the syncPredecessor is empty.
+// yet for sourcePath. A chain that can't be resolved is an error of its own,
+// never errNoPreviousManifest, even when the missing ancestor reads as
+// NoSuchKey. On an error, the syncPredecessor is empty, but for
+// errNoPreviousManifest's listed, every manifest stored under the prefix: a
+// dataset of the same directory under another spelling is among them
+// (#1973, caseVariantWarning).
 func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath string) (syncPredecessor, error) {
 	root, err := manifest.DirectoryRoot(sourcePath)
 	if err != nil {
@@ -2322,6 +2331,9 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 		return syncPredecessor{}, err
 	}
 	dataset, chain, err := resolveSyncChain(ctx, s, v.Latest, sourcePath)
+	if errors.Is(err, errNoPreviousManifest) && v.Latest == nil {
+		return syncPredecessor{listed: listed}, err
+	}
 	if err != nil {
 		return syncPredecessor{}, err
 	}
