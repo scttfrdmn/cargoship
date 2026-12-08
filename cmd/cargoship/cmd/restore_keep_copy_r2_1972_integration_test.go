@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -224,18 +225,30 @@ func TestKeepCopy_IsCheckedBeforeAGlacierRequestOrADryRun(t *testing.T) {
 		})
 		require.Error(t, err, out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v\n%s", err, out)
+
+		out, err = requestsNothing(t, func() (string, error) {
+			return runOut(t, newBrowseCmd(selectAllFiles), url, t.TempDir(), "--region", testRegion)
+		})
+		require.Error(t, err, out)
+		assert.ErrorIs(t, err, manifest.ErrTwoCopies, "none, where the restore needs one: %v\n%s", err, out)
 	})
 }
 
 // TestDownload_ADryRunSaysWhatItDoesWithTwoCopies pins M2 for download's
 // dry run, which said nothing of the copies a download would refuse or
-// leave out, and didn't check --keep-copy.
+// leave out, and didn't check --keep-copy; and a download that will be
+// refused is refused before it creates its output directory.
 func TestDownload_ADryRunSaysWhatItDoesWithTwoCopies(t *testing.T) {
 	e := newUploadEmulator(t)
 	const older, newer = "cargoship-test 1972 A0, the older copy\n", "cargoship-test 1972 A, the newer\n"
 	url, _ := twoCopies1972(t, e, "keep-copy-download-dry-1972", older, newer)
 
-	out, err := runOut(t, NewDownloadCmd(), url, "--dry-run", "--region", testRegion)
+	dest := filepath.Join(t.TempDir(), "new")
+	out, err := runOut(t, NewDownloadCmd(), url, dest, "--region", testRegion)
+	require.ErrorIs(t, err, manifest.ErrTwoCopies, out)
+	assert.NoDirExists(t, dest, "a download that is refused creates nothing")
+
+	out, err = runOut(t, NewDownloadCmd(), url, "--dry-run", "--region", testRegion)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Would refuse: 1 file(s) that one version records under two spellings of its source root")
 
