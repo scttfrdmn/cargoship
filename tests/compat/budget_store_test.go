@@ -186,8 +186,9 @@ func createBucket(t *testing.T, bucket string) {
 // manager is this build's cost Manager on s, in this process.
 func (s *budgetStore) manager(t *testing.T) *cost.Manager {
 	t.Helper()
-	// An S3 store mirrors itself to the default local file, under the data
-	// home: keep it in the test's home.
+	// An S3 store mirrors itself to a local file under the data home (one of
+	// its own since #1776; the default local file before): keep it in the
+	// test's home.
 	t.Setenv("XDG_DATA_HOME", filepath.Join(s.home, ".local", "share"))
 	cfg := &config.CostControlConfig{Pricing: config.PricingConfig{Currency: "USD", PricingCacheDuration: "24h"}}
 	m, err := cost.NewManagerWithStoreSpec(context.Background(), cfg, awsConfig(), nil, s.spec)

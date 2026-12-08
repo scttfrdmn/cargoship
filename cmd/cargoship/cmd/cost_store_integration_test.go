@@ -3,15 +3,11 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 )
@@ -27,11 +23,9 @@ func TestCostCommands_ReadAnS3Store(t *testing.T) {
 	cargoconfig.ClearGlobalCache()
 	t.Cleanup(cargoconfig.ClearGlobalCache)
 	recordSpend(t, "p1347s3")
-	// The S3 store keeps a local copy in the default store file. Remove it, as
-	// on another machine that shares only the S3 store.
-	if err := os.Remove(def); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		require.NoError(t, err)
-	}
+	// The S3 store keeps a local copy of its own (#1776). Remove it, as on
+	// another machine that shares only the S3 store.
+	removeS3Mirrors(t, def)
 
 	for _, args := range [][]string{
 		{"projects", "--json"},
