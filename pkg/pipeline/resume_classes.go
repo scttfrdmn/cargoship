@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"sync"
@@ -34,6 +35,16 @@ type resumedClasses struct {
 // the class is read from one listing of the upload's objects instead (one
 // request per 1,000 objects). A key the listing doesn't show, or a listing that
 // fails, falls back to rule.
+//
+// #2064: the listing is of each of the upload's roots (sweepRoots), as the
+// sweep's is. It listed only the upload's own uploads/<id>/ under the prefix
+// normalized, so a resume state saved before #1012 with a prefix such as
+// "p/", whose chunks are stored at p//uploads/<id>/…, found none of them:
+// each stored chunk it skipped, the tier its scan gave a stored file, and
+// each chunk it couldn't delete took the class this run picks, not the one S3
+// holds it in. Its direct files were always under the root listed, as
+// buildS3Key joins their keys with path.Join. A root whose listing fails is
+// warned of, and the pages it read and the other roots' listings still count.
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if p == nil || p.config == nil || p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
 		return rule
@@ -43,13 +54,15 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 		return rule
 	}
 	p.resumed.once.Do(func() {
-		base := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
-		byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, base)
-		if err != nil {
-			fmt.Printf("Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
-				"the budget records them in the class --auto-tier picks for them now\n", p.config.UploadID, err)
+		p.resumed.byKey = map[string]types.StorageClass{}
+		for _, root := range p.sweepRoots() {
+			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
+			if err != nil {
+				fmt.Printf("Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
+					"the budget records them in the class --auto-tier picks for them now\n", p.config.UploadID, err)
+			}
+			maps.Copy(p.resumed.byKey, byKey)
 		}
-		p.resumed.byKey = byKey
 	})
 	if class, ok := p.resumed.byKey[key]; ok {
 		return class
