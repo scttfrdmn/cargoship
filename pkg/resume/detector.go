@@ -25,6 +25,14 @@ func DetectInterruptedUpload(sourceDir, bucket, prefix string) (*UploadState, []
 // - An interrupted upload is found
 // - The upload is not complete
 // - The upload is recent (not too old)
+// - The upload's version wasn't refused (RefusedParent)
+//
+// #2060 review round 2: a state marked refused is refused by every resume
+// before it writes anything (#2055), so offering one only resumed it into
+// that refusal. A terminal's "Resume this upload? [Y/n]" did, on Enter, when
+// the refusal's way on, `cargoship upload --incremental` again, found it. The
+// run starts a new upload instead, as it does for a state it doesn't offer,
+// and leaves the marked state for `cargoship resume clean`.
 func ShouldPromptForResume(state *UploadState) bool {
 	if state == nil {
 		return false
@@ -32,6 +40,10 @@ func ShouldPromptForResume(state *UploadState) bool {
 
 	// Don't prompt for completed uploads
 	if state.IsComplete() {
+		return false
+	}
+
+	if state.RefusedParent != "" {
 		return false
 	}
 

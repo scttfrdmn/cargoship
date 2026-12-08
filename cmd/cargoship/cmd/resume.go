@@ -528,6 +528,39 @@ func resumeParentRefusal(state *resume.UploadState, err error) error {
 	return err
 }
 
+// refusedStateError is the refusal of a resume of an upload whose run's
+// check of parent, the version it builds on, refused the version it stored
+// and left what it stored (#2055): what stays is counted by the budget when
+// one records it (refusedCycleVersion, refusedCycleResume, refusedIncremental),
+// and a completed upload would be counted again.
+//
+// #2060 review round 1: it is said by what the check found (what, from the
+// mark), and for role, whose remedy is the way on: a ghostship cycle's agent,
+// the same `cargoship sync`, or an upload's `upload --incremental`. A check
+// that couldn't run (checkErr) found no change, so the refusal says that it
+// was refused all the same, and why; it said the version had changed.
+type refusedStateError struct {
+	uploadID, parent, what, checkErr string
+	role                             parentRole
+}
+
+// Error says why the upload can't be completed.
+func (e *refusedStateError) Error() string {
+	what := e.what
+	if what == "" {
+		what = "changed"
+	}
+	if e.checkErr != "" {
+		return fmt.Sprintf("the version upload %s builds on (upload %s) %s just before a run of it would have written "+
+			"its manifest (%s), so that run recorded no version, though nothing showed the version changed. What the "+
+			"run stored is left, and counted when a budget records it, so completing the upload would count it a "+
+			"second time, and it can't be recorded. %s", e.uploadID, e.parent, what, e.checkErr, e.role.remedy())
+	}
+	return fmt.Sprintf("the version upload %s builds on (upload %s) %s while a run of it stored its objects, so the "+
+		"check just before its manifest was written refused the version, and it can't be recorded. %s",
+		e.uploadID, e.parent, what, e.role.remedy())
+}
+
 // keptResume is err, the refusal of a resume of state's upload before it
 // writes anything, when the upload can't be completed (#1795 review round 2),
 // with the commands that delete what the upload stored and its local resume
@@ -710,10 +743,18 @@ type prevFile struct {
 // refuseCompletedResume's *pipeline.CompletedUploadError, which is no
 // refusal: each caller reports the upload complete and succeeds
 // (completedResume, completedSinceCheck, settleCompleted).
+//
+// #2055: a state marked refused (resume.UploadState.RefusedParent) is
+// refused next, with no snapshot of the version it builds on too, and keeps
+// its local state (keptResume).
 func resumeGuards(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
 	state *resume.UploadState, role parentRole, way incrementalWay, given prevFile) (*syncParent, *numberCheck, error) {
 	if err := refuseCompletedResume(ctx, client, state); err != nil { // #1625 review round 3
 		return nil, nil, err
+	}
+	if state.RefusedParent != "" {
+		return nil, nil, keptResume(&refusedStateError{uploadID: state.UploadID, parent: state.RefusedParent,
+			what: state.RefusedWhat, checkErr: state.RefusedErr, role: role}, state, "")
 	}
 	parent, numbered, err := resumeChecks(ctx, warn, client, readKMS, state, role, given.m)
 	if err != nil {

@@ -404,6 +404,9 @@ func TestResume_ARefusedResumeOfACycleDeletesNothingAndIsCounted(t *testing.T) {
 		": "+strings.Join(names, ", ")+". Upload "+id+"'s local resume state is kept")
 	assert.NotContains(t, err.Error(), "were deleted")
 	assert.True(t, resume.StateExists(id), "nothing deleted what the upload's state names, so it is kept")
+	st, err := resume.LoadState(id)
+	require.NoError(t, err)
+	assert.Equal(t, parent, st.RefusedParent, "#2055: the kept state is marked refused, so a resume refuses it up front")
 
 	var raw, objects int64
 	for _, en := range ledgerEntriesOf(t, id) {
