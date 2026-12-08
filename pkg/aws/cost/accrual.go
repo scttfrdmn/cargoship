@@ -525,8 +525,9 @@ type AccrualLedger struct {
 	// Closing is each close by hand under way (#2058 review, round 2): its
 	// save writes it, with the entry's close, which an S3 store writes after
 	// meta.json, which holds it. Sorted by entry and close, each once. A
-	// later change by hand drops one whose entry it finds closed, and a
-	// settle one whose entry is closed or gone.
+	// later change by hand drops one whose entry it finds closed or gone. A
+	// settle keeps each: the close's own save settles, on S3, and its planned
+	// ledger has the entry closed already (round 3).
 	Closing []AccrualClosing
 }
 
@@ -1378,7 +1379,10 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 	// A re-attribute under way is kept while its entry is open: closed, or
 	// settled away, there is nothing for it to finish; nor where its
 	// continuation is closed, or settled into its project's digest (#2058
-	// review, round 2). A close under way is kept while its entry is open.
+	// review, round 2). A close under way is kept, whatever became of its
+	// entry: the close's own save settles a ledger whose entry it has closed
+	// already, and must write its mark (round 3). A later change by hand
+	// drops it (doneClosing).
 	open := openIDs(out)
 	for _, r := range l.Reattributing {
 		if !open[r.Entry] {
@@ -1389,7 +1393,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 		}
 		out.Reattributing = append(out.Reattributing, r)
 	}
-	out.Closing = doneClosing(out, l.Closing)
+	out.Closing = slices.Clone(l.Closing)
 	return out
 }
 

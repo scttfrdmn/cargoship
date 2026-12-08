@@ -1782,12 +1782,22 @@ mark is dropped when the ledger is next settled, so the entry can be
 changed again.
 
 **Changes by hand are serialized.** A close by hand marks itself under way
-too (`closing`, also in `meta.json`), in its one save, and a later save
-clears the mark once the entry is closed. On an S3 store every change by
-hand so writes `meta.json` first, before the entries' shards, so two run at
-once from different hosts, a close and a re-attribute of one entry, say,
-don't both succeed: the second to save re-reads the ledger and is refused,
-naming the command that finishes the first if it is still under way.
+too (`closing`, also in `meta.json`), in its one save. The mark stays until
+a later change by hand finds the entry closed or gone; a settlement keeps
+it. On an S3 store a change by hand that marks or clears one so writes
+`meta.json` first, before the entries' shards, so two run at once from
+different hosts, a close and a re-attribute of one entry, say, don't both
+succeed: the second to save re-reads the ledger and is refused, naming the
+command that finishes the first if it is still under way.
+
+Where a close's save wrote its mark but not the entry's close (a failed
+write of the entry's shard, say), the entry stays open, and every other
+change of it is refused, naming the command that finishes it: the same
+close, run again. As for a re-attribute, that finishes it whatever became
+of the entry since. Where a later month's settlement, or a reconcile's
+close, took the entry past `--at`, its close is at the latest of them, and
+the command says when (`closes_at`): its storage is counted from `--at` to
+then, which errs high.
 
 It exits 2, changing nothing, when:
 
@@ -1796,7 +1806,9 @@ It exits 2, changing nothing, when:
 - `--at` is missing or malformed, after now (the budget store's time), or
   before the entry was recorded, before a continuation took its data over,
   before where the ledger has settled its accrual into the project's digest,
-  or before a close a reconcile listing made of it;
+  or before a close a reconcile listing made of it (the command that
+  finishes a re-attribute or a close under way is exempt from these last
+  two, as above);
 - `--note` is missing or invalid, or `--to` is missing or the entry's own
   project;
 - the entry is a carried entry, which stands for trimmed records' totals,
