@@ -1,7 +1,33 @@
 #!/bin/bash
 # CargoShip Quality Report Script
 # Modern alternative to goreportcard-cli using up-to-date tools
+#
+# Environment:
+#   QUALITY_THRESHOLD     the lowest passing score, in percent (default 70)
+#   QUALITY_LINT_ISSUES   golangci-lint's issue count from a run already made,
+#                         as the pre-commit hook's, so the report doesn't lint
+#                         again (#1947)
+#   QUALITY_LINT_TIMEOUT  the timeout of the report's own lint run (default
+#                         none, as the hook's lint has none)
+#
+# Exit codes: 0 = the score meets QUALITY_THRESHOLD; 1 = it is below it;
+# 2 = no score: a tool the report scores by failed, as it says on stderr.
 set -euo pipefail
+
+# fail_report MESSAGE [FILE]: ends the report, exit 2, with MESSAGE and the
+# failed tool's own words in FILE (#1947). A tool that couldn't run isn't a
+# score: it ended the report silently, or broke its arithmetic.
+fail_report() {
+    echo -e "${RED:-}quality-report.sh: $1${NC:-}" >&2
+    if [ -n "${2:-}" ]; then
+        cat "$2" >&2
+        rm -f "$2"
+    fi
+    rm -f "${REPORT_FILE:-}"
+    exit 2
+}
+# Any other command that fails ends the report the same way, by its line.
+trap 'fail_report "line $LINENO failed (exit $?), so the report has no score"' ERR
 
 # Colors for output
 RED='\033[0;31m'
@@ -16,6 +42,15 @@ TIMESTAMP=$(date +"%Y-%m-%d_%H-%M-%S")
 REPORT_FILE="$REPORT_DIR/quality-report-$TIMESTAMP.json"
 TOTAL_SCORE=0
 MAX_SCORE=100
+
+# #1947: a lint count given by the caller must be one.
+if [ -n "${QUALITY_LINT_ISSUES+set}" ]; then
+    case "$QUALITY_LINT_ISSUES" in
+    '' | *[!0-9]*)
+        fail_report "QUALITY_LINT_ISSUES is '$QUALITY_LINT_ISSUES', not a count of golangci-lint issues"
+        ;;
+    esac
+fi
 
 # Create reports directory
 mkdir -p "$REPORT_DIR"
@@ -74,10 +109,19 @@ display_metric() {
 }
 
 # 1. Go Format Check (20 points)
+# #1947: a file gofmt can't parse fails the report by name. Under pipefail
+# it ended the report with gofmt's own line and no word from the report.
 echo -e "${BLUE}📝 Checking code formatting...${NC}"
-gofmt_issues=$(find . -name "*.go" -not -path "./vendor/*" -not -path "./pkg/mod/*" | xargs gofmt -l | wc -l)
+gofmt_errors=$(mktemp)
+gofmt_out=$(find . -name "*.go" -not -path "./vendor/*" -not -path "./pkg/mod/*" -print0 | xargs -0 gofmt -l 2>"$gofmt_errors") &&
+    gofmt_rc=0 || gofmt_rc=$?
+if [ "$gofmt_rc" != 0 ]; then
+    fail_report "gofmt failed (exit $gofmt_rc), so the report has no format count. It can't parse:" "$gofmt_errors"
+fi
+rm -f "$gofmt_errors"
+gofmt_issues=$(grep -c . <<<"$gofmt_out" || true)
 gofmt_score=$(echo "20 - $gofmt_issues" | bc)
-if [ $gofmt_score -lt 0 ]; then gofmt_score=0; fi
+if [ "$gofmt_score" -lt 0 ]; then gofmt_score=0; fi
 add_metric "gofmt" "$gofmt_score" "$gofmt_issues unformatted files" 20
 display_metric "Go Format" "$gofmt_score" 20 "($gofmt_issues issues)"
 
@@ -91,7 +135,9 @@ if [ "$govet_rc" = 0 ]; then
     govet_score=20
     govet_issues=0
 else
+    # A failed vet is never 0 issues, though it printed no line with one.
     govet_issues=$(grep -c ":" <<<"$govet_out" || true)
+    if [ "$govet_issues" -lt 1 ]; then govet_issues=1; fi
     govet_score=$(echo "20 - $govet_issues" | bc)
     if [ "$govet_score" -lt 0 ]; then govet_score=0; fi
 fi
@@ -99,38 +145,42 @@ add_metric "go_vet" "$govet_score" "$govet_issues issues found" 20
 display_metric "Go Vet" "$govet_score" 20 "($govet_issues issues)"
 
 # 3. Golangci-lint Check (25 points)
-# #1947: one run. It ran a second time to count the issues, which doubled the
-# lint under load, and the count, `grep -c ":" || echo 0` under pipefail,
-# printed two numbers whenever the lint failed: the score arithmetic broke,
-# and a lint that timed out was scored by the lines of its error. The issues
-# are now counted from the one run's report (its stdout). A timeout
-# (golangci-lint's exit code 4), or any failure to lint, fails the report and
-# says so: it isn't a count of issues. QUALITY_LINT_TIMEOUT sets the timeout.
+# #1947: it linted a second time to count the issues, and the count,
+# `grep -c ":" || echo 0` under pipefail, printed two numbers whenever the
+# lint failed: the score arithmetic broke, and a lint that timed out (at the
+# 2m it ran with) was scored by the lines of its error. Now:
+# - The pre-commit hook gives its own lint's count (QUALITY_LINT_ISSUES), as
+#   it stops on any issue first, so the report doesn't lint again.
+# - Run on its own, the report lints once, with no timeout unless
+#   QUALITY_LINT_TIMEOUT sets one, and counts the report's issue lines
+#   (path:line[:col]: ...), not its source, caret or stats lines.
+# - A timeout (exit 4), or any failure to lint, fails the report by name.
 echo -e "${BLUE}🔧 Running golangci-lint...${NC}"
-if command -v golangci-lint >/dev/null 2>&1; then
-    lint_timeout=${QUALITY_LINT_TIMEOUT:-2m}
+if [ -n "${QUALITY_LINT_ISSUES:-}" ]; then
+    lint_issues=$QUALITY_LINT_ISSUES
+    echo "Using the pre-commit hook's golangci-lint run ($lint_issues issues)"
+    lint_score=$(echo "25 - $lint_issues / 2" | bc)
+    if [ "$lint_score" -lt 0 ]; then lint_score=0; fi
+elif command -v golangci-lint >/dev/null 2>&1; then
+    lint_args=(run)
+    if [ -n "${QUALITY_LINT_TIMEOUT:-}" ]; then lint_args+=("--timeout=$QUALITY_LINT_TIMEOUT"); fi
+    lint_args+=(./...)
     lint_errors=$(mktemp)
-    lint_out=$(golangci-lint run --timeout="$lint_timeout" ./... 2>"$lint_errors") && lint_rc=0 || lint_rc=$?
+    lint_out=$(golangci-lint "${lint_args[@]}" 2>"$lint_errors") && lint_rc=0 || lint_rc=$?
     case "$lint_rc" in
     0)
         lint_issues=0
         ;;
     1)
         # Exit 1 is golangci-lint's "issues found", so never a count of 0.
-        lint_issues=$(grep -c ":" <<<"$lint_out" || true)
+        lint_issues=$(grep -cE '^[^[:space:]]+:[0-9]+(:[0-9]+)?: ' <<<"$lint_out" || true)
         if [ "$lint_issues" -lt 1 ]; then lint_issues=1; fi
         ;;
     4)
-        echo -e "${RED}golangci-lint timed out after $lint_timeout (exit 4), so the report has no lint count: retry when the machine is less loaded, or set QUALITY_LINT_TIMEOUT${NC}" >&2
-        cat "$lint_errors" >&2
-        rm -f "$lint_errors"
-        exit 1
+        fail_report "golangci-lint timed out${QUALITY_LINT_TIMEOUT:+ after $QUALITY_LINT_TIMEOUT} (exit 4), so the report has no lint count: retry when the machine is less loaded, or raise QUALITY_LINT_TIMEOUT" "$lint_errors"
         ;;
     *)
-        echo -e "${RED}golangci-lint failed (exit $lint_rc), so the report has no lint count:${NC}" >&2
-        cat "$lint_errors" >&2
-        rm -f "$lint_errors"
-        exit 1
+        fail_report "golangci-lint failed (exit $lint_rc), so the report has no lint count:" "$lint_errors"
         ;;
     esac
     rm -f "$lint_errors"
