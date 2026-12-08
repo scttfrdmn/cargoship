@@ -212,8 +212,11 @@ type listObjectsAPI interface {
 // it. Finding neither mode, or both, or failing to list, changes nothing, so
 // the resume chooses as before. An --encrypt-manifest upload stays chunked
 // whatever is listed (#1037).
+//
+// #1856 review round 1: a caller that listed the upload already hands the
+// mode it found in (KeepListedTransferMode), and it isn't listed again.
 func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *PipelineConfig, uploadID string) {
-	if config.transferModeKept || config.EncryptManifest {
+	if config.transferModeKept || config.transferModeListed || config.EncryptManifest {
 		return
 	}
 	mode, err := ListedTransferMode(ctx, client, config.S3Bucket, config.S3Prefix, uploadID)
@@ -222,6 +225,29 @@ func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *
 			uploadID, err)
 		return
 	}
+	keepListedMode(config, uploadID, mode)
+}
+
+// KeepListedTransferMode makes config's resume of upload uploadID keep mode,
+// what ListedTransferMode found for it, as the pipeline keeps the mode it
+// lists (keepListedTransferMode), and the pipeline doesn't list the upload
+// again (#1856 review round 1). `create upload --resume` lists it to judge
+// its chunk flags, and a second listing could find another mode: a burst of
+// 503s that used up the first one's retries, then a listing that succeeded,
+// resumed direct an upload the flags had been judged against as chunked. An
+// empty mode, for neither or both, leaves the choice to the pipeline, as a
+// listing that finds it does.
+func KeepListedTransferMode(config *PipelineConfig, uploadID, mode string) {
+	config.transferModeListed = true
+	if config.transferModeKept || config.EncryptManifest {
+		return
+	}
+	keepListedMode(config, uploadID, mode)
+}
+
+// keepListedMode keeps mode, the mode a listing of upload uploadID found, and
+// says so.
+func keepListedMode(config *PipelineConfig, uploadID, mode string) {
 	var how string
 	switch mode {
 	case resume.TransferModeDirect:
@@ -243,7 +269,8 @@ func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *
 // (resume.TransferModeChunked) for objects under shard-N/ alone, and "" for
 // neither or both. A resume that has nothing else to go by keeps it
 // (keepListedTransferMode), so `create upload --resume` refuses chunk flags
-// for an upload it lists as direct (#1856).
+// for an upload it lists as direct (#1856), and hands the pipeline the mode
+// it found (KeepListedTransferMode).
 func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, prefix, uploadID string) (string, error) {
 	base := manifest.UploadKey(prefix, uploadID, "")
 	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{

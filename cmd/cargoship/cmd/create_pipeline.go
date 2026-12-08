@@ -655,16 +655,22 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// #1856: nothing records how the upload stores its files, as when
 			// it was interrupted before its first partial-manifest save and its
 			// local state isn't on this host. The objects it stored say, and
-			// the pipeline keeps the mode they show (keepListedTransferMode),
-			// so a direct one is refused the flags as above. It said it packed
-			// every file into chunks, and resumed direct. A listing that fails
-			// refuses nothing: the pipeline's fails too, most likely, and it
-			// then chooses the mode afresh, which the flags make chunked.
+			// the pipeline keeps the mode they show, so a direct one is
+			// refused the flags as above. It said it packed every file into
+			// chunks, and resumed direct. #1856 review round 1: the upload is
+			// listed once, here, and the pipeline keeps what this listing
+			// found (KeepListedTransferMode). A listing that fails refuses the
+			// flags, since nothing then says how the upload stores its files.
+			// Without the flags, the pipeline lists it, as it always has.
 			if len(chunkFlags) > 0 {
-				if mode, lerr := pipeline.ListedTransferMode(ctx, s3Client, bucket, prefix, found.id); lerr == nil &&
-					mode == resume.TransferModeDirect {
+				mode, lerr := pipeline.ListedTransferMode(ctx, s3Client, bucket, prefix, found.id)
+				if lerr != nil {
+					return listedModeUnknownError(found.id, chunkFlags, lerr)
+				}
+				if mode == resume.TransferModeDirect {
 					return directChunkFlagsError(found.id, chunkFlags)
 				}
+				pipeline.KeepListedTransferMode(pipelineConfig, found.id, mode)
 			}
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -1585,6 +1591,20 @@ func directChunkFlagsError(id string, chunkFlags []string) error {
 	return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
 		"resume it without them, or run without --resume to start a new upload",
 		ErrUsage, id, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+}
+
+// listedModeUnknownError is the refusal of chunkFlags for upload id when
+// nothing records how it stores its files and its objects can't be listed to
+// tell (#1856 review round 1). The flags apply only to a chunked upload, and
+// a resume that packed a direct upload's rest into chunks left the objects
+// it had stored named by no manifest, and billed. It exits 1, not 2: the
+// flags may be right, and the listing is what failed.
+func listedModeUnknownError(id string, chunkFlags []string, err error) error {
+	them := plural(len(chunkFlags), "it", "them")
+	return fmt.Errorf("resume refused: nothing here records how upload %s stores its files, and its objects can't be "+
+		"listed to tell: %w. %s %s chunks, which a direct upload has none of, so the resume can't take %s. Resume it "+
+		"without %s, or fix the listing and run the same command again",
+		id, err, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags), them, them)
 }
 
 // warnChunkSizeUnrecorded warns on w, for a resume of an upload found by its

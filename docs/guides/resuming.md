@@ -309,7 +309,18 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
   was interrupted before its first partial-manifest save, and its local resume
   state isn't on this host
   ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)). Before, that
-  resume said it packed every file into chunks, and resumed direct.
+  resume said it packed every file into chunks, and resumed direct. The resume
+  lists the upload's objects once, and keeps the mode that listing shows. If
+  the listing fails (`s3:ListBucket` denied, or S3 still failing after its
+  retries), nothing tells the mode, so a resume with those flags exits `1`,
+  naming the error, and stores nothing: resume without the flags, or fix the
+  listing and run the command again. Without the flags, the resume warns
+  that it couldn't list the upload, and chooses the mode afresh, as before.
+  Before, a listing that failed refused nothing. With the listing denied, the
+  resume packed a direct upload's rest into chunks, and the object the
+  interrupted run had stored was named by no manifest, and billed. With a
+  burst of errors that ended, a second listing found the object, and the
+  resume went direct, ignoring the flags.
 - **Shard count** (since v0.51.0). A resume uses the shard count the upload
   started with, not the automatic choice, which can differ on another host. A
   `--shard-count` that disagrees exits `2`. Before v0.51.0 the count was chosen
