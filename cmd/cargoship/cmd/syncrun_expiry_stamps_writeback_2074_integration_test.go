@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // listingsWithoutETags2074 is base on a store whose listings give no ETags,
@@ -181,6 +184,67 @@ func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVer
 			res, err := runOneSync(context.Background(), p)
 			require.NoError(t, err)
 			requireFullVersionOver(t, e, p, res, v3, want)
+		})
+	}
+}
+
+// TestRunOneSync_APutBackOverAMarkedCompactionBelowTheHeadIsAFullVersionAtAnExpiry
+// pins #2077's review, M1. In keptCompaction2051's state, v4 replaced b.dat
+// and c.dat, and its cycle recorded v3's compaction (Rewrite.Compacted).
+// The backup was then stored at v3's manifest key again, the backup kept,
+// and v2 was deleted with --allow-dependents, and the entry expired before
+// any other cycle. The expiry cut the chain at v3 by its mark, and judged
+// v3's manifest neither against its stamp nor its record. The chain check,
+// given the stale chain the expired entry recorded, held the mark to the
+// record (heldToRecord) and uploaded a full version. Given the cut chain
+// (#2074), it judged nothing, and the cycle built on a dataset that didn't
+// restore ("fetch ancestor … NoSuchKey"). The expiry holds the mark to the
+// record. With nothing put back, the entry is refreshed.
+func TestRunOneSync_APutBackOverAMarkedCompactionBelowTheHeadIsAFullVersionAtAnExpiry(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		putBack bool
+	}{
+		{"the backup put back over the compaction", true},
+		{"nothing put back", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			p, want, v2, v3, key := keptCompaction2051(t, e, true)
+			want["b.dat"], want["c.dat"] = randomText(t, 5<<20+1<<19), randomText(t, 5<<20+1<<19)
+			touchFile(t, p.sourcePath, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
+			touchFile(t, p.sourcePath, "c.dat", want["c.dat"], time.Now().Add(-time.Hour))
+			res, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			require.False(t, res.NoChanges)
+			require.Equal(t, v3, entryChain(t, p)[1], "v4 builds on v3")
+			rs, err := p.manifestCache.LoadRewrites(cacheKeyFor(p))
+			require.NoError(t, err)
+			require.True(t, slices.ContainsFunc(rs, func(r manifestcache.Rewrite) bool {
+				return r.UploadID == v3 && r.Compacted
+			}), "v4's cycle marked v3 compacted")
+
+			if c.putBack {
+				e.putObject(t, key, string(e.object(t, key+preCompactBackupSuffix)))
+			}
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+v2, "--yes",
+				"--allow-dependents", "--region", testRegion)
+			require.NoError(t, err, out)
+			require.Empty(t, e.keysUnder(t, p.prefix, v2))
+			n := len(deletionTestVersions(t, e, p.prefix))
+			expireEntry(t, p)
+			res, err = runOneSync(ctx, p)
+			require.NoError(t, err)
+			if c.putBack {
+				requireFullVersionOver(t, e, p, res, v3, want)
+				return
+			}
+			t.Logf("warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
+			assert.True(t, res.NoChanges, "the mark is held to the record: the entry is refreshed")
+			assert.Empty(t, heartbeatWarning(res))
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), n, "no full version")
+			assertDatasetRestores(t, e, p.prefix, want)
 		})
 	}
 }

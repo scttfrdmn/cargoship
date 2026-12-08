@@ -2439,11 +2439,12 @@ type expiredCheck struct {
 //     listed as the object the entry records of it, by key, size and ETag
 //     (#1830), unless a compaction rewrote it, or a balance whose chunks
 //     stand in for data the entry names did, and no manifest was written
-//     over the one recorded of it since (#1859). A manifest that isn't the
-//     one recorded beside every data object the entry names is replaced,
-//     whatever balance chunks are beside it. An entry that records no chain
-//     can't be judged, nor can one with no record of a manifest it can't
-//     read, and gets a full version.
+//     over the one recorded of it since (#1859). The manifests of a version a
+//     record marks compacted are held to that record (#2077 review M1). A
+//     manifest that isn't the one recorded beside every data object the
+//     entry names is replaced, whatever balance chunks are beside it. An
+//     entry that records no chain can't be judged, nor can one with no
+//     record of a manifest it can't read, and gets a full version.
 //
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
@@ -2543,6 +2544,19 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 					since = append(since, v.uploadID)
 				}
 			}
+		}
+		// #2077 review M1: a version a record marks compacted cuts the chain
+		// (throughCompaction) only while each final manifest listed of it is
+		// one the record lists (heldToRecord), as the chain check holds it
+		// (unchainedVersions, #2054 review). compacted is in rewrote, so
+		// unrecorded doesn't judge it, and the loop above only when found
+		// lists it: a manifest stored over the compaction, its backup kept,
+		// which builds on the versions the prune removed, passed. The chain
+		// check judged it only from the expired entry's chain, which the
+		// cycle's record no longer is (#2074).
+		if compacted != "" && !judged && !slices.Contains(since, compacted) &&
+			!listed.heldToRecord(compacted, records[compacted]) {
+			since = append(since, compacted)
 		}
 		// #1859: a manifest that isn't the one recorded, beside every data
 		// object the entry names, is replaced, whatever chunk-rebalance-*
