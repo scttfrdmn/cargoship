@@ -30,7 +30,13 @@ import (
 // and went to STANDARD. It takes its stored chunk's class instead, as the
 // warmest of its chunk's files' (selectStorageClass). Under youngest-file a
 // chunk is in its warmest file's class, so that class is never colder than
-// the file's own was. A file with a record is tiered by it, its own tier.
+// the file's own was, unless a lifecycle rule has moved the stored chunk
+// since (STANDARD to STANDARD_IA at 30 days, say). A file with a record is
+// tiered by it, its own tier: a split file keeps its record, and so does
+// every file once a save is unsure (saveUnsure). A stored class the selector
+// can't pick (INTELLIGENT_TIERING, GLACIER_IR, ONEZONE_IA, which CargoShip's
+// intelligent-tiering template moves chunks into at day 0) is ignored, and
+// the file is tiered by its access time now.
 func (s *ScannerStage) storedTier(ctx context.Context, path string, size int64, mtime time.Time,
 	recorded bool) (types.StorageClass, bool) {
 	sel := s.config.TierSelector
