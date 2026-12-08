@@ -430,7 +430,7 @@ Examples:
 			}
 
 			if err != nil {
-				return keepCopyUsage(fmt.Errorf("restore failed: %w", err)) // #2017 review round 2
+				return fmt.Errorf("restore failed: %w", err)
 			}
 			// #1560: say why once, rather than once per chunk it failed.
 			for _, n := range storage.Notes() {

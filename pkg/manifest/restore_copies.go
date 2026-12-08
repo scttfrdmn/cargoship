@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -63,20 +62,35 @@ type copyPlace struct {
 	entries []*FileEntry
 }
 
-// copiesOf reports whether a and b, two paths a restore writes at one output
-// path, are one file under two spellings of its source root (#1972): each is
-// under the root but for case, at one place (SourceRelative), and they
-// aren't one spelling in slash form, which is a separator variant of one
-// path (#1004) and keeps its old refusal. Two names under the root, which
-// differ in case, or two places of one basename under --flatten, are two
-// files.
-func (se *SelectiveExtractor) copiesOf(a, b string) bool {
-	if slashed(true, a) == slashed(true, b) {
-		return false
-	}
+// fileAt is one file of a restore at one path under its destination: out is
+// the path, and file is what the entries of the file share there (fileOf).
+type fileAt struct {
+	out, file string
+}
+
+// fileOf returns what the entries of one file share, of the file recorded as
+// p (#1972). For a file under the source root but for case, that is its
+// place under the root (SourceRelative), which each copy of it under a
+// spelling of the root shares. For any other file, it is p. So two names
+// under the root that differ in case, or two places of one basename under
+// --flatten, are two files.
+//
+// The copies of a file are its entries in more than one slash form. Two
+// entries in one slash form are one copy: the parts of a split file, or two
+// separator variants of one path (#1004), which keep their old refusal as
+// two files.
+func (se *SelectiveExtractor) fileOf(p string) string {
 	rd := se.paths()
-	ra, rb := rd.relative(a), rd.relative(b)
-	return ra == rb && ra != slashed(rd.windowsFile(a), a) && rb != slashed(rd.windowsFile(b), b)
+	if r := rd.relative(p); r != slashed(rd.windowsFile(p), p) {
+		return "\x00" + r // under the root; no recorded path holds a NUL
+	}
+	return p
+}
+
+// sameSlashForm returns a test of whether an entry's path is p in slash form.
+func sameSlashForm(p string) func(*FileEntry) bool {
+	s := slashed(true, p)
+	return func(e *FileEntry) bool { return slashed(true, e.Path) == s }
 }
 
 // decideCopies decides each of places, one file a restore holds under two or
@@ -152,7 +166,7 @@ func (se *SelectiveExtractor) decideCopies(places []*copyPlace) ([]leftOutCopy, 
 				refused = append(refused, describeCopies(pl.rel, at))
 			}
 			if example == "" {
-				example = keepCopyArg(at[0].Path)
+				example = keepCopyExample(at[0].Path)
 			}
 			continue
 		}
@@ -181,7 +195,7 @@ func (se *SelectiveExtractor) decideCopies(places []*copyPlace) ([]leftOutCopy, 
 	return nil, fmt.Errorf("%w: %d file(s) that one version records under two spellings of its source root, not recorded "+
 		"as the same bytes, and nothing it records says which copy is newer (a v0.51.1 dataset prune of a chain whose root "+
 		"changed case writes such a version): %s. Re-run with --keep-copy PATH, the recorded path of the copy to restore, "+
-		"once for each file, such as --keep-copy %s (in slash form, which every shell passes as it is), or restore each "+
+		"once for each file, %s, or restore each "+
 		"copy by its recorded path (--file PATH) into a destination of its own",
 		ErrTwoCopies, n, strings.Join(refused, "; "), example)
 }
@@ -220,12 +234,21 @@ func (se *SelectiveExtractor) CheckKeepCopies(targets []string) ([]string, error
 }
 
 // placesOfCopies returns the places at which a restore of entries holds one
-// file under two or more spellings of its source root (copiesOf), as
-// checkOutputCollisions finds them, but by the path under the destination
-// alone: a file's copies are at one path whatever the destination folds.
+// file under two or more spellings of its source root (#1972): a file's
+// entries (fileOf) at one path under the destination, in more than one slash
+// form, each copy listed once, in the order entries first names it. A
+// file's copies are at one path whatever the destination folds, so the path
+// is the one under the destination as the source records it, and
+// checkOutputCollisions decides these places too.
+//
+// #2017 review round 3: each entry was compared only with the first to claim
+// its path. So a copy compared with another file there wasn't found to be a
+// copy: b/x.txt recorded before a/x.txt's copies under --flatten, or, in
+// checkOutputCollisions on a destination that ignores case, X.txt before
+// x.txt's. A --keep-copy of the copy was then refused as naming none. An
+// entry is now found with its file, whatever came first.
 func (se *SelectiveExtractor) placesOfCopies(entries []*FileEntry) []*copyPlace {
-	first := make(map[string]*FileEntry, len(entries))
-	var placeAt map[string]*copyPlace
+	var placeOf map[fileAt]*copyPlace
 	var places []*copyPlace
 	for _, e := range entries {
 		if e == nil {
@@ -235,25 +258,18 @@ func (se *SelectiveExtractor) placesOfCopies(entries []*FileEntry) []*copyPlace 
 		if err != nil {
 			continue // fails on its own, with its own reason
 		}
-		rel := filepath.Join(segs...)
-		prev, seen := first[rel]
+		k := fileAt{filepath.Join(segs...), se.fileOf(e.Path)}
+		pl := placeOf[k]
 		switch {
-		case !seen:
-			first[rel] = e
-		case prev.Path == e.Path || !se.copiesOf(prev.Path, e.Path):
-			// Parts of one split file, or two files, which BatchRestore refuses.
-		default:
-			pl := placeAt[rel]
-			if pl == nil {
-				if placeAt == nil {
-					placeAt = make(map[string]*copyPlace)
-				}
-				pl = &copyPlace{rel: rel, entries: []*FileEntry{prev}}
-				placeAt[rel] = pl
-				places = append(places, pl)
+		case pl == nil:
+			if placeOf == nil {
+				placeOf = make(map[fileAt]*copyPlace, len(entries))
 			}
-			if !containsPath(pl.entries, e.Path) {
-				pl.entries = append(pl.entries, e)
+			placeOf[k] = &copyPlace{rel: k.out, entries: []*FileEntry{e}}
+		case !slices.ContainsFunc(pl.entries, sameSlashForm(e.Path)):
+			pl.entries = append(pl.entries, e) // a copy under another spelling of the root
+			if len(pl.entries) == 2 {
+				places = append(places, pl)
 			}
 		}
 	}
@@ -282,8 +298,9 @@ type SpelledCopies struct {
 // modification time: `x.txt: "C:\\Data\\x.txt" (4 bytes, modified …) or
 // "c:\\data\\x.txt" (5 bytes, modified …), not recorded as the same bytes:
 // a restore refuses it until --keep-copy names one, such as --keep-copy
-// C:/Data/x.txt`, or, of copies of one file's bytes, `…, the same bytes, so
-// a restore writes "C:\\Data\\x.txt"`.
+// C:/Data/x.txt (in slash form, which every shell passes as it is)`
+// (keepCopyExample), or, of copies of one file's bytes, `…, the same bytes,
+// so a restore writes "C:\\Data\\x.txt"`.
 func (c SpelledCopies) Note() string { return c.note }
 
 // CopiesUnderRootSpellings returns each file m records under two or more
@@ -308,8 +325,8 @@ func CopiesUnderRootSpellings(m *Manifest) []SpelledCopies {
 		desc := describeCopies(c.Path, pl.entries)
 		left, err := se.decideCopies([]*copyPlace{pl})
 		if err != nil {
-			c.note = fmt.Sprintf("%s, not recorded as the same bytes: a restore refuses it until --keep-copy names one, "+
-				"such as --keep-copy %s", desc, keepCopyArg(pl.entries[0].Path))
+			c.note = fmt.Sprintf("%s, not recorded as the same bytes: a restore refuses it until --keep-copy names one, %s",
+				desc, keepCopyExample(pl.entries[0].Path))
 			out = append(out, c)
 			continue
 		}
@@ -332,18 +349,51 @@ func CopiesUnderRootSpellings(m *Manifest) []SpelledCopies {
 	return out
 }
 
-// keepCopyArg is the --keep-copy argument that names the copy recorded as
-// p, as a refusal and list's note offer it: in slash form, which a shell
-// passes as it is, where a POSIX shell reads a `\` as an escape, and quoted
-// only when it holds another character a shell reads.
-func keepCopyArg(p string) string {
+// readInDoubleQuotes is the characters some shell reads even within double
+// quotes: sh, bash and zsh read $, `, \, " and ! (history); PowerShell reads
+// $, ` and "; cmd reads % and !.
+const readInDoubleQuotes = "$`\\\"!%"
+
+// keepCopyExample offers the --keep-copy that names the copy recorded as p,
+// as a refusal and list's note offer it: "such as --keep-copy ARG (…)". ARG
+// is p in slash form, which a shell passes as it is, where a POSIX shell
+// reads a `\` as an escape. A path with a space, or another character a
+// shell splits, globs or runs on, is double-quoted, which sh, bash, zsh,
+// PowerShell and cmd all pass as it is. A path with a character that some
+// shell reads even within double quotes (readInDoubleQuotes), such as the $
+// of $RECYCLE.BIN, is offered as it is, with a word to quote it for the
+// shell, since no one quoting passes it through every shell. #2017 review
+// round 3: strconv.Quote's double quotes, which round 2 offered, let sh
+// expand a $ or a `.
+func keepCopyExample(p string) string {
 	s := slashed(true, p)
+	if read := readByShells(s); read != "" {
+		return "such as --keep-copy " + s + " (in slash form; quote it for your shell, since shells read its " + read +
+			" differently)"
+	}
+	const asIs = " (in slash form, which every shell passes as it is)"
 	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-:+,@%=", r) {
-			return strconv.Quote(s)
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-:+@=", r) {
+			return `such as --keep-copy "` + s + `"` + asIs
 		}
 	}
-	return s
+	return "such as --keep-copy " + s + asIs
+}
+
+// readByShells names the characters of s that some shell reads even within
+// double quotes (readInDoubleQuotes), each once, in the order s holds them:
+// "$", "$ and !", or "$, ` and !"; or "" when s holds none.
+func readByShells(s string) string {
+	var read []string
+	for _, r := range s {
+		if c := string(r); strings.ContainsRune(readInDoubleQuotes, r) && !slices.Contains(read, c) {
+			read = append(read, c)
+		}
+	}
+	if len(read) < 2 {
+		return strings.Join(read, "")
+	}
+	return strings.Join(read[:len(read)-1], ", ") + " and " + read[len(read)-1]
 }
 
 // pathAt is a path of one version of a merged view, by its chain depth.

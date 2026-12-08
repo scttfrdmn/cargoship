@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -119,6 +120,21 @@ func TestCheckKeepCopies_DecidesAsTheRestoreDoes(t *testing.T) {
 			restoreCase{c.name + ": two files under --flatten, --keep-copy", v, []*Manifest{v},
 				[]func(*SelectiveExtractor){flatten, keepCopies1972(v.Files[0].Path)}},
 		)
+		// #2017 review round 3: another file, X.txt, recorded before or after
+		// x.txt's copies, which a destination that ignores case makes one path.
+		for _, otherFirst := range []bool{true, false} {
+			x := entry1972(c.root+c.sep+"X.txt", 3, march1972(3, 9, 0))
+			files := append([]FileEntry{x}, c1.Files[:2]...)
+			if !otherFirst {
+				files = append(slices.Clone(c1.Files[:2]), x)
+			}
+			beside := caseVersion1982("b", "", c.root, "uploads/b/chunk", files...)
+			name := fmt.Sprintf("%s: X.txt beside the copies, first %v", c.name, otherFirst)
+			cases = append(cases,
+				restoreCase{name, beside, []*Manifest{beside}, nil},
+				restoreCase{name + ", --keep-copy", beside, []*Manifest{beside}, []func(*SelectiveExtractor){keepCopies1972(slashed(true, a))}},
+			)
+		}
 	}
 	for _, rc := range cases {
 		t.Run(rc.name, func(t *testing.T) {
@@ -209,7 +225,8 @@ func TestCopiesUnderRootSpellings(t *testing.T) {
 			assert.Equal(t, []string{a0, a}, got[0].Copies)
 			assert.Empty(t, got[0].Written)
 			assert.Equal(t, desc+" (5 bytes, modified 2026-03-02T11:30:00Z), not recorded as the same bytes: a restore refuses "+
-				"it until --keep-copy names one, such as --keep-copy "+slashed(true, a0), got[0].Note())
+				"it until --keep-copy names one, such as --keep-copy "+slashed(true, a0)+" (in slash form, which every shell passes as it is)",
+				got[0].Note())
 
 			got = CopiesUnderRootSpellings(copies1972(c.root, c.other, c.sep, true))
 			require.Len(t, got, 1)
@@ -235,11 +252,12 @@ func TestCopiesUnderRootSpellings(t *testing.T) {
 			assert.Equal(t, a0, got[0].Written)
 			assert.Contains(t, got[0].Note(), ": a restore writes "+strconv.Quote(a0)+", a newer version's copy")
 
-			sub := caseVersion1982("s", "", c.root, "uploads/s/chunk", entry1972(c.root+c.sep+"d"+c.sep+"x.txt", 4, march1972(1, 10, 0)),
-				entry1972(c.other+c.sep+"d"+c.sep+"x.txt", 5, march1972(2, 11, 30)))
+			sub := caseVersion1982("s", "", c.root, "uploads/s/chunk", entry1972(c.root+c.sep+"D"+c.sep+"X.txt", 4, march1972(1, 10, 0)),
+				entry1972(c.other+c.sep+"D"+c.sep+"X.txt", 5, march1972(2, 11, 30)))
 			got = CopiesUnderRootSpellings(sub)
 			require.Len(t, got, 1)
-			assert.Equal(t, "d/x.txt", got[0].Path, "in slash form")
+			assert.Equal(t, "D/X.txt", got[0].Path, "in slash form, in the case recorded")
+			assert.True(t, strings.HasPrefix(got[0].Note(), "D/X.txt: "), got[0].Note())
 
 			assert.Nil(t, CopiesUnderRootSpellings(caseVersion1982("n", "", c.root, "uploads/n/chunk",
 				entry1972(c.root+c.sep+"x.txt", 4, march1972(1, 10, 0)), entry1972(c.root+c.sep+"X.txt", 4, march1972(1, 10, 0)))),
@@ -248,23 +266,42 @@ func TestCopiesUnderRootSpellings(t *testing.T) {
 	}
 }
 
-// TestKeepCopyArg pins the --keep-copy a refusal offers: a copy's recorded
-// path in slash form, which every shell passes as it is, quoted only when
-// it holds a character a shell reads.
-func TestKeepCopyArg(t *testing.T) {
+// TestKeepCopyExample pins the --keep-copy a refusal and list's note offer:
+// a copy's recorded path in slash form, which every shell passes as it is,
+// double-quoted when it holds a character a shell splits, globs or runs on.
+// #2017 review round 3: round 2 quoted with strconv.Quote, whose double
+// quotes sh reads a $ or a ` within, as in $RECYCLE.BIN. A path holding a
+// character some shell reads even within double quotes is offered with a
+// word to quote it for the shell.
+func TestKeepCopyExample(t *testing.T) {
+	const asIs = " (in slash form, which every shell passes as it is)"
+	quoteIt := func(read string) string {
+		return " (in slash form; quote it for your shell, since shells read its " + read + " differently)"
+	}
 	for p, want := range map[string]string{
-		`C:\Data\x.txt`:          "C:/Data/x.txt",
-		`\\SRV\share\d\x.txt`:    "//SRV/share/d/x.txt",
-		"c:/data/x-1_2.tar.gz":   "c:/data/x-1_2.tar.gz",
-		`C:\Data\café.txt`:       "C:/Data/café.txt",
-		`C:\My Data\x.txt`:       `"C:/My Data/x.txt"`,
-		`C:\Data\$x.txt`:         `"C:/Data/$x.txt"`,
-		`C:\Data\it's.txt`:       `"C:/Data/it's.txt"`,
-		`C:\Data\a"b.txt`:        `"C:/Data/a\"b.txt"`,
-		`C:\Data\x(1).txt`:       `"C:/Data/x(1).txt"`,
-		"//srv/share/x&y.txt":    `"//srv/share/x&y.txt"`,
-		`C:\Data\semi;colon.txt`: `"C:/Data/semi;colon.txt"`,
+		`C:\Data\x.txt`:                 "C:/Data/x.txt" + asIs,
+		`\\SRV\share\d\x.txt`:           "//SRV/share/d/x.txt" + asIs,
+		"c:/data/x-1_2.tar.gz":          "c:/data/x-1_2.tar.gz" + asIs,
+		`C:\Data\café.txt`:              "C:/Data/café.txt" + asIs,
+		`C:\Data\a+b=c@d.txt`:           "C:/Data/a+b=c@d.txt" + asIs,
+		`C:\My Data\x.txt`:              `"C:/My Data/x.txt"` + asIs,
+		`C:\Data\it's.txt`:              `"C:/Data/it's.txt"` + asIs,
+		`C:\Data\x(1).txt`:              `"C:/Data/x(1).txt"` + asIs,
+		"//srv/share/x&y.txt":           `"//srv/share/x&y.txt"` + asIs,
+		`C:\Data\semi;colon.txt`:        `"C:/Data/semi;colon.txt"` + asIs,
+		`C:\Data\Smith, J.txt`:          `"C:/Data/Smith, J.txt"` + asIs,
+		`C:\Data\a,b.txt`:               `"C:/Data/a,b.txt"` + asIs,
+		`C:\Data\~x^y#[1]{2}.txt`:       `"C:/Data/~x^y#[1]{2}.txt"` + asIs,
+		`C:\$RECYCLE.BIN\x.txt`:         "C:/$RECYCLE.BIN/x.txt" + quoteIt("$"),
+		"C:\\Data\\a`b.txt":             "C:/Data/a`b.txt" + quoteIt("`"),
+		`C:\Data\wow!.txt`:              "C:/Data/wow!.txt" + quoteIt("!"),
+		`C:\Data\100%.txt`:              "C:/Data/100%.txt" + quoteIt("%"),
+		`C:\$Data\$x!y%z!.txt`:          "C:/$Data/$x!y%z!.txt" + quoteIt("$, ! and %"),
+		`C:\$Data\it's $x and !y.txt`:   "C:/$Data/it's $x and !y.txt" + quoteIt("$ and !"),
+		"/srv/data/a\"b.txt":            "/srv/data/a\"b.txt" + quoteIt(`"`),
+		`C:\Data\one word, $two!.txt`:   "C:/Data/one word, $two!.txt" + quoteIt("$ and !"),
+		`C:\Data\no-special-chars.json`: "C:/Data/no-special-chars.json" + asIs,
 	} {
-		assert.Equal(t, want, keepCopyArg(p), p)
+		assert.Equal(t, "such as --keep-copy "+want, keepCopyExample(p), p)
 	}
 }

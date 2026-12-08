@@ -284,7 +284,7 @@ Examples:
 			startTime := time.Now()
 			stats, err := extractor.BatchRestore(ctx, targets, outputDir)
 			if err != nil {
-				return keepCopyUsage(fmt.Errorf("failed to download files: %w", err)) // #2017 review round 2
+				return fmt.Errorf("failed to download files: %w", err)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
 			printCopies(cmd.ErrOrStderr(), stats)

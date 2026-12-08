@@ -229,7 +229,7 @@ Examples:
 			fmt.Printf("🚀 Restoring %d file(s) to %s…\n", len(result.SelectedPaths), destDir)
 			stats, err := se.BatchRestore(ctx, result.SelectedPaths, destDir)
 			if err != nil {
-				return keepCopyUsage(fmt.Errorf("restore failed: %w", err)) // #2017 review round 2
+				return fmt.Errorf("restore failed: %w", err)
 			}
 			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "restore", stats.Restored, destDir); err != nil {

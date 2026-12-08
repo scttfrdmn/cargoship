@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1262,7 +1263,7 @@ func supersededError(superseded map[string]string) error {
 // source and still a collision.
 //
 // #1972: but two paths at one place under two spellings of a Windows root
-// (copiesOf), `//SRV/share/x.txt` and `//srv/share/x.txt`, are one file, as
+// (fileOf), `//SRV/share/x.txt` and `//srv/share/x.txt`, are one file, as
 // a v0.51.1 dataset prune compacted a chain whose root changed case into a
 // version that holds it twice. They restore to one path on every
 // destination, and were refused as two files, with a hint that didn't help.
@@ -1270,19 +1271,45 @@ func supersededError(superseded map[string]string) error {
 // the ones the restore leaves out.
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
-	fold := caseInsensitive(root)
-	foldNorm := normalizationInsensitive(root)
-	type claim struct {
-		path, out string
-		depth     int
-		e         *FileEntry
+	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
+}
+
+// outputCollisions is checkOutputCollisions for a destination that ignores
+// case when fold, and Unicode normalization when foldNorm.
+//
+// #2017 review round 3: each entry was compared with the first to claim its
+// path on the destination. On one that ignores case, a copy of x.txt was
+// compared with X.txt, another file recorded before x.txt's copies, so the
+// copies weren't found. The restore then said a --keep-copy of one named no
+// copy, which wasn't so, counted a collision for each copy, and exited 2:
+// with X.txt recorded last, it exited 1 for the one collision. Each file is
+// now found first, by its path under the destination as the source records
+// it (fileAt), as placesOfCopies finds a file's copies, and the paths are
+// folded only between files. The copies decided are placesOfCopies', so a
+// restore refuses a --keep-copy only as CheckKeepCopies does.
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool) (superseded map[string]string,
+	copies []leftOutCopy, err error) {
+	type file struct {
+		out   string
+		paths []string // its entries' recorded paths, each once: its copies
+		depth int      // the newest chain depth among its entries
 	}
-	owner := make(map[string]claim, len(entries))
-	var places []*copyPlace
-	var placeAt map[string]*copyPlace // #1972: by output key
+	var files []*file
+	byFile := make(map[fileAt]*file, len(entries))
 	var collisions []string
 	n := 0
 	var byCase, byNorm bool // whether the destination's folding made a pair one path
+	collide := func(a, b, aOut, bOut string) {
+		n++
+		if len(collisions) < maxListedCollisions {
+			rel, _ := filepath.Rel(destDir, bOut)
+			collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", a, b, rel))
+		}
+		// #1993 review round 2: the destination is named only for a pair it
+		// makes one path, not one that a root's case or --flatten does.
+		byCase = byCase || fold && outputKey(aOut, false, foldNorm) != outputKey(bOut, false, foldNorm)
+		byNorm = byNorm || foldNorm && outputKey(aOut, fold, false) != outputKey(bOut, fold, false)
+	}
 	for _, e := range entries {
 		if e == nil {
 			continue
@@ -1291,49 +1318,47 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		if err != nil {
 			continue // fails on its own later, with its own reason
 		}
-		key := outputKey(out, fold, foldNorm)
+		k := fileAt{out, se.fileOf(e.Path)}
+		f := byFile[k]
+		if f == nil {
+			f = &file{out: out, paths: []string{e.Path}, depth: e.chainDepth}
+			byFile[k] = f
+			files = append(files, f)
+			continue
+		}
+		if slices.Contains(f.paths, e.Path) {
+			continue // parts of one split file, or one file named twice
+		}
+		s := slashed(true, e.Path)
+		if i := slices.IndexFunc(f.paths, func(p string) bool { return slashed(true, p) == s }); i >= 0 {
+			collide(f.paths[i], e.Path, out, out) // a separator variant of one path (#1004): two files
+			continue
+		}
+		f.paths = append(f.paths, e.Path) // #1972: a copy under another spelling of the root
+		f.depth = min(f.depth, e.chainDepth)
+	}
+	owner := make(map[string]*file, len(files))
+	for _, f := range files {
+		key := outputKey(f.out, fold, foldNorm)
 		prev, seen := owner[key]
 		switch {
 		case !seen:
-			owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth, e: e}
-		case prev.path == e.Path:
-			// Parts of one split file, or one file named twice.
-		case se.copiesOf(prev.path, e.Path):
-			// #1972: one file under two spellings of the root.
-			pl := placeAt[key]
-			if pl == nil {
-				if placeAt == nil {
-					placeAt = make(map[string]*copyPlace)
-				}
-				rel, _ := filepath.Rel(destDir, out)
-				pl = &copyPlace{rel: rel, entries: []*FileEntry{prev.e}}
-				placeAt[key] = pl
-				places = append(places, pl)
-			}
-			if !containsPath(pl.entries, e.Path) {
-				pl.entries = append(pl.entries, e)
-			}
-		case prev.out != out && prev.depth != e.chainDepth:
+			owner[key] = f
+		case prev.out != f.out && prev.depth != f.depth:
 			// A rename across versions: the newer name wins.
+			older, newer := f, prev
+			if f.depth < prev.depth {
+				older, newer = prev, f
+				owner[key] = f
+			}
 			if superseded == nil {
 				superseded = make(map[string]string)
 			}
-			if e.chainDepth < prev.depth {
-				superseded[prev.path] = e.Path
-				owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth, e: e}
-			} else {
-				superseded[e.Path] = prev.path
+			for _, p := range older.paths {
+				superseded[p] = newer.paths[0]
 			}
 		default:
-			n++
-			if len(collisions) < maxListedCollisions {
-				rel, _ := filepath.Rel(destDir, out)
-				collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", prev.path, e.Path, rel))
-			}
-			// #1993 review round 2: the destination is named only for a pair
-			// it makes one path, not one that a root's case or --flatten does.
-			byCase = byCase || fold && outputKey(prev.out, false, foldNorm) != outputKey(out, false, foldNorm)
-			byNorm = byNorm || foldNorm && outputKey(prev.out, fold, false) != outputKey(out, fold, false)
+			collide(prev.paths[0], f.paths[0], prev.out, f.out)
 		}
 	}
 	// A name superseded by one that was itself superseded points at the winner.
@@ -1343,7 +1368,7 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		}
 		superseded[old] = by
 	}
-	copies, copiesErr := se.decideCopies(places)
+	copies, copiesErr := se.decideCopies(se.placesOfCopies(entries))
 	if n == 0 && copiesErr == nil {
 		return superseded, copies, nil
 	}
