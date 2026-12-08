@@ -194,6 +194,11 @@ func (d *deleteEndpoint) client(t *testing.T) *s3.Client {
 // key deleted is still confirmed, by its HEAD's 404. This fake's HEAD
 // answers 200 for each key not in gone, so in these tests a key it answered
 // deleted read as still stored.
+//
+// copiedBodies can go once a smithy-go release ships aws/smithy-go#728's
+// fix: TestDeleteEndpoint_ReadsAnAnswerInBeforeItsRequestsWriteEnds, run
+// without it, shows when. CargoShip's own clients meet the same race,
+// which #2085 tracks.
 type copiedBodies struct{ c s3.HTTPClient }
 
 // Do sends a copy of r, with a copy of its body.
