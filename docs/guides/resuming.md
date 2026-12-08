@@ -131,10 +131,19 @@ Since v0.52.0 that holds on every resume
   stayed in it. The deletions are held to the guard the sync ran with
   (`--max-delete-percent`, `--allow-empty-source`), which the resume state
   saves: over the cap, the resume exits `1` before it stores or deletes
-  anything, and keeps its state. A state saved before v0.52.0 records no
-  guard, so the default 50% cap applies. If the files are really gone,
-  remove the state with `cargoship resume clean <upload-id>` and run the
-  sync again with a higher `--max-delete-percent`.
+  anything, and keeps its state. Check the source, then run the resume
+  again. If the files are really gone, remove the state with
+  `cargoship resume clean <upload-id>`, delete what the upload stored with
+  `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>` once nothing
+  under it has been written for 15 minutes (`delete` refuses sooner), and run
+  the sync again with a higher `--max-delete-percent`, which records them
+  deleted. A state saved before v0.52.0 records no guard, so the default 50%
+  cap applies. Nor does it record whether the sync tracked deletes: one
+  that records deletions resumes as a sync that tracks them, but one from a
+  `--track-deletes` sync that had recorded none resumes as a sync that
+  doesn't, as it did before v0.52.0. A file deleted since the interruption
+  then stays in that version, and the next `--track-deletes` sync records it
+  deleted.
 - **The source as the upload records it.** A resume given the source by
   another spelling of the same directory, a case variant on a file system
   that ignores case or a path through a symbolic link, scans it as the upload

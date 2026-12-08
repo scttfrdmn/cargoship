@@ -192,22 +192,40 @@ func loseOverTheCap(t *testing.T, src string) {
 // sync ran with (#1450), which its state saves: over the cap, the resume
 // exits 1 before it stores or deletes anything, and keeps its state. It
 // recorded them, which a later prune turns into deleted data.
+//
+// Round 3: the refusal says to run the resume again once the source is
+// right, and, if the deletions are real, to clear the upload away, its
+// stored objects with `cargoship delete` too, and run the sync again with a
+// higher cap.
 func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
+	againBy := map[string]func(id string) string{
+		"cargoship resume":       func(id string) string { return "`cargoship resume " + id + "`" },
+		"create upload --resume": func(string) string { return "the same `cargoship create upload --resume` command" },
+	}
 	for _, rc := range replanResumes {
 		t.Run(rc.name+", the default cap", func(t *testing.T) {
+			require.Contains(t, againBy, rc.name)
 			e := newUploadEmulator(t)
 			prefix := fmt.Sprintf("resume-cap-1959-%d", time.Now().UnixNano())
 			src, id, _ := interruptedTrackedSync(t, e, prefix, "", nil)
+			st, err := resume.LoadState(id)
+			require.NoError(t, err)
 			before := e.keys(t, prefix+"/uploads/"+id)
 			loseOverTheCap(t, src)
 
 			out, err := rc.resume(t, e, src, prefix, id)
 			require.Error(t, err, out)
 			assert.NotEqual(t, ExitUsage, ExitCode(err), "%v", err)
-			assert.ErrorContains(t, err, "refusing to record 1600 of the 3000 files")
-			assert.ErrorContains(t, err, "over the 50% cap")
-			assert.ErrorContains(t, err, "--max-delete-percent on a new run, once `cargoship resume clean "+id+"`")
-			assert.ErrorContains(t, err, "nothing was stored or deleted, and the resume state is kept")
+			var over *manifest.DeletionCapError
+			assert.ErrorAs(t, err, &over)
+			assert.ErrorContains(t, err, "upload "+id+" would record 1600 of the 3000 files of upload "+
+				st.Settings.PreviousUploadID+", the version it builds on, deleted (54%, over the 50% cap the sync ran with)")
+			assert.ErrorContains(t, err, "Check the source, then run "+againBy[rc.name](id)+" again; nothing was "+
+				"stored or deleted, and the resume state is kept")
+			assert.ErrorContains(t, err, "remove the upload's resume state with `cargoship resume clean "+id+"`, delete "+
+				"what it stored with `cargoship delete s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"` once nothing under "+
+				"it has been written for 15 minutes")
+			assert.ErrorContains(t, err, "run `cargoship sync` again with a higher --max-delete-percent")
 			assert.ElementsMatch(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing is stored or deleted")
 			_, serr := resume.LoadState(id)
 			assert.NoError(t, serr, "the local resume state is kept")

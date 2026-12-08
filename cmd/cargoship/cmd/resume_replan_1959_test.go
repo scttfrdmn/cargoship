@@ -136,6 +136,39 @@ func TestNothingLeftError(t *testing.T) {
 	assert.Contains(t, gone.Error(), "3 files of upload 20261207-prev, the version it builds on, are gone")
 }
 
+// TestDeletionsOverCapError pins the cap refusal's message (#1959 review
+// round 3): the count over the cap the sync ran with, the command to run
+// again once the source is right, that the state is kept, and, for
+// deletions that are real, the upload cleared away, its objects with
+// `cargoship delete` after its quiet period, and the sync run again with a
+// higher cap. It unwraps to the guard's error.
+func TestDeletionsOverCapError(t *testing.T) {
+	over := &manifest.DeletionCapError{Root: "/src", Deleted: 1600, PreviousFiles: 3000, MaxPercent: 50}
+	e := &deletionsOverCapError{err: over, uploadID: "20261207-id", prevUploadID: "20261207-prev",
+		upload: "s3://b/p/uploads/20261207-id", again: "`cargoship resume 20261207-id`", cycle: resume.CycleSync}
+	msg := e.Error()
+	for _, want := range []string{
+		"resume refused: upload 20261207-id would record 1600 of the 3000 files of upload 20261207-prev, the version " +
+			"it builds on, deleted (54%, over the 50% cap the sync ran with)",
+		"Check the source, then run `cargoship resume 20261207-id` again; nothing was stored or deleted, and the " +
+			"resume state is kept",
+		"remove the upload's resume state with `cargoship resume clean 20261207-id`, delete what it stored with " +
+			"`cargoship delete s3://b/p/uploads/20261207-id` once nothing under it has been written for 15 minutes",
+		"run `cargoship sync` again with a higher --max-delete-percent (100 turns the cap off), which records them deleted",
+	} {
+		assert.Contains(t, msg, want)
+	}
+	assert.NotContains(t, msg, "watch path's config")
+	var got *manifest.DeletionCapError
+	require.ErrorAs(t, e, &got)
+	assert.Same(t, over, got)
+
+	e.cycle = resume.CycleGhostship
+	msg = e.Error()
+	assert.Contains(t, msg, "run a `cargoship ghostship run` cycle again with a higher --max-delete-percent "+
+		"(max_delete_percent in a watch path's config)")
+}
+
 // TestNothingToResume_SaysWhatTheSourceHas pins #1959 review round 3: an
 // `upload --resume --incremental` whose files are as the version it builds
 // on has them has nothing to upload, and says so truly when some of them are

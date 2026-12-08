@@ -184,6 +184,30 @@ func TestResumes_RefusedWhenTheSourceHasNoneOfItsFiles(t *testing.T) {
 				e.prevManifestFile(t, prefix, st.Settings.PreviousUploadID))
 		},
 		want: noneLeft(func(string) string { return "the same `cargoship upload --resume --incremental` command" })})
+	// #1959 review round 3 (Low 2): a sync that tracks deletes says how many
+	// files of the version it builds on are gone, and to run the sync again,
+	// which records them deleted, once the upload is cleared away.
+	type tracked struct {
+		parent string
+		files  int
+	}
+	trackedBy := map[string]tracked{}
+	for _, rc := range replanResumes {
+		cases = append(cases, refusal{name: rc.name + ", a sync that tracks deletes",
+			setup: func(t *testing.T, e *uploadEmulator, prefix string) (string, string) {
+				src, id, parent, second := interruptedThirdVersion(t, e, prefix, true)
+				trackedBy[id] = tracked{parent: parent, files: len(second)}
+				return src, id
+			},
+			run: rc.resume,
+			want: func(src, id string) []string {
+				tr := trackedBy[id]
+				return append(noneLeft(againBy[rc.name])(src, id),
+					fmt.Sprintf("and %d files of upload %s, the version it builds on, are gone from it", tr.files, tr.parent),
+					"delete what it stored with `cargoship delete s3://",
+					"and run `cargoship sync` again, which records them deleted")
+			}})
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)

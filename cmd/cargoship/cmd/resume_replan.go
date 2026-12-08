@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -97,6 +98,12 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	if gone != nil {
 		if err := gone.check(resumeGuard(state), root); err != nil {
+			var over *manifest.DeletionCapError
+			if errors.As(err, &over) && !over.Full && over.LastScanRecord == "" {
+				return &deletionsOverCapError{err: over, uploadID: state.UploadID, prevUploadID: id,
+					upload: uploadURL(state.Bucket, state.Prefix, state.UploadID), again: way.again(state.UploadID),
+					cycle: s.Cycle}
+			}
 			return fmt.Errorf("resume refused: %w. A resume holds the deletions it works out again to the guard the "+
 				"sync ran with; nothing was stored or deleted, and the resume state is kept", err)
 		}
@@ -260,6 +267,40 @@ func (e *nothingLeftError) Error() string {
 		"stored with `cargoship delete %s`", e.planned, files, e.uploadID, e.root, e.prevUploadID, check, e.uploadID,
 		e.upload)
 }
+
+// deletionsOverCapError refuses the resume of a sync's upload whose
+// deletions, worked out again (replanResume), are over the cap the sync ran
+// with (#1959 review round 2). It says how to go on either way (round 3):
+// once the source is right, run the resume again; if the deletions are real,
+// clear the upload away and run the sync again with a higher cap, since a
+// resume takes no guard flags. It wraps the guard's error.
+type deletionsOverCapError struct {
+	err          *manifest.DeletionCapError
+	uploadID     string
+	prevUploadID string // the version it builds on
+	upload       string // s3://bucket/prefix/uploads/<id>, for `cargoship delete`
+	again        string // the command to run again (incrementalWay.again)
+	cycle        string // the resume.UploadSettings.Cycle the state records
+}
+
+func (e *deletionsOverCapError) Error() string {
+	c := e.err
+	most := "--max-delete-percent"
+	if e.cycle == resume.CycleGhostship {
+		most += " (max_delete_percent in a watch path's config)"
+	}
+	return fmt.Sprintf("resume refused: upload %s would record %d of the %d files of upload %s, the version it builds "+
+		"on, deleted (%d%%, over the %d%% cap the sync ran with). A source that is partly missing, such as a share "+
+		"with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into "+
+		"deleted data. Check the source, then run %s again; nothing was stored or deleted, and the resume state is "+
+		"kept. If the deletions are real, remove the upload's resume state with `cargoship resume clean %s`, delete "+
+		"what it stored with `cargoship delete %s` once nothing under it has been written for 15 minutes (delete "+
+		"refuses sooner), and run %s again with a higher %s (100 turns the cap off), which records them deleted",
+		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), c.MaxPercent, e.again, e.uploadID, e.upload,
+		cycleName(e.cycle), most)
+}
+
+func (e *deletionsOverCapError) Unwrap() error { return e.err }
 
 // again is the command to run again past a refusal of the resume of upload
 // id that putting the source right lifts.
