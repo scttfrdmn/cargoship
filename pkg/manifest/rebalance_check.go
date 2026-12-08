@@ -508,8 +508,10 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 		}
 		mem := &chunkMember{hdr: hdr}
 		if hdr.Size == size {
+			// Bounded by the size the entry records, which the header's
+			// matches (CSH-SEC-003).
 			h := sha256.New()
-			if _, err := io.Copy(h, tr); err != nil {
+			if _, err := io.CopyN(h, tr, size); err != nil {
 				return nil, fmt.Errorf("couldn't read %s in chunk s3://%s/%s (#1940): %w", hdr.Name, ck.bucket, obj, err)
 			}
 			mem.sum, mem.read = hex.EncodeToString(h.Sum(nil)), true
