@@ -13,9 +13,10 @@ import (
 // a UNC root in slash form (#1943 review round 2): c1, as a v0.51.1 dataset
 // prune compacts a chain of //SRV/share on //srv/share, holds x.txt under
 // each, A' and A, and u3, of //SRV/share, stores B over it. Merged as a
-// sync's dataset is, B is the newest x.txt, and c1's //srv/share/x.txt
-// places at the same path.
-func bothSpellings1943(t *testing.T, mt time.Time) *Manifest {
+// sync's dataset is, B is the newest x.txt. c1's //srv/share/x.txt placed at
+// the same path; #1982 folds it into B's key, as a spelling of the root, so
+// the merged view holds B alone. It returns the merged view and the chain.
+func bothSpellings1943(t *testing.T, mt time.Time) (*Manifest, []*Manifest) {
 	t.Helper()
 	entry := func(p string, size int64) FileEntry {
 		return FileEntry{Path: p, Size: size, ModTime: mt, S3Key: "uploads/u/" + p}
@@ -28,8 +29,8 @@ func bothSpellings1943(t *testing.T, mt time.Time) *Manifest {
 	}
 	require.Empty(t, MixedSourceRoots(chain), "a UNC root's case names no other directory (#1826)")
 	m := MergeChain(chain)
-	require.Len(t, m.Files, 2, "the merged view holds B and c1's //srv/share/x.txt")
-	return m
+	require.Len(t, m.Files, 1, "#1982: the merged view holds B alone")
+	return m, chain
 }
 
 // TestComputeDelta_OfTwoEntriesAtOnePlaceTheNewestWins pins #1943 review
@@ -41,10 +42,12 @@ func bothSpellings1943(t *testing.T, mt time.Time) *Manifest {
 // version's, the one under the root as spelled. With --track-deletes the
 // other spelling is recorded deleted only when the source no longer holds
 // x.txt (round 3): a tombstone of it would name B after MergeChain respells
-// c1's entries in a newer version's root (#1826).
+// c1's entries in a newer version's root (#1826). #1982: MergeChain folds
+// c1's spellings into B's place, so a deletion records the place once, and
+// its tombstone takes every spelling out of the dataset.
 func TestComputeDelta_OfTwoEntriesAtOnePlaceTheNewestWins(t *testing.T) {
 	mt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	dataset := bothSpellings1943(t, mt)
+	dataset, chain := bothSpellings1943(t, mt)
 	local := []FileInfo{{Path: "x.txt", Size: 3, ModTime: mt}}
 	d, err := ComputeDelta(local, dataset, &SyncOptions{})
 	require.NoError(t, err)
@@ -59,7 +62,9 @@ func TestComputeDelta_OfTwoEntriesAtOnePlaceTheNewestWins(t *testing.T) {
 
 	d, err = ComputeDelta(nil, dataset, &SyncOptions{TrackDeletes: true})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"//SRV/share/x.txt", "//srv/share/x.txt"}, d.Deleted, "both, once each")
+	assert.Equal(t, []string{"//SRV/share/x.txt"}, d.Deleted, "the place, once")
+	gone := &Manifest{UploadID: "u5", PreviousManifestID: "u3", SourcePath: "//srv/share", DeletedPaths: d.Deleted}
+	assert.Empty(t, MergeChain(append([]*Manifest{gone}, chain...)).Files, "no spelling of x.txt stays")
 
 	// #1864: a path that is now a link stands, in either spelling.
 	d, err = ComputeDelta(nil, dataset, &SyncOptions{TrackDeletes: true, SkippedPaths: map[string]fs.FileMode{"x.txt": fs.ModeSymlink}})
@@ -95,9 +100,10 @@ func TestComputeDelta_AnOlderCopyAtTheNewerOnesPathIsNoDeletion(t *testing.T) {
 			at = append(at, f.Size)
 		}
 	}
-	// In either order: MergeChain's order of two entries of one path isn't
-	// fixed, so before #1943 review round 2, which of them won varied too.
-	require.ElementsMatch(t, []int64{3, 5}, at, "the merged view holds B and c1's A at one path")
+	// #1982: c1's copies fold into u3's place, as spellings of the root, so
+	// the merged view holds B alone. It held B and c1's A at one path, in an
+	// order that varied from merge to merge, as the delta now needn't rank.
+	require.Equal(t, []int64{3}, at, "the merged view holds B alone")
 	local := []FileInfo{{Path: "x.txt", Size: 3, ModTime: mt}, {Path: "y.txt", Size: 2, ModTime: mt}}
 	d, err := ComputeDelta(local, dataset, &SyncOptions{TrackDeletes: true})
 	require.NoError(t, err)

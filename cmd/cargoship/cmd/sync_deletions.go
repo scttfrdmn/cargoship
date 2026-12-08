@@ -124,5 +124,6 @@ func settleDeletionOnlyWrite(ctx context.Context, client manifest.ObjectGetter, 
 		return notStored
 	}
 	return fmt.Errorf("record deletions: %w",
-		&pipeline.ManifestUnconfirmedError{Bucket: sent.Bucket, Key: sent.Key, WriteErr: werr, ReadErr: rerr})
+		&pipeline.ManifestUnconfirmedError{Bucket: sent.Bucket, Key: sent.Key, WriteErr: werr, ReadErr: rerr,
+			Sent: sent.Expected()})
 }

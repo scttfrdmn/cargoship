@@ -181,8 +181,10 @@ leave things out on purpose:
 
 - **Compression.** CargoShip prices the size before compression; S3 bills the
   stored, compressed bytes.
-- **Time.** A budget records one month's storage for each upload, once. The bill
-  charges storage every month you keep it.
+- **Time.** CargoShip records one month's storage for each upload, once. The
+  bill charges storage every month you keep it. Since v0.52.0 a cost budget is
+  enforced on the accrual ledger, which books every month, in the budget's
+  window ([The budget gate](/guides/cost/budgets#the-budget-gate)).
 - **Your contract.** Without `cost_control.pricing`, every figure is the list
   price. EDP, PPA and GDEW credits may also land on the payer account, not yours.
 - **Everything outside CargoShip:** retrieval and egress, other tools' requests,

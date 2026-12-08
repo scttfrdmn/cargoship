@@ -15,14 +15,17 @@ package cost
 // deletion, past E too, so deleting data still in its minimum never takes
 // the window below its committed part, and can take it above its projection.
 //
-// A lifetime window has no end, so it projects to a horizon (P3): existing
-// data a month past t, and the new upload a month past t or to its minimum's
+// A lifetime window has no end, so it projects to a horizon (P3): each
+// entry open at t, and the new upload, a month past t or to its minimum's
 // end, whichever is later. The month is one of storage as S3 bills it
 // (monthAfter), so a new upload's projection in a lifetime window is what
 // the gate charged before windows: a month of storage and its requests.
+// Existing data is kept to its minimum's end as the upload is (#1987 review
+// I1): kept only a month, an upload's 180 days of DEEP_ARCHIVE were counted
+// on the day it was gated and a month of them from the next day on, so
+// daily uploads under a $1 budget committed $2.05 by the fourth day.
 //
-// Nothing gates on it yet: #1475 wires it into the gate and flips
-// WindowsEnforced.
+// The budget gate refuses an upload on it (Manager.CheckWindowBudgets).
 
 import (
 	"errors"
@@ -71,11 +74,17 @@ type Projection struct {
 	// projection starts.
 	At time.Time
 	// End is where existing data is projected to: the window's End, or, for
-	// a lifetime window, a month of storage past At (monthAfter).
+	// a lifetime window, a month of storage past At (monthAfter), and each
+	// entry still in its minimum storage duration there to the minimum's end
+	// (ExistingEnd).
 	End time.Time
+	// ExistingEnd is the latest existing data is projected to: End, or, for
+	// a lifetime window, the latest minimum storage duration's end past it
+	// of the entries in the projection's scope.
+	ExistingEnd time.Time
 	// NewEnd is where the new upload is projected to: End, or, for a
 	// lifetime window, End or its minimum storage duration's end, whichever
-	// is later.
+	// is later (the latest of them, for more than one upload).
 	NewEnd time.Time
 	// Accrued is what the window accrued in [Start, At): the digest's days,
 	// the entries' storage, requests and early deletions. A lifetime window
@@ -83,12 +92,14 @@ type Projection struct {
 	Accrued pricelist.Amount
 	// Existing is what the ledger accrues in [At, End), with the data open
 	// at At kept to End: storage, at each entry's own stored rate, and any
-	// requests and early deletion booked then.
+	// requests and early deletion booked then. In a lifetime window, an
+	// entry's storage runs on to its minimum's end where that is past End.
 	Existing pricelist.Amount
 	// ExistingCommitted is the part of Existing's storage a delete at At
 	// can't avoid: each open entry's to its minimum's end or End, whichever
-	// is first. A delete at At books more, the rest of the minimum past End
-	// too, as S3 bills early deletion.
+	// is first (in a lifetime window, to its minimum's end). In a fixed or
+	// calendar window, a delete at At books more, the rest of the minimum
+	// past End too, as S3 bills early deletion.
 	ExistingCommitted pricelist.Amount
 	// New is the new upload's storage in [At, NewEnd).
 	New pricelist.Amount
@@ -113,33 +124,39 @@ func (p Projection) WithoutUpload() pricelist.Amount {
 	return p.Accrued.Plus(p.Existing)
 }
 
-// ProjectWindow is w's projected total at at if upload u goes ahead at at,
-// for project, or for every project when global (the global ceiling). It
-// refuses:
+// ProjectWindow is w's projected total at at if the uploads go ahead at at,
+// for project, or for every project when global (the global ceiling); with
+// none, what the window comes to without one. It refuses:
 //   - a zero at;
-//   - a window that isn't known, is lifetime but has a bound, or isn't
-//     lifetime but lacks one, or is empty;
+//   - a window that isn't known, has no type, is lifetime but has a bound,
+//     or isn't lifetime but lacks one, or is empty;
 //   - an at w doesn't hold, [Start, End): ErrOutsideWindow;
 //   - an upload in a class CargoShip doesn't model, at a rate that isn't a
 //     price or prices part of its storage at $0 (AccrualEntry.Validate's
 //     rules), with requests that aren't a cost, or of a negative size or
 //     object count.
 //
-// The upload is priced as the entry its record makes accrues
+// Each upload is priced as the entry its record makes accrues
 // (AccrualEntry.Cost), so what is projected for it is what the ledger then
 // accrues for it.
 //
 // A digest settled past at, by a clock ahead, puts at's day in both Accrued
 // and Existing: that errs high.
-func (l AccrualLedger) ProjectWindow(w Window, project string, global bool, at time.Time, u NewUpload) (Projection, error) {
+func (l AccrualLedger) ProjectWindow(w Window, project string, global bool, at time.Time, uploads ...NewUpload) (Projection, error) {
 	at = at.UTC()
 	end, err := projectionEnd(w, at)
 	if err != nil {
 		return Projection{}, fmt.Errorf("budget projection: %w", err)
 	}
-	n, err := u.entry(at)
-	if err != nil {
-		return Projection{}, fmt.Errorf("budget projection: the upload: %w", err)
+	p := Projection{Window: w, At: at, End: end, ExistingEnd: end, NewEnd: end}
+	for _, u := range uploads {
+		n, err := u.projected(w, at, end)
+		if err != nil {
+			return Projection{}, fmt.Errorf("budget projection: the upload: %w", err)
+		}
+		p.NewEnd = latest(p.NewEnd, n.end)
+		p.New, p.NewOneTime = p.New.Plus(n.cost.Storage), p.NewOneTime.Plus(n.cost.Requests)
+		p.NewCommitted = p.NewCommitted.Plus(n.committed)
 	}
 	cost := func(from, to time.Time) AccrualCost {
 		if global {
@@ -147,21 +164,49 @@ func (l AccrualLedger) ProjectWindow(w Window, project string, global bool, at t
 		}
 		return l.ProjectCost(project, from, to)
 	}
-	p := Projection{Window: w, At: at, End: end, NewEnd: end}
-	if w.End.IsZero() {
-		p.NewEnd = latest(end, n.minimumEnd())
-	}
 	p.Accrued = cost(w.Start, at).Total()
 	p.Existing = cost(at, end).Total()
 	for _, i := range l.live() {
-		if e := &l.Entries[i]; global || e.Project == project {
-			p.ExistingCommitted = p.ExistingCommitted.Plus(e.committed(at, end))
+		e := &l.Entries[i]
+		if !global && e.Project != project {
+			continue
 		}
+		to := end
+		closedAt, closed := e.ClosedAt()
+		if m := e.minimumEnd(); w.End.IsZero() && m.After(end) && (!closed || closedAt.After(end)) {
+			// I1: kept to its minimum's end, as the upload is. Data deleted
+			// already booked the rest of it then.
+			to = m
+			p.ExistingEnd = latest(p.ExistingEnd, m)
+			p.Existing = p.Existing.Plus(e.Cost(end, m).Storage)
+		}
+		p.ExistingCommitted = p.ExistingCommitted.Plus(e.committed(at, to))
 	}
-	c := n.Cost(at, p.NewEnd)
-	p.New, p.NewOneTime = c.Storage, c.Requests
-	p.NewCommitted = n.committed(at, p.NewEnd)
 	return p, nil
+}
+
+// projectedUpload is a new upload's part of a projection.
+type projectedUpload struct {
+	// end is where it is projected to.
+	end time.Time
+	// cost is its storage and requests to end; committed, the storage a
+	// delete can't avoid.
+	cost      AccrualCost
+	committed pricelist.Amount
+}
+
+// projected is u's part of a projection of w at at, whose existing data is
+// projected to end: to end, or, for a lifetime window, to end or its
+// minimum storage duration's end, whichever is later.
+func (u NewUpload) projected(w Window, at, end time.Time) (projectedUpload, error) {
+	n, err := u.entry(at)
+	if err != nil {
+		return projectedUpload{}, err
+	}
+	if w.End.IsZero() {
+		end = latest(end, n.minimumEnd())
+	}
+	return projectedUpload{end: end, cost: n.Cost(at, end), committed: n.committed(at, end)}, nil
 }
 
 // projectionEnd is where a projection of w at at runs to: w's End, or a
@@ -174,6 +219,9 @@ func projectionEnd(w Window, at time.Time) (time.Time, error) {
 	switch {
 	case at.IsZero():
 		return time.Time{}, errors.New("no time to project from")
+	case w.Type == "":
+		// #1925 review N4: it read "a  window with no end".
+		return time.Time{}, errors.New("the budget window has no type")
 	case w.Type == WindowUnknown:
 		return time.Time{}, errors.New("the budget window isn't known")
 	case w.Type == WindowLifetime:
@@ -218,7 +266,8 @@ func (e *AccrualEntry) committed(from, to time.Time) pricelist.Amount {
 
 // monthAfter is a month of storage past t as S3 bills it (storageMonths): as
 // far into the next UTC calendar month as t is into its own, rounded up to
-// the nanosecond, so storageMonths(t, monthAfter(t)) is 1, or a hair over.
+// the nanosecond, so storageMonths(t, monthAfter(t)) is 1 to within float
+// rounding (#1925 review N1: it can come out a part in 10^16 short).
 // 1 March is followed by 1 April, and 31 January at noon by 28 February at
 // 13:09. A calendar month (AddDate) isn't one: 31 January is followed by 3
 // March, 1.10 months, and 15 June by 15 July, 0.98.

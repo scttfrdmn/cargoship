@@ -110,6 +110,10 @@ type NotRegularPath struct {
 	// Unstored counts those of them the previous version never stored a copy
 	// of (#902), which no copy of stands.
 	Unstored int
+	// Unordered counts those of them the previous version stores two copies
+	// of, under two spellings of its root, with nothing that records which is
+	// newer (#1982 review round 2). Both copies stand.
+	Unordered int
 }
 
 // Note is the line a run prints about p, found at path. It is the one line
@@ -124,6 +128,9 @@ func (p NotRegularPath) Note(path string) string {
 	stored := p.Files - p.Unstored
 	var what string
 	switch {
+	case !p.Dir && p.Unordered > 0:
+		what = "not stored; the previous version's two copies of it, under two spellings of its root, stand, " +
+			"and nothing records which is newer"
 	case !p.Dir && stored > 0:
 		what = "not stored; the previous version's copy stands"
 	case !p.Dir:

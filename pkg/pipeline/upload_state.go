@@ -208,23 +208,76 @@ type listObjectsAPI interface {
 // resume state records no transfer mode, as every state v0.46.0 and earlier
 // saved, and nothing stored is recorded, as when the run was interrupted while
 // its first PUT was in flight. That PUT can still have stored its object, and
-// a resume that chose the other mode orphaned it. One ListObjectsV2 of the
-// upload's keys finds it: an object under files/ was stored directly, one
-// under shard-N/ in a chunk. Finding neither, or both, or failing to list,
-// changes nothing, so the resume chooses as before. An --encrypt-manifest
-// upload stays chunked whatever is listed (#1037).
+// a resume that chose the other mode orphaned it. ListedTransferMode finds
+// it. Finding neither mode, or both, or failing to list, changes nothing, so
+// the resume chooses as before. An --encrypt-manifest upload stays chunked
+// whatever is listed (#1037).
+//
+// #1856 review round 1: a caller that listed the upload already hands the
+// mode it found in (KeepListedTransferMode), and it isn't listed again.
 func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *PipelineConfig, uploadID string) {
-	if config.transferModeKept || config.EncryptManifest {
+	if config.transferModeKept || config.transferModeListed || config.EncryptManifest {
 		return
 	}
-	base := manifest.UploadKey(config.S3Prefix, uploadID, "")
-	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
-		Bucket: aws.String(config.S3Bucket), Prefix: aws.String(base),
-	})
+	mode, err := ListedTransferMode(ctx, client, config.S3Bucket, config.S3Prefix, uploadID)
 	if err != nil {
 		fmt.Printf("Warning: could not list upload %s to find how its files are stored (%v); choosing the transfer mode afresh\n",
 			uploadID, err)
 		return
+	}
+	keepListedMode(config, uploadID, mode)
+}
+
+// KeepListedTransferMode makes config's resume of upload uploadID keep mode,
+// what ListedTransferMode found for it, as the pipeline keeps the mode it
+// lists (keepListedTransferMode), and the pipeline doesn't list the upload
+// again (#1856 review round 1). `create upload --resume` lists it to judge
+// its chunk flags, and a second listing could find another mode: a burst of
+// 503s that used up the first one's retries, then a listing that succeeded,
+// resumed direct an upload the flags had been judged against as chunked. An
+// empty mode, for neither or both, leaves the choice to the pipeline, as a
+// listing that finds it does.
+func KeepListedTransferMode(config *PipelineConfig, uploadID, mode string) {
+	config.transferModeListed = true
+	if config.transferModeKept || config.EncryptManifest {
+		return
+	}
+	keepListedMode(config, uploadID, mode)
+}
+
+// keepListedMode keeps mode, the mode a listing of upload uploadID found, and
+// says so.
+func keepListedMode(config *PipelineConfig, uploadID, mode string) {
+	var how string
+	switch mode {
+	case resume.TransferModeDirect:
+		how = "stores each file as its own object"
+	case resume.TransferModeChunked:
+		how = "packs its files into chunks"
+	default:
+		return
+	}
+	KeepTransferMode(config, mode)
+	if !config.Quiet {
+		fmt.Printf("📦 Upload %s %s; the resume keeps that\n", uploadID, how)
+	}
+}
+
+// ListedTransferMode returns how upload uploadID, under bucket and prefix,
+// stores the objects one ListObjectsV2 of its keys finds (#1359): direct
+// (resume.TransferModeDirect) for objects under files/ alone, chunked
+// (resume.TransferModeChunked) for objects under shard-N/ alone, and "" for
+// neither or both. A resume that has nothing else to go by keeps it
+// (keepListedTransferMode), so `create upload --resume` refuses chunk flags
+// for an upload it lists as direct (#1856), and hands the pipeline the mode
+// it found (KeepListedTransferMode).
+func ListedTransferMode(ctx context.Context, client listObjectsAPI, bucket, prefix, uploadID string) (string, error) {
+	base := manifest.UploadKey(prefix, uploadID, "")
+	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket: aws.String(bucket), Prefix: aws.String(base),
+	})
+	if err != nil {
+		return "", err
 	}
 	var direct, chunked bool
 	for _, o := range out.Contents {
@@ -236,18 +289,13 @@ func keepListedTransferMode(ctx context.Context, client listObjectsAPI, config *
 			chunked = true
 		}
 	}
-	var how string
 	switch {
 	case direct && !chunked:
-		KeepTransferMode(config, resume.TransferModeDirect)
-		how = "stores each file as its own object"
+		return resume.TransferModeDirect, nil
 	case chunked && !direct:
-		KeepTransferMode(config, resume.TransferModeChunked)
-		how = "packs its files into chunks"
+		return resume.TransferModeChunked, nil
 	}
-	if how != "" && !config.Quiet {
-		fmt.Printf("📦 Upload %s %s; the resume keeps that\n", uploadID, how)
-	}
+	return "", nil
 }
 
 // cloneBool copies p, so the state and the config don't share it.

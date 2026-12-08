@@ -89,6 +89,10 @@ func TestNotRegularPathNote_SaysWhatStands(t *testing.T) {
 			"previous version's copy stands"},
 		{NotRegularPath{Type: fs.ModeSymlink, Files: 1, Unstored: 1}, "is now a symbolic link: not stored, and the " +
 			"previous version never stored a copy of it either"},
+		{NotRegularPath{Type: fs.ModeSymlink, Files: 1, Unordered: 1}, "is now a symbolic link: not stored; the " +
+			"previous version's two copies of it, under two spellings of its root, stand, and nothing records which is newer"},
+		{NotRegularPath{Type: fs.ModeSymlink, Dir: true, Files: 2, Unordered: 1}, "is now a symbolic link: nothing " +
+			"under it is stored; the previous version's copies of the 2 files under it stand"},
 		{NotRegularPath{Type: fs.ModeSymlink, Dir: true, Files: 1}, "is now a symbolic link: nothing under it is " +
 			"stored; the previous version's copy of the file under it stands"},
 		{NotRegularPath{Type: fs.ModeIrregular, Dir: true, Files: 2}, "is now not a regular file (?---------): " +
