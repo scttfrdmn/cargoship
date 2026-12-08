@@ -181,6 +181,11 @@ type ReconcileRequest struct {
 	// opens records (AccrualHand). It is given with Attribute, and only
 	// with it.
 	Note string
+	// listed is the listing record (ListingRecord), by location, as the
+	// store held it when the run began: Reconcile reads it. A move made by
+	// S3 Replication to a location whose latest listing found none of the
+	// upload is bounded by it (bounded, #2029).
+	listed map[string]ListingRecord
 }
 
 // ReconcileAttribute is one --attribute UPLOAD:CLASS=TIME: upload UploadID's
@@ -503,6 +508,11 @@ type ReconcileReport struct {
 	// a move opened (AccrualLedger.Sightings).
 	SightingsRecorded int `json:"sightings_recorded,omitempty"`
 	SightingsRemoved  int `json:"sightings_removed,omitempty"`
+	// ListingsRecorded counts the locations whose listing the run records,
+	// or, without --apply, would: each it listed in full, but one S3 says is
+	// missing (ListingRecord, #2029). It is written beside the ledger, so it
+	// is counted apart from Written.
+	ListingsRecorded int `json:"listings_recorded,omitempty"`
 }
 
 // ErrMovedAt is a ReconcileRequest.MovedAt the run can't use: without
@@ -1859,9 +1869,96 @@ type reconcileMove struct {
 // movedData is a moved upload's data under one location that the run that
 // closes its entries adopts (planMoves, untracked).
 type movedData struct {
-	from    []string  // where its entries were recorded
-	classes []string  // the classes adopted: the run's project's (owner)
-	at      time.Time // when --moved-at dates the copy; zero for its listing
+	from    []string   // where its entries were recorded
+	classes []string   // the classes adopted: the run's project's (owner)
+	at      time.Time  // when --moved-at dates the copy; zero for its listing
+	bound   *moveBound // how listings bound a copy made by S3 Replication; nil for none
+}
+
+// moveBound is how a move made by S3 Replication is opened at one location
+// where the latest listing a reconcile with --apply recorded found none of
+// its upload (bounded, #2029): the copy was made after that listing, and
+// no copy of an object is made before the object was written, which S3
+// Replication keeps as its LastModified. So each class is opened from the
+// later of the listing and its earliest LastModified there, which never
+// errs low; or from the listing, where every object of the class there was
+// last modified after the entries' data was written (rewritten), since its
+// LastModified is then a rewrite's, not the source's, which may be after
+// the copy.
+type moveBound struct {
+	listing   ListingRecord
+	starts    map[string]time.Time // each class's start
+	oldest    map[string]time.Time // each class's earliest LastModified there
+	written   time.Time            // the latest the entries' data was written
+	rewritten map[string]bool
+}
+
+// detail is the reason a class's entry opened by b gives, of a move from
+// from into project.
+func (b *moveBound) detail(class string, from []string, project string) string {
+	head := fmt.Sprintf("the data of an upload moved here by S3 Replication from %s, where its entries are closed at the snapshot "+
+		"(moved_closed), adopted into project %q from %s: S3 Replication keeps the LastModified of what it copies, so the listing can't "+
+		"date the copy, but a reconcile with --apply listed %q at %s and found none of its upload, so it was copied after then",
+		strings.Join(quoted(from), ", "), project, b.starts[class].UTC().Format(time.RFC3339), b.listing.Location,
+		b.listing.At.UTC().Format(time.RFC3339))
+	if b.rewritten[class] {
+		return head + fmt.Sprintf("; its data here in %q was all last modified after its entries' data was written, as the ledger knows it "+
+			"(%s), as early as %s, so it was rewritten here after the copy, and its LastModified bounds nothing: it is opened from the listing, "+
+			"which errs high", class, b.written.UTC().Format(time.RFC3339), b.oldest[class].UTC().Format(time.RFC3339))
+	}
+	which := "the listing"
+	if b.starts[class].Equal(b.oldest[class]) && b.oldest[class].After(b.listing.At) {
+		which = "its earliest LastModified"
+	}
+	return head + fmt.Sprintf(", and no copy is made before what it copies was written: the earliest LastModified of its data here in %q, %s. "+
+		"It is opened from the later of the two, %s, so it never errs low; it errs high by its rate from then to the copy",
+		class, b.oldest[class].UTC().Format(time.RFC3339), which)
+}
+
+// bounded is how each location the move of upload (plan) adopts data at
+// is opened where listings bound a move made by S3 Replication (moveBound,
+// #2029), or why they don't: no reconcile with --apply recorded a listing
+// of one before this run's snapshot, or the latest that did found the
+// upload there already, a copy beside its source then, not a move.
+func (p *reconcilePlan) bounded(upload string, plan movePlan) (map[string]*moveBound, string) {
+	out := map[string]*moveBound{}
+	for _, k := range slices.Sorted(maps.Keys(plan.classes)) {
+		r, ok := p.req.listed[k]
+		switch {
+		case !ok || !r.At.Before(p.at):
+			return nil, fmt.Sprintf("no reconcile with --apply recorded a listing of %q before this one, which would bound when the copy "+
+				"there was made: a run with --apply that lists it (--location %s) before a copy is made there bounds a later one", k, k)
+		case r.holds(upload):
+			return nil, fmt.Sprintf("the latest listing of %q that a reconcile with --apply recorded, at %s, found the upload there already, "+
+				"so it bounds no copy made since", k, r.At.UTC().Format(time.RFC3339))
+		}
+		u := p.req.Listings[p.byKey[k]].Uploads[upload]
+		b := &moveBound{listing: r, starts: map[string]time.Time{}, oldest: map[string]time.Time{}, written: plan.written,
+			rewritten: map[string]bool{}}
+		for _, c := range plan.classes[k] {
+			o := u.Data[c].Oldest
+			b.oldest[c], b.starts[c] = o, r.At
+			switch {
+			case o.After(plan.written):
+				b.rewritten[c] = true
+			case o.After(r.At):
+				b.starts[c] = o
+			}
+		}
+		out[k] = b
+	}
+	return out, ""
+}
+
+// boundNote is what a run without --adopt says of a move bounds opens.
+func boundNote(bounds map[string]*moveBound) string {
+	var each []string
+	for _, k := range slices.Sorted(maps.Keys(bounds)) {
+		each = append(each, fmt.Sprintf("%q at %s", k, bounds[k].listing.At.UTC().Format(time.RFC3339)))
+	}
+	return "; S3 Replication keeps the LastModified of what it copies, so the listing can't date the move, but it is bounded by the listing " +
+		"that a reconcile with --apply recorded of where its upload is now, which found none of it there (" + strings.Join(each, ", ") +
+		"): that run opens the data there from the later of that listing and its earliest LastModified there, and closes it at its snapshot"
 }
 
 // movePlan is how a run with --adopt books a moved upload (unmovable): the
@@ -1872,6 +1969,7 @@ type movePlan struct {
 	classes     map[string][]string
 	replica     string
 	latestStart time.Time // the latest Start of the entries the move closes
+	written     time.Time // the latest their data was written, as the ledger knows it (written)
 	waits       *moveWait
 }
 
@@ -1929,6 +2027,7 @@ func (p *reconcilePlan) planMoves() error {
 		}
 		at, dated := p.req.MovedAt[upload]
 		plan, why := p.unmovable(upload, moves, p.req.Project)
+		var bounds map[string]*moveBound
 		switch {
 		case why != "" && dated:
 			return fmt.Errorf("%w %s: this run doesn't book its move: %s", ErrMovedAt, movedAtArg(upload, at), why)
@@ -1942,13 +2041,16 @@ func (p *reconcilePlan) planMoves() error {
 			}
 			continue
 		case plan.replica != "" && !dated:
-			for _, mv := range moves {
-				for _, i := range mv.entries {
-					p.skip(&p.out.Entries[i], mv.at, ReconcileReplica, mv.where+": "+replicaReason(plan.replica, p.req.Project, upload, true))
+			var no string
+			if bounds, no = p.bounded(upload, plan); no != "" {
+				for _, mv := range moves {
+					for _, i := range mv.entries {
+						p.skip(&p.out.Entries[i], mv.at, ReconcileReplica, mv.where+": "+replicaReason(plan.replica+"; "+no, p.req.Project, upload, true))
+					}
 				}
+				p.markReplicas(upload, plan.classes, plan.replica)
+				continue
 			}
-			p.markReplicas(upload, plan.classes, plan.replica)
-			continue
 		case plan.replica == "" && dated:
 			return fmt.Errorf("%w %s: its move isn't one made by S3 Replication: the data where it is now was written after its entries' data "+
 				"was, so its listing dates the move; book it without --moved-at", ErrMovedAt, movedAtArg(upload, at))
@@ -1956,18 +2058,34 @@ func (p *reconcilePlan) planMoves() error {
 			return fmt.Errorf("%w %s: it isn't between %s, when the latest of the entries the move closes was recorded, and %s, the snapshot",
 				ErrMovedAt, movedAtArg(upload, at), plan.latestStart.UTC().Format(time.RFC3339), p.at.Format(time.RFC3339))
 		}
+		if dated {
+			// A copy can't be made before a listing that found none of its
+			// upload where it is now (#2029).
+			for _, k := range slices.Sorted(maps.Keys(plan.classes)) {
+				if r, ok := p.req.listed[k]; ok && r.At.Before(p.at) && !r.holds(upload) && at.Before(r.At) {
+					return fmt.Errorf("%w %s: it is before %s, when a reconcile with --apply listed %q and found none of the upload there, "+
+						"so the copy there was made after then", ErrMovedAt, movedAtArg(upload, at), r.At.UTC().Format(time.RFC3339), k)
+				}
+			}
+		}
 		to := moves[0].to // every group of the upload has the same (unmovable)
 		end := at
 		closed := "it is closed when the move ended, as the last of its upload's data stored there in the classes adopted dates it, " +
 			"or when a later snapshot saw it here"
-		if !dated {
+		switch {
+		case bounds != nil:
+			end = p.at
+			closed = "S3 Replication keeps the LastModified of what it copies, so the listing can't date the move, but an earlier listing of " +
+				"where its upload is now found none of it there, which bounds the copy (moved_opened), and it is closed at the snapshot, which " +
+				"errs high, by its rate from when its data here was deleted to the snapshot"
+		case !dated:
 			for _, k := range to {
 				u := p.req.Listings[p.byKey[k]].Uploads[upload]
 				for _, c := range plan.classes[k] {
 					end = latest(end, u.Data[c].Newest)
 				}
 			}
-		} else {
+		default:
 			closed = "S3 Replication keeps the LastModified of what it copies, so it is closed when the copy there was made, as --moved-at dates it, " +
 				"or when a later snapshot saw it here"
 		}
@@ -1988,7 +2106,7 @@ func (p *reconcilePlan) planMoves() error {
 			p.rep.Skipped = slices.DeleteFunc(p.rep.Skipped, func(s ReconcileSkip) bool { return s.EntryID == e.ID }) // ambiguous before
 		}
 		for _, k := range to {
-			md := &movedData{from: from, classes: plan.classes[k]}
+			md := &movedData{from: from, classes: plan.classes[k], bound: bounds[k]}
 			if dated {
 				md.at = at
 			}
@@ -2036,6 +2154,7 @@ func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
 	type verdict struct {
 		refused, replica string
 		waits            bool
+		bounds           map[string]*moveBound
 	}
 	by := map[string]*verdict{} // by project
 	for _, mv := range moves {
@@ -2047,8 +2166,12 @@ func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
 				if plan, why := p.unmovable(upload, moves, e.Project); why != "" {
 					v.refused, v.waits = why, plan.waits != nil
 					p.markWaiting(upload, moves, plan.waits)
-				} else {
-					v.replica = p.replicaFor(upload, moves, e.Project)
+				} else if why, classes := p.replicaFor(upload, moves, e.Project); why != "" {
+					var no string
+					if v.bounds, no = p.bounded(upload, plan); no != "" {
+						v.replica = why + "; " + no
+						p.markReplicas(upload, classes, why)
+					}
 				}
 				by[e.Project] = v
 			}
@@ -2061,6 +2184,8 @@ func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
 					"and its move can't be booked: "+v.refused)
 			case v.replica != "":
 				p.skip(e, mv.at, ReconcileReplica, mv.where+": "+replicaReason(v.replica, e.Project, upload, false))
+			case v.bounds != nil:
+				p.skip(e, mv.at, ReconcileMoved, mv.where+": "+movedReason(e.Project, mv.covered)+boundNote(v.bounds))
 			default:
 				p.skip(e, mv.at, ReconcileMoved, mv.where+": "+movedReason(e.Project, mv.covered))
 			}
@@ -2129,8 +2254,9 @@ func (p *reconcilePlan) movesOf(moves []*reconcileMove, project string) []*recon
 // replicaFor is why the listing can't date the move of project's entries
 // of upload (moves, and its loose entries), where the data at each location
 // they may have been moved to is project's by its class (ownedClasses), or
-// "" (replicaOf). The data is then marked replica (markReplicas).
-func (p *reconcilePlan) replicaFor(upload string, moves []*reconcileMove, project string) string {
+// "" (replicaOf); and those classes, by location, which the caller marks
+// replica (markReplicas) unless listings bound the move (bounded, #2029).
+func (p *reconcilePlan) replicaFor(upload string, moves []*reconcileMove, project string) (string, map[string][]string) {
 	var entries []int
 	to := map[string]bool{}
 	for _, mv := range moves {
@@ -2152,11 +2278,7 @@ func (p *reconcilePlan) replicaFor(upload string, moves []*reconcileMove, projec
 	for k := range to {
 		classes[k] = p.ownedClasses(k, upload, project)
 	}
-	why := p.replicaOf(upload, entries, classes)
-	if why != "" {
-		p.markReplicas(upload, classes, why)
-	}
-	return why
+	return p.replicaOf(upload, entries, classes), classes
 }
 
 // replicaOf is why the listing can't date a move of upload's entries
@@ -2323,6 +2445,7 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 	}
 	for _, i := range entries {
 		plan.latestStart = latest(plan.latestStart, p.out.Entries[i].Start)
+		plan.written = latest(plan.written, p.out.Entries[i].written())
 	}
 	plan.replica = p.replicaOf(upload, entries, plan.classes)
 	return plan, ""
@@ -3154,8 +3277,11 @@ func (p *reconcilePlan) openMoved(li int, upload string, u ListedUpload, md *mov
 			strings.Join(quoted(md.from), ", "), p.req.Project)
 	}
 	for _, class := range md.classes {
-		start := cmp.Or(md.at, u.Data[class].Oldest)
-		if err := p.openFrom(start, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileMovedOpened, detail, nil); err != nil {
+		start, d := cmp.Or(md.at, u.Data[class].Oldest), detail
+		if md.bound != nil {
+			start, d = md.bound.starts[class], md.bound.detail(class, md.from, p.req.Project)
+		}
+		if err := p.openFrom(start, p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileMovedOpened, d, nil); err != nil {
 			return err
 		}
 	}
@@ -3503,6 +3629,15 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	if err := b.unusableLocked(); err != nil {
 		return ReconcileReport{}, fmt.Errorf("the accrual ledger can't be reconciled: %w", err)
 	}
+	ls, _ := b.store.(listingStore)
+	if ls != nil {
+		listed, err := ls.loadListings()
+		if err != nil {
+			return ReconcileReport{}, fmt.Errorf("reconcile: read the listing record: %w", err)
+		}
+		req.listed = listed
+	}
+	records := listingsOf(req)
 	pricer := b.pricer
 	pricer.live = b.lookup.at(ctx)
 	var rep ReconcileReport
@@ -3516,6 +3651,9 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 		if _, _, err := plan(b.view); err != nil {
 			return ReconcileReport{}, err
 		}
+		if ls != nil {
+			rep.ListingsRecorded = len(records)
+		}
 		return rep, nil
 	}
 	wrote, adopted, err := b.savePlannedLocked(ctx, plan)
@@ -3526,6 +3664,21 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	if wrote {
 		rep.AdoptionsSaved = adopted
 	}
+	if ls == nil || len(records) == 0 {
+		return rep, nil
+	}
+	// The record is written after the ledger, so a failure leaves an older
+	// one, which bounds a later move less tightly, or not at all, and never
+	// wrongly (#2029).
+	if err := ls.recordListings(records); err != nil {
+		ledger := "the accrual ledger had nothing to change"
+		if wrote {
+			ledger = "the accrual ledger was written"
+		}
+		return ReconcileReport{}, fmt.Errorf("reconcile: %s, but the listing record wasn't, so a later move made by S3 Replication is "+
+			"bounded by an earlier listing, or none: %w", ledger, err)
+	}
+	rep.ListingsRecorded = len(records)
 	return rep, nil
 }
 

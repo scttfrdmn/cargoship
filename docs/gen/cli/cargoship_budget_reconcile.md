@@ -12,7 +12,10 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began, but a move's, which are dated when the move was made.
+listing began, but a move's, which are dated when the move was made. With
+--apply it also records, beside the accrual ledger, each location it listed
+in full, at the snapshot, with the uploads storing data there (the listing
+record), which bounds a later move there made by S3 Replication (replica).
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -153,11 +156,18 @@ It leaves an entry as it is, and says why, when it can't tell:
                  was written (when they were recorded, or a later correction
                  found more of it): S3 Replication keeps the LastModified of
                  what it copies, so the listing can't date the move. Nothing
-                 is booked, on this run or any later one: its entries stay
-                 open at their recorded rate, and the data there isn't
-                 adopted, until a run with --adopt and --moved-at
-                 UPLOAD=TIME dates it. TIME is when the copy there was made,
-                 between when the latest of the entries was recorded and the
+                 is booked: its entries stay open at their recorded rate,
+                 and the data there isn't adopted, until a run with --adopt
+                 can bound it. Where the latest listing of where it is now
+                 that a run with --apply recorded found none of the upload
+                 there, the copy was made after it: the data there is opened
+                 from the later of that listing and its earliest
+                 LastModified there (from the listing, for a class all of
+                 whose data there was last modified after the entries' data
+                 was written), and the entries are closed at the snapshot,
+                 which errs high. Or --moved-at UPLOAD=TIME dates it. TIME is
+                 when the copy there was made, between when the latest of
+                 the entries was recorded, or that listing, and the
                  snapshot: the data there is opened from TIME, and the
                  entries are closed then, or where a later snapshot saw them.
                  If the old copy was deleted well after TIME, its cost from
