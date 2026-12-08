@@ -123,7 +123,7 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
-      --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, the delete also needs --allow-dropping-files)
+      --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version holds also needs --allow-dropping-files)
       --allow-dropping-files   Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
       --allow-relocated        Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
       --allow-unreadable       Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/

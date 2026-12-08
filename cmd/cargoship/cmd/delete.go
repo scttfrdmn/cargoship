@@ -666,7 +666,8 @@ Examples:
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
 		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, "+
-			"and keep none of its files: when the dataset's syncs don't track deletes, the delete also needs --allow-dropping-files)")
+			"and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version "+
+			"holds also needs --allow-dropping-files)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")
