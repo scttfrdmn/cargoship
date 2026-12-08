@@ -66,6 +66,16 @@ it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
 
+A version that is the last of its dataset to hold some files takes them out
+of the backup: files no other version of the dataset holds, and no version
+recorded deleted, as when a later full version (sync --force) left out the
+files deleted locally. Delete names them, in a dry run too. When every other
+version records that its sync doesn't track deletes, the dataset promises
+that a file deleted from the source stays in the backup, so the delete is
+refused, as dataset prune refuses the same loss, and checked again after the
+prompt; --allow-dropping-files deletes it anyway. A version written before
+v0.52.0 records neither, so it only warns.
+
 An upload under a fleet writer's prefix, [BASE/]writers/&lt;id&gt;/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
 within the last 2h (fleet monitor's default threshold), or within twice its
@@ -108,16 +118,17 @@ cargoship delete [s3://bucket/prefix/uploads/upload-id] [flags]
 ### Options
 
 ```
-      --allow-dependents   Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
-      --allow-relocated    Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
-      --allow-unreadable   Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
-  -b, --bucket string      S3 bucket name (or provide S3 URL as argument)
-      --dry-run            Show what would be deleted without actually deleting
-  -h, --help               help for delete
-  -p, --prefix string      S3 prefix for upload (default: empty)
-  -r, --region string      AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-  -u, --upload-id string   Upload ID to delete (or provide S3 URL as argument)
-  -y, --yes                Skip the confirmation prompt (for automation); overrides none of the safety checks
+      --allow-dependents       Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)
+      --allow-dropping-files   Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, so the files leave the backup with it
+      --allow-relocated        Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed
+      --allow-unreadable       Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/
+  -b, --bucket string          S3 bucket name (or provide S3 URL as argument)
+      --dry-run                Show what would be deleted without actually deleting
+  -h, --help                   help for delete
+  -p, --prefix string          S3 prefix for upload (default: empty)
+  -r, --region string          AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+  -u, --upload-id string       Upload ID to delete (or provide S3 URL as argument)
+  -y, --yes                    Skip the confirmation prompt (for automation); overrides none of the safety checks
 ```
 
 ### Options inherited from parent commands
