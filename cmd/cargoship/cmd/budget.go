@@ -139,7 +139,7 @@ Examples:
 				if len(args) != 0 {
 					return fmt.Errorf("%w: --global shows the org-wide budget; do not also pass a project ID", ErrUsage)
 				}
-				return runGlobalBudgetStatus(cmd.Context(), *store, jsonOutput)
+				return runGlobalBudgetStatus(cmd.Context(), cmd.ErrOrStderr(), *store, jsonOutput)
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("%w: a project ID is required (or use --global for the org-wide budget)", ErrUsage)
@@ -551,12 +551,15 @@ func printBudgetLimits(costBudget, volumeQuota, costAlert, volumeAlert float64) 
 	}
 }
 
-// runGlobalBudgetStatus prints the org/team-wide budget status (#246 PR2).
-func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) error {
+// runGlobalBudgetStatus prints the org/team-wide budget status (#246 PR2),
+// saying on warn when the budgets came from the local mirror (#1987
+// review, round 3, L1).
+func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, jsonOutput bool) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+	noteBudgetsFromMirror(warn, manager)
 
 	status := manager.GetGlobalTeamBudgetStatus()
 	if jsonOutput {
@@ -715,13 +718,15 @@ func isDVCProject(id string) bool {
 
 // noteBudgetsFromMirror says on w when the budgets m holds were read from
 // the S3 store's local mirror, which may be stale, S3 having refused or
-// failed the read (#1987 review I2). `budget status` and `budget list`
-// showed them as the store's, saying nothing. The budget gate refuses an
-// upload a cost budget applies to then (cost.Manager.CheckWindowBudgets).
+// failed the read (#1987 review I2). `budget status`, `budget status
+// --global` (round 3) and `budget list` showed them as the store's, saying
+// nothing. The budget gate refuses an upload a cost budget or volume quota
+// applies to then (cost.Manager.CheckWindowBudgets,
+// cost.Manager.CheckProjectVolumeQuota).
 func noteBudgetsFromMirror(w io.Writer, m *cost.Manager) {
 	if err := m.BudgetsFromMirror(); err != nil {
 		_, _ = fmt.Fprintf(w, "⚠️  %v. The budgets shown may not be the store's, "+
-			"and an upload a cost budget applies to is refused until S3 can be read\n", err)
+			"and an upload a cost budget or volume quota applies to is refused until S3 can be read\n", err)
 	}
 }
 

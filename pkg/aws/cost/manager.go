@@ -682,7 +682,11 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 		}
 	} else {
 		// Check global volume quota only
-		if err := m.checkGlobalVolumeQuota(sizeGB); err != nil {
+		err := m.volumeQuotaFromMirror("")
+		if err == nil {
+			err = m.checkGlobalVolumeQuota(sizeGB)
+		}
+		if err != nil {
 			m.logger.Warn("Operation blocked by volume quota enforcement",
 				"size_gb", sizeGB,
 				"error", err)

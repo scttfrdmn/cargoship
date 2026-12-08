@@ -96,9 +96,10 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 // and nothing said so. With cost_control.require_live_pricing set and a cost budget to
 // enforce, it fails closed instead, and refuses an estimate priced from the fallback
 // table (#1391). Budgets read from an S3 store's local mirror
-// (cost.Manager.BudgetsFromMirror) refuse while a cost budget in it applies;
-// with none, the upload goes ahead, and warn is told that a budget set in the
-// store since the mirror was written isn't enforced.
+// (cost.Manager.BudgetsFromMirror) refuse while a cost budget or volume quota
+// in it applies; with neither, the upload goes ahead, and warn is told that a
+// budget or quota set in the store since the mirror was written isn't
+// enforced.
 //
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
@@ -123,16 +124,17 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 		sizeGB += l.sizeGB
 	}
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
-		return err
+		return refuseUnenforceable(err)
 	}
 	// #1475 (issuecomment-7506047969): budgets read from the local mirror
-	// refuse while a cost budget in it applies (CheckWindowBudgets). With
-	// none, the upload goes ahead, but loudly: a budget set in the store
+	// refuse while a cost budget in it applies (CheckWindowBudgets), or a
+	// volume quota (CheckProjectVolumeQuota, round 3). With neither, the
+	// upload goes ahead, but loudly: a budget or quota set in the store
 	// since the mirror was written isn't in it.
 	var fromMirror *cost.BudgetsFromMirrorError
-	if errors.As(mgr.BudgetsFromMirror(), &fromMirror) && !mgr.WindowBudgetsApply(projectID) {
-		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v; no cost budget in it applies to this upload, so it goes ahead, "+
-			"but a budget set in the store since %s isn't enforced on this run\n", fromMirror, fromMirror.Since())
+	if errors.As(mgr.BudgetsFromMirror(), &fromMirror) && !mgr.WindowBudgetsApply(projectID) && !mgr.VolumeQuotasApply(projectID) {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v; no cost budget or volume quota in it applies to this upload, so it goes ahead, "+
+			"but a budget or quota set in the store since %s isn't enforced on this run\n", fromMirror, fromMirror.Since())
 	}
 	priced := make([][]cost.NewUpload, 0, len(loads))
 	var unpriced []string
@@ -173,7 +175,13 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 // A cost budget the accrual ledger can't be used for refuses, naming the way
 // through and what it skips.
 func checkWindowBudgets(mgr *cost.Manager, projectID string, loads ...[]cost.NewUpload) error {
-	err := mgr.CheckWindowBudgets(projectID, loads...)
+	return refuseUnenforceable(mgr.CheckWindowBudgets(projectID, loads...))
+}
+
+// refuseUnenforceable is err, a budget check's, naming the way through
+// when it is a *cost.BudgetUnenforceableError: a cost budget or volume quota
+// that can't be enforced. Any other err is returned as it is.
+func refuseUnenforceable(err error) error {
 	if ue := (*cost.BudgetUnenforceableError)(nil); errors.As(err, &ue) {
 		return fmt.Errorf("refusing: %w (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)", err)
 	}

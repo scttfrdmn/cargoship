@@ -225,6 +225,21 @@ func TestProjectWindow(t *testing.T) {
 			newer: std50, newCom: none,
 			end: monthAfter(projectedAt), newEnd: monthAfter(projectedAt), existEnd: day(2027, 4, 1),
 		},
+		{
+			// #1987 review, round 3, L3: at 1 March the month ahead ends on
+			// 1 April at 00:00. Recorded 1 January at 01:00, its 90 days end
+			// on 1 April at 01:00, an hour past it: kept that hour more.
+			// Accrued: 30 days 23 hours of January's 31, and February;
+			// existing: March, and an hour of April's 30 days.
+			name:    "a lifetime window keeps existing data whose minimum ends an hour past the month ahead to its end",
+			entries: []AccrualEntry{minEntry("ir", "p1", ir, 100*gib, 1000, time.Date(2027, 1, 1, 1, 0, 0, 0, time.UTC))},
+			w:       lifetime, at: day(2027, 3, 1), upload: gatedUpload(std, 50*gib, 500), budget: 10,
+			over:     [3]bool{false, false, false},
+			accrued:  ir100.Times((30+23.0/24)/31 + 1),
+			existing: ir100.Times(1 + 1.0/24/30), existCom: ir100.Times(1 + 1.0/24/30),
+			newer: std50, newCom: none,
+			end: day(2027, 4, 1), newEnd: day(2027, 4, 1), existEnd: time.Date(2027, 4, 1, 1, 0, 0, 0, time.UTC),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

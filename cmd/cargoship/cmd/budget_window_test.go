@@ -165,7 +165,7 @@ func TestBudgetSet_StoresTheProjectsWindow(t *testing.T) {
 			`{"type":"custom","start_date":"2027-06-30T00:00:00Z","end_date":"2027-06-30T00:00:00Z","max_budget":100,"alert_threshold":0}`,
 			"Window:           $100.00 for 2027-06-30 to 2027-06-30 inclusive (UTC)"},
 		{"lifetime", []string{"--period", "lifetime"}, "",
-			"Window:           $100.00 over its lifetime, nothing recorded yet; `budget set p1 --period monthly` to cap a month"},
+			"Window:           $100.00 over its lifetime, nothing recorded yet; `budget set --period monthly -- p1` to cap a month"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, sibling := windowStore(t)
@@ -300,7 +300,7 @@ func TestBudget_APreWindowStoreIsLifetime(t *testing.T) {
 	doc, err := json.Marshal(state)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(store, doc, 0o600))
-	const lifetime = "lifetime, since 2026-03-04 (UTC); `budget set p1 --period monthly` to cap a month"
+	const lifetime = "lifetime, since 2026-03-04 (UTC); `budget set --period monthly -- p1` to cap a month"
 
 	var st map[string]any
 	require.NoError(t, json.Unmarshal([]byte(runBudgetSetCmd(t, "status", "p1", "--json")), &st))
@@ -430,6 +430,22 @@ func TestBudgetSet_GlobalWindowWriteFails(t *testing.T) {
 			_, state := readStoreLimits(t, store, "")
 			assert.NotNil(t, state.GlobalBudget, "the limits were saved first")
 			assert.Empty(t, storedGlobalPeriod(t, filepath.Join(dir, "budgets.accrual.json")), "the window wasn't")
+		})
+	}
+}
+
+// TestProjectMonthHint: the command status names to cap a project's budget
+// to a month puts the project ID after "--", quoted for a shell, so an ID
+// that starts with "-" isn't read as a flag (#1987 review, round 3).
+func TestProjectMonthHint(t *testing.T) {
+	for _, tc := range []struct{ project, want string }{
+		{"p1", "budget set --period monthly -- p1"},
+		{"-x", "budget set --period monthly -- -x"},
+		{"it's", `budget set --period monthly -- 'it'\''s'`},
+		{"=p", "budget set --period monthly -- '=p'"},
+	} {
+		t.Run(tc.project, func(t *testing.T) {
+			assert.Equal(t, tc.want, projectMonthHint(tc.project))
 		})
 	}
 }

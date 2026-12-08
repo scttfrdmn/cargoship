@@ -228,8 +228,14 @@ func (m *Manager) CheckProjectBudget(projectID string, additionalCost float64) e
 }
 
 // CheckProjectVolumeQuota checks if a project would exceed its volume quota
-// Returns nil if within quota, VolumeQuotaExceededError otherwise
+// Returns nil if within quota, VolumeQuotaExceededError otherwise. With the
+// budgets read from the S3 store's local mirror, a quota that applies can't
+// be enforced, and it refuses with a *BudgetUnenforceableError (#1987
+// review, round 3, M1).
 func (m *Manager) CheckProjectVolumeQuota(projectID string, additionalGB float64) error {
+	if err := m.volumeQuotaFromMirror(projectID); err != nil {
+		return err
+	}
 	// Check if project has a specific volume quota configured
 	projectBudget, hasProjectBudget := m.config.ProjectBudgets[projectID]
 

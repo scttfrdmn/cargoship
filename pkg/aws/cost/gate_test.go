@@ -434,10 +434,18 @@ func TestCheckWindowBudgets_TheGlobalBudgetWhenTheProjectsPasses(t *testing.T) {
 // commands that let an upload through, with the project ID quoted for a
 // shell where it needs it, so each can be pasted as it is (#1987 review).
 // They named "cargoship budget set my project", which sets project "my".
+// Round 3: each is on its own line, not in prose quotes, and the project ID
+// follows "--", since one may start with "-", which would read as a flag.
 func TestCheckWindowBudgets_TheCommandsItNamesAreQuoted(t *testing.T) {
 	ended := &BudgetWindowEndedError{ProjectID: "my project", Window: Window{Type: WindowFixed, Start: day(2027, 1, 1), End: day(2027, 2, 1)}}
-	assert.Contains(t, ended.Error(), "'cargoship budget set 'my project' --period monthly'")
-	assert.Contains(t, ended.Error(), "'cargoship budget set 'my project' --period lifetime'")
+	assert.Contains(t, ended.Error(), "\n  cargoship budget set --period monthly -- 'my project'\n")
+	assert.Contains(t, ended.Error(), "\n  cargoship budget set --period lifetime -- 'my project'")
+	assert.NotContains(t, ended.Error(), "'cargoship", "not in prose quotes")
+
+	dash := &BudgetWindowEndedError{ProjectID: "-x", Window: ended.Window}
+	assert.Contains(t, dash.Error(), "\n  cargoship budget set --period monthly -- -x\n", "a leading - isn't read as a flag")
+	global := &BudgetWindowEndedError{Window: ended.Window}
+	assert.Contains(t, global.Error(), "\n  cargoship budget set --global --period monthly\n")
 
 	store, _ := localTestStore(t)
 	m := testManager(t, store, &bytes.Buffer{})
@@ -447,8 +455,16 @@ func TestCheckWindowBudgets_TheCommandsItNamesAreQuoted(t *testing.T) {
 	err = m.CheckWindowBudgets("it's mine", []NewUpload{gatedUpload(config.StorageClassStandard, 100*gib, 1)})
 	var over *BudgetExceededError
 	require.True(t, errors.As(err, &over), "got %v", err)
-	assert.Contains(t, err.Error(), `cargoship budget set 'it'\''s mine' --period monthly`)
+	assert.Contains(t, err.Error(), "\n  cargoship budget set --period monthly -- 'it'\\''s mine'")
+	assert.NotContains(t, err.Error(), "'cargoship", "not in prose quotes")
 
 	plain := &BudgetWindowEndedError{ProjectID: "genomics-2026", Window: ended.Window}
-	assert.Contains(t, plain.Error(), "'cargoship budget set genomics-2026 --period monthly'", "an ID the shell takes as it is")
+	assert.Contains(t, plain.Error(), "\n  cargoship budget set --period monthly -- genomics-2026\n", "an ID the shell takes as it is")
+
+	// Existing data alone over the budget names the command that raises it.
+	g := windowGate{project: "=p", window: Window{Type: WindowLifetime}, budget: 1, currency: "USD"}
+	l := AccrualLedger{Entries: []AccrualEntry{minEntry("deep", "=p", config.StorageClassDeepArchive, 1024*gib, 1, day(2027, 1, 5))}}
+	err = g.check(l, projectedAt, nil)
+	require.True(t, errors.As(err, &over), "got %v", err)
+	assert.Contains(t, err.Error(), "or raise the budget:\n  cargoship budget set --cost USD -- '=p'\n", "a leading = is quoted for zsh")
 }

@@ -1294,7 +1294,7 @@ func (b *accrualBook) failed(err error) error {
 	}
 	otherwise := warnAccrualUnsaved
 	if b.problem != nil {
-		otherwise = warnAccrualUnsavedUnread
+		otherwise = fmt.Sprintf(warnAccrualUnsavedUnusable, b.problem)
 	}
 	b.warn(err, otherwise)
 	b.refreshLocked(b.now())
@@ -1328,15 +1328,17 @@ func isAccrualProblem(err error) bool {
 // the gate then does (#1987 review): warnAccrualUnread for a read that
 // failed, which leaves the ledger unusable (unusableLocked);
 // warnAccrualUnsaved for a save that failed, which leaves the view as last
-// read, or warnAccrualUnsavedUnread when the last read failed too; and
+// read, or warnAccrualUnsavedUnusable, naming the problem, when an earlier
+// read or save found it can't be used (#1987 review, round 3: it said "the
+// last read of it failed", though the problem may be a save's); and
 // warnAccrualPartial for a view that leaves part of it out.
 const (
 	warnAccrualUnread = "budget store: the accrual ledger couldn't be read, so a cost budget can't be enforced: " +
 		"an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
 	warnAccrualUnsaved = "budget store: the accrual ledger couldn't be saved; a cost budget is enforced on it as last read, " +
 		"with this process's entries, and a later save adopts the store's records"
-	warnAccrualUnsavedUnread = "budget store: the accrual ledger couldn't be saved, and the last read of it failed, so a cost budget can't be enforced: " +
-		"an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
+	warnAccrualUnsavedUnusable = "budget store: the accrual ledger couldn't be saved, and an earlier read or save found it can't be used (%v), " +
+		"so a cost budget can't be enforced: an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
 	warnAccrualPartial = "budget store: part of the accrual ledger is left out of the view, and a cost budget is enforced on the rest"
 )
 

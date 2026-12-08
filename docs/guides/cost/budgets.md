@@ -287,7 +287,7 @@ budget whose data has been stored for months, or is still in its minimum, can
 refuse an upload that v0.51.1 let through. Give it a window to cap a month, a
 quarter or a year instead. Nothing is migrated or written for it, and
 `budget status` and `budget list` say so on each of its lines: "lifetime, since
-2026-03-04 (UTC); `budget set P --period monthly` to cap a month".
+2026-03-04 (UTC); `budget set --period monthly -- P` to cap a month".
 
 ```bash
 # A cost budget per calendar quarter
@@ -434,11 +434,13 @@ the upload is refused, with exit `1`, and the error names why:
   local copy, which may be stale. Retry once the store can be reached.
 - **The budgets from the mirror**: S3 refused or failed the read of the
   budgets, and they were read from the store's local copy, which may be
-  stale: a budget lowered or set since isn't in it. The error gives S3's.
+  stale: a budget lowered or set since isn't in it, and neither is another
+  machine's upload since. So a volume quota is refused on it too, with "the
+  volume quota can't be enforced". The error gives S3's.
   When S3 denied the read, the credentials need `s3:ListBucket` on the
   bucket and `s3:GetObject` on the store's objects; otherwise, retry once S3
-  can be read. `budget status` and `budget list` say on stderr when the
-  budgets they show came from the mirror.
+  can be read. `budget status`, `budget status --global` and `budget list`
+  say on stderr when the budgets they show came from the mirror.
 
 ```
 Error: refusing: the cost budget can't be enforced: the budget store couldn't be reached, and was read from its local mirror, which may be stale, so the accrual ledger isn't saved from it; a budget isn't enforced on a copy that may be stale, so retry once the store can be reached (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
@@ -450,15 +452,17 @@ Error: refusing: the cost budget can't be enforced: the budgets were read from t
 
 `--ignore-budget` skips the whole check, the volume quota too. A volume quota
 alone, another project's cost budget, or no budget refuses nothing for the
-ledger: the volume quota is checked on the records.
+ledger: the volume quota is checked on the records. When the budgets came from
+the mirror, though, the records did too, so a volume quota that applies is
+refused there.
 
-When the budgets came from the mirror and no cost budget in it applies, the
-upload goes ahead, but it warns on stderr why S3 couldn't be read, and that a
-budget set in the store since the mirror was last written isn't enforced on
-this run:
+When the budgets came from the mirror and no cost budget or volume quota in it
+applies, the upload goes ahead, but it warns on stderr why S3 couldn't be
+read, and that a budget or quota set in the store since the mirror was last
+written isn't enforced on this run:
 
 ```
-⚠️  budget check: the budgets were read from the budget store's local mirror, which may be stale (last written 2026-12-01 09:30 UTC), because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; no cost budget in it applies to this upload, so it goes ahead, but a budget set in the store since 2026-12-01 09:30 UTC isn't enforced on this run
+⚠️  budget check: the budgets were read from the budget store's local mirror, which may be stale (last written 2026-12-01 09:30 UTC), because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; no cost budget or volume quota in it applies to this upload, so it goes ahead, but a budget or quota set in the store since 2026-12-01 09:30 UTC isn't enforced on this run
 ```
 
 ## Checking status

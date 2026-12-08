@@ -155,9 +155,11 @@ func printWindowApplied(s *cost.BudgetStatus, hint string) {
 	fmt.Printf("   Window:           %s\n", windowApplied(s.Window, s.MaxBudget, hint))
 }
 
-// projectMonthHint is the command that caps project's budget to a month.
+// projectMonthHint is the command that caps project's budget to a month:
+// the project ID after "--", since one may start with "-", which would read
+// as a flag (#1987 review, round 3).
 func projectMonthHint(project string) string {
-	return "budget set " + shellArg(project) + " --period monthly"
+	return "budget set --period monthly -- " + shellArg(project)
 }
 
 // globalMonthHint is the command that caps the global budget to a month.

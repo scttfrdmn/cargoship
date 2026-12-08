@@ -19,6 +19,10 @@ func TestQuote(t *testing.T) {
 		{"it's", `'it'\''s'`},
 		{"a;rm -rf /", "'a;rm -rf /'"},
 		{"`id`", "'`id`'"},
+		// #1987 review, round 3: zsh expands a word that starts with = to
+		// the path of the command it names.
+		{"=ls", "'=ls'"},
+		{"a=b", "a=b"},
 	}
 	for _, tt := range tests {
 		if got := Quote(tt.in); got != tt.want {

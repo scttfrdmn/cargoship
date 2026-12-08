@@ -36,7 +36,7 @@ func TestBudgetStatus_SaysWhenTheBudgetsAreTheMirrors(t *testing.T) {
 	runBudgetStore(t, "set", "p1987", "--cost", "1000", "--store", store) // writes the store and its mirror
 
 	const note = "the budgets were read from the budget store's local mirror, which may be stale"
-	commands := [][]string{{"status", "p1987"}, {"status", "p1987", "--json"}, {"list"}, {"list", "--json"}}
+	commands := [][]string{{"status", "p1987"}, {"status", "p1987", "--json"}, {"status", "--global"}, {"status", "--global", "--json"}, {"list"}, {"list", "--json"}}
 	for _, args := range commands {
 		assert.NotContains(t, runBudgetStore(t, append(args, "--store", store)...), note, "S3 up: %v", args)
 	}
@@ -46,7 +46,7 @@ func TestBudgetStatus_SaysWhenTheBudgetsAreTheMirrors(t *testing.T) {
 	for _, args := range commands {
 		stderr := runBudgetStore(t, append(args, "--store", store)...)
 		assert.Contains(t, stderr, note, "S3 down: %v", args)
-		assert.Contains(t, stderr, "an upload a cost budget applies to is refused until S3 can be read", "S3 down: %v", args)
+		assert.Contains(t, stderr, "an upload a cost budget or volume quota applies to is refused until S3 can be read", "S3 down: %v", args)
 	}
 }
 
@@ -56,7 +56,9 @@ func TestBudgetStatus_SaysWhenTheBudgetsAreTheMirrors(t *testing.T) {
 // warns on stderr why S3 couldn't be read, and that a budget set in the
 // store since the mirror was last written, at the time it names, isn't
 // enforced on this run. It went ahead saying nothing. A project the
-// mirror's cost budget applies to is still refused.
+// mirror's cost budget applies to is still refused, and so is one its
+// volume quota applies to (round 3, M1): the records are the mirror's too,
+// so another machine's uploads since aren't counted against the quota.
 //
 // The store's bucket is deleted, so its reads fail while the data bucket
 // is up.
@@ -72,6 +74,7 @@ func TestUpload_ABudgetlessUploadOnTheMirrorsBudgetsWarns(t *testing.T) {
 	cargoconfig.ClearGlobalCache()
 	t.Cleanup(cargoconfig.ClearGlobalCache)
 	runBudgetStore(t, "set", "capped", "--cost", "1000", "--store", store) // writes the store and its mirror
+	runBudgetStore(t, "set", "quota", "--volume", "500", "--store", store)
 	info, err := os.Stat(mirror)
 	require.NoError(t, err, "the mirror is written")
 	written := info.ModTime().UTC().Format("2006-01-02 15:04 UTC")
@@ -104,8 +107,8 @@ func TestUpload_ABudgetlessUploadOnTheMirrorsBudgetsWarns(t *testing.T) {
 		"budget check: the budgets were read from the budget store's local mirror, which may be stale",
 		"s3://" + storeBucket + "/budgets/",
 		"NoSuchBucket",
-		"no cost budget in it applies to this upload, so it goes ahead",
-		"a budget set in the store since " + written + " isn't enforced on this run",
+		"no cost budget or volume quota in it applies to this upload, so it goes ahead",
+		"a budget or quota set in the store since " + written + " isn't enforced on this run",
 	} {
 		assert.Contains(t, stderr, want)
 	}
@@ -115,4 +118,11 @@ func TestUpload_ABudgetlessUploadOnTheMirrorsBudgetsWarns(t *testing.T) {
 	assert.Contains(t, err.Error(), "the cost budget can't be enforced: the budgets were read from the budget store's local mirror")
 	assert.NotContains(t, stderr, "so it goes ahead", "a refused upload doesn't say it goes ahead")
 	assert.Empty(t, e.keys(t, "capped"), "the refused upload stored nothing")
+
+	stderr, err = upload("quota", "quota")
+	require.Error(t, err, "the mirror's volume quota applies: %s", stderr)
+	assert.Contains(t, err.Error(), "refusing: the volume quota can't be enforced: the budgets were read from the budget store's local mirror")
+	assert.Contains(t, err.Error(), "--ignore-budget")
+	assert.NotContains(t, stderr, "so it goes ahead")
+	assert.Empty(t, e.keys(t, "quota"), "the refused upload stored nothing")
 }

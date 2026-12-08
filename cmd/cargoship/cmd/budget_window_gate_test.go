@@ -152,8 +152,8 @@ func TestGate_AnEndedFixedWindowNamesBothWaysOn(t *testing.T) {
 	for _, want := range []string{
 		`project "p"'s fixed window`,
 		"ended on",
-		"cargoship budget set p --period",
-		"cargoship budget set p --period lifetime",
+		"cargoship budget set --period monthly -- p",
+		"cargoship budget set --period lifetime -- p",
 	} {
 		assert.Contains(t, err.Error(), want)
 	}
