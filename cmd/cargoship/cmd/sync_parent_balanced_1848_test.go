@@ -52,6 +52,14 @@ func TestSyncParentCompare_SaysABalance(t *testing.T) {
 		{name: "a prune's compaction", change: func(now map[string]string) {
 			now[own+"manifest.json.gz"] = `"m2"`
 		}, want: "was rewritten (as a dataset prune compacts a version)"},
+		// #1976 review L3: a delete removes a version's data objects and
+		// then its manifest, and never rewrites it. Objects gone beside a
+		// rewritten manifest are a rewrite's.
+		{name: "objects gone, and the manifest rewritten", change: func(now map[string]string) {
+			delete(now, own+"shard-1/chunk-1.tar.zst")
+			now[own+"manifest.json.gz"] = `"m2"`
+		}, want: "was rewritten (its manifest replaced, as a `cargoship balance --execute` or a dataset prune " +
+			"replaces it), and 1 of its 3 objects is gone"},
 		{name: "a balance chunk under another root", change: func(now map[string]string) {
 			delete(now, own+"shard-1/chunk-1.tar.zst")
 			now["p/uploads/20261207-00000000000000d4/shard-1/chunk-rebalance-1.tar.zst"] = `"r1"`
@@ -71,4 +79,16 @@ func TestSyncParentCompare_SaysABalance(t *testing.T) {
 	}
 	p := &syncParent{bucket: "b", prefix: "p", uploadID: id, objects: snapshot}
 	assert.Nil(t, p.compare(maps.Clone(snapshot)), "unchanged")
+}
+
+// TestJudgedEmptied_KeepsTheOlderJudgments pins #1976's review N1 (X7): a
+// cycle that judges a version emptied by a balance records it beside the
+// versions the entry already records so. Recording only the new ones forgot
+// the older, which the next cycle judged again, after the balance that
+// emptied them was older than the entry, and took for deleted.
+func TestJudgedEmptied_KeepsTheOlderJudgments(t *testing.T) {
+	prev := []string{"v1"}
+	assert.Equal(t, []string{"v1", "v3"}, judgedEmptied(prev, []string{"v3"}))
+	assert.Equal(t, []string{"v1"}, prev, "the entry's own list is left as it is")
+	assert.Equal(t, []string{"v3"}, judgedEmptied(nil, []string{"v3"}))
 }

@@ -1203,6 +1203,45 @@ func (p *syncParent) balancedSince(named map[string]bool, since time.Time) bool 
 	return false
 }
 
+// balanceProof returns, of the chunks the snapshot holds named as `cargoship
+// balance --execute` names the chunks it stores (balanceChunk), the first by
+// key that named doesn't hold, that S3 listed as written at since or after,
+// and that a final manifest of the snapshot's version, listed as written at
+// the chunk's time or after, follows (#1976 review M1). A balance stores its
+// manifest after its chunks, so a chunk of one that was interrupted, or that
+// is still running, has none after it. It returns "" for none.
+func (p *syncParent) balanceProof(named map[string]bool, since time.Time) string {
+	var manifestAt time.Time
+	for k, at := range p.modified {
+		if isFinalManifestName(k[strings.LastIndex(k, "/")+1:]) && at.After(manifestAt) {
+			manifestAt = at
+		}
+	}
+	proof := ""
+	for k, at := range p.modified {
+		if named[k] || at.Before(since) || manifestAt.Before(at) {
+			continue
+		}
+		if _, _, ok := p.balanceChunk(k); ok && (proof == "" || k < proof) {
+			proof = k
+		}
+	}
+	return proof
+}
+
+// holdsCompactionBackup reports whether the snapshot holds the backup a
+// `dataset prune` keeps of a manifest it compacts (preCompactBackupSuffix),
+// as it does once it removed the manifests of the versions before (#1976
+// review M1).
+func (p *syncParent) holdsCompactionBackup() bool {
+	for k := range p.objects {
+		if strings.HasSuffix(k, preCompactBackupSuffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // checkData returns a *parentDataLostError when m, the dataset as of the
 // parent as the sync read it, names data objects under the parent's own
 // uploads/<id>/ that the snapshot holds at none of the keys a read of m finds
@@ -1701,11 +1740,23 @@ func (p *syncParent) compare(now map[string]string) *parentChangedError {
 			break
 		}
 	}
+	// #1976 review L3: a delete removes the data objects and then the
+	// manifest, and never rewrites it.
+	manifestRewritten := false
+	for k, etag := range p.objects {
+		if cur, ok := now[k]; ok && cur != etag && isFinalManifestName(k[strings.LastIndex(k, "/")+1:]) {
+			manifestRewritten = true
+		}
+	}
 	const balance = "was rewritten by a `cargoship balance --execute`, which "
 	switch {
 	case gone > 0 && balanced:
 		return &parentChangedError{uploadID: p.uploadID,
 			what: fmt.Sprintf(balance+"moved the files of %d of its %d objects into new chunks", gone, len(p.objects))}
+	case gone > 0 && manifestRewritten:
+		return &parentChangedError{uploadID: p.uploadID,
+			what: fmt.Sprintf("was rewritten (its manifest replaced, as a `cargoship balance --execute` or a dataset "+
+				"prune replaces it), and %d of its %d objects %s gone", gone, len(p.objects), isAre(gone))}
 	case gone > 0:
 		return &parentChangedError{uploadID: p.uploadID,
 			what: fmt.Sprintf("lost %d of its %d objects (a delete removes them before the manifest)", gone, len(p.objects))}

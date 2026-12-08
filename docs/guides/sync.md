@@ -632,17 +632,45 @@ A `cargoship balance --execute` can leave a version with nothing under its
 `uploads/<id>/` too ([#1861](https://github.com/scttfrdmn/cargoship/issues/1861)).
 Once a `dataset prune` has removed a version's manifest, keeping the chunks the
 versions it kept still read, a balance of one of those can move every one of them
-into chunks under its own root, and the dataset still restores. So when the writer
-also finds a balance chunk that its cache entry doesn't name, under a root the
-dataset reads, stored at or after the time S3 lists the entry's version's manifest
-at, it takes that for a balance since the entry, not for a delete. The cycle then
-builds on the dataset as before, with no warning. The entry records that judgment,
-so the version isn't judged again once that balance is older than the entry.
-Recording the time costs one more listing request in each cycle that writes a
-version on another. The writer can't tell such a balance from a delete since the
-entry, so a `delete --allow-dependents` of a version after a balance, and before the
-next cycle, isn't seen. An entry written before the time was kept, as by v0.51.1,
-keeps the rule above until a cycle with a change saves it again.
+into chunks under its own root, and the dataset still restores. So the writer takes
+an empty root for a balance since the entry, not for a delete, only when all of these
+hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
+
+- A root of the dataset holds a balance chunk that the cache entry doesn't name.
+  That is a root the dataset reads files from, or one of the versions the entry's
+  chain records, as a compacted version whose own files the dataset no longer reads
+  can hold what a balance of it moved.
+- S3 lists that chunk as stored at or after the time it lists the entry's version's
+  manifest at.
+- S3 lists the chunk's version's manifest as written at the chunk's time or after.
+  A balance writes its manifest after its chunks, so a chunk that an interrupted
+  balance left, or that one still running stored, isn't taken for one.
+- A root of the dataset holds the `.pre-compact.bak` that a prune keeps of a
+  manifest it compacts. Only a delete or a prune removes a version's manifest, so
+  without one, no prune removed it, and the empty root is a delete's.
+
+The cycle then builds on the dataset as before. Its heartbeat names the version and
+the chunk it took for the proof, and says what to run if the version was deleted,
+until a cycle with a change records that judgment in the entry, so the version
+isn't judged again once that balance is older than the entry. Recording the time
+costs one more listing request in each cycle that writes a version on another. The
+judgment costs one listing of each root of the dataset, in a cycle that finds a
+version gone.
+
+The writer can't tell such a balance from a delete since the entry. So in a dataset
+a prune compacted, a `delete --allow-dependents` of a version, after a balance and
+before the next cycle, isn't seen. The judgment stands until a full version, or
+until the entry expires, 30 days after the last cycle with a change saved it. Then
+re-validation finds the version's files gone, and the cycle uploads a full version.
+The heartbeat note is how to catch it sooner
+([#1984](https://github.com/scttfrdmn/cargoship/issues/1984) tracks closing it).
+
+A balance of a version other than the one the entry builds on, while a cycle runs,
+stores its chunks before the time that cycle's entry records. When it then deletes
+the chunks it vacated, the next cycle takes the root it emptied for a delete, and
+uploads a full version: a cost, not a loss. An entry written before the time was
+kept, as by v0.51.1, keeps the rule above until a cycle with a change saves it
+again.
 
 Since v0.52.0 a sync also refuses to build on a version whose manifest is stored
 but whose own data objects aren't all

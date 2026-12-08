@@ -79,17 +79,27 @@ func emptiedRootWriter(t *testing.T, e *uploadEmulator, older bool) (p syncRunPa
 // root for deleted again.
 func TestRunOneSync_ABalanceThatEmptiesAPrunedVersionsRootIsNoDelete(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		older bool
+		name      string
+		older     bool
+		chainless bool
 	}{
 		{name: "a balance of the version the entry builds on"},
 		{name: "a balance of a version under it", older: true},
+		// #1976 review: the roots the dataset reads are listed even when the
+		// entry's chain doesn't name them, as an entry with none doesn't,
+		// and as one whose chain the re-validation of its expiry ended at
+		// the version a prune compacted (throughCompaction) doesn't.
+		{name: "a balance of a version under it, an entry without its chain", older: true, chainless: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			ctx := context.Background()
 			p, src, v1, want := emptiedRootWriter(t, e, tc.older)
-			n := len(deletionTestVersions(t, e, p.prefix))
+			if tc.chainless {
+				dropEntryChain(t, p)
+			}
+			vs := deletionTestVersions(t, e, p.prefix)
+			n, v2 := len(vs), vs[0].UploadID
 
 			res, err := runOneSync(ctx, p)
 			require.NoError(t, err)
@@ -97,6 +107,7 @@ func TestRunOneSync_ABalanceThatEmptiesAPrunedVersionsRootIsNoDelete(t *testing.
 			assert.True(t, res.NoChanges, "nothing was deleted: a balance moved v1's last chunk")
 			// A balance that moved a chunk of v2's own is said, as #1751 says it.
 			assertNotTakenForADelete(t, res.ParentWarning, v1)
+			assertEmptiedNoted(t, p, res.ParentWarning, v1, v2) // #1976 review M1, item 2
 			assert.Len(t, deletionTestVersions(t, e, p.prefix), n, "no full version")
 
 			// A version with changes saves the entry again. b.dat changes
@@ -109,7 +120,7 @@ func TestRunOneSync_ABalanceThatEmptiesAPrunedVersionsRootIsNoDelete(t *testing.
 			t.Logf("parent warning: %s", res.ParentWarning)
 			require.False(t, res.NoChanges)
 			assertNotTakenForADelete(t, res.ParentWarning, v1)
-			vs := deletionTestVersions(t, e, p.prefix)
+			vs = deletionTestVersions(t, e, p.prefix)
 			require.Len(t, vs, n+1)
 			assert.NotEmpty(t, vs[n].PreviousManifestID, "it chains on, not a full version")
 
@@ -125,12 +136,14 @@ func TestRunOneSync_ABalanceThatEmptiesAPrunedVersionsRootIsNoDelete(t *testing.
 }
 
 // assertNotTakenForADelete checks that warning, a cycle's heartbeat warning,
-// doesn't take upload v1, whose root a balance emptied, for deleted (#1861).
+// doesn't take upload v1, whose root a balance emptied, for deleted (#1861),
+// as #1643 takes one: the cycle chains on. The note of the cycle that judges
+// it emptied names it (assertEmptiedNoted).
 func assertNotTakenForADelete(t *testing.T, warning, v1 string) {
 	t.Helper()
-	assert.NotContains(t, warning, "upload "+v1)
+	assert.NotContains(t, warning, "reads files from upload "+v1+", which is no longer in")
 	assert.NotContains(t, warning, "no longer in")
-	assert.NotContains(t, warning, "delete --allow-dependents")
+	assert.NotContains(t, warning, "uploads every file again")
 }
 
 // TestRunOneSync_ADeleteAfterAnOlderBalanceIsStillSeen (#1861): only a

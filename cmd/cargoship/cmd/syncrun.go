@@ -1076,10 +1076,10 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		var warning string
 		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
 		// #1861: or emptied by a balance since the entry.
-		emptied := rec.Emptied
+		emptied, emptiedNote := rec.Emptied, ""
 		if err == nil {
 			var bErr error
-			if gone, emptied, bErr = emptiedByBalance(ctx, p, cached, rec, parent, gone); bErr != nil {
+			if gone, emptied, emptiedNote, bErr = emptiedByBalance(ctx, p, cached, rec, parent, gone); bErr != nil {
 				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, bErr)
 			}
 		}
@@ -1119,6 +1119,9 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		}
 		cp, err = checkRewrites(ctx, p, cached, cp, found)
 		cp.emptied = emptied
+		if !cp.gone {
+			cp.warning = joinWarnings(cp.warning, emptiedNote) // #1976 review M1, item 2
+		}
 		return cp, err
 	case errors.As(err, &changed):
 		cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, is no longer in "+
@@ -1243,7 +1246,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 			if pruned {
 				// #1847 review round 2: or a balance since the record moved
 				// it, as one of the version the prune compacted does.
-				since, err := balancedSince(ctx, p, cached, reads, r.Listed, rewrites, roots)
+				since, err := balancedSince(ctx, p, cached, reads, r, rewrites, roots)
 				if err != nil {
 					return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten and "+
 						"the dataset chains through: %w", r.UploadID, err)
@@ -1437,16 +1440,16 @@ func prunedRewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []s
 }
 
 // balancedSince reports whether a `cargoship balance --execute` may have run
-// since since, the S3 time of a version's record (#1847 review round 2) or of
-// the manifest cache entry (#1861): whether a root the dataset reads,
-// cached's own or one of reads (readUploads), holds a balance chunk that
-// cached doesn't name, that no record of recorded lists, and that S3 listed
-// as written at since or after (syncParent.balancedSince). A balance of a
-// version that reads the pruned version's objects, as the version the prune
-// compacted does, can move them into chunks under its own root and delete
-// them, while the dataset still reads as many files from under the pruned
-// version. A record without an S3 time, from a build before it kept one,
-// counts every such chunk. Each root roots doesn't hold is listed.
+// since r's version was recorded (#1847 review round 2): whether a root the
+// dataset reads, cached's own or one of reads (readUploads), holds a balance
+// chunk that cached doesn't name, that no record of recorded lists, and that
+// S3 listed as written at r.Listed or after (syncParent.balancedSince). A
+// balance of a version that reads the pruned version's objects, as the
+// version the prune compacted does, can move them into chunks under its own
+// root and delete them, while the dataset still reads as many files from
+// under the pruned version. A record without an S3 time, from a build before
+// it kept one, counts every such chunk. Each root roots doesn't hold is
+// listed.
 //
 // #1847 review round 3: a chunk a record lists, r's or another version's,
 // was stored when that version was recorded, so it doesn't say a balance
@@ -1458,7 +1461,7 @@ func prunedRewriteLostWarning(p syncRunParams, r manifestcache.Rewrite, gone []s
 // removes one of r's, that is taken for a loss: a full version, the safe
 // way to be wrong.
 func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manifest, reads map[string]bool,
-	since time.Time, recorded []manifestcache.Rewrite, roots map[string]*syncParent) (bool, error) {
+	r manifestcache.Rewrite, recorded []manifestcache.Rewrite, roots map[string]*syncParent) (bool, error) {
 	named := namedObjects(cached, p.prefix)
 	for _, rr := range recorded {
 		for _, k := range rr.Objects {
@@ -1476,7 +1479,7 @@ func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manife
 			}
 			v = &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: id, objects: objects, modified: modified}
 		}
-		if v.balancedSince(named, since) {
+		if v.balancedSince(named, r.Listed) {
 			return true, nil
 		}
 	}
@@ -1491,23 +1494,25 @@ func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manife
 // version that reads a pruned version's objects, as the version the prune
 // compacted does, moves them into chunks under its own root and deletes
 // them, so a pruned version whose every object it moved holds nothing, as a
-// deleted one does, while the dataset restores. Its sign is a balance chunk
-// stored since the entry that the entry doesn't name, under a root the
-// dataset reads (balancedSince, since rec.Listed). The chunks a rewrites
-// record lists aren't counted out: the record's are listed as stored, and
-// one stored since the entry is a balance since the entry, whichever
-// version's record lists it.
+// deleted one does, while the dataset restores. Its proof is a balance chunk
+// stored since the entry that the entry doesn't name, under a root of the
+// dataset, that its version's manifest follows (balanceProofSince). The
+// chunks a rewrites record lists aren't counted out: the record's are listed
+// as stored, and one stored since the entry is a balance since the entry,
+// whichever version's record lists it.
 //
 // The entry records each version judged emptied (cacheEffective), so that it
 // isn't judged again once the balance is older than the entry, or under a
-// root the dataset no longer reads, and taken for a delete then. Any balance
-// since the entry stands the check down for every version gone, so a delete
-// after one, before the next cycle, isn't seen. An entry without an S3 time,
-// from a build before it kept one, keeps #1643's rule: as the judgment is
-// kept, a balance it can't place in time would stand the check down for
-// good.
+// root the dataset no longer reads, and taken for a delete then. The cycle
+// that judges one says so in its heartbeat, with the chunk it took for the
+// proof (#1976 review M1): the judgment stands until a full version, or
+// until the entry expires, and any balance since the entry stands the check
+// down for every version gone, so a delete after one, before the next cycle,
+// isn't seen otherwise. An entry without an S3 time, from a build before it
+// kept one, keeps #1643's rule: as the judgment is kept, a balance it can't
+// place in time would stand the check down for good.
 func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
-	parent *syncParent, gone []string) (deleted, emptied []string, err error) {
+	parent *syncParent, gone []string) (deleted, emptied []string, note string, err error) {
 	emptied = rec.Emptied
 	for _, id := range gone {
 		if !slices.Contains(rec.Emptied, id) {
@@ -1515,14 +1520,82 @@ func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Man
 		}
 	}
 	if len(deleted) == 0 || rec.Listed.IsZero() {
-		return deleted, emptied, nil
+		return deleted, emptied, "", nil
 	}
-	since, err := balancedSince(ctx, p, cached, readUploads(cached, p.prefix), rec.Listed, nil,
-		map[string]*syncParent{parent.uploadID: parent})
-	if err != nil || !since {
-		return deleted, emptied, err
+	proof, err := balanceProofSince(ctx, p, cached, rec, parent)
+	if err != nil || proof == "" {
+		return deleted, emptied, "", err
 	}
-	return nil, append(slices.Clone(emptied), deleted...), nil
+	return nil, judgedEmptied(emptied, deleted), emptiedWarning(p, deleted, proof), nil
+}
+
+// balanceProofSince returns the first, by key, of the balance chunks that
+// prove a balance since rec's entry (syncParent.balanceProof, since
+// rec.Listed) under a root of cached, the dataset as the entry records it:
+// one it reads files from, its own, or one of the chain rec records (#1976
+// review L1), as a version a prune compacted, whose own files the dataset no
+// longer reads, can hold the chunks a balance of it moved. It returns "" when
+// none of those roots holds the backup a `dataset prune` keeps of a manifest
+// it compacts (#1976 review M1): only a delete or a prune removes a version's
+// manifest, and a prune that removed some keeps the backup, so without one
+// the root is a delete's. Each root but the parent's is listed.
+func balanceProofSince(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
+	parent *syncParent) (string, error) {
+	named := namedObjects(cached, p.prefix)
+	ids := readUploads(cached, p.prefix)
+	ids[cached.UploadID] = true
+	for _, id := range rec.Chain {
+		ids[id] = true
+	}
+	compacted, proof := false, ""
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		v := parent
+		if id != parent.uploadID || parent.modified == nil {
+			objects, modified, err := uploadRootListing(ctx, p.s3Client, p.bucket, p.prefix, id)
+			if err != nil {
+				return "", err
+			}
+			v = &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: id, objects: objects, modified: modified}
+		}
+		compacted = compacted || v.holdsCompactionBackup()
+		if k := v.balanceProof(named, rec.Listed); k != "" && (proof == "" || k < proof) {
+			proof = k
+		}
+	}
+	if !compacted {
+		return "", nil
+	}
+	return proof, nil
+}
+
+// emptiedWarning is what the heartbeat says of ids, the versions a cycle
+// judged emptied by the balance that stored proof (#1976 review M1, item 2):
+// the writer can't tell such a balance from a delete since the entry, so the
+// judgment is said once, where an operator who deleted one sees it.
+func emptiedWarning(p syncRunParams, ids []string, proof string) string {
+	what := fmt.Sprintf("%s, a version the dataset this source's manifest cache builds on reads files from, has "+
+		"nothing left under its uploads/%s/", uploadList(ids), ids[0])
+	it := "it"
+	if len(ids) > 1 {
+		what = fmt.Sprintf("%s, versions the dataset this source's manifest cache builds on reads files from, have "+
+			"nothing left under their uploads/<id>/", uploadList(ids))
+		it = "them"
+	}
+	return fmt.Sprintf("%s in s3://%s/%s, not even a manifest, as a `cargoship delete --allow-dependents` would leave "+
+		"%s. But S3 lists s3://%s/%s, a chunk a `cargoship balance --execute` stored since this writer cached the dataset, "+
+		"with its version's manifest written after it, and a `dataset prune` compacted the dataset, which leaves the "+
+		"chunks of a version whose manifest it removes for a balance to move. So this cycle takes %s for emptied by "+
+		"that balance, not deleted, and builds on the dataset as before, and it says so until a cycle with a change "+
+		"records that. If %s was deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
+		"--deep`, run where its manifests can be read, and if it doesn't restore, %s", what, p.bucket, p.prefix, it,
+		p.bucket, proof, it, it, fleetForceSync(p, "for a full version of the dataset"))
+}
+
+// judgedEmptied is prev, the versions an entry records as judged emptied by
+// a balance, with ids, judged so by this cycle (#1976 review N1). prev isn't
+// changed.
+func judgedEmptied(prev, ids []string) []string {
+	return append(slices.Clone(prev), ids...)
 }
 
 // manifestListed returns the time S3 lists key, a manifest a cycle just
