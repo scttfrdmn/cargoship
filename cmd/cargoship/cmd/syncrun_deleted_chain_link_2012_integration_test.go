@@ -183,12 +183,13 @@ func entryCachedAt(t *testing.T, p syncRunParams) time.Time {
 // entry records and saves it again. The cycle that finds the compaction now
 // records the chain as the prune left it, keeping the time the entry was
 // cached, so it still expires on time, and the cycles after it list what one
-// did before the prune, or fewer. Listings are counted: the cycle also tries
+// did before the prune, less one. Listings are counted: the cycle also tries
 // to read each manifest stored, which this role is denied, and the prune
-// leaves fewer. #1984: a cycle also lists the root of each version the
-// dataset reads files from that the entry doesn't record pruned (v1's, once,
-// before the prune). The cycle after the prune records v1 pruned, so the
-// cycles after it list one fewer than one before the prune did.
+// leaves fewer. The one is #1984's: recordPruned lists the uploads/<v1>/
+// root, of a version the dataset reads files from that the entry doesn't
+// record pruned, at each cycle before the prune. The cycle after the prune
+// records v1 pruned, and the cycles after it don't list that root again.
+// The count is exact, so a cycle that skips a listing it needs fails too.
 func TestRunOneSync_TheCycleAfterAPruneCostsNoMore(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -217,7 +218,8 @@ func TestRunOneSync_TheCycleAfterAPruneCostsNoMore(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, res.NoChanges)
 	assert.Empty(t, res.ParentWarning)
-	assert.LessOrEqual(t, n.Load(), before, "a cycle after the prune lists no more than one before it did")
+	assert.Equal(t, before-1, n.Load(), "a cycle after the prune lists what one before it did, less the "+
+		"uploads/<v1>/ root #1984 lists until v1 is recorded pruned")
 }
 
 // TestRunOneSync_AChainlessEntryReadsItsChainOnce pins #2016's review, item
