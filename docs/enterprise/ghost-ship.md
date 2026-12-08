@@ -1178,7 +1178,8 @@ the date the entry expires, after which the next cycle uploads a full version in
 dataset, which records a chain. Nothing needs doing unless such a version is deleted before
 then. If one is, remove the entry with the `docker compose exec ghostship rm …` command the
 note names; the next cycle uploads a full version of a new dataset. A `cargoship sync
---force` doesn't help: the writer's cycles stay on its cache entry. See
+--force` uploads a full version, but the writer's cycles don't build on it: they stay on
+its cache entry. See
 [Sync](/guides/sync).
 
 Given a prefix below the bucket root,

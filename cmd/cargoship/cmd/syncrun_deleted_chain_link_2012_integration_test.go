@@ -308,6 +308,10 @@ func TestRunOneSync_AChainlessEntryItCantReadNotesEveryCycle(t *testing.T) {
 			assert.Contains(t, heartbeat.Note, s, "cycle %d: the heartbeat's note", cycle)
 		}
 		assert.NotContains(t, heartbeat.Note, composeExec+" cargoship sync --force", "cycle %d: no sync --force to run", cycle)
+		// A sync --force writes a full version, which records a chain; the
+		// writer's cycles just don't build on it.
+		assert.Contains(t, heartbeat.Note, "A `cargoship sync --force` doesn't make this writer's cycles build on one",
+			"cycle %d", cycle)
 	}
 	vs2 := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs2, 4)

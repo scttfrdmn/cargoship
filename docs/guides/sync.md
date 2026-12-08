@@ -676,8 +676,9 @@ versions built after it don't restore. That delete says so. Nothing needs doing
 unless such a version is deleted before the entry expires. If one is, remove the
 entry with the `docker compose exec ghostship rm …` command the note names. The
 next cycle uploads every file as a full version of a new dataset, with the watch
-path's excludes and encryption. A `cargoship sync --force` doesn't help: this
-writer's cycles stay on its cache entry. The writer asks S3 for the chain once
+path's excludes and encryption. A `cargoship sync --force` uploads a full
+version, but this writer's cycles don't build on it: they stay on its cache
+entry. The writer asks S3 for the chain once
 for each version it caches: the entry records the refusal, so the cycles after
 don't ask again.
 

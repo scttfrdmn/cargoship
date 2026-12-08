@@ -2036,9 +2036,8 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 				return nil, "", note, nil
 			}
 			if err := p.manifestCache.RecordChainUnread(cacheKeyFor(p), cached.UploadID, c.unread.Error()); err != nil {
-				return nil, fmt.Sprintf("that the chain of versions upload %s, the version this cycle builds on, runs "+
-					"through can't be read couldn't be recorded in this source's manifest cache entry (%v), so the next "+
-					"cycle tries again", cached.UploadID, err), note, nil
+				return nil, fmt.Sprintf("couldn't record in this source's manifest cache entry that the chain upload %s "+
+					"runs through can't be read (%v), so the next cycle asks again", cached.UploadID, err), note, nil
 			}
 			return nil, "", note, nil
 		}
@@ -2077,7 +2076,7 @@ func chainlessNote(p syncRunParams, cached *manifest.Manifest, unread string) st
 		"delete --allow-dependents` deletes one, isn't seen, and a version built on the entry records no chain "+
 		"either. The entry expires %s, and the cycle after that uploads a full version in the same dataset, which "+
 		"records a chain. Nothing needs doing before then unless a version the chain runs through is deleted. If "+
-		"one is, %s", cached.UploadID, unread, expires, removeCacheEntryFor(p, "record a chain"))
+		"one is, %s", cached.UploadID, unread, expires, removeCacheEntryFor(p, "make this writer's cycles build on one"))
 }
 
 // listVersionManifests notes in l what upload id's roots, current and
