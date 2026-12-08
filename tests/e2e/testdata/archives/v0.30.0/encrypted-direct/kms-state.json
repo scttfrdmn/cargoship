@@ -1,0 +1,3 @@
+{
+  "key:123456789012/us-east-1/8ae14c63-3a5a-0404-95e3-bf15bf09bf09": "{\"KeyId\":\"8ae14c63-3a5a-0404-95e3-bf15bf09bf09\",\"Arn\":\"arn:aws:kms:us-east-1:123456789012:key/8ae14c63-3a5a-0404-95e3-bf15bf09bf09\",\"Description\":\"cargoship cross-version fixture v0.30.0/encrypted-direct\",\"KeyUsage\":\"ENCRYPT_DECRYPT\",\"KeySpec\":\"SYMMETRIC_DEFAULT\",\"KeyMaterialId\":\"b2fc99cfe173c9c9934c383fc56b997c3ff866fc357a0f46ba0e6d0c0dbca6a1\",\"KeyState\":\"Enabled\",\"DeletionDate\":\"0001-01-01T00:00:00Z\",\"Enabled\":true,\"MultiRegion\":false,\"RotationEnabled\":false,\"RotationEnabledDate\":\"0001-01-01T00:00:00Z\",\"AccountID\":\"123456789012\",\"Region\":\"us-east-1\",\"CreationDate\":\"2026-12-08T01:37:04.457471625-08:00\"}"
+}

@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +26,7 @@ func TestBatchRestore_ExistingFilePolicy(t *testing.T) {
 
 	t.Run("refused by default, nothing written", func(t *testing.T) {
 		dest, existing := setup(t)
-		_, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), targets, dest)
+		_, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), targets, dest)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrExistingFiles, "callers can tell a refusal from a failure")
 		assert.Contains(t, err.Error(), "notes/a.txt")
@@ -39,7 +38,7 @@ func TestBatchRestore_ExistingFilePolicy(t *testing.T) {
 	})
 	t.Run("skip keeps it and restores the rest", func(t *testing.T) {
 		dest, existing := setup(t)
-		stats, err := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingSkip).BatchRestore(context.Background(), targets, dest)
+		stats, err := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingSkip).BatchRestore(restoreCtx(t), targets, dest)
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Skipped)
 		assert.Equal(t, int64(1), stats.Restored)
@@ -50,14 +49,14 @@ func TestBatchRestore_ExistingFilePolicy(t *testing.T) {
 	})
 	t.Run("overwrite replaces it", func(t *testing.T) {
 		dest, existing := setup(t)
-		stats, err := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite).BatchRestore(context.Background(), targets, dest)
+		stats, err := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite).BatchRestore(restoreCtx(t), targets, dest)
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), stats.Restored)
 		got, _ := os.ReadFile(existing)
 		assert.NotEqual(t, "USER'S NEWER LOCAL EDITS", string(got))
 	})
 	t.Run("an empty destination needs no flag", func(t *testing.T) {
-		stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), targets, t.TempDir())
+		stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), targets, t.TempDir())
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), stats.Restored)
 	})

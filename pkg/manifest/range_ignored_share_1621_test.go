@@ -164,7 +164,7 @@ func TestBatchRestore_ARangeIgnoringEndpointSendsEachChunkOnce(t *testing.T) {
 			store := newRangeStore(objects, honor)
 			dest := t.TempDir()
 			stats, err := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").
-				BatchRestore(context.Background(), targets, dest)
+				BatchRestore(restoreCtx(t), targets, dest)
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)
 			require.Equal(t, int64(len(targets)), stats.Restored)

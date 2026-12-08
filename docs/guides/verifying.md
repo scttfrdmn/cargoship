@@ -201,12 +201,16 @@ What is left is reported under `🔎 Files a balance before v0.52.0 moved`:
   chunk it vacated), or two hold it with different bytes, or a chunk it needs
   is archived and not restored.
 
-Either fails `--deep` with `❌ Balanced files FAIL`, exit `1`. Don't prune,
-delete or balance that version, which can remove the chunks that hold the
-files' own bytes. If the source still holds the files, `sync --force` stores a
-full version with their own bytes. If the bucket has S3 Versioning, the
-manifest's noncurrent version from before the balance names the original
-chunks, as a last resort.
+Either fails `--deep` with `❌ Balanced files FAIL`, exit `1`, and names the
+command for each failing version:
+[`cargoship balance <version> --repair`](/guides/inspecting#repairing-what-an-older-balance-moved-repair-since-v0-52-0).
+`--repair` points each MISBALANCED file whose original chunk still holds its own
+bytes back at that chunk. It is a dry run until `--execute`. Until you run it,
+don't prune, delete or otherwise balance that version, which can remove those
+chunks. For a file it can't repair, if the source still holds the file,
+`sync --force` stores a full version with its own bytes. If the bucket has S3
+Versioning, the manifest's noncurrent version from before the balance names the
+original chunks, as a last resort.
 
 A file whose order can't be told, and that nothing vouches for, is a warning,
 `⚠️  order unknown: N moved files`, with exit `0`. Its order can't be told
@@ -218,7 +222,9 @@ backup a lifecycle rule moved to an archival class, such as GLACIER or
 DEEP_ARCHIVE, is named, with `⚠ the compaction backup s3://… is in the GLACIER
 storage class and can't be read until it is restored`: restore it (S3
 `RestoreObject`; `cargoship restore` doesn't restore it), then run `verify
---deep` again.
+--deep` again. Once you accept such files as they are,
+`balance --repair --execute --accept-unresolved` marks the version checked,
+recording them as unresolved, so they aren't checked again.
 
 Two cases read as clean, with no per-file checksums and the backup gone:
 

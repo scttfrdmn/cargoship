@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"fmt"
 	"runtime"
 	"sync"
@@ -132,7 +131,7 @@ func TestBatchRestore_KeepsNoObjectItRead(t *testing.T) {
 			var stats *RestoreStats
 			var err error
 			peak, after := peakCached(se, func() {
-				stats, err = se.BatchRestore(context.Background(), targets, t.TempDir())
+				stats, err = se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 			})
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)

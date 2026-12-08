@@ -21,6 +21,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,39 @@ func storedDataObjects(ctx context.Context, t *testing.T, client *s3.Client, buc
 		}
 	}
 	return stored
+}
+
+// assertReplacedDeleted checks #2049's wiring (review mutant 1): what a
+// resume, r, deleted of interrupted, the data objects the interrupted run
+// stored under upload id, is counted in r.ReplacedDeleted, in the class the
+// emulator lists it in, beside what the sweep deleted (r.Swept). With every
+// delete refused, it is empty.
+func assertReplacedDeleted(ctx context.Context, t *testing.T, client *s3.Client, bucket, prefix, id string,
+	interrupted map[string][]heldFile, r *Result) {
+	t.Helper()
+	now := map[string]bool{}
+	pager := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+		Prefix: aws.String(manifest.UploadKey(prefix, id, ""))})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		require.NoError(t, err)
+		for _, o := range page.Contents {
+			now[aws.ToString(o.Key)] = true
+		}
+	}
+	var deleted int64
+	for key := range interrupted {
+		if !now[key] {
+			deleted++
+		}
+	}
+	var counted int64
+	for class, ct := range r.ReplacedDeleted {
+		assert.Equal(t, types.StorageClassStandard, class, "the class the emulator lists")
+		counted += ct.Objects
+	}
+	assert.Equal(t, deleted, counted+r.Swept.Objects, "what the resume deleted of what the interrupted run stored, "+
+		"counted (ReplacedDeleted: %v, Swept: %+v)", r.ReplacedDeleted, r.Swept)
 }
 
 // chunkMembers returns the regular files chunk object key holds.
@@ -304,12 +338,14 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 			}
 			p, err := NewPipeline(cfg)
 			require.NoError(t, err)
+			interrupted := storedDataObjects(f.ctx, t, f.plain, f.bucket, c.prefix, c.uploadID)
 			var r2 *Result
 			stderr := captureStderr(t, func() {
 				r2, err = p.Run(f.ctx, root)
 			})
 			require.NoError(t, err)
 			require.True(t, r2.Success, "resume errors: %v", r2.Errors)
+			assertReplacedDeleted(f.ctx, t, f.plain, f.bucket, c.prefix, c.uploadID, interrupted, r2)
 			assert.Contains(t, stderr, fmt.Sprintf("⚠️  1 file upload %s stored is not in %s now, so the resume leaves it "+
 				"out of the upload:\n     %s\n", c.uploadID, filepath.ToSlash(c.src), c.deleted), "the file left out, named")
 

@@ -56,7 +56,8 @@ type RestoreStats struct {
 	// Superseded is the number of files not restored because a NEWER version's
 	// file restores to the same path on this destination: a rename that changed
 	// only case or Unicode normalization, onto a filesystem that ignores the
-	// difference (#1043).
+	// difference (#1043), or, on Windows, only trailing dots and spaces
+	// (#1621).
 	Superseded int64
 	// SupersededPaths names them, as "old (by new)", at most maxRecordedErrors.
 	SupersededPaths []string
@@ -205,6 +206,20 @@ type SelectiveExtractor struct {
 	// SetConcurrency.
 	concurrency int
 
+	// buffered is the bytes the extractor's groups hold in memory at once,
+	// each an object it reads whole (objectReader) or a frame's compressed
+	// and decoded bytes (restoreFrameGroup), bounded by maxBufferedBytes
+	// (#2024); bufferedPeak is the most it has held. bufferCap, when above
+	// 0, replaces maxBufferedBytes, for a test.
+	buffered     atomic.Int64
+	bufferedPeak atomic.Int64
+	bufferCap    int64
+	// bufMu guards bufFreed, which is closed, and replaced, each time a
+	// group gives back bytes it reserved, to wake the frame groups waiting
+	// for room (waitBuffer).
+	bufMu    sync.Mutex
+	bufFreed chan struct{}
+
 	// sawWholeChunks, when set (by a test), is given each BatchRestore call's
 	// wholeChunks once the call's groups are done.
 	sawWholeChunks func(*wholeChunks)
@@ -234,8 +249,9 @@ type SelectiveExtractor struct {
 	existing ExistingFilePolicy
 
 	// newestNameWins restores only the newer version's file when names from
-	// different versions differ only in case or Unicode normalization and the
-	// destination can't tell them apart (#1043). Off, such a restore is
+	// different versions differ only in case, Unicode normalization or, on
+	// Windows, trailing dots and spaces (#1621), and the destination can't
+	// tell them apart (#1043). Off, such a restore is
 	// refused (#1433). Set with SetNewestNameWins(true).
 	newestNameWins bool
 
@@ -364,7 +380,8 @@ func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
 
 // SetNewestNameWins sets whether a restore whose files include names from
 // different versions that this destination can't tell apart (they differ
-// only in case or Unicode normalization) restores the newer version's file
+// only in case, Unicode normalization or, on Windows, trailing dots and
+// spaces) restores the newer version's file
 // and leaves the older out, counted as superseded (#1043). Without it the
 // restore is refused with ErrSupersededNames before anything is written
 // (#1433): such a pair is a rename, or two files, and this can't tell which.
@@ -977,9 +994,10 @@ func (se *SelectiveExtractor) AlternateObjectKeys(key string) []string {
 
 // getObject fetches the object the manifest key s3Key names, or the byte range
 // rng of it when rng is non-nil, at a legacy location if need be
-// (getStoredObject).
+// (getStoredObject). An archived object that isn't restored fails with what
+// to do (archivedReads, #2047).
 func (se *SelectiveExtractor) getObject(ctx context.Context, s3Key string, rng *string) (*s3.GetObjectOutput, error) {
-	return getStoredObject(ctx, se.s3Client, &s3.GetObjectInput{
+	return getStoredObject(ctx, archivedReads{se.s3Client}, &s3.GetObjectInput{
 		Bucket: aws.String(se.objectBucket()),
 		Key:    aws.String(se.resolveKey(s3Key)),
 		Range:  rng,
@@ -1165,7 +1183,7 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		}
 		return a.frame.CompressedOffset < b.frame.CompressedOffset
 	})
-	shared := newWholeChunks(frameGroups)
+	shared := newWholeChunks(frameGroups, se.releaseBuffer)
 	for _, g := range frameGroups {
 		g := g
 		wg.Add(1)
@@ -1282,9 +1300,10 @@ func supersededError(superseded map[string]string) error {
 		pairs = append(pairs, fmt.Sprintf("%s (older) and %s (newer)", old, superseded[old]))
 	}
 	return fmt.Errorf("%w: %d file(s) from an older version have a name this destination can't tell apart from a newer "+
-		"version's file (they differ only in case or Unicode normalization): %s. Each pair is a rename, or two files, "+
+		"version's file (they differ only in %s): %s. Each pair is a rename, or two files, "+
 		"and only one of them can be written here; restore to a destination that tells them apart to keep both, "+
-		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), strings.Join(pairs, "; "))
+		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), SupersededDifference,
+		strings.Join(pairs, "; "))
 }
 
 // checkOutputCollisions returns an error naming the collisions if two different
@@ -1318,6 +1337,10 @@ func supersededError(superseded map[string]string) error {
 // destination, and were refused as two files, with a hint that didn't help.
 // decideCopies writes one copy, or refuses with ErrTwoCopies, and copies are
 // the ones the restore leaves out.
+//
+// #1621 item 1: and for the name the destination opens. Windows drops a
+// name's trailing dots and spaces, so report.txt and report.txt., two files
+// on a Linux or macOS source, are one file there (rootName).
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
 	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
@@ -1347,7 +1370,14 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	byFile := make(map[fileAt]*file, len(entries))
 	var collisions []string
 	n := 0
-	var byCase, byNorm bool // whether the destination's folding made a pair one path
+	// #1621 item 1: an output path is compared as the path the destination
+	// opens (rootName), which on Windows drops a name's trailing dots and
+	// spaces. Compared as written, report.txt and report.txt. were two
+	// files, and the second replaced the first.
+	key := func(out string, fold, foldNorm bool) string {
+		return outputKey(rootName(destDir, out), fold, foldNorm)
+	}
+	var byCase, byNorm, byTrim bool // whether the destination's folding made a pair one path
 	collide := func(a, b, aOut, bOut string) {
 		n++
 		if len(collisions) < maxListedCollisions {
@@ -1356,8 +1386,9 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		// #1993 review round 2: the destination is named only for a pair it
 		// makes one path, not one that a root's case or --flatten does.
-		byCase = byCase || fold && outputKey(aOut, false, foldNorm) != outputKey(bOut, false, foldNorm)
-		byNorm = byNorm || foldNorm && outputKey(aOut, fold, false) != outputKey(bOut, fold, false)
+		byCase = byCase || fold && key(aOut, false, foldNorm) != key(bOut, false, foldNorm)
+		byNorm = byNorm || foldNorm && key(aOut, fold, false) != key(bOut, fold, false)
+		byTrim = byTrim || outputKey(aOut, fold, foldNorm) != outputKey(bOut, fold, foldNorm)
 	}
 	for _, e := range entries {
 		if e == nil {
@@ -1388,17 +1419,17 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	}
 	owner := make(map[string]*file, len(files))
 	for _, f := range files {
-		key := outputKey(f.out, fold, foldNorm)
-		prev, seen := owner[key]
+		k := key(f.out, fold, foldNorm)
+		prev, seen := owner[k]
 		switch {
 		case !seen:
-			owner[key] = f
+			owner[k] = f
 		case prev.out != f.out && prev.depth != f.depth:
 			// A rename across versions: the newer name wins.
 			older, newer := f, prev
 			if f.depth < prev.depth {
 				older, newer = prev, f
-				owner[key] = f
+				owner[k] = f
 			}
 			if superseded == nil {
 				superseded = make(map[string]string)
@@ -1432,6 +1463,9 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		if byNorm {
 			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+		}
+		if byTrim {
+			hint += "; the destination ignores trailing dots and spaces in a name (Windows)"
 		}
 		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
 			n, hint, strings.Join(collisions, "; "))
@@ -1554,14 +1588,129 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 // file that uploaded fine could not be restored on an ordinary host.
 const maxBufferedObject = 64 << 20
 
+// maxBufferedBytes caps the bytes a restore's groups hold in memory at once,
+// across all of them (#2024): four objects of maxBufferedObject. Each of up
+// to DefaultRestoreConcurrency groups read its object of 64 MiB or less
+// whole, so a restore of large unframed chunks held about 16 of them, 1 GiB
+// and more, which a 2 GB host can't spare. A group whose object would take
+// the restore past the cap streams it instead, as it streams a larger one.
+//
+// #2033 review round 2: a frame group's frame, its compressed bytes and the
+// bytes they decode to, counts against the same cap, and the group waits for
+// room (waitBuffer), since a frame can't stream. The cap bounds what the
+// groups read and decode into, not the decoders' or the SDK's own buffers.
+const maxBufferedBytes = 4 * maxBufferedObject
+
+// reserveBuffer reserves n of the bytes the extractor's groups may hold in
+// memory (maxBufferedBytes, #2024), and reports whether it could; a group
+// that can't streams its object instead. releaseBuffer gives them back.
+func (se *SelectiveExtractor) reserveBuffer(n int64) bool {
+	limit := se.bufferLimit()
+	for {
+		cur := se.buffered.Load()
+		if cur+n > limit {
+			return false
+		}
+		if se.buffered.CompareAndSwap(cur, cur+n) {
+			se.notePeak(cur + n)
+			return true
+		}
+	}
+}
+
+// bufferLimit is the cap on the bytes the extractor's groups hold in memory
+// at once: maxBufferedBytes, or bufferCap when a test sets one.
+func (se *SelectiveExtractor) bufferLimit() int64 {
+	if se.bufferCap > 0 {
+		return se.bufferCap
+	}
+	return maxBufferedBytes
+}
+
+// decodeStart is how much of a frame's recorded decoded size, size, its
+// decode allocates at once, with reserved bytes of the cap, limit, held for
+// the frame (#2033 review round 2, Low 2). A reservation within the cap
+// bounds the recorded size, so all of it is allocated at once, the one
+// buffer the frame needs. A frame reserved alone, past the cap, records a
+// size nothing bounds, and a crafted manifest sets it (#1430), so its buffer
+// starts at maxBufferedObject and grows as the decode goes.
+func decodeStart(size, reserved, limit int64) int64 {
+	if reserved <= limit {
+		return size
+	}
+	return min(size, maxBufferedObject)
+}
+
+// reserveAlone reserves n when nothing else is reserved, however much it is
+// (#2033 review round 2): a frame larger than the cap runs alone.
+func (se *SelectiveExtractor) reserveAlone(n int64) bool {
+	if !se.buffered.CompareAndSwap(0, n) {
+		return false
+	}
+	se.notePeak(n)
+	return true
+}
+
+// notePeak records v as bufferedPeak when it is the most held yet.
+func (se *SelectiveExtractor) notePeak(v int64) {
+	for peak := se.bufferedPeak.Load(); v > peak && !se.bufferedPeak.CompareAndSwap(peak, v); {
+		peak = se.bufferedPeak.Load()
+	}
+}
+
+// waitBuffer reserves n, waiting while the restore's groups hold too much
+// for it (#2033 review round 2). A frame group waits where a whole object
+// streams, since #439 checks a frame's bytes before they are decoded, so a
+// frame can't stream. n more than the cap is reserved once nothing else is.
+// When ctx ends first, it returns ctx's error, having reserved nothing.
+//
+// No group waits while it holds a reservation, and every holder gives its
+// bytes back after bounded work, so a wait ends: either another group holds
+// bytes it will give back, waking this one, or nothing is held and this one
+// goes ahead.
+func (se *SelectiveExtractor) waitBuffer(ctx context.Context, n int64) error {
+	for {
+		se.bufMu.Lock()
+		if se.bufFreed == nil {
+			se.bufFreed = make(chan struct{})
+		}
+		freed := se.bufFreed // taken before the try, so a give-back after it wakes this wait
+		se.bufMu.Unlock()
+		if se.reserveBuffer(n) || se.reserveAlone(n) {
+			return nil
+		}
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// releaseBuffer gives back n reserved bytes, and wakes the groups waiting
+// for room.
+func (se *SelectiveExtractor) releaseBuffer(n int64) {
+	if n == 0 {
+		return
+	}
+	se.buffered.Add(-n)
+	se.bufMu.Lock()
+	if se.bufFreed != nil {
+		close(se.bufFreed)
+		se.bufFreed = nil
+	}
+	se.bufMu.Unlock()
+}
+
 // objectReader returns a reader over the object at s3Key and a func to call
 // when done with it (#1034). The bytes come from the cache, when the
 // extractor keeps one; or from a download held in memory (and cached, by an
 // extractor that keeps a cache), when the object turns out to be at most
-// maxBufferedObject; or else straight from the response body. Either way the
-// read is bounded and checked as openChunkStream describes, so a body that is
-// cut short or runs past its bound fails the read in progress and the file
-// being written is discarded.
+// maxBufferedObject and the restore's groups hold less than maxBufferedBytes
+// (#2024); or else straight from the response body. Either way the read is
+// bounded and checked as openChunkStream describes, so a body that is cut
+// short or runs past its bound fails the read in progress and the file being
+// written is discarded.
 func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, stats *RestoreStats) (io.Reader, func(), error) {
 	if data := se.cache.get(s3Key); data != nil {
 		return bytes.NewReader(data), func() {}, nil
@@ -1570,24 +1719,54 @@ func (se *SelectiveExtractor) objectReader(ctx context.Context, s3Key string, st
 	if err != nil {
 		return nil, nil, err
 	}
-	if size > maxBufferedObject {
+	// #2024: an object of unreported size reserves the most it can buffer.
+	reserve := size
+	if size < 0 {
+		reserve = maxBufferedObject + 1
+	}
+	if size > maxBufferedObject || !se.reserveBuffer(reserve) {
 		atomic.AddInt64(&stats.ChunksDownloaded, 1)
 		return body, func() { _ = body.Close() }, nil
 	}
+	release := func() { se.releaseBuffer(reserve) }
 	// Small, or of unreported size: read up to the buffering limit, and keep
 	// (and cache) the bytes when that turns out to be the whole object.
-	head, err := io.ReadAll(io.LimitReader(body, maxBufferedObject+1))
+	head, err := readHead(body, size)
 	if err != nil {
 		_ = body.Close()
+		release()
 		return nil, nil, fmt.Errorf("read S3 body %q: %w", s3Key, err)
 	}
 	atomic.AddInt64(&stats.ChunksDownloaded, 1)
 	if int64(len(head)) <= maxBufferedObject {
 		_ = body.Close()
 		se.cache.put(s3Key, head)
-		return bytes.NewReader(head), func() {}, nil
+		return bytes.NewReader(head), release, nil
 	}
-	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close() }, nil
+	return io.MultiReader(bytes.NewReader(head), body), func() { _ = body.Close(); release() }, nil
+}
+
+// readHead reads body, an object of size bytes (-1 when unreported), up to
+// maxBufferedObject+1 bytes. #2024: of a reported size it reads into one
+// buffer of that size, where io.ReadAll grew its buffer as it read, so a
+// group held about twice its object; it reads on past the size only if the
+// body runs on, as io.ReadAll would have.
+func readHead(body io.Reader, size int64) ([]byte, error) {
+	if size < 0 {
+		return io.ReadAll(io.LimitReader(body, maxBufferedObject+1))
+	}
+	head := make([]byte, size)
+	if _, err := io.ReadFull(body, head); err != nil {
+		return nil, err
+	}
+	rest, err := io.ReadAll(io.LimitReader(body, maxBufferedObject+1-size))
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) > 0 {
+		head = append(head, rest...)
+	}
+	return head, nil
 }
 
 // openChunkStream opens the object at s3Key and returns its body and reported
@@ -2010,7 +2189,14 @@ func chunkCompression(s3Key, manifestType string) string {
 // the server honored the Range (HTTP 206 with a Content-Range header); a backend
 // that ignores Range returns the whole object with partial=false, which the
 // caller compensates for.
-func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key string, offset, length int64) (data []byte, partial bool, err error) {
+//
+// #2033 review round 2: room, when set, is told how many bytes the answer
+// holds before they are read, its reported length or, when it reports none,
+// the read limit, and whether it is partial, so the caller can reserve them;
+// its error fails the read. The answer is read into one buffer of its
+// reported length (readSized).
+func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key string, offset, length int64,
+	room func(n int64, partial bool) error) (data []byte, partial bool, err error) {
 	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
 	out, err := se.getObject(ctx, s3Key, aws.String(rng))
 	if err != nil {
@@ -2025,11 +2211,55 @@ func (se *SelectiveExtractor) downloadChunkRange(ctx context.Context, s3Key stri
 	if err := checkContentLength(out.ContentLength, limit, "chunk object "+s3Key); err != nil {
 		return nil, false, err
 	}
-	body, err := readAllLimited(out.Body, limit, "chunk object "+s3Key)
+	size := int64(-1)
+	if out.ContentLength != nil && *out.ContentLength >= 0 {
+		size = *out.ContentLength
+	}
+	if room != nil {
+		n := size
+		if n < 0 {
+			n = limit
+		}
+		if err := room(n, out.ContentRange != nil); err != nil {
+			return nil, false, fmt.Errorf("read S3 body %q range %s: %w", s3Key, rng, err)
+		}
+	}
+	body, err := readSized(out.Body, size, limit, "chunk object "+s3Key)
 	if err != nil {
 		return nil, false, fmt.Errorf("read S3 body %q range %s: %w", s3Key, rng, err)
 	}
 	return body, out.ContentRange != nil, nil
+}
+
+// readSized is readAllLimited for a body that reports its length, size (-1
+// when it reports none). #2033 review round 2: it reads into one buffer of
+// that length, where io.ReadAll grew its buffer as it read and held up to
+// about twice the body, and reads on past it only if the body runs on, never
+// past max. A body that ends short is returned short, for the caller to
+// refuse by its length, as before.
+func readSized(r io.Reader, size, max int64, what string) ([]byte, error) {
+	if size < 0 || size > max {
+		return readAllLimited(r, max, what)
+	}
+	buf := make([]byte, size)
+	n, err := io.ReadFull(r, buf)
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return buf[:n], nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rest, err := io.ReadAll(io.LimitReader(r, max-size+1))
+	if err != nil {
+		return nil, err
+	}
+	if size+int64(len(rest)) > max {
+		return nil, fmt.Errorf("%s exceeds safety limit of %d bytes (CSH-SEC-003)", what, max)
+	}
+	if len(rest) > 0 {
+		buf = append(buf, rest...)
+	}
+	return buf, nil
 }
 
 // frameBytes returns frame fr's compressed bytes from body, a ranged GET of
@@ -2097,12 +2327,28 @@ type frameKey struct {
 // GET. Once an answer is partial, no group waits. A failed first GET is
 // handed on to one more group, and when that one fails too, none of the
 // chunk's groups waits.
+//
+// #2033: a held chunk counts against the restore's cap on the bytes its
+// groups hold (maxBufferedBytes). The group whose answer is held hands it the
+// bytes it reserved for it: the whole object, and room to decode the chunk's
+// largest frame, its decode slot. The hold gives them back once the chunk's
+// last group is done. A group that cuts its frame from the hold reserves
+// room for its frame's decoded bytes when there is some, and otherwise
+// decodes in the slot, one group at a time, so the hold never keeps its own
+// chunk's groups from finishing, which would keep it held for good. For the
+// same reason an answer is held only when no other group of its chunk is
+// fetching: one that was would wait for room the hold takes, and the hold is
+// given back only once that group is done. Each such group decodes its own
+// answer instead, within its own reservation. Once a chunk is held, none of
+// its groups fetches.
 type wholeChunks struct {
 	mu      sync.Mutex
 	honored bool // an answer in this call was partial: the endpoint honors Range
 	chunks  map[string]*wholeChunk
 	held    int // chunks whose whole object is held
 	peak    int // the most held at once
+	// release gives back the bytes a hold reserved, once its chunk is done.
+	release func(int64)
 }
 
 // wholeChunk is one chunk's frame groups in a BatchRestore call.
@@ -2111,27 +2357,69 @@ type wholeChunk struct {
 	answered chan struct{} // closed when the chunk's first GET has answered; nil until it is sent
 	retried  bool          // the chunk's first GET failed and was handed on to another group
 	body     []byte        // the whole object, once an answer returned it
+	fetching int           // groups of the chunk whose GET is out (#2033)
+	// slot is the decoded size of the chunk's largest frame, the room a
+	// hold keeps for decoding one of its frames; decode is held by the group
+	// decoding in it.
+	slot   int64
+	decode chan struct{}
+	// reserved is the bytes the hold owns: body's and slot's.
+	reserved int64
 }
 
-// newWholeChunks counts groups' frame groups by chunk.
-func newWholeChunks(groups []*frameGroup) *wholeChunks {
-	w := &wholeChunks{chunks: make(map[string]*wholeChunk)}
+// newWholeChunks counts groups' frame groups by chunk, and the decoded size
+// of each chunk's largest frame. release gives back a hold's bytes.
+func newWholeChunks(groups []*frameGroup, release func(int64)) *wholeChunks {
+	w := &wholeChunks{chunks: make(map[string]*wholeChunk), release: release}
 	for _, g := range groups {
 		c := w.chunks[g.chunk.S3Key]
 		if c == nil {
-			c = &wholeChunk{}
+			c = &wholeChunk{decode: make(chan struct{}, 1)}
 			w.chunks[g.chunk.S3Key] = c
 		}
 		c.groups++
+		c.slot = max(c.slot, g.frame.UncompressedSize)
 	}
 	return w
+}
+
+// slot is the decoded size of the largest frame of the chunk at key: the
+// room a group whose answer may be held reserves to decode with, so the hold
+// can keep it for the chunk's other groups.
+func (w *wholeChunks) slot(key string) int64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.chunks[key].slot
+}
+
+// inSlot waits for the decode slot of the chunk at key, which a group cutting
+// its frame from the chunk's hold decodes in when it can't reserve room of its
+// own, and returns a func that gives it back, and the bytes the hold reserved.
+// It holds no reservation while it waits: the slot's holder decodes and writes
+// its files, then lets go. When ctx ends first, it returns ctx's error.
+func (w *wholeChunks) inSlot(ctx context.Context, key string) (func(), int64, error) {
+	w.mu.Lock()
+	c := w.chunks[key]
+	w.mu.Unlock()
+	select {
+	case c.decode <- struct{}{}:
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	}
+	w.mu.Lock()
+	reserved := c.reserved
+	w.mu.Unlock()
+	return func() { <-c.decode }, reserved, nil
 }
 
 // frame returns the bytes of the chunk at key that hold a frame: fetch's
 // answer, partial when the endpoint honored the Range, or the whole object
 // another of the chunk's groups was answered with. fetched is false for the
-// latter, which sent no GET.
-func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byte, bool, error)) (body []byte, partial, fetched bool, err error) {
+// latter, which sent no GET. held is true when fetch's answer became the
+// chunk's hold, which then owns the bytes keep returns: those the group
+// reserved for it (#2033).
+func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byte, bool, error),
+	keep func() int64) (body []byte, partial, fetched, held bool, err error) {
 	w.mu.Lock()
 	c := w.chunks[key]
 	// Wait while another group's GET is the chunk's first and the call
@@ -2142,7 +2430,7 @@ func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byt
 		select {
 		case <-answered:
 		case <-ctx.Done():
-			return nil, false, false, ctx.Err()
+			return nil, false, false, false, ctx.Err()
 		}
 		w.mu.Lock()
 		if c.answered == answered && c.body == nil && !w.honored {
@@ -2152,23 +2440,29 @@ func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byt
 	if c.body != nil {
 		body = c.body
 		w.mu.Unlock()
-		return body, false, false, nil
+		return body, false, false, false, nil
 	}
 	first := c.answered == nil
 	if first {
 		c.answered = make(chan struct{})
 	}
+	c.fetching++
 	w.mu.Unlock()
 
 	body, partial, err = fetch()
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	c.fetching--
 	if err == nil {
 		if partial {
 			w.honored = true
-		} else if c.body == nil && c.groups > 1 {
+		} else if c.body == nil && c.groups > 1 && c.fetching == 0 {
 			c.body = body
+			if keep != nil {
+				c.reserved = keep()
+			}
+			held = true
 			w.held++
 			w.peak = max(w.peak, w.held)
 		}
@@ -2188,23 +2482,31 @@ func (w *wholeChunks) frame(ctx context.Context, key string, fetch func() ([]byt
 			c.answered = nil
 		}
 	}
-	return body, partial, true, err
+	return body, partial, true, held, err
 }
 
 // done records that one of the frame groups of the chunk at key is done, and
-// lets go of the chunk after its last.
+// lets go of the chunk after its last, giving back the bytes its hold
+// reserved (#2033).
 func (w *wholeChunks) done(key string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	c := w.chunks[key]
 	c.groups--
 	if c.groups > 0 {
+		w.mu.Unlock()
 		return
 	}
+	var reserved int64
 	if c.body != nil {
 		w.held--
+		reserved, c.reserved = c.reserved, 0
+		c.body = nil
 	}
 	delete(w.chunks, key)
+	w.mu.Unlock()
+	if reserved > 0 && w.release != nil {
+		w.release(reserved) // wakes waiters, so not under w.mu
+	}
 }
 
 // frameFor returns the frame of chunk that holds all of entry, for restoring
@@ -2250,15 +2552,103 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 	all := int64(len(g.files))
 	label := frameGroupLabel(g.files)
 
-	comp, partial, fetched, err := shared.frame(ctx, key, func() ([]byte, bool, error) {
-		return se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize)
-	})
+	// #2033 review round 2: the frame's compressed bytes and the bytes they
+	// decode to are held at once, and the group read and decoded them with
+	// growing buffers while it reserved nothing, so 16 groups of 32 MiB frames
+	// held 1.6 GB. It now reserves both against the restore's cap before it
+	// asks for them, waiting for room, and gives them back once its files are
+	// written, or when it fails.
+	//
+	// It reserves in its fetch, the one place its GET is sent (#2028's shared
+	// chunks), so it holds nothing while it waits in shared.frame for its
+	// chunk's first answer.
+	var reserved int64
+	release := func() {
+		se.releaseBuffer(reserved)
+		reserved = 0
+	}
+	leaveSlot := func() {}
+	free := func() {
+		release()
+		leaveSlot()
+		leaveSlot = func() {}
+	}
+	defer free()
+	fetch := func() ([]byte, bool, error) {
+		reserved = fr.CompressedSize + fr.UncompressedSize
+		if err := se.waitBuffer(ctx, reserved); err != nil {
+			reserved = 0
+			return nil, false, err
+		}
+		// An endpoint that ignores Range answers with the whole chunk, which
+		// the group then holds instead of its frame, with room to decode the
+		// chunk's largest frame, which a hold of the answer keeps for the
+		// chunk's other groups (wholeChunks). Every whole answer counts so,
+		// held or not: after a failed first GET, each of a chunk's groups can
+		// be answered whole at once (#2028 review round 2). The group grows its
+		// reservation when there is room, and otherwise gives back what it
+		// holds before it waits for the whole, so it never waits holding a
+		// reservation.
+		//
+		// #2033 review round 4 (aff52d6's Low 1): only a partial answer is the
+		// frame alone. A whole answer no larger than the frame, the answer for
+		// a crafted manifest's frame that claims the whole object, was taken
+		// for one too, and became its chunk's hold with no slot. Within the
+		// cap, the hold's reservation then bounded the recorded size of a
+		// frame decoded in the slot, which the manifest sets, so the decode
+		// allocated all of it at once (#1430): 512 MiB for a 64 KiB frame.
+		room := func(n int64, partial bool) error {
+			if partial && n <= fr.CompressedSize {
+				return nil // the frame alone, which is reserved
+			}
+			need := n + max(fr.UncompressedSize, shared.slot(key))
+			if need <= reserved {
+				return nil
+			}
+			if se.reserveBuffer(need - reserved) {
+				reserved = need
+				return nil
+			}
+			release()
+			if err := se.waitBuffer(ctx, need); err != nil {
+				return err
+			}
+			reserved = need
+			return nil
+		}
+		return se.downloadChunkRange(ctx, key, fr.CompressedOffset, fr.CompressedSize, room)
+	}
+	// A held answer takes the bytes reserved for it.
+	keep := func() int64 {
+		n := reserved
+		reserved = 0
+		return n
+	}
+	comp, partial, fetched, held, err := shared.frame(ctx, key, fetch, keep)
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
 	}
 	if fetched {
 		atomic.AddInt64(&stats.ChunksDownloaded, 1)
+	}
+	// #2033: a frame cut from its chunk's hold, this group's answer or
+	// another's, holds only its decoded bytes beyond the hold's. The group
+	// reserves room for them when there is some, and otherwise decodes in the
+	// hold's slot.
+	decodeReserved := reserved
+	if !fetched || held {
+		if se.reserveBuffer(fr.UncompressedSize) {
+			reserved = fr.UncompressedSize
+			decodeReserved = reserved
+		} else {
+			leave, holdReserved, err := shared.inSlot(ctx, key)
+			if err != nil {
+				se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
+				return
+			}
+			leaveSlot, decodeReserved = leave, holdReserved
+		}
 	}
 
 	// #1429: a backend that ignores the Range returns the whole object. The
@@ -2290,7 +2680,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 
 	// #1430: the decode is bounded by what the frame records it decodes to.
 	// comp is the frame alone even when the Range was ignored (#1429).
-	raw, err := decodeZstdFrame(comp, fr.UncompressedSize)
+	raw, err := decodeZstdFrameFrom(comp, fr.UncompressedSize, decodeStart(fr.UncompressedSize, decodeReserved, se.bufferLimit()))
 	if err != nil {
 		se.noteFailure(stats, all, fmt.Errorf("%s: %w", label, err))
 		return
@@ -2311,6 +2701,7 @@ func (se *SelectiveExtractor) restoreFrameGroup(ctx context.Context, g *frameGro
 		atomic.AddInt64(&stats.Restored, 1)
 		atomic.AddInt64(&stats.Bytes, n)
 	}
+	free() // the frame's bytes are done with
 	// #1427: a file the frame doesn't hold where the index says is restored
 	// from the whole chunk, which finds its member by name.
 	if len(whole) > 0 {
@@ -2430,6 +2821,17 @@ const frameDecodeFloor = 8 << 20
 // bounded by size plus frameDecodeSlack (at least frameDecodeFloor), and a
 // frame that decodes to any other length than size is refused.
 func decodeZstdFrame(compressed []byte, size int64) ([]byte, error) {
+	return decodeZstdFrameFrom(compressed, size, min(size, maxBufferedObject))
+}
+
+// decodeZstdFrameFrom is decodeZstdFrame into a buffer that starts with room
+// for start bytes, at most size (decodeStart). #2033 review round 2: DecodeAll,
+// for a frame that doesn't declare its size, as the archiver's streamed frames
+// don't, grew its buffer as it decoded. A buffer started at the recorded size
+// is the one buffer the frame needs. decodeZstdFrame starts at most at
+// maxBufferedObject, so a recorded size nothing else bounds isn't allocated
+// before the decode has checked it.
+func decodeZstdFrameFrom(compressed []byte, size, start int64) ([]byte, error) {
 	if size <= 0 {
 		return nil, fmt.Errorf("decode zstd frame: the frame index records %d uncompressed bytes", size)
 	}
@@ -2439,7 +2841,9 @@ func decodeZstdFrame(compressed []byte, size int64) ([]byte, error) {
 		return nil, fmt.Errorf("zstd decoder: %w", err)
 	}
 	defer dec.Close()
-	raw, err := dec.DecodeAll(compressed, nil)
+	// The slack is the 32 bytes the decoder may write past the end of what it
+	// decodes.
+	raw, err := dec.DecodeAll(compressed, make([]byte, 0, min(start, size)+32))
 	if errors.Is(err, zstd.ErrDecoderSizeExceeded) {
 		return nil, fmt.Errorf("decode zstd frame: it decodes to more than the %d bytes the frame index records", size)
 	}

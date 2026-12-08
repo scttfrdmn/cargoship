@@ -87,12 +87,12 @@ func archivedObject(err error) (storageClass, accessTier string, ok bool) {
 	return "", "", false
 }
 
-// archivedDetail explains an archived object's status. #1434: an
-// INTELLIGENT_TIERING object is named by its archive tier, since the class
-// alone reads as a readable one, and its restore moves it back to the Frequent
-// Access tier rather than making a copy that expires.
-func archivedDetail(what, s3Key, storageClass, accessTier string) string {
-	class := "an archival storage class"
+// archivedWhere names where an archived object is, as archivedObject found it,
+// for "is in %s and can't be read". #1434: an INTELLIGENT_TIERING object is
+// named by its archive tier, since the class alone reads as a readable one;
+// tiering reports one, whose restore moves it back to the Frequent Access tier
+// rather than making a copy that expires.
+func archivedWhere(storageClass, accessTier string) (where string, tiering bool) {
 	switch {
 	case storageClass == string(types.StorageClassIntelligentTiering):
 		tier := "one of its archive tiers"
@@ -102,14 +102,23 @@ func archivedDetail(what, s3Key, storageClass, accessTier string) string {
 		case types.IntelligentTieringAccessTierDeepArchiveAccess:
 			tier = "its Deep Archive Access tier"
 		}
-		return fmt.Sprintf("%s %s is in INTELLIGENT_TIERING, in %s, and can't be read until it is restored "+
-			"(cargoship restore requests the retrieval, which moves it back to the Frequent Access tier); "+
-			"run verify --deep again once it is", what, s3Key, tier)
+		return "INTELLIGENT_TIERING, in " + tier + ",", true
 	case storageClass != "":
-		class = "the " + storageClass + " storage class"
+		return "the " + storageClass + " storage class", false
+	}
+	return "an archival storage class", false
+}
+
+// archivedDetail explains an archived object's status to verify --deep
+// (archivedWhere).
+func archivedDetail(what, s3Key, storageClass, accessTier string) string {
+	where, tiering := archivedWhere(storageClass, accessTier)
+	thaw := ""
+	if tiering {
+		thaw = ", which moves it back to the Frequent Access tier"
 	}
 	return fmt.Sprintf("%s %s is in %s and can't be read until it is restored "+
-		"(cargoship restore requests the retrieval); run verify --deep again once it is", what, s3Key, class)
+		"(cargoship restore requests the retrieval%s); run verify --deep again once it is", what, s3Key, where, thaw)
 }
 
 // ChunkVerifyResult is the per-chunk outcome of a deep verification.

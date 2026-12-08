@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -192,7 +191,7 @@ func TestMergeChain_ACaseOnlyRenameUnderTheRootKeepsBothNames(t *testing.T) {
 func TestBatchRestore_AWindowsRootsCaseRestoresOneTree(t *testing.T) {
 	merged, client := caseChain(t)
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(merged, client, 0).BatchRestore(context.Background(), paths(merged.Files), dest)
+	stats, err := NewSelectiveExtractor(merged, client, 0).BatchRestore(restoreCtx(t), paths(merged.Files), dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 

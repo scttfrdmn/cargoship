@@ -43,7 +43,7 @@ func TestSetPrefix_FetchesFromTheReadPrefix(t *testing.T) {
 		se := NewSelectiveExtractor(m, client, 0).SetPrefix("moved")
 		assert.Equal(t, []string{"moved/chunk-0.tar.zst"}, se.ChunkKeysForPaths([]string{"/abs/src/f.bin"}),
 			"the Glacier pre-flight must check the same keys the restore reads")
-		stats, err := se.BatchRestore(context.Background(), []string{"/abs/src/f.bin"}, t.TempDir())
+		stats, err := se.BatchRestore(restoreCtx(t), []string{"/abs/src/f.bin"}, t.TempDir())
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
 		assert.Equal(t, []string{"moved/chunk-0.tar.zst"}, client.requestedKeys())
@@ -51,7 +51,7 @@ func TestSetPrefix_FetchesFromTheReadPrefix(t *testing.T) {
 
 	t.Run("restore at the bucket root", func(t *testing.T) {
 		client := &mockS3Client{chunks: map[string][]byte{"chunk-0.tar.zst": chunk}}
-		stats, err := NewSelectiveExtractor(m, client, 0).SetPrefix("").BatchRestore(context.Background(), []string{"/abs/src/f.bin"}, t.TempDir())
+		stats, err := NewSelectiveExtractor(m, client, 0).SetPrefix("").BatchRestore(restoreCtx(t), []string{"/abs/src/f.bin"}, t.TempDir())
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
 	})

@@ -384,11 +384,20 @@ type FileEntry struct {
 // RebalanceCheck is the mark a check of a manifest's balanced files leaves
 // on it (#1940): every entry that names a rebalance chunk and records no
 // RebalancedFrom, as a balance of a release before v0.52.0 left it, was
-// checked against its original chunk by release CargoshipVersion at
-// CheckedAt. Each was repaired, or found to hold its original's bytes (and
-// then records RebalancedFrom), or is in Unresolved. Only the manifest it is
-// in is vouched for: a compaction that merges it with other versions
-// (MergeChain) doesn't keep the mark.
+// vouched for by release CargoshipVersion at CheckedAt, or is in Unresolved.
+// A check of the manifest itself checked each against its original chunk:
+// each was repaired, or found to hold its original's bytes (and then records
+// RebalancedFrom), or is in Unresolved. A compaction marks the merged
+// manifest it stores (CompactionRebalanceCheck, #1940 design §6): each such
+// entry it keeps was cleared, in its version as stored, by the order of its
+// balance and that version's compaction or by its chunk's mark, or came from
+// a version marked checked, whose Unresolved paths the merge keeps are
+// listed again. MergeChain itself drops a version's mark, which vouches only
+// for the manifest it is in.
+//
+// The mark vouches for those entries as they are: a writer that adds or
+// changes an entry that names a rebalance chunk and records no
+// RebalancedFrom must drop it.
 type RebalanceCheck struct {
 	// CheckedAt is when the check ran.
 	CheckedAt time.Time `json:"checked_at"`

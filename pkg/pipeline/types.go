@@ -363,11 +363,13 @@ type Pipeline struct {
 	// manifest and deleted once it is stored. #1959: and those holding only
 	// files the source no longer has, and the direct files' entries it left
 	// out (replacedFiles), whose objects are deleted too. undeleted is what
-	// of them couldn't be deleted (Result.Undeleted). Set and read on Run's
-	// goroutine.
-	replacedChunks []manifest.ChunkEntry
-	replacedFiles  []manifest.FileEntry
-	undeleted      map[types.StorageClass]ClassTotal
+	// of them couldn't be deleted (Result.Undeleted). #2049: replacedDeleted
+	// is what of them was deleted (Result.ReplacedDeleted). Set and read on
+	// Run's goroutine.
+	replacedChunks  []manifest.ChunkEntry
+	replacedFiles   []manifest.FileEntry
+	undeleted       map[types.StorageClass]ClassTotal
+	replacedDeleted map[types.StorageClass]ClassTotal
 	// #2004: when Run started, by the local clock, and what the sweep of a
 	// resumed upload removed (Result.Swept). The sweep leaves anything S3
 	// dates from then on. Set and read on Run's goroutine.
@@ -707,6 +709,12 @@ type Result struct {
 	// objects a stopped run stored under it that no manifest names, and the
 	// multipart uploads it left open.
 	Swept SweepTotal
+	// ReplacedDeleted is what a resume left out of its final manifest and
+	// deleted (#2049), by the class each object was in, counted as
+	// Undeleted counts what it couldn't. S3 bills an object deleted from a
+	// class with a minimum storage duration for the rest of it, so the
+	// budget books that early deletion, as it does the sweep's (ByClass).
+	ReplacedDeleted map[types.StorageClass]ClassTotal
 }
 
 // StoredObjects returns how many data objects the upload stored: one per file
