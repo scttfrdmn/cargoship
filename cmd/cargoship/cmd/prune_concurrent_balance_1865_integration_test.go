@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -223,4 +224,119 @@ func TestPrune_SaysWhenItCantListAPrunedVersion(t *testing.T) {
 			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 		})
 	}
+}
+
+// TestPrune_SweepsEachRootWhoseManifestItDeleted pins the #1981 review
+// round 3's N1. A balance of a pruned version, v1, lands just before the
+// deletes, and S3 refuses one planned key, as Object Lock does. Prune swept
+// the roots only when every delete succeeded: it exited 1 naming that key,
+// and left v1's balance chunks, named by nothing and never mentioned, where
+// no later prune or delete finds them. It sweeps each pruned root whose
+// manifest S3 confirmed deleted, whatever happened to the other keys, and
+// says what it leaves under a root whose manifest it couldn't delete.
+func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail func(ids []string, keys func(id string) []string) string // the key S3 refuses to delete
+	}{
+		{name: "a data key of another pruned version is refused", fail: func(ids []string, keys func(string) []string) string {
+			for _, k := range keys(ids[1]) {
+				if strings.Contains(k, "/chunk-") {
+					return k
+				}
+			}
+			return ""
+		}},
+		{name: "the balanced version's manifest is refused", fail: func(ids []string, _ func(string) []string) string {
+			return "/uploads/" + ids[0] + "/" + manifest.ManifestFileNameGZ
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "prune-partial-1981"
+			want, ids, dataset := compactionRaceChain(t, e, prefix, 3)
+			balanced, kept := ids[0], ids[2]
+			refused := tc.fail(ids, func(id string) []string { return e.keysUnder(t, prefix, id) })
+			require.NotEmpty(t, refused)
+
+			var balanceOut string
+			var balanceErr error
+			pd := &partialDeleteEndpoint{}
+			balance := &raceStep{match: isObjectsDelete, serve: func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
+				balanceOut, balanceErr = e.balanceNow(prefix, balanced)
+				pd.deleteObjects(w, r, e, map[string]string{refused: "AccessDenied"})
+			}}
+			raceProxy(t, balance)
+
+			out, err := e.pruneKeeping(t, prefix, dataset, 1)
+			balance.off.Store(true)
+			require.True(t, balance.fired.Load(), "the balance ran: %s", out)
+			require.NoError(t, balanceErr, balanceOut)
+			require.Contains(t, balanceOut, "Files moved:")
+			require.Error(t, err, out)
+			assert.Contains(t, err.Error(), refused, "the refused key is named")
+			assert.Contains(t, pd.refused[0], refused)
+
+			var left []string
+			for _, k := range e.keysUnder(t, prefix, balanced) {
+				if strings.Contains(k, "/chunk-rebalance-") {
+					left = append(left, k)
+				}
+			}
+			if strings.HasSuffix(refused, manifest.ManifestFileNameGZ) {
+				// v1's manifest stays, and names the balance's chunks: they
+				// stay with it, and are named.
+				require.NotEmpty(t, left, out)
+				assert.NotContains(t, out, "stored while this prune ran.")
+				assert.Contains(t, out, "Warning: the manifest of pruned version "+balanced+" couldn't be deleted, so the "+
+					fmt.Sprint(len(left))+" chunk(s) a balance of it stored while this prune ran are left with it")
+				for _, k := range left {
+					assert.Contains(t, out, "s3://"+e.bucket+"/"+k)
+				}
+				assert.Contains(t, out, "run prune again once it can be deleted")
+			} else {
+				assert.Empty(t, left, "the balance's chunks under v1's root are deleted: %s", out)
+				assert.Contains(t, out, "that a balance of a pruned version stored while this prune ran.")
+				e.requireOnlyNamedBy(t, prefix, balanced, kept, out)
+			}
+			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+		})
+	}
+}
+
+// TestBalance_SaysWhenAPruneDeletedTheVersion pins the message of the #1981
+// review round 3. A prune that removes the version a balance runs on, while
+// the balance writes its chunks, deletes the version's manifest, and the
+// balance's write of its own gets a 404. It said "another balance, or
+// another writer, changed the manifest" and to run balance again, of a
+// version there is no more. It says the version was deleted, and that
+// there is nothing to run again.
+func TestBalance_SaysWhenAPruneDeletedTheVersion(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "balance-pruned-1981"
+	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	pruned, kept := ids[0], ids[1]
+
+	var pruneOut string
+	var pruneErr error
+	f := &balanceFaults{manifestKey: manifest.UploadKey(prefix, pruned, manifest.ManifestFileNameGZ),
+		afterChunkPut: func(n int) {
+			if n == 1 {
+				pruneOut, pruneErr = e.pruneKeeping(t, prefix, dataset, 1)
+			}
+		}}
+	out, err := e.rebalanceThrough(t, f, prefix, pruned)
+	require.NoError(t, pruneErr, pruneOut)
+	require.Error(t, err, out)
+	t.Logf("error: %v", err)
+	assert.Contains(t, err.Error(), "the manifest of "+pruned+" was deleted while this balance ran")
+	assert.Contains(t, err.Error(), "there is nothing to run balance on again")
+	assert.NotContains(t, err.Error(), "Run balance again")
+	assert.NotContains(t, err.Error(), "another balance, or another writer")
+	assert.Equal(t, []string{kept}, versionsUnder(t, e, prefix))
+	for _, k := range e.keysUnder(t, prefix, pruned) {
+		assert.NotContains(t, k, "/chunk-rebalance-", "the balance's chunks are deleted: %s", out)
+	}
+	e.requireOnlyNamedBy(t, prefix, pruned, kept, out)
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
 }

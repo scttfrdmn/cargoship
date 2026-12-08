@@ -312,9 +312,14 @@ objects there, and counts the chunks a balance that failed left there, or one
 still running wrote, in an `Also delete:` line; the prompt counts them too.
 Once its deletes are done, it lists those versions again and deletes the
 chunks a balance of one stored while prune ran, whose manifest, the only one
-that names them, prune deleted, in an `Also deleted` line. A balance whose
-manifest write lands after the deletes finds the manifest gone, and deletes
-its own new chunks. Only a balance's chunks, `shard-N/chunk-rebalance-M`, are
+that names them, prune deleted, in an `Also deleted` line. It does so for each
+version whose manifest S3 confirmed deleted, even when S3 refused another of
+its deletes, as Object Lock does. Under a version whose manifest it couldn't
+delete, it names those chunks in a warning and leaves them: that manifest may
+be the balance's, which names them, and a prune run again once it can be
+deleted deletes them with the version. A balance whose manifest write lands
+after the deletes finds the manifest gone, deletes its own new chunks, and
+says the version was deleted, with nothing to run again. Only a balance's chunks, `shard-N/chunk-rebalance-M`, are
 deleted this way: a file of yours under a version's root, or a dataset whose
 prefix is below one, stays. When a listing fails, prune warns that such
 chunks, if any, are left in place. Before v0.52.0 they were left in place,

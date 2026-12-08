@@ -86,8 +86,10 @@ read (an S3 conditional write), so of two overlapping runs on one upload only
 the first to store its manifest succeeds. The other finds the manifest
 changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
 manifest as the first run stored it, and exits 1, saying another balance
-changed the manifest and to run balance again. When the store gave no ETag for
-the manifest, there is nothing to condition the write on: it is a plain one, and
+changed the manifest and to run balance again. When another command, such as a
+prune of the version or a delete, removed the upload meanwhile, it says so, and
+that there is nothing to run again. When the store gave no ETag for the
+manifest, there is nothing to condition the write on: it is a plain one, and
 balance warns that it can't check for another run.
 
 Examples:
@@ -568,7 +570,9 @@ func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client
 //     chunks the manifest as read back doesn't name are deleted
 //     (pipeline.RemoveNewChunks). They used to be left, billed, with nothing
 //     naming them. When the manifest changed, another balance, or another
-//     writer, stored it, and the error says to run balance again.
+//     writer, stored it, and the error says to run balance again; when it
+//     was deleted, by a prune or a delete, that there is nothing to run
+//     again (#1981 review round 3).
 //   - Otherwise a request may have reached S3 and not been answered (a reset
 //     connection, a timeout, a 5xx), and such a write can still be stored
 //     after the read (#1791 review). The new chunks stay, and the error lists
@@ -605,7 +609,15 @@ func rebalancedManifestWriteFailed(ctx context.Context, s3Client *s3.Client, kms
 			"and such a write can still be stored after the manifest as read back, which doesn't name them")
 	}
 	cause := fmt.Errorf("failed to upload manifest (no vacated chunk was deleted; the previous manifest is intact): %w", werr)
-	if errors.Is(werr, manifest.ErrManifestChanged) {
+	switch {
+	case errors.Is(werr, manifest.ErrManifestChanged) && manifest.IsNotFound(rerr):
+		// #1981 review round 3: a prune removed the version, or a delete the
+		// upload. It was told to run balance again, of an upload there is
+		// no more.
+		cause = fmt.Errorf("the manifest of %s was deleted while this balance ran: another command, such as prune or "+
+			"delete, removed the upload, so this rebalance isn't stored, no vacated chunk was deleted, and there is "+
+			"nothing to run balance on again: %w", uploadID, werr)
+	case errors.Is(werr, manifest.ErrManifestChanged):
 		cause = fmt.Errorf("another balance, or another writer, changed the manifest of %s while this balance ran, so "+
 			"this rebalance isn't stored: the manifest is as that one left it, and no vacated chunk was deleted. "+
 			"Run balance again to rebalance the upload as it is now: %w", uploadID, werr)
