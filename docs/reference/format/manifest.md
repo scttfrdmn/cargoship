@@ -119,6 +119,11 @@ type Manifest struct {
 	// know it ignores it.
 	ReplacesManifestID string `json:"replaces_manifest_id,omitempty"`
 
+	// RebalanceCheck records that a check of this manifest's balanced files
+	// ran (#1940). Nil on a manifest no check marked, and on every manifest
+	// written before v0.52.0. Omitempty; see below.
+	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
@@ -267,6 +272,9 @@ type FileEntry struct {
 	OriginalShardID   int    `json:"original_shard_id,omitempty"`
 	OriginalS3Key     string `json:"original_s3_key,omitempty"`
 	DeduplicationRefs int32  `json:"deduplication_refs,omitempty"`
+
+	// The chunk a balance moved this file out of (#1940, since v0.52.0).
+	RebalancedFrom string `json:"rebalanced_from,omitempty"`
 }
 ```
 
@@ -316,6 +324,50 @@ treats `"mode": 0` the same way.
   `--generate-dvc-files`). Uploads written earlier don't have it. It is **not**
   an integrity guarantee — do not use it for verification.
 :::
+
+### `rebalanced_from` and `rebalance_check` (since v0.52.0)
+
+`balance --execute` moves files out of the chunks the upload wrote into chunks
+it names `uploads/<id>/shard-<n>/chunk-rebalance-<m>.tar.zst` (`.tar` when
+uncompressed), and repoints each moved file's `s3_key` there. Since v0.52.0 it
+also records, in `rebalanced_from`, the key of the chunk the file was in before
+any balance moved it, as the manifest recorded that key: the upload's chunk, or,
+in a version `dataset prune` compacted, the merged version's chunk the
+compaction named. A later balance keeps it. A copy of an upload read under
+another upload ID re-roots it as it re-roots `s3_key`.
+
+A balance before v0.52.0 recorded nothing. In a compacted version, it could
+read a moved file from another version's chunk and store those bytes as the
+file ([#1930](https://github.com/scttfrdmn/cargoship/issues/1930),
+[#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). So an entry that
+names a `chunk-rebalance-` chunk and records no `rebalanced_from` is one such a
+balance moved, or moved again from where one put it, and only a check against
+its original chunk can vouch for it. A balance since v0.52.0 doesn't record an
+origin for a file it moves out of such a chunk, so the entry stays unrecorded.
+
+`rebalance_check` marks a manifest whose unrecorded entries were checked:
+
+```go
+type RebalanceCheck struct {
+	CheckedAt        time.Time `json:"checked_at"`        // when the check ran
+	CargoshipVersion string    `json:"cargoship_version"` // the release that ran it
+	Unresolved       []string  `json:"unresolved,omitempty"`
+}
+```
+
+Each such entry was repaired, or found to hold its original chunk's bytes (and
+then records `rebalanced_from`), or is listed by path in `unresolved`: no
+stored chunk holds the file as its entry records it, or two do, and the operator
+accepted it as it is. The mark vouches only for the manifest it is in. A
+compaction stores a merged manifest with the entries of every version it merges,
+so it records none.
+
+Both fields are additive and omitted when not recorded, so the format version
+stays `2.3` and neither is a required feature: every release reads the manifest.
+A release before v0.52.0 that rewrites the manifest (its `balance --execute`, or
+a compaction by its `dataset prune`) drops both. That leaves the entries it
+wrote unrecorded and the manifest unmarked, which is what it must be: that
+release may have changed them.
 
 ### The `Metadata` map
 
