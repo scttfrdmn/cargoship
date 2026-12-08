@@ -57,6 +57,9 @@ const (
 	// AccrualReconciled is an entry `budget reconcile` opened from an S3
 	// listing (#1477).
 	AccrualReconciled AccrualOrigin = "reconcile"
+	// AccrualRebalanced is an entry `balance --execute` opened for the chunks
+	// it wrote (#1473): a cohort of its upload's data, named by Chunks.
+	AccrualRebalanced AccrualOrigin = "rebalance"
 )
 
 // CloseReason says what closed part of an accrual entry.
@@ -74,6 +77,9 @@ const (
 	// CloseReconcile is `budget reconcile`, which found the data gone or
 	// changed.
 	CloseReconcile CloseReason = "reconcile"
+	// CloseRebalance is `balance --execute`, which deletes the chunks it
+	// vacated.
+	CloseRebalance CloseReason = "rebalance"
 )
 
 // Where an entry's rate came from, for AccrualRate.Source.
@@ -204,8 +210,9 @@ type AccrualEntry struct {
 	RecordedClass string `json:"recorded_class,omitempty"`
 	Region        string `json:"region"`
 	// RawBytes is the data protected, the record's SizeBytes: what the volume
-	// quota counts. 0 on a reconcile entry (AccrualReconciled), which stands
-	// for no record: its data was counted by its upload's record, or by none.
+	// quota counts. 0 on a reconcile entry (AccrualReconciled) and a
+	// balance's (AccrualRebalanced), which stand for no record: their data
+	// was counted by its upload's record, or by none.
 	RawBytes int64 `json:"raw_bytes"`
 	// StoredBytes is what S3 stores for it (#1702); 0 is not measured, and
 	// the entry then accrues on RawBytes (PricedBytes).
@@ -241,6 +248,14 @@ type AccrualEntry struct {
 	// region and class for re-prices it once, from Start, and clears it
 	// (reprice). nil on every other entry.
 	Provisional *AccrualProvisional `json:"provisional,omitempty"`
+	// Chunks is the cohort the entry stands for (#1473): the data objects of
+	// its upload named as `balance --execute` names the chunks it writes,
+	// shard-N/chunk-rebalance-M.tar[.zst], with M in the range. It is set on
+	// a balance's entry (AccrualRebalanced), and on one a reconcile opens for
+	// that cohort's data in another class. nil on an entry of the upload's
+	// own data, which stands for every other data object of it, a balance
+	// chunk no open entry's range holds among them (cohort.go).
+	Chunks *ChunkRange `json:"chunks,omitempty"`
 }
 
 // AccrualProvisional is what a provisional adoption is re-priced with: its
@@ -822,9 +837,12 @@ func (e *AccrualEntry) validate() error {
 		return err
 	}
 	switch e.Origin {
-	case AccrualFromRecord, AccrualAdopted, AccrualCarried, AccrualReconciled:
+	case AccrualFromRecord, AccrualAdopted, AccrualCarried, AccrualReconciled, AccrualRebalanced:
 	default:
 		return fmt.Errorf("unknown origin %q", e.Origin)
+	}
+	if err := e.validateChunks(); err != nil {
+		return err
 	}
 	switch e.Left {
 	case "":
@@ -949,7 +967,7 @@ func (c AccrualClose) validate() error {
 		return errors.New("the close says where it was settled from, but isn't settled")
 	}
 	switch c.Reason {
-	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile:
+	case CloseDelete, ClosePrune, CloseScuttle, CloseReconcile, CloseRebalance:
 	default:
 		return fmt.Errorf("the close has an unknown reason %q", c.Reason)
 	}
@@ -1229,6 +1247,7 @@ func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
 	adoption := (a.Origin == AccrualFromRecord) != (b.Origin == AccrualFromRecord)
 	if a.Project != b.Project || a.UploadID != b.UploadID || a.Class != b.Class ||
 		a.RecordedClass != b.RecordedClass || a.Region != b.Region || a.RawBytes != b.RawBytes ||
+		a.Chunks.key() != b.Chunks.key() ||
 		!a.Start.Equal(b.Start) ||
 		!adoption && (a.StoredBytes != b.StoredBytes || a.Objects != b.Objects || a.MinDays != b.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)

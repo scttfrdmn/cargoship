@@ -118,6 +118,28 @@ A remount that changes the device number (NFS, some FUSE mounts, an external
 disk) makes every file miss its record, so each is tiered by its own access
 time.
 
+The resume state keeps a file's record only until a saved partial manifest
+records the file as stored. So the records are of the files scanned but not
+yet saved as stored, not of every file in the source
+([#1851](https://github.com/scttfrdmn/cargoship/issues/1851)). That holds
+across a chain of resumes: each keeps the records of the files its scan hasn't
+reached yet, and drops those of the files it saves as stored, the chunks it
+finds already stored included. A file split across chunks keeps its record
+until the upload ends. Once a partial-manifest save fails after its request
+was sent, the run drops no more records, since S3 can still store that older
+snapshot after a later one.
+
+A resume chunks the whole source again, and skips a stored chunk only when one
+of its own chunks holds exactly that chunk's files. Once the source changes
+between the runs (a file removed or changed, or a new file among a stored
+chunk's files), the resume uploads the other files of that stored chunk
+again, and has no record of them. Each of them that is unchanged is tiered in
+the class its stored chunk is in, which the resume reads from its one listing
+of the upload's objects, under both `--tier-strategy` values. Under
+`youngest-file` a chunk is in its warmest file's class, so that class is never
+colder than the file's own. A file whose stored chunk the listing doesn't show
+is tiered by its own access time.
+
 Before v0.51.0 the shard estimate's read could send its samples to STANDARD
 whatever their age, wherever that read updated the access time
 ([#1539](https://github.com/scttfrdmn/cargoship/issues/1539)), and a resume

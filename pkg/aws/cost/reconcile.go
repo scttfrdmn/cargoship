@@ -73,6 +73,11 @@ type ListedUpload struct {
 	Other int64 `json:"other,omitempty"`
 	// Newest is the latest LastModified of its objects.
 	Newest time.Time `json:"newest,omitzero"`
+	// Rebalance is its data objects named as `balance --execute` names the
+	// chunks it writes, a subset of Data: each is counted in the cohort of
+	// the open entry whose range holds it, and the rest in its upload's own
+	// entry (cohort.go).
+	Rebalance []ListedChunk `json:"rebalance,omitempty"`
 }
 
 // ReconcileListing is what a listing of one location found.
@@ -246,6 +251,19 @@ type ReconcileUntrackedData struct {
 	Reason   string                 `json:"reason"`
 }
 
+// ReconcileUnattributed is an upload's balance chunks that no open entry's
+// range holds (cohort.go): a balance that recorded no entry (one before
+// v0.52.0, or one with no budget store), or one whose manifest wasn't
+// stored, whose chunks nothing names. They are counted in the upload's
+// entry of its own data.
+type ReconcileUnattributed struct {
+	Location string `json:"location"`
+	UploadID string `json:"upload_id"`
+	Bytes    int64  `json:"bytes"`
+	Objects  int64  `json:"objects"`
+	Reason   string `json:"reason"`
+}
+
 // ReconcileListed is a summary of one location's listing.
 type ReconcileListed struct {
 	Location      string `json:"location"`
@@ -272,6 +290,9 @@ type ReconcileReport struct {
 	Skipped []ReconcileSkip `json:"skipped"`
 	// Untracked is the data no open entry stands for, not adopted.
 	Untracked []ReconcileUntrackedData `json:"untracked"`
+	// Unattributed is the balance chunks of the uploads it judged that no
+	// open entry's range holds, counted in their upload's own entry.
+	Unattributed []ReconcileUnattributed `json:"unattributed"`
 	// Unlocated counts the open entries (in scope) with no location that no
 	// location was given for, which aren't checked.
 	Unlocated int `json:"unlocated"`
@@ -304,6 +325,11 @@ func (r ReconcileRequest) validate() error {
 		}
 		if _, dup := listed[key]; dup {
 			return fmt.Errorf("reconcile: location %q is listed twice", key)
+		}
+		for _, id := range slices.Sorted(maps.Keys(l.Uploads)) {
+			if why := chunksWithin(l.Uploads[id].Data, l.Uploads[id].Rebalance); why != "" {
+				return fmt.Errorf("reconcile: upload %q under %q: %s", id, key, why)
+			}
 		}
 		listed[key] = l
 	}
@@ -471,7 +497,7 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 	p := &reconcilePlan{
 		req: req, at: at, cutoff: at.Add(-req.MinAge), out: l.clone(), open: open,
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
-			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}},
+			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}, Unattributed: []ReconcileUnattributed{}},
 		gone:         map[string]bool{},
 		tracked:      map[[2]string]bool{},
 		named:        map[string]bool{},
@@ -667,36 +693,78 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		return nil
 	}
 	project := slices.Collect(maps.Keys(projects))[0]
-	byClass := map[string][]int{}
+	// What is listed is divided by class and cohort (cohort.go): a balance's
+	// chunks are its entry's, the rest the upload's own.
+	entries := make([]*AccrualEntry, 0, len(open))
 	for _, i := range open {
-		c := p.out.Entries[i].listedClass()
-		byClass[c] = append(byClass[c], i)
+		entries = append(entries, &p.out.Entries[i])
+	}
+	ranges := cohortRanges(entries)
+	data, unattributed := splitListed(u.Data, u.Rebalance, ranges)
+	if unattributed.Objects > 0 {
+		p.rep.Unattributed = append(p.rep.Unattributed, ReconcileUnattributed{
+			Location: key, UploadID: g.upload, Bytes: unattributed.Bytes, Objects: unattributed.Objects,
+			Reason: "chunk-rebalance objects no balance entry's range holds: a balance that recorded none (one before v0.52.0, " +
+				"or one with no budget store), or one whose manifest wasn't stored, whose chunks no manifest names; they are " +
+				"counted in the upload's entry of its own data",
+		})
+	}
+	byGroup := map[classCohort][]int{}
+	for _, i := range open {
+		e := &p.out.Entries[i]
+		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
+		byGroup[k] = append(byGroup[k], i)
 	}
 	for _, i := range open {
 		e := &p.out.Entries[i]
-		class := e.listedClass()
-		if len(byClass[class]) > 1 {
-			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", class))
+		k := classCohort{class: e.listedClass(), cohort: e.cohort()}
+		if len(byGroup[k]) > 1 {
+			p.skip(e, key, ReconcileSharedClass, fmt.Sprintf("another open entry of its upload is in %q, so which of the data listed there is whose can't be told", k))
 			continue
 		}
-		m, ok := u.Data[class]
+		m, ok := data[k]
 		if !ok {
-			p.closeWhole(i, ReconcileClassClosed, fmt.Sprintf("none of its upload is in %q now; it is in %s", class, strings.Join(quoted(slices.Sorted(maps.Keys(u.Data))), ", ")))
+			p.closeWhole(i, ReconcileClassClosed, classClosedDetail(k, e.Chunks, data))
 			continue
 		}
 		p.resize(i, m)
 	}
 	region := cmp.Or(p.out.Entries[open[0]].Region, ls.Region)
-	for _, class := range slices.Sorted(maps.Keys(u.Data)) {
-		if _, ok := byClass[class]; ok {
+	for _, k := range slices.SortedFunc(maps.Keys(data), compareClassCohort) {
+		if _, ok := byGroup[k]; ok {
 			continue
 		}
-		if err := p.openEntry(project, g.upload, key, region, class, u.Data[class], ReconcileClassOpened,
-			fmt.Sprintf("its upload's data in %q, which none of its entries is in", class)); err != nil {
+		detail := fmt.Sprintf("its upload's data in %q, which none of its entries is in", k.class)
+		if k.cohort != "" {
+			detail = fmt.Sprintf("its balance chunks %s in %q, which none of that balance's entries is in", rangeOf(ranges, k.cohort), k.class)
+		}
+		if err := p.openEntry(project, g.upload, key, region, k.class, data[k], ReconcileClassOpened, detail, rangeOf(ranges, k.cohort)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// classClosedDetail says why reconcile closes an entry of k whose data, as
+// split by cohort, isn't listed in its class now: of the upload's own data,
+// where the upload's data is; of a balance's chunks (r), where those are.
+func classClosedDetail(k classCohort, r *ChunkRange, data map[classCohort]ListedClass) string {
+	var where []string
+	for d := range data {
+		if d.cohort == k.cohort {
+			where = append(where, d.class)
+		}
+	}
+	slices.Sort(where)
+	switch {
+	case k.cohort == "" && len(where) == 0:
+		return fmt.Sprintf("none of its upload's own data is in %q now; what is stored is balance chunks", k.class)
+	case k.cohort == "":
+		return fmt.Sprintf("none of its upload is in %q now; it is in %s", k.class, strings.Join(quoted(where), ", "))
+	case len(where) == 0:
+		return fmt.Sprintf("none of its balance chunks %s is stored now", r)
+	}
+	return fmt.Sprintf("none of its balance chunks %s is in %q now; they are in %s", r, k.class, strings.Join(quoted(where), ", "))
 }
 
 // closeWhole closes entry i whole at the snapshot.
@@ -754,21 +822,26 @@ func (p *reconcilePlan) resize(i int, m ListedClass) {
 }
 
 // openEntry opens an entry of upload's data m in class (as S3 lists it) at
-// location, in project, at the snapshot.
-func (p *reconcilePlan) openEntry(project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string) error {
+// location, in project, at the snapshot: of a balance's chunks when chunks
+// names their range, else of the upload's own data.
+func (p *reconcilePlan) openEntry(project, upload, location, region, class string, m ListedClass, code ReconcileCode, detail string, chunks *ChunkRange) error {
 	c, recorded := config.StorageClassStandard, ""
 	if parsed, err := pricingfallback.ParseStorageClass(class); err == nil {
 		c = parsed
 	} else {
 		recorded = class
 	}
+	parts := []string{"entry", location, upload, class, p.at.Format(time.RFC3339Nano)}
+	if chunks != nil {
+		parts = append(parts, chunks.key())
+	}
 	e := AccrualEntry{
-		ID:      reconcileID("entry", location, upload, class, p.at.Format(time.RFC3339Nano)),
+		ID:      reconcileID(parts...),
 		Project: project, UploadID: upload, Location: location,
 		Class: c, RecordedClass: recorded, Region: region,
 		StoredBytes: m.Bytes, Objects: m.Objects,
 		MinDays: pricingfallback.MinStorageDays(c),
-		Start:   p.at, AccrueFrom: p.at, Origin: AccrualReconciled,
+		Start:   p.at, AccrueFrom: p.at, Origin: AccrualReconciled, Chunks: chunks,
 	}
 	p.open(&e)
 	if err := e.Validate(); err != nil {
@@ -821,7 +894,7 @@ func (p *reconcilePlan) untracked() error {
 			default:
 				for _, class := range slices.Sorted(maps.Keys(u.Data)) {
 					if err := p.openEntry(p.req.Project, upload, key, ls.Region, class, u.Data[class], ReconcileAdopted,
-						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project)); err != nil {
+						fmt.Sprintf("data no open entry stood for, adopted into project %q", p.req.Project), nil); err != nil {
 						return err
 					}
 				}

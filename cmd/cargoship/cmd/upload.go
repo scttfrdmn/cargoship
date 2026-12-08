@@ -2720,11 +2720,11 @@ func (e *incrementalParentChangedError) Unwrap() error { return e.changed }
 
 // storedVersion returns the read of upload id's final manifest in store's
 // destination, as a restore reads it (readVersion), the encrypted form first
-// when encrypted.
-func storedVersion(store syncManifestStore, id string, encrypted bool) func(context.Context) (*manifest.Manifest, error) {
-	return func(ctx context.Context) (*manifest.Manifest, error) {
-		m, _, err := store.readVersion(ctx, id, encrypted)
-		return m, err
+// when encrypted. #1796: the source names the ETag of the object read.
+func storedVersion(store syncManifestStore, id string,
+	encrypted bool) func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return func(ctx context.Context) (*manifest.Manifest, manifest.ManifestSource, error) {
+		return store.readVersionWith(ctx, id, encrypted, manifest.DownloadOptions{ETag: true})
 	}
 }
 
@@ -2753,12 +2753,19 @@ func storedVersion(store syncManifestStore, id string, encrypted bool) func(cont
 // lost, refused the version, and deleted everything the upload stored (for
 // a resume, every run's). The second listing was taken after m was read, so
 // it holds every object m names, and a change after it is still seen then.
+//
+// #1796: but not a rewrite of m itself between the read and that listing,
+// which holds the rewritten manifest. So the snapshot holds the ETag of the
+// manifest object read, as stored reports it, and the check at the write
+// sees such a rewrite as one after the judgment (#1562). #1796 review: a
+// read that reports no ETag, as from a proxy or an S3-compatible store, is
+// refused. It left the listing's, so the rewrite was adopted.
 func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
-	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, error)) error {
+	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error)) error {
 	if p == nil {
 		return nil
 	}
-	m, err := stored(ctx)
+	m, src, err := stored(ctx)
 	var unread error
 	switch {
 	case isAccessDenied(err) && local == nil:
@@ -2791,12 +2798,32 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		again := &syncParent{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, objects: now}
 		if err := again.checkData(m); !errors.As(err, &lost) {
 			if err == nil {
+				if src.ETag == "" {
+					return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to "+
+						"check that its data objects are stored, so a rewrite of it after the read can't be told (#1796). "+
+						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
+						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
+				}
+				now[src.Key] = readETag(now[src.Key], src.ETag)
 				p.objects = now
 			}
 			return err
 		}
 	}
 	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
+}
+
+// readETag is the ETag the snapshot holds for the manifest object a read
+// parsed (#1796): read, as the read reported it, or listed, as a listing
+// after it reported it, when the two are one ETag but for the quotes around
+// it, which a proxy or an S3-compatible store may drop from one and not the
+// other (manifest.ObjectStamp.SameObject). The check at the write compares
+// listings, so a rewrite between the read and the listing is seen there.
+func readETag(listed, read string) string {
+	if strings.Trim(listed, `"`) == strings.Trim(read, `"`) {
+		return listed
+	}
+	return read
 }
 
 // incrementalParentDataError is an incremental upload refusing to build on a
