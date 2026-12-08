@@ -1194,7 +1194,7 @@ func snapshotReadParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 	if err != nil {
 		return nil, err
 	}
-	if err := p.holdRead(read); err != nil {
+	if err := p.holdRead(ctx, read); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -1208,8 +1208,15 @@ func snapshotReadParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 // it now (#1971 review). The check at the write then sees either as a
 // rewrite (compare). A read that reports no ETag, as from a proxy or an
 // S3-compatible store that drops the header, is refused: a rewrite after it
-// can't be told (#1796 review).
-func (p *syncParent) holdRead(read manifest.ManifestSource) error {
+// can't be told (#1796 review). So is a version no read was recorded of
+// (#2014 review N1). A listing that gives no ETag for read's key is checked
+// by a HEAD (holdUnlisted).
+func (p *syncParent) holdRead(ctx context.Context, read manifest.ManifestSource) error {
+	if read.Key == "" {
+		return fmt.Errorf("no read was recorded for upload %s, %s, so a rewrite of its manifest between that "+
+			"read and the listing of the version's objects after it can't be told (#1978), and nothing was stored",
+			p.uploadID, syncBuildsOn.name)
+	}
 	if read.ETag == "" {
 		return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of upload %s, %s, when it was read, so "+
 			"a rewrite of it between that read and the listing of the version's objects after it can't be told "+
@@ -1217,8 +1224,46 @@ func (p *syncParent) holdRead(read manifest.ManifestSource) error {
 			"the ETag header, as a proxy or an S3-compatible store may, has to pass it on",
 			read.Bucket, read.Key, p.uploadID, syncBuildsOn.name)
 	}
-	p.objects[read.Key] = readETag(p.objects[read.Key], read.ETag)
+	switch listed, ok := p.objects[read.Key]; {
+	case ok && listed == "":
+		if err := p.holdUnlisted(ctx, read); err != nil {
+			return err
+		}
+	default:
+		p.objects[read.Key] = readETag(listed, read.ETag)
+	}
 	dropStoredSinceTheRead(p.objects, nil, manifest.ManifestReadOrder(p.prefix, p.uploadID), read.Key)
+	return nil
+}
+
+// holdUnlisted is holdRead's hold of read when the snapshot's listing gave
+// no ETag for its key (#2014 review L1), as an S3-compatible store's listing
+// may while its reads give one. Held as the listing's "", against the
+// read's ETag, every sync was refused as a rewrite. A HEAD after the
+// listing reads the key's ETag instead, one request, made only on such a
+// store. The read's ETag, quotes aside, is the object read: it stays held
+// as listed, which the listing at the write compares with. Another is a
+// rewrite since the read, and a key gone by the HEAD is gone since the
+// listing: either is held as read, which the check at the write sees. A
+// HEAD that gives no ETag either is a store that reports none, where a
+// rewrite can't be told, so the sync is refused, as that, not as a rewrite.
+func (p *syncParent) holdUnlisted(ctx context.Context, read manifest.ManifestSource) error {
+	head, err := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(read.Key)})
+	switch {
+	case manifest.IsNotFound(err):
+		p.objects[read.Key] = read.ETag
+	case err != nil:
+		return fmt.Errorf("read the ETag of s3://%s/%s, the manifest of upload %s, %s, which its listing gave "+
+			"none for: %w", p.bucket, read.Key, p.uploadID, syncBuildsOn.name, err)
+	case aws.ToString(head.ETag) == "":
+		return fmt.Errorf("the store reports no ETags: neither the listing of the objects of upload %s, %s, "+
+			"nor a HEAD of s3://%s/%s, its manifest, gave one, so a rewrite of the manifest between its read and "+
+			"that listing can't be detected (#1978), and nothing was stored. S3 reports one for every object; an "+
+			"endpoint in front of it that drops ETags, as a proxy or an S3-compatible store may, has to pass them on",
+			p.uploadID, syncBuildsOn.name, p.bucket, read.Key)
+	case strings.Trim(aws.ToString(head.ETag), `"`) != strings.Trim(read.ETag, `"`):
+		p.objects[read.Key] = read.ETag
+	}
 	return nil
 }
 

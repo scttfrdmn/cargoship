@@ -660,6 +660,13 @@ prune again. See [Destructive operations](/reference/commands/destructive).
   rewrite of its manifest after the read can't be told, and the sync stored
   nothing. S3 sends one with every read; a proxy or an S3-compatible store in
   front of it that drops the header has to pass it on.
+- **"the store reports no ETags: neither the listing of the objects of upload …
+  nor a HEAD of s3://…, its manifest, gave one"** (since v0.52.0,
+  [#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). The store gave
+  the manifest's ETag when the sync read it, but neither its listing nor a HEAD
+  of it gives one, so a rewrite of the manifest after the read can't be told,
+  and the sync stored nothing. Have the store, or the endpoint in front of it,
+  report ETags.
 - **A failed sync deletes what it stored** (since v0.51.0), so its role needs
   `s3:DeleteObject` on the prefix. When a delete is refused, the objects stay
   under `uploads/<upload-id>/`; remove them with

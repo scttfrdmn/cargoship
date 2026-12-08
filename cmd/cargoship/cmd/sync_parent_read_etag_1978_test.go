@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -49,10 +50,16 @@ func TestSyncParent_HoldRead(t *testing.T) {
 			map[string]string{plain: `"p"`, chunk: `"c"`},
 			manifest.ManifestSource{Bucket: bucket, Key: legacyPlain, ETag: `"l"`},
 			map[string]string{legacyPlain: `"l"`, chunk: `"c"`}},
+		// #2014 review L1: a listing that gives no ETags lists a manifest
+		// stored since with the "" a key no listing held reads as.
+		{"a manifest at a key a read tries first, listed without an ETag, is left out",
+			map[string]string{encrypted: "", plain: `"p"`, chunk: `"c"`},
+			manifest.ManifestSource{Bucket: bucket, Key: plain, ETag: `"p"`},
+			map[string]string{plain: `"p"`, chunk: `"c"`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &syncParent{bucket: bucket, prefix: prefix, uploadID: id, objects: tc.listed}
-			require.NoError(t, p.holdRead(tc.read))
+			require.NoError(t, p.holdRead(context.Background(), tc.read))
 			assert.Equal(t, tc.want, p.objects)
 		})
 	}
@@ -60,10 +67,20 @@ func TestSyncParent_HoldRead(t *testing.T) {
 	t.Run("a read that reports no ETag is refused", func(t *testing.T) {
 		listed := map[string]string{plain: `"p"`, chunk: `"c"`}
 		p := &syncParent{bucket: bucket, prefix: prefix, uploadID: id, objects: listed}
-		err := p.holdRead(manifest.ManifestSource{Bucket: bucket, Key: plain})
+		err := p.holdRead(context.Background(), manifest.ManifestSource{Bucket: bucket, Key: plain})
 		require.Error(t, err)
 		assert.ErrorContains(t, err, "no ETag was reported for s3://"+bucket+"/"+plain+", the manifest of upload "+id+
 			", the version this sync builds on, when it was read")
 		assert.ErrorContains(t, err, "(#1978)")
+	})
+
+	// #2014 review N1: a version findSyncVersions recorded no read of.
+	t.Run("a version no read was recorded of is refused, by its upload", func(t *testing.T) {
+		p := &syncParent{bucket: bucket, prefix: prefix, uploadID: id, objects: map[string]string{plain: `"p"`}}
+		err := p.holdRead(context.Background(), manifest.ManifestSource{})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "no read was recorded for upload "+id+", the version this sync builds on, "+
+			"so a rewrite of its manifest")
+		assert.NotContains(t, err.Error(), "s3:///")
 	})
 }
