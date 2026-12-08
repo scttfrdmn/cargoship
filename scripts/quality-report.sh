@@ -82,29 +82,60 @@ add_metric "gofmt" "$gofmt_score" "$gofmt_issues unformatted files" 20
 display_metric "Go Format" "$gofmt_score" 20 "($gofmt_issues issues)"
 
 # 2. Go Vet Check (20 points)
+# #1947: one run, its issues counted from its own output. It ran again to
+# count them, and `grep -c ":" || echo 0`, under pipefail, printed a second
+# number whenever vet failed, which broke the score arithmetic.
 echo -e "${BLUE}🔍 Running go vet...${NC}"
-if go vet ./... 2>/dev/null; then
+govet_out=$(go vet ./... 2>&1) && govet_rc=0 || govet_rc=$?
+if [ "$govet_rc" = 0 ]; then
     govet_score=20
     govet_issues=0
 else
-    govet_issues=$(go vet ./... 2>&1 | grep -c ":" || echo 0)
+    govet_issues=$(grep -c ":" <<<"$govet_out" || true)
     govet_score=$(echo "20 - $govet_issues" | bc)
-    if [ $govet_score -lt 0 ]; then govet_score=0; fi
+    if [ "$govet_score" -lt 0 ]; then govet_score=0; fi
 fi
 add_metric "go_vet" "$govet_score" "$govet_issues issues found" 20
 display_metric "Go Vet" "$govet_score" 20 "($govet_issues issues)"
 
 # 3. Golangci-lint Check (25 points)
+# #1947: one run. It ran a second time to count the issues, which doubled the
+# lint under load, and the count, `grep -c ":" || echo 0` under pipefail,
+# printed two numbers whenever the lint failed: the score arithmetic broke,
+# and a lint that timed out was scored by the lines of its error. The issues
+# are now counted from the one run's report (its stdout). A timeout
+# (golangci-lint's exit code 4), or any failure to lint, fails the report and
+# says so: it isn't a count of issues. QUALITY_LINT_TIMEOUT sets the timeout.
 echo -e "${BLUE}🔧 Running golangci-lint...${NC}"
 if command -v golangci-lint >/dev/null 2>&1; then
-    if golangci-lint run --timeout=2m ./... 2>/dev/null; then
-        lint_score=25
+    lint_timeout=${QUALITY_LINT_TIMEOUT:-2m}
+    lint_errors=$(mktemp)
+    lint_out=$(golangci-lint run --timeout="$lint_timeout" ./... 2>"$lint_errors") && lint_rc=0 || lint_rc=$?
+    case "$lint_rc" in
+    0)
         lint_issues=0
-    else
-        lint_issues=$(golangci-lint run --timeout=2m ./... 2>&1 | grep -c ":" || echo 0)
-        lint_score=$(echo "25 - $lint_issues / 2" | bc)
-        if [ $lint_score -lt 0 ]; then lint_score=0; fi
-    fi
+        ;;
+    1)
+        # Exit 1 is golangci-lint's "issues found", so never a count of 0.
+        lint_issues=$(grep -c ":" <<<"$lint_out" || true)
+        if [ "$lint_issues" -lt 1 ]; then lint_issues=1; fi
+        ;;
+    4)
+        echo -e "${RED}golangci-lint timed out after $lint_timeout (exit 4), so the report has no lint count: retry when the machine is less loaded, or set QUALITY_LINT_TIMEOUT${NC}" >&2
+        cat "$lint_errors" >&2
+        rm -f "$lint_errors"
+        exit 1
+        ;;
+    *)
+        echo -e "${RED}golangci-lint failed (exit $lint_rc), so the report has no lint count:${NC}" >&2
+        cat "$lint_errors" >&2
+        rm -f "$lint_errors"
+        exit 1
+        ;;
+    esac
+    rm -f "$lint_errors"
+    lint_score=$(echo "25 - $lint_issues / 2" | bc)
+    if [ "$lint_score" -lt 0 ]; then lint_score=0; fi
 else
     echo "golangci-lint not found, skipping..."
     lint_score=0
