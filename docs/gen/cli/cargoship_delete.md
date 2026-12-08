@@ -69,7 +69,9 @@ can't be listed at all, it refuses outright.
 A version that is the last of its dataset to hold some files takes them out
 of the backup: files no other version of the dataset holds, and no version
 recorded deleted, as when a later full version (sync --force) left out the
-files deleted locally. Delete names them, in a dry run too. When every other
+files deleted locally. A version that chains through it, which
+--allow-dependents leaves unrestorable, holds none of them after the delete.
+Delete names them, in a dry run too. When every other
 version records that its sync doesn't track deletes, the dataset promises
 that a file deleted from the source stays in the backup, so the delete is
 refused, as dataset prune refuses the same loss, and checked again after the

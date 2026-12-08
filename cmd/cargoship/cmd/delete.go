@@ -112,7 +112,9 @@ can't be listed at all, it refuses outright.
 A version that is the last of its dataset to hold some files takes them out
 of the backup: files no other version of the dataset holds, and no version
 recorded deleted, as when a later full version (sync --force) left out the
-files deleted locally. Delete names them, in a dry run too. When every other
+files deleted locally. A version that chains through it, which
+--allow-dependents leaves unrestorable, holds none of them after the delete.
+Delete names them, in a dry run too. When every other
 version records that its sync doesn't track deletes, the dataset promises
 that a file deleted from the source stays in the backup, so the delete is
 refused, as dataset prune refuses the same loss, and checked again after the
@@ -275,10 +277,9 @@ Examples:
 			// one with no manifest, is no version of a dataset.
 			var drops *deleteDrops
 			if interrupted == nil && orphan == nil {
-				if drops, err = planDeleteDrops(ctx, m, uploadID, guard.finals); err != nil {
+				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, keysToDelete, allowDropping); err != nil {
 					return err
 				}
-				drops.report(os.Stdout, allowDropping)
 			}
 
 			// #1310: count, list and delete the objects that exist. Most of the
@@ -486,13 +487,9 @@ Examples:
 			// #1891: a version written meanwhile may leave out what this one
 			// holds, as a sync --force does.
 			if interrupted == nil && orphan == nil {
-				now, err := planDeleteDrops(ctx, m, uploadID, again.finals)
-				if err != nil {
+				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, keysToDelete, drops,
+					prefixURL(bucket, prefix), allowDropping); err != nil {
 					return err
-				}
-				if err := now.refusal(prefixURL(bucket, prefix), allowDropping); err != nil {
-					now.report(os.Stdout, allowDropping)
-					return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 				}
 			}
 			// #1534: an interrupted upload may have been resumed meanwhile.
