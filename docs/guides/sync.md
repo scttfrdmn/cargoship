@@ -642,7 +642,9 @@ count and bytes; before, nothing counted them
 ([#2039](https://github.com/scttfrdmn/cargoship/issues/2039)). The count and
 bytes appear only when the objects were recorded: with `--project` or an
 existing budget store, once the sync lists them again. If that listing or the
-record fails, the failure says the budget doesn't count them. A
+record fails, the failure says the budget doesn't count them. A `cargoship
+resume` of the sync whose version is refused while it runs does the same, as
+does an `upload --incremental`. A
 [`ghostship`](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)
 cycle deletes nothing, since the writer's role can't: it names what it stored,
 and the budget counts it. So does a `cargoship resume` of a cycle. Since

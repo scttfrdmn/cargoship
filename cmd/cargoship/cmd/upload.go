@@ -2840,8 +2840,9 @@ func (n *numberCheck) isManifest(key string) bool {
 // (abandonResume), or that couldn't be checked, which keeps its local state
 // (#1625 review). It returns nil for any other failure. state is nil for a
 // new upload. Every resume shares it (#1740). record records what a
-// refused resume of a ghostship cycle leaves (heldRecorder; nil when no
-// budget records it).
+// refused run leaves under its own uploads/<id>/: a resume of a ghostship
+// cycle, which deletes nothing, or one whose delete failed (heldRecorder;
+// nil when no budget records it).
 func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	role parentRole, state *resume.UploadState, record func([]rootObject) bool) error {
 	if refused := refusedIncremental(ctx, client, bucket, prefix, uploadID, errs, role, record); refused != nil {
@@ -2870,7 +2871,10 @@ func refusedRun(ctx context.Context, client *s3.Client, bucket, prefix, uploadID
 //
 // #2050 review round 1: a resume of a ghostship cycle deletes nothing
 // (refusedCycleResume), as the cycle doesn't (refusedCycleVersion), and
-// records what it leaves with record.
+// records what it leaves with record. Round 2: so does any other run whose
+// delete fails, as under a policy without s3:DeleteObject: what it leaves
+// stayed billed and uncounted, though a sync's own refusal counts it
+// (refusedVersion, leftCounted).
 func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string, errs []error,
 	role parentRole, record func([]rootObject) bool) error {
 	var changed *parentChangedError
@@ -2890,8 +2894,9 @@ func refusedIncremental(ctx context.Context, client *s3.Client, bucket, prefix, 
 		return refusedCycleResume(ctx, client, bucket, prefix, uploadID, refused, record)
 	}
 	if err := deleteUploadRoot(ctx, client, bucket, prefix, uploadID); err != nil {
-		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/, and nothing names them: %w",
-			refused, bucket, manifest.UploadsPrefix(prefix), uploadID, err)
+		return fmt.Errorf("%w. The objects this upload stored are left under s3://%s/%s%s/%s, and nothing names them: %w",
+			refused, bucket, manifest.UploadsPrefix(prefix), uploadID,
+			leftCounted(ctx, client, bucket, prefix, uploadID, record), err)
 	}
 	// #1625: nothing is left to resume, so the local resume state goes too. A
 	// resumed run keeps it on failure, and it named an upload that was gone.

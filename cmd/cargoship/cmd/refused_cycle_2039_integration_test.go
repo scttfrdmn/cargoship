@@ -464,3 +464,54 @@ func TestSync_ARefusedVersionsLeftoversItCantListAreSaidUncounted(t *testing.T) 
 	assert.Contains(t, err.Error(), "cargoship-test 2039 denied")
 	assert.Empty(t, ledgerEntriesOf(t, id))
 }
+
+// TestResume_ARefusedResumeWhoseDeleteFailsCountsWhatItLeaves pins #2050
+// review round 2 (Low 2). A resume of a `cargoship sync`, or of an upload,
+// whose version is refused because its parent changed while it ran deletes
+// what the upload stored (refusedIncremental). When that delete failed, as
+// under a policy without s3:DeleteObject, what it left stayed billed and
+// uncounted, though a sync's own refusal counts it (#2039). The resume
+// counts it now the same way, and its failure says so.
+func TestResume_ARefusedResumeWhoseDeleteFailsCountsWhatItLeaves(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	runBudgetCmd(t, "set", "--global", "--volume", "1")
+	prefix, parent, id := syncCycles1773[0].run(t, e, 0)
+	var known []string
+	for _, v := range deletionTestVersions(t, e, prefix) {
+		known = append(known, v.UploadID)
+	}
+	require.Contains(t, known, parent)
+
+	// A dataset prune compacts the parent while the resume stores its chunks.
+	race := newParentRace(t, e, firstDataWrite(prefix, known...), parentChanges[2].act(t, e, prefix, parent))
+	denying, denied := deletesDeniedBefore(t, race.url)
+	t.Setenv("AWS_ENDPOINT_URL", denying)
+	out, err := runResumeCmd(t, id)
+	t.Log(out)
+	require.True(t, race.fired, "the resume never stored a data object")
+	require.NoError(t, race.actErr)
+	require.Error(t, err, "the check refuses the version")
+	t.Log(err)
+	require.Positive(t, denied.Load(), "the resume deletes what the upload stored")
+
+	got, left := e.refusedCycleObjects(t, prefix, known...)
+	require.Equal(t, id, got)
+	require.NotEmpty(t, left)
+	var bytes int64
+	for _, k := range left {
+		o, herr := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
+		require.NoError(t, herr)
+		bytes += aws.ToInt64(o.ContentLength)
+	}
+	assert.Contains(t, err.Error(), fmt.Sprintf("The objects this upload stored are left under s3://%s/%s/uploads/%s/ (%d, %s, "+
+		"which the budget counts), and nothing names them: ", e.bucket, prefix, id, len(left), humanize.IBytes(uint64(bytes))))
+	var raw, objects int64
+	for _, en := range ledgerEntriesOf(t, id) {
+		raw += en.RawBytes
+		objects += en.Objects
+		assert.Equal(t, cost.UploadLocation(e.bucket, prefix), en.Location)
+	}
+	assert.Equal(t, bytes, raw, "the ledger counts the bytes left")
+	assert.Equal(t, int64(len(left)), objects, "and the objects")
+}
