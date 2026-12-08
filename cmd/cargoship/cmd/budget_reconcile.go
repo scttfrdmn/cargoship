@@ -61,7 +61,9 @@ it wrote. Nothing is ever rewritten: what it finds is written as closes and
 new entries dated at the snapshot, the store's time when the listing began.
 
 For each upload it finds one of these, each with a code that --json gives:
-  gone           none of the upload's objects is stored: its entry is closed
+  gone           none of the upload's objects is stored, where its entry is
+                 recorded or under another location listed that no other
+                 open entry of it is recorded under: its entry is closed
                  at the snapshot. The data left at some time between when the
                  ledger last saw it (its upload, or the last correction of
                  its size) and the snapshot, so its storage is counted to the
@@ -82,11 +84,12 @@ For each upload it finds one of these, each with a code that --json gives:
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded.
   located        an entry with no location (one adopted from a release before
-                 v0.52.0) was matched by its upload ID to one location: where
-                 its upload's other open entries are recorded, or a
-                 --location that lists the upload. It is given that location,
-                 so later runs check it unasked, and reconciled with the
-                 upload's other entries there, as one upload.
+                 v0.52.0) was matched by its upload ID to one location, where
+                 its upload's other open entries are recorded or a location
+                 listed holds the upload: one that holds it, or that a
+                 --location names. It is given that location, so later runs
+                 check it unasked, and reconciled with the upload's other
+                 entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
 
@@ -102,11 +105,18 @@ It leaves an entry as it is, and says why, when it can't tell:
                  uploads/<id>/. A direct upload before v0.31.0 stored its
                  files at <prefix>/<path>, outside it, so its data may be
                  there still.
-  not_found      it has no location, and its upload isn't under any
-                 --location given. It is never closed: it may be stored
+  not_found      it has no location, and its upload isn't under any location
+                 listed, or is matched only by where its other entries are
+                 recorded, which the reason names: --location with it checks
+                 it there. It is never closed for that: it may be stored
                  anywhere.
   ambiguous      it has no location, and its upload is under, or recorded
                  under, more than one location.
+  moved          none of the upload is where its entry is recorded, or its
+                 bucket is gone, but another location listed holds it, which
+                 none of its open entries is recorded under: it may have been
+                 moved there, so its entries stay open, and the data there
+                 isn't adopted beside them.
   mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked

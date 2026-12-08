@@ -667,14 +667,14 @@ func TestReconcileCodes_AreStable(t *testing.T) {
 		ReconcileGone: "gone", ReconcileBucketGone: "bucket_gone", ReconcileClassClosed: "class_closed",
 		ReconcileClassOpened: "class_opened", ReconcileResized: "resized", ReconcileLocated: "located",
 		ReconcileAdopted: "adopted", ReconcileBucketNotFound: "bucket_not_found", ReconcileRecent: "recent",
-		ReconcileManifestOnly: "manifest_only", ReconcileNotFound: "not_found", ReconcileAmbiguous: "ambiguous",
+		ReconcileManifestOnly: "manifest_only", ReconcileNotFound: "not_found", ReconcileAmbiguous: "ambiguous", ReconcileMoved: "moved",
 		ReconcileMixedProjects: "mixed_projects", ReconcileSharedClass: "shared_class", ReconcileEmptyObjects: "empty_objects",
 		ReconcileBadLocation: "bad_location", ReconcileUntracked: "untracked", ReconcileNoFinalManifest: "no_final_manifest",
 	}, map[ReconcileCode]string{
 		ReconcileGone: string(ReconcileGone), ReconcileBucketGone: string(ReconcileBucketGone), ReconcileClassClosed: string(ReconcileClassClosed),
 		ReconcileClassOpened: string(ReconcileClassOpened), ReconcileResized: string(ReconcileResized), ReconcileLocated: string(ReconcileLocated),
 		ReconcileAdopted: string(ReconcileAdopted), ReconcileBucketNotFound: string(ReconcileBucketNotFound), ReconcileRecent: string(ReconcileRecent),
-		ReconcileManifestOnly: string(ReconcileManifestOnly), ReconcileNotFound: string(ReconcileNotFound), ReconcileAmbiguous: string(ReconcileAmbiguous),
+		ReconcileManifestOnly: string(ReconcileManifestOnly), ReconcileNotFound: string(ReconcileNotFound), ReconcileAmbiguous: string(ReconcileAmbiguous), ReconcileMoved: string(ReconcileMoved),
 		ReconcileMixedProjects: string(ReconcileMixedProjects), ReconcileSharedClass: string(ReconcileSharedClass), ReconcileEmptyObjects: string(ReconcileEmptyObjects),
 		ReconcileBadLocation: string(ReconcileBadLocation), ReconcileUntracked: string(ReconcileUntracked), ReconcileNoFinalManifest: string(ReconcileNoFinalManifest),
 	})

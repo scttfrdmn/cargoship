@@ -7,7 +7,9 @@ package cost
 // listing began), as closes and new entries, never as a rewrite of history:
 //   - an upload whose objects are all gone is closed whole at T. It left at
 //     some time before T, so closing at T counts its storage to T, erring
-//     high; before its class's minimum it makes no difference (§1.3);
+//     high; before its class's minimum it makes no difference (§1.3). Not
+//     while another location listed holds it that none of its open entries
+//     is recorded under: it may have been moved there (moved);
 //   - an entry none of whose upload is in its class now is closed whole at T,
 //     which books the rest of the class's minimum, as S3 bills a transition;
 //     and the upload's data in a class no entry of it has opens a reconcile
@@ -17,10 +19,12 @@ package cost
 //     booked as deleted, early deletion with it; a raw-basis entry (#1702)
 //     is measured from T on, its past left as recorded;
 //   - an entry with no location is matched by its upload ID to where its
-//     upload's other open entries are recorded and to the locations given by
-//     hand that list its upload. Matched to one, it is given that location,
-//     and reconciled with the upload's entries there, as one (#1926); matched
-//     to more than one, it is left open (ambiguous).
+//     upload's other open entries are recorded and to the locations listed
+//     that hold its upload. Matched to one that holds it, or that a location
+//     given by hand names, it is given that location, and reconciled with
+//     the upload's entries there, as one (#1926); matched to more than one,
+//     it is left open (ambiguous), and to one only by where its upload's
+//     other entries are recorded, open too (not_found).
 //
 // The plan is a pure function of the ledger and the listings (planReconcile),
 // so a save re-plans on each fresh read of the store: a concurrent reconcile
@@ -104,8 +108,10 @@ type ReconcileRequest struct {
 	MinAge time.Duration
 	// Listings is each location listed, the entries' locations and Given.
 	Listings []ReconcileListing
-	// Given is the locations named by hand (--location): an entry with no
-	// location is matched to one of them by its upload ID, and given it.
+	// Given is the locations named by hand (--location). An entry with no
+	// location is matched by its upload ID to every location listed; one
+	// matched only by where its upload's other entries are recorded is
+	// reconciled there only when one of these names it.
 	Given []string
 	// BucketsGone names the buckets the user confirmed are gone
 	// (--bucket-gone): only then is an entry in a bucket S3 says doesn't
@@ -123,7 +129,9 @@ type ReconcileCode string
 // What reconcile changes.
 const (
 	// ReconcileGone is an entry closed whole because none of its upload's
-	// objects is stored.
+	// objects is stored where it is recorded, nor under another location
+	// listed that none of its upload's open entries is recorded under
+	// (ReconcileMoved).
 	ReconcileGone ReconcileCode = "gone"
 	// ReconcileBucketGone is an entry closed whole in a bucket S3 says
 	// doesn't exist, which the user confirmed (BucketsGone).
@@ -137,9 +145,10 @@ const (
 	// ReconcileResized is an entry corrected to the size its upload stores
 	// in its class.
 	ReconcileResized ReconcileCode = "resized"
-	// ReconcileLocated is an entry with no location given the location its
-	// upload was matched to by its upload ID: the one its upload's other
-	// open entries are recorded under, or a location given that lists it.
+	// ReconcileLocated is an entry with no location given the one location
+	// its upload was matched to by its upload ID, where its upload's other
+	// open entries are recorded or a location listed holds it: one that
+	// holds it, or that a location given names.
 	ReconcileLocated ReconcileCode = "located"
 	// ReconcileAdopted is an entry opened for data no open entry stood for
 	// (Adopt).
@@ -161,12 +170,19 @@ const (
 	// stored them at uploads/<id>/<path>, and from v0.44.0 under
 	// uploads/<id>/files/: both are listed as data.)
 	ReconcileManifestOnly ReconcileCode = "manifest_only"
-	// ReconcileNotFound is an entry with no location whose upload isn't under
-	// any location given, nor recorded under one listed.
+	// ReconcileNotFound is an entry with no location whose upload no
+	// location listed holds: under none given, or recorded, by its upload's
+	// other entries, under one location only, which no location given names.
 	ReconcileNotFound ReconcileCode = "not_found"
 	// ReconcileAmbiguous is an entry with no location whose upload is under,
 	// or recorded under, more than one location.
 	ReconcileAmbiguous ReconcileCode = "ambiguous"
+	// ReconcileMoved is an entry none of whose upload is stored where it is
+	// recorded, while another location listed holds the upload that none of
+	// its open entries is recorded under: it may have been moved there, so
+	// it isn't closed as gone, and the data there isn't adopted (#1969
+	// review).
+	ReconcileMoved ReconcileCode = "moved"
 	// ReconcileMixedProjects is an upload whose open entries are in more than
 	// one project, with data listed, which can't be divided among them. One
 	// none of whose data is stored is closed all the same (ReconcileGone,
@@ -276,9 +292,9 @@ type ReconcileReport struct {
 	Skipped []ReconcileSkip `json:"skipped"`
 	// Untracked is the data no open entry stands for, not adopted.
 	Untracked []ReconcileUntrackedData `json:"untracked"`
-	// Unlocated counts the open entries (in scope) with no location that no
-	// location was given for, and whose upload's other open entries aren't
-	// recorded under a location listed, which aren't checked.
+	// Unlocated counts the open entries (in scope) with no location, when no
+	// location was given, whose upload no location listed holds and no other
+	// open entry of it is recorded under a location: they aren't checked.
 	Unlocated int `json:"unlocated"`
 	// Unreconciled counts the entries left open in a bucket S3 says doesn't
 	// exist (ReconcileBucketNotFound): the command fails on them.
@@ -450,6 +466,14 @@ type reconcilePlan struct {
 	open   func(*AccrualEntry)
 	keys   []string // each listing's canonical location
 	gone   map[string]bool
+	// given is the listings of the locations given (--location).
+	given map[int]bool
+	// holders is, for each upload, the locations listed that hold any of
+	// its objects, sorted.
+	holders map[string][]string
+	// sited is, for each upload, the locations an open entry of it is
+	// recorded under, listed or not.
+	sited map[string][]string
 	// tracked is the uploads under each listing an open entry stands for,
 	// or that are left for a later run.
 	tracked map[[2]string]bool
@@ -478,6 +502,8 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		rep: ReconcileReport{At: at, Listed: []ReconcileListed{}, Changes: []ReconcileChange{},
 			Skipped: []ReconcileSkip{}, Untracked: []ReconcileUntrackedData{}},
 		gone:         map[string]bool{},
+		holders:      map[string][]string{},
+		sited:        map[string][]string{},
 		tracked:      map[[2]string]bool{},
 		named:        map[string]bool{},
 		closedRecent: map[string]bool{},
@@ -491,14 +517,18 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		p.keys = append(p.keys, key)
 		byKey[key] = i
 		p.rep.Listed = append(p.rep.Listed, ReconcileListed{Location: key, Uploads: len(ls.Uploads), BucketMissing: ls.BucketMissing})
+		for id := range ls.Uploads {
+			p.holders[id] = append(p.holders[id], key)
+		}
 	}
-	var given []int
+	for _, h := range p.holders {
+		slices.Sort(h)
+	}
+	p.given = map[int]bool{}
 	for _, g := range req.Given {
 		key, _ := canonicalLocation(g)
-		given = append(given, byKey[key])
+		p.given[byKey[key]] = true
 	}
-	slices.Sort(given)
-	given = slices.Compact(given)
 
 	groups := map[[2]string]*reconcileGroup{}
 	group := func(li int, upload string) *reconcileGroup {
@@ -511,10 +541,9 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		return g
 	}
 	// The entries with a location are grouped first, so that an entry with
-	// none is grouped with its upload's (#1926): sited is, for each upload,
-	// the locations an open entry of it is recorded under, listed or not.
+	// none is grouped with its upload's (#1926).
 	var unlocated []int
-	sited := map[string][]string{}
+	sited := p.sited
 	for _, i := range p.out.live() {
 		e := &p.out.Entries[i]
 		if e.Origin == AccrualCarried {
@@ -544,12 +573,15 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		}
 	}
 	// An entry with no location is matched by its upload ID to the locations
-	// its upload's open entries are recorded under, and to the locations
-	// given that list its upload, as a deletion matches it (#1913). Under
-	// exactly one, listed, it is grouped with the upload's entries there,
-	// whatever its project, so the upload's data is divided among all of
-	// them, or left as mixed_projects; under more than one, which copy it
-	// stands for can't be told.
+	// its upload's open entries are recorded under, and to every location
+	// listed that holds its upload, as a deletion matches it (#1913). Under
+	// more than one, which copy it stands for can't be told. Under exactly
+	// one, it is grouped with the upload's entries there, whatever its
+	// project, so the upload's data is divided among all of them, or left as
+	// mixed_projects: when the listing there holds its upload, or a
+	// --location names it. A sibling's location alone doesn't close it as
+	// gone, since none of its upload being listed there says nothing of
+	// where it is (#1969 review).
 	for _, i := range unlocated {
 		e := &p.out.Entries[i]
 		_, _, isOpen := e.openSize()
@@ -558,28 +590,31 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 			p.named[e.UploadID] = true
 		}
 		found := slices.Clone(sited[e.UploadID])
-		for _, li := range given {
-			if _, ok := req.Listings[li].Uploads[e.UploadID]; ok && !slices.Contains(found, p.keys[li]) {
-				found = append(found, p.keys[li])
+		for _, key := range p.holders[e.UploadID] {
+			if !slices.Contains(found, key) {
+				found = append(found, key)
 			}
 		}
 		slices.Sort(found)
-		li, listed := 0, false
+		li, listed, confirmed := 0, false, false
 		if len(found) == 1 {
 			li, listed = byKey[found[0]]
+			confirmed = listed && (p.given[li] || slices.Contains(p.holders[e.UploadID], found[0]))
 		}
 		switch {
-		case listed:
+		case confirmed:
 			g := group(li, e.UploadID)
 			g.entries = append(g.entries, i)
 			g.byID[i] = true
 		case !isOpen || !inScope:
 		case len(found) > 1:
 			p.skip(e, "", ReconcileAmbiguous, "it has no location, and its upload is under, or recorded under, each of "+strings.Join(quoted(found), ", ")+"; it stays open")
-		case len(given) == 0:
+		case len(found) == 1:
+			p.skip(e, "", ReconcileNotFound, p.unconfirmed(found[0], listed, li))
+		case len(p.given) == 0:
 			p.rep.Unlocated++
 		default:
-			p.skip(e, "", ReconcileNotFound, "it has no location, and its upload isn't under any location given; it stays open")
+			p.skip(e, "", ReconcileNotFound, "it has no location, and its upload isn't under any location listed; it stays open")
 		}
 	}
 	keys := slices.SortedFunc(maps.Keys(groups), func(a, b [2]string) int {
@@ -606,6 +641,20 @@ func (p *reconcilePlan) skip(e *AccrualEntry, location string, code ReconcileCod
 		Code: code, Project: e.Project, UploadID: e.UploadID, Location: cmp.Or(location, e.Location),
 		Class: e.listedClass(), EntryID: e.ID, Reason: reason,
 	})
+}
+
+// unconfirmed is why an entry with no location, whose upload's other entries
+// are recorded under key alone, and which nothing listed confirms is there,
+// stays open: listed (as listing li) or not.
+func (p *reconcilePlan) unconfirmed(key string, listed bool, li int) string {
+	why := "which this run doesn't list"
+	switch {
+	case listed && p.req.Listings[li].BucketMissing:
+		why = "in a bucket S3 says doesn't exist"
+	case listed:
+		why = "where none of its upload is listed, which alone doesn't close it"
+	}
+	return fmt.Sprintf("it has no location, and its upload's other entries are recorded under %q, %s; it stays open: --location %s checks it there", key, why, key)
 }
 
 // reconcileUpload reconciles g's entries with what its listing found of its
@@ -646,9 +695,55 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	if p.req.Project != "" {
 		scoped = slices.DeleteFunc(slices.Clone(open), func(i int) bool { return p.out.Entries[i].Project != p.req.Project })
 	}
+	// An upload none of which is stored here is closed whole, entry by
+	// entry, whichever stands for what: so also when its entries are in more
+	// than one project, which would otherwise accrue for ever (#1913
+	// review). Not while a location this run lists holds it that none of its
+	// open entries is recorded under: it may have been moved there, and these
+	// entries stand for it (#1969 review).
+	bucket, _, _ := ParseLocation(key)
+	var elsewhere []string
+	for _, k := range p.holders[g.upload] {
+		if k != key && !slices.Contains(p.sited[g.upload], k) {
+			elsewhere = append(elsewhere, k)
+		}
+	}
+	absent := ls.BucketMissing || !listed
+	switch {
+	case ls.BucketMissing && !p.gone[bucket]:
+		for _, i := range scoped {
+			p.rep.Unreconciled++
+			p.skip(&p.out.Entries[i], key, ReconcileBucketNotFound, fmt.Sprintf(
+				"S3 says bucket %q doesn't exist, which a wrong endpoint also answers; it stays open, unless --bucket-gone %q confirms the bucket is gone", bucket, bucket))
+		}
+		return nil
+	case absent && len(elsewhere) > 0:
+		why := fmt.Sprintf("none of its upload is under %q", key)
+		if ls.BucketMissing {
+			why = fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
+		}
+		for _, i := range scoped {
+			p.skip(&p.out.Entries[i], key, ReconcileMoved, why+", but its upload is stored under "+strings.Join(quoted(elsewhere), ", ")+
+				", which this run lists: it may have been moved there, so it stays open, and the data there isn't adopted beside it")
+		}
+		for _, k := range elsewhere {
+			p.tracked[[2]string{k, g.upload}] = true
+		}
+		return nil
+	case ls.BucketMissing:
+		// An entry with no location isn't given one in a bucket S3 says is
+		// missing: it is closed as recorded.
+		for _, i := range scoped {
+			p.closeWhole(i, ReconcileBucketGone, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket))
+			if c := &p.rep.Changes[len(p.rep.Changes)-1]; c.Location == "" {
+				c.Location = key
+			}
+		}
+		return nil
+	}
 	located := fmt.Sprintf("its upload was found under %q by its upload ID", key)
 	if !listed {
-		located = fmt.Sprintf("its upload's other entries are recorded under %q, by its upload ID", key)
+		located = fmt.Sprintf("its upload's other entries are recorded under %q, which --location names", key)
 	}
 	for _, i := range scoped {
 		if g.byID[i] {
@@ -657,23 +752,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			p.change(e, ReconcileLocated, nil, located)
 		}
 	}
-	// An upload none of which is stored is closed whole, entry by entry,
-	// whichever stands for what: so also when its entries are in more than one
-	// project, which would otherwise accrue for ever (#1913 review).
-	bucket, _, _ := ParseLocation(key)
 	switch {
-	case ls.BucketMissing && p.gone[bucket]:
-		for _, i := range scoped {
-			p.closeWhole(i, ReconcileBucketGone, fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket))
-		}
-		return nil
-	case ls.BucketMissing:
-		for _, i := range scoped {
-			p.rep.Unreconciled++
-			p.skip(&p.out.Entries[i], key, ReconcileBucketNotFound, fmt.Sprintf(
-				"S3 says bucket %q doesn't exist, which a wrong endpoint also answers; it stays open, unless --bucket-gone %q confirms the bucket is gone", bucket, bucket))
-		}
-		return nil
 	case !listed || len(u.Data) == 0:
 		if listed && (u.Manifest || u.Other > 0) {
 			for _, i := range scoped {
