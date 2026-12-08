@@ -105,10 +105,10 @@ whole upload:
   multipart upload left because it is still receiving parts, so the record
   errs high, not low.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
-  not even its own partial manifest, since the writer's role can't, by
-  design. It names what it leaves in one line, `⚠️  This writer's role can't
-  delete, by design, what upload <upload-id> leaves under …`, and the budget
-  records the objects
+  not even its own partial manifest or the stored chunks it left out of its
+  manifest (below), since the writer's role can't, by design. It names what it
+  leaves in one line, `⚠️  This writer's role can't delete, by design, what
+  upload <upload-id> leaves under …`, and the budget records the objects
   ([Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
 
 A resume that completes stores what an uninterrupted run of the source as it is
@@ -134,7 +134,9 @@ version, though the interrupted run stored it
   delete it; the budget counts it`, and the budget records it with the
   upload, so the record errs high, not low. Delete it with
   `aws s3 rm s3://<bucket>/<key>`. Before v0.52.0 the line was on stdout, and
-  the budget didn't count the object.
+  the budget didn't count the object. A resume of a `cargoship ghostship run`
+  cycle doesn't try: it names such objects in its one line about what it
+  leaves (above), and the budget counts them the same way.
 - Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
   are not in <source> now, so the resume leaves them out of the upload:`,
   then the first ten paths, relative to the source, and `and <k> more`. A

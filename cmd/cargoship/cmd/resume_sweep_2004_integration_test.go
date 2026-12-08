@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +29,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -423,6 +426,86 @@ func TestResume_AGhostshipCycleDeletesNothing(t *testing.T) {
 	assert.Equal(t, manifest.SyncTypeIncremental, res.SyncType)
 }
 
+// TestResume_AGhostshipCycleThatReplacedAChunkDeletesNothing pins #2004's
+// design call for #1959's deleteReplaced. A resume that finds a file of a
+// chunk it stored changed since stores that chunk's files again, and deleted
+// the stored chunk once its manifest was stored. A fleet writer's role can't
+// delete, so each such resume of a cycle warned of each chunk. The resume of
+// a cycle deletes none of them now: the one line it says what it leaves in
+// names the chunk too, and the ledger counts it.
+func TestResume_AGhostshipCycleThatReplacedAChunkDeletesNothing(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("resume-sweep-replaced-2004-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
+	// A cycle's resume, interrupted once it stored a chunk and saved its
+	// partial manifest: a resume runs with partial manifests on.
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.SyncCycle, cfg.ProjectID = resume.CycleGhostship, "fleetproj"
+	})
+	runBudgetCmd(t, "set", "fleetproj", "--volume", "1")
+	ctx := context.Background()
+	partial, err := manifest.DownloadPartialManifestFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.NotEmpty(t, partial.Chunks, "the interrupted run stored a chunk")
+	replaced := partial.Chunks[0]
+	var victim string
+	var chunkBytes int64
+	for _, f := range partial.Files {
+		if f.S3Key != replaced.S3Key {
+			continue
+		}
+		chunkBytes += f.Size
+		if victim == "" {
+			victim = f.Path
+		}
+	}
+	require.NotEmpty(t, victim, "the stored chunk holds a file")
+	path := filepath.FromSlash(victim)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(src, path)
+	}
+	require.NoError(t, os.WriteFile(path, []byte("cargoship-test 2004 changed since the cycle stored it\n"), 0o600))
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(path, later, later))
+	denied := sweepEndpointDenying(t, "2026-01-01T00:00:00.000Z", writerRoleDenies)
+
+	out, err := resumeOut(t, id)
+	require.NoError(t, err, out)
+	assert.Empty(t, denied.list(), "a call the writer's role refuses")
+	assert.NotContains(t, out, "Could not delete")
+	assert.NotContains(t, out, "🧹 Deleted")
+	assert.Equal(t, 1, strings.Count(out, "This writer's role can't delete"), out)
+	key := manifest.NormalizePrefix(prefix) + "/" + replaced.S3Key
+	assert.Contains(t, out, "and 1 stored object (")
+	assert.Contains(t, out, ") this resume left out of its manifest, which the budget counts")
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+key)
+
+	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	cargoconfig.ClearGlobalCache()
+	_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+	assert.NoError(t, err, "the replaced chunk stays")
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	for _, c := range m.Chunks {
+		assert.NotEqual(t, replaced.S3Key, c.S3Key, "the manifest leaves the replaced chunk out")
+	}
+	var files int64
+	for _, f := range m.Files {
+		if !f.IsDuplicate {
+			files += f.Size
+		}
+	}
+	var raw, recorded int64
+	for _, en := range ledgerEntriesOf(t, id) {
+		raw += en.RawBytes
+		recorded += en.Objects
+	}
+	assert.Equal(t, files+chunkBytes, raw, "the files and the replaced chunk's")
+	assert.Equal(t, int64(len(m.Chunks)+1), recorded, "the chunks and the replaced one")
+}
+
 // TestPrune_DeletesAPrunedVersionsPartialManifest pins #2004's reader audit.
 // A resume that can't delete its partial manifest, as a ghostship cycle's
 // can't, leaves it beside the final one. Every reader takes the final
@@ -447,5 +530,61 @@ func TestPrune_DeletesAPrunedVersionsPartialManifest(t *testing.T) {
 	for _, k := range left {
 		name := k[strings.LastIndex(k, "/")+1:]
 		assert.NotContains(t, name, "manifest", "no manifest of the pruned version is left: %s", k)
+	}
+}
+
+// TestCreateUploadResume_ACompletedUploadsPartialManifestIsNoResume pins
+// #2004's reader audit for `create upload --resume --upload-id`. A resume
+// that can't delete its partial manifest, as a ghostship cycle's can't,
+// leaves it beside the final one. create upload read that partial first and
+// refused a run from another directory for its source, "resuming it would
+// add this run's files to it", where the same completed upload with no
+// partial manifest left is settled as completed: from another directory, a
+// new upload. It finds the upload completed first now, whatever is left
+// beside its final manifest.
+func TestCreateUploadResume_ACompletedUploadsPartialManifestIsNoResume(t *testing.T) {
+	for i, tc := range []struct {
+		name  string
+		other bool // run from another directory than the upload's
+	}{
+		{"the same directory, unchanged", false},
+		{"another directory", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			prefix := fmt.Sprintf("create-completed-partial-2004-%d-%d", i, time.Now().UnixNano())
+			src, id := completedWithLeftState(t, e, prefix)
+			require.NoError(t, resume.DeleteState(id), "as on another host: a cycle ran in its container")
+			// The partial a cycle's resume leaves records what its final
+			// manifest does.
+			ctx := context.Background()
+			final, err := e.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))})
+			require.NoError(t, err)
+			body, err := io.ReadAll(final.Body)
+			_ = final.Body.Close()
+			require.NoError(t, err)
+			_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+				Key: aws.String(manifest.UploadKey(prefix, id, manifest.PartialManifestFileNameGZ)), Body: bytes.NewReader(body)})
+			require.NoError(t, err)
+			dir := src
+			if tc.other {
+				dir = t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "other-2004.dat"), []byte("cargoship-test 2004 other\n"), 0o600))
+			}
+			before := e.keys(t, prefix)
+
+			out, err := e.createUpload(t, dir, "--prefix", prefix, "--resume", "--upload-id", id)
+			require.NoError(t, err, out)
+			assert.NotContains(t, out, "refusing to resume")
+			if !tc.other {
+				assert.Contains(t, out, "Upload "+id+" already completed — nothing to resume")
+				assert.ElementsMatch(t, before, e.keys(t, prefix), "nothing is uploaded")
+				return
+			}
+			assert.Contains(t, out, "upload "+id+" is complete, and ")
+			other, holds := e.otherUpload(t, prefix, id, "other-2004.dat")
+			assert.True(t, holds, "new upload %s stores the other directory", other)
+		})
 	}
 }

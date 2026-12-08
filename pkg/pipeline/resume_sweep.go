@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,17 +84,22 @@ type sweepAPI interface {
 // are never recorded by the manifest builder (noteStored), so the sweep would
 // take each one for a stopped run's.
 func (p *Pipeline) sweepResumed(ctx context.Context, m *manifest.Manifest) {
+	if client, ok := p.sweepClient(m); ok {
+		p.sweepWith(ctx, client, m)
+	}
+}
+
+// sweepClient returns the client sweepResumed sweeps the upload with, its
+// final manifest m stored, and whether it sweeps it at all.
+func (p *Pipeline) sweepClient(m *manifest.Manifest) (*s3.Client, bool) {
 	if p.config.ResumeUploadID == "" || !p.config.UseRealS3 || m == nil || p.runStarted.IsZero() {
-		return
+		return nil, false
 	}
 	if p.s3Uploader != nil || (p.multiPrefixUploader == nil && p.directUploader == nil) {
-		return
+		return nil, false
 	}
 	client, ok := p.config.S3Client.(*s3.Client)
-	if !ok || client == nil {
-		return
-	}
-	p.sweepWith(ctx, client, m)
+	return client, ok && client != nil
 }
 
 // sweepWith is sweepResumed's sweep, made with client.
@@ -127,7 +134,8 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 // sweepKeeps returns the full keys of the data objects under base, the
 // upload's own uploads/<id>/, that the sweep keeps: those m names (chunks,
 // and direct files with the objects their duplicates share), those this run
-// sent, and those deleteReplaced deleted or counted. A chunk's key is relative
+// sent, and those deleteReplaced deleted or counted, which a cycle's
+// reportUnnamed names instead. A chunk's key is relative
 // to the prefix, as the uploaders take it (objectKeyFor); a direct file's is
 // full.
 func (p *Pipeline) sweepKeeps(m *manifest.Manifest, base string) map[string]bool {
@@ -250,14 +258,16 @@ const unnamedShown = 20
 // multipart upload, which the bucket's AbortIncompleteMultipartUpload rule
 // that `ghostship init` writes removes. So it sends none of those calls,
 // which would warn on every resume of a cycle of what the writer can never
-// do; nor does deletePartialManifest. It lists the upload, which the role
-// may, and says in one line on stderr what is left there that this role
-// can't delete: the upload's partial manifest, which its final manifest
-// supersedes, and what a stopped cycle stored that no manifest names, by
-// count and bytes. It names the partial and the first unnamedShown of the
-// others, and says a role with s3:DeleteObject can delete them. Those
-// others are counted in Result.Undeleted, so the budget ledger errs high. A
-// listing that fails is one warning.
+// do; nor do deletePartialManifest and deleteReplaced. It lists the upload,
+// which the role may, and says in one line on stderr what is left there that
+// this role can't delete: the upload's partial manifest, which its final
+// manifest supersedes; the stored objects this resume left out of its
+// manifest, which deleteReplaced deletes for any other run; and what a
+// stopped cycle stored that no manifest names, each by count and bytes. It
+// names the partial and the first unnamedShown of the others, and says a
+// role with s3:DeleteObject can delete them. Those others are counted in
+// Result.Undeleted, so the budget ledger errs high. A listing that fails is
+// one warning.
 func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
 	keep map[string]bool) {
 	left, partials, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
@@ -266,7 +276,10 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it; "+
 			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket, base, err)
 	}
-	if len(left) == 0 && len(partials) == 0 {
+	// What this resume left out of its manifest, which keep holds, so left
+	// doesn't.
+	replaced := p.replacedObjects()
+	if len(left) == 0 && len(partials) == 0 && len(replaced) == 0 {
 		return
 	}
 	var what, keys []string
@@ -277,24 +290,40 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 		what = append(what, fmt.Sprintf("its %s, which its final manifest supersedes",
 			plural(len(partials), "partial manifest", "partial manifests")))
 	}
+	shown := 0
+	name := func(key string) {
+		if shown < unnamedShown {
+			keys = append(keys, "s3://"+p.config.S3Bucket+"/"+key)
+		}
+		shown++
+	}
+	var replacedBytes int64
+	for _, k := range slices.Sorted(maps.Keys(replaced)) {
+		o := replaced[k]
+		replacedBytes += o.bytes
+		p.noteUndeleted(ctx, o)
+		name(o.key)
+	}
+	if len(replaced) > 0 {
+		what = append(what, fmt.Sprintf("%d stored %s (%s) this resume left out of its manifest, which the budget "+
+			"counts", len(replaced), plural(len(replaced), "object", "objects"), sweptBytes(replacedBytes)))
+	}
 	var bytes int64
-	for i, o := range left {
+	for _, o := range left {
 		bytes += o.bytes
 		p.noteUndeletedIn(o.class, o.bytes, 1)
-		if i < unnamedShown {
-			keys = append(keys, "s3://"+p.config.S3Bucket+"/"+o.key)
-		}
+		name(o.key)
 	}
 	if len(left) > 0 {
 		what = append(what, fmt.Sprintf("%d %s (%s) a stopped cycle stored that no manifest names, which the budget "+
 			"counts", len(left), plural(len(left), "object", "objects"), sweptBytes(bytes)))
 	}
 	more := ""
-	if n := len(left) - unnamedShown; n > 0 {
+	if n := shown - unnamedShown; n > 0 {
 		more = fmt.Sprintf(", and %d more", n)
 	}
 	stays, them := "They stay", "them"
-	if len(partials)+len(left) == 1 {
+	if len(partials)+shown == 1 {
 		stays, them = "It stays", "it"
 	}
 	fmt.Fprintf(os.Stderr, "⚠️  This writer's role can't delete, by design, what upload %s leaves under s3://%s/%s: %s. "+

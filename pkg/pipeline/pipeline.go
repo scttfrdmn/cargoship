@@ -1444,8 +1444,16 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // lists it and it stays billed, and counted in the run's result (Undeleted),
 // so the budget ledger records it. #1959: it was said on stdout, and not
 // counted.
+//
+// #2004: a ghostship cycle's resume deletes none of them, as its sweep
+// deletes nothing: the writer's role can't, by design, so each resume warned
+// of each object. The sweep's one line names them, and counts them
+// (reportUnnamed).
 func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
+		return
+	}
+	if _, sweeps := p.sweepClient(p.GetManifest()); sweeps && p.config.SyncCycle == resume.CycleGhostship {
 		return
 	}
 	client, ok := p.config.S3Client.(*s3.Client)

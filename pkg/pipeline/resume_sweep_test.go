@@ -324,6 +324,26 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 		"delete it: s3://b/p/uploads/u/"+manifest.PartialManifestFileNameGZ+"\n", stderr)
 	assert.Empty(t, p.undeleted)
 
+	// What this resume left out of its manifest, which deleteReplaced deletes
+	// for any other run: the line names it too, before what a stopped cycle
+	// left, and the ledger counts it.
+	replacedChunk := object("p/uploads/u/shard-1/chunk-3.tar.zst", 30, before)
+	f = &fakeSweep{objects: []types.Object{partial, replacedChunk, objects[0]}}
+	p = cycle()
+	p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"}}
+	p.resumeIdx = &resumeIndex{perChunkBytes: map[string]int64{"uploads/u/shard-1/chunk-3.tar.zst": 40}}
+	p.replacedFiles = []manifest.FileEntry{{Path: "gone.txt", S3Key: "p/uploads/u/files/gone.txt", Size: 5}}
+	stderr = captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+	assert.Equal(t, []string{"ListObjectsV2"}, f.calls)
+	assert.Equal(t, "⚠️  This writer's role can't delete, by design, what upload u leaves under s3://b/p/uploads/u/: "+
+		"its partial manifest, which its final manifest supersedes, and 2 stored objects (45 B) this resume left out "+
+		"of its manifest, which the budget counts, and 1 object (100 B) a stopped cycle stored that no manifest names, "+
+		"which the budget counts. They stay billed; a role with s3:DeleteObject can delete them: "+
+		"s3://b/p/uploads/u/"+manifest.PartialManifestFileNameGZ+", s3://b/p/uploads/u/files/gone.txt, "+
+		"s3://b/p/uploads/u/shard-1/chunk-3.tar.zst, s3://b/p/uploads/u/shard-0/chunk-900.tar.zst\n", stderr)
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 3, Bytes: 145}},
+		p.undeleted, "the replaced objects, by what the partial manifest recorded of them, and the stopped cycle's")
+
 	f = &fakeSweep{listErr: errors.New("AccessDenied: no list")}
 	p = cycle()
 	stderr = captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
@@ -372,6 +392,56 @@ func TestDeletePartialManifest_NotInAGhostshipCycle(t *testing.T) {
 		p.deletePartialManifest(context.Background())
 		mu.Lock()
 		assert.Equal(t, tc.want, deletes, "cycle %q", tc.cycle)
+		mu.Unlock()
+	}
+}
+
+// TestDeleteReplaced_NotInAGhostshipCycle pins #2004's design call for
+// #1959's deleteReplaced: a ghostship cycle's resume sends no DeleteObjects
+// for the stored objects it left out of its manifest, which the writer's
+// delete-free role refused on every such resume; its sweep names and counts
+// them (reportUnnamed). Any other resume deletes them. So does a cycle's
+// resume that doesn't sweep (the single-prefix uploader's), the one way they
+// are then said and counted.
+func TestDeleteReplaced_NotInAGhostshipCycle(t *testing.T) {
+	var mu sync.Mutex
+	var deletes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+			mu.Lock()
+			deletes = append(deletes, r.URL.Path)
+			mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult></DeleteResult>`))
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")})
+	for _, tc := range []struct {
+		name, cycle string
+		sweeps      bool
+		want        []string
+	}{
+		{"a ghostship cycle", resume.CycleGhostship, true, nil},
+		{"a ghostship cycle that doesn't sweep", resume.CycleGhostship, false, []string{"/b"}},
+		{"a sync", resume.CycleSync, true, []string{"/b"}},
+		{"an upload", "", true, []string{"/b"}},
+	} {
+		mu.Lock()
+		deletes = nil
+		mu.Unlock()
+		p := sweepPipeline(time.Now())
+		p.config.S3Client, p.config.SyncCycle = client, tc.cycle
+		p.finalManifest = &manifest.Manifest{}
+		p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+		if !tc.sweeps {
+			p.s3Uploader = &S3UploaderStage{}
+		}
+		p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"}}
+		_ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) })
+		mu.Lock()
+		assert.Equal(t, tc.want, deletes, tc.name)
 		mu.Unlock()
 	}
 }
