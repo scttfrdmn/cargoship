@@ -1381,6 +1381,16 @@ Two cases are reconciled as before:
   adopted, from the snapshot, as untracked data is. So is data under the
   location where the closed entries were recorded.
 
+**A copy in a class an entry there is in** can't be told from that entry's
+own data, whether its entries elsewhere are open or closed. Where an entry
+of the upload is recorded where the copy is, in the class the copy is in,
+the copy is booked as that entry's growth (`resized`), from the snapshot.
+The entries it was copied from are closed as `gone`, at the snapshot too,
+once their data is deleted. So the copy is counted from the snapshot, not
+from when it was made, which errs low, and a move's copy isn't counted
+before the old copy's close. `--moved-at` can't date it: the run finds no
+move of the upload to book, so it exits 2.
+
 Give the location where the upload is now with `--location` on each run
 until the move is dated, so its entries aren't closed as `gone` meanwhile.
 

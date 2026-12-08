@@ -234,6 +234,42 @@ func TestPlanReconcile_ACopyOfClosedEntriesIsToldByWhenTheirDataWasWritten(t *te
 	assert.Contains(t, err.Error(), "isn't adopted: it has no final manifest")
 }
 
+// TestPlanReconcile_AReplicaInAnEntrysClassIsItsGrowth pins what the guard
+// leaves (#1979 review, round 3): p's "pm" is recorded at movedTo, in
+// GLACIER_IR, and "a", GLACIER_IR at testLocation, was replicated there and
+// deleted here. The copy is in pm's class, so it can't be told from pm's own
+// data, and isn't taken for a replica: "a" is closed as gone, and pm
+// corrected to what its class holds (resized), both at the snapshot. So the
+// copy isn't counted from when it was made, which errs low, nor counted
+// while "a" is. No move is found, so --moved-at is refused.
+func TestPlanReconcile_AReplicaInAnEntrysClassIsItsGrowth(t *testing.T) {
+	a, _ := replicatedA()
+	pm := locatedEntry("pm", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	pm.UploadID, pm.Location, pm.Start, pm.AccrueFrom = "up-a", movedTo, daysBefore(30), daysBefore(30)
+	written := daysBefore(40).Add(-time.Minute)
+	listings := movedFrom(movedUploadAt(dataIn("GLACIER_IR", 2*gib, 2), written, written))
+	out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, a, pm)
+	require.ElementsMatch(t, []ReconcileCode{ReconcileGone, ReconcileResized}, codesOf(rep))
+	assert.Empty(t, rep.Untracked, "nothing is reported replica")
+	for _, c := range rep.Changes {
+		if c.Code == ReconcileResized {
+			assert.Equal(t, "pm", c.EntryID)
+			assert.Equal(t, int64(2*gib), c.ToBytes, "the copy is pm's growth")
+		}
+	}
+	closedA := entryByID(t, out, "a")
+	end, ok := closedA.ClosedAt()
+	require.True(t, ok)
+	assert.Equal(t, reconcileAt, end, "a is closed at the snapshot")
+	grown := entryByID(t, out, "pm")
+	require.Len(t, grown.Closes, 1)
+	assert.Equal(t, reconcileAt, grown.Closes[0].At, "pm grows from the snapshot")
+
+	_, _, err := planReconcile(AccrualLedger{Entries: []AccrualEntry{a, pm}}, ReconcileRequest{Project: "p", Adopt: true, At: reconcileAt,
+		Listings: listings, MovedAt: map[string]time.Time{"up-a": daysBefore(5)}}, testOpen, nil)
+	require.ErrorIs(t, err, ErrMovedAt)
+}
+
 // TestPlanReconcile_AMoveDecidesTheDataItsEntryMayStandFor: p's "a" at
 // testLocation, recorded 40 days before the snapshot, was copied by hand to
 // movedTo 30 days before and deleted there; p's "b", recorded at s3://n/x 20
