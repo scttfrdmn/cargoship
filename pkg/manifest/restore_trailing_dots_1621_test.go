@@ -26,6 +26,20 @@ func opensAsOne(t *testing.T, a, b string) bool {
 	return err == nil
 }
 
+// creates reports whether a destination can create name, a slash path
+// relative to it, through an os.Root, its directories as a restore makes them
+// (prepareParents). Windows can't create a file under a directory whose name
+// ends in a space: making the directory drops the space, and opening the
+// file keeps it.
+func creates(t *testing.T, name string) bool {
+	t.Helper()
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, prepareParents(root, name))
+	return root.WriteFile(filepath.FromSlash(name), []byte("cargoship-test 1621"), 0o600) == nil
+}
+
 // trailingPairs1621 are names a Linux or macOS source holds as two files
 // that Windows may open as one: it drops a name's trailing dots and spaces
 // when it cleans a path (GetFullPathName, which os.Root calls).
@@ -43,8 +57,9 @@ var trailingPairs1621 = []struct{ name, a, b string }{
 // source, wrote both to one file: the second replaced the first, and both
 // were counted restored. Such a restore is now refused before anything is
 // written, as two names for one file are, and the error says why. Wherever
-// the destination keeps the names apart, both restore. Which names it opens
-// as one is asked of the destination itself (opensAsOne).
+// the destination keeps the names apart, both restore, but for a name it
+// can't create at all, which fails (creates). Which names it opens as one is
+// asked of the destination itself (opensAsOne).
 func TestBatchRestore_NamesTheDestinationOpensAsOneAreRefused(t *testing.T) {
 	for _, c := range trailingPairs1621 {
 		t.Run(c.name, func(t *testing.T) {
@@ -61,6 +76,11 @@ func TestBatchRestore_NamesTheDestinationOpensAsOneAreRefused(t *testing.T) {
 			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(ctx, []string{a, b}, dest)
 			if !one {
 				require.NoError(t, err)
+				if !creates(t, c.b) {
+					assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
+					assert.Equal(t, int64(1), stats.Failed, "a name the destination can't create fails")
+					return
+				}
 				assert.Equal(t, int64(2), stats.Restored, "a destination that keeps the names apart restores both")
 				return
 			}
@@ -78,7 +98,7 @@ func TestBatchRestore_NamesTheDestinationOpensAsOneAreRefused(t *testing.T) {
 // different versions of a chain are a rename, or two files, as names that
 // differ only in case are (#1043): where the destination opens them as one,
 // the restore is refused by default (#1433), and the error says how they
-// differ.
+// differ; with --newest-name-wins the newer version's file is restored.
 func TestBatchRestore_ATrailingDotRenamedAcrossVersions(t *testing.T) {
 	k1, k2 := "uploads/v1/shard-0/chunk-0.tar.zst", "uploads/v2/shard-0/chunk-0.tar.zst"
 	v1 := &Manifest{Version: ManifestVersion, UploadID: "v1", Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
@@ -106,4 +126,13 @@ func TestBatchRestore_ATrailingDotRenamedAcrossVersions(t *testing.T) {
 	entries, rerr := os.ReadDir(dest)
 	require.NoError(t, rerr)
 	assert.Empty(t, entries, "a refused restore writes nothing")
+
+	// --newest-name-wins restores the newer version's file and leaves the
+	// older out, counted superseded.
+	stats, err = NewSelectiveExtractor(eff, client, 0).SetNewestNameWins(true).BatchRestore(ctx, targets, dest)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
+	assert.Equal(t, int64(1), stats.Superseded)
+	require.Len(t, stats.SupersededPaths, 1)
+	assert.Contains(t, stats.SupersededPaths[0], "report.txt.")
 }
