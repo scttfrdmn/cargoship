@@ -770,6 +770,14 @@ Examples:
 							// the state directory may be broken.
 							srcLog.Warn("parent snapshot", "note", res.SnapshotNote)
 						}
+						if res != nil && res.PendingWarning != "" {
+							// #1952 review G2: the next cycle may store a second
+							// version of the change; the heartbeat carries it too.
+							srcLog.Warn("unconfirmed version", "warning", res.PendingWarning)
+						}
+						if res != nil && res.PendingNote != "" {
+							srcLog.Info("unconfirmed version", "note", res.PendingNote) // #1952
+						}
 						if firstErr == nil {
 							firstErr = rerr
 						}
@@ -793,6 +801,11 @@ Examples:
 					if res.ModeNote != "" {
 						// #1798 review round 1: the chunk flags wait for a full version.
 						srcLog.Info("chunk flags", "note", res.ModeNote)
+					}
+					if res.PendingNote != "" {
+						// #1952 review: it builds on the version, or stores the
+						// changes again; neither is a problem.
+						srcLog.Info("unconfirmed version", "note", res.PendingNote)
 					}
 					if res.SnapshotNote != "" {
 						// #1906: the state directory may be broken; nothing is left to resume.
@@ -1241,16 +1254,18 @@ func watchPathProblem(p string) string {
 // it that failed with err; res is what the cycle returned with it, if
 // anything. The warning is the latest cycle's, as recordCycleResult's is
 // (#1889 item 7): a failed cycle kept the one before it, which no longer
-// applies. It is the cycle's ModeWarning alone, since its manifest may be
-// stored (#1622), and with it a version that mixes the dataset (#1854);
-// last_error says why the cycle failed, so the cycle's other warnings aren't
-// joined to it.
+// applies. It is the cycle's ModeWarning, since its manifest may be stored
+// (#1622), and with it a version that mixes the dataset (#1854), and its
+// PendingWarning, of a version the last cycle couldn't confirm it stored and
+// this one didn't build on, which the next one may store a second version
+// of (#1952 review G2); last_error says why the cycle failed, so the cycle's
+// other warnings aren't joined to it.
 func recordCycleFailure(ss *fleet.SourceStatus, res *syncRunResult, err error) {
 	ss.OK = false
 	ss.LastError = err.Error()
 	ss.Warning = ""
 	if res != nil {
-		ss.Warning = res.ModeWarning
+		ss.Warning = joinWarnings(res.ModeWarning, res.PendingWarning)
 	}
 }
 

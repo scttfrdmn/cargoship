@@ -40,6 +40,7 @@ func NewDeleteCmd() *cobra.Command {
 		allowDependents bool
 		allowUnreadable bool
 		allowRelocated  bool
+		allowDropping   bool // #1891
 	)
 
 	cmd := &cobra.Command{
@@ -107,6 +108,18 @@ its partial manifest, since resume would finish it on those objects; resume
 it, or delete it, first. It checks again just before
 deleting, after the confirmation prompt. If the uploads under the prefix
 can't be listed at all, it refuses outright.
+
+A version that is the last of its dataset to hold some files takes them out
+of the backup: files no other version of the dataset holds, and no version
+recorded deleted, as when a later full version (sync --force) left out the
+files deleted locally. A version that chains through it, which
+--allow-dependents leaves unrestorable, holds none of them after the delete.
+Delete names them, in a dry run too. When every other
+version records that its sync doesn't track deletes, the dataset promises
+that a file deleted from the source stays in the backup, so the delete is
+refused, as dataset prune refuses the same loss, and checked again after the
+prompt; --allow-dropping-files deletes it anyway. A version written before
+v0.52.0 records neither, so it only warns.
 
 An upload under a fleet writer's prefix, [BASE/]writers/<id>/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
@@ -257,6 +270,17 @@ Examples:
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				fmt.Print(w)
 			}
+			// #1891: and the files it takes out of its dataset. Nothing
+			// depends on a version that a later full version replaced, so the
+			// guard let its delete drop the files that full version left out,
+			// which dataset prune refuses to drop. An interrupted upload, or
+			// one with no manifest, is no version of a dataset.
+			var drops *deleteDrops
+			if interrupted == nil && orphan == nil {
+				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, keysToDelete, allowDropping); err != nil {
+					return err
+				}
+			}
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -395,6 +419,10 @@ Examples:
 					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
 					refused = true
 				}
+				if err := drops.refusal(prefixURL(bucket, prefix), allowDropping); err != nil { // #1891
+					fmt.Printf("\n⛔ This delete would be REFUSED: %v\n", err)
+					refused = true
+				}
 				if refused {
 					return ErrSilent
 				}
@@ -418,6 +446,9 @@ Examples:
 				return err
 			}
 			if err := open.refusal(uploadID); err != nil { // #1616
+				return err
+			}
+			if err := drops.refusal(prefixURL(bucket, prefix), allowDropping); err != nil { // #1891
 				return err
 			}
 
@@ -452,6 +483,14 @@ Examples:
 			if err := again.refusal(uploadID, overrides); err != nil {
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
+			}
+			// #1891: a version written meanwhile may leave out what this one
+			// holds, as a sync --force does.
+			if interrupted == nil && orphan == nil {
+				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, keysToDelete, drops,
+					prefixURL(bucket, prefix), allowDropping); err != nil {
+					return err
+				}
 			}
 			// #1534: an interrupted upload may have been resumed meanwhile.
 			if interrupted != nil {
@@ -594,6 +633,9 @@ Examples:
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")
 	cmd.Flags().BoolVar(&allowRelocated, "allow-relocated", false,
 		"Delete a copied or moved upload, whose manifest records a different prefix or upload ID; only its own objects, under --prefix and its own uploads/<id>/, are removed")
+	cmd.Flags().BoolVar(&allowDropping, "allow-dropping-files", false,
+		"Delete the last version of its dataset that holds some files though the dataset's syncs don't track deletes, "+
+			"so the files leave the backup with it")
 
 	if err := cmd.Flags().MarkDeprecated("force", "use --yes. --force now only skips the confirmation prompt; "+
 		"--allow-dependents and --allow-unreadable override the safety checks it used to skip"); err != nil {
@@ -1015,6 +1057,7 @@ type deleteGuard struct {
 	refs       []string             // other uploads whose own entries name an object the delete removes (#1022)
 	unreadable []unreadableManifest // manifests that exist but couldn't be read, so either could be true (#919)
 	all        []*manifest.Manifest // every manifest it read, so delete can keep what another one names (#1432)
+	finals     []*manifest.Manifest // the final manifests among all: the versions, which an interrupted upload isn't (#1891)
 
 	// interrupted are the uploads among deps and refs that have only a
 	// partial manifest: interrupted runs, which resume would finish on the
@@ -1060,6 +1103,7 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 	// on them, so it is a dependent too.
 	partials, unreadablePartials := readPartialManifests(ctx, s3Client, kmsClient, bucket, prefix, interruptedIDs)
 	unreadable = dropDataFilesAtManifestKeys(bucket, prefix, all, append(unreadable, unreadablePartials...))
+	finals := slices.Clip(all)
 	all = append(all, partials...)
 	var others []unreadableManifest
 	for _, u := range unreadable {
@@ -1072,6 +1116,7 @@ func checkDeleteGuard(ctx context.Context, s3Client *s3.Client, kmsClient *kms.C
 		refs:       manifest.ReferencingUploads(keys, all, prefix, uploadID),
 		unreadable: others,
 		all:        all,
+		finals:     finals,
 	}
 	for _, m := range partials {
 		if m.UploadID != uploadID && slices.Contains(g.dependents(), m.UploadID) {

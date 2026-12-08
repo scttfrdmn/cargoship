@@ -477,11 +477,22 @@ func TestDelete_YesSkipsOnlyThePrompt(t *testing.T) {
 	}
 	gcRestoreAll(t, head, dest, "--dataset-id", ids[0])
 
-	// The explicit override still deletes.
-	if out, err := gcRun(t, "", args("--yes", "--allow-dependents")...); err != nil {
-		t.Fatalf("delete --yes --allow-dependents failed: %v\n%s", err, out)
+	// #1891 review round 2: v2 and v3 no longer resolve without v1, so they
+	// keep none of its files, and their syncs don't track deletes, so
+	// --allow-dependents alone is refused too, and names the files it drops.
+	out, err := gcRun(t, "", args("--yes", "--allow-dependents")...)
+	if err == nil || !strings.Contains(out, "--allow-dropping-files") {
+		t.Errorf("delete --yes --allow-dependents of the only version that holds v1's files wasn't refused (%v):\n%s", err, out)
+	}
+	if after := gcObjectsOf(t, bucket, "ds", ids[0]); len(after) != len(before) {
+		t.Fatalf("the refused delete removed v1's objects (%d of %d left):\n%s", len(after), len(before), out)
+	}
+
+	// The explicit overrides still delete.
+	if out, err := gcRun(t, "", args("--yes", "--allow-dependents", "--allow-dropping-files")...); err != nil {
+		t.Fatalf("delete --yes --allow-dependents --allow-dropping-files failed: %v\n%s", err, out)
 	}
 	if after := gcObjectsOf(t, bucket, "ds", ids[0]); len(after) != 0 {
-		t.Errorf("delete --yes --allow-dependents left v1's objects: %v", after)
+		t.Errorf("delete --yes --allow-dependents --allow-dropping-files left v1's objects: %v", after)
 	}
 }

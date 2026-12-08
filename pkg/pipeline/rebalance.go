@@ -593,6 +593,17 @@ func RebalanceShards(ctx context.Context, m *manifest.Manifest, config *Rebalanc
 	return result, nil
 }
 
+// movedWithOrigin reports whether a balance that moves f, an entry of m,
+// records where its bytes came from (#1940): the entry records an origin
+// already, or names a chunk that isn't a rebalance chunk, which is then its
+// origin. One that names a rebalance chunk and records none was moved by a
+// balance of a release before v0.52.0, which could read it from another
+// version's chunk (#1930). Its new entry records no origin, and the chunk
+// it is moved into isn't marked (#1995 review, F1).
+func movedWithOrigin(m *manifest.Manifest, f *manifest.FileEntry) bool {
+	return f.RebalancedFrom != "" || !manifest.IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key)
+}
+
 // analyzeFinalBalance analyzes the balance of m once the rebalance has moved
 // its files. When that fails, RebalanceShards fails, so the caller stores no
 // manifest naming the new chunks, and they are deleted (#1781).
@@ -902,7 +913,7 @@ func downloadAndExtractFiles(ctx context.Context, s3Client *s3.Client, bucket, c
 }
 
 // createAndUploadChunk creates a tar.zst archive from extracted files and uploads to S3
-func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket string, s3Key string, files []extractedFile, compressionType string, storageClass types.StorageClass, tagChunks bool) (*manifest.ChunkEntry, error) {
+func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket string, s3Key string, files []extractedFile, compressionType string, storageClass types.StorageClass, tagChunks, mark bool) (*manifest.ChunkEntry, error) {
 	// Create buffer for compressed archive
 	var buf bytes.Buffer
 
@@ -970,6 +981,18 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 	compressedSize := int64(len(compressedData))
 	sum := sha256.Sum256(compressedData)
 
+	// #1940: the mark says this balance read each file from the chunk its
+	// entry's key names (#1938), and that each records where its bytes came
+	// from (movedWithOrigin), which an older compaction can't erase from the
+	// chunk object as it can from the manifest. A chunk holding a file moved
+	// out of a rebalance chunk with no recorded origin isn't marked (#1995
+	// review, F1): that file may hold another version's bytes (#1930), and
+	// only a content check can vouch for it.
+	var metadata map[string]string
+	if mark {
+		metadata = map[string]string{manifest.RebalanceChunkMetaKey: manifest.RebalanceChunkByKey}
+	}
+
 	// Upload to S3
 	_, err := s3Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:       aws.String(bucket),
@@ -978,6 +1001,7 @@ func createAndUploadChunk(ctx context.Context, s3Client *s3.Client, bucket strin
 		ContentType:  aws.String("application/x-tar"),
 		StorageClass: storageClass,
 		Tagging:      chunkTagging(tagChunks), // #1077: opt-in lifecycle tag
+		Metadata:     metadata,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload chunk to S3: %w", err)
@@ -1126,9 +1150,19 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 		// S3 can store a write whose response is lost.
 		result.NewChunkKeys = append(result.NewChunkKeys, key)
 
+		// #1995 review, F1: marked only when every file moved into it
+		// records its origin.
+		mark := true
+		for _, ef := range files {
+			if !movedWithOrigin(m, &ef.Entry) {
+				mark = false
+				break
+			}
+		}
+
 		// Create chunk with extracted files
 		chunk, err := createAndUploadChunk(ctx, config.S3Client, config.Bucket,
-			key, files, config.CompressionType, class, config.TagChunks)
+			key, files, config.CompressionType, class, config.TagChunks, mark)
 		if err != nil {
 			return fmt.Errorf("failed to create chunk for shard %d: %w", targetShardID, err)
 		}
@@ -1152,7 +1186,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 				// v0.52.0 left it, may hold another version's bytes
 				// (#1930), so the chunk read now isn't recorded as its
 				// origin: only a check of it can vouch for it.
-				if m.Files[i].RebalancedFrom == "" && !manifest.IsRebalanceChunkKey(m.Prefix, m.Bucket, m.Files[i].S3Key) {
+				if m.Files[i].RebalancedFrom == "" && movedWithOrigin(m, &m.Files[i]) {
 					m.Files[i].RebalancedFrom = m.Files[i].S3Key
 				}
 				m.Files[i].ShardID = move.TargetShard

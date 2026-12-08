@@ -31,6 +31,7 @@ type fakeBuckets struct {
 	objects  map[string][]s3types.Object
 	missing  map[string]bool
 	fail     error
+	denied   map[string]bool // buckets S3 denies listing (AccessDenied)
 	pageSize int
 	listed   []string // "bucket/prefix" of each request
 	// pages is how a truncated page ends: "" with the next token,
@@ -53,6 +54,8 @@ func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 		return nil, fmt.Errorf("fakeBuckets: more than %d requests, a listing that doesn't end", maxFakeRequests)
 	case f.fail != nil:
 		return nil, f.fail
+	case f.denied[bucket]:
+		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	case f.missing[bucket]:
 		return nil, &s3types.NoSuchBucket{Message: aws.String("The specified bucket does not exist")}
 	}

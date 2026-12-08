@@ -256,8 +256,9 @@ the manifest at its key is checked to be still the compaction, and not to when
 another command has stored its manifest there, or removed the version: that
 command may have deleted objects the backup names. Before v0.52.0 a failed
 undo said to store the backup whatever was there. So a version whose backup
-doesn't record its check builds on those versions too. Another prune keeps them, and prints a `⚠️ Keep: version …` line on stderr
-that names the backup and its LastModified, which is when its compaction began.
+doesn't record its check builds on those versions too. Another prune keeps
+them, and prints a `⚠️ Keep: version …` line on stderr that names the backup
+and its LastModified, which is when its compaction began.
 It prunes whatever else it would, says `Nothing to prune` when nothing else is
 left, and exits `1`, in a dry run too. A backup a release before v0.52.0 made
 records nothing, so it counts as one whose compaction may still be undone.
@@ -313,14 +314,17 @@ still running wrote, in an `Also delete:` line; the prompt counts them too.
 Once its deletes are done, it lists those versions again and deletes the
 chunks a balance of one stored while prune ran, whose manifest, the only one
 that names them, prune deleted, in an `Also deleted` line. It does so for each
-version whose manifest S3 confirmed deleted, even when S3 refused another of
-its deletes, as Object Lock does. Under a version whose manifest it couldn't
-delete, it names those chunks in a warning and leaves them: that manifest may
-be the balance's, which names them, and a prune run again once it can be
-deleted deletes them with the version. A balance whose manifest write lands
-after the deletes finds the manifest gone, deletes its own new chunks, and
-says the version was deleted, with nothing to run again. Only a balance's chunks, `shard-N/chunk-rebalance-M`, are
-deleted this way: a file of yours under a version's root, or a dataset whose
+version whose manifest that listing no longer shows, even when S3 refused
+another of its deletes, as Object Lock does. S3's answer to the deletes isn't
+taken as showing a manifest gone: it lists only the keys it couldn't delete.
+Under a version whose manifest is still there, it names those chunks in a
+warning and leaves them: that manifest may be the balance's, which names
+them, and a prune run again once it can be deleted deletes them with the
+version. A balance whose manifest write lands after the deletes finds the
+manifest gone, deletes its own new chunks, and says the version was deleted,
+with nothing to run again. Only a balance's chunks,
+`shard-N/chunk-rebalance-M`, are deleted this way: a file of yours under a
+version's root, or a dataset whose
 prefix is below one, stays. When a listing fails, prune warns that such
 chunks, if any, are left in place. Before v0.52.0 they were left in place,
 billed, with nothing naming them.
@@ -379,7 +383,11 @@ run's "Projected imbalance" repeated the current ratio, and its shard counts wer
 each half the shards affected. It refuses an
 encrypted upload (the new chunks and manifest wouldn't carry its encryption) and a
 copied or moved one. `--tag-chunks` tags the chunks it writes for lifecycle
-templates. `balance` also supports `--format json` for scripting.
+templates. Since v0.52.0 a chunk it writes also carries the user metadata
+`cargoship-rebalance: by-key` when each file it moves into it records its
+origin, with no permission beyond `s3:PutObject`: see
+[`rebalanced_from` and `rebalance_check`](/reference/format/manifest#rebalanced-from-and-rebalance-check-since-v0-52-0).
+`balance` also supports `--format json` for scripting.
 :::
 
 When a step fails before the updated manifest is stored, such as writing a
@@ -403,9 +411,8 @@ finishes removing the chunks it vacated, given up to a minute after the
 signal, warns that the signal arrived after the manifest was stored, and
 exits `0`. A second signal ends it at once, which can leave the new chunks it
 wrote, named by nothing, or, once the manifest is stored, the chunks it
-vacated. Before v0.52.0 `balance` caught no
-signal: one ended it at once, and the new chunks it had written were left,
-billed, with nothing naming them.
+vacated. Before v0.52.0 `balance` caught no signal: one ended it at once, and
+the new chunks it had written were left, billed, with nothing naming them.
 
 When the manifest's write fails, `balance` reads the manifest back first:
 
