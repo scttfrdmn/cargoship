@@ -727,14 +727,13 @@ no compaction this writer can tell from a listing explains it. A
 after a `cargoship balance --execute` the writer didn't record, after which the
 dataset may still restore. The full version is the safe choice in both cases.
 
-The writer doesn't take a manifest stored over the compaction while its backup
-is kept for the compaction. Storing the backup again, as prune's error says to
-when a version was rewritten meanwhile, leaves that. The manifest builds on the
-versions the prune removed, so once one of them is gone the cycle gets this
-warning and a full version. Since v0.52.0 that holds when S3 gives the copy a
-new ETag too, as under SSE-KMS or for a multipart write
-([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Before, a writer
-took such a copy for the compaction and built on a dataset that didn't restore.
+A copy of the backup stored over the compaction, with the backup kept, isn't
+taken for the compaction, even when S3 gives the copy a new ETag, as under
+SSE-KMS or for a multipart write
+([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
+backup again, as prune's error says to when a version was rewritten meanwhile,
+leaves that. The copy builds on the versions the prune removed, so once one of
+them is gone the cycle gets this warning and a full version.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a
