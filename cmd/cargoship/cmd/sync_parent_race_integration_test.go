@@ -199,7 +199,8 @@ func TestSync_DeletionOnlyVersionRefusedWhenItsParentGoes(t *testing.T) {
 }
 
 // TestRunOneSync_RefusesWhenItsParentChangesMidSync: the ghostship cycle
-// builds on its parent the same way.
+// builds on its parent the same way. #2039: it records no version either,
+// but deletes nothing, as the writer's role can't, and names what it stored.
 func TestRunOneSync_RefusesWhenItsParentChangesMidSync(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -222,5 +223,5 @@ func TestRunOneSync_RefusesWhenItsParentChangesMidSync(t *testing.T) {
 	require.Error(t, err, "a cycle whose parent was deleted while it ran must not record a version on it")
 	t.Log(err)
 	assert.Contains(t, err.Error(), parent)
-	assertNoNewVersion(t, e, p.prefix, parent)
+	e.assertRefusedCycleLeft(t, p.prefix, err, parent)
 }

@@ -12,7 +12,7 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began.
+listing began, but a move's, which are dated when the move was made.
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -46,7 +46,31 @@ For each upload it finds one of these, each with a code that --json gives:
                  entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
-  repriced       its data didn't change, but its price did: the AWS Price
+  moved_closed   with --adopt, an upload moved outside CargoShip (moved,
+                 below) is reconciled as S3 bills a move, a copy to the new
+                 location and a delete at the old one once each object is
+                 copied: the project's entries of it are closed when the move
+                 ended, the latest LastModified of its data where it is now in
+                 the classes adopted, or later where a snapshot the ledger
+                 holds saw them, which charges the rest of each one's minimum
+                 there, and
+  moved_opened   its data is opened in the project named where it is now,
+                 per class, from the earliest LastModified of its data there
+                 in that class, at that location's region, with a minimum of
+                 its own. That errs high by at most the dearer of the two
+                 rates over the move, from the first copy to the last, and low
+                 only if the old copy was deleted after the move ended and
+                 after every snapshot that saw it. A move made with S3
+                 Replication isn't dated so (replica). A move that ended before the months
+                 the ledger has settled is closed where they end, which errs
+                 high. Where the upload's entries are in more than one
+                 project, only the data in the classes of the project's own
+                 entries is adopted, and the rest is reported. Its entries
+                 with no location are closed too, when that is the one
+                 location listed that holds any of it. Restoring an archived
+                 object to copy it, the requests, and the transfer between
+                 regions aren't counted.
+  repriced      its data didn't change, but its price did: the AWS Price
                  List, or a price override, prices it otherwise than the
                  rate in force, or the contract pricing changed its net
                  price. It accrues at the new rate from the snapshot on, and
@@ -89,22 +113,78 @@ It leaves an entry as it is, and says why, when it can't tell:
                  for, where it counts at least what is stored, class by
                  class; otherwise the data is reported untracked, naming it.
   moved          none of the upload is where its entry is recorded, or its
-                 bucket is gone, but another location listed holds it, which
-                 none of its open entries is recorded under: it may have been
-                 moved there, so its entries stay open, counted at their
-                 recorded rates, and close once no location listed holds it.
-                 If it is at one such location, and they count at least what
-                 is stored there, class by class, in bytes and objects, the
-                 data there isn't adopted beside them. Otherwise it is
-                 reported untracked, and --adopt opens entries for it beside
-                 them, which errs high until the next run closes these.
-  unlisted       with a project: none of the upload is where its entry is
+                 bucket is gone, but another location listed holds it in a
+                 class no open entry recorded there is in, and no open entry
+                 of the upload in the entry's project is recorded there: it
+                 may have been moved there. Without --adopt its entries stay open, counted
+                 at their recorded rates, and close once no location listed
+                 holds it. If it is at one such location, and they count at
+                 least what is stored there, class by class, in bytes and
+                 objects, the data there isn't reported; otherwise it is
+                 reported untracked. With --adopt they are moved
+                 (moved_closed, moved_opened), unless the data there can't
+                 be adopted yet, its listing gives no times, or an entry of
+                 the upload with no location can't be closed with them: then
+                 they stay, and the reason says why. A run without --adopt
+                 gives that reason too, naming no run, where a run with
+                 --adopt would refuse the move. While the data at one
+                 location the move adopts can't be adopted yet (no final
+                 manifest, or within --min-age), the move waits: the data
+                 at the others is reported moved, naming the location it
+                 waits for, and isn't adopted, so the entries count it once;
+                 the first run that can adopt it books the whole move. Where
+                 a move is refused for good, but data where the upload is
+                 now is adopted, its entries that data counts all of, in
+                 their class, are closed as gone then, at the snapshot, so
+                 they aren't counted beside it.
+  replica        it was moved, but its data where it is now was last
+                 modified no later than the ledger knows its entries' data
+                 was written (when they were recorded, or a later correction
+                 found more of it): S3 Replication keeps the LastModified of
+                 what it copies, so the listing can't date the move. Nothing
+                 is booked, on this run or any later one: its entries stay
+                 open at their recorded rate, and the data there isn't
+                 adopted, until a run with --adopt and --moved-at
+                 UPLOAD=TIME dates it. TIME is when the copy there was made,
+                 between when the latest of the entries was recorded and the
+                 snapshot: the data there is opened from TIME, and the
+                 entries are closed then, or where a later snapshot saw them.
+                 If the old copy was deleted well after TIME, its cost from
+                 then to its deletion, past the last snapshot that saw it,
+                 isn't booked. A run that doesn't list where it is now closes
+                 its entries as gone; data elsewhere as old as what they
+                 stood for, where all of the upload's entries under a
+                 location are closed, is then reported replica too, not
+                 adopted or opened in another class, until --moved-at dates
+                 it, at or after their close, to which their storage is
+                 booked. Give that location with --location until then.
+                 Where those entries are in more than one project, each
+                 class there is the project's whose entries were in it, where
+                 it is no more than they stood for, and each project dates
+                 its own, at or after its entries' close. A class only an
+                 open entry elsewhere was in is another copy of it, adopted
+                 by that entry's project's run. Where entries of more than
+                 one were in it, or none was, or it is more than they stood
+                 for, whose it is can't be told: no run books it, and every run
+                 reports it, and warns on stderr, as counted by no project's
+                 budget, with its rate and a month of it. That errs low, and
+                 the budget gate doesn't see it.
+  unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
-                 where it may have been moved: it stays open, and the
-                 reason names the location.
+                 where it may have been moved: it stays open, and the reason
+                 names the location and the permission a run needs to list
+                 it.
   mixed_projects, shared_class, empty_objects, bad_location
-                 its upload can't be matched to one entry, or listed.
+                 its upload can't be matched to one entry, or listed. Where
+                 the upload's entries are in more than one project, data in a
+                 class none of the entries under its location is in, and that
+                 is no one project's, is reported mixed_projects, naming them,
+                 and isn't adopted; an entry there none, or less, of whose
+                 data is in its class now stays open while that data may be
+                 its own. No run books such data, and no command closes an
+                 accrual entry, so the entry stays open for as long as that
+                 data is listed there so.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location
@@ -122,7 +202,8 @@ of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops
 the run before it writes anything, but for one: with a project, S3 denying
 a location only other projects' entries are recorded under is a warning,
-and that run closes none of the project's entries as gone (unlisted).
+and that run closes none of the project's entries as gone, or in a move
+(unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent
@@ -146,6 +227,9 @@ Examples:
   # Close the entries in a bucket you deleted
   cargoship budget reconcile --bucket-gone old-bucket --apply
 
+  # Book an upload moved with S3 Replication, copied on 31 January
+  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
+
   # The plan as JSON, with a code for each change
   cargoship budget reconcile --json
 
@@ -164,6 +248,7 @@ cargoship cost budget reconcile [project-id] [flags]
       --json                      Output as JSON
       --location stringArray      An s3://bucket/prefix to list, besides the entries' own; an entry with no location is matched to one by its upload ID (repeatable)
       --min-age duration          Leave uploads recorded, or closed, this recently before the snapshot for a later run (default 15m0s)
+      --moved-at stringArray      UPLOAD=TIME: when the copy where upload UPLOAD is now was made, for a move made with S3 Replication, which its listing can't date (RFC 3339, or a date in UTC); with --adopt (repeatable)
       --region string             AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -v, --verbose                   List each entry not re-priced (fallback_price), not just how many there are for each reason
 ```

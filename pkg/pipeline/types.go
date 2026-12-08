@@ -368,6 +368,11 @@ type Pipeline struct {
 	replacedChunks []manifest.ChunkEntry
 	replacedFiles  []manifest.FileEntry
 	undeleted      map[types.StorageClass]ClassTotal
+	// #2004: when Run started, by the local clock, and what the sweep of a
+	// resumed upload removed (Result.Swept). The sweep leaves anything S3
+	// dates from then on. Set and read on Run's goroutine.
+	runStarted time.Time
+	swept      SweepTotal
 
 	// #1497: the classes of the objects a resume skips, listed once.
 	resumed resumedClasses
@@ -696,7 +701,12 @@ type Result struct {
 	// files the source no longer has. No manifest lists them and they stay
 	// billed, so the budget ledger counts them: StoredObjects and
 	// StoredByClass include them, and a resume's recorded bytes add Bytes.
+	// #2004: and what the sweep of a resumed upload couldn't delete or abort.
 	Undeleted ClassTotal
+	// Swept is what the sweep of a resumed upload removed (#2004): the data
+	// objects a stopped run stored under it that no manifest names, and the
+	// multipart uploads it left open.
+	Swept SweepTotal
 }
 
 // StoredObjects returns how many data objects the upload stored: one per file

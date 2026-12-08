@@ -1207,7 +1207,12 @@ dataset from, or it runs with `--no-manifest-cache`
 ([#1939](https://github.com/scttfrdmn/cargoship/issues/1939)). That is right on the path's
 first cycle, but after one the cycle forks the path's dataset. A writer that can't list its
 prefix can't tell the two apart, so it warns on a first cycle too, and says to give its role
-the policy `cargoship ghostship iam-policy --write-only` prints. The `warning` is the latest
+the policy `cargoship ghostship iam-policy --write-only` prints. Since v0.52.0 any writer
+also warns when a cycle starts a new dataset of a watch path that a stored dataset records
+under another spelling but for case, on a volume that compares names without case, where
+the two are one directory ([#1973](https://github.com/scttfrdmn/cargoship/issues/1973)).
+The warning names the spelling to give the `watch_paths` path. A writer that can't read
+its manifests finds that dataset in its manifest cache. The `warning` is the latest
 cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
 ([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)).
@@ -1441,6 +1446,34 @@ lifecycle rule so failed multipart uploads don't accrue cost forever:
 `cargoship lifecycle --bucket BUCKET --import bucket-lifecycle.json`, which merges it into
 the bucket's lifecycle configuration and keeps every other rule.
 
+A cycle whose version is refused doesn't clean up either
+([#2039](https://github.com/scttfrdmn/cargoship/issues/2039)). Just before it writes its
+manifest, a cycle checks that the version it builds on is unchanged. If a `cargoship
+delete` or a `dataset prune` changed that version meanwhile, the cycle records no version
+and fails ([Sync](/guides/sync)). A `cargoship sync` then deletes what it stored. The
+writer's role can't, by design, so since v0.52.0 the cycle sends no delete. Before, its
+delete was refused, and what it stored stayed billed, with nothing counting it. Its
+failure, which the agent logs and the heartbeat carries, names what it leaves:
+
+```text
+sync failed: the previous version this sync builds on (upload <parent-id>) was rewritten (as a dataset prune compacts a version) while the sync ran; … Run sync again: it builds on the dataset as it is now. This writer's role can't delete, by design, the 2 objects (4.9 KiB) this cycle stored under s3://<bucket>/<prefix>/uploads/<upload-id>/, which no manifest names. They stay billed, and the budget counts them; a role with s3:DeleteObject can delete them: s3://<bucket>/<key>, s3://<bucket>/<key>
+```
+
+It names the first 20, then `, and <n> more`. The budget records them under the cycle's
+upload ID, so the record errs high, not low. No manifest names them, so nothing needs them:
+delete them with an operator role, for example `aws s3 rm --recursive
+s3://<bucket>/<prefix>/uploads/<upload-id>/`. A `cargoship budget reconcile --apply` then
+closes their record, as it closes any upload's that is gone. If the cycle can't list what it
+stored, its failure says so, and that the budget doesn't count it. The next cycle builds on
+the dataset as it is then, and backs up as usual.
+
+The same holds for a `cargoship resume` of an interrupted cycle whose version is refused
+while it runs: it sends no delete, names what the upload stored, and records it in the
+budget, as the resume would have recorded the completed upload. It keeps the upload's local
+resume state. On the agent's host the agent retires it as it does a failed cycle's, and
+lists the upload as unfinished; elsewhere, once what it stored is deleted, `cargoship resume
+clean <upload-id>` removes it.
+
 ::: danger Don't apply it with the AWS CLI on a shared bucket
 `aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the
 bucket, deleting other teams' rules (the class of bug CargoShip's own `lifecycle` command
@@ -1448,6 +1481,41 @@ had until v0.43.0, #920). Before v0.46.0 the bundle README suggested exactly tha
 if you followed it, check the bucket's rules with
 `aws s3api get-bucket-lifecycle-configuration --bucket BUCKET`.
 :::
+
+A `cargoship resume` of a cycle doesn't clean up either
+([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). A cycle that was stopped
+(SIGKILL, a crash, a power loss) can leave chunks it stored after its last save, which no
+manifest names, and the multipart uploads it had open. A resume of any other upload
+deletes such chunks and aborts such uploads ([Resuming](/guides/resuming)). Once its final
+manifest is stored it also deletes its own partial manifest, and the stored chunks it left
+out of that manifest, such as one whose file changed since it was stored, so the resume
+stored that chunk's files again. The writer's role can do none of that, by design. So since
+v0.52.0 a resume of a cycle sends no delete and no multipart call; before, each delete was
+refused and warned of. The lifecycle rule above aborts the multipart uploads. The resume
+lists the cycle's `uploads/<upload-id>/`, which the role may, and says on stderr, in one
+line, what it leaves there:
+
+```text
+⚠️  This writer's role can't delete, by design, what upload <upload-id> leaves under s3://<bucket>/<prefix>/uploads/<upload-id>/: its partial manifest, which its final manifest supersedes, and 1 stored object (3.9 MiB) this resume left out of its manifest, which the budget counts, and 2 objects (4.9 KiB) a stopped cycle stored that no manifest names, which the budget counts. They stay billed; a role with s3:DeleteObject can delete them: s3://<bucket>/<prefix>/uploads/<upload-id>/manifest.partial.json.gz, s3://<bucket>/<key>, s3://<bucket>/<key>, s3://<bucket>/<key>
+```
+
+It names the partial manifest and the first 20 of the other objects, then `, and <n> more`.
+Delete them with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
+cycles. A cycle that builds on this version checks that none of the objects under it is
+gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the
+previous version this sync builds on (upload <upload-id>) lost <n> of its <m> objects …
+so it was not recorded`. It records no version, and the next cycle checks the version
+afresh and backs up as usual. The budget records the objects with the upload, so the
+record errs high, not low. A listing that fails is one warning, and the resume still
+completes.
+
+The partial manifest left beside the final one doesn't make the upload look in progress.
+Wherever an upload's state is read, the final manifest wins: `list`, `restore`, the next
+cycle, `fleet status`, `delete`, `create upload --resume` and `dataset prune` take the
+upload as complete. Since v0.52.0 a `dataset prune` that removes the version removes its
+partial manifest too; before, the partial outlived it, and the upload then looked
+interrupted. And a `create upload --resume --upload-id <upload-id>` from another directory
+is settled as a completed upload; before, it was refused for the partial manifest's source.
 
 ### Immutability backstop (versioning + Object Lock)
 
