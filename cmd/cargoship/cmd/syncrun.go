@@ -1980,7 +1980,11 @@ func balanceProofSince(ctx context.Context, p syncRunParams, cached *manifest.Ma
 // emptiedWarning is what the heartbeat says of ids, the versions a cycle
 // judged emptied by the balance that stored proof (#1976 review M1, item 2):
 // the writer can't tell such a balance from a delete since the entry, so the
-// judgment is said once, where an operator who deleted one sees it.
+// judgment is said once, where an operator who deleted one sees it. #2027:
+// if one was, the way it names to a full version is removing the entry. It
+// named a `cargoship sync --force`, whose full version restored, but which
+// doesn't touch the agent's manifest cache, so the writer's cycles still
+// built on the entry, through the deleted version.
 func emptiedWarning(p syncRunParams, ids []string, proof string) string {
 	what := fmt.Sprintf("%s, a version the dataset this source's manifest cache builds on reads files from, has "+
 		"nothing left under its uploads/%s/", uploadList(ids), ids[0])
@@ -1997,7 +2001,7 @@ func emptiedWarning(p syncRunParams, ids []string, proof string) string {
 		"that balance, not deleted, and builds on the dataset as before, and it says so until a cycle with a change "+
 		"records that. If %s deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
 		"--deep`, run where its manifests can be read, and if it doesn't restore, %s", what, p.bucket, p.prefix, it,
-		p.bucket, proof, it, was, fleetForceSync(p, "for a full version of the dataset"))
+		p.bucket, proof, it, was, removeCacheEntryFor(p, "make this writer's cycles build on one"))
 }
 
 // judgedEmptied is prev, the versions an entry records as judged emptied by

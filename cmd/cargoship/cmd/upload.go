@@ -2933,8 +2933,15 @@ type incrementalParentChangedError struct {
 func (e *incrementalParentChangedError) Error() string {
 	if e.changed.err != nil {
 		// #1625 review: the check couldn't run, which shows no change.
-		return fmt.Sprintf("%s %s just before this version's manifest was written: %v; it can't be shown to be there, so "+
-			"the version was not recorded. %s", e.role.version(e.changed.uploadID), e.changed.what, e.changed.err, e.role.retry())
+		// #2026 review nit: a HEAD at the write that couldn't show the
+		// manifest unchanged, where the listing showed it there.
+		shown := "it can't be shown to be there"
+		var unshown *unshownUnchangedError
+		if errors.As(e.changed.err, &unshown) {
+			shown = "it can't be shown unchanged"
+		}
+		return fmt.Sprintf("%s %s just before this version's manifest was written: %v; %s, so the version was not "+
+			"recorded. %s", e.role.version(e.changed.uploadID), e.changed.what, e.changed.err, shown, e.role.retry())
 	}
 	return fmt.Sprintf("%s %s %s; the new version would chain to it and might not restore, so it was not recorded. %s",
 		e.role.version(e.changed.uploadID), e.changed.what, e.role.when(), e.role.remedy())
@@ -3009,6 +3016,11 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so its data objects were checked against "+
 				"the --prev-manifest file, which names them as they were when it was saved\n", role.version(p.uploadID), unread)
 		}
+		if err == nil && unread == nil {
+			if err := holdIncrementalRead(ctx, p, role, src); err != nil {
+				return err
+			}
+		}
 		return err
 	}
 	if unread == nil {
@@ -3029,14 +3041,51 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 						"Its data objects changed between a listing of them and the read, as a `cargoship balance "+
 						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
 				}
-				now[src.Key] = readETag(now[src.Key], src.ETag)
-				dropStoredSinceTheRead(now, p.objects, manifest.ManifestReadOrder(p.prefix, p.uploadID), src.Key)
+				first := p.objects
 				p.objects = now
+				if listed, ok := now[src.Key]; ok && listed == "" {
+					// #2026: a listing that gives no ETag, as an
+					// S3-compatible store's may, is read again by a HEAD,
+					// as a sync's is (holdUnlisted).
+					if err := p.holdUnlisted(ctx, src, role.version(p.uploadID)); err != nil {
+						return err
+					}
+				} else {
+					now[src.Key] = readETag(listed, src.ETag)
+				}
+				dropStoredSinceTheRead(now, first, manifest.ManifestReadOrder(p.prefix, p.uploadID), src.Key)
 			}
 			return err
 		}
 	}
 	return &incrementalParentDataError{role: role, lost: lost, unread: unread}
+}
+
+// holdIncrementalRead holds src, the manifest object of p's version that
+// checkIncrementalParentData read and judged against p's first listing,
+// when that listing gave no ETag for its key, as an S3-compatible store's
+// may (#2026 review M). The listing came before the read, so it can't show a
+// rewrite after it, and neither can the one at the write. A HEAD after the
+// read reads the key instead (holdUnlisted): one request, on such a store
+// only. The same ETag as the read's is kept, so the check at the write HEADs
+// the key again (headUnlisted). Another is a rewrite since the read, which
+// that check refuses. A read that reported no ETag either leaves nothing to
+// compare a HEAD with, and a HEAD that gives none is a store that reports
+// none: either is refused here, before anything is stored, not after the
+// upload, at the write, on every run (#2026 review L1). A listing that gave
+// the key's ETag holds it as listed, as before.
+func holdIncrementalRead(ctx context.Context, p *syncParent, role parentRole, src manifest.ManifestSource) error {
+	if listed, ok := p.objects[src.Key]; !ok || listed != "" {
+		return nil
+	}
+	if src.ETag == "" {
+		return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of %s, when it was read to check "+
+			"that its data objects are stored, and the listing of its objects gave none either, so a rewrite of it "+
+			"after the read can't be told (#2026), and this run stored nothing. S3 reports one for every read; an "+
+			"endpoint in front of it that drops the ETag header, as a proxy or an S3-compatible store may, has to "+
+			"pass it on", src.Bucket, src.Key, role.version(p.uploadID))
+	}
+	return p.holdUnlisted(ctx, src, role.version(p.uploadID))
 }
 
 // dropStoredSinceTheRead leaves out of now, a listing taken after the read
