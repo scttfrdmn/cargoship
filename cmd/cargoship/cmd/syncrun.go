@@ -1916,6 +1916,16 @@ func (l *expiredListing) throughCompaction(chain []string, stamps map[string]man
 // another, and the backup a compaction leaves beside it is the size of the
 // one recorded. A copy keeps an object's size, but not always its ETag (an
 // SSE-KMS object's isn't its MD5).
+//
+// #1858 review round 6: a prune stores the compaction of a version a
+// release before v0.44.0 stored at the legacy key ("<p>//uploads/…", #1012)
+// at the normalized key, with its backup beside it, and removes the legacy
+// manifest (#1858 review round 5), while stamps record the legacy key. This
+// reports false then, as for a version an earlier release compacted with
+// its backup beside the legacy key: the writer finds the versions before
+// the compacted one gone, and uploads a full version. That fails closed.
+// Judging the manifest a read finds first, not the key stamped, is a reader
+// change left to a follow-up.
 func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]manifest.ObjectStamp) bool {
 	st, ok := stamps[id]
 	if !ok {

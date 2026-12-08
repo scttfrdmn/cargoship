@@ -1479,12 +1479,29 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 				if isNotFound(err) {
 					continue
 				}
-				return nil, ManifestSource{}, fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
+				err = fmt.Errorf("download encrypted manifest s3://%s/%s: %w", bucket, key, err)
+				// #1937: S3 denies the GET of an SSE-KMS object to a caller
+				// without kms:Decrypt on its key. With s3:ListBucket, which
+				// listing the upload took, a denial means the object exists.
+				// A throttle or a 5xx says nothing of it.
+				if isAccessDenied(err) {
+					err = encryptedManifestError{err}
+				}
+				return nil, ManifestSource{}, err
 			}
 			m, err := openEncryptedManifest(ctx, kmsClient, data, strings.HasSuffix(name, ".gz"), expected)
 			if err != nil {
-				return nil, ManifestSource{}, fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read "+
-					"(the archive is not missing; check the KMS key and your access to it): %w", bucket, key, err)
+				err = fmt.Errorf("encrypted manifest s3://%s/%s exists but could not be read (the archive is not "+
+					"missing; check the KMS key and your access to it): %w", bucket, key, err)
+				// #1937 review: only KMS denying the Decrypt of its data key
+				// is a missing permission. A throttle, a KMS or network
+				// failure, and above all an InvalidCiphertextException, as a
+				// manifest substituted from another upload gets from the
+				// identity binding (CSH-SEC-004), stay unmarked.
+				if isKMSAccessDenied(err) {
+					err = encryptedManifestError{err}
+				}
+				return nil, ManifestSource{}, err
 			}
 			return m, ManifestSource{Bucket: bucket, Key: key, Encrypted: true, ETag: etag}, nil
 		}

@@ -71,7 +71,7 @@ func TestKeptEncryptionNotice(t *testing.T) {
 		version("o1", "o1", 1, true), version("u4", "u1", 4, false),
 	}
 	head := all[4]
-	got := keptEncryptionNotice(ctx, nil, head, all, false)
+	got := keptEncryptionNotice(ctx, nil, head, all, false, "s3://b/p")
 	assert.Equal(t, modeMixWarningPrefix+"this full version has a plaintext manifest, but the dataset it continues still "+
 		"holds 2 version(s) with an encrypted manifest (upload u3, upload u2), so `dataset prune` refuses the dataset "+
 		"until you `cargoship delete` them in the order named (the furthest down the chain first, so none builds on "+
@@ -85,7 +85,7 @@ func TestKeptEncryptionNotice(t *testing.T) {
 		version("20261207-a000000000000000", "d", 3, true), version("20261207-d000000000000000", "d", 4, true),
 		version("20261207-b000000000000000", "d", 4, true), version("20261207-ffffffffffffffff", "d", 5, false),
 	}
-	assert.Contains(t, keptEncryptionNotice(ctx, nil, day[5], day, false), "holds 4 version(s) with an encrypted "+
+	assert.Contains(t, keptEncryptionNotice(ctx, nil, day[5], day, false, "s3://b/p"), "holds 4 version(s) with an encrypted "+
 		"manifest (upload 20261207-b000000000000000, upload 20261207-d000000000000000, upload "+
 		"20261207-a000000000000000, upload 20261207-c000000000000000), so")
 
@@ -96,7 +96,7 @@ func TestKeptEncryptionNotice(t *testing.T) {
 		many = append(many, version(fmt.Sprintf("m%02d", i), "m", i+1, true))
 	}
 	many = append(many, version("mzz", "m", manifest.MaxNamedSkipped+3, false))
-	got = keptEncryptionNotice(ctx, nil, many[len(many)-1], many, false)
+	got = keptEncryptionNotice(ctx, nil, many[len(many)-1], many, false, "s3://b/p")
 	t.Log(got)
 	named := make([]string, manifest.MaxNamedSkipped)
 	for i := range named {
@@ -105,16 +105,19 @@ func TestKeptEncryptionNotice(t *testing.T) {
 	assert.Contains(t, got, fmt.Sprintf("holds %d version(s) with an encrypted manifest (%s, and 1 more), so ",
 		manifest.MaxNamedSkipped+1, strings.Join(named, ", ")))
 	assert.NotContains(t, got, "upload m01", "the one past the cap isn't named")
+	// #1937: `dataset versions` marks the rest, so the notice names it, for
+	// this destination and dataset, in place of a prune that named one of
+	// them each time it refused.
 	assert.True(t, strings.HasSuffix(got, "until you `cargoship delete` them. Delete those named first, in the order "+
-		"named (the furthest down the chain first, so none builds on one before it). Then `cargoship dataset prune` "+
-		"names one of the rest each time it refuses, and `cargoship delete` of that one refuses while versions build "+
-		"on it, and names them\n"), "how to find the rest")
+		"named (the furthest down the chain first, so none builds on one before it). Then delete the rest, which "+
+		"`cargoship dataset versions s3://b/p --dataset-id m` marks encrypted, the same way: the highest version "+
+		"first, the furthest down the chain\n"), "how to find the rest: %s", got)
 
 	for name, got := range map[string]string{
-		"an incremental":                  keptEncryptionNotice(ctx, head, head, all, false),
-		"with --encrypt-manifest":         keptEncryptionNotice(ctx, nil, head, all, true),
-		"a full version starts a dataset": keptEncryptionNotice(ctx, nil, nil, all, false),
-		"a dataset of plaintext versions": keptEncryptionNotice(ctx, nil, all[0], all[:1], false),
+		"an incremental":                  keptEncryptionNotice(ctx, head, head, all, false, "s3://b/p"),
+		"with --encrypt-manifest":         keptEncryptionNotice(ctx, nil, head, all, true, "s3://b/p"),
+		"a full version starts a dataset": keptEncryptionNotice(ctx, nil, nil, all, false, "s3://b/p"),
+		"a dataset of plaintext versions": keptEncryptionNotice(ctx, nil, all[0], all[:1], false, "s3://b/p"),
 	} {
 		assert.Empty(t, got, name)
 	}

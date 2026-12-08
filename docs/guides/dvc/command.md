@@ -21,6 +21,15 @@ extension is treated as a directory, so every file under it takes the stage. A
 `dvc.yaml` anywhere else in the tree is not read. Once recorded, the `dvc`
 subcommands below can read it back.
 
+The stage names are written by storing the manifest again once the upload has
+stored it. Since v0.52.0 that rewrite is stored only if the manifest is still the
+one the upload stored. When another command changed it first, such as a
+`balance` of the upload, the upload warns `DVC annotation manifest re-upload
+failed`, and the manifest is left as that command stored it, without the stage
+names. Before, the rewrite replaced it, and named the chunks the balance had
+deleted. A store that gives no ETag for the manifest leaves nothing to check
+against, so the rewrite is a plain one, and the upload warns that it can't check.
+
 ## Inspecting stages
 
 ### `dvc stages` — list pipeline stages
