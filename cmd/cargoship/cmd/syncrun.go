@@ -1102,9 +1102,11 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// as the dataset goes. This is checked before the version's own data,
 		// so that what the cycle finds there can't skip it. A listing S3
 		// denies leaves it unchecked, with a warning, as a denied listing of
-		// the version itself does: it is never read as a delete.
+		// the version itself does: it is never read as a delete. #2012: so
+		// is a version its chain runs through, which a restore reads the
+		// manifest of though the dataset reads no file from it.
 		var warning string
-		gone, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached)
+		gone, unchained, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec)
 		// #1861: or emptied by a balance since the entry.
 		emptied, emptiedNote := rec.Emptied, ""
 		if err == nil {
@@ -1127,6 +1129,13 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 				"which %s no longer in s3://%s/%s (deleted, as `cargoship delete --allow-dependents` deletes a version "+
 				"others build on), so the dataset as cached doesn't restore", cached.UploadID, uploadList(gone),
 				isAre(len(gone)), p.bucket, p.prefix)
+			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
+				"again as a full version of the dataset instead of chaining to it"}, nil
+		case len(unchained) > 0:
+			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, chains through %s, "+
+				"which %s no longer in s3://%s/%s, and no `dataset prune` compacted it away (deleted, as `cargoship delete "+
+				"--allow-dependents` deletes a version others build on), so the dataset as cached doesn't restore",
+				cached.UploadID, uploadList(unchained), isAre(len(unchained)), p.bucket, p.prefix)
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
 				"again as a full version of the dataset instead of chaining to it"}, nil
 		}
@@ -1695,10 +1704,13 @@ func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key st
 // current and pre-#1012, names every upload that still holds objects: two
 // requests, and one more for each further 1000 uploads. A version whose files
 // a later one all replaced holds none that cached reads, so its delete isn't
-// seen here. Nor is a delete of one interrupted before its manifest, whose
-// root still holds that (#1643 review); a delete of a version others build on
-// starts only with --allow-dependents, which says they break.
-func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest) ([]string, error) {
+// seen in gone. It is in unchained (#2012): rec, the cache entry, records the
+// versions cached's dataset chains through, and a restore reads the manifest
+// of each (unchainedVersions). Nor is a delete of one interrupted before its
+// manifest, whose root still holds that (#1643 review); a delete of a version
+// others build on starts only with --allow-dependents, which says they break.
+func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
+	rec manifestcache.Recorded) (gone, unchained []string, err error) {
 	lps := manifest.UploadsPrefixes(prefix)
 	present := make(map[string]bool)
 	for _, lp := range lps {
@@ -1707,21 +1719,105 @@ func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(ctx)
 			if err != nil {
-				return nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
+				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, lp, err)
 			}
 			for _, cp := range page.CommonPrefixes {
 				present[strings.TrimSuffix(strings.TrimPrefix(aws.ToString(cp.Prefix), lp), "/")] = true
 			}
 		}
 	}
-	var gone []string
-	for id := range readUploads(cached, prefix) {
+	reads := readUploads(cached, prefix)
+	for id := range reads {
 		if id != cached.UploadID && !present[id] {
 			gone = append(gone, id)
 		}
 	}
 	sort.Strings(gone)
-	return gone, nil
+	unchained, err = unchainedVersions(ctx, client, bucket, prefix, cached, rec, present, reads)
+	return gone, unchained, err
+}
+
+// unchainedVersions returns, sorted, the versions of rec.Chain, the chain the
+// cache entry records of cached's dataset, newest first, whose manifest a
+// restore of cached reads but that are gone (#2012): a version a later one
+// all replaced, deleted with `delete --allow-dependents`. A write-only
+// writer can't read the manifests to see that. present are the uploads that
+// hold any object, by goneUploads' listing, and reads those cached reads
+// files from, which goneUploads judges.
+//
+// A `dataset prune` that compacts a version removes the manifests of the
+// versions before it, and those it reads nothing of entirely. That is no
+// delete: the compacted version builds on nothing. A version the chain
+// records that holds no object is taken for a delete only when no version
+// newer than it was compacted, as the expired entry's check judges one
+// (expiredListing.throughCompaction): from the version after it toward the
+// newest, each one's manifests are listed, to the first that has one, and
+// between them every version is one with no manifest, which a restore needs
+// too. Only those are named. The listing is of what each root holds directly,
+// with a "/" delimiter, so a request a root, however many chunks the version
+// holds. A cycle whose chain is whole lists nothing more; once a delete or a
+// prune has removed a version of it, each cycle does, until a full version
+// starts the chain again. An entry that records no chain, from a build before v0.51.1 kept
+// one, isn't checked, as before; it records one from its next full version,
+// or once it expires and is re-validated (manifestcache.Store.Refresh).
+func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
+	rec manifestcache.Recorded, present, reads map[string]bool) ([]string, error) {
+	chain := rec.Chain
+	if len(chain) < 2 || chain[0] != cached.UploadID {
+		return nil, nil
+	}
+	newest := slices.IndexFunc(chain[1:], func(id string) bool { return !present[id] && !reads[id] })
+	if newest < 0 {
+		return nil, nil
+	}
+	newest++
+	l := &expiredListing{manifests: make(map[string]bool), compacted: make(map[string]bool),
+		objects: make(map[string]manifest.ObjectStamp), finals: make(map[string][]string)}
+	unchained := []string{chain[newest]}
+	for i := newest - 1; i >= 0; i-- {
+		if err := listVersionManifests(ctx, client, bucket, prefix, chain[i], l); err != nil {
+			return nil, err
+		}
+		if l.manifests[chain[i]] || i == 0 {
+			break
+		}
+		unchained = append(unchained, chain[i])
+	}
+	if _, compacted := l.throughCompaction(chain, rec.Stamps); compacted != "" {
+		return nil, nil
+	}
+	sort.Strings(unchained)
+	return unchained, nil
+}
+
+// listVersionManifests notes in l what upload id's roots, current and
+// pre-#1012, hold directly: its final manifests, and the backup a `dataset
+// prune` keeps of one it compacts, as listExpired notes them (#2012).
+func listVersionManifests(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, id string, l *expiredListing) error {
+	for _, root := range uploadRoots(prefix, id) {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+			Prefix: aws.String(root), Delimiter: aws.String("/")})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				return fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			}
+			for _, o := range page.Contents {
+				k := aws.ToString(o.Key)
+				name := strings.TrimPrefix(k, root)
+				stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
+				if isFinalManifestName(name) {
+					l.manifests[id] = true
+					l.objects[k] = stamp
+					l.finals[id] = append(l.finals[id], k)
+				} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
+					l.compacted[id] = true
+					l.objects[k] = stamp
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // expiredCheck is what a cycle found when it couldn't re-validate its

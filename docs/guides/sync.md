@@ -633,6 +633,27 @@ its cache entry expires and
 [is checked against what is stored](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated),
 and, for a version a balance rewrote, through the record described below.
 
+The same listing covers a version the dataset's chain runs through but reads no
+file from, such as one whose files a later version all replaced
+([#2012](https://github.com/scttfrdmn/cargoship/issues/2012)). A restore still
+reads that version's manifest, so deleting it with `delete --allow-dependents`
+breaks the dataset. Before v0.52.0, the writer went on reporting no changes and
+chaining new versions to it, and none of them restored. The cache entry records
+the chain, so the cycle now uploads a full version in the same dataset when a
+version of the chain has nothing left under its `uploads/<id>/`. A cache entry
+written before v0.51.1 records no chain, so this check doesn't run for it. The
+entry gets a chain at the next full version, or when it expires and is
+re-validated.
+
+A `dataset prune` also removes such versions, along with the manifests of the
+versions before the one it compacts. That isn't a delete: the compacted version
+builds on nothing. The writer tells the two apart by the backup the prune keeps
+beside the manifest it rewrites, as it does when it re-validates an expired
+entry. When a version of the chain is gone, the cycle lists what each newer
+version holds directly, two requests each, from the gone version up to the
+first newer one that still has a manifest. A cycle whose chain is whole makes
+no extra requests.
+
 A `cargoship balance --execute` can leave a version with nothing under its
 `uploads/<id>/` too ([#1861](https://github.com/scttfrdmn/cargoship/issues/1861)).
 Once a `dataset prune` has removed a version's manifest, keeping the chunks the
