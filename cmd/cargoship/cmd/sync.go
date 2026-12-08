@@ -1682,27 +1682,44 @@ func (p *syncParent) verify(ctx context.Context) error {
 // current key beside the legacy one judged, when its RemoveLegacyManifests
 // failed, or under an encrypted name beside the plaintext one judged. Only
 // the snapshot's keys were compared, so the write went ahead though a reader
-// resolves the version by that one now. It is a rewrite.
+// resolves the version by that one now. It is a rewrite. The order is a
+// restore's, the encrypted form first: a plaintext manifest stored beside an
+// encrypted one judged isn't seen, though a read of the plaintext form first
+// (readVersion) would take it. The guard refuses a plaintext manifest beside
+// KMS-encrypted data, which bounds that (#1971 review).
+//
+// #1971 review: a final manifest gone from a key a read tries after the one
+// stored since, as a balance or a prune of a version at its legacy key
+// leaves it, is the rewrite, not a loss of data.
 func (p *syncParent) compare(now map[string]string) *parentChangedError {
 	if !hasFinalManifest(now) {
 		return &parentChangedError{uploadID: p.uploadID, what: "was deleted"}
 	}
-	var gone, rewritten int
+	order := manifest.ManifestReadOrder(p.prefix, p.uploadID)
+	var gone, goneManifests, rewritten int
 	for k, etag := range p.objects {
 		switch cur, ok := now[k]; {
 		case !ok:
 			gone++
+			if slices.Contains(order, k) {
+				goneManifests++
+			}
 		case cur != etag:
 			rewritten++
 		}
 	}
-	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+	superseded := false
+	for _, k := range order {
 		if _, ok := p.objects[k]; ok {
 			break
 		}
 		if _, ok := now[k]; ok {
 			rewritten++
+			superseded = true
 		}
+	}
+	if superseded && gone == goneManifests {
+		gone = 0
 	}
 	switch {
 	case gone > 0:

@@ -66,3 +66,60 @@ func TestCompare_AFinalManifestEarlierInTheReadOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestCompare_ALegacyManifestSupersededAtTheCurrentKey pins #1971's review
+// nit: a balance or a prune of a version judged at its legacy key writes
+// the current key and removes the legacy one, so the check at the write saw
+// one object gone and said the version "lost 1 of its 2 objects (a delete
+// removes them before the manifest)". Only its manifest moved: it was
+// rewritten. A data object gone too is still a loss.
+func TestCompare_ALegacyManifestSupersededAtTheCurrentKey(t *testing.T) {
+	const prefix, id = "p1971", "20261207-1971"
+	legacy := manifest.UploadsPrefixes(prefix)[1] + id + "/" + manifest.ManifestFileNameGZ
+	current := manifest.UploadsPrefix(prefix) + id + "/" + manifest.ManifestFileNameGZ
+	chunk1 := manifest.UploadsPrefix(prefix) + id + "/shard-1/chunk-1.tar.zst"
+	chunk2 := manifest.UploadsPrefix(prefix) + id + "/shard-2/chunk-2.tar.zst"
+	p := &syncParent{bucket: "b", prefix: prefix, uploadID: id,
+		objects: map[string]string{legacy: `"m"`, chunk1: `"c1"`, chunk2: `"c2"`}}
+
+	changed := p.compare(map[string]string{current: `"m2"`, chunk1: `"c1"`, chunk2: `"c2"`})
+	require.NotNil(t, changed)
+	assert.Equal(t, "was rewritten (as a dataset prune compacts a version)", changed.what)
+
+	changed = p.compare(map[string]string{current: `"m2"`, chunk1: `"c1"`})
+	require.NotNil(t, changed)
+	assert.Equal(t, "lost 2 of its 3 objects (a delete removes them before the manifest)", changed.what)
+}
+
+// TestDropStoredSinceTheRead pins which final manifests the snapshot taken
+// after a read leaves out (#1971 review): those at a key a read tries before
+// the one read that the listing before the read didn't hold as they are now.
+func TestDropStoredSinceTheRead(t *testing.T) {
+	const prefix, id = "p1971", "20261207-1971"
+	order := manifest.ManifestReadOrder(prefix, id)
+	enc, plain := order[0], manifest.UploadsPrefix(prefix)+id+"/"+manifest.ManifestFileNameGZ
+	legacy := manifest.UploadsPrefixes(prefix)[1] + id + "/" + manifest.ManifestFileNameGZ
+	chunk := manifest.UploadsPrefix(prefix) + id + "/shard-1/chunk-1.tar.zst"
+	for _, tc := range []struct {
+		name       string
+		first, now map[string]string
+		read       string
+		want       map[string]string
+	}{
+		{"stored since the read, before the key read", map[string]string{plain: `"p"`},
+			map[string]string{enc: `"e"`, plain: `"p"`, chunk: `"c"`}, plain, map[string]string{plain: `"p"`, chunk: `"c"`}},
+		{"held by the first listing, unchanged", map[string]string{enc: `"e"`, plain: `"p"`},
+			map[string]string{enc: `"e"`, plain: `"p"`}, plain, map[string]string{enc: `"e"`, plain: `"p"`}},
+		{"held by the first listing, changed since", map[string]string{enc: `"e"`, plain: `"p"`},
+			map[string]string{enc: `"e2"`, plain: `"p"`}, plain, map[string]string{plain: `"p"`}},
+		{"after the key read", map[string]string{plain: `"p"`},
+			map[string]string{plain: `"p"`, legacy: `"l"`}, plain, map[string]string{plain: `"p"`, legacy: `"l"`}},
+		{"a key read that isn't a final manifest's", map[string]string{},
+			map[string]string{enc: `"e"`, chunk: `"c"`}, chunk, map[string]string{enc: `"e"`, chunk: `"c"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dropStoredSinceTheRead(tc.now, tc.first, order, tc.read)
+			assert.Equal(t, tc.want, tc.now)
+		})
+	}
+}
