@@ -75,8 +75,8 @@ func (e *AccrualEntry) validateChunks() error {
 		return fmt.Errorf("a %s entry with no chunk range", e.Origin)
 	case r == nil:
 		return nil
-	case e.Origin != AccrualRebalanced && e.Origin != AccrualReconciled:
-		return fmt.Errorf("a chunk range on a %s entry: only a balance's, or a reconcile's of its chunks, has one", e.Origin)
+	case e.Origin != AccrualRebalanced && e.Origin != AccrualReconciled && (e.Origin != AccrualByHand || e.Hand.Op != HandReattribute):
+		return fmt.Errorf("a chunk range on a %s entry: only a balance's, a reconcile's of its chunks, or a continuation of either, has one", e.Origin)
 	case r.From < 0 || r.To < r.From:
 		return fmt.Errorf("a chunk range of %d to %d, which isn't one", r.From, r.To)
 	case e.RawBytes != 0:

@@ -86,6 +86,8 @@ Examples:
 		}
 		cmd.AddCommand(sub)
 	}
+	// #2036: its subcommands each note the gate's store, as the others do.
+	cmd.AddCommand(newBudgetEntryCmd(&store))
 
 	return cmd
 }

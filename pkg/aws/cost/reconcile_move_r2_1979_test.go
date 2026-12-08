@@ -426,9 +426,12 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 				`entries here is in, may be what entries of "p", "q" stand for, so whether its data is in another class now can't be told, `+
 				`and no run books that data, which is no one project's by its class: it stays open, counted at its recorded rate, which `+
 				`errs high where a lifecycle rule moved its data into a colder class, as one does, and low where a copy moved it into a `+
-				`dearer one, for as long as that data is listed here so; no command closes an accrual entry`, s.Reason,
-				"the hold persists, and the reason names no way out")
-			assert.NotContains(t, s.Reason, "budget reconcile")
+				`dearer one, for as long as that data is listed here so. Where its data is another project's now, re-attributing it by hand `+
+				`ends the hold, and that project's next run books the data here: budget entry reattribute "p" --to PROJECT --upload "up-a" `+
+				`--location "s3://m/x" --class "STANDARD" --at TIME --note TEXT, PROJECT being that project (of "q"), and TIME when its data `+
+				`became that project's`, s.Reason,
+				"the hold persists, and the reason names the way out by hand (#2036)")
+			assert.NotContains(t, s.Reason, "budget reconcile", "no run books it")
 			require.Len(t, rep.Untracked, 1)
 			assert.Equal(t, ReconcileMixedProjects, rep.Untracked[0].Code)
 			assert.Equal(t, dataIn("GLACIER", 2*gib, 2), undated(rep.Untracked[0].Data))
