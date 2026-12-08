@@ -2463,18 +2463,49 @@ type closedReplica struct {
 	// whose it is can't be told: with the upload's entries, open or closed,
 	// in one project, that project; otherwise the one project whose closed
 	// entries there, and whose open entries anywhere, were in the class
-	// (#1979 review, round 4, F4).
+	// (#1979 review, round 4, F4), where the data counts no more than they
+	// stood for, in objects, and in bytes where they were measured (F7).
 	owners map[string]string
 	// claimants is, by class whose owner can't be told, the projects whose
-	// entries were in it: more than one, or none.
+	// entries were in it: more than one, none, or one whose entries stood
+	// for less than the data (over).
 	claimants map[string][]string
+	// over is, by class, the one project whose entries were in it, where
+	// the data counts more than they stood for (F7).
+	over map[string]string
 	// allProjects is the projects of those entries and of the upload's
 	// open entries.
 	allProjects []string
 	// closedBy is, by project, the latest close of its entries there, to
-	// which their storage is booked.
+	// which their storage is booked; startBy, by project, the latest Start
+	// of those entries. --moved-at is no earlier than either (F8).
 	closedBy map[string]time.Time
+	startBy  map[string]time.Time
 	why      string // why the listing can't date the copy
+}
+
+// classSize is what entries in a class stood for: their bytes and objects,
+// and whether all of their bytes were measured.
+type classSize struct {
+	bytes, objects int64
+	measured       bool
+}
+
+// add adds what e stands for in its last stored span: what it stood for
+// when it was closed, or stands for now, open.
+func (s *classSize) add(e *AccrualEntry) {
+	spans, _ := e.timeline()
+	if len(spans) == 0 {
+		return
+	}
+	last := spans[len(spans)-1]
+	s.bytes, s.objects, s.measured = s.bytes+last.bytes, s.objects+last.objects, s.measured && e.measured()
+}
+
+// counts reports whether s counts at least m: in objects, where it knows
+// them, and in bytes, where they were measured.
+func (s classSize) counts(m ListedClass) bool {
+	return (s.objects <= 0 || m.Objects <= s.objects) && (!s.measured || m.Bytes <= s.bytes)
 }
 
 // classesOf is the classes of cr's data attributed to project ("" for the
@@ -2532,12 +2563,31 @@ func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *c
 			open[loc] = true
 		}
 	}
-	cr := &closedReplica{classes: map[string]bool{}, owners: map[string]string{}, claimants: map[string][]string{}, closedBy: map[string]time.Time{}}
+	cr := &closedReplica{classes: map[string]bool{}, owners: map[string]string{}, claimants: map[string][]string{}, over: map[string]string{},
+		closedBy: map[string]time.Time{}, startBy: map[string]time.Time{}}
 	var written, closedAt time.Time
 	from, projects := map[string]bool{}, map[string]bool{}
 	inClass := map[string]map[string]bool{} // by class, the projects of the closed entries in it
+	openIn := map[string]map[string]bool{}  // by class, the projects of the upload's open entries in it
+	sizes := map[[2]string]*classSize{}     // by class and project, what those entries stood for
+	in := func(by map[string]map[string]bool, e *AccrualEntry) {
+		class := e.listedClass()
+		if by[class] == nil {
+			by[class] = map[string]bool{}
+		}
+		by[class][e.Project] = true
+		k := [2]string{class, e.Project}
+		if sizes[k] == nil {
+			sizes[k] = &classSize{measured: true}
+		}
+		sizes[k].add(e)
+	}
 	for _, i := range entries {
 		e := &p.out.Entries[i]
+		if _, _, ok := e.openSize(); ok {
+			in(openIn, e)
+			continue
+		}
 		loc, err := canonicalLocation(e.Location)
 		if err != nil || loc == "" || loc == key || open[loc] {
 			continue
@@ -2548,11 +2598,9 @@ func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *c
 		}
 		written, closedAt = latest(written, e.written()), latest(closedAt, end)
 		cr.closedBy[e.Project] = latest(cr.closedBy[e.Project], end)
+		cr.startBy[e.Project] = latest(cr.startBy[e.Project], e.Start.UTC())
 		from[loc], projects[e.Project] = true, true
-		if inClass[e.listedClass()] == nil {
-			inClass[e.listedClass()] = map[string]bool{}
-		}
-		inClass[e.listedClass()][e.Project] = true
+		in(inClass, e)
 	}
 	if written.IsZero() {
 		return nil
@@ -2563,6 +2611,9 @@ func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *c
 	}
 	var oldest time.Time
 	for class, m := range data {
+		if len(inClass[class]) == 0 && len(openIn[class]) > 0 {
+			continue // another copy of an open entry's data, not of closed entries' (F8)
+		}
 		if !m.Oldest.IsZero() && !m.Oldest.After(written) {
 			cr.classes[class] = true
 			if oldest.IsZero() || m.Oldest.Before(oldest) {
@@ -2584,18 +2635,17 @@ func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *c
 		if cands == nil {
 			cands = map[string]bool{}
 		}
-		for _, i := range entries {
-			if e := &p.out.Entries[i]; e.listedClass() == class {
-				if _, _, ok := e.openSize(); ok {
-					cands[e.Project] = true
-				}
-			}
-		}
+		maps.Copy(cands, openIn[class])
 		switch {
 		case len(all) == 1:
 			cr.owners[class] = slices.Collect(maps.Keys(all))[0]
 		case len(cands) == 1:
-			cr.owners[class] = slices.Collect(maps.Keys(cands))[0]
+			o := slices.Collect(maps.Keys(cands))[0]
+			if !sizes[[2]string{class, o}].counts(data[class]) {
+				cr.owners[class], cr.claimants[class], cr.over[class] = "", []string{o}, o
+				continue
+			}
+			cr.owners[class] = o
 		default:
 			cr.owners[class] = ""
 			cr.claimants[class] = slices.Sorted(maps.Keys(cands))
@@ -2615,8 +2665,11 @@ func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *c
 // what its closed entries elsewhere stood for (closedReps), in a class that
 // is the run's project's (owners); at no earlier than the latest close of
 // the project's entries there, to which their storage is booked, so the copy
-// doesn't overlap it, and no later than the snapshot; and the data adoptable,
-// as untracked data is (#1979 review, round 3, point 3, and round 4, F4).
+// doesn't overlap it, nor than their latest Start, so no project is booked
+// before its entry existed, and no later than the snapshot; and the data
+// adoptable, as untracked data is (#1979 review, round 3, point 3, and round
+// 4, F4). A project none of whose entries there is closed has nothing to
+// bound at, and is refused (F8).
 func (p *reconcilePlan) datesClosedReplica(upload string, at time.Time) error {
 	arg := movedAtArg(upload, at)
 	var keys []string
@@ -2637,9 +2690,14 @@ func (p *reconcilePlan) datesClosedReplica(upload string, at time.Time) error {
 			continue
 		}
 		dated = true
-		if closed := cr.closedBy[p.req.Project]; at.Before(closed) || at.After(p.at) {
+		closed := cr.closedBy[p.req.Project]
+		if closed.IsZero() {
+			return fmt.Errorf("%w %s: none of project %q's entries there is closed, so nothing bounds when the copy under %q was made, "+
+				"and this run doesn't book it", ErrMovedAt, arg, p.req.Project, k)
+		}
+		if lower := latest(closed, cr.startBy[p.req.Project]); at.Before(lower) || at.After(p.at) {
 			return fmt.Errorf("%w %s: it isn't between %s, when project %q's entries under %s were closed, which books their storage to then, and %s, the snapshot",
-				ErrMovedAt, arg, closed.UTC().Format(time.RFC3339), p.req.Project, strings.Join(quoted(cr.from), ", "), p.at.Format(time.RFC3339))
+				ErrMovedAt, arg, lower.UTC().Format(time.RFC3339), p.req.Project, strings.Join(quoted(cr.from), ", "), p.at.Format(time.RFC3339))
 		}
 		if code, why := p.unadoptable(upload, p.req.Listings[p.byKey[k]].Uploads[upload], nil, []string{p.req.Project}); code != "" {
 			return fmt.Errorf("%w %s: this run doesn't book it: the data under %q isn't adopted: %s", ErrMovedAt, arg, k, why)
@@ -2739,7 +2797,11 @@ func (p *reconcilePlan) uncounted(key, region, upload, class string, m ListedCla
 	p.open(&e)
 	rate, month := e.Rate, e.monthly(m.Bytes, m.Objects)
 	in := fmt.Sprintf("entries of %s were in %q", strings.Join(quoted(cr.claimants[class]), ", "), class)
-	if len(cr.claimants[class]) == 0 {
+	switch {
+	case cr.over[class] != "":
+		in = fmt.Sprintf("its data here is more than entries of %q in %q stood for, so part of it may be a copy of another project's "+
+			"entries, which a replication rule's destination class puts in this class too", cr.over[class], class)
+	case len(cr.claimants[class]) == 0:
 		in = fmt.Sprintf("none of them was in %q, as a copy, or a lifecycle rule, into another class leaves it", class)
 	}
 	return ReconcileUntrackedData{

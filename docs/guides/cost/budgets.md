@@ -1413,12 +1413,28 @@ project's, the reason names that project's run.
 If they are in more than one project, each class of the copy is attributed
 to the project whose entries were in that class, and each project dates its
 own share with `--moved-at` in its own run. That share's TIME must be at or
-after the close of that project's entries. So with P's entry in GLACIER_IR
-and Q's in GLACIER, P's run books the GLACIER_IR copy and Q's run books the
-GLACIER one. An open entry of the upload elsewhere counts too: a copy in its
-class may be a copy of it.
+after the close of that project's entries, and after they were recorded, so
+no project is booked before its entry existed. So with P's entry in
+GLACIER_IR and Q's in GLACIER, P's run books the GLACIER_IR copy and Q's run
+books the GLACIER one.
 
-Where entries of more than one project were in a class, or none was, whose
+A class goes to that project only where the copy counts no more than its
+entries in the class stood for, in objects, and in bytes where they were
+measured. A replication rule can set the destination's storage class, which
+puts copies of entries in different classes into one. So with P's GiB in
+STANDARD and Q's GiB in GLACIER copied as 2 GiB of STANDARD, the STANDARD
+there is more than P's entries stood for, and whose it is can't be told (see
+the next paragraph).
+
+An open entry of the upload elsewhere counts too: a copy in its class may be
+a copy of it. Where it is the only entry that was in that class, and no
+closed one was, the copy there is another copy of that open entry's data,
+not a copy of the closed entries. It is adopted, from the snapshot, by the
+open entry's project's run with `--adopt`, as an extra copy is, and
+`--moved-at` doesn't date it.
+
+Where entries of more than one project were in a class, or none was, or the
+copy there is more than the one project's entries in it stood for, whose
 that copy is can't be told, and no run books it. It is reported on every run,
 in a section of its own, as counted by no project's budget. The report gives
 its size, its class, its rate there and an estimate of a month of it at that
@@ -1444,9 +1460,10 @@ the copy is booked as that entry's growth (`resized`), from the snapshot.
 The entries it was copied from are closed as `gone`, at the snapshot too,
 once their data is deleted. Until the snapshot, the ledger counts the old
 copy's rate in place of the new copy's, so it is off by at most the dearer
-of the two rates from the copy to the snapshot: high when the old class (or
-region) is dearer, low otherwise. S3 billed both copies from the copy to the
-old copy's deletion, and the ledger counts one of them at a time.
+of the two rates from the copy to the snapshot. It errs high only when the
+old class (or region) is dearer and the old copy was deleted soon after the
+copy; otherwise it errs low. S3 billed both copies from the copy to the old
+copy's deletion, and the ledger counts one of them at a time.
 `--moved-at` can't date it: the run finds no move of the upload to book, so
 it exits 2.
 

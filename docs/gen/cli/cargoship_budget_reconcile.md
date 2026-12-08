@@ -159,10 +159,13 @@ It leaves an entry as it is, and says why, when it can't tell:
                  it, at or after their close, to which their storage is
                  booked. Give that location with --location until then.
                  Where those entries are in more than one project, each
-                 class there is the project's whose entries were in it, and
-                 each project dates its own, at or after its entries' close.
-                 Where entries of more than one were in it, or none was,
-                 whose it is can't be told: no run books it, and every run
+                 class there is the project's whose entries were in it, where
+                 it is no more than they stood for, and each project dates
+                 its own, at or after its entries' close. A class only an
+                 open entry elsewhere was in is another copy of it, adopted
+                 by that entry's project's run. Where entries of more than
+                 one were in it, or none was, or it is more than they stood
+                 for, whose it is can't be told: no run books it, and every run
                  reports it, and warns on stderr, as counted by no project's
                  budget, with its rate and a month of it. That errs low, and
                  the budget gate doesn't see it.
