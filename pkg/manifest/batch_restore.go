@@ -56,7 +56,8 @@ type RestoreStats struct {
 	// Superseded is the number of files not restored because a NEWER version's
 	// file restores to the same path on this destination: a rename that changed
 	// only case or Unicode normalization, onto a filesystem that ignores the
-	// difference (#1043).
+	// difference (#1043), or, on Windows, only trailing dots and spaces
+	// (#1621).
 	Superseded int64
 	// SupersededPaths names them, as "old (by new)", at most maxRecordedErrors.
 	SupersededPaths []string
@@ -234,8 +235,9 @@ type SelectiveExtractor struct {
 	existing ExistingFilePolicy
 
 	// newestNameWins restores only the newer version's file when names from
-	// different versions differ only in case or Unicode normalization and the
-	// destination can't tell them apart (#1043). Off, such a restore is
+	// different versions differ only in case, Unicode normalization or, on
+	// Windows, trailing dots and spaces (#1621), and the destination can't
+	// tell them apart (#1043). Off, such a restore is
 	// refused (#1433). Set with SetNewestNameWins(true).
 	newestNameWins bool
 
@@ -364,7 +366,8 @@ func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
 
 // SetNewestNameWins sets whether a restore whose files include names from
 // different versions that this destination can't tell apart (they differ
-// only in case or Unicode normalization) restores the newer version's file
+// only in case, Unicode normalization or, on Windows, trailing dots and
+// spaces) restores the newer version's file
 // and leaves the older out, counted as superseded (#1043). Without it the
 // restore is refused with ErrSupersededNames before anything is written
 // (#1433): such a pair is a rename, or two files, and this can't tell which.
@@ -1283,9 +1286,10 @@ func supersededError(superseded map[string]string) error {
 		pairs = append(pairs, fmt.Sprintf("%s (older) and %s (newer)", old, superseded[old]))
 	}
 	return fmt.Errorf("%w: %d file(s) from an older version have a name this destination can't tell apart from a newer "+
-		"version's file (they differ only in case or Unicode normalization): %s. Each pair is a rename, or two files, "+
+		"version's file (they differ only in %s): %s. Each pair is a rename, or two files, "+
 		"and only one of them can be written here; restore to a destination that tells them apart to keep both, "+
-		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), strings.Join(pairs, "; "))
+		"or re-run with --newest-name-wins to restore the newer one only", ErrSupersededNames, len(olds), SupersededDifference,
+		strings.Join(pairs, "; "))
 }
 
 // checkOutputCollisions returns an error naming the collisions if two different
@@ -1319,6 +1323,10 @@ func supersededError(superseded map[string]string) error {
 // destination, and were refused as two files, with a hint that didn't help.
 // decideCopies writes one copy, or refuses with ErrTwoCopies, and copies are
 // the ones the restore leaves out.
+//
+// #1621 item 1: and for the name the destination opens. Windows drops a
+// name's trailing dots and spaces, so report.txt and report.txt., two files
+// on a Linux or macOS source, are one file there (rootName).
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
 	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
@@ -1348,7 +1356,14 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	byFile := make(map[fileAt]*file, len(entries))
 	var collisions []string
 	n := 0
-	var byCase, byNorm bool // whether the destination's folding made a pair one path
+	// #1621 item 1: an output path is compared as the path the destination
+	// opens (rootName), which on Windows drops a name's trailing dots and
+	// spaces. Compared as written, report.txt and report.txt. were two
+	// files, and the second replaced the first.
+	key := func(out string, fold, foldNorm bool) string {
+		return outputKey(rootName(destDir, out), fold, foldNorm)
+	}
+	var byCase, byNorm, byTrim bool // whether the destination's folding made a pair one path
 	collide := func(a, b, aOut, bOut string) {
 		n++
 		if len(collisions) < maxListedCollisions {
@@ -1357,8 +1372,9 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		// #1993 review round 2: the destination is named only for a pair it
 		// makes one path, not one that a root's case or --flatten does.
-		byCase = byCase || fold && outputKey(aOut, false, foldNorm) != outputKey(bOut, false, foldNorm)
-		byNorm = byNorm || foldNorm && outputKey(aOut, fold, false) != outputKey(bOut, fold, false)
+		byCase = byCase || fold && key(aOut, false, foldNorm) != key(bOut, false, foldNorm)
+		byNorm = byNorm || foldNorm && key(aOut, fold, false) != key(bOut, fold, false)
+		byTrim = byTrim || outputKey(aOut, fold, foldNorm) != outputKey(bOut, fold, foldNorm)
 	}
 	for _, e := range entries {
 		if e == nil {
@@ -1389,17 +1405,17 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	}
 	owner := make(map[string]*file, len(files))
 	for _, f := range files {
-		key := outputKey(f.out, fold, foldNorm)
-		prev, seen := owner[key]
+		k := key(f.out, fold, foldNorm)
+		prev, seen := owner[k]
 		switch {
 		case !seen:
-			owner[key] = f
+			owner[k] = f
 		case prev.out != f.out && prev.depth != f.depth:
 			// A rename across versions: the newer name wins.
 			older, newer := f, prev
 			if f.depth < prev.depth {
 				older, newer = prev, f
-				owner[key] = f
+				owner[k] = f
 			}
 			if superseded == nil {
 				superseded = make(map[string]string)
@@ -1433,6 +1449,9 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		if byNorm {
 			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+		}
+		if byTrim {
+			hint += "; the destination ignores trailing dots and spaces in a name (Windows)"
 		}
 		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
 			n, hint, strings.Join(collisions, "; "))

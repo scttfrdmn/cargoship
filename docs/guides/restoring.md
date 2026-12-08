@@ -135,6 +135,18 @@ Linux filesystem) to keep both, or pass `--newest-name-wins` to restore the newe
 version's file and leave the older one out. The summary then lists every name
 that was left out.
 
+On Windows, two names that differ only in trailing dots or spaces
+(`report.txt` and `report.txt.`, or `d/f.txt` and `d./f.txt`) are one file,
+since Windows drops a name's trailing dots and spaces. A Linux or macOS source
+can hold them as two files. Since v0.52.0 two such names from one version are
+refused before anything is written, as two names for one file are, and two from
+different versions are handled as a rename, as above
+([#1621](https://github.com/scttfrdmn/cargoship/issues/1621)). Before, the second
+file replaced the first, and both were counted restored. Restore them on Linux
+or macOS to keep both. Windows can't write a file under a directory whose name
+ends in a space (`d /f.txt`) at all: the directory is made as `d`, and the
+restore counts that file as failed.
+
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
 chain whose root changed case
