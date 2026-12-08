@@ -1238,6 +1238,11 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		} else if stamp, ok := sent.Stamp(); ok {
 			result.ManifestStamp = &stamp // #1830
 		}
+		if result.Success {
+			p.manifestMu.Lock()
+			p.storedManifest = sent
+			p.manifestMu.Unlock()
+		}
 	}
 
 	return result
@@ -2253,6 +2258,17 @@ func (p *Pipeline) GetErrors() []error {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return append([]error{}, p.errors...)
+}
+
+// StoredManifest returns the final manifest object Run stored, as it sent
+// it: its bucket, key and bytes. A caller that rewrites the manifest reads it
+// back with SentObject.Source, and stores the rewrite only if it is still
+// there, so it can't replace a manifest another command, such as balance,
+// stored since (#1853). ok is false when Run stored none.
+func (p *Pipeline) StoredManifest() (manifest.SentObject, bool) {
+	p.manifestMu.Lock()
+	defer p.manifestMu.Unlock()
+	return p.storedManifest, p.storedManifest.Key != ""
 }
 
 // GetManifest returns the finalized manifest produced by the most recent Run

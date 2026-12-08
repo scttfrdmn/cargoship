@@ -293,6 +293,9 @@ type Pipeline struct {
 	manifestBuilder interface{} // *manifest.Builder for tracking files/chunks (type: *github.com/scttfrdmn/cargoship/pkg/manifest.Builder)
 	finalManifest   interface{} // *manifest.Manifest set after upload completes (type: *github.com/scttfrdmn/cargoship/pkg/manifest.Manifest)
 	manifestMu      sync.Mutex  // Protects manifest updates
+	// storedManifest is the final manifest object Run stored, as it sent it
+	// (StoredManifest, #1853).
+	storedManifest manifest.SentObject
 
 	// Deduplication tracking (Issue #108)
 	dedupIndex   interface{} // *manifest.FileDeduplicationIndex for cross-shard deduplication (type: *github.com/scttfrdmn/cargoship/pkg/manifest.FileDeduplicationIndex)

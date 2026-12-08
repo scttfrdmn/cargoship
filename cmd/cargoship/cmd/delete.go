@@ -1744,12 +1744,20 @@ func isFinalManifestName(name string) bool {
 // every version stored at the other from the delete guard, and finding the ID
 // by the first "uploads" segment misparsed a prefix that has one of its own.
 func listUploadManifestsChecked(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest, []unreadableManifest, error) {
+	manifests, unreadable, _, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
+	return manifests, unreadable, err
+}
+
+// listUploadManifestSources is listUploadManifestsChecked, and also returns,
+// by upload ID, the object each manifest was read from, with its ETag.
+func listUploadManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string) ([]*manifest.Manifest,
+	[]unreadableManifest, map[string]manifest.ManifestSource, error) {
 	ids, _, err := listUploadIDs(ctx, s3Client, bucket, prefix)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	manifests, unreadable := readFinalManifests(ctx, s3Client, kmsClient, bucket, prefix, ids)
-	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), nil
+	manifests, unreadable, sources := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	return manifests, dropDataFilesAtManifestKeys(bucket, prefix, manifests, unreadable), sources, nil
 }
 
 // listUploadIDs returns the IDs of the uploads under prefix that have a final
@@ -1799,10 +1807,19 @@ func listUploadIDs(ctx context.Context, s3Client *s3.Client, bucket, prefix stri
 // can't be read is unreadable (#919).
 func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
 	ids []string) ([]*manifest.Manifest, []unreadableManifest) {
+	manifests, unreadable, _ := readFinalManifestSources(ctx, s3Client, kmsClient, bucket, prefix, ids)
+	return manifests, unreadable
+}
+
+// readFinalManifestSources is readFinalManifests, and also returns, by upload
+// ID, the object each manifest was read from, with its ETag.
+func readFinalManifestSources(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix string,
+	ids []string) ([]*manifest.Manifest, []unreadableManifest, map[string]manifest.ManifestSource) {
 	var manifests []*manifest.Manifest
 	var unreadable []unreadableManifest
+	sources := make(map[string]manifest.ManifestSource, len(ids))
 	for _, id := range ids {
-		m, err := manifest.DownloadFromS3WithDecryption(ctx, s3Client, kmsClient, bucket, prefix, id)
+		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, id, manifest.DownloadOptions{ETag: true})
 		if err != nil {
 			if !manifest.IsNotFound(err) {
 				unreadable = append(unreadable, unreadableManifest{UploadID: id, Err: err})
@@ -1810,8 +1827,9 @@ func readFinalManifests(ctx context.Context, s3Client *s3.Client, kmsClient *kms
 			continue
 		}
 		manifests = append(manifests, m)
+		sources[id] = src
 	}
-	return manifests, unreadable
+	return manifests, unreadable, sources
 }
 
 // readPartialManifests reads the partial manifest of each interrupted upload
