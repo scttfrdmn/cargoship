@@ -1112,8 +1112,9 @@ stands for is reported as untracked. `--adopt` opens entries for it in the
 project named, from the snapshot, once it has a final manifest, was stored
 before `--min-age`, and no entry of its upload, under any location or
 project, was closed within it. Until then a run reports it as
-`no_final_manifest` or `recent`, with or without `--adopt`, so the report
-names an `--adopt` run only for data that run adopts:
+`no_final_manifest` or `recent`, with or without `--adopt`, and whichever
+project the run is of, even where the data is another project's to adopt, so
+the report names an `--adopt` run only for data that run adopts:
 
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply

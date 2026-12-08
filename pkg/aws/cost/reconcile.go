@@ -3056,15 +3056,20 @@ func (p *reconcilePlan) unadoptable(upload string, u ListedUpload, s []standing,
 	return p.unadoptableFor(p.req.Project, upload, u, s, owners)
 }
 
-// unadoptableFor is unadoptable for a run of project.
+// unadoptableFor is unadoptable for a run of project. Data that isn't ready
+// (unready) is reported so before a refusal that names another project's
+// run, which would adopt none of it either (#1979 review, round 6).
 func (p *reconcilePlan) unadoptableFor(project, upload string, u ListedUpload, s []standing, owners []string) (ReconcileCode, string) {
-	switch why := p.refusedFor(project, upload, s, owners); {
-	case p.closedRecent[upload]:
+	if p.closedRecent[upload] {
 		return ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
-	case why != "":
+	}
+	if code, why := p.unready(u); code != "" {
+		return code, why
+	}
+	if why := p.refusedFor(project, upload, s, owners); why != "" {
 		return ReconcileUntracked, why
 	}
-	return p.unready(u)
+	return "", ""
 }
 
 // unready is why upload u's data can't be adopted yet, whichever run's it
