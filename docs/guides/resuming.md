@@ -165,7 +165,9 @@ version, though the interrupted run stored it
   object it deletes, before the delete, on a bound of its own. If a read
   fails, is denied or runs out of time, it warns once and books the class
   configured, and the delete still goes out; if a lifecycle rule moved the
-  object, S3 may then bill more than is booked. An object S3 doesn't hold
+  object, S3 may then bill more than is booked. The warning names the first
+  error S3 denied, if it denied any, so a policy to fix isn't hidden, and
+  once the bound runs out no more reads are sent. An object S3 doesn't hold
   (a 404) is booked as nothing.
 - A version built on another (`upload --incremental`, or a sync resumed with
   `cargoship resume`) leaves it out too. If the sync tracks deletes

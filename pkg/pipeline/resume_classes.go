@@ -2,12 +2,15 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -83,6 +86,12 @@ const replacedHeads = 8
 // so nothing is booked for it. One whose HEAD fails, is denied or runs out of
 // time falls back to the class configured, and one warning says so, and that
 // S3 may bill more than is booked if a lifecycle rule moved it.
+//
+// #2056 review round 3: once the bound runs out, no HEAD is started for the
+// keys left (N2): they are unread, as a HEAD on the expired bound would be.
+// The warning names one error, the first S3 denied when it denied any, since
+// a policy is the one a user can fix, and says which (N3): it named whichever
+// finished first, so a 5xx could hide the 403.
 func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, keys []string) (
 	classes map[string]types.StorageClass, gone map[string]bool) {
 	configured := types.StorageClass(p.config.S3StorageClass)
@@ -96,12 +105,21 @@ func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, ke
 	var (
 		mu     sync.Mutex
 		wg     sync.WaitGroup
-		unread int
-		first  error
+		unread unreadClasses
 	)
 	sem := make(chan struct{}, replacedHeads)
-	for _, key := range keys {
+	for i, key := range keys {
 		sem <- struct{}{}
+		if err := hctx.Err(); err != nil {
+			<-sem
+			mu.Lock()
+			for _, k := range keys[i:] {
+				classes[k] = configured
+			}
+			unread.note(len(keys)-i, fmt.Errorf("the reads' bound of %s ran out: %w", bound.Round(time.Millisecond), err))
+			mu.Unlock()
+			break
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -117,22 +135,56 @@ func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, ke
 				gone[key] = true
 			default:
 				classes[key] = configured
-				unread++
-				if first == nil {
-					first = err
-				}
+				unread.note(1, err)
 			}
 		}()
 	}
 	wg.Wait()
-	if unread > 0 {
-		fmt.Fprintf(os.Stderr, "⚠️  Could not read the storage class of %d %s this resume deletes (%v), so the "+
+	if unread.n > 0 {
+		fmt.Fprintf(os.Stderr, "⚠️  Could not read the storage class of %d %s this resume deletes (%s), so the "+
 			"budget books the early deletion of %s in %s, the class configured. If a lifecycle rule moved %s to "+
-			"another class since it was stored, S3 may bill more than is booked\n", unread,
-			plural(unread, "stored object", "stored objects"), first, plural(unread, "it", "them"),
-			classOrStandard(configured), plural(unread, "it", "one"))
+			"another class since it was stored, S3 may bill more than is booked\n", unread.n,
+			plural(unread.n, "stored object", "stored objects"), unread.why(), plural(unread.n, "it", "them"),
+			classOrStandard(configured), plural(unread.n, "it", "one"))
 	}
 	return classes, gone
+}
+
+// unreadClasses is the count of replacedClasses' keys whose class wasn't
+// read, and the error its warning names: the first S3 denied, or, when it
+// denied none, the first.
+type unreadClasses struct {
+	n      int
+	err    error
+	denied bool
+}
+
+// note counts n keys unread for err.
+func (u *unreadClasses) note(n int, err error) {
+	u.n += n
+	if denied := deniedHead(err); u.err == nil || (denied && !u.denied) {
+		u.err, u.denied = err, denied
+	}
+}
+
+// why is the warning's reason: the error, and, for more than one key, which
+// of theirs it is.
+func (u *unreadClasses) why() string {
+	switch {
+	case u.n == 1:
+		return u.err.Error()
+	case u.denied:
+		return "the first of them S3 denied: " + u.err.Error()
+	}
+	return "the first of them: " + u.err.Error()
+}
+
+// deniedHead reports whether err is S3 refusing a HeadObject: a 403, which
+// for a HEAD has no body to name a code. An archived object's HEAD isn't
+// refused, as its GET is.
+func deniedHead(err error) bool {
+	var re *awshttp.ResponseError
+	return errors.As(err, &re) && re.HTTPStatusCode() == http.StatusForbidden
 }
 
 // classOrStandard is class, or STANDARD for "", as S3 reads no class.
