@@ -39,12 +39,22 @@ func cutHead2078(t *testing.T, e *uploadEmulator) (p syncRunParams, want map[str
 func cutBelowHead2078(t *testing.T, e *uploadEmulator, balanced bool) (p syncRunParams, want map[string]string,
 	v3, key string) {
 	t.Helper()
+	return cutBelowHeadReplacing2078(t, e, balanced, "b.dat", "c.dat")
+}
+
+// cutBelowHeadReplacing2078 is cutBelowHead2078 with v4 replacing the files
+// replace names, of b.dat and c.dat, v3's: with one of them left, the
+// dataset still reads a file from v3.
+func cutBelowHeadReplacing2078(t *testing.T, e *uploadEmulator, balanced bool, replace ...string) (p syncRunParams,
+	want map[string]string, v3, key string) {
+	t.Helper()
 	ctx := context.Background()
 	var v2 string
 	p, want, v2, v3, key = keptCompaction2051(t, e, balanced)
-	want["b.dat"], want["c.dat"] = randomText(t, 5<<20+1<<19), randomText(t, 5<<20+1<<19)
-	touchFile(t, p.sourcePath, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
-	touchFile(t, p.sourcePath, "c.dat", want["c.dat"], time.Now().Add(-time.Hour))
+	for _, name := range replace {
+		want[name] = randomText(t, 5<<20+1<<19)
+		touchFile(t, p.sourcePath, name, want[name], time.Now().Add(-time.Hour))
+	}
 	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	require.False(t, res.NoChanges)

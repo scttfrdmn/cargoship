@@ -762,7 +762,14 @@ still holds that manifest
 ([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)). When the
 compacted version is the one the cycle builds on, the listing of it every cycle
 makes shows that. For a version below it, that's one more request a cycle: a
-listing of the `uploads/<id>/` its manifest is under. The entry still expires
+listing of the `uploads/<id>/` its manifest is under. A version the writer
+recorded as rewritten by a `cargoship balance --execute`, which the dataset
+still reads files from, is listed every cycle anyway, and that listing is used,
+so it costs nothing more. A later prune that compacts a newer version removes
+the compacted one's manifest, keeping its backup. With no manifest of the
+version left, the check leaves it to the checks the cycle already makes of the
+versions the dataset reads and the chain runs through, and the dataset restores
+from the newer compaction. The entry still expires
 when it would have: the record doesn't count as a re-validation. A version gone with no
 compaction the listing shows gets a full version, and the heartbeat says that
 no compaction this writer can tell from a listing explains it. A
