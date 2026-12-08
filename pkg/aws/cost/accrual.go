@@ -628,9 +628,11 @@ type accrualSpan struct {
 	rate           *AccrualRate
 }
 
-// accrualCharge is an early-deletion charge, booked at at.
+// accrualCharge is an early-deletion charge, booked at at by the close
+// whose ID is close.
 type accrualCharge struct {
 	at     time.Time
+	close  string
 	amount pricelist.Amount
 }
 
@@ -672,6 +674,7 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 		if !c.Settled && !c.transfers() && at.Before(minEnd) && (closedBytes > 0 || closedObjects > 0) {
 			charges = append(charges, accrualCharge{
 				at:     at,
+				close:  c.ID,
 				amount: e.monthlyAt(e.rateAt(at), closedBytes, closedObjects).Times(storageMonths(at, minEnd)),
 			})
 		}

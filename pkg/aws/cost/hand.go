@@ -261,8 +261,10 @@ type HandReport struct {
 	// delete's or one by hand, made before its continuation was written or
 	// after.
 	ClosedOtherwise bool `json:"closed_otherwise,omitempty"`
-	// EarlyDeletion is what the close books at At for the rest of the
-	// entry's minimum: none for a re-attribute, whose continuation keeps it.
+	// EarlyDeletion is what the close books for the rest of the entry's
+	// minimum, at the close (At, or ClosesAt where that is later), and not
+	// what another close of the entry books at the same instant: none for a
+	// re-attribute, whose continuation keeps it.
 	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
 	// Closed and Opened are whether the ledger held the close, and the
 	// continuation, already: a change made before, which writes nothing
@@ -746,11 +748,9 @@ func planHand(l AccrualLedger, req HandRequest, now time.Time, phase handPhase) 
 		out.Closing = doneClosing(l, out.Closing)
 	}
 	if req.Op == HandClose {
-		end := at
-		if j := slices.IndexFunc(x.Closes, func(c AccrualClose) bool { return c.ID == closeID }); j >= 0 {
-			end = x.Closes[j].At // past At where it finished (round 3)
-		}
-		rep.EarlyDeletion = x.earlyDeletionAt(end)
+		// Its own close's, wherever it is (round 3), and not another's at
+		// the same instant, a listing's partial close, say (round 4).
+		rep.EarlyDeletion = x.earlyDeletionBy(closeID)
 	}
 	if changed {
 		if err := out.Validate(); err != nil {

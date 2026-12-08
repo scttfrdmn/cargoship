@@ -346,7 +346,9 @@ func TestRunOneSync_AnEmptiedJudgmentEndsWhenTheEntryExpires(t *testing.T) {
 // assertEmptiedNoted checks that warning, the heartbeat warning of the cycle
 // that judged upload id emptied by a balance, says so (#1976 review M1,
 // item 2): it names id and the balance chunk under upload root it took for
-// the proof, and what to run if id was deleted.
+// the proof, and what to do if id was deleted. #2027: that is removing the
+// entry, which this writer's cycles then start a full version from, not a
+// `cargoship sync --force`, which they don't build on.
 func assertEmptiedNoted(t *testing.T, p syncRunParams, warning, id, root string) {
 	t.Helper()
 	assert.Contains(t, warning, "upload "+id+", a version the dataset this source's manifest cache builds on reads "+
@@ -356,5 +358,8 @@ func assertEmptiedNoted(t *testing.T, p syncRunParams, warning, id, root string)
 	assert.Contains(t, warning, "takes it for emptied by that balance")
 	assert.Contains(t, warning, "If it was deleted")
 	assert.Contains(t, warning, "cargoship verify --deep")
-	assert.Contains(t, warning, "cargoship sync --force")
+	assert.Contains(t, warning, "rm "+shellWord(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p)))))
+	assert.Contains(t, warning, "a full version of a new dataset")
+	assert.Contains(t, warning, "A `cargoship sync --force` doesn't make this writer's cycles build on one")
+	assert.NotContains(t, warning, composeExec+" cargoship sync")
 }
