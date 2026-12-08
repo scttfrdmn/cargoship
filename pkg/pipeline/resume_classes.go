@@ -39,10 +39,12 @@ type resumedClasses struct {
 // #2064: the listing is of each of the upload's roots (sweepRoots), as the
 // sweep's is. It listed only the upload's own uploads/<id>/ under the prefix
 // normalized, so a resume state saved before #1012 with a prefix such as
-// "p/", whose objects are stored at p//uploads/<id>/…, found none of them:
-// each stored chunk and direct file it skipped, the tier its scan gave a
-// stored file, and each object it couldn't delete took the class this run
-// picks, not the one S3 holds it in.
+// "p/", whose chunks are stored at p//uploads/<id>/…, found none of them:
+// each stored chunk it skipped, the tier its scan gave a stored file, and
+// each chunk it couldn't delete took the class this run picks, not the one S3
+// holds it in. Its direct files were always under the root listed, as
+// buildS3Key joins their keys with path.Join. A root whose listing fails is
+// warned of, and the pages it read and the other roots' listings still count.
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if p == nil || p.config == nil || p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
 		return rule
