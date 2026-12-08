@@ -2118,8 +2118,9 @@ func (p *reconcilePlan) ownedClasses(key, upload, project string) []string {
 //   - The data at each location holding it must be adoptable, as untracked
 //     data is, and its listing must give when the data in each class
 //     adopted was stored, which dates the move. Where it isn't ready yet,
-//     the move waits (moveWait), unless it is refused for good (refusedFor),
-//     which is reported then, whatever the data's readiness (#2053).
+//     the move waits (moveWait), unless it is refused for good (refusedFor,
+//     looseRefusal), which is reported then, whatever the data's readiness
+//     (#2053).
 //   - Where the upload's open entries are in more than one project, each
 //     moved entry's class must be in the data at each location, and that
 //     data the run's project's by its class (owner, #1979 review, round 2).
@@ -2172,6 +2173,9 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 				if refused := p.refusedFor(project, upload, all, owners); refused != "" {
 					return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, refused)
 				}
+				if refused := p.looseRefusal(upload, project); refused != "" {
+					return movePlan{}, refused
+				}
 				plan.waits = &moveWait{project: project, key: k, why: why}
 			}
 			return plan, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
@@ -2205,17 +2209,14 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 	for _, x := range s {
 		entries = append(entries, x.entry)
 	}
+	if refused := p.looseRefusal(upload, project); refused != "" {
+		return movePlan{}, refused
+	}
 	for _, i := range p.loose[upload] {
 		e := &p.out.Entries[i]
-		name := fmt.Sprintf("entry %q (project %q, with no location) may stand for part of its upload", e.ID, e.Project)
-		switch {
-		case len(p.holders[upload]) > 1:
-			return movePlan{}, fmt.Sprintf("%s, which is stored under more than one location listed (%s), so it can't be closed in the move",
-				name, strings.Join(quoted(p.holders[upload]), ", "))
-		case e.Project != project:
-			return movePlan{}, fmt.Sprintf("%s, and a run of project %q doesn't change it", name, project)
-		case e.recentAt(p.cutoff):
-			return movePlan{}, fmt.Sprintf("%s, and was recorded within %s of the snapshot, so the listing may not show all of it yet; reconcile it again later", name, p.req.MinAge)
+		if e.recentAt(p.cutoff) {
+			return movePlan{}, fmt.Sprintf("%s, and was recorded within %s of the snapshot, so the listing may not show all of it yet; reconcile it again later",
+				looseName(e), p.req.MinAge)
 		}
 		entries = append(entries, i)
 	}
@@ -2224,6 +2225,31 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 	}
 	plan.replica = p.replicaOf(upload, entries, plan.classes)
 	return plan, ""
+}
+
+// looseRefusal is why upload's loose entries can't be closed in a move of
+// project's entries, for a reason no wait clears, or "": the upload is
+// stored under more than one location listed, so which of it they stand
+// for can't be told, or one is another project's. So unmovable reports it
+// before a wait for data that isn't ready, as it does a refusal (#2053
+// review).
+func (p *reconcilePlan) looseRefusal(upload, project string) string {
+	for _, i := range p.loose[upload] {
+		e := &p.out.Entries[i]
+		switch {
+		case len(p.holders[upload]) > 1:
+			return fmt.Sprintf("%s, which is stored under more than one location listed (%s), so it can't be closed in the move",
+				looseName(e), strings.Join(quoted(p.holders[upload]), ", "))
+		case e.Project != project:
+			return fmt.Sprintf("%s, and a run of project %q doesn't change it", looseName(e), project)
+		}
+	}
+	return ""
+}
+
+// looseName names e, a loose entry, in a reason a move isn't booked.
+func looseName(e *AccrualEntry) string {
+	return fmt.Sprintf("entry %q (project %q, with no location) may stand for part of its upload", e.ID, e.Project)
 }
 
 // standing is an open entry that may stand for part of an upload's data
@@ -2360,11 +2386,8 @@ func (p *reconcilePlan) counts(idx []int, data map[string]ListedClass) bool {
 // close their entry as gone on the next run, so its spend moved to project
 // (#1969 review, rounds 3 and 4).
 func (p *reconcilePlan) refusedFor(project, upload string, s []standing, owners []string) string {
-	for _, o := range p.opened[upload] {
-		if _, listed := p.byKey[o[1]]; o[1] != "" && !listed {
-			return fmt.Sprintf("its upload has an open entry under %q, which this run doesn't list, and which may stand for it, so it isn't adopted: "+
-				"a run that lists it (--location %s) checks there", o[1], o[1])
-		}
+	if why := p.openUnlisted(upload); why != "" {
+		return why
 	}
 	if len(owners) == 0 || slices.Contains(owners, project) {
 		return ""
@@ -2384,6 +2407,21 @@ func (p *reconcilePlan) refusedFor(project, upload string, s []standing, owners 
 		who = "its upload's open entries (" + strings.Join(names, "; ") + ") stand for another copy of it, and may stand for this one"
 	}
 	return fmt.Sprintf("%s, so a run of project %q doesn't adopt it: %s opens it there", who, project, adoptAdvice(owners))
+}
+
+// openUnlisted is why no run adopts upload's data, whoever's run it is, or
+// "": an open entry of it is under a location the run doesn't list, which
+// may stand for it (refusedFor). Only a run that lists that location clears
+// it, never waiting, so it is reported before data that isn't ready, or an
+// entry recorded or closed within --min-age (#2053 review).
+func (p *reconcilePlan) openUnlisted(upload string) string {
+	for _, o := range p.opened[upload] {
+		if _, listed := p.byKey[o[1]]; o[1] != "" && !listed {
+			return fmt.Sprintf("its upload has an open entry under %q, which this run doesn't list, and which may stand for it, so it isn't adopted: "+
+				"a run that lists it (--location %s) checks there", o[1], o[1])
+		}
+	}
+	return ""
 }
 
 // untracked reports, or with Adopt opens entries for, the data under each
@@ -2950,9 +2988,15 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 	case p.closedRecent[upload]:
 		x.Code, x.Reason = p.unadoptable(upload, u, s, owners)
 	case !p.req.Adopt:
-		// As the run with --adopt would report it, so the reason never names
-		// a run that adopts none of it (#1979 review, round 5: the F6 shape,
-		// for data).
+		// As the run with --adopt would report it (unadoptableFor), so the
+		// reason never names a run that adopts none of it (#1979 review,
+		// round 5: the F6 shape, for data): every run refuses it while an
+		// open entry of its upload is under a location the run doesn't list
+		// (#2053 review).
+		if why := p.openUnlisted(upload); why != "" {
+			x.Code, x.Reason = ReconcileUntracked, why
+			break
+		}
 		if x.Code, x.Reason = p.unready(u); x.Code != "" {
 			break
 		}
@@ -3064,10 +3108,15 @@ func (p *reconcilePlan) unadoptable(upload string, u ListedUpload, s []standing,
 	return p.unadoptableFor(p.req.Project, upload, u, s, owners)
 }
 
-// unadoptableFor is unadoptable for a run of project. Data that isn't ready
+// unadoptableFor is unadoptable for a run of project. An open entry of the
+// upload under a location the run doesn't list refuses it first, since no
+// wait clears that (openUnlisted, #2053 review). Data that isn't ready
 // (unready) is reported so before a refusal that names another project's
 // run, which would adopt none of it either (#1979 review, round 6).
 func (p *reconcilePlan) unadoptableFor(project, upload string, u ListedUpload, s []standing, owners []string) (ReconcileCode, string) {
+	if why := p.openUnlisted(upload); why != "" {
+		return ReconcileUntracked, why
+	}
 	if p.closedRecent[upload] {
 		return ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
 	}
