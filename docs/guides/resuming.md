@@ -48,6 +48,30 @@ fails lists the errors that failed it, and keeps what it stored. Before v0.52.0
 a signal killed it mid-run, and a failure said only `resume did not complete
 successfully`.
 
+Since v0.52.0, `create upload` stops on Ctrl-C or `SIGTERM` as `upload` does,
+and `create upload --resume` continues it. Each directory of a run of several is
+its own upload, and `--resume` takes one, so the message names the directory to
+resume alone, the ones that completed, and the ones not started, which a run
+without `--resume` uploads. A signal between two directories' uploads, or as
+one completes, stops the run before the next directory. `create upload
+--resume` without `--upload-id` finds the upload by its local resume state too,
+as `upload --resume` does, so a run stopped before it recorded a chunk, which
+saves no partial manifest, is found. Before v0.52.0 a signal killed `create
+upload` mid-run without saving either checkpoint, so its resume started from
+the last periodic save.
+
+A second Ctrl-C or `SIGTERM` gets the default action and ends the command at
+once, as systemd's `SIGKILL` does once its stop timeout passes. Either can cut
+short the save of the checkpoint, or the cost record of an upload that
+completed.
+
+On Windows, Ctrl-C and Ctrl-Break stop `upload`, `create upload` and
+`cargoship resume` the same way, and exit `130`. Closing the console window
+reaches them as `SIGTERM`, with about 5 seconds to save the checkpoint before
+Windows ends the process. A logoff or a shutdown usually ends the process
+without a signal, unless it runs as a service, so stop a long upload with
+Ctrl-C or Ctrl-Break first.
+
 Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
