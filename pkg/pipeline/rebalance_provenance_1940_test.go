@@ -50,7 +50,7 @@ func TestExecuteRebalancing_RecordsEachMovedFilesOrigin(t *testing.T) {
 	assert.Equal(t, map[string]string{"a.txt": "uploads/v2/shard-0/chunk-0.tar", "c.txt": "uploads/v1/shard-0/chunk-0.tar"},
 		originsOf(m))
 	for _, f := range m.Files {
-		assert.True(t, manifest.IsRebalanceChunkKey(f.S3Key), "%s is in a rebalance chunk: %s", f.Path, f.S3Key)
+		assert.True(t, manifest.IsRebalanceChunkKey(m.Prefix, m.Bucket, f.S3Key), "%s is in a rebalance chunk: %s", f.Path, f.S3Key)
 	}
 	assert.Equal(t, version, m.Version)
 	assert.Equal(t, required, m.RequiredFeatures)
@@ -89,4 +89,30 @@ func TestExecuteRebalancing_LeavesAnUnrecordedMoveUnrecorded(t *testing.T) {
 
 	rebalanceAgain(t, m, store)
 	assert.Equal(t, map[string]string{"a.txt": "", "c.txt": ""}, originsOf(m))
+}
+
+// TestExecuteRebalancing_LeavesAnUnrecordedFullKeyMoveUnrecorded is the
+// same for an entry that names its rebalance chunk by a key scoped under the
+// prefix, as a relocated read re-roots it (RelocateUploadID) or a manifest
+// records a chunk at a bucket root: it is a rebalance chunk all the same
+// (#1966 review, N2).
+func TestExecuteRebalancing_LeavesAnUnrecordedFullKeyMoveUnrecorded(t *testing.T) {
+	for _, form := range []struct{ name, prefix string }{{"scoped under the prefix", "p/"}, {"with a leading slash", "/"}} {
+		t.Run(form.name, func(t *testing.T) {
+			m, store, _ := compactedPair(t)
+			config := &RebalanceConfig{S3Client: store.client(t), Bucket: "b", Prefix: "p", UploadID: "v2", CompressionType: "none"}
+			require.NoError(t, executeRebalancing(context.Background(), m, movesOf(m), &RebalanceResult{}, config, ""))
+			full := map[string]string{}
+			for i := range m.Chunks {
+				full[m.Chunks[i].S3Key] = form.prefix + m.Chunks[i].S3Key
+				m.Chunks[i].S3Key = full[m.Chunks[i].S3Key]
+			}
+			for i := range m.Files {
+				m.Files[i].S3Key, m.Files[i].RebalancedFrom = full[m.Files[i].S3Key], ""
+			}
+
+			rebalanceAgain(t, m, store)
+			assert.Equal(t, map[string]string{"a.txt": "", "c.txt": ""}, originsOf(m))
+		})
+	}
 }

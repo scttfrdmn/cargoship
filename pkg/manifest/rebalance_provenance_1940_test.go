@@ -10,32 +10,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestIsRebalanceChunkKey pins how a manifest's key names a chunk balance
-// wrote (#1940): uploads/<id>/shard-<n>/chunk-rebalance-<m>.tar.zst, or
-// .tar uncompressed, in each form a manifest records it in or a read
-// re-roots it to (RelocateUploadID).
+// TestIsRebalanceChunkKey pins how a manifest's chunk key names a chunk
+// balance wrote (#1940): uploads/<id>/shard-<n>/chunk-rebalance-<m>.tar.zst,
+// or .tar uncompressed, relative to the manifest's prefix, in each form a
+// writer records a chunk key in or a read re-roots it to (RelocateUploadID),
+// and nothing else: not a direct upload's file whose own path has that shape,
+// as a backup of a local mirror of a CargoShip bucket has (#1966 review, L1).
 func TestIsRebalanceChunkKey(t *testing.T) {
 	for _, tc := range []struct {
-		key  string
-		want bool
+		prefix, key string
+		want        bool
 	}{
-		{"uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
-		{"uploads/A/shard-3/chunk-rebalance-7.tar", true},
-		{"p/uploads/B/shard-0/chunk-rebalance-12.tar.zst", true},
-		{"bkt/p/uploads/B/shard-0/chunk-rebalance-12.tar.zst", true},
-		{"http://127.0.0.1:9000/bkt/p/uploads/A/shard-1/chunk-rebalance-4.tar", true},
-		{"uploads/A/shard-0/chunk-12.tar.zst", false},
-		{"uploads/A/shard-0/chunk-rebalance-.tar.zst", false},
-		{"uploads/A/shard-0/chunk-rebalance-1a.tar.zst", false},
-		{"uploads/A/shard-0/chunk-rebalance-1.zip", false},
-		{"uploads/A/shard-x/chunk-rebalance-1.tar", false},
-		{"uploads//shard-0/chunk-rebalance-1.tar", false},
-		{"uploads/A/files/chunk-rebalance-1.tar", false},
-		{"p/data/shard-0/chunk-rebalance-1.tar", false},
-		{"chunk-rebalance-1.tar", false},
-		{"", false},
+		{"p", "uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"p", "uploads/A/shard-3/chunk-rebalance-7.tar", true},
+		{"p", "p/uploads/B/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"p", "/uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"p", "bkt/p/uploads/B/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"p", "http://127.0.0.1:9000/bkt/p/uploads/A/shard-1/chunk-rebalance-4.tar", true},
+		{"p/", "uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"", "uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"", "/uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"uploads", "uploads/A/shard-0/chunk-rebalance-12.tar.zst", true},
+		{"p", "uploads/A/shard-0/chunk-12.tar.zst", false},
+		{"p", "uploads/A/shard-0/chunk-rebalance-.tar.zst", false},
+		{"p", "uploads/A/shard-0/chunk-rebalance-1a.tar.zst", false},
+		{"p", "uploads/A/shard-0/chunk-rebalance-1.zip", false},
+		{"p", "uploads/A/shard-x/chunk-rebalance-1.tar", false},
+		{"p", "uploads//shard-0/chunk-rebalance-1.tar", false},
+		{"p", "uploads/A/files/chunk-rebalance-1.tar", false},
+		{"p", "p/data/shard-0/chunk-rebalance-1.tar", false},
+		{"p", "chunk-rebalance-1.tar", false},
+		{"p", "", false},
+		// A direct upload's files: a mirror of a CargoShip bucket, backed up.
+		{"p", "p/uploads/U1/files/mirror/uploads/x/shard-1/chunk-rebalance-2.tar", false},
+		{"p", "uploads/U1/files/mirror/uploads/x/shard-1/chunk-rebalance-2.tar", false},
+		{"", "uploads/U1/files/uploads/x/shard-1/chunk-rebalance-2.tar", false},
+		{"p", "p/mirror/uploads/x/shard-1/chunk-rebalance-2.tar", false},
+		// Under another prefix than the manifest's.
+		{"p", "q/uploads/A/shard-0/chunk-rebalance-12.tar.zst", false},
 	} {
-		assert.Equal(t, tc.want, IsRebalanceChunkKey(tc.key), "%q", tc.key)
+		assert.Equal(t, tc.want, IsRebalanceChunkKey(tc.prefix, "bkt", tc.key), "prefix %q, key %q", tc.prefix, tc.key)
 	}
 }
 
@@ -87,7 +101,7 @@ func TestRelocateUploadID_ReRootsRebalancedFrom(t *testing.T) {
 	assert.Equal(t, "p/uploads/B/shard-0/chunk-0.tar.zst", m.Files[0].RebalancedFrom)
 	assert.Equal(t, "uploads/A0/shard-0/chunk-0.tar.zst", m.Files[1].RebalancedFrom, "another upload's chunk stays")
 	assert.Empty(t, m.Files[2].RebalancedFrom)
-	assert.True(t, IsRebalanceChunkKey(m.Files[0].S3Key), "a re-rooted rebalance chunk key is still one")
+	assert.True(t, IsRebalanceChunkKey(m.Prefix, m.Bucket, m.Files[0].S3Key), "a re-rooted rebalance chunk key is still one")
 }
 
 // TestRebalanceProvenance_IsAdditive pins #1940's compatibility: a manifest
@@ -118,6 +132,18 @@ func TestRebalanceProvenance_IsAdditive(t *testing.T) {
 	problems, err = ValidateAgainstSchema([]byte(bad))
 	require.NoError(t, err)
 	assert.NotEmpty(t, problems, "schema.json types rebalance_check")
+	// A mark records when it was made and by which release (#1966 review,
+	// N1): one without either isn't a check's.
+	for _, field := range []string{"checked_at", "cargoship_version"} {
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(data, &doc))
+		delete(doc["rebalance_check"].(map[string]any), field)
+		without, err := json.Marshal(doc)
+		require.NoError(t, err)
+		problems, err = ValidateAgainstSchema(without)
+		require.NoError(t, err)
+		assert.Contains(t, problems, `(root).rebalance_check: missing required field "`+field+`"`)
+	}
 	var back Manifest
 	require.NoError(t, json.Unmarshal(data, &back))
 	assert.Equal(t, m.RebalanceCheck, back.RebalanceCheck)

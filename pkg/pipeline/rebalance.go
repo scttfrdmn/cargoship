@@ -1155,7 +1155,7 @@ func executeRebalancing(ctx context.Context, m *manifest.Manifest, plan *Rebalan
 				// v0.52.0 left it, may hold another version's bytes
 				// (#1930), so the chunk read now isn't recorded as its
 				// origin: only a check of it can vouch for it.
-				if m.Files[i].RebalancedFrom == "" && !manifest.IsRebalanceChunkKey(m.Files[i].S3Key) {
+				if m.Files[i].RebalancedFrom == "" && !manifest.IsRebalanceChunkKey(m.Prefix, m.Bucket, m.Files[i].S3Key) {
 					m.Files[i].RebalancedFrom = m.Files[i].S3Key
 				}
 				m.Files[i].ShardID = move.TargetShard
