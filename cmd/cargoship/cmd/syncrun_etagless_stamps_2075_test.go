@@ -3,12 +3,50 @@ package cmd
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
+
+// TestSyncParent_RewrittenSinceListing pins what a HEAD after the snapshot's
+// listing takes for a rewrite of a manifest the listing gave no ETag for
+// (#2079 review L1): another size, or a time last modified more than a
+// second after the one listed. A HEAD's time to the second, of a listing's to
+// the millisecond, rounded either way, isn't one.
+func TestSyncParent_RewrittenSinceListing(t *testing.T) {
+	const k = "p/uploads/u/manifest.json.gz"
+	listed := time.Date(2026, 12, 8, 10, 0, 0, 499e6, time.UTC)
+	p := &syncParent{bucket: "b", objects: map[string]string{k: ""}, sizes: map[string]int64{k: 100},
+		modified: map[string]time.Time{k: listed}}
+	for _, tc := range []struct {
+		name     string
+		size     *int64
+		modified *time.Time
+		want     string // a fragment of the rewrite it shows, or "" for none
+	}{
+		{"the size and time listed", aws.Int64(100), aws.Time(listed), ""},
+		{"another size", aws.Int64(101), aws.Time(listed), "found 101 bytes, not the 100 listed"},
+		{"the time to the second, truncated", aws.Int64(100), aws.Time(listed.Truncate(time.Second)), ""},
+		{"the time to the second, rounded up", aws.Int64(100), aws.Time(listed.Add(time.Second).Truncate(time.Second)), ""},
+		{"a second later", aws.Int64(100), aws.Time(listed.Add(time.Second)), ""},
+		{"two seconds later", aws.Int64(100), aws.Time(listed.Add(2 * time.Second)), "last modified at"},
+		{"neither given", nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := p.rewrittenSinceListing(k, &s3.HeadObjectOutput{ContentLength: tc.size, LastModified: tc.modified})
+			if tc.want == "" {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Contains(t, got, tc.want)
+		})
+	}
+}
 
 // TestExpiredListing_UnrecordedOnAStoreWhoseListingsGiveNoETags pins how an
 // expiry holds a version's manifest to the stamp the entry records of it

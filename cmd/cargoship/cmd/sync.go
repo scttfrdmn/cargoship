@@ -1608,6 +1608,12 @@ func (p *syncParent) manifestETag(k string) string {
 // since the listing, or that gives no ETag either, leaves the key with
 // none, and says why (headless): it is then told from the one recorded by
 // size alone. Any other failure is returned.
+//
+// #2079 review L1: a HEAD that shows the manifest rewritten since the
+// listing (rewrittenSinceListing) is refused, as the check at the write
+// refuses one: the HEAD's ETag was taken for the manifest listed, so a
+// rewrite between the two, as a `dataset prune` compaction makes, was held
+// as the snapshot's, and the write's HEAD matched it.
 func (p *syncParent) headManifests(ctx context.Context) error {
 	if p.headed {
 		return nil
@@ -1616,15 +1622,18 @@ func (p *syncParent) headManifests(ctx context.Context) error {
 		if listed, ok := p.objects[k]; !ok || listed != "" {
 			continue
 		}
-		etag, why, err := headETag(ctx, p.client, p.bucket, k, p.uploadID)
+		head, why, err := headManifest(ctx, p.client, p.bucket, k, p.uploadID)
 		switch {
 		case err != nil:
 			return err
-		case etag != "":
+		case why == "":
+			if since := p.rewrittenSinceListing(k, head); since != "" {
+				return &parentChangedError{uploadID: p.uploadID, what: "was rewritten", err: errors.New(since)}
+			}
 			if p.heads == nil {
 				p.heads = make(map[string]string)
 			}
-			p.heads[k] = etag
+			p.heads[k] = aws.ToString(head.ETag)
 		default:
 			if p.headless == nil {
 				p.headless = make(map[string]string)
@@ -1636,24 +1645,58 @@ func (p *syncParent) headManifests(ctx context.Context) error {
 	return nil
 }
 
+// rewrittenSinceListing says how head, a HEAD of k, a final manifest the
+// snapshot's listing gave no ETag for, shows it rewritten since the listing,
+// and "" when it doesn't (#2079 review L1): another size than the one
+// listed, or a time last modified more than a second after the one listed,
+// so a store whose HEAD gives a time to the second, and its listing to the
+// millisecond, or rounds one of them, isn't taken for a rewrite. The HEAD
+// was made after the listing, so a rewrite between the two is written then,
+// long after the manifest the listing found. A HEAD that gives neither shows
+// nothing.
+func (p *syncParent) rewrittenSinceListing(k string, head *s3.HeadObjectOutput) string {
+	if size, sized := p.sizes[k]; sized && head.ContentLength != nil && *head.ContentLength != size {
+		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found %d bytes, "+
+			"not the %d listed", p.bucket, k, *head.ContentLength, size)
+	}
+	if listed, ok := p.modified[k]; ok && !listed.IsZero() && head.LastModified != nil &&
+		head.LastModified.Sub(listed) > time.Second {
+		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found it last "+
+			"modified at %s, after the %s listed", p.bucket, k, head.LastModified.UTC().Format(time.RFC3339),
+			listed.UTC().Format(time.RFC3339))
+	}
+	return ""
+}
+
 // headETag reads, with a HEAD, the ETag of key, a final manifest of upload
-// id a listing gave none for (#2070). When it gives none, why says why, for
-// a warning: S3 denied the HEAD, the key was gone by it, or it gave no ETag
-// either. Any other failure is returned.
+// id a listing gave none for (#2070), as headManifest does.
 func headETag(ctx context.Context, client objectHeader, bucket, key, id string) (etag, why string, err error) {
-	head, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	switch {
-	case isAccessDenied(err):
-		return "", fmt.Sprintf("a HEAD of it was denied (%v)", err), nil
-	case manifest.IsNotFound(err):
-		return "", "it was gone by a HEAD after the listing", nil
-	case err != nil:
-		return "", "", fmt.Errorf("read the ETag of s3://%s/%s, a manifest of upload %s, which its listing gave none "+
-			"for: %w", bucket, key, id, err)
-	case aws.ToString(head.ETag) == "":
-		return "", "a HEAD of it gave none either", nil
+	head, why, err := headManifest(ctx, client, bucket, key, id)
+	if err != nil || why != "" {
+		return "", why, err
 	}
 	return aws.ToString(head.ETag), "", nil
+}
+
+// headManifest reads, with a HEAD, key, a final manifest of upload id a
+// listing gave no ETag for (#2070). When the HEAD gives none, why says why,
+// for a warning: S3 denied the HEAD, the key was gone by it, or it gave no
+// ETag either. Any other failure is returned.
+func headManifest(ctx context.Context, client objectHeader, bucket, key, id string) (head *s3.HeadObjectOutput,
+	why string, err error) {
+	head, err = client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case isAccessDenied(err):
+		return nil, fmt.Sprintf("a HEAD of it was denied (%v)", err), nil
+	case manifest.IsNotFound(err):
+		return nil, "it was gone by a HEAD after the listing", nil
+	case err != nil:
+		return nil, "", fmt.Errorf("read the ETag of s3://%s/%s, a manifest of upload %s, which its listing gave none "+
+			"for: %w", bucket, key, id, err)
+	case aws.ToString(head.ETag) == "":
+		return nil, "a HEAD of it gave none either", nil
+	}
+	return head, "", nil
 }
 
 // unrecordedManifest returns the first final manifest the snapshot holds, in

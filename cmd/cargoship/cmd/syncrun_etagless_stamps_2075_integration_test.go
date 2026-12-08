@@ -7,6 +7,7 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -316,4 +317,70 @@ func TestRunOneSync_AParentRewrittenDuringTheCycleOnAStoreWhoseListingsGiveNoETa
 			assert.Contains(t, err.Error(), "the previous version this sync builds on (upload "+v2+") was rewritten")
 		})
 	}
+}
+
+// TestRunOneSync_AParentRewrittenBeforeItsFirstHEADOnAStoreWhoseListingsGiveNoETagsIsRefused
+// pins #2079's review, L1. The snapshot of the cycle's cached parent lists
+// it, then HEADs its manifest, which the listing gave no ETag for. The
+// parent's manifest was rewritten, as a `dataset prune` compacts it, between
+// the two: the HEAD's ETag, the rewrite's, was held as the snapshot's, the
+// HEAD at the write matched it, and the version was recorded on a manifest
+// nothing judged. The HEAD's size shows the rewrite: the cycle is refused.
+func TestRunOneSync_AParentRewrittenBeforeItsFirstHEADOnAStoreWhoseListingsGiveNoETagsIsRefused(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	p, _, v1 := writeOnlyPackedWriter(t, e)
+	touchFile(t, p.sourcePath, "b.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-time.Hour))
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.False(t, res.NoChanges)
+	v2 := res.Result.UploadID
+	key := manifestKeyOf(p.prefix, v2)
+
+	firstHead := func(r *http.Request, k, _ string) bool { return r.Method == http.MethodHead && k == key }
+	race := newParentRace(t, e, firstHead, parentChanges[2].act(t, e, p.prefix, v2))
+	p.s3Client = etaglessRoleOn2075(s3.New(e.s3.Options(), func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(race.url)
+	}), true)
+	touchFile(t, p.sourcePath, "c.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-30*time.Minute))
+	_, err = runOneSync(ctx, p)
+	require.True(t, race.fired, "the cycle never HEADed the parent's manifest")
+	require.NoError(t, race.actErr)
+	require.Error(t, err, "the parent's manifest was rewritten between the listing and its HEAD")
+	t.Log(err)
+	assert.Contains(t, err.Error(), "check upload "+v2+", the version this cycle builds on")
+	assert.Contains(t, err.Error(), "the previous version this sync builds on (upload "+v2+") was rewritten")
+	assert.Contains(t, err.Error(), "not the")
+	assertNoNewVersion(t, e, p.prefix, v1, v2)
+}
+
+// TestRunOneSync_AHEADOfTheParentThatFailsFailsTheCycle pins #2079's review,
+// L2: on a store whose listings give no ETags, a HEAD of the cycle's cached
+// parent's manifest that fails, not for a denial, fails the cycle, naming
+// the version it builds on.
+func TestRunOneSync_AHEADOfTheParentThatFailsFailsTheCycle(t *testing.T) {
+	e := newUploadEmulator(t)
+	p, _, v1 := writeOnlyPackedWriter(t, e)
+	key := manifestKeyOf(p.prefix, v1)
+	c := etaglessRoleOn2075(e.s3, true)
+	fail := middleware.InitializeMiddlewareFunc("failParentHead2079", func(ctx context.Context,
+		in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		if h, ok := in.Parameters.(*s3.HeadObjectInput); ok && aws.ToString(h.Key) == key {
+			return middleware.InitializeOutput{}, middleware.Metadata{},
+				&smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error"}
+		}
+		return next.HandleInitialize(ctx, in)
+	})
+	p.s3Client = s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(fail, middleware.After)
+		})
+	})
+	touchFile(t, p.sourcePath, "b.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-time.Hour))
+	_, err := runOneSync(context.Background(), p)
+	require.Error(t, err)
+	t.Log(err)
+	assert.Contains(t, err.Error(), "check upload "+v1+", the version this cycle builds on")
+	assert.Contains(t, err.Error(), "InternalError")
+	assertNoNewVersion(t, e, p.prefix, v1)
 }
