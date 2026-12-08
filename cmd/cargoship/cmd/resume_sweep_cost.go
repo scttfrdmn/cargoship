@@ -26,8 +26,14 @@ import (
 // the minimum counts from the record, though S3 counts it from when the
 // stopped run stored them. A swept class with nothing else of the upload in
 // it is booked the same way, its deletion leaving nothing.
+//
+// #2049: so are the stored objects the resume left out of its manifest and
+// deleted (deleteReplaced, Result.ReplacedDeleted): a chunk whose files it
+// stored again, or a direct copy of a file the source no longer has. The
+// record counted only what the manifest names, so they too were deleted with
+// nothing booked.
 func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost, result *pipeline.Result) {
-	swept := minimumDurationSwept(result)
+	swept := minimumDurationDeleted(result)
 	if len(swept) == 0 || c.projectID == "" && !budgetStoreExists() {
 		recordCompletedCost(ctx, warn, mgr, c)
 		return
@@ -73,21 +79,27 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 	printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
 }
 
-// minimumDurationSwept is what result's sweep deleted in each class with a
-// minimum storage duration (pricingfallback.MinStorageDays).
-func minimumDurationSwept(result *pipeline.Result) map[types.StorageClass]pipeline.ClassTotal {
+// minimumDurationDeleted is what result's run deleted in each class with a
+// minimum storage duration (pricingfallback.MinStorageDays): what its sweep
+// deleted, and what it left out of its manifest and deleted (#2049).
+func minimumDurationDeleted(result *pipeline.Result) map[types.StorageClass]pipeline.ClassTotal {
 	if result == nil {
 		return nil
 	}
 	var out map[types.StorageClass]pipeline.ClassTotal
-	for class, t := range result.Swept.ByClass {
-		if pricingfallback.MinStorageDays(cargoconfig.StorageClass(class)) <= 0 || t.Bytes <= 0 && t.Objects <= 0 {
-			continue
+	for _, by := range []map[types.StorageClass]pipeline.ClassTotal{result.Swept.ByClass, result.ReplacedDeleted} {
+		for class, t := range by {
+			if pricingfallback.MinStorageDays(cargoconfig.StorageClass(class)) <= 0 || t.Bytes <= 0 && t.Objects <= 0 {
+				continue
+			}
+			if out == nil {
+				out = make(map[types.StorageClass]pipeline.ClassTotal, 1)
+			}
+			sum := out[class]
+			sum.Bytes += t.Bytes
+			sum.Objects += t.Objects
+			out[class] = sum
 		}
-		if out == nil {
-			out = make(map[types.StorageClass]pipeline.ClassTotal, 1)
-		}
-		out[class] = t
 	}
 	return out
 }

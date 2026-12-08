@@ -96,6 +96,21 @@ func (p *Pipeline) noteUndeletedIn(class types.StorageClass, bytes, objects int6
 	p.undeleted[class] = t
 }
 
+// noteReplacedDeleted counts an object of bytes in class that deleteReplaced
+// deleted, in Result.ReplacedDeleted (#2049). A class of "" is STANDARD.
+func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, bytes int64) {
+	if class == "" {
+		class = types.StorageClassStandard
+	}
+	if p.replacedDeleted == nil {
+		p.replacedDeleted = make(map[types.StorageClass]ClassTotal, 1)
+	}
+	t := p.replacedDeleted[class]
+	t.Bytes += bytes
+	t.Objects++
+	p.replacedDeleted[class] = t
+}
+
 // addUndeleted adds what deleteReplaced couldn't delete to r (#1959): to
 // Undeleted, and to StoredByClass, under the class each is in.
 func (p *Pipeline) addUndeleted(r *Result) {

@@ -137,17 +137,17 @@ func (p *Pipeline) sweepClient(m *manifest.Manifest) (*s3.Client, bool) {
 
 // sweepWith is sweepResumed's sweep, made with client.
 func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.Manifest) {
-	base := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
+	roots := p.sweepRoots()
 	// A listing dates an object to the second, so one this run stored in the
 	// second it started lists as from the second before.
 	cutoff := p.runStarted.Truncate(time.Second)
-	keep := p.sweepKeeps(m, base)
+	keep := p.sweepKeeps(m, roots[0])
 	if p.config.SyncCycle == resume.CycleGhostship {
-		p.reportUnnamed(ctx, client, base, cutoff, keep)
+		p.reportUnnamed(ctx, client, roots, cutoff, keep)
 		return
 	}
-	p.sweepObjects(ctx, client, base, cutoff, keep)
-	p.sweepUploads(ctx, client, base, cutoff)
+	p.sweepObjects(ctx, client, roots, cutoff, keep)
+	p.sweepUploads(ctx, client, roots, cutoff)
 	s := p.swept
 	var what []string
 	if s.Objects > 0 {
@@ -162,6 +162,24 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 		p.infof("🧹 Removed %s that a stopped run left under upload %s, which no manifest names\n",
 			strings.Join(what, " and "), p.config.UploadID)
 	}
+}
+
+// sweepRoots returns the roots the sweep lists. The first is the upload's own
+// uploads/<id>/ under the prefix normalized, where its manifests are. #2049:
+// the second, when it differs, is the root the uploaders store its objects
+// under, the prefix as the state carries it (objectKeyFor). A resume state
+// saved before #1012 can carry a prefix such as "p/", so its chunks are stored
+// at p//uploads/<id>/…, the legacy root manifest.UploadsPrefixes names. S3
+// keeps that apart from p/uploads/<id>/, so what a stopped run left there was
+// never swept. A state with a normalized prefix stores nothing outside the
+// first, and the sweep lists nothing more.
+func (p *Pipeline) sweepRoots() []string {
+	base := manifest.UploadKey(p.config.S3Prefix, p.config.UploadID, "")
+	stored := objectKeyFor(p.config.S3Prefix, "uploads/"+p.config.UploadID+"/")
+	if stored == base {
+		return []string{base}
+	}
+	return []string{base, stored}
 }
 
 // sweepKeeps returns the full keys of the data objects under base, the
@@ -187,6 +205,8 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 // the key as stored. The sweep takes an object for a stopped run's only when
 // neither form of its key is kept (unnamedObjects), so one that only
 // collapses onto a kept key is kept too, which errs on the side of keeping.
+// #2049: base is the first of sweepRoots; a key listed under either root is
+// looked up in both forms, so p//uploads/<id>/… matches as stored.
 func (p *Pipeline) sweepKeeps(m *manifest.Manifest, base string) map[string]bool {
 	keep := make(map[string]bool, 2*(len(m.Chunks)+len(m.Files)))
 	add := func(key string) {
@@ -239,45 +259,58 @@ type sweptObject struct {
 	class types.StorageClass
 }
 
-// unnamedObjects lists the data objects under base that keep (sweepKeeps)
-// holds in neither form, as listed nor collapsed (listedKey), and that S3
-// dates before cutoff, and the keys of the partial manifests there. A
-// listing that fails returns its error, with those listed before it.
-func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
-	keep map[string]bool) (left []sweptObject, partials []string, err error) {
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
-		Prefix: aws.String(base)})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			return left, partials, err
-		}
-		for _, o := range page.Contents {
-			key := aws.ToString(o.Key)
-			rel, under := strings.CutPrefix(key, base)
-			if under && (rel == manifest.PartialManifestFileNameGZ || rel == manifest.PartialEncryptedManifestFileNameGZ) {
-				partials = append(partials, key)
-				continue
+// unnamedObjects lists the data objects under each of roots (sweepRoots)
+// that keep (sweepKeeps) holds in neither form, as listed nor collapsed
+// (listedKey), and that S3 dates before cutoff, and the keys of the partial
+// manifests there. An object a store lists under both roots, as one that
+// maps keys onto a filesystem can, is taken once, by its listedKey. A
+// listing that fails doesn't stop the next root's; the first that failed is
+// returned, its root with its error, with what the others listed.
+func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, cutoff time.Time,
+	keep map[string]bool) (left []sweptObject, partials []string, failed string, err error) {
+	seen := map[string]bool{}
+	for _, base := range roots {
+		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
+			Prefix: aws.String(base)})
+		for pages.HasMorePages() {
+			page, perr := pages.NextPage(ctx)
+			if perr != nil {
+				if err == nil {
+					failed, err = base, perr
+				}
+				break
 			}
-			data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
-			named := keep[key] || keep[listedKey(key)]
-			if !under || !data || named || o.LastModified == nil || !o.LastModified.Before(cutoff) {
-				continue
+			for _, o := range page.Contents {
+				key := aws.ToString(o.Key)
+				rel, under := strings.CutPrefix(key, base)
+				if !under || seen[listedKey(key)] {
+					continue
+				}
+				seen[listedKey(key)] = true
+				if rel == manifest.PartialManifestFileNameGZ || rel == manifest.PartialEncryptedManifestFileNameGZ {
+					partials = append(partials, key)
+					continue
+				}
+				data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
+				named := keep[key] || keep[listedKey(key)]
+				if !data || named || o.LastModified == nil || !o.LastModified.Before(cutoff) {
+					continue
+				}
+				left = append(left, sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)})
 			}
-			left = append(left, sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)})
 		}
 	}
-	return left, partials, nil
+	return left, partials, failed, err
 }
 
-// sweepObjects deletes the data objects under base that keep doesn't hold
+// sweepObjects deletes the data objects under roots that keep doesn't hold
 // and S3 dates before cutoff.
-func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base string, cutoff time.Time, keep map[string]bool) {
-	left, _, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
+func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time, keep map[string]bool) {
+	left, _, failed, err := p.unnamedObjects(ctx, client, roots, cutoff, keep)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
-			p.config.S3Bucket, base, err)
+			p.config.S3Bucket, failed, err)
 	}
 	for i := 0; i < len(left); i += 1000 {
 		batch := left[i:min(i+1000, len(left))]
@@ -331,13 +364,14 @@ const unnamedShown = 20
 // role with s3:DeleteObject can delete them. Those others are counted in
 // Result.Undeleted, so the budget ledger errs high. A listing that fails is
 // one warning.
-func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
+func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, cutoff time.Time,
 	keep map[string]bool) {
-	left, partials, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
+	base := roots[0]
+	left, partials, failed, err := p.unnamedObjects(ctx, client, roots, cutoff, keep)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to find what a stopped cycle left there: %v. Any "+
 			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it; "+
-			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket, base, err)
+			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket, failed, err)
 	}
 	// What this resume left out of its manifest, which keep holds, so left
 	// doesn't.
@@ -394,29 +428,40 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 		strings.Join(what, ", and "), stays, them, strings.Join(keys, ", "), more)
 }
 
-// sweepUploads aborts the multipart uploads under base initiated before
-// cutoff that have received no part for the quiet period.
-func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, base string, cutoff time.Time) {
-	pages := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{
-		Bucket: aws.String(p.config.S3Bucket), Prefix: aws.String(base)})
+// sweepUploads aborts the multipart uploads under roots (sweepRoots)
+// initiated before cutoff that have received no part for the quiet period.
+// A listing that fails is said once, for the first root it failed under.
+func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time) {
 	var now time.Time
 	var open []types.MultipartUpload
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Could not list the multipart uploads under s3://%s/%s to abort those a stopped "+
-				"run left open: %v. S3 bills the parts of any such upload until it is aborted, and the budget doesn't "+
-				"count them\n", p.config.S3Bucket, base, err)
-			break
-		}
-		if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && now.IsZero() {
-			now = t
-		}
-		for _, u := range page.Uploads {
-			// A server can ignore the listing's Prefix, as the emulator does
-			// (#1715), so only one under base is taken.
-			if strings.HasPrefix(aws.ToString(u.Key), base) && u.Initiated != nil && u.Initiated.Before(cutoff) {
-				open = append(open, u)
+	seen := map[string]bool{} // by upload ID
+	warned := false
+	for _, base := range roots {
+		pages := s3.NewListMultipartUploadsPaginator(client, &s3.ListMultipartUploadsInput{
+			Bucket: aws.String(p.config.S3Bucket), Prefix: aws.String(base)})
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(ctx)
+			if err != nil {
+				if !warned {
+					fmt.Fprintf(os.Stderr, "⚠️  Could not list the multipart uploads under s3://%s/%s to abort those a "+
+						"stopped run left open: %v. S3 bills the parts of any such upload until it is aborted, and the "+
+						"budget doesn't count them\n", p.config.S3Bucket, base, err)
+					warned = true
+				}
+				break
+			}
+			if t, ok := awsmiddleware.GetServerTime(page.ResultMetadata); ok && now.IsZero() {
+				now = t
+			}
+			for _, u := range page.Uploads {
+				// A server can ignore the listing's Prefix, as the emulator does
+				// (#1715), so only one under base is taken.
+				id := aws.ToString(u.UploadId)
+				if strings.HasPrefix(aws.ToString(u.Key), base) && u.Initiated != nil && u.Initiated.Before(cutoff) &&
+					!seen[id] {
+					seen[id] = true
+					open = append(open, u)
+				}
 			}
 		}
 	}

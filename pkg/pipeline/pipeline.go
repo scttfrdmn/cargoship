@@ -1304,8 +1304,9 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 			p.storedManifest = sent
 			p.manifestMu.Unlock()
 		}
-		p.addUndeleted(result) // #1959
-		result.Swept = p.swept // #2004
+		p.addUndeleted(result)                     // #1959
+		result.Swept = p.swept                     // #2004
+		result.ReplacedDeleted = p.replacedDeleted // #2049
 	}
 
 	return result
@@ -1469,6 +1470,12 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // deletes nothing: the writer's role can't, by design, so each resume warned
 // of each object. The sweep's one line names them, and counts them
 // (reportUnnamed).
+//
+// #2049: what it deletes is counted, by the class each object was in, in
+// Result.ReplacedDeleted, so the budget books the early deletion of one
+// deleted from a class with a minimum storage duration, as `cargoship
+// delete` and the sweep do. Its class is taken before the delete
+// (resumedClass), which may list the upload's objects under --auto-tier.
 func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
 		return
@@ -1482,8 +1489,10 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	}
 	left := p.replacedObjects()
 	objects := make([]types.ObjectIdentifier, 0, len(left))
+	classes := make(map[string]types.StorageClass, len(left))
 	for _, o := range left {
 		objects = append(objects, types.ObjectIdentifier{Key: aws.String(o.key)})
+		classes[o.key] = p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass))
 	}
 	failed := 0
 	warn := func(key, why string) {
@@ -1496,23 +1505,32 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it stays billed "+
 			"until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
 		if ok {
-			p.noteUndeleted(ctx, o)
+			p.noteUndeletedIn(classes[key], o.bytes, 1)
 		}
 	}
 	for i := 0; i < len(objects); i += 1000 {
 		batch := objects[i:min(i+1000, len(objects))]
+		refused := map[string]string{}
 		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: aws.String(p.config.S3Bucket),
 			Delete: &types.Delete{Objects: batch, Quiet: aws.Bool(true)},
 		})
 		if err != nil {
 			for _, o := range batch {
-				warn(aws.ToString(o.Key), err.Error())
+				refused[aws.ToString(o.Key)] = err.Error()
 			}
-			continue
+		} else {
+			for _, e := range out.Errors {
+				refused[aws.ToString(e.Key)] = aws.ToString(e.Code) + ": " + aws.ToString(e.Message)
+			}
 		}
-		for _, e := range out.Errors {
-			warn(aws.ToString(e.Key), aws.ToString(e.Code)+": "+aws.ToString(e.Message))
+		for _, id := range batch {
+			key := aws.ToString(id.Key)
+			if why, ok := refused[key]; ok {
+				warn(key, why)
+				continue
+			}
+			p.noteReplacedDeleted(classes[key], left[key].bytes)
 		}
 	}
 	if deleted := len(objects) - failed; deleted > 0 {
