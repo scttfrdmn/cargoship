@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"log"
 	"log/slog"
 	"regexp"
@@ -35,42 +36,86 @@ func TestReportAndCode_OneLogFormatBeforeAndAfterThePreRun(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		args []string
+		// preRun is set for an error raised before the pre-run, whose
+		// command writes nothing to stdout, so all of it is the logger's.
+		preRun bool
 	}{
-		{"an unknown flag", []string{"info", "--no-such-flag-1651"}},
-		{"an Args error", []string{"estimate"}},
-		{"an unknown --context", []string{"--context", "agent-1651", "context"}},
-		{"a command's own error, after the pre-run", []string{"info", "--bucket", "b", "--upload-id", "a/b"}},
+		{"an unknown flag", []string{"info", "--no-such-flag-1651"}, true},
+		{"an Args error", []string{"estimate"}, true},
+		{"an unknown --context", []string{"--context", "agent-1651", "context"}, true},
+		{"a command's own error, after the pre-run", []string{"info", "--bucket", "b", "--upload-id", "a/b"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var out bytes.Buffer
-			// As a process starts: slog's default handler, writing through
-			// the log package, here to out.
-			flags, w := log.Flags(), log.Writer()
-			slog.SetDefault(processSlog)
-			log.SetOutput(&out)
-			log.SetFlags(log.LstdFlags)
-			t.Cleanup(func() {
-				slog.SetDefault(processSlog)
-				log.SetOutput(w)
-				log.SetFlags(flags)
-			})
+			var out, errOut bytes.Buffer
+			startAsAProcessDoes(t, &errOut)
 
-			root := cmd.NewRootCmd(&out)
+			root := cmd.NewRootCmd(&errOut)
 			root.SetArgs(tc.args)
 			root.SetOut(&out)
-			root.SetErr(&out)
+			root.SetErr(&errOut)
 			err := root.ExecuteContext(context.Background())
 			require.Error(t, err)
 			require.NotEqual(t, cmd.ExitOK, reportAndCode(err))
 
-			var line string
-			for _, l := range strings.Split(out.String(), "\n") {
-				if strings.Contains(l, "error executing command, quitting") {
-					line = l
-				}
-			}
-			require.NotEmpty(t, line, "the error was never logged to the root's err writer:\n%s", out.String())
+			line := lastLineWith(errOut.String(), "error executing command, quitting")
+			require.NotEmpty(t, line, "the error was never logged to the root's err writer:\n%s\nstdout:\n%s",
+				errOut.String(), out.String())
 			assert.Regexp(t, charmErrorLine, line, "logged as every other error is")
+			if tc.preRun {
+				// #894: the error line goes to stderr, never into a
+				// command's results or its --json output.
+				assert.Empty(t, out.String(), "the root's out writer, stdout")
+			}
 		})
 	}
+}
+
+// charmDebugCallerLine is a debug line as the charm logger writes it with
+// --verbose (the level) and --trace (the caller): `8:33PM DEBU
+// <cmd/context.go:42> cargoship 🚢 : …`.
+var charmDebugCallerLine = regexp.MustCompile(`(?m)^\d{1,2}:\d{2}(AM|PM) DEBU <[^>]+:\d+> cargoship 🚢 : `)
+
+// TestRootPreRun_InstallsTheLoggerForVerboseAndTrace pins the logger the
+// root's pre-run installs again, after its flags are parsed (#1651 review):
+// the one NewRootCmd installs is built before --verbose and --trace are
+// read, so without the pre-run's a run with them logs no debug line and no
+// caller.
+func TestRootPreRun_InstallsTheLoggerForVerboseAndTrace(t *testing.T) {
+	var out, errOut bytes.Buffer
+	startAsAProcessDoes(t, &errOut)
+
+	root := cmd.NewRootCmd(&errOut)
+	root.SetArgs([]string{"--verbose", "--trace", "context"})
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	require.NoError(t, root.ExecuteContext(context.Background()))
+
+	assert.Regexp(t, charmDebugCallerLine, errOut.String(), "a debug line, with its caller, on stderr")
+}
+
+// startAsAProcessDoes puts slog and the log package as they are as a process
+// starts, slog's default handler writing through the log package, here to
+// w, and restores them when t ends.
+func startAsAProcessDoes(t *testing.T, w io.Writer) {
+	t.Helper()
+	flags, prev := log.Flags(), log.Writer()
+	slog.SetDefault(processSlog)
+	log.SetOutput(w)
+	log.SetFlags(log.LstdFlags)
+	t.Cleanup(func() {
+		slog.SetDefault(processSlog)
+		log.SetOutput(prev)
+		log.SetFlags(flags)
+	})
+}
+
+// lastLineWith returns the last line of s that contains sub, or "".
+func lastLineWith(s, sub string) string {
+	var line string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			line = l
+		}
+	}
+	return line
 }

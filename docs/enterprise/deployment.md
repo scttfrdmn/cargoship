@@ -132,9 +132,10 @@ each command's results and its `--json` output.
   ([#1651](https://github.com/scttfrdmn/cargoship/issues/1651)). Before, it was logged
   as `2026/12/04 20:33:00 ERROR …`.
 - **The agents**, [`ghostship run`](/enterprise/ghost-ship) and `fleet monitor`, log in
-  logfmt: one record per line, as `key=value` pairs, which log shippers such as Loki,
-  CloudWatch Logs Insights and Datadog parse with no setup. It is their machine
-  format:
+  logfmt: one record per line, as `key=value` pairs. It is their machine format. Read
+  it with a logfmt parser, such as Loki's `| logfmt`. CloudWatch Logs Insights
+  discovers fields only in JSON logs and AWS services' logs, so extract them with its
+  `parse` command. A record looks like this:
 
 ```text
 time=2026-12-07T16:47:09.123-08:00 level=WARN msg="config refresh refused; keeping last-good" component=ghostship writer_id=lab-nas-1 err="…"
@@ -149,12 +150,22 @@ time=2026-12-07T16:47:09.123-08:00 level=WARN msg="config refresh refused; keepi
 | `writer_id` | In `ghostship run`, on every record: the writer's ID, or `(single-writer)` for an agent run without one. In `fleet monitor`, on a record about one writer: that writer. |
 
 Other keys follow, named for what they hold, such as `err`, `version` and `source`. A
-value with a space, a quote or an `=` in it is quoted.
+value is quoted when it's empty, or when it has a space, a quote, an `=`, a control
+character below U+0020 such as a newline or a tab, or a non-ASCII character that isn't
+printable in it.
 
 Within 0.x this format is stable only as far as this section says. The fields in the
 table keep their names and meanings. A release may add keys, and may reword a `msg`, so
-match on the fields, not on the wording. Lines an agent writes outside its logger, such
-as the error line it exits with, are in the interactive format and aren't part of it.
+match on the fields, not on the wording.
+
+Not every line an agent writes is logfmt, and these lines aren't part of the format:
+
+- `ghostship run`'s startup lines, written before its logger exists, are plain text:
+  `warning: …`, including the warning that it runs without the writer lock, and
+  `config error: <field>: <message>`.
+- The error line an agent exits with is in the interactive format.
+- Lines logged by the library code a cycle runs, such as the S3 uploader's, are in the
+  interactive format.
 
 ## Scheduled runs
 
