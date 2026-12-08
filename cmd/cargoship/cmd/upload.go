@@ -3503,22 +3503,12 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
 // records (#1472).
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
-	mgr, err := loadCostManager(ctx)
-	if err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking skipped: %v\n", err)
-		return
-	}
-	if err := mgr.RecordCompletedUploadByClass(
-		ctx,
-		result.UploadID,
-		locatedUsage(uploadClassUsage(storageClass, result, bytes), location),
-		region,
-		result.UploadID,
-		projectID,
-		tags,
-	); err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "⚠️  cost tracking failed: %v\n", err)
-	}
+	// #2043 review M1: a resume's, with the early deletion of what its sweep
+	// deleted (recordResumeCost). The callers record only with a project or
+	// into an existing budget store, as recordCompletedCost does.
+	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
+		region: region, uploadID: result.UploadID, bytes: bytes, objects: result.StoredObjects(),
+		usage: uploadClassUsage(storageClass, result, bytes), tags: tags, location: location}, result)
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:

@@ -39,6 +39,26 @@ type SweepTotal struct {
 	// UploadBytes is the bytes of the parts the aborted multipart uploads
 	// held, which S3 billed until they were aborted.
 	UploadBytes int64
+	// ByClass is the data objects deleted, by the class S3 listed each in
+	// (STANDARD for none). S3 bills one deleted from a class with a minimum
+	// storage duration for the rest of it, so the budget books that early
+	// deletion, as `cargoship delete` does (#2043 review M1).
+	ByClass map[types.StorageClass]ClassTotal
+}
+
+// noteDeleted adds a data object of bytes in class, which the sweep deleted,
+// to ByClass.
+func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
+	if class == "" {
+		class = types.StorageClassStandard
+	}
+	if s.ByClass == nil {
+		s.ByClass = make(map[types.StorageClass]ClassTotal, 1)
+	}
+	t := s.ByClass[class]
+	t.Bytes += bytes
+	t.Objects++
+	s.ByClass[class] = t
 }
 
 // sweepAPI is the S3 calls the sweep makes; *s3.Client satisfies it.
@@ -83,8 +103,21 @@ type sweepAPI interface {
 // multi-prefix or the direct uploader. The single-prefix uploader's chunks
 // are never recorded by the manifest builder (noteStored), so the sweep would
 // take each one for a stopped run's.
+//
+// #2043 review N1: a run interrupted once its manifest is stored, as a Ctrl-C
+// after the response to its write was lost, doesn't sweep. Every request would
+// fail at once, and its warnings say that what a stopped run left couldn't be
+// listed, which is alarming after a resume that stored its manifest. It says
+// once what it didn't look for instead.
 func (p *Pipeline) sweepResumed(ctx context.Context, m *manifest.Manifest) {
-	if client, ok := p.sweepClient(m); ok {
+	client, ok := p.sweepClient(m)
+	switch {
+	case !ok:
+	case ctx.Err() != nil:
+		fmt.Fprintf(os.Stderr, "⚠️  Interrupted before it looked under upload %s for objects a stopped run left there that "+
+			"no manifest names. The upload is complete; any such object stays billed until `cargoship delete` removes "+
+			"the upload\n", p.config.UploadID)
+	default:
 		p.sweepWith(ctx, client, m)
 	}
 }
@@ -138,15 +171,23 @@ func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.M
 // reportUnnamed names instead. A chunk's key is relative
 // to the prefix, as the uploaders take it (objectKeyFor); a direct file's is
 // full.
+//
+// #2043 review L2: each key is kept as it lists under base, the prefix
+// normalized (manifest.NormalizePrefix), as base is. A resume state saved
+// before #1012 can carry a prefix such as "p/", so its chunks are stored at
+// p//uploads/<id>/…. S3 lists those under another root than base, but a store
+// that maps keys onto a filesystem, as MinIO in FS mode does, lists them under
+// base, as p/uploads/<id>/…, and the sweep took them for a stopped run's.
 func (p *Pipeline) sweepKeeps(m *manifest.Manifest, base string) map[string]bool {
 	keep := make(map[string]bool, len(m.Chunks)+len(m.Files))
+	prefix := manifest.NormalizePrefix(p.config.S3Prefix)
 	add := func(key string) {
-		switch {
+		switch key = listedKey(key); {
 		case key == "":
 		case strings.HasPrefix(key, base):
 			keep[key] = true
 		default:
-			keep[objectKeyFor(p.config.S3Prefix, key)] = true
+			keep[listedKey(objectKeyFor(prefix, key))] = true
 		}
 	}
 	for _, c := range m.Chunks {
@@ -170,6 +211,16 @@ func (p *Pipeline) sweepKeeps(m *manifest.Manifest, base string) map[string]bool
 		add(k)
 	}
 	return keep
+}
+
+// listedKey is key as a store that maps keys onto a filesystem lists it: with
+// no leading slash and no empty segment (#2043 review L2).
+func listedKey(key string) string {
+	key = strings.TrimLeft(key, "/")
+	for strings.Contains(key, "//") {
+		key = strings.ReplaceAll(key, "//", "/")
+	}
+	return key
 }
 
 // sweptObject is a data object the sweep deletes: its key, bytes and class.
@@ -240,6 +291,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base strin
 			if !ok {
 				p.swept.Objects++
 				p.swept.Bytes += o.bytes
+				p.swept.noteDeleted(o.class, o.bytes)
 				continue
 			}
 			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, which a stopped run stored and no manifest names: "+

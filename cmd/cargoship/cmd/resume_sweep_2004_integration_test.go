@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -136,6 +137,13 @@ type leftovers struct {
 // emulator.
 func (e *uploadEmulator) plantLeftovers(t *testing.T, prefix, id string) leftovers {
 	t.Helper()
+	return e.plantLeftoversIn(t, prefix, id, "")
+}
+
+// plantLeftoversIn is plantLeftovers storing them in class ("" for S3's
+// default).
+func (e *uploadEmulator) plantLeftoversIn(t *testing.T, prefix, id string, class types.StorageClass) leftovers {
+	t.Helper()
 	ctx := context.Background()
 	base := manifest.UploadKey(prefix, id, "")
 	l := leftovers{objects: map[string]int64{base + "shard-1/chunk-999.tar.zst": 3000,
@@ -143,13 +151,13 @@ func (e *uploadEmulator) plantLeftovers(t *testing.T, prefix, id string) leftove
 	for key, size := range l.objects {
 		body := bytes.Repeat([]byte("cargoship-test 2004 leftover\n"), int(size)/29+1)[:size]
 		_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
-			Body: bytes.NewReader(body)})
+			Body: bytes.NewReader(body), StorageClass: class})
 		require.NoError(t, err)
 	}
 	part := []byte("cargoship-test 2004 part")
 	l.partBytes = int64(len(part))
 	open, err := e.s3.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(l.mpu)})
+		Key: aws.String(l.mpu), StorageClass: class})
 	require.NoError(t, err)
 	_, err = e.s3.UploadPart(ctx, &s3.UploadPartInput{Bucket: aws.String(e.bucket), Key: aws.String(l.mpu),
 		UploadId: open.UploadId, PartNumber: aws.Int32(1), Body: bytes.NewReader(part)})
@@ -180,16 +188,16 @@ func (e *uploadEmulator) present(t *testing.T, prefix string, l leftovers) (obje
 	return objects, open
 }
 
-// resumeOut runs `cargoship resume ID` and returns everything it printed,
-// os.Stdout and os.Stderr too.
+// resumeOut runs `cargoship resume ID` and returns everything it printed:
+// to the command's output, and to os.Stdout and os.Stderr.
 func resumeOut(t *testing.T, id string) (string, error) {
 	t.Helper()
-	var out string
+	var cmdOut, stdout string
 	var err error
 	stderr := captureStderr(t, func() {
-		out = captureStdout(t, func() { out, err = runResumeCmd(t, id) })
+		stdout = captureStdout(t, func() { cmdOut, err = runResumeCmd(t, id) })
 	})
-	return out + stderr, err
+	return cmdOut + stdout + stderr, err
 }
 
 // TestResumes_SweepWhatAStoppedRunLeft pins #2004. A run killed while it
@@ -308,6 +316,135 @@ func TestResume_ASweepS3RefusesIsSaidAndCounted(t *testing.T) {
 	}
 	assert.Equal(t, files+3000+2000+l.partBytes, raw, "the files, the objects left, and the open upload's parts")
 	assert.Equal(t, int64(len(m.Chunks)+2), recorded, "the chunks and the objects left")
+}
+
+// TestResume_TheSweepBooksTheEarlyDeletionOfWhatItRemoves pins #2043 review
+// M1. S3 bills an object deleted from a class with a minimum storage
+// duration, as GLACIER_IR's 90 days, for the rest of it, and `cargoship
+// delete` books that charge. The resume's sweep deleted such objects, which a
+// stopped run stored, and booked nothing, so the budget recorded less than S3
+// bills. Its record now counts them, and a deletion closes them as delete's
+// does, booking the rest of the minimum.
+func TestResume_TheSweepBooksTheEarlyDeletionOfWhatItRemoves(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("resume-sweep-early-2004-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.ProjectID, cfg.S3StorageClass = "sweepproj", "GLACIER_IR"
+	})
+	runBudgetCmd(t, "set", "sweepproj", "--volume", "1")
+	l := e.plantLeftoversIn(t, prefix, id, types.StorageClassGlacierIr)
+	sweepEndpoint(t, "2026-01-01T00:00:00.000Z", false, false)
+
+	out, err := resumeOut(t, id)
+	require.NoError(t, err, out)
+	left, open := e.present(t, prefix, l)
+	assert.Empty(t, left, "the objects a stopped run left are deleted")
+	assert.False(t, open, "its open multipart upload is aborted")
+	assert.Contains(t, out, "Budget store: closed 1 accrual entry of the objects the resume removed, booking $")
+
+	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	cargoconfig.ClearGlobalCache()
+	entries := ledgerEntriesOf(t, id)
+	require.Len(t, entries, 1, "the upload's one class")
+	en := entries[0]
+	assert.Equal(t, cargoconfig.StorageClass("GLACIER_IR"), en.Class)
+	require.Len(t, en.Closes, 1, "the sweep's deletion is closed")
+	c := en.Closes[0]
+	assert.False(t, c.Whole)
+	assert.Equal(t, cost.CloseDelete, c.Reason)
+	assert.Equal(t, int64(3000+2000), c.StoredBytes, "the bytes the sweep deleted")
+	assert.Equal(t, int64(2), c.Objects, "the objects it deleted")
+	objects, held := e.heldUnder(t, prefix, id)
+	assert.Equal(t, held, c.RemainingBytes, "what is left open is what S3 holds")
+	assert.Equal(t, objects, c.RemainingObjects)
+	booked := en.Cost(en.Start, en.Start.AddDate(1, 0, 0))
+	assert.Positive(t, booked.EarlyDeletion.ListCost, "GLACIER_IR deleted at once books the rest of its 90 days")
+}
+
+// collapsingDoer sends each request with its key's empty segments removed
+// (collapseKey), as a store that maps keys onto a filesystem, MinIO in FS
+// mode for one, stores p//uploads/… as p/uploads/…. The emulator keeps the
+// two apart, as S3 does.
+type collapsingDoer struct{ next s3.HTTPClient }
+
+func (d collapsingDoer) Do(r *http.Request) (*http.Response, error) {
+	collapseKey(r.URL)
+	return d.next.Do(r)
+}
+
+// collapseKey removes the empty segments of u's path, so a key such as
+// p//uploads/… is p/uploads/….
+func collapseKey(u *url.URL) {
+	collapse := func(s string) string {
+		for strings.Contains(s, "//") {
+			s = strings.ReplaceAll(s, "//", "/")
+		}
+		return s
+	}
+	u.Path = collapse(u.Path)
+	if u.RawPath != "" {
+		u.RawPath = collapse(u.RawPath)
+	}
+}
+
+// collapsingEndpoint points the CLI at a proxy in front of its endpoint
+// (AWS_ENDPOINT_URL) that sends each request as collapsingDoer does.
+func collapsingEndpoint(t *testing.T) {
+	t.Helper()
+	target, err := url.Parse(os.Getenv("AWS_ENDPOINT_URL"))
+	require.NoError(t, err)
+	require.NotEmpty(t, target.Host, "an endpoint to put the proxy in front of")
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		collapseKey(r.URL)
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+	cargoconfig.ClearGlobalCache()
+}
+
+// TestResume_AStateWithATrailingSlashKeepsItsChunks pins #2043 review L2. A
+// resume state saved before #1012 can carry a prefix typed "p/", whose chunks
+// the run stores at p//uploads/<id>/…. A store that maps keys onto a
+// filesystem stores and lists them as p/uploads/<id>/…, under the root the
+// sweep lists, and the sweep, which kept p//uploads/<id>/…, deleted the
+// manifest's own chunks, so the version restored nothing. It keeps each as it
+// lists now.
+func TestResume_AStateWithATrailingSlashKeepsItsChunks(t *testing.T) {
+	e := newUploadEmulator(t)
+	src := interruptedSource(t)
+	prefix := fmt.Sprintf("resume-sweep-slash-2004-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.S3Prefix = prefix + "/"
+		c := cfg.S3Client.(*s3.Client)
+		cfg.S3Client = s3.New(c.Options(), func(o *s3.Options) { o.HTTPClient = collapsingDoer{next: o.HTTPClient} })
+	})
+	state, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.Equal(t, prefix+"/", state.Prefix, "the state carries the prefix as typed, as one before #1012 does")
+	sweepEndpoint(t, "2026-01-01T00:00:00.000Z", false, false)
+	collapsingEndpoint(t)
+
+	out, err := resumeOut(t, id)
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "🧹 Removed", "nothing a stopped run left: each chunk is the manifest's")
+
+	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
+	cargoconfig.ClearGlobalCache()
+	ctx := context.Background()
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	for _, c := range m.Chunks {
+		_, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(prefix + "/" + c.S3Key)})
+		assert.NoError(t, err, "chunk %s is stored", c.S3Key)
+	}
+	assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id), "the version restores the source")
 }
 
 // TestResume_TheSweepLeavesWhatIsNewerThanTheRun pins #2004's bound: an

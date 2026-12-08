@@ -938,7 +938,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 		if resumeMode {
 			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 		}
-		recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
+		// #2043 review M1: with the early deletion of what a resume's sweep
+		// deleted (recordResumeCost).
+		recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
 			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
 			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
@@ -947,7 +949,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// records them: the state's, which a resume applies; none for a new
 			// upload, which create upload takes none for.
 			tags: pipelineConfig.Tags,
-		})
+		}, result)
 
 		// Print newline after progress display (if TUI mode was active)
 		if !quiet && progressFormat == "tui" && term.IsTerminal(int(os.Stdout.Fd())) {

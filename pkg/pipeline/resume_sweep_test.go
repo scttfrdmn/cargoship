@@ -107,6 +107,13 @@ func object(key string, size int64, at time.Time) types.Object {
 	return types.Object{Key: aws.String(key), Size: aws.Int64(size), LastModified: aws.Time(at)}
 }
 
+// glacierIR is object, listed in GLACIER_IR.
+func glacierIR(key string, size int64, at time.Time) types.Object {
+	o := object(key, size, at)
+	o.StorageClass = types.ObjectStorageClassGlacierIr
+	return o
+}
+
 // TestSweepObjects pins which objects a resume's sweep deletes (#2004): a
 // data object under the upload's own uploads/<id>/ that no manifest names,
 // that this run didn't send and deleteReplaced didn't handle, dated before
@@ -135,6 +142,7 @@ func TestSweepObjects(t *testing.T) {
 		object("p/uploads/other/shard-0/chunk-1.tar.zst", 19, before),                  // another upload's
 		object("p/uploads/u/shard-1/chunk-999.tar.zst", 100, before),                   // a stopped run's
 		object("p/uploads/u/files/left", 200, before),                                  // a stopped run's
+		glacierIR("p/uploads/u/shard-2/chunk-997.tar.zst", 400, before),                // a stopped run's
 	}}
 	p := sweepPipeline(started)
 	p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
@@ -143,8 +151,11 @@ func TestSweepObjects(t *testing.T) {
 
 	p.sweepWith(context.Background(), f, m)
 	sort.Strings(f.deleted)
-	assert.Equal(t, []string{"p/uploads/u/files/left", "p/uploads/u/shard-1/chunk-999.tar.zst"}, f.deleted)
-	assert.Equal(t, SweepTotal{Objects: 2, Bytes: 300}, p.swept)
+	assert.Equal(t, []string{"p/uploads/u/files/left", "p/uploads/u/shard-1/chunk-999.tar.zst",
+		"p/uploads/u/shard-2/chunk-997.tar.zst"}, f.deleted)
+	// #2043 review M1: by class, for the budget to book their early deletion.
+	assert.Equal(t, SweepTotal{Objects: 3, Bytes: 700, ByClass: map[types.StorageClass]ClassTotal{
+		types.StorageClassStandard: {Objects: 2, Bytes: 300}, types.StorageClassGlacierIr: {Objects: 1, Bytes: 400}}}, p.swept)
 	assert.Empty(t, p.undeleted, "nothing was left")
 }
 
@@ -168,7 +179,8 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 			"run stored and no manifest names: AccessDenied: refused. It stays billed until you delete it; the budget "+
 			"counts it")
 		assert.NotContains(t, stderr, "chunk-999")
-		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10}, p.swept)
+		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10, ByClass: map[types.StorageClass]ClassTotal{
+			types.StorageClassStandard: {Objects: 1, Bytes: 10}}}, p.swept, "only what it deleted")
 		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted)
 	})
 	t.Run("the whole request", func(t *testing.T) {
@@ -498,6 +510,64 @@ func TestSweepResumed_OnlyAResumeWhoseManifestNamesWhatItStored(t *testing.T) {
 			assert.Equal(t, tc.want, requests > 0, "%d requests", requests)
 		})
 	}
+}
+
+// TestSweepResumed_NotOnceInterrupted pins #2043 review N1: a resume
+// interrupted once its manifest is stored, as a Ctrl-C after the response to
+// its write was lost, swept on the canceled context. Every listing failed,
+// and it warned that what a stopped run left couldn't be listed. It sends
+// nothing now, and says once what it didn't look for.
+func TestSweepResumed_NotOnceInterrupted(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = io.WriteString(w, `<ListBucketResult/>`)
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")})
+	for _, cycle := range []string{"", resume.CycleGhostship} {
+		t.Run("cycle "+cycle, func(t *testing.T) {
+			p := sweepPipeline(time.Now())
+			p.config.S3Client, p.config.SyncCycle = client, cycle
+			p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			stderr := captureStderr(t, func() { p.sweepResumed(ctx, &manifest.Manifest{}) })
+			assert.NotContains(t, stderr, "Could not list")
+			assert.Contains(t, stderr, "Interrupted before it looked under upload u for objects a stopped run left "+
+				"there that no manifest names. The upload is complete")
+			mu.Lock()
+			defer mu.Unlock()
+			assert.Zero(t, requests)
+		})
+	}
+}
+
+// TestSweepObjects_AStateWithAnUnnormalizedPrefix pins #2043 review L2. A
+// resume state saved before #1012 can carry a prefix such as "p/", so the
+// uploaders store its chunks at p//uploads/<id>/…. A store that maps keys
+// onto a filesystem lists those under the sweep's p/uploads/<id>/, and the
+// sweep, which kept p//uploads/<id>/…, deleted the manifest's own chunks.
+func TestSweepObjects_AStateWithAnUnnormalizedPrefix(t *testing.T) {
+	started := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
+	f := &fakeSweep{objects: []types.Object{
+		object("p/uploads/u/shard-0/chunk-0.tar.zst", 10, before),   // the manifest's, at p//uploads/u/
+		object("p/uploads/u/shard-1/chunk-1.tar.zst", 11, before),   // this run's
+		object("p/uploads/u/shard-1/chunk-999.tar.zst", 12, before), // a stopped run's
+	}}
+	p := sweepPipeline(started)
+	p.config.S3Prefix = "p/"
+	p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+	p.multiPrefixUploader.noteSent("uploads/u/shard-1/chunk-1.tar.zst")
+	p.sweepWith(context.Background(), f, m)
+	assert.Equal(t, []string{"p/uploads/u/shard-1/chunk-999.tar.zst"}, f.deleted)
 }
 
 func TestSweptBytes(t *testing.T) {

@@ -45,8 +45,8 @@ func captureStdout2004(t *testing.T, fn func()) string {
 // failed upload's cleanup deletes every key it tracked. It said "Cleanup
 // complete: N objects deleted" counting keys S3 never held: a PUT that never
 // landed (#1628), or a partial manifest never saved. It now counts only those
-// the upload's listing holds. A refused delete of a key it doesn't hold
-// leaves nothing, so it isn't a failure.
+// the upload's listing holds. A refused delete is reported either way: a
+// key the listing didn't show may still be stored (#2043 review L1).
 func TestCleanupPartialUpload_CountsWhatS3Held(t *testing.T) {
 	held := []string{"p/uploads/u/shard-0/chunk-1.tar.zst", "p/uploads/u/shard-1/chunk-2.tar.zst"}
 	var mu sync.Mutex
@@ -99,20 +99,34 @@ func TestCleanupPartialUpload_CountsWhatS3Held(t *testing.T) {
 	mu.Lock()
 	assert.Contains(t, deleteAsked, "p/uploads/u/shard-2/chunk-3.tar.zst", "every tracked key is still deleted")
 	assert.Contains(t, deleteAsked, manifest.UploadKey("p", "u", manifest.PartialManifestFileNameGZ))
-	refuse["p/uploads/u/shard-2/chunk-3.tar.zst"] = true // not held: nothing is left
-	mu.Unlock()
-	out = captureStdout2004(t, func() { err = newPipe().cleanupPartialUpload(context.Background()) })
-	require.NoError(t, err)
-	assert.Contains(t, out, "Cleanup complete: 2 objects deleted")
-
-	mu.Lock()
-	refuse["p/uploads/u/shard-1/chunk-2.tar.zst"] = true // held: it is left
+	// #2043 review L1: a refused key the listing didn't show is still
+	// reported. A PUT the run gave up on can land after the listing (#1628),
+	// and S3 refuses a key whether it holds it or not.
+	refuse["p/uploads/u/shard-2/chunk-3.tar.zst"] = true
 	mu.Unlock()
 	out = captureStdout2004(t, func() { err = newPipe().cleanupPartialUpload(context.Background()) })
 	var ci *CleanupIncompleteError
 	require.ErrorAs(t, err, &ci)
 	assert.Equal(t, 2, ci.Total, "the objects S3 held")
+	assert.Equal(t, 2, ci.Deleted)
+	assert.Equal(t, 1, ci.Unlisted)
+	require.Len(t, ci.Failed, 1)
+	assert.Equal(t, "p/uploads/u/shard-2/chunk-3.tar.zst", ci.Failed[0].Key)
+	assert.Contains(t, out, "Could not delete s3://b/p/uploads/u/shard-2/chunk-3.tar.zst: AccessDenied: refused")
+	assert.Contains(t, out, "Cleanup incomplete: deleted 2 of 2 objects; S3 refused to delete 1 more that its listing "+
+		"didn't show, which a PUT that landed since may have stored")
+	assert.ErrorContains(t, err, "cleanup incomplete: deleted 2 of 2 objects; 0 left, and 1 more S3 refused to delete "+
+		"that its listing didn't show: s3://b/p/uploads/u/shard-2/chunk-3.tar.zst (AccessDenied)")
+
+	mu.Lock()
+	delete(refuse, "p/uploads/u/shard-2/chunk-3.tar.zst")
+	refuse["p/uploads/u/shard-1/chunk-2.tar.zst"] = true // held: it is left
+	mu.Unlock()
+	out = captureStdout2004(t, func() { err = newPipe().cleanupPartialUpload(context.Background()) })
+	require.ErrorAs(t, err, &ci)
+	assert.Equal(t, 2, ci.Total, "the objects S3 held")
 	assert.Equal(t, 1, ci.Deleted)
+	assert.Zero(t, ci.Unlisted)
 	require.Len(t, ci.Failed, 1)
 	assert.Equal(t, "p/uploads/u/shard-1/chunk-2.tar.zst", ci.Failed[0].Key)
 	assert.Contains(t, out, "deleted 1 of 2 objects; 1 are left in S3")

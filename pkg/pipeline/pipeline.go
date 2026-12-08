@@ -2674,7 +2674,10 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 
 	// #2004: only a key S3 holds counts. One the run sent a PUT for that never
 	// landed (#1628), or a partial manifest it never saved, deletes as a
-	// no-op, and was counted deleted.
+	// no-op, and was counted deleted. #2043 review L1: held counts Total and
+	// Deleted only. Every key S3 refuses to delete is still reported, held or
+	// not: a PUT the run gave up on can land after the one listing (#1628), and
+	// S3 refuses a key per key whether it holds it or not.
 	held := p.heldKeys(ctx, s3Client)
 	heldIn := func(batch []string) (n int) {
 		for _, k := range batch {
@@ -2711,17 +2714,16 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		})
 		if err != nil {
 			// Best effort: the other batches are still tried.
-			if n := heldIn(batch); n > 0 {
-				fmt.Printf("⚠️  Could not delete %d objects: %v\n", n, err)
-			}
+			fmt.Printf("⚠️  Could not delete %d objects: %v\n", len(batch), err)
 			code := "RequestFailed"
 			var apiErr smithy.APIError
 			if errors.As(err, &apiErr) {
 				code = apiErr.ErrorCode()
 			}
 			for _, k := range batch {
-				if held(k) {
-					incomplete.Failed = append(incomplete.Failed, CleanupFailure{Key: k, Code: code, Message: err.Error()})
+				incomplete.Failed = append(incomplete.Failed, CleanupFailure{Key: k, Code: code, Message: err.Error()})
+				if !held(k) {
+					incomplete.Unlisted++
 				}
 			}
 			continue
@@ -2729,16 +2731,16 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		// #1359: DeleteObjects answers 200 even when it deleted none of the keys,
 		// and lists each one it couldn't delete under Errors. They used to be
 		// counted as deleted, so cleanup reported every key and "complete".
-		// #2004: a key S3 doesn't hold leaves nothing, refused or not.
 		refused := 0
 		for _, e := range out.Errors {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
-			if !held(f.Key) {
-				continue
-			}
 			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)
-			refused++
+			if held(f.Key) {
+				refused++
+			} else {
+				incomplete.Unlisted++
+			}
 		}
 		incomplete.Deleted += heldIn(batch) - refused
 	}
@@ -2747,8 +2749,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		fmt.Printf("✅ Cleanup complete: %d objects deleted\n", incomplete.Deleted)
 		return nil
 	}
-	fmt.Printf("⚠️  Cleanup incomplete: deleted %d of %d objects; %d are left in S3, billed, with no manifest to find them by\n",
-		incomplete.Deleted, incomplete.Total, incomplete.Total-incomplete.Deleted)
+	fmt.Printf("⚠️  Cleanup incomplete: %s\n", incomplete.summary())
 	return incomplete
 }
 
@@ -2789,6 +2790,23 @@ type CleanupIncompleteError struct {
 	Deleted int // the objects cleanup deleted
 	Total   int // the objects it tried to delete
 	Failed  []CleanupFailure
+	// Unlisted is how many of Failed the upload's listing didn't show, so
+	// Total doesn't count them: S3 refused to delete them, and may hold them,
+	// as a PUT that landed after the listing stores one (#2043 review L1).
+	Unlisted int
+}
+
+// summary says what e's cleanup deleted, and what it left.
+func (e *CleanupIncompleteError) summary() string {
+	s := fmt.Sprintf("deleted %d of %d objects", e.Deleted, e.Total)
+	if left := e.Total - e.Deleted; left > 0 {
+		s += fmt.Sprintf("; %d are left in S3, billed, with no manifest to find them by", left)
+	}
+	if e.Unlisted > 0 {
+		s += fmt.Sprintf("; S3 refused to delete %d more that its listing didn't show, which a PUT that landed "+
+			"since may have stored", e.Unlisted)
+	}
+	return s
 }
 
 // cleanupErrorShown is how many objects CleanupIncompleteError's message names.
@@ -2798,7 +2816,11 @@ const cleanupErrorShown = 10
 // error code for each.
 func (e *CleanupIncompleteError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "cleanup incomplete: deleted %d of %d objects; %d left:", e.Deleted, e.Total, e.Total-e.Deleted)
+	fmt.Fprintf(&b, "cleanup incomplete: deleted %d of %d objects; %d left", e.Deleted, e.Total, e.Total-e.Deleted)
+	if e.Unlisted > 0 {
+		fmt.Fprintf(&b, ", and %d more S3 refused to delete that its listing didn't show", e.Unlisted)
+	}
+	b.WriteString(":")
 	for i, f := range e.Failed {
 		if i == cleanupErrorShown {
 			fmt.Fprintf(&b, " and %d more", len(e.Failed)-i)
