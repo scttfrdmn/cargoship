@@ -117,7 +117,8 @@ var notResumed = map[string]string{
 	"MagikaConfig":   "read from the config file on every run",
 	"EnableManifest": "resume sets it", "EnablePartialManifest": "resume sets it",
 	"PartialManifestSaveInterval": "runtime", "ResumeMode": "resume sets it", "ResumeUploadID": "resume sets it",
-	"SkipExisting": "resume option", "EnableLocalState": "runtime", "LocalStateSaveInterval": "runtime",
+	"ResumeReplanned": "resume sets it, when it works the change set out again (#1959 review round 2)",
+	"SkipExisting":    "resume option", "EnableLocalState": "runtime", "LocalStateSaveInterval": "runtime",
 	"DisableFileHashing": "runtime", "CleanupOnFailure": "a resume keeps what it uploaded",
 	"EnableDirectUpload": "routing: a resumed chunked upload stays chunked", "ForceDirectUpload": "routing",
 	"EnableAutoDirectUpload": "routing", "DirectUploadThresholdMB": "routing", "DirectUploadMaxFiles": "routing",
@@ -142,6 +143,7 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		SyncType: "incremental", PreviousUploadID: "20251231-prev", DeletedPaths: []string{"/data/gone"},
 		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
 		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
+		AllowEmptySource: true, MaxDeletePercent: 70, // #1959 review round 2
 		TierSelector: &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
 			HotDays: 5, ColdDays: 50, ArchiveDays: 500, MaxTier: types.StorageClassGlacier, FallbackToMtime: true},
 	}

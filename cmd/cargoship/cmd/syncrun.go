@@ -3200,5 +3200,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		enc:              p.enc, // #990
 		ghostship:        true,  // #1625 review round 3
 		trackDeletes:     p.trackDeletes,
+		allowEmptySource: p.allowEmptySource, // #1959 review round 2
+		maxDeletePercent: p.maxDeletePercent, // #1959 review round 2
 	}
 }

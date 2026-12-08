@@ -113,16 +113,28 @@ Since v0.52.0 that holds on every resume
   (`upload --incremental`, or a sync) compare the source with that version
   when they start, as `upload --resume --incremental` does, instead of taking
   the files the interrupted run planned to store. A file added, changed or
-  renamed since the interruption is stored; with `--track-deletes`, a file
-  deleted since is recorded deleted. A file the interrupted run planned that
-  is still in the source stays in, so a change only `sync --checksum` found
-  isn't lost. When the plan differs, the resume says so on stderr:
-  `📝 <source> changed since upload <id> was interrupted: …`. If the version
-  it builds on can't be read, the resume exits `1`, names that version, and
-  stores nothing. Before v0.52.0 a file renamed since the interruption was
-  left out under its old name and not stored under its new one, so the
-  version held its content under neither name. A full upload's resume
-  scans the whole tree, as it did.
+  renamed since the interruption is stored. A file the interrupted run
+  planned that is still in the source stays in, so a change only
+  `sync --checksum` found isn't lost. When the plan differs, the resume says
+  so on stderr: `📝 <source> changed since upload <id> was interrupted: …`.
+  If the version it builds on can't be read, the resume exits `1`, names that
+  version, and stores nothing. Before v0.52.0 a file renamed since the
+  interruption was left out under its old name and not stored under its new
+  one, so the version held its content under neither name. A full upload's
+  resume scans the whole tree, as it did.
+- **So are the deletions of a sync that tracks them.** With `--track-deletes`,
+  the version records the files deleted from the source as it is now: one
+  deleted since the interruption is recorded deleted, and one the
+  interrupted run recorded deleted that is back in the source isn't. Before
+  v0.52.0 the resume recorded the interrupted run's deletions, so a file put
+  back dropped out of the version, and the old name of a file renamed since
+  stayed in it. The deletions are held to the guard the sync ran with
+  (`--max-delete-percent`, `--allow-empty-source`), which the resume state
+  saves: over the cap, the resume exits `1` before it stores or deletes
+  anything, and keeps its state. A state saved before v0.52.0 records no
+  guard, so the default 50% cap applies. If the files are really gone,
+  remove the state with `cargoship resume clean <upload-id>` and run the
+  sync again with a higher `--max-delete-percent`.
 - **The source as the upload records it.** A resume given the source by
   another spelling of the same directory, a case variant on a file system
   that ignores case or a path through a symbolic link, scans it as the upload
@@ -134,15 +146,20 @@ Since v0.52.0 that holds on every resume
   volume that isn't mounted or another directory doesn't, the resume exits
   `1` before it stores or deletes anything, and keeps its resume state. The
   message names the source the upload records. Check that the volume is
-  mounted and that it is the directory the upload is of, then resume again.
-  If the source really is empty now, the upload has nothing to finish: remove
-  its state with `cargoship resume clean <upload-id>`, delete what it stored
-  with `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>`, and
-  start a fresh upload. `cargoship resume` and `create upload --resume` of an
-  incremental upload refuse the same way when none of the files it was
-  storing is in the source and nothing else changed since the version it
-  builds on. Before v0.52.0 such a resume left every stored file out of the
-  version, deleted the objects that held them, and exited 0.
+  mounted and that it is the directory the upload is of, then run the same
+  command again. If the source really no longer has those files, the upload
+  has nothing to finish: remove its state with
+  `cargoship resume clean <upload-id>`, delete what it stored with
+  `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>`, and start a
+  fresh upload. `cargoship resume`, `create upload --resume` and
+  `upload --resume --incremental` of an incremental upload refuse the same way
+  when none of the files it was storing is in the source and nothing else
+  changed since the version it builds on. For a sync that tracks deletes,
+  the message says how many files of that version are gone too; if they
+  really are, remove the state and delete what the upload stored as above,
+  then run the sync again, which records them deleted. Before v0.52.0 such a
+  resume left every stored file out of the version, deleted the objects that
+  held them, and exited 0.
 
 ## Re-run the same command
 
@@ -419,7 +436,11 @@ that fails keeps the chunks earlier runs stored, so you can resume it again.
     exits `1`, removes the upload's local state, and names the
     `cargoship delete s3://<bucket>/<prefix>/uploads/<upload-id>` that removes
     what it stored. Before, it exited 0 as "No changes" and left both behind,
-    so the next run found the upload again.
+    so the next run found the upload again. If none of the files it was
+    uploading is in the source at all, as when the volume isn't mounted, it
+    exits `1` and keeps the state instead, as
+    [How it works](#how-it-works) describes for a source with none of the
+    stored files.
 - **The saved state, once complete.** A completed resume removes the local state
   it was started from, also when it found no saved progress in S3 and ran as a
   new upload under the same ID (before v0.51.0 that state stayed, and the next
@@ -655,8 +676,11 @@ cargoship resume clean 20260721-a1b2c3d4
   ([Recovery](/reference/recovery#already-completed-nothing-to-resume)).
 
 - an upload ID — remove that upload's state alone, and its parent snapshot,
-  whatever its age (since v0.52.0). A resume refused before it writes anything
-  keeps the state, and names this once what the upload stored is deleted.
+  whatever its age (since v0.52.0). Most resumes refused before they write
+  anything keep the state, and name this once what the upload stored is
+  deleted. One isn't: an `upload --resume --incremental` whose files are as
+  the version it builds on has them again has nothing left to upload, and
+  removes the state itself.
 
 Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID

@@ -254,6 +254,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 				}
 				// Override UploadID with the resumed upload ID
 				config.UploadID = config.ResumeUploadID
+				// #1959 review round 2: the deletions a resume worked out again
+				// replace the interrupted run's, which the partial records.
+				if config.ResumeReplanned {
+					builder.SetDeletedPaths(config.DeletedPaths)
+				}
 				keepStoredTransferMode(config, partialManifest) // #1338
 				keepStoredShardCount(config, partialManifest)   // #1439
 				// #1359: with no mode recorded and nothing stored, the objects say.

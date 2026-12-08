@@ -34,13 +34,18 @@ import (
 //     `upload --incremental` plans it. A file the interrupted plan had that
 //     the source still has stays in, so a change only `sync --checksum`
 //     found isn't lost. With TrackDeletes, the deletions are what the sync
-//     would record now (manifest.ComputeDelta).
+//     would record now (manifest.ComputeDelta), and they replace the ones
+//     the partial manifest records (ResumeReplanned, round 2): a deletion
+//     undone since isn't recorded, and one made since is.
 //   - When the version it builds on can't be read, the resume is refused,
 //     naming that version, and stores nothing.
 //   - When the plan has no file to store, the resume is refused, and keeps
 //     its state: the files it was storing are gone from the source, which is
 //     what a volume that isn't mounted looks like. An empty change set would
 //     make the pipeline store every file.
+//   - Round 2: deletions the sync's guard refuses (manifest.DeletionGuard),
+//     with the guard its state saved (resumeGuard), refuse the resume, and
+//     it keeps its state.
 //
 // root is the source root the run scans, way how past a refusal.
 func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKMS *kms.Client,
@@ -78,25 +83,62 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 		return fmt.Errorf("resume refused: %w", err)
 	}
 	files := keptPlanned(plan.files, s.IncludeOnlyFiles, root)
-	if len(files) == 0 {
-		return &nothingLeftError{uploadID: state.UploadID, prevUploadID: id, root: root,
-			planned: len(s.IncludeOnlyFiles), upload: uploadURL(state.Bucket, state.Prefix, state.UploadID)}
-	}
-	var deleted []string
-	if s.TrackDeletes != nil && *s.TrackDeletes {
-		if deleted, err = deletedSince(ctx, prev, fetch, root, s.ExcludePatterns); err != nil {
+	var gone *sinceDeletions
+	if tracksDeletes(s) {
+		if gone, err = deletedSince(ctx, prev, fetch, root, s.ExcludePatterns); err != nil {
 			return fmt.Errorf("resume refused: upload %s tracks deletes, and what was deleted since upload %s can't be "+
 				"worked out: %w. Nothing was stored", state.UploadID, id, err)
 		}
 	}
+	if len(files) == 0 {
+		return &nothingLeftError{uploadID: state.UploadID, prevUploadID: id, root: root,
+			planned: len(s.IncludeOnlyFiles), upload: uploadURL(state.Bucket, state.Prefix, state.UploadID),
+			again: way.again(state.UploadID), gone: len(gone.list()), cycle: s.Cycle}
+	}
+	if gone != nil {
+		if err := gone.check(resumeGuard(state), root); err != nil {
+			return fmt.Errorf("resume refused: %w. A resume holds the deletions it works out again to the guard the "+
+				"sync ran with; nothing was stored or deleted, and the resume state is kept", err)
+		}
+	}
+	deleted := gone.list()
 	if !slices.Equal(files, sortedCopy(s.IncludeOnlyFiles)) || !slices.Equal(deleted, sortedCopy(s.DeletedPaths)) {
 		_, _ = fmt.Fprintf(warn, "📝 %s changed since upload %s was interrupted: it now stores %d %s, and records %d %s "+
 			"deleted, as a run of the source as it is now would (it was %d and %d)\n", root, state.UploadID,
 			len(files), plural(len(files), "file", "files"), len(deleted), plural(len(deleted), "path", "paths"),
 			len(s.IncludeOnlyFiles), len(s.DeletedPaths))
 	}
-	cfg.IncludeOnlyFiles, cfg.DeletedPaths = files, deleted
+	cfg.IncludeOnlyFiles, cfg.DeletedPaths, cfg.ResumeReplanned = files, deleted, true
 	return nil
+}
+
+// tracksDeletes reports whether the upload whose settings s are records the
+// files deleted since the version it builds on: a sync's with
+// --track-deletes. A state saved before v0.52.0 records no TrackDeletes; one
+// that records deletions is such a sync's, and a resume that works them out
+// again would drop them otherwise (#1959 review round 2).
+func tracksDeletes(s *resume.UploadSettings) bool {
+	if s.TrackDeletes != nil {
+		return *s.TrackDeletes
+	}
+	return len(s.DeletedPaths) > 0
+}
+
+// resumeGuard is the deletion guard of the sync whose upload state resumes
+// (#1959 review round 2), as the state saved it; a state saved before v0.52.0
+// saved none, and gets the default. A resume takes no guard flags, so its
+// refusals say the guard is set on a new run, once the upload's state is
+// removed.
+func resumeGuard(state *resume.UploadState) manifest.DeletionGuard {
+	s := state.Settings
+	empty, most := "--allow-empty-source", "--max-delete-percent"
+	if s.Cycle == resume.CycleGhostship {
+		empty = "--allow-empty-source (allow_empty_source in a watch path's config)"
+		most = "--max-delete-percent (max_delete_percent in a watch path's config)"
+	}
+	on := fmt.Sprintf(" on a new run, once `cargoship resume clean %s` removes this upload's resume state", state.UploadID)
+	return manifest.DeletionGuard{AllowEmptySource: s.AllowEmptySource, MaxDeletePercent: s.MaxDeletePercent,
+		EmptySourceOptIn: empty + on, MaxDeleteOptIn: most + on}
 }
 
 // keptPlanned is planned, the files a plan made now stores, with those of
@@ -126,12 +168,35 @@ func keptPlanned(planned, before []string, root string) []string {
 	return out
 }
 
-// deletedSince returns the paths a sync of root that tracks deletes would
-// record deleted, on prev: the files prev's chain, merged as a restore merges
+// sinceDeletions is what a sync of a source that tracks deletes would record
+// deleted on a version (deletedSince).
+type sinceDeletions struct {
+	paths   []string // sorted
+	scanned int      // the files the scan found
+	merged  *manifest.Manifest
+	delta   *manifest.DeltaResult
+}
+
+// list returns the paths, nil for a nil d.
+func (d *sinceDeletions) list() []string {
+	if d == nil {
+		return nil
+	}
+	return d.paths
+}
+
+// check is guard's refusal of the deletions of a sync of root, as sync
+// checks them (#1450), or nil.
+func (d *sinceDeletions) check(guard manifest.DeletionGuard, root string) error {
+	return guard.Check(root, d.scanned, d.merged, d.delta)
+}
+
+// deletedSince returns the deletions a sync of root that tracks deletes
+// would record on prev: the files prev's chain, merged as a restore merges
 // it, has and the tree doesn't (manifest.ComputeDelta, as sync works them
 // out).
 func deletedSince(ctx context.Context, prev *manifest.Manifest, fetch manifest.ChainFetcher, root string,
-	excludes []string) ([]string, error) {
+	excludes []string) (*sinceDeletions, error) {
 	merged, err := manifest.ResolveEffective(ctx, prev, fetch)
 	if err != nil {
 		return nil, fmt.Errorf("read the versions upload %s builds on: %w", prev.UploadID, err)
@@ -145,7 +210,7 @@ func deletedSince(ctx context.Context, prev *manifest.Manifest, fetch manifest.C
 	if err != nil {
 		return nil, fmt.Errorf("compare %s with upload %s: %w", root, prev.UploadID, err)
 	}
-	return sortedCopy(delta.Deleted), nil
+	return &sinceDeletions{paths: sortedCopy(delta.Deleted), scanned: len(tree.Files), merged: merged, delta: delta}, nil
 }
 
 // sortedCopy returns a sorted copy of s, nil for an empty s.
@@ -167,14 +232,43 @@ func sortedCopy(s []string) []string {
 type nothingLeftError struct {
 	uploadID, prevUploadID, root, upload string
 	planned                              int
+	// again is the command to run again once the source is right.
+	again string
+	// gone is how many files of the version it builds on a sync that tracks
+	// deletes would record deleted (round 2), and cycle the command whose
+	// cycle the upload is.
+	gone  int
+	cycle string
 }
 
 // Error says what the source lacks, and the two ways on.
 func (e *nothingLeftError) Error() string {
+	files := plural(e.planned, "file", "files")
+	check := fmt.Sprintf("Check that the volume is mounted and that %s is the directory the upload is of, then run %s "+
+		"again; nothing was stored or deleted, and the resume state is kept", e.root, e.again)
+	if e.gone > 0 {
+		return fmt.Sprintf("resume refused: none of the %d %s upload %s was storing is in %s now, and %d %s of upload "+
+			"%s, the version it builds on, %s gone from it. %s. If those files really are gone, remove the upload's "+
+			"resume state with `cargoship resume clean %s`, delete what it stored with `cargoship delete %s`, and run "+
+			"%s again, which records them deleted", e.planned, files, e.uploadID, e.root, e.gone,
+			plural(e.gone, "file", "files"), e.prevUploadID, plural(e.gone, "is", "are"), check, e.uploadID, e.upload,
+			cycleName(e.cycle))
+	}
 	return fmt.Sprintf("resume refused: none of the %d %s upload %s was storing is in %s now, and nothing else in it has "+
-		"changed since upload %s, the version it builds on. Check that the volume is mounted and that %s is the "+
-		"directory the upload is of; nothing was stored or deleted, and the resume state is kept. If the source really "+
-		"is as it should be, the upload has nothing left to store: remove its resume state with `cargoship resume "+
-		"clean %s`, and delete what it stored with `cargoship delete %s`", e.planned, plural(e.planned, "file", "files"),
-		e.uploadID, e.root, e.prevUploadID, e.root, e.uploadID, e.upload)
+		"changed since upload %s, the version it builds on. %s. If the source really is as it should be, the upload "+
+		"has nothing left to store: remove its resume state with `cargoship resume clean %s`, and delete what it "+
+		"stored with `cargoship delete %s`", e.planned, files, e.uploadID, e.root, e.prevUploadID, check, e.uploadID,
+		e.upload)
+}
+
+// again is the command to run again past a refusal of the resume of upload
+// id that putting the source right lifts.
+func (w incrementalWay) again(id string) string {
+	switch w.by {
+	case resumeByCommand:
+		return "`cargoship resume " + id + "`"
+	case resumeByCreate:
+		return "the same `cargoship create upload --resume` command"
+	}
+	return "the same `cargoship upload --resume --incremental` command"
 }

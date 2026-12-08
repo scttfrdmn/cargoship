@@ -86,8 +86,9 @@ type NoStoredFilesError struct {
 // Error says what the source lacks, and the two ways on.
 func (e *NoStoredFilesError) Error() string {
 	return fmt.Sprintf("refusing to resume upload %s: it stored %d %s from %s, and none of them is there now. Check "+
-		"that the volume is mounted and that %s is the directory the upload is of; nothing was stored or deleted, and "+
-		"the resume state is kept. If the source really is empty now, remove the upload's resume state with "+
+		"that the volume is mounted and that %s is the directory the upload is of, then run the same command again; "+
+		"nothing was stored or deleted, and the resume state is kept. If the source really no longer has those "+
+		"files, remove the upload's resume state with "+
 		"`cargoship resume clean %s`, delete what it stored with `cargoship delete %s`, and start a fresh upload",
 		e.UploadID, e.Stored, plural(e.Stored, "file", "files"), e.Root, e.Root, e.UploadID, e.Upload)
 }

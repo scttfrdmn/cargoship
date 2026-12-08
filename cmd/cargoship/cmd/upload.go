@@ -1035,6 +1035,18 @@ Examples:
 					}
 					fmt.Printf("   Changed (upload):  %d\n\n", stats.FilesUploaded)
 				}
+				// #1959 review round 2: with none of the files the interrupted
+				// run was storing in the source either, which is what a volume
+				// that isn't mounted looks like, the resume is refused and keeps
+				// its state, as `cargoship resume` refuses it (replanResume).
+				// It removed the state, saying nothing had changed.
+				if noChanges && resumed != nil && resumed.Settings != nil {
+					if before := resumed.Settings.IncludeOnlyFiles; len(before) > 0 && len(keptPlanned(nil, before, absPath)) == 0 {
+						return &nothingLeftError{uploadID: resumeUploadID, prevUploadID: prevUploadID, root: absPath,
+							planned: len(before), upload: uploadURL(bucket, prefix, resumeUploadID),
+							again: incrementalWay{resumed: resumeUploadID}.again(resumeUploadID)}
+					}
+				}
 				// #1623 review; #1889: after the counts and notes, as a run with
 				// no changes prints them.
 				if noChanges && resumeUploadID != "" {

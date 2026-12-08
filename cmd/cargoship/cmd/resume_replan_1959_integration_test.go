@@ -125,7 +125,8 @@ func TestResumes_AFileRenamedBeforeTheResumeIsStoredByItsNewName(t *testing.T) {
 // emptied directory, left them out and deleted what held them; an
 // incremental one stored a version with nothing in it. It now exits 1
 // before it stores or deletes anything, names the root and the way on, and
-// keeps the resume state.
+// keeps the resume state. Round 2: `upload --resume --incremental` too, and
+// each names the command to run again once the source is right.
 func TestResumes_RefusedWhenTheSourceHasNoneOfItsFiles(t *testing.T) {
 	type refusal struct {
 		name  string
@@ -145,7 +146,19 @@ func TestResumes_RefusedWhenTheSourceHasNoneOfItsFiles(t *testing.T) {
 	}
 	noneThere := func(src, id string) []string {
 		return []string{"and none of them is there now", " from " + filepath.ToSlash(src) + ",",
-			"`cargoship resume clean " + id + "`"}
+			"then run the same command again", "`cargoship resume clean " + id + "`"}
+	}
+	// noneLeft is the refusal of an incremental resume, which says to run
+	// again what again names.
+	noneLeft := func(again func(id string) string) func(src, id string) []string {
+		return func(src, id string) []string {
+			return []string{"resume refused: none of the 2000 files upload " + id + " was storing is in " + src + " now",
+				"then run " + again(id) + " again", "`cargoship resume clean " + id + "`"}
+		}
+	}
+	againBy := map[string]func(id string) string{
+		"cargoship resume":       func(id string) string { return "`cargoship resume " + id + "`" },
+		"create upload --resume": func(string) string { return "the same `cargoship create upload --resume` command" },
 	}
 	cases := []refusal{
 		{name: "upload --resume, a full upload", setup: full, want: noneThere,
@@ -157,12 +170,20 @@ func TestResumes_RefusedWhenTheSourceHasNoneOfItsFiles(t *testing.T) {
 		cases = append(cases, refusal{name: rc.name + ", a full upload", setup: full, run: rc.resume, want: noneThere})
 	}
 	for _, rc := range replanResumes {
+		require.Contains(t, againBy, rc.name)
 		cases = append(cases, refusal{name: rc.name + ", an incremental upload", setup: incremental, run: rc.resume,
-			want: func(src, id string) []string {
-				return []string{"resume refused: none of the 2000 files upload " + id + " was storing is in " + src + " now",
-					"`cargoship resume clean " + id + "`"}
-			}})
+			want: noneLeft(againBy[rc.name])})
 	}
+	// #1959 review round 2 (Medium): it found no change, and removed the
+	// state, saying the upload had nothing left to upload.
+	cases = append(cases, refusal{name: "upload --resume --incremental, an incremental upload", setup: incremental,
+		run: func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+			st, err := resume.LoadState(id)
+			require.NoError(t, err)
+			return e.upload(t, src, prefix, "--resume", "--incremental", "--prev-manifest",
+				e.prevManifestFile(t, prefix, st.Settings.PreviousUploadID))
+		},
+		want: noneLeft(func(string) string { return "the same `cargoship upload --resume --incremental` command" })})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
