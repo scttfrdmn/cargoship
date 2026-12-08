@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -43,8 +45,10 @@ func TestResumeChunkSize(t *testing.T) {
 			"upload u was started with adaptive chunk sizes, and --chunk-size-mb is 5; resume it without --chunk-size-mb, " +
 				restart},
 		{"a state saved before v0.51.0", old, 0, false, true, 0, ""},
+		// #1975 review (N3): which it says, since that size was passed.
 		{"a state saved before v0.51.0, with its recorded size", old, 200, true, true, 0,
-			"was started with adaptive chunk sizes, and --chunk-size-mb is 200"},
+			"upload u was started with adaptive chunk sizes (before v0.51.0, --chunk-size-mb wasn't applied), and " +
+				"--chunk-size-mb is 200; resume it without --chunk-size-mb, " + restart},
 		{"no local state", fixed, 5, true, false, 5, ""},
 		{"no state", nil, 5, true, true, 5, ""},
 	} {
@@ -87,8 +91,54 @@ func TestKeptOnResume_KeepsTheChunkSize(t *testing.T) {
 	assert.ErrorContains(t, err, "was started with --chunk-size-mb 5, and --chunk-size-mb is 64")
 	assert.ErrorContains(t, err, ", or run it without --resume to start a new upload")
 
+	// #1975 review (N1): a --chunk-size-mb 0 that is passed asks for adaptive
+	// sizes, which aren't the upload's.
+	_, err = keptOnResume(state, resumeAsked{by: resumeByCreate, storageClass: "STANDARD", changed: only("chunk-size-mb"),
+		chunkSizeMB: 0})
+	require.Error(t, err)
+	assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+	assert.ErrorContains(t, err, "was started with --chunk-size-mb 5, and --chunk-size-mb is 0")
+
 	k, err = keptOnResume(&resume.UploadState{UploadID: "u"}, resumeAsked{by: resumeByCreate, storageClass: "STANDARD",
 		changed: only("chunk-size-mb"), chunkSizeMB: 64, noLocalState: true})
 	require.NoError(t, err)
 	assert.Equal(t, 64, k.chunkSizeMB, "found by its partial manifest alone, which records no size")
+}
+
+// TestWarnChunkSizeUnrecorded pins #1975 review (N2): a create upload
+// --resume of an upload found by its partial manifest alone, which records no
+// chunk size, packs the rest in adaptive sizes without --chunk-size-mb, so it
+// warns that the chunks it stored are found only if it was packed so too. A
+// local state records the size, a --chunk-size-mb names one, and an upload
+// that stored no chunk has none to find.
+func TestWarnChunkSizeUnrecorded(t *testing.T) {
+	two := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "a"}, {S3Key: "b"}}}
+	one := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "a"}}}
+	for _, tc := range []struct {
+		name    string
+		found   createResumeFound
+		flagSet bool
+		want    string
+	}{
+		{"two chunks", createResumeFound{id: "u", partial: two}, false,
+			"⚠️  Upload u has no local resume state here, and its partial manifest doesn't record the chunk size it was " +
+				"started with, so the rest is packed in adaptive sizes. If it was started with --chunk-size-mb, the 2 " +
+				"chunks it stored match none of this run's, and their files are stored again: pass the same " +
+				"--chunk-size-mb to resume it\n"},
+		{"one chunk", createResumeFound{id: "u", partial: one}, false, "the 1 chunk it stored matches none of this run's"},
+		{"with --chunk-size-mb", createResumeFound{id: "u", partial: two}, true, ""},
+		{"a local state", createResumeFound{id: "u", local: &resume.UploadState{UploadID: "u"}, partial: two}, false, ""},
+		{"no chunk stored", createResumeFound{id: "u", partial: &manifest.Manifest{}}, false, ""},
+		{"no partial manifest", createResumeFound{id: "u"}, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w bytes.Buffer
+			tc.found.warnChunkSizeUnrecorded(&w, tc.flagSet)
+			if tc.want == "" {
+				assert.Empty(t, w.String())
+				return
+			}
+			assert.Contains(t, w.String(), tc.want)
+		})
+	}
 }

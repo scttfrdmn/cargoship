@@ -625,6 +625,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			// #1968: and the chunk size, which ApplyUploadSettings doesn't
 			// apply: it is outside the state's settings.
 			pipelineConfig.ForceChunkSizeMB = kept.chunkSizeMB
+			found.warnChunkSizeUnrecorded(cmd.ErrOrStderr(), cmd.Flags().Changed("chunk-size-mb"))
 		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -1193,6 +1194,23 @@ func (f *createResumeFound) keptFrom(started *resume.UploadState) *resume.Upload
 		return &kept
 	}
 	return started
+}
+
+// warnChunkSizeUnrecorded warns on w, for a resume of an upload found by its
+// partial manifest alone, that nothing here records the chunk size it was
+// started with (#1975 review): its local resume state does, and the partial
+// manifest doesn't. Without --chunk-size-mb, flagSet false, the rest is
+// packed in adaptive sizes, so the chunks it stored are found only if it was
+// packed so too.
+func (f *createResumeFound) warnChunkSizeUnrecorded(w io.Writer, flagSet bool) {
+	if f.local != nil || flagSet || f.partial == nil || len(f.partial.Chunks) == 0 {
+		return
+	}
+	n := len(f.partial.Chunks)
+	_, _ = fmt.Fprintf(w, "⚠️  Upload %s has no local resume state here, and its partial manifest doesn't record the chunk "+
+		"size it was started with, so the rest is packed in adaptive sizes. If it was started with --chunk-size-mb, "+
+		"the %d %s it stored %s none of this run's, and their files are stored again: pass the same --chunk-size-mb "+
+		"to resume it\n", f.id, n, plural(n, "chunk", "chunks"), plural(n, "matches", "match"))
 }
 
 // createResumeAsked is what the flags of a `create upload --resume` ask of

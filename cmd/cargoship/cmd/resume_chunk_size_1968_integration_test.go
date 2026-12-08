@@ -190,6 +190,24 @@ func TestResumes_KeepTheFixedChunkSize(t *testing.T) {
 		}
 		assert.Subset(t, keys, stored, "the chunk the first run stored is the upload's")
 		assert.Len(t, written(), len(keys)-len(stored), "the resume stores only the chunks the first run didn't")
+		assert.NotContains(t, out, "doesn't record the chunk size", "its --chunk-size-mb names it")
+	})
+
+	// #1975 review (N2): and without it the rest is packed in adaptive sizes,
+	// which match none of the chunks it stored, so it warns.
+	t.Run("with no local state and no --chunk-size-mb", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		prefix := fmt.Sprintf("resume-chunk-size-1968-partial-warn-%d", time.Now().UnixNano())
+		src := chunkSizeSource(t)
+		id, _ := e.stoppedCreateUpload(t, src, prefix, "--chunk-size-mb", fmt.Sprint(fixedChunkMB))
+		require.NoError(t, resume.DeleteState(id))
+
+		out, err := e.createUpload(t, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		require.NoError(t, err, out)
+		assert.Contains(t, out, "⚠️  Upload "+id+" has no local resume state here, and its partial manifest doesn't "+
+			"record the chunk size it was started with, so the rest is packed in adaptive sizes. If it was started "+
+			"with --chunk-size-mb, the ")
+		assert.Contains(t, out, "and their files are stored again: pass the same --chunk-size-mb to resume it")
 	})
 
 	t.Run("another --chunk-size-mb", func(t *testing.T) {

@@ -81,10 +81,14 @@ func resumeChunkSize(st *resume.UploadState, flag int, flagSet, recorded bool, r
 		return flag, nil
 	}
 	started, was, keep := 0, "adaptive chunk sizes", ""
-	if st.ChunkSizeFixed {
+	switch {
+	case st.ChunkSizeFixed:
 		started = st.ChunkSizeMB
 		was = fmt.Sprintf("--chunk-size-mb %d", started)
 		keep = ", or with " + was
+	case st.ChunkSizeMB > 0:
+		// #1975 review: one it was started with, which wasn't applied.
+		was += " (before v0.51.0, --chunk-size-mb wasn't applied)"
 	}
 	if flagSet && flag != started {
 		return 0, fmt.Errorf("%w: upload %s was started with %s, and --chunk-size-mb is %d; resume it without "+
