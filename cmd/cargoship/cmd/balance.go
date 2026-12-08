@@ -75,22 +75,24 @@ upload's own entry, reported as unattributed.
 When --execute fails before the updated manifest is stored, it deletes the
 new chunks it wrote, and the previous manifest stays as it was. Each run's
 new chunks have keys of their own, so its cleanup can't delete another run's,
-and a retry writes new ones. When
-the manifest's write fails but S3 may still store it (no answer, a timeout, or
-a 5xx), or the manifest can't be read back, the new chunks are kept. A new
-chunk it keeps, or can't delete, is named in the error: once the upload's
-manifest doesn't name it, delete it.
+and a retry writes new ones. When the manifest's write fails but S3 may still
+store it (no answer, a timeout, or a 5xx), or the manifest can't be read back,
+the new chunks are kept. A new chunk it keeps, or can't delete, is named in
+the error: once the upload's manifest doesn't name it, delete it.
 
 SIGINT (Ctrl-C) or SIGTERM stops --execute too. Before the updated manifest's
 write, at the question or while it writes chunks, it deletes the new chunks it
 wrote, leaves the manifest as it was, and exits 130 for SIGINT or 143 for
 SIGTERM. A signal while the write is in flight reads the manifest back, as a
 write with no answer does: when S3 stored it, the balance stands, as below;
-otherwise the new chunks are kept and named, and it exits 130 or 143. Once the
-manifest is stored, the balance stands: it finishes removing the chunks it
-vacated (given up to a minute after the signal), warns that the signal arrived
-after the manifest was stored, and exits 0. A second signal ends it at once,
-which can leave the new chunks it wrote, named by nothing.
+when S3 refused the write, or it was never sent, the new chunks are deleted;
+otherwise S3 may still store it, so the new chunks are kept and named. Either
+way the manifest is as it was, and it exits 130 or 143. Once the manifest is
+stored, the balance stands: it finishes removing the chunks it vacated (given
+up to a minute after the signal), warns that the signal arrived after the
+manifest was stored, and exits 0. A second signal ends it at once, which can
+leave the new chunks it wrote, named by nothing, or, once the manifest is
+stored, the chunks it vacated.
 
 --execute stores the updated manifest only if it is still the one the run
 read (an S3 conditional write), so of two overlapping runs on one upload only
@@ -284,7 +286,7 @@ func refuseRelocatedRebalance(m *manifest.Manifest, bucket, prefix string) error
 // with its ETag (DownloadOptions.ETag): the updated manifest is stored only
 // if that object is unchanged (#1791 review round 2).
 func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifest, src manifest.ManifestSource,
-	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
+	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) (retErr error) {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
 	// #1994: SIGINT or SIGTERM stops an execution as it stops an upload
@@ -296,9 +298,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// signal ended the run at once, and the new chunks it had written were
 	// left, billed, named by nothing. After the first signal the default
 	// handling is back, so a second ends the run at once.
-	caught := func() os.Signal { return nil }
+	caught, stopSignals := func() os.Signal { return nil }, func() {}
 	if !dryRun {
-		var stopSignals func()
 		ctx, caught, stopSignals = cancelOnSignal(ctx)
 		defer stopSignals()
 	}
@@ -442,11 +443,14 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	ctx, cancelGrace := pipeline.GraceContext(ctx)
 	defer cancelGrace()
 	// #1994: a signal from here on doesn't undo the balance, whatever the
-	// rest does. It is said once, last.
+	// rest does. It is said once, last. #2002 review: the handler is stopped
+	// first, so a signal after the check isn't caught unsaid; and that this
+	// run finished what followed is said only when it did.
+	grace := ctx
 	defer func() {
+		stopSignals()
 		if sig := caught(); sig != nil {
-			_, _ = fmt.Fprintf(errOut, "⚠️  %s arrived after the updated manifest of %s was stored; the balance stands, "+
-				"and this run finished what followed first\n", signalName(sig), uploadID)
+			_, _ = fmt.Fprintln(errOut, lateSignalWarning(sig, uploadID, retErr, grace))
 		}
 	}()
 
@@ -788,6 +792,9 @@ func dryRunStorage(ctx context.Context, out io.Writer, s3Client *s3.Client, buck
 // nobody gives, and is left to it. Once ctx is done, what it prints is
 // dropped, so it doesn't write on out as the run goes on to.
 func unlessStopped(ctx context.Context, out io.Writer, confirm func(out io.Writer) error) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("stopped at the question, before anything was written: %w", err)
+	}
 	w := &stoppableWriter{w: out}
 	done := make(chan error, 1)
 	go func() { done <- confirm(w) }()
@@ -823,6 +830,20 @@ func (s *stoppableWriter) stop() {
 	s.mu.Lock()
 	s.stopped = true
 	s.mu.Unlock()
+}
+
+// lateSignalWarning is the warning of a balance --execute of upload id that
+// signal sig reached once its updated manifest was stored (#1994): the
+// balance stands. That this run finished what followed is said only when it
+// returned no error, err, and its grace context, grace, didn't run out
+// (#2002 review, L2).
+func lateSignalWarning(sig os.Signal, id string, err error, grace context.Context) string {
+	what := "and this run finished what followed first"
+	if err != nil || grace.Err() != nil {
+		what = "see above for what followed"
+	}
+	return fmt.Sprintf("⚠️  %s arrived after the updated manifest of %s was stored; the balance stands; %s",
+		signalName(sig), id, what)
 }
 
 // balanceInterruptedError is a balance --execute that SIGINT or SIGTERM

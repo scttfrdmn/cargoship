@@ -201,7 +201,8 @@ func TestBalanceExecute_ASignalOnceTheManifestIsStoredCompletes(t *testing.T) {
 	})
 	write.off.Store(true)
 	require.NoError(t, err, "the manifest was stored before the signal: %s", out)
-	assert.Contains(t, out, "⚠️  SIGINT arrived after the updated manifest of "+id+" was stored; the balance stands")
+	assert.Contains(t, out, "⚠️  SIGINT arrived after the updated manifest of "+id+" was stored; the balance stands; "+
+		"and this run finished what followed first")
 	assert.Equal(t, 1, strings.Count(out, "arrived after"), "once: %s", out)
 	assert.NotContains(t, out, "Interrupted once the updated manifest was stored", "said once")
 	assert.Contains(t, out, "✅ Rebalancing complete!")

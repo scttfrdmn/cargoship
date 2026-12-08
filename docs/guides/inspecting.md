@@ -395,12 +395,15 @@ lands before the manifest's write: at the question, or while it writes
 chunks. It deletes the new chunks it wrote, leaves the manifest as it was, and
 exits `130` for `SIGINT`, `143` for `SIGTERM`. A signal while the manifest's
 write is in flight reads the manifest back, as a write with no answer does:
-when S3 stored it, the balance stands; otherwise the new chunks are kept and
-named, and it exits `130` or `143`. Once the manifest is stored, the balance
-stands: it finishes removing the chunks it vacated, given up to a minute
-after the signal, warns that the signal arrived after the manifest was
-stored, and exits `0`. A second signal ends it at once, which can leave the
-new chunks it wrote, named by nothing. Before v0.52.0 `balance` caught no
+when S3 stored it, the balance stands; when S3 refused the write, or it was
+never sent, the new chunks are deleted; otherwise S3 may still store it, so
+the new chunks are kept and named. Either way the manifest is as it was, and
+it exits `130` or `143`. Once the manifest is stored, the balance stands: it
+finishes removing the chunks it vacated, given up to a minute after the
+signal, warns that the signal arrived after the manifest was stored, and
+exits `0`. A second signal ends it at once, which can leave the new chunks it
+wrote, named by nothing, or, once the manifest is stored, the chunks it
+vacated. Before v0.52.0 `balance` caught no
 signal: one ended it at once, and the new chunks it had written were left,
 billed, with nothing naming them.
 
