@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -42,13 +43,28 @@ func creates(t *testing.T, name string) bool {
 
 // trailingPairs1621 are names a Linux or macOS source holds as two files
 // that Windows may open as one: it drops a name's trailing dots and spaces
-// when it cleans a path (GetFullPathName, which os.Root calls).
-var trailingPairs1621 = []struct{ name, a, b string }{
-	{"a trailing dot", "report.txt", "report.txt."},
-	{"a trailing space", "report.txt", "report.txt "},
-	{"trailing dots and spaces", "report.txt", "report.txt. ."},
-	{"a directory's trailing dot", "d/f.txt", "d./f.txt"},
-	{"a directory's trailing space", "d/f.txt", "d /f.txt"},
+// when it cleans a path (GetFullPathName, which os.Root calls). windowsOne is
+// whether it does: a directory's trailing space is kept, as only the path's
+// end loses its spaces.
+var trailingPairs1621 = []struct {
+	name, a, b string
+	windowsOne bool
+}{
+	{"a trailing dot", "report.txt", "report.txt.", true},
+	{"a trailing space", "report.txt", "report.txt ", true},
+	{"trailing dots and spaces", "report.txt", "report.txt. .", true},
+	{"a directory's trailing dot", "d/f.txt", "d./f.txt", true},
+	{"a directory's trailing space", "d/f.txt", "d /f.txt", false},
+}
+
+// requireWindowsOne fails the test when, on Windows, the probe's one isn't
+// want (#2069's review, a44ff): a probe that wrongly found two names apart
+// would turn a pin of the refusal into one that both restore.
+func requireWindowsOne(t *testing.T, one, want bool, a, b string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		require.Equal(t, want, one, "whether Windows opens %q and %q as one file", a, b)
+	}
 }
 
 // TestBatchRestore_NamesTheDestinationOpensAsOneAreRefused pins #1621 item 1.
@@ -70,6 +86,7 @@ func TestBatchRestore_NamesTheDestinationOpensAsOneAreRefused(t *testing.T) {
 				Files:  []FileEntry{{Path: a, Size: 128, S3Key: key}, {Path: b, Size: 128, S3Key: key}}}
 			client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 			one := opensAsOne(t, c.a, c.b)
+			requireWindowsOne(t, one, c.windowsOne, c.a, c.b)
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
 			dest := t.TempDir()
@@ -115,7 +132,9 @@ func TestBatchRestore_ATrailingDotRenamedAcrossVersions(t *testing.T) {
 	defer cancel()
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(eff, client, 0).BatchRestore(ctx, targets, dest)
-	if !opensAsOne(t, "report.txt", "report.txt.") {
+	one := opensAsOne(t, "report.txt", "report.txt.")
+	requireWindowsOne(t, one, true, "report.txt", "report.txt.")
+	if !one {
 		require.NoError(t, err)
 		assert.Equal(t, int64(2), stats.Restored)
 		return
