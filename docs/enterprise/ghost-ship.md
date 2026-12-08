@@ -1368,20 +1368,29 @@ A `cargoship resume` of a cycle doesn't clean up either
 ([#2004](https://github.com/scttfrdmn/cargoship/issues/2004)). A cycle that was stopped
 (SIGKILL, a crash, a power loss) can leave chunks it stored after its last save, which no
 manifest names, and the multipart uploads it had open. A resume of any other upload
-deletes such chunks and aborts such uploads ([Resuming](/guides/resuming)). The writer's
-role can do neither, by design, so since v0.52.0 a resume of a cycle sends no delete and
-no multipart call for them. The lifecycle rule above aborts the multipart uploads. The
-resume lists the cycle's `uploads/<upload-id>/`, which the role may, and says on stderr,
-in one line, what it found there:
+deletes such chunks and aborts such uploads ([Resuming](/guides/resuming)), and deletes
+its own partial manifest once its final manifest is stored. The writer's role can do none
+of that, by design. So since v0.52.0 a resume of a cycle sends no delete and no multipart
+call; before, each delete was refused and warned of. The lifecycle rule above aborts the
+multipart uploads. The resume lists the cycle's `uploads/<upload-id>/`, which the role
+may, and says on stderr, in one line, what it leaves there:
 
 ```text
-⚠️  A stopped cycle left 2 objects (4.9 KiB) under upload <upload-id> that no manifest names. This writer's role can't delete them, by design: they stay billed, and the budget counts them. A role with s3:DeleteObject can delete them: s3://<bucket>/<key>, s3://<bucket>/<key>
+⚠️  This writer's role can't delete, by design, what upload <upload-id> leaves under s3://<bucket>/<prefix>/uploads/<upload-id>/: its partial manifest, which its final manifest supersedes, and 2 objects (4.9 KiB) a stopped cycle stored that no manifest names, which the budget counts. They stay billed; a role with s3:DeleteObject can delete them: s3://<bucket>/<prefix>/uploads/<upload-id>/manifest.partial.json.gz, s3://<bucket>/<key>, s3://<bucket>/<key>
 ```
 
-It names the first 20 objects, then `, and <n> more`. Delete them with an operator role,
-for example `aws s3 rm s3://<bucket>/<key>`. The budget records them with the upload, so
-the record errs high, not low. A listing that fails is one warning, and the resume still
-completes.
+It names the partial manifest and the first 20 objects, then `, and <n> more`. Delete them
+with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between cycles: a
+cycle that builds on this version checks that none of its objects is gone while it runs,
+and one deleted meanwhile makes that cycle refuse; the next cycle checks the version afresh.
+The budget records the objects with the upload, so the record errs high, not low. A
+listing that fails is one warning, and the resume still completes.
+
+The partial manifest left beside the final one doesn't make the upload look in progress.
+Wherever an upload's state is read, the final manifest wins: `list`, `restore`, the next
+cycle, `fleet status`, `delete` and `dataset prune` take the upload as complete. Since
+v0.52.0 a `dataset prune` that removes the version removes its partial manifest too;
+before, the partial outlived it, and the upload then looked interrupted.
 
 ### Immutability backstop (versioning + Object Lock)
 

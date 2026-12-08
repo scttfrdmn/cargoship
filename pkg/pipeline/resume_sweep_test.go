@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -267,14 +268,18 @@ func TestSweepWith_SaysWhatItRemoved(t *testing.T) {
 // (issuecomment-7510809024). A resumed ghostship cycle's writer role is
 // delete-free by design, so its sweep sends no delete, and no multipart
 // listing, parts listing or abort: the bucket's lifecycle rule aborts the
-// uploads. It lists the upload, says in one line on stderr what a stopped
-// cycle left that no manifest names, the first 20 keys and how many more,
-// and counts them in Result.Undeleted. A listing that fails is one warning.
+// uploads. It lists the upload, and says in one line on stderr what is left
+// there: the partial manifest, which the run doesn't delete either, and
+// what a stopped cycle left that no manifest names, by count and bytes. It
+// names the partial and the first 20 of the others, with how many more, and
+// counts those others in Result.Undeleted. A listing that fails is one
+// warning.
 func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	before := started.Add(-time.Hour)
+	partial := object("p/uploads/u/"+manifest.PartialManifestFileNameGZ, 50, started.Add(time.Minute)) // this run's
 	var objects []types.Object
-	var named []string
+	named := []string{"s3://b/p/uploads/u/" + manifest.PartialManifestFileNameGZ}
 	for i := 900; i < 922; i++ {
 		key := fmt.Sprintf("p/uploads/u/shard-0/chunk-%d.tar.zst", i)
 		objects = append(objects, object(key, 100, before))
@@ -282,7 +287,8 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 			named = append(named, "s3://b/"+key)
 		}
 	}
-	objects = append(objects, object("p/uploads/u/shard-0/chunk-0.tar.zst", 7, before)) // the manifest's
+	objects = append(objects, partial, object("p/uploads/u/shard-0/chunk-0.tar.zst", 7, before), // the manifest's
+		object("p/uploads/u/"+manifest.ManifestFileNameGZ, 60, started.Add(time.Minute)))
 	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
 	cycle := func() *Pipeline {
 		p := sweepPipeline(started)
@@ -299,13 +305,24 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 		stdout = captureStdout2004(t, func() { p.sweepWith(context.Background(), f, m) })
 	})
 	assert.Equal(t, []string{"ListObjectsV2"}, f.calls, "no delete, and no multipart call")
-	assert.Equal(t, "⚠️  A stopped cycle left 22 objects (2.1 KiB) under upload u that no manifest names. This "+
-		"writer's role can't delete them, by design: they stay billed, and the budget counts them. A role with "+
-		"s3:DeleteObject can delete them: "+strings.Join(named, ", ")+", and 2 more\n", stderr)
+	assert.Equal(t, "⚠️  This writer's role can't delete, by design, what upload u leaves under s3://b/p/uploads/u/: "+
+		"its partial manifest, which its final manifest supersedes, and 22 objects (2.1 KiB) a stopped cycle stored "+
+		"that no manifest names, which the budget counts. They stay billed; a role with s3:DeleteObject can delete "+
+		"them: "+strings.Join(named, ", ")+", and 2 more\n", stderr)
 	assert.Empty(t, stdout, "nothing was removed")
 	assert.Zero(t, p.swept)
 	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 22, Bytes: 2200}},
-		p.undeleted, "the ledger counts them")
+		p.undeleted, "the ledger counts the stopped cycle's objects, not the partial manifest")
+
+	// Only the partial manifest, as after a resume whose stopped cycle left
+	// nothing else.
+	f = &fakeSweep{objects: []types.Object{partial}}
+	p = cycle()
+	stderr = captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+	assert.Equal(t, "⚠️  This writer's role can't delete, by design, what upload u leaves under s3://b/p/uploads/u/: "+
+		"its partial manifest, which its final manifest supersedes. It stays billed; a role with s3:DeleteObject can "+
+		"delete it: s3://b/p/uploads/u/"+manifest.PartialManifestFileNameGZ+"\n", stderr)
+	assert.Empty(t, p.undeleted)
 
 	f = &fakeSweep{listErr: errors.New("AccessDenied: no list")}
 	p = cycle()
@@ -314,7 +331,49 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(stderr, "\n"), "one warning: %s", stderr)
 	assert.Contains(t, stderr, "Could not list s3://b/p/uploads/u/ to find what a stopped cycle left there: "+
 		"AccessDenied: no list")
+	assert.Contains(t, stderr, "so does the upload's partial manifest, which this writer's role can't delete")
 	assert.Empty(t, p.undeleted)
+}
+
+// TestDeletePartialManifest_NotInAGhostshipCycle pins #2004: a ghostship
+// cycle's resume, which runs with partial manifests on, sends no
+// DeleteObject for its partial manifest, which the writer's delete-free
+// role refused on every such resume. Any other resume deletes it.
+func TestDeletePartialManifest_NotInAGhostshipCycle(t *testing.T) {
+	var mu sync.Mutex
+	var deletes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			mu.Lock()
+			deletes = append(deletes, r.URL.Path)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	client := s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")})
+	for _, tc := range []struct {
+		cycle string
+		want  []string
+	}{
+		{resume.CycleGhostship, nil},
+		{resume.CycleSync, []string{"/b/p/uploads/u/" + manifest.PartialManifestFileNameGZ}},
+		{"", []string{"/b/p/uploads/u/" + manifest.PartialManifestFileNameGZ}},
+	} {
+		mu.Lock()
+		deletes = nil
+		mu.Unlock()
+		p := sweepPipeline(time.Now())
+		p.config.S3Client, p.config.EnablePartialManifest, p.config.SyncCycle = client, true, tc.cycle
+		b, err := manifest.NewBuilder("u", "/src", "b", "p", "us-east-1")
+		require.NoError(t, err)
+		p.manifestBuilder = b
+		p.deletePartialManifest(context.Background())
+		mu.Lock()
+		assert.Equal(t, tc.want, deletes, "cycle %q", tc.cycle)
+		mu.Unlock()
+	}
 }
 
 // TestSweepResumed_OnlyAResumeWhoseManifestNamesWhatItStored: the sweep runs

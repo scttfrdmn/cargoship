@@ -172,21 +172,24 @@ type sweptObject struct {
 }
 
 // unnamedObjects lists the data objects under base that keep doesn't hold
-// and S3 dates before cutoff. A listing that fails returns its error, with
-// those listed before it.
+// and S3 dates before cutoff, and the keys of the partial manifests there. A
+// listing that fails returns its error, with those listed before it.
 func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
-	keep map[string]bool) ([]sweptObject, error) {
-	var left []sweptObject
+	keep map[string]bool) (left []sweptObject, partials []string, err error) {
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 		Prefix: aws.String(base)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {
-			return left, err
+			return left, partials, err
 		}
 		for _, o := range page.Contents {
 			key := aws.ToString(o.Key)
 			rel, under := strings.CutPrefix(key, base)
+			if under && (rel == manifest.PartialManifestFileNameGZ || rel == manifest.PartialEncryptedManifestFileNameGZ) {
+				partials = append(partials, key)
+				continue
+			}
 			data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
 			if !under || !data || keep[key] || o.LastModified == nil || !o.LastModified.Before(cutoff) {
 				continue
@@ -194,13 +197,13 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 			left = append(left, sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)})
 		}
 	}
-	return left, nil
+	return left, partials, nil
 }
 
 // sweepObjects deletes the data objects under base that keep doesn't hold
 // and S3 dates before cutoff.
 func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base string, cutoff time.Time, keep map[string]bool) {
-	left, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
+	left, _, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
@@ -238,7 +241,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, base strin
 	}
 }
 
-// unnamedShown is how many keys reportUnnamed names.
+// unnamedShown is how many of a stopped cycle's objects reportUnnamed names.
 const unnamedShown = 20
 
 // reportUnnamed is the sweep of a resumed ghostship cycle (#2004 design call,
@@ -247,39 +250,56 @@ const unnamedShown = 20
 // multipart upload, which the bucket's AbortIncompleteMultipartUpload rule
 // that `ghostship init` writes removes. So it sends none of those calls,
 // which would warn on every resume of a cycle of what the writer can never
-// do. It lists the upload, which the role may, and says in one line on
-// stderr what a stopped cycle left there that no manifest names: the count,
-// the bytes, the first unnamedShown keys, and that a role with
-// s3:DeleteObject can delete them. They are counted in Result.Undeleted, so
-// the budget ledger errs high. A listing that fails is one warning.
+// do; nor does deletePartialManifest. It lists the upload, which the role
+// may, and says in one line on stderr what is left there that this role
+// can't delete: the upload's partial manifest, which its final manifest
+// supersedes, and what a stopped cycle stored that no manifest names, by
+// count and bytes. It names the partial and the first unnamedShown of the
+// others, and says a role with s3:DeleteObject can delete them. Those
+// others are counted in Result.Undeleted, so the budget ledger errs high. A
+// listing that fails is one warning.
 func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2APIClient, base string, cutoff time.Time,
 	keep map[string]bool) {
-	left, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
+	left, partials, err := p.unnamedObjects(ctx, client, base, cutoff, keep)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to find what a stopped cycle left there: %v. Any "+
-			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it\n",
-			p.config.S3Bucket, base, err)
+			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it; "+
+			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket, base, err)
 	}
-	if len(left) == 0 {
+	if len(left) == 0 && len(partials) == 0 {
 		return
 	}
+	var what, keys []string
+	for _, k := range partials {
+		keys = append(keys, "s3://"+p.config.S3Bucket+"/"+k)
+	}
+	if len(partials) > 0 {
+		what = append(what, fmt.Sprintf("its %s, which its final manifest supersedes",
+			plural(len(partials), "partial manifest", "partial manifests")))
+	}
 	var bytes int64
-	keys := make([]string, 0, min(len(left), unnamedShown))
-	for _, o := range left {
+	for i, o := range left {
 		bytes += o.bytes
 		p.noteUndeletedIn(o.class, o.bytes, 1)
-		if len(keys) < unnamedShown {
+		if i < unnamedShown {
 			keys = append(keys, "s3://"+p.config.S3Bucket+"/"+o.key)
 		}
 	}
+	if len(left) > 0 {
+		what = append(what, fmt.Sprintf("%d %s (%s) a stopped cycle stored that no manifest names, which the budget "+
+			"counts", len(left), plural(len(left), "object", "objects"), sweptBytes(bytes)))
+	}
 	more := ""
-	if n := len(left) - len(keys); n > 0 {
+	if n := len(left) - unnamedShown; n > 0 {
 		more = fmt.Sprintf(", and %d more", n)
 	}
-	fmt.Fprintf(os.Stderr, "⚠️  A stopped cycle left %d %s (%s) under upload %s that no manifest names. This "+
-		"writer's role can't delete them, by design: they stay billed, and the budget counts them. A role with "+
-		"s3:DeleteObject can delete them: %s%s\n", len(left), plural(len(left), "object", "objects"),
-		sweptBytes(bytes), p.config.UploadID, strings.Join(keys, ", "), more)
+	stays, them := "They stay", "them"
+	if len(partials)+len(left) == 1 {
+		stays, them = "It stays", "it"
+	}
+	fmt.Fprintf(os.Stderr, "⚠️  This writer's role can't delete, by design, what upload %s leaves under s3://%s/%s: %s. "+
+		"%s billed; a role with s3:DeleteObject can delete %s: %s%s\n", p.config.UploadID, p.config.S3Bucket, base,
+		strings.Join(what, ", and "), stays, them, strings.Join(keys, ", "), more)
 }
 
 // sweepUploads aborts the multipart uploads under base initiated before

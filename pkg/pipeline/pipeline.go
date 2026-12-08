@@ -2261,8 +2261,14 @@ func (p *Pipeline) deleteLocalState() {
 // delete-free write-only fleet agent (#613) got a 403 AccessDenied and logged a scary
 // warning on every otherwise-healthy cycle (#657). Don't try to clean up something
 // that was never created.
+//
+// #2004: nor in a ghostship cycle's resume, which `cargoship resume` runs with
+// partial manifests on. The writer's role is delete-free by design, so the
+// delete was refused on every such resume; the sweep's one line names the
+// partial left beside the final manifest instead (reportUnnamed).
 func (p *Pipeline) deletePartialManifest(ctx context.Context) {
-	if !p.config.EnablePartialManifest || p.manifestBuilder == nil || !p.config.UseRealS3 {
+	if !p.config.EnablePartialManifest || p.manifestBuilder == nil || !p.config.UseRealS3 ||
+		p.config.SyncCycle == resume.CycleGhostship {
 		return
 	}
 	s3Client := p.config.S3Client.(*s3.Client)

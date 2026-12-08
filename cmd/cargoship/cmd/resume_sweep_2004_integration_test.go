@@ -5,6 +5,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -335,14 +336,16 @@ func TestResume_TheSweepLeavesWhatIsNewerThanTheRun(t *testing.T) {
 // and may not list multipart uploads, so a sweep of a resumed cycle would
 // warn on every resume of what that writer can never do. The resume of a
 // cycle sends no delete, and no multipart listing or abort, for what a
-// stopped cycle left; the bucket's lifecycle rule aborts the uploads. It
-// says in one line what it found, naming each object, the ledger counts
-// them, and it succeeds.
+// stopped cycle left; the bucket's lifecycle rule aborts the uploads. Nor
+// does it delete its partial manifest, which the role refused on every such
+// resume. It says in one line what it leaves, naming the partial and each
+// object, the ledger counts the objects, and it succeeds.
 func TestResume_AGhostshipCycleDeletesNothing(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
 	runBudgetCmd(t, "set", "fleetproj", "--volume", "1") // a budget store, which the resume records into
-	p := fleetCycleParams(t, e, interruptedSource(t), e.s3)
+	src := interruptedSource(t)
+	p := fleetCycleParams(t, e, src, e.s3)
 	id := e.interruptedCycle(t, p.prefix, func(ctx context.Context, endpoint string) error {
 		held := p
 		held.s3Client = s3.New(e.s3.Options(), func(o *s3.Options) { o.BaseEndpoint = aws.String(endpoint) })
@@ -357,23 +360,16 @@ func TestResume_AGhostshipCycleDeletesNothing(t *testing.T) {
 
 	out, err := resumeOut(t, id)
 	require.NoError(t, err, out)
-	// The one delete a resume sends besides the sweep's is of its partial
-	// manifest, once the final manifest is stored, which this role refuses
-	// too (deletePartialManifest, before #2004).
-	partial := []string{manifest.UploadKey(p.prefix, id, manifest.PartialManifestFileNameGZ),
-		manifest.UploadKey(p.prefix, id, manifest.PartialEncryptedManifestFileNameGZ)}
-	t.Logf("the writer role refused: %q", denied.list())
-	for _, c := range denied.list() {
-		path, _, _ := strings.Cut(c, "?")
-		assert.True(t, strings.HasPrefix(c, "DELETE ") && (strings.HasSuffix(path, "/"+partial[0]) ||
-			strings.HasSuffix(path, "/"+partial[1])), "a call the sweep of a cycle mustn't send: %s", c)
-	}
+	assert.Empty(t, denied.list(), "a call the writer's role refuses")
 	assert.NotContains(t, out, "Could not list the multipart uploads")
 	assert.NotContains(t, out, "Could not delete")
-	assert.Equal(t, 1, strings.Count(out, "A stopped cycle left"), out)
-	assert.Contains(t, out, "⚠️  A stopped cycle left 2 objects (4.9 KiB) under upload "+id+" that no manifest "+
-		"names. This writer's role can't delete them, by design: they stay billed, and the budget counts them. A "+
-		"role with s3:DeleteObject can delete them: ")
+	assert.NotContains(t, out, "Failed to delete partial manifest")
+	assert.Equal(t, 1, strings.Count(out, "This writer's role can't delete"), out)
+	partial := manifest.UploadKey(p.prefix, id, manifest.PartialManifestFileNameGZ)
+	assert.Contains(t, out, "⚠️  This writer's role can't delete, by design, what upload "+id+" leaves under s3://"+
+		e.bucket+"/"+manifest.UploadKey(p.prefix, id, "")+": its partial manifest, which its final manifest "+
+		"supersedes, and 2 objects (4.9 KiB) a stopped cycle stored that no manifest names, which the budget counts. "+
+		"They stay billed; a role with s3:DeleteObject can delete them: s3://"+e.bucket+"/"+partial+", ")
 	for key := range l.objects {
 		assert.Contains(t, out, "s3://"+e.bucket+"/"+key)
 	}
@@ -382,6 +378,7 @@ func TestResume_AGhostshipCycleDeletesNothing(t *testing.T) {
 	left, open := e.present(t, p.prefix, l)
 	assert.Len(t, left, 2, "nothing is deleted")
 	assert.True(t, open, "nor aborted")
+	assert.Contains(t, e.keys(t, p.prefix+"/uploads/"+id), partial, "the partial manifest is left")
 
 	t.Setenv("AWS_ENDPOINT_URL", substrateURL)
 	cargoconfig.ClearGlobalCache()
@@ -400,4 +397,55 @@ func TestResume_AGhostshipCycleDeletesNothing(t *testing.T) {
 	}
 	assert.Equal(t, files+3000+2000, raw, "the files and the objects left")
 	assert.Equal(t, int64(len(m.Chunks)+2), recorded, "the chunks and the objects left")
+
+	// `list` and a later cycle take the upload as complete: its final
+	// manifest is stored, and the partial left beside it is no upload in
+	// progress.
+	out, err = runOut(t, NewListCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+id, "--region", testRegion, "--json")
+	require.NoError(t, err, out)
+	var listed struct {
+		UploadID    string     `json:"upload_id"`
+		CompletedAt *time.Time `json:"completed_at"`
+		TotalFiles  int        `json:"total_files"`
+	}
+	doc := strings.Index(out, "{") // after the progress line, which runOut keeps
+	require.GreaterOrEqual(t, doc, 0, out)
+	require.NoError(t, json.NewDecoder(strings.NewReader(out[doc:])).Decode(&listed))
+	assert.Equal(t, id, listed.UploadID)
+	assert.NotNil(t, listed.CompletedAt, "list takes the upload as complete")
+	assert.Equal(t, interruptedFiles, listed.TotalFiles)
+
+	rewriteVersion(t, src, "v2")
+	res, err := runOneSync(context.Background(), p)
+	require.NoError(t, err)
+	require.NotNil(t, res.Result, "the source changed")
+	assert.Equal(t, id, res.PrevUploadID, "the next cycle builds on the resumed upload, as the dataset's latest version")
+	assert.Equal(t, manifest.SyncTypeIncremental, res.SyncType)
+}
+
+// TestPrune_DeletesAPrunedVersionsPartialManifest pins #2004's reader audit.
+// A resume that can't delete its partial manifest, as a ghostship cycle's
+// can't, leaves it beside the final one. Every reader takes the final
+// manifest, but `dataset prune` deleted only a pruned version's final
+// manifest names, so the partial outlived it, and the version's root then
+// held a partial manifest and no final one: an upload still in progress, to
+// `delete`, `create upload --resume` and `fleet status`. Prune now deletes
+// the partial too.
+func TestPrune_DeletesAPrunedVersionsPartialManifest(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix := fmt.Sprintf("prune-partial-2004-%d", time.Now().UnixNano())
+	_, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	partial := manifest.UploadKey(prefix, ids[0], manifest.PartialManifestFileNameGZ)
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(partial),
+		Body: strings.NewReader("cargoship-test 2004 stray partial manifest")})
+	require.NoError(t, err)
+
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	require.NoError(t, err, out)
+	left := e.keys(t, prefix+"/uploads/"+ids[0])
+	assert.NotContains(t, left, partial, "the pruned version's partial manifest is deleted with it")
+	for _, k := range left {
+		name := k[strings.LastIndex(k, "/")+1:]
+		assert.NotContains(t, name, "manifest", "no manifest of the pruned version is left: %s", k)
+	}
 }

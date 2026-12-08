@@ -105,8 +105,10 @@ whole upload:
   multipart upload left because it is still receiving parts, so the record
   errs high, not low.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
-  since the writer's role can't, by design. It names what it found in one
-  line, `⚠️  A stopped cycle left <n> objects …`, and the budget records them
+  not even its own partial manifest, since the writer's role can't, by
+  design. It names what it leaves in one line, `⚠️  This writer's role can't
+  delete, by design, what upload <upload-id> leaves under …`, and the budget
+  records the objects
   ([Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
 
 A resume that completes stores what an uninterrupted run of the source as it is
