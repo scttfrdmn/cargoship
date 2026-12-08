@@ -685,19 +685,48 @@ func TestUploadResume_ACompletedFindWarnsOfTagsWithoutProject(t *testing.T) {
 	}
 
 	// The record is the state's project's, so a --tag that names its tags
-	// labels it, with no --project.
-	t.Run("a state that records a project", func(t *testing.T) {
-		e := newUploadEmulator(t)
-		useBudgetStore(t)
-		src := writeSourceTree(t, lostCostFiles)
-		prefix := fmt.Sprintf("lost-cost-tagwarn-1957-p-%d", time.Now().UnixNano())
-		e.loseUploadsManifestResponse(t, src, prefix,
-			func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
-				return e.upload(t, src, prefix, "--project", "p", "--tag", "env=x")
-			})
-		out, err := e.upload(t, src, prefix, "--resume", "--tag", "env=x")
-		require.NoError(t, err, out)
-		require.Contains(t, out, "already completed", "the resume must have found the upload stored")
-		assert.NotContains(t, out, "--tag has no effect without --project")
-	})
+	// labels it, with no --project. #1957 nit (MW1): on both returns; the
+	// marked one was judged by --project alone unseen.
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a state that records a project, marked completed %v", marked), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("lost-cost-tagwarn-1957-p-%d", time.Now().UnixNano())
+			id := e.loseUploadsManifestResponse(t, src, prefix,
+				func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+					return e.upload(t, src, prefix, "--project", "p", "--tag", "env=x")
+				})
+			if marked {
+				require.NoError(t, resume.MarkCompleted(id))
+			}
+			out, err := e.upload(t, src, prefix, "--resume", "--tag", "env=x")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "already completed", "the resume must have found the upload stored")
+			assert.NotContains(t, out, "--tag has no effect without --project")
+		})
+	}
+
+	// And a state that records none is recorded under the resume's
+	// --project, which its --tag labels. #1957 nit (MW2): a recordedProject
+	// that ignored --project went unseen.
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("--project, marked completed %v", marked), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			useBudgetStore(t)
+			src := writeSourceTree(t, lostCostFiles)
+			prefix := fmt.Sprintf("lost-cost-tagwarn-1957-q-%d", time.Now().UnixNano())
+			id := e.loseUploadsManifestResponse(t, src, prefix,
+				func(t *testing.T, e *uploadEmulator, src, prefix string) (string, error) {
+					return e.upload(t, src, prefix)
+				})
+			if marked {
+				require.NoError(t, resume.MarkCompleted(id))
+			}
+			out, err := e.upload(t, src, prefix, "--resume", "--project", "q", "--tag", "env=x")
+			require.NoError(t, err, out)
+			require.Contains(t, out, "already completed", "the resume must have found the upload stored")
+			assert.NotContains(t, out, "--tag has no effect without --project")
+		})
+	}
 }
