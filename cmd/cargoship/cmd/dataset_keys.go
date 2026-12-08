@@ -23,7 +23,8 @@ func normalizedObjectKey(key string) string {
 // compaction backs up before rewriting it: the normalized location if it is
 // there, else where a writer before #1012 put it ("/uploads/…" at a bucket root,
 // "<p>//uploads/…" for a prefix typed with a trailing slash). The rewrite itself
-// goes to the normalized location (UploadToS3), where readers look first.
+// goes to the normalized location (UploadToS3), where readers look first, and
+// the legacy copy is removed (#1858 review round 5).
 func compactionSourceKey(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (string, error) {
 	for _, base := range manifest.UploadsPrefixes(prefix) {
 		key := base + uploadID + "/" + manifest.ManifestFileNameGZ

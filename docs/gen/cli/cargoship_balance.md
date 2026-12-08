@@ -36,7 +36,9 @@ read (an S3 conditional write), so of two overlapping runs on one upload only
 the first to store its manifest succeeds. The other finds the manifest
 changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
 manifest as the first run stored it, and exits 1, saying another balance
-changed the manifest and to run balance again.
+changed the manifest and to run balance again. When the store gave no ETag for
+the manifest, there is nothing to condition the write on: it is a plain one, and
+balance warns that it can't check for another run.
 
 Examples:
   # Analyze shard balance only (read-only)
