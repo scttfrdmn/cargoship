@@ -143,8 +143,14 @@ func removeCacheEntry(p syncRunParams) string {
 
 // removeCacheEntryFor is removeCacheEntry, saying that a `cargoship sync
 // --force` doesn't do what: end a refusal, or make the cycles build on a full
-// version (#1854).
+// version (#1854). A cycle with no manifest cache has no entry to remove: it
+// reads its manifests from S3, so its way is fleetForceSync, as
+// fleetChunkFlagsWay names for one (#2044 review). No caller reaches this
+// with no cache, but one that did would panic the cycle.
 func removeCacheEntryFor(p syncRunParams, what string) string {
+	if p.manifestCache == nil {
+		return fleetForceSync(p, "for a full version of the dataset")
+	}
 	q := shellWord(agentPath(p.manifestCache.EntryPath(cacheKeyFor(p))))
 	return fmt.Sprintf("remove this source's manifest cache entry, with `%s rm %s` from the directory that holds the "+
 		"compose.yaml `ghostship init` wrote, or with `rm %s` on a host that runs the agent without compose. The next "+
