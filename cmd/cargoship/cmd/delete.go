@@ -478,6 +478,67 @@ Examples:
 			// or a cron sync can chain a new version through this upload
 			// meanwhile. Re-list and re-check immediately before deleting, as
 			// prune re-checks before it rewrites or deletes anything.
+			//
+			// #2047: what is re-checked last is what most likely changed. For an
+			// upload with a final manifest that is a version chained onto it, as
+			// a sync builds on the newest version, so its dependents go last;
+			// checked first, they missed a version written during the re-checks
+			// that followed, and the delete broke its chain. An interrupted
+			// upload, or one with no manifest, is what a resume finishes, and no
+			// version builds on one, so its own state goes last (#1534, #1563).
+			// After the last come the aborts, made only when a run left a
+			// multipart upload stale, and the accrual record's listing, made only
+			// with a budget store. Closing the window needs a lock across
+			// objects, which S3 doesn't offer (#1621). The aborts come after
+			// every re-check, so a refusal changes nothing.
+			recheckOwn := func() error {
+				// #1534: an interrupted upload may have been resumed meanwhile.
+				if interrupted != nil {
+					now, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
+					if err != nil {
+						return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+					}
+					if err := now.refusal(uploadID); err != nil {
+						return fmt.Errorf("%w (found re-checking just before the delete)", err)
+					}
+				}
+				// #1563: a run with no manifest may have resumed writing, or saved one.
+				var orphanNow *orphanState
+				if orphan != nil {
+					now, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
+					if err != nil {
+						return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+					}
+					if err := now.refusal(uploadID); err != nil {
+						return fmt.Errorf("%w (found re-checking just before the delete)", err)
+					}
+					orphanNow = &now
+				}
+				// #1616: a run may have started storing a chunk there meanwhile;
+				// what is aborted is what is stale now.
+				now, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow)
+				if err != nil {
+					return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+				}
+				if err := now.refusal(uploadID); err != nil {
+					return fmt.Errorf("%w (found re-checking just before the delete)", err)
+				}
+				open = now
+				return nil
+			}
+			ownLast := interrupted != nil || orphan != nil
+			if !ownLast {
+				if err := recheckOwn(); err != nil {
+					return err
+				}
+			}
+			// #1637: an object at an earlier release's key that another upload
+			// stored meanwhile is kept.
+			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
+			}
+			keptPriors = append(keptPriors, keptPriorsNow...)
 			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, keysToDelete)
 			if err != nil {
 				return err
@@ -488,54 +549,21 @@ Examples:
 			}
 			// #1891: a version written meanwhile may leave out what this one
 			// holds, as a sync --force does.
-			if interrupted == nil && orphan == nil {
+			if !ownLast {
 				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, keysToDelete, drops,
 					prefixURL(bucket, prefix), allowDropping); err != nil {
 					return err
 				}
 			}
-			// #1534: an interrupted upload may have been resumed meanwhile.
-			if interrupted != nil {
-				now, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
-				if err != nil {
-					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
-				}
-				if err := now.refusal(uploadID); err != nil {
-					return fmt.Errorf("%w (found re-checking just before the delete)", err)
-				}
-			}
-			// #1563: a run with no manifest may have resumed writing, or saved one.
-			var orphanNow *orphanState
-			if orphan != nil {
-				now, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
-				if err != nil {
-					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
-				}
-				if err := now.refusal(uploadID); err != nil {
-					return fmt.Errorf("%w (found re-checking just before the delete)", err)
-				}
-				orphanNow = &now
-			}
-			// #1616: a run may have started storing a chunk there meanwhile;
-			// what is aborted is what is stale now.
-			open, err = uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow)
-			if err != nil {
-				return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
-			}
-			if err := open.refusal(uploadID); err != nil {
-				return fmt.Errorf("%w (found re-checking just before the delete)", err)
-			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
 			kept, keptBy = append(kept, keptNow...), unionIDs(keptBy, keptByNow)
-			// #1637: so is an object at an earlier release's key that another
-			// upload stored meanwhile.
-			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
-			if err != nil {
-				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
+			if ownLast {
+				if err := recheckOwn(); err != nil {
+					return err
+				}
 			}
-			keptPriors = append(keptPriors, keptPriorsNow...)
 			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 
 			// #1616: first the multipart uploads a run left open. One S3

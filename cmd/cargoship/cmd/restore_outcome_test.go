@@ -89,3 +89,28 @@ func TestRestoreOutcomeError_IncludesReasons(t *testing.T) {
 
 	assert.NoError(t, restoreOutcomeError(&manifest.RestoreStats{Restored: 3}))
 }
+
+// TestDownloadOutcomeError pins #2047: download's error said "restore
+// failed: 0 of 1 file(s) restored". It says "download" now, with the same
+// exit-code contract and the same reasons.
+func TestDownloadOutcomeError(t *testing.T) {
+	for _, tt := range []struct {
+		stats manifest.RestoreStats
+		want  string
+	}{
+		{manifest.RestoreStats{Restored: 3}, ""},
+		{manifest.RestoreStats{}, ""},
+		{manifest.RestoreStats{Failed: 2}, "download failed: 0 of 2 file(s) downloaded"},
+		{manifest.RestoreStats{Restored: 1, Failed: 1}, "download incomplete: 1 of 2 file(s) failed"},
+		{manifest.RestoreStats{Failed: 1, Errors: []string{"reason-0"}}, "download failed: 0 of 1 file(s) downloaded:\n  reason-0"},
+	} {
+		err := downloadOutcomeError(&tt.stats)
+		if tt.want == "" {
+			assert.NoError(t, err, "%+v", tt.stats)
+			continue
+		}
+		if assert.Error(t, err, "%+v: the exit code must reflect the failure", tt.stats) {
+			assert.Equal(t, tt.want, err.Error())
+		}
+	}
+}
