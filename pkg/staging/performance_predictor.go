@@ -25,6 +25,10 @@ func NewPerformancePredictor(config *StagingConfig) *PerformancePredictor {
 
 // Start begins the performance predictor.
 func (pp *PerformancePredictor) Start(ctx context.Context) {
+	// #1991: they end when ctx does, or at Shutdown. ctx was ignored, so a
+	// stager's Stop left them running.
+	context.AfterFunc(ctx, pp.cancel)
+
 	// Start cache cleanup routine
 	pp.wg.Add(1)
 	go func() {
