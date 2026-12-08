@@ -52,7 +52,10 @@ type Rewrite struct {
 	//
 	// #2005 review: they are the manifests the writer first recorded of the
 	// version, which a later record of it keeps, not the ones listed then:
-	// a record vouches for the manifest as first seen.
+	// a record vouches for the manifest as first seen. Review round 3: until
+	// a cycle judges a compaction of the version, whose manifests it records
+	// as listed, the new first sight. The compaction's backup is a copy of
+	// the manifest recorded before, and stays beside it.
 	Manifests map[string]string `json:"manifests,omitempty"`
 	// ManifestSizes are the sizes S3 listed each of Manifests with, by key
 	// (#2005 review F2). A `dataset prune` that compacts the version leaves
@@ -62,6 +65,12 @@ type Rewrite struct {
 	// copy keeps an object's size, not always its ETag. Optional, as
 	// Manifests is.
 	ManifestSizes map[string]int64 `json:"manifest_sizes,omitempty"`
+	// Compacted is set when Manifests are those of a compaction of the
+	// version a cycle judged (#2005 review round 3), or of a balance since.
+	// The backup beside them is a copy of the manifest recorded before, so
+	// it no longer tells an expiry that the version builds on nothing: this
+	// does, while the backup is listed. Optional, as Manifests is.
+	Compacted bool `json:"compacted,omitempty"`
 }
 
 // rewritesFile is a source's Rewrites as stored.

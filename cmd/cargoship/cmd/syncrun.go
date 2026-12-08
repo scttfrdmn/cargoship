@@ -1314,8 +1314,7 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 	for _, id := range slices.Sorted(maps.Keys(listed)) {
 		before, ok := recorded[id]
 		r := newRewrite(listed[id])
-		var replaced string
-		if r.Manifests, r.ManifestSizes, replaced = recordManifests(listed[id], before, ok, vouched[id], named); replaced != "" {
+		if replaced := recordManifests(&r, listed[id], before, ok, vouched[id], named); replaced != "" {
 			cause := replacedRewriteCause(before, replaced)
 			return cachedParentCheck{gone: true, cause: cause, warning: replacedRewriteWarning(cause)}, nil
 		}
@@ -1359,8 +1358,8 @@ func newRewrite(v *syncParent) manifestcache.Rewrite {
 		Manifests: v.finalManifests(), ManifestSizes: v.finalManifestSizes()}
 }
 
-// recordManifests returns the final manifests, with their sizes, a record
-// of v, a version this cycle listed as rewritten, lists, given before, the
+// recordManifests sets the final manifests, with their sizes, r, a record of
+// v, a version this cycle listed as rewritten, lists, given before, the
 // record of it an earlier cycle saved, when recorded (#2005 review F1). A
 // record vouches for the manifests it was first made with, which a later
 // one keeps: a manifest listed now that isn't one of them is one written
@@ -1376,19 +1375,35 @@ func newRewrite(v *syncParent) manifestcache.Rewrite {
 // gets them only from a cycle whose expiry vouched for the version by that
 // stamp (vouched, revalidateExpired's found): from any other cycle, a
 // manifest put back since would pass for the one first seen.
-func recordManifests(v *syncParent, before manifestcache.Rewrite, recorded, vouched bool,
-	named map[string]bool) (manifests map[string]string, sizes map[string]int64, replaced string) {
+//
+// #2005 review round 3: a compaction of the version is recorded as listed,
+// the new first sight. Its backup is of the size of the manifest recorded
+// before it, and stays: kept as the record, that manifest let the backup
+// vouch for any manifest put at its key after, as compactionOf judges one.
+// Recorded so, one put over the compaction isn't one recorded, and the
+// backup isn't of the size of the one that is. r.Compacted says the
+// manifests are a compaction's, for an expiry, which the backup no longer
+// tells (expiredListing.throughCompaction); kept manifests keep it.
+func recordManifests(r *manifestcache.Rewrite, v *syncParent, before manifestcache.Rewrite, recorded, vouched bool,
+	named map[string]bool) (replaced string) {
+	r.Manifests, r.ManifestSizes, r.Compacted = before.Manifests, before.ManifestSizes, before.Compacted
 	switch {
 	case !recorded, len(before.Manifests) == 0 && vouched:
-		return v.finalManifests(), v.finalManifestSizes(), ""
+		r.Manifests, r.ManifestSizes, r.Compacted = v.finalManifests(), v.finalManifestSizes(), false
+		return ""
 	case len(before.Manifests) == 0:
-		return nil, nil, ""
+		r.Manifests, r.ManifestSizes, r.Compacted = nil, nil, false
+		return ""
 	}
-	if k := v.unrecordedManifest(before.Manifests); k != "" && !v.compactionOf(before) &&
-		v.manifestReplacedSince(before.Listed, before.Manifests, named) {
-		return nil, nil, k
+	switch k := v.unrecordedManifest(before.Manifests); {
+	case k == "":
+	case v.compactionOf(before):
+		r.Manifests, r.ManifestSizes, r.Compacted = v.finalManifests(), v.finalManifestSizes(), true
+	case v.manifestReplacedSince(before.Listed, before.Manifests, named):
+		r.Manifests, r.ManifestSizes, r.Compacted = nil, nil, false
+		return k
 	}
-	return before.Manifests, before.ManifestSizes, ""
+	return ""
 }
 
 // recordedNamed returns the data objects entry, a manifest cache entry's
@@ -1896,6 +1911,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 	}
 	records := rewriteRecords(p)
 	var compacted string
+	var judged bool // compacted is a compaction of the manifest stamped or recorded
 	switch {
 	case walk.denied == nil:
 	case !listed.manifests[walk.deniedAt]:
@@ -1909,7 +1925,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		chk.unread = walk.denied
 		return prev, chk, nil
 	default:
-		chain, compacted = listed.throughCompaction(prev.expiredChain, prev.expiredStamps, records)
+		chain, compacted, judged = listed.throughCompaction(prev.expiredChain, prev.expiredStamps, records)
 	}
 	chk.named = listed.named
 	chk.gone = listed.goneManifests(chain)
@@ -1955,9 +1971,10 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 			default:
 				// #2005 review F2: but not the version a `dataset prune`
 				// compacted, whose manifest is the compaction's
-				// (throughCompaction), not the one recorded.
+				// (throughCompaction), not the one recorded. Round 3: one a
+				// record says is compacted is held to it (judged isn't set).
 				rewrote[v.uploadID] = true
-				if v.uploadID != compacted && slices.Contains(chain, v.uploadID) &&
+				if (v.uploadID != compacted || !judged) && slices.Contains(chain, v.uploadID) &&
 					v.manifestReplacedSince(r.Listed, r.Manifests, named) {
 					since = append(since, v.uploadID)
 				}
@@ -1998,7 +2015,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		// and the cycle's record of it (checkRewrites) doesn't keep a
 		// refreshed entry with no record: the next cycle would record the
 		// version as listed then, which may be a manifest written over it.
-		if err := recordFirstSight(p, entry, found); err != nil {
+		if err := recordFirstSight(p, entry, found, compacted); err != nil {
 			note += fmt.Sprintf("; the versions it found rewritten couldn't be recorded (%v), so it wasn't saved "+
 				"refreshed, and the next cycle lists it again", err)
 		} else if err := p.manifestCache.Refresh(cacheKeyFor(p), entry.UploadID, chain, stamps); err != nil {
@@ -2016,7 +2033,14 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 // them again after (checkRewrites), keeping these manifests. One the record
 // lists already is left to that check, which holds it to what that record
 // lists. A record that can't be read is left alone: that check refuses it.
-func recordFirstSight(p syncRunParams, entry *manifest.Manifest, found []*syncParent) error {
+//
+// #2005 review round 3: except compacted, the version whose compaction the
+// expiry judged (expiredListing.throughCompaction), when its manifest isn't
+// one the record lists: the compaction's manifests, as listed now, are
+// recorded as the new first sight, as checkRewrites records a compaction it
+// judges (recordManifests), so a writer stopped before that check doesn't
+// keep a record the compaction's backup vouches for any manifest against.
+func recordFirstSight(p syncRunParams, entry *manifest.Manifest, found []*syncParent, compacted string) error {
 	if p.manifestCache == nil || len(found) == 0 {
 		return nil
 	}
@@ -2025,19 +2049,22 @@ func recordFirstSight(p syncRunParams, entry *manifest.Manifest, found []*syncPa
 	if err != nil {
 		return nil
 	}
-	n := len(rewrites)
+	changed := false
 	files := readFiles(entry, p.prefix)
 	for _, v := range found {
-		if slices.ContainsFunc(rewrites, func(r manifestcache.Rewrite) bool { return r.UploadID == v.uploadID }) {
-			continue
+		switch i := slices.IndexFunc(rewrites, func(r manifestcache.Rewrite) bool { return r.UploadID == v.uploadID }); {
+		case i < 0:
+			r := newRewrite(v)
+			if v.uploadID == entry.UploadID {
+				r.Files = files[v.uploadID] // #1801, as checkRewrites records it
+			}
+			rewrites, changed = append(rewrites, r), true
+		case v.uploadID == compacted && len(rewrites[i].Manifests) > 0 && v.unrecordedManifest(rewrites[i].Manifests) != "":
+			rewrites[i].Manifests, rewrites[i].ManifestSizes = v.finalManifests(), v.finalManifestSizes()
+			rewrites[i].Compacted, changed = true, true
 		}
-		r := newRewrite(v)
-		if v.uploadID == entry.UploadID {
-			r.Files = files[v.uploadID] // #1801, as checkRewrites records it
-		}
-		rewrites = append(rewrites, r)
 	}
-	if len(rewrites) == n {
+	if !changed {
 		return nil
 	}
 	return p.manifestCache.SaveRewrites(k, rewrites)
@@ -2226,14 +2253,25 @@ func (l *expiredListing) goneManifests(chain []string) []string {
 // manifest, and when a cycle within the entry's age recorded the version,
 // the entry's stamp of it is the manifest before the balance: the
 // compaction wasn't seen, and the cycle uploaded a full version.
+//
+// judged is set when the version's manifest is that compaction, of the
+// manifest stamped or recorded. #2005 review round 3: a cycle that judges a
+// compaction records it (Rewrite.Compacted), and the backup, a copy of the
+// manifest recorded before, then tells neither: a version so recorded, its
+// backup still listed, builds on nothing too, but its manifest is held to
+// the record, not judged by the backup, so judged isn't set.
 func (l *expiredListing) throughCompaction(chain []string, stamps map[string]manifest.ObjectStamp,
-	records map[string]manifestcache.Rewrite) ([]string, string) {
+	records map[string]manifestcache.Rewrite) (through []string, compacted string, judged bool) {
 	for i, id := range chain {
-		if l.compacted[id] && (l.rewrittenByCompaction(id, stamps) || l.compactedRecorded(id, records[id])) {
-			return chain[:i+1], id
+		switch {
+		case !l.compacted[id]:
+		case l.rewrittenByCompaction(id, stamps) || l.compactedRecorded(id, records[id]):
+			return chain[:i+1], id, true
+		case records[id].Compacted:
+			return chain[:i+1], id, false
 		}
 	}
-	return chain, ""
+	return chain, "", false
 }
 
 // compactedRecorded reports whether version id's manifest was rewritten by a

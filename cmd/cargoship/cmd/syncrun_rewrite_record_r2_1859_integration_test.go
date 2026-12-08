@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,8 +79,10 @@ func TestRunOneSync_AManifestPutBackBeforeAPlainCycleIsAFullVersion(t *testing.T
 // balancedSecondVersion is a write-only writer with v1, of a.dat and b.dat
 // packed into a chunk, and v2, which replaces b.dat and adds c.dat, packed
 // into a chunk of its own, which a `cargoship balance --execute` of v2 then
-// vacated. The dataset reads a.dat from v1's root.
-func balancedSecondVersion(t *testing.T, e *uploadEmulator) (p syncRunParams, want map[string]string, v2 string) {
+// vacated. The dataset reads a.dat from v1's root. before is v2's manifest
+// as stored before the balance, which names the chunk it vacated.
+func balancedSecondVersion(t *testing.T, e *uploadEmulator) (p syncRunParams, want map[string]string, v2 string,
+	before []byte) {
 	t.Helper()
 	ctx := context.Background()
 	p, want, _ = writeOnlyPackedWriter(t, e)
@@ -91,10 +94,11 @@ func balancedSecondVersion(t *testing.T, e *uploadEmulator) (p syncRunParams, wa
 	require.NoError(t, err)
 	require.False(t, res.NoChanges)
 	v2 = res.Result.UploadID
+	before = e.object(t, p.prefix+"/uploads/"+v2+"/"+manifest.ManifestFileNameGZ)
 	out, err := e.balance(t, p.prefix, v2, nil, "--execute")
 	require.NoError(t, err, out)
 	require.Contains(t, out, "Deleted 1 of 1 vacated chunk(s)", "the balance vacated v2's chunk:\n%s", out)
-	return p, want, v2
+	return p, want, v2, before
 }
 
 // assertBuiltOnCompacted checks that res, a cycle after a `dataset prune`
@@ -125,9 +129,13 @@ func assertBuiltOnCompacted(t *testing.T, e *uploadEmulator, p syncRunParams, re
 // backup isn't the size stamped) and uploaded a full version: the record
 // lists the size of each manifest, so the backup is matched against the one
 // recorded too. A cycle within the entry's age between the prune and the
-// expiry lists v2 again, which, as F1 has it, doesn't record the
-// compaction's manifest over the one recorded: it is judged a compaction
-// there too.
+// expiry lists v2 again and judges it a compaction there too, which, as
+// review round 3 has it, it records as the new first sight. The record's
+// size is then the compaction's, not the backup's, and the stamp predates
+// the balance, so the record marks it a compaction (Rewrite.Compacted): the
+// expiry still ends v2's chain there and builds on it (#2016 review item 4).
+// Without the mark it walked on to the pruned v1, whose manifest is gone,
+// and uploaded a full version.
 func TestRunOneSync_APruneThatCompactsARecordedBalancedVersionIsNoReplacement(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -142,7 +150,7 @@ func TestRunOneSync_APruneThatCompactsARecordedBalancedVersionIsNoReplacement(t 
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			ctx := context.Background()
-			p, want, v2 := balancedSecondVersion(t, e)
+			p, want, v2, _ := balancedSecondVersion(t, e)
 			if c.expired {
 				expireEntry(t, p)
 			}
@@ -162,6 +170,17 @@ func TestRunOneSync_APruneThatCompactsARecordedBalancedVersionIsNoReplacement(t 
 				res, err = runOneSync(ctx, p)
 				require.NoError(t, err)
 				assertBuiltOnCompacted(t, e, p, res, v2)
+				// #2005 review round 3, #2016 review item 4: the cycle records
+				// the compaction as the new first sight, marked as one, so the
+				// expiry still ends v2's chain there though neither the stamp
+				// nor the record's size tells the backup for its copy.
+				rs, err := p.manifestCache.LoadRewrites(cacheKeyFor(p))
+				require.NoError(t, err)
+				require.Len(t, rs, 1)
+				assert.True(t, rs[0].Compacted, "the record says v2's manifest is a compaction's")
+				require.Len(t, rs[0].Manifests, 1)
+				assert.Equal(t, etagOf(t, e, key), strings.Trim(rs[0].Manifests[key], `"`),
+					"the compaction is recorded as listed")
 			}
 
 			expireEntry(t, p)

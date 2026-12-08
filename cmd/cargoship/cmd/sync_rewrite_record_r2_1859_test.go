@@ -30,6 +30,7 @@ func TestRecordManifests(t *testing.T) {
 	type want struct {
 		manifests map[string]string
 		sizes     map[string]int64
+		compacted bool
 		replaced  string
 	}
 	for _, tc := range []struct {
@@ -56,18 +57,31 @@ func TestRecordManifests(t *testing.T) {
 			objects: map[string]string{mf: `"m2"`, newChunk: `"n"`}, sizes: map[string]int64{mf: 130},
 			modified: map[string]time.Time{mf: at(20), newChunk: at(19)}, before: before, recorded: true,
 			want: want{manifests: before.Manifests, sizes: before.ManifestSizes}},
-		{name: "a compaction, its backup the size recorded: the recorded ones are kept",
+		// #2005 review round 3: the compaction is the new first sight.
+		{name: "a compaction, its backup the size recorded: the compaction's are recorded",
 			objects: map[string]string{mf: `"m3"`, bak: `"other-etag"`}, sizes: map[string]int64{mf: 300, bak: 100},
 			modified: map[string]time.Time{mf: at(20), bak: at(20)}, before: before, recorded: true,
-			want: want{manifests: before.Manifests, sizes: before.ManifestSizes}},
+			want: want{manifests: map[string]string{mf: `"m3"`}, sizes: map[string]int64{mf: 300}, compacted: true}},
+		{name: "a manifest over a recorded compaction, beside its backup: replaced",
+			objects: map[string]string{mf: `"m1"`, bak: `"other-etag"`}, sizes: map[string]int64{mf: 100, bak: 100},
+			modified: map[string]time.Time{mf: at(30), bak: at(20)}, recorded: true,
+			before: manifestcache.Rewrite{UploadID: id, Listed: at(20), Manifests: map[string]string{mf: `"m3"`},
+				ManifestSizes: map[string]int64{mf: 300}, Compacted: true},
+			want: want{replaced: mf}},
+		{name: "the recorded compaction: kept, compacted",
+			objects: map[string]string{mf: `"m3"`, bak: `"other-etag"`}, sizes: map[string]int64{mf: 300, bak: 100},
+			modified: map[string]time.Time{mf: at(20), bak: at(20)}, recorded: true,
+			before: manifestcache.Rewrite{UploadID: id, Listed: at(20), Manifests: map[string]string{mf: `"m3"`},
+				ManifestSizes: map[string]int64{mf: 300}, Compacted: true},
+			want: want{manifests: map[string]string{mf: `"m3"`}, sizes: map[string]int64{mf: 300}, compacted: true}},
 		{name: "a backup of another size: replaced",
 			objects: map[string]string{mf: `"m3"`, bak: `"m1"`}, sizes: map[string]int64{mf: 300, bak: 99},
 			modified: map[string]time.Time{mf: at(20), bak: at(20)}, before: before, recorded: true,
 			want: want{replaced: mf}},
-		{name: "a record with no sizes: a backup of the recorded ETag is a compaction",
+		{name: "a record with no sizes: a backup of the recorded ETag is a compaction, recorded",
 			objects: map[string]string{mf: `"m3"`, bak: "m1"}, sizes: map[string]int64{mf: 300, bak: 7},
 			modified: map[string]time.Time{mf: at(20), bak: at(20)}, before: unsized, recorded: true,
-			want: want{manifests: unsized.Manifests}},
+			want: want{manifests: map[string]string{mf: `"m3"`}, sizes: map[string]int64{mf: 300}, compacted: true}},
 		{name: "a record with no sizes: a backup of another ETag isn't",
 			objects: map[string]string{mf: `"m3"`, bak: `"m0"`}, sizes: map[string]int64{mf: 300, bak: 100},
 			modified: map[string]time.Time{mf: at(20), bak: at(20)}, before: unsized, recorded: true,
@@ -82,8 +96,10 @@ func TestRecordManifests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &syncParent{prefix: "p", uploadID: id, objects: tc.objects, modified: tc.modified, sizes: tc.sizes}
-			manifests, sizes, replaced := recordManifests(v, tc.before, tc.recorded, tc.vouched, named)
-			assert.Equal(t, tc.want, want{manifests: manifests, sizes: sizes, replaced: replaced})
+			var r manifestcache.Rewrite
+			replaced := recordManifests(&r, v, tc.before, tc.recorded, tc.vouched, named)
+			assert.Equal(t, tc.want, want{manifests: r.Manifests, sizes: r.ManifestSizes, compacted: r.Compacted,
+				replaced: replaced})
 		})
 	}
 }

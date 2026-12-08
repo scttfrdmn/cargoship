@@ -471,7 +471,14 @@ as before it expired, when both of these hold:
   - a `.pre-compact.bak` beside the manifest, of the size of the one recorded, as a prune
     that compacted the version leaves. The entry's stamp of such a version's manifest may
     be from before the balance, when a cycle within the entry's age recorded it, so the
-    record's size is what tells the compaction.
+    record's size is what tells the compaction. The cycle that tells it records the
+    compaction's manifests and sizes as it listed them, in place of the ones it first saw,
+    before an expiry refreshes the entry. The backup stays, and it is a copy of the
+    manifest recorded before, so a manifest put over the compaction later is neither the
+    one recorded nor beside a backup of its size, and gets a full version. The record also
+    marks the manifests as a compaction's: with the record's size now the compaction's and
+    the entry's stamp from before the balance, the mark is what tells a later expiry that
+    the version's chain ends there.
 
   What it can't see:
   - A record vouches for the manifest as the writer first saw it. A manifest written over
@@ -489,9 +496,18 @@ as before it expired, when both of these hold:
     balance kept every chunk of uploads one, at its entry's next expiry: 30 days after
     the last cycle with a change saved the entry, by default. That is once per such balance
     per writer, where v0.51.1 uploaded a full version at every expiry.
+  - A manifest put over a compaction of the version before the writer next lists it: that
+    cycle takes it for the compaction, records it, and builds on it, as with the balance's
+    manifest before the first cycle.
+  - A `dataset prune` stopped after it stored the backup and before it wrote the
+    compaction leaves the backup beside the manifest recorded, which a listing doesn't
+    tell from a compaction. A manifest put at the version's key after that, such as a copy
+    of the one from before the balance, is taken for the compaction, recorded, and built
+    on, and the dataset doesn't restore.
 
   [#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance would
-  leave for a listing to see, which would remove all three.
+  leave for a listing to see, which would remove the first three. The last two are about
+  a prune's backup, which no such mark tells apart.
 
   A refresh records what it listed. An entry that records no stamp of a manifest gets a full
   version, which records them: one written before v0.52.0, or written by an older
