@@ -304,6 +304,10 @@ func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, buc
 				d.Bytes += aws.ToInt64(o.Size)
 				d.Objects++
 				u.Data[class] = d
+				// #1473: a balance's chunk is counted in its cohort.
+				if _, m, ok := parseBalanceChunkName(name); ok {
+					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
+				}
 			}
 			if t := aws.ToTime(o.LastModified); t.After(u.Newest) {
 				u.Newest = t.UTC()
@@ -471,6 +475,12 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport) {
 		p("\nUntracked (no open entry stands for it):\n")
 		for _, u := range rep.Untracked {
 			p("  %-13s %q under %q: %s in %d objects: %s\n", u.Code, u.UploadID, u.Location, formatBytes(u.Bytes), u.Objects, u.Reason)
+		}
+	}
+	if len(rep.Unattributed) > 0 {
+		p("\nUnattributed balance chunks (counted in their upload's entry of its own data):\n")
+		for _, u := range rep.Unattributed {
+			p("  %q under %q: %s in %d objects: %s\n", u.UploadID, u.Location, formatBytes(u.Bytes), u.Objects, u.Reason)
 		}
 	}
 	if rep.Unlocated > 0 {

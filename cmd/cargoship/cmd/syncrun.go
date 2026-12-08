@@ -105,7 +105,9 @@ type syncRunResult struct {
 	// had no entry yet.
 	CacheNote string
 	// CostNote carries a failure to record the cycle's cost against the writer's
-	// budget (#991), for the caller to log. The bytes are in S3 either way.
+	// budget (#991), or the cost of the version it builds on when nothing
+	// recorded that (#1934), for the caller to log. The bytes are in S3 either
+	// way.
 	CostNote string
 	// ParentWarning says, for the heartbeat, that the version this cycle
 	// would have built on was gone, so it uploaded a full version, or that
@@ -140,7 +142,7 @@ type syncRunResult struct {
 // performs, factored for reuse by the ghostship daemon. Unlike the sync command it
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
-func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
+func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr error) {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
@@ -230,6 +232,25 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 			syncType = manifest.SyncTypeFull
 			deltaSource = deltaSourceNone
 		}
+	}
+	// #1934: a version an earlier cycle stored, but lost the response to its
+	// manifest's write, so it recorded nothing. Under the rule of the cycle's
+	// own record, below. A failure is the cycle's CostNote, as that one's is.
+	var builtOnNote string
+	if previousManifest != nil && !p.dryRun && p.costMgr != nil && budgetStoreExists() {
+		var note strings.Builder
+		recordBuiltOn(ctx, &note, p.costMgr, store, previousManifest.UploadID, completedCost{projectID: p.projectID,
+			storageClass: p.storageClass, region: p.region, location: cost.UploadLocation(p.bucket, p.prefix)})
+		builtOnNote = noteText(note.String())
+	}
+	if builtOnNote != "" {
+		// #1951 review: a failed cycle returns no result to carry the note on,
+		// and the agent logs only its error, so the error carries it.
+		defer func() {
+			if rerr != nil {
+				rerr = withNote(rerr, builtOnNote)
+			}
+		}()
 	}
 
 	// #716: the delta must see the same tree the uploader will, or excluded files are
@@ -421,7 +442,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		// re-establish, which is the intended cost: a listing of what it names, and a
 		// full version only when that isn't all stored (#1757).
 		res := &syncRunResult{NoChanges: true, Delta: delta, SyncType: syncType, PrevUploadID: prevUploadID(previousManifest),
-			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning}
+			DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, CostNote: builtOnNote}
 		if !p.dryRun {
 			res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		}
@@ -456,7 +477,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		}
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: err == nil, UploadID: m.UploadID},
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
-			ParentWarning: parentWarning, ModeWarning: encWarning}
+			ParentWarning: parentWarning, ModeWarning: encWarning, CostNote: builtOnNote}
 		if err != nil {
 			// #1933: its manifest may be stored (#1622), so it returns the
 			// result a pipeline cycle's does then: the version failed, with
@@ -563,7 +584,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	}
 	res := &syncRunResult{Delta: delta, Result: result, SyncType: syncType, PrevUploadID: previousUploadID,
 		DeltaSource: deltaSource, CacheNote: cacheNote, ParentWarning: parentWarning, ModeNote: modeNote,
-		ModeWarning: modeWarning}
+		ModeWarning: modeWarning, CostNote: builtOnNote}
 	if !result.Success {
 		// #1854: a failed cycle records no version, so it mixes nothing,
 		// unless its manifest may be stored (#1622). The next cycle may then
@@ -598,7 +619,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
 			Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
-			res.CostNote = err.Error()
+			res.CostNote = joinWarnings(res.CostNote, err.Error())
 		}
 	}
 
@@ -1803,6 +1824,16 @@ func (l *expiredListing) throughCompaction(chain []string, stamps map[string]man
 // another, and the backup a compaction leaves beside it is the size of the
 // one recorded. A copy keeps an object's size, but not always its ETag (an
 // SSE-KMS object's isn't its MD5).
+//
+// #1858 review round 6: a prune stores the compaction of a version a
+// release before v0.44.0 stored at the legacy key ("<p>//uploads/…", #1012)
+// at the normalized key, with its backup beside it, and removes the legacy
+// manifest (#1858 review round 5), while stamps record the legacy key. This
+// reports false then, as for a version an earlier release compacted with
+// its backup beside the legacy key: the writer finds the versions before
+// the compacted one gone, and uploads a full version. That fails closed.
+// Judging the manifest a read finds first, not the key stamped, is a reader
+// change left to a follow-up.
 func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]manifest.ObjectStamp) bool {
 	st, ok := stamps[id]
 	if !ok {
@@ -2550,23 +2581,31 @@ func (s syncManifestStore) sourcedFetcher(head *manifest.Manifest, srcs map[stri
 // is (an unauthenticated one beside KMS data is refused), not trusted for the
 // encrypted one a restore would read.
 func (s syncManifestStore) readVersion(ctx context.Context, id string, encryptedFirst bool) (*manifest.Manifest, manifest.ManifestSource, error) {
+	return s.readVersionWith(ctx, id, encryptedFirst, manifest.DownloadOptions{})
+}
+
+// readVersionWith is readVersion with opts, for each read it makes (#1796:
+// opts.ETag, so the source names the ETag of the object whose bytes it
+// parsed).
+func (s syncManifestStore) readVersionWith(ctx context.Context, id string, encryptedFirst bool,
+	opts manifest.DownloadOptions) (*manifest.Manifest, manifest.ManifestSource, error) {
 	if encryptedFirst {
-		m, src, err := manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		m, src, err := manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id, opts)
 		if err == nil || !s3Refused(err) {
 			return m, src, err
 		}
-		pm, psrc, perr := manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+		pm, psrc, perr := manifest.DownloadPlaintextWithOptions(ctx, s.s3, s.bucket, s.prefix, id, opts)
 		if perr == nil && !claimsManifestEncryption(pm) {
 			return pm, psrc, nil
 		}
 		return nil, src, err
 	}
-	m, src, err := manifest.DownloadPlaintextWithSource(ctx, s.s3, s.bucket, s.prefix, id)
+	m, src, err := manifest.DownloadPlaintextWithOptions(ctx, s.s3, s.bucket, s.prefix, id, opts)
 	switch {
 	case err == nil && !claimsManifestEncryption(m):
 		return m, src, nil
 	case err == nil, manifest.IsNotFound(err), s3Refused(err):
-		return manifest.DownloadFromS3WithSource(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id)
+		return manifest.DownloadFromS3WithOptions(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix, id, opts)
 	}
 	return nil, src, err
 }

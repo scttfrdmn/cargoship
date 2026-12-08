@@ -525,6 +525,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix}
 			local := found.local
 			nothing, serr := settleCompleted(ctx, out, cmd.ErrOrStderr(), store, done, local, sourceDirs[0], completedHolds{
+				// #1934: as this run records an upload, when nothing did.
+				record: recordCompleted(ctx, cmd.ErrOrStderr(), costMgr, done, completedCost{projectID: projectID,
+					storageClass: storageClass, region: region, location: cost.UploadLocation(bucket, prefix)}),
 				unchanged: func(stored *manifest.Manifest) error {
 					return createCompletedKept(ctx, found, done, stored, resumeKey, storageClass,
 						cmd.Flags().Changed("storage-class"), s3Client, bucket, prefix)

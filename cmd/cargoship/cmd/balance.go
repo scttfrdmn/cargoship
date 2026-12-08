@@ -61,6 +61,17 @@ duration (30 days for STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR) for the
 days remaining: --dry-run estimates that charge, and --execute asks before it
 (--yes skips the question; with no terminal to ask on, it refuses, exit 2).
 
+With a budget store, --execute records what it did once the updated manifest
+is stored. The new chunks open an accrual entry of their own, named by their
+chunk IDs, at the current price, with a fresh minimum storage duration and
+the balance's requests. What S3 confirms deleted of the chunks it vacated
+closes the entry each was in, booking any early deletion: the upload's own,
+an earlier balance's, or the entry of a pruned version whose chunk a
+compacted manifest names. It warns when that takes or keeps a cost budget
+over its limit, and never refuses. A balance whose manifest isn't stored
+records nothing, and budget reconcile counts any new chunks it kept in the
+upload's own entry, reported as unattributed.
+
 When --execute fails before the updated manifest is stored, it deletes the
 new chunks it wrote, and the previous manifest stays as it was. So does an
 interrupt while it writes chunks. Each run's new chunks have keys of their own,
@@ -75,7 +86,9 @@ read (an S3 conditional write), so of two overlapping runs on one upload only
 the first to store its manifest succeeds. The other finds the manifest
 changed: it deletes the new chunks it wrote and no vacated chunk, leaves the
 manifest as the first run stored it, and exits 1, saying another balance
-changed the manifest and to run balance again.
+changed the manifest and to run balance again. When the store gave no ETag for
+the manifest, there is nothing to condition the write on: it is a plain one, and
+balance warns that it can't check for another run.
 
 Examples:
   # Analyze shard balance only (read-only)
@@ -256,6 +269,21 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string, dryRun bool) error {
 	out, errOut := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format, a...) }
+	// #1852: a store that gave no ETag leaves the manifest's write nothing to
+	// condition on, so it is a plain one.
+	if !dryRun && !src.GuardsWriteOf(m, false) {
+		_, _ = fmt.Fprintf(errOut, "Warning: S3 gave no ETag for the manifest s3://%s/%s, so this balance can't check "+
+			"that no other command, such as another balance or a prune, changed it before the rebalanced one is stored\n",
+			bucket, src.Key)
+	}
+
+	// #1473: an execution's requests are booked on the new chunks' accrual
+	// entry, as an upload's are on its own.
+	var counter *requestCounter
+	if !dryRun {
+		counter = &requestCounter{}
+		s3Client = countRequests(s3Client, counter)
+	}
 
 	// Configure rebalancing. #1531: the new chunks get the class of the chunks
 	// they come from, which RebalanceShards finds; they were all STANDARD.
@@ -342,7 +370,8 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 	// attempt of it was stored, and none still in flight can be. That counts
 	// as refused whatever attempts recorded, which also counts the 412's
 	// read-back and any earlier attempt that got no answer.
-	if werr := m.UploadToS3(ctx, writeClient, true, manifest.IfUnchanged(src)); werr != nil {
+	var sent manifest.SentObject
+	if werr := m.UploadToS3(ctx, writeClient, true, manifest.IfUnchanged(src), manifest.RecordSent(&sent)); werr != nil {
 		refused := attempts.refusedEach() || errors.Is(werr, manifest.ErrManifestChanged)
 		if err := rebalancedManifestWriteFailed(ctx, s3Client, kmsClient, bucket, prefix, uploadID, result.NewChunkKeys,
 			werr, refused); err != nil {
@@ -351,22 +380,58 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		p("✅ The updated manifest is stored (the response to its write was lost)\n")
 	}
 
+	// #1473: the manifest naming the new chunks is stored, so the budget
+	// store records them, and what S3 confirms deleted of the vacated chunks,
+	// however the rest ends.
+	rec := listBeforeRebalance(ctx, errOut, s3Client, bucket, uploadAt{prefix: prefix, id: uploadID}, result, counter,
+		len(result.ObsoleteChunkKeys) > 0)
+	var confirmed []string
+	defer func() { rec.record(ctx, out, errOut, confirmed) }()
+
 	// #1171: a pre-#1012 archive also has the old manifest at the legacy
 	// "p//uploads/<id>/" key, which names the chunks deleted below. Remove it
 	// first; if that fails, keep the chunks so the old manifest stays valid.
 	// refuseRelocatedRebalance ensured the bucket UploadToS3 wrote to (the one
 	// the manifest records) is the one it was read from (#1209).
+	//
+	// #1858 review round 7: RemoveLegacyManifests stores the manifest again
+	// when it doesn't read back as stored, on condition that it is still the
+	// one this run stored. Another balance that read it, and stored its own
+	// between that HEAD and the read-back, had this run's manifest stored
+	// over its own, which then named the chunks the other run deleted. When
+	// the write's response was lost (rebalancedManifestWriteFailed found it
+	// stored), its ETag isn't known, and the restore is a plain write.
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
+	ours := manifest.ManifestSource{Bucket: sent.Bucket, Key: sent.Key, ETag: sent.ETag}
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
-		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true) })
+		func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours)) })
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}
 	if lerr != nil {
 		_, _ = fmt.Fprintf(errOut, "Warning: %v\n", lerr)
-		if len(result.ObsoleteChunkKeys) > 0 {
+		// #1858 review round 8: once the pre-#1012 copy is removed, nothing
+		// of this upload names the vacated chunks: neither the manifest this
+		// run stored nor one another command stored over it. Before, it is
+		// the copy that still may.
+		if len(result.ObsoleteChunkKeys) > 0 && len(legacy) == 0 {
 			_, _ = fmt.Fprintf(errOut, "Warning: left the %d vacated chunk(s) in place: an older manifest of this upload may still name them\n",
 				len(result.ObsoleteChunkKeys))
+		} else if len(result.ObsoleteChunkKeys) > 0 {
+			orphanedVacatedChunks(ctx, errOut, s3Client, kmsClient, bucket, prefix, uploadID,
+				strings.TrimSuffix(current, "/"+manifest.ManifestFileNameGZ), result.ObsoleteChunkKeys)
+		}
+		switch {
+		case errors.Is(lerr, manifest.ErrManifestChanged) && manifest.IsNotFound(lerr):
+			// #1858 review round 8: the If-Match of the restore found no
+			// manifest there, so the upload was deleted meanwhile.
+			return fmt.Errorf("rebalanced, but the manifest of %s, s3://%s/%s, was deleted while this run removed its "+
+				"pre-#1012 copy: another command, such as delete, removed the upload meanwhile, so this run's manifest "+
+				"isn't stored again, and the chunks this run vacated are left in place: %w", m.UploadID, bucket, current, lerr)
+		case errors.Is(lerr, manifest.ErrManifestChanged):
+			return fmt.Errorf("rebalanced, but another command, such as another balance, stored a manifest of %s while "+
+				"this run removed its pre-#1012 copy, so that command's manifest is kept, not this run's, and the "+
+				"chunks this run vacated are left in place: %w", m.UploadID, lerr)
 		}
 		return fmt.Errorf("rebalanced, but a pre-#1012 manifest of %s could not be removed: %w", m.UploadID, lerr)
 	}
@@ -393,8 +458,17 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		}
 		deleted, errs := pipeline.DeleteObsoleteChunks(ctx, s3Client, bucket, deletable)
 		p("🧹 Deleted %d of %d vacated chunk(s)\n", deleted, len(vacated))
+		failed := map[string]bool{}
 		for _, err := range errs {
 			_, _ = fmt.Fprintf(errOut, "Warning: %v (left in place; nothing references it)\n", err)
+			if de := (*pipeline.ChunkDeleteError)(nil); errors.As(err, &de) {
+				failed[de.Key] = true
+			}
+		}
+		for _, k := range deletable {
+			if !failed[k] {
+				confirmed = append(confirmed, k)
+			}
 		}
 	}
 	// #1691: a vacated chunk read at its prior key, where another upload is
@@ -403,6 +477,37 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 
 	p("✅ Rebalancing complete!\n")
 	return nil
+}
+
+// orphanedVacatedChunks warns that the chunks a rebalance of upload uploadID
+// at bucket and prefix vacated, keys, are left in place though no manifest of
+// the upload names them now (#1858 review round 8). The pre-#1012 copy of its
+// manifest, which named them, is removed, and storing the manifest again
+// failed: what is stored now, if anything, is another command's manifest,
+// built from one that didn't name them either. They are billed until deleted,
+// so the warning lists those that are stored and no other upload names
+// (vacatedChunksToDelete), and says when they can be deleted: once the
+// upload's manifest, at upload, is settled. It reads on
+// pipeline.SettleContext, as the balance is failing.
+func orphanedVacatedChunks(ctx context.Context, w io.Writer, s3Client *s3.Client, kmsClient *kms.Client,
+	bucket, prefix, uploadID, upload string, keys []string) {
+	sctx, cancel := pipeline.SettleContext(ctx)
+	defer cancel()
+	all, unreadable, lerr := listUploadManifestsChecked(sctx, s3Client, kmsClient, bucket, prefix)
+	deletable, warning := vacatedChunksToDelete(keys, all, unreadable, lerr, uploadID, prefix)
+	if warning != "" {
+		_, _ = fmt.Fprintf(w, "Warning: %s\n", warning)
+	}
+	if present, _, perr := existingObjects(sctx, s3Client, bucket, prefix, deletable, nil); perr == nil {
+		deletable = present.only(deletable)
+	}
+	_, _ = fmt.Fprintf(w, "Warning: left the %d vacated chunk(s) in place. No manifest of this upload names them now "+
+		"that its pre-#1012 copy is removed, so they are billed until deleted. Once the upload's manifest is settled "+
+		"(`cargoship verify s3://%s/%s --deep` passes), delete these %d, which no other upload names either:\n",
+		len(keys), bucket, upload, len(deletable))
+	for _, key := range deletable {
+		_, _ = fmt.Fprintf(w, "  s3://%s/%s\n", bucket, key)
+	}
 }
 
 // rebalancedManifestWriteFailed settles a balance whose write of the updated

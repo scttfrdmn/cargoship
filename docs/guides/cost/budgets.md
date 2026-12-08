@@ -752,6 +752,46 @@ use. It never stops a deletion. If a listing or the store fails, the objects
 are deleted anyway, the command warns, and the data accrues in the ledger
 until `budget reconcile --apply` finds it gone.
 
+### Balancing data opens a cohort
+
+`balance --execute` rewrites some of an upload's chunks
+(`shard-N/chunk-rebalance-M.tar.zst`) and deletes the chunks it vacated.
+S3 bills the new chunks from the day they are written, with a fresh minimum
+storage duration, and bills the deleted ones the rest of theirs. Since
+v0.52.0, once the balance's manifest is stored, the ledger records both
+([#1473](https://github.com/scttfrdmn/cargoship/issues/1473)):
+
+- The new chunks open an entry of their own in the class they are written
+  in, a cohort of the upload's data named by the range of their chunk IDs
+  (M). It is priced at the current price, its minimum starts at the balance,
+  and it books the S3 requests the balance made and the bytes it read of an
+  infrequent-access class. Each request is priced at the tier of the class
+  of the object it touched: the chunks' class, or STANDARD for the
+  manifests it writes and reads. It adds nothing to the volume quota: the
+  upload's data is no larger.
+- What S3 confirmed deleted of the vacated chunks closes the entry each was
+  in, as a deletion does ([above](#deleting-data-closes-its-entries)), with
+  any early deletion, and the warning when that takes or keeps a cost budget
+  over. That is the upload's own entry, an earlier balance's cohort, or, for
+  a version whose manifest a prune compacted, the entry of the pruned
+  version whose chunk it was.
+- An object is in the cohort whose open entry's range holds its chunk ID.
+  Every other object is the upload's own. So a later delete, prune or
+  reconcile judges each entry by its own objects, after any number of
+  balances, instead of finding two open entries in one class
+  (`shared_class`).
+
+A balance whose manifest isn't stored records nothing. When S3 may still
+store the manifest it keeps the new chunks it wrote, and no manifest may name
+them. A balance before v0.52.0, or one run with no budget store, recorded no
+cohort either. `budget reconcile` counts such chunks in the upload's own
+entry, and reports them under "Unattributed balance chunks" (`unattributed`
+in `--json`). This errs low. The entry counts them only from the reconcile
+that finds them, and its minimum started before theirs, so an early deletion
+of them can be charged less than S3 charges, or not at all. A balance before
+v0.52.0 also booked nothing for the chunks it vacated. The recording needs
+the same permissions as a deletion's, and never stops the balance.
+
 ### Reconciling the ledger with S3
 
 The ledger knows what cargoship recorded. Data deleted outside cargoship, moved
@@ -879,8 +919,8 @@ recorded under more than one location, or another location listed holds
 it, the entry stays open (`ambiguous`).
 
 Entries in more than one project leave the upload as `mixed_projects`, as a
-deletion leaves it, and two open entries of it in one class leave it as
-`shared_class`: they are reported, not merged, since which of the data
+deletion leaves it, and two open entries of it in one class and cohort
+leave it as `shared_class`: they are reported, not merged, since which of the data
 listed is whose can't be told. An `ambiguous` entry doesn't stop its
 upload's other entries from being reconciled where they are recorded, and a
 class none of them is in from opening there. Each errs high: the entries

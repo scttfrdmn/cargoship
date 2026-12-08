@@ -305,6 +305,34 @@ Nothing at the key fails with
 In v0.51.1 each failed with only `record deletions: …`, so a version S3 had
 stored failed its sync, and nothing said a version might exist.
 
+The run that lost the response fails before it records the upload's cost in
+the budget. Since v0.52.0 the run that finds the upload stored records it, once,
+from its final manifest at `s3://<bucket>/<prefix>`
+([#1934](https://github.com/scttfrdmn/cargoship/issues/1934)): `upload --resume`,
+`create upload --resume` or `cargoship resume <upload-id>` that finds the final
+manifest stored and says "already completed", or the next `sync` or ghostship
+cycle that builds on the version. It records it as it records an upload of its
+own, with the budget rules that apply to any upload: it records when it has a
+project or a budget store exists, and a ghostship cycle only into a budget store
+that exists. The project is the one the upload's resume state records, the one
+it was started under, as every resume takes it; the run's own `--project` only
+when the state records none. A dry run records nothing. It records only what
+this machine's resume state names, and only while the budget has no entry of the
+upload, so a second run records nothing. A ghostship agent reads the budget
+store again before it checks, so it doesn't record a version that a resume or a
+reconcile recorded since its last cycle. A resume state that can't be read is a
+warning naming the reconcile command below, and a cycle that then fails carries
+that warning in its error. `cargoship resume` of a state already marked completed doesn't
+look at S3, so it records nothing; `upload --resume` of it does. The manifest
+doesn't say which class each object is in, so an `--auto-tier` upload is
+recorded whole in one class, the one its resume state names, not per class as a
+run that stores it records it; `cargoship budget reconcile` checks it against
+the classes S3 lists. When nothing records it (the resume state was removed or
+can't be read, the run was on another host, or the manifest couldn't be read),
+record it with
+`cargoship budget reconcile <project> --location s3://<bucket>/<prefix> --adopt --apply`,
+after a dry run without `--apply`.
+
 Releases up to v0.51.1 counted every failed manifest write as a failed run, and
 its cleanup deleted the objects a stored manifest names. In a `sync` (v0.51.0 and
 v0.51.1) that was silent: the next sync found the stored version, which matched
@@ -507,6 +535,47 @@ Finish it with `cargoship restore jobs list|check|download`, or retry with
 `--wait`. A job refused because files exist stays retryable with `--overwrite` or
 `--skip-existing`, and a job saved before v0.43.0 with a relative directory needs
 `restore jobs download --output DIR`. See [Restoring files](/guides/restoring).
+
+### Files a balance moved restore as `0644`
+
+`balance --execute` before v0.52.0 wrote each file it moved into its new chunk
+with mode `0644`
+([#1954](https://github.com/scttfrdmn/cargoship/issues/1954)), and restore
+applies the mode a chunk records. So a version balanced then restores those
+files as `0644`: a `0600` key comes back readable by every user, and a script
+loses its execute bits. Since v0.52.0 a file balance moves keeps the mode, owner
+and group its source chunk recorded. That doesn't change a chunk an earlier
+balance wrote, so a file it moved keeps `0644`, through later balances too.
+
+1. **Find the affected files.** They are the files whose entry names a chunk
+   balance wrote, `shard-<n>/chunk-rebalance-<m>.tar.zst` (`.tar` when
+   uncompressed):
+
+   ```bash
+   cargoship list s3://my-bucket/archives/uploads/<upload-id> --json |
+     jq -r '.files[] | select(.s3_key | test("chunk-rebalance-[0-9]+\\.tar")) | .path'
+   ```
+
+   The list also has files a balance since v0.52.0 moved from a chunk the
+   upload wrote, whose mode is right. Compare each with its source if you can.
+2. **Set the modes again.** After the restore, `chmod` each listed file to the
+   mode it had: from the source, or from a copy you trust.
+3. **On a bucket with S3 Versioning or Object Lock, the original modes are
+   still stored.** Balance deletes a source chunk it vacated without a version
+   ID, so S3 keeps that chunk, tar headers included, as a noncurrent version. A
+   source chunk it didn't vacate is still current. List the upload's chunks
+   with their history, then list the members of each noncurrent `chunk-<m>`
+   version with their modes:
+
+   ```bash
+   aws s3api list-object-versions --bucket my-bucket --prefix archives/uploads/<upload-id>/shard-
+   aws s3api get-object --bucket my-bucket --key archives/uploads/<upload-id>/shard-<n>/chunk-<m>.tar.zst \
+     --version-id <version-id> chunk.tar.zst
+   zstd -dc chunk.tar.zst | tar -tvf -
+   ```
+
+   A version `dataset prune` compacted names the chunks of the versions it
+   merged, under their own `uploads/<id>/`, so list those uploads' chunks too.
 
 ### Delete or prune refused: a manifest can't be read
 

@@ -90,8 +90,9 @@ Each state file contains upload progress, configuration, and file hashes.
 			// upload, against the upload's own project. resume had none.
 			ctx := context.Background()
 			projectID := ""
+			var tags map[string]string // its --tag values, which its record carries
 			if state.Settings != nil {
-				projectID = state.Settings.ProjectID
+				projectID, tags = state.Settings.ProjectID, state.Settings.Tags
 			}
 			var costMgr *cost.Manager
 			if !ignoreBudget {
@@ -161,8 +162,14 @@ Each state file contains upload progress, configuration, and file hashes.
 				// #1786 review round 2: resumeGuards' first check found the
 				// upload completed (refuseCompletedResume), so there is nothing
 				// to resume. Round 4: its finding, since #1795 composed the
-				// checks there.
-				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
+				// checks there. #1934: and the upload is recorded, when
+				// nothing recorded it, as the resume records it below.
+				if done := completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err); done != nil {
+					store := syncManifestStore{s3: s3Client, kms: readKMS, bucket: state.Bucket, prefix: state.Prefix}
+					recordFoundCompleted(ctx, cmd.ErrOrStderr(), costMgr, done.UploadID,
+						func() (*manifest.Manifest, error) { return storedFinal(ctx, store, done) },
+						completedCost{projectID: projectID, storageClass: state.StorageClass, region: state.Region, tags: tags,
+							location: cost.UploadLocation(state.Bucket, state.Prefix)})
 					return nil
 				}
 				return err
@@ -214,10 +221,6 @@ Each state file contains upload progress, configuration, and file hashes.
 			// records it (#1497): the state restores --auto-tier, and result counts
 			// the chunks the interrupted runs stored too. And with its --tag values.
 			bytes := resumedUploadBytes(pipe.GetManifest(), max(state.TotalBytes, result.TotalBytes))
-			var tags map[string]string
-			if state.Settings != nil {
-				tags = state.Settings.Tags
-			}
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,

@@ -37,6 +37,11 @@ func TestPrune_PreCompactBackupKeepsSSEKMS(t *testing.T) {
 				m.PreviousManifestID = v1
 			}
 			put(m)
+			// #1858 review round 2: prune deletes nothing while a kept
+			// version names an object that isn't stored.
+			_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(m.Files[0].S3Key),
+				Body: bytes.NewReader([]byte("f"))})
+			require.NoError(t, err)
 		}
 		return v1, v2
 	}
