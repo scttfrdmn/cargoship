@@ -63,32 +63,59 @@ func signalName(sig os.Signal) string {
 // that reports the signal that did (nil if none), and a stop function that
 // releases the signals. After the first signal the default handling is back,
 // so a second Ctrl-C ends the process at once if saving the resume state
-// hangs.
+// hangs. A signal delivered before stop is caught, though the handler hadn't
+// taken it yet (#2038), so a caller that reads caught after stop misses none.
 func cancelOnSignal(parent context.Context) (ctx context.Context, caught func() os.Signal, stop func()) {
-	ctx, cancel := context.WithCancel(parent)
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, syscall.SIGINT, syscall.SIGTERM)
+	return cancelOnSignals(parent, ch, func() { signal.Stop(ch) })
+}
+
+// cancelOnSignals is cancelOnSignal for the signals delivered to ch, which
+// release stops delivering: signal.Stop for cancelOnSignal, and a test's own
+// channel for a test.
+func cancelOnSignals(parent context.Context, ch chan os.Signal, release func()) (ctx context.Context,
+	caught func() os.Signal, stop func()) {
+	ctx, cancel := context.WithCancel(parent)
 
 	var mu sync.Mutex
 	var got os.Signal
-	done := make(chan struct{})
+	record := func(sig os.Signal) {
+		mu.Lock()
+		defer mu.Unlock()
+		if got == nil {
+			got = sig
+		}
+	}
+	done, exited := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(exited)
 		select {
 		case sig := <-ch:
-			signal.Stop(ch)
-			mu.Lock()
-			got = sig
-			mu.Unlock()
+			release()
+			record(sig)
 			cancel()
 		case <-done:
 		}
 	}()
 
+	// #2038: stop waits for the goroutine, then keeps a signal still in ch.
+	// One delivered before the release but not yet taken was lost when the
+	// goroutine's select picked done, or was recorded only after the caller
+	// read caught, and the command exited 0 saying nothing of it. Once
+	// release returns, nothing more is delivered to ch, so the drain can't
+	// miss one.
 	var once sync.Once
 	stop = func() {
 		once.Do(func() {
-			signal.Stop(ch)
+			release()
 			close(done)
+			<-exited
+			select {
+			case sig := <-ch:
+				record(sig)
+			default:
+			}
 			cancel()
 		})
 	}

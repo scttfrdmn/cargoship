@@ -987,6 +987,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 	// #1977 review round 3: and one after the last directory's run, as it
 	// recorded the cost and printed the result, which the check before the
 	// next directory's run never saw. It was taken in silence, exit 0.
+	// #2038: the handler is stopped first, so one that arrives after the
+	// check isn't caught unsaid, and one delivered as it stops is caught.
+	stopSignals()
 	if sig := caughtSignal(); sig != nil && !warned {
 		warnLateSignal(cmd.ErrOrStderr(), sig, lastID)
 	}
