@@ -172,6 +172,14 @@ func TestCreateUpload_ResumeChunkedWithChunkFlags(t *testing.T) {
 			prefix := "create-resume-chunked-chunkflag-" + string(rune('a'+i))
 			id := "20261207-createck" + string(rune('a'+i))
 			e.saveInterruptedState(t, src, prefix, id, resume.TransferModeChunked)
+			if args[0] == "--chunk-size-mb" {
+				// #1968: the upload's own size, since one that differs exits
+				// 2, as for an upload started with adaptive sizes.
+				st, err := resume.LoadState(id)
+				require.NoError(t, err)
+				st.ChunkSizeMB, st.ChunkSizeFixed = 5, true
+				require.NoError(t, resume.SaveState(st))
+			}
 			out, err := e.createUploadLoud(t, append([]string{src, "--prefix", prefix, "--resume", "--upload-id", id}, args...)...)
 			require.NoError(t, err, out)
 			assert.Contains(t, out, args[0]+" shapes "+chunkFlagNotice, "it says the flag packs into chunks")

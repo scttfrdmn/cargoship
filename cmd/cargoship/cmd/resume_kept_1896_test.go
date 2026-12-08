@@ -167,10 +167,12 @@ func TestPartialOnlyClass(t *testing.T) {
 			"If a lifecycle rule moved them, resume it with --storage-class INTELLIGENT_TIERING or a warmer class, the " +
 				"class it was started in: a lifecycle rule moves objects from INTELLIGENT_TIERING into each of them, and " +
 				"from none of them into the other. An --auto-tier upload's", ExitUsage, ""},
+		// #1957 nit (N1): GLACIER_IR and ONEZONE_IA each move into GLACIER,
+		// so "from none of them into another" was false.
 		{"three classes two of them don't move to", []string{"GLACIER", "GLACIER_IR", "ONEZONE_IA"}, nil, "STANDARD",
 			false, "", "resume it with --storage-class INTELLIGENT_TIERING or a warmer class, the class it was started " +
 				"in: a lifecycle rule moves objects from INTELLIGENT_TIERING into each of them, and from none of them " +
-				"into another", ExitUsage, ""},
+				"into all the others. An --auto-tier upload's", ExitUsage, ""},
 		{"a class outside lifecycle's order, beside another", []string{"GLACIER", "REDUCED_REDUNDANCY"}, nil, "STANDARD",
 			false, "", "or a lifecycle rule moved some of them. No lifecycle rule moves objects from one class into all " +
 				"of them. An --auto-tier upload's", ExitUsage, ""},
@@ -272,6 +274,13 @@ func TestLifecycleMovesAll(t *testing.T) {
 		{"STANDARD", []string{"STANDARD_IA", "INTELLIGENT_TIERING", "ONEZONE_IA", "GLACIER_IR"}, true},
 		{"DEEP_ARCHIVE", []string{"GLACIER"}, false},
 		{"STANDARD", []string{"EXPRESS_ONEZONE"}, false},
+		// #1957 nits: each edge alone, or its absence.
+		{"GLACIER_IR", []string{"GLACIER"}, true},
+		{"GLACIER", []string{"DEEP_ARCHIVE"}, true},
+		{"ONEZONE_IA", []string{"STANDARD_IA"}, false},
+		{"ONEZONE_IA", []string{"INTELLIGENT_TIERING"}, false},
+		{"GLACIER_IR", []string{"INTELLIGENT_TIERING"}, false},
+		{"STANDARD_IA", []string{"STANDARD"}, false},
 	} {
 		assert.Equal(t, tc.want, lifecycleMovesAll(tc.from, tc.classes), "%s to %v", tc.from, tc.classes)
 	}
