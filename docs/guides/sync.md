@@ -604,6 +604,20 @@ delete, so their objects stay. `cargoship delete` removes them by the upload's
 URL (see
 [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload)).
 
+An interrupted sync can also be resumed, with `cargoship resume <upload-id>`
+([Resuming](/guides/resuming)). A file it stored that is deleted from the
+source before the resume is left out of the version. With `--track-deletes`
+the version records the file deleted, as a sync would, so the dataset no
+longer has it. Without, the previous version's copy stands, as it does for any
+file a sync without `--track-deletes` finds deleted. Before v0.52.0 the version
+listed the deleted file, so the dataset restored the copy the interrupted run
+stored ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). The
+resume compares the source with the previous version again when it starts, so
+a file changed, added or renamed since the interruption is stored too, and,
+with `--track-deletes`, one deleted since is recorded deleted. A source that
+holds none of the files the interrupted sync stored is refused: see
+[Resuming](/guides/resuming).
+
 A sync whose manifest write fails reads the manifest back before it deletes
 anything, since S3 may have stored it and only the responses were lost
 ([#1622](https://github.com/scttfrdmn/cargoship/issues/1622)). If the manifest

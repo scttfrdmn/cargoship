@@ -52,6 +52,64 @@ func sameSourcePath(recorded, path string) bool {
 	return errA == nil && errB == nil && os.SameFile(ra, rb)
 }
 
+// resumeRoot is the root a resume scans (#1959 review round 1, F2): root, or
+// recorded, the source root the upload records, when root names that
+// directory by another spelling (sameSourcePath: a case variant on a file
+// system that compares names without case, or a link to it). The scan's paths
+// are what the entries the resume keeps are matched by, so a scan of another
+// spelling found none of the stored files: the resume left each of them out
+// of the manifest, deleted the objects that held them, and stored them again
+// under paths outside the root the manifest records, which a restore then
+// wrote out by their whole path.
+func resumeRoot(recorded, root string) string {
+	if recorded == "" {
+		return root
+	}
+	r := filepath.FromSlash(recorded)
+	if filepath.Clean(root) == filepath.Clean(r) {
+		return root
+	}
+	return r
+}
+
+// NoStoredFilesError refuses a resume whose source holds none of the files
+// its upload stored (#1959 review round 1): a volume that isn't mounted, or
+// another directory. The resume would leave each of them out of the manifest
+// and delete the objects that hold them.
+type NoStoredFilesError struct {
+	UploadID string
+	Root     string // the source root the upload records
+	Upload   string // the upload's s3:// URL
+	Stored   int    // how many files the upload stored
+}
+
+// Error says what the source lacks, and the two ways on.
+func (e *NoStoredFilesError) Error() string {
+	return fmt.Sprintf("refusing to resume upload %s: it stored %d %s from %s, and none of them is there now. Check "+
+		"that the volume is mounted and that %s is the directory the upload is of, then run the same command again; "+
+		"nothing was stored or deleted, and the resume state is kept. If the source really no longer has those "+
+		"files, remove the upload's resume state with "+
+		"`cargoship resume clean %s`, delete what it stored with `cargoship delete %s`, and start a fresh upload",
+		e.UploadID, e.Stored, plural(e.Stored, "file", "files"), e.Root, e.Root, e.UploadID, e.Upload)
+}
+
+// refuseNoStoredFiles returns the NoStoredFilesError of a resume whose source
+// holds, as a regular file, none of the files its upload stored, and nil
+// otherwise, and for a run that resumes nothing or found nothing stored.
+func (p *Pipeline) refuseNoStoredFiles() error {
+	paths := p.resumeIdx.storedPaths()
+	if len(paths) == 0 {
+		return nil
+	}
+	for _, path := range paths {
+		if fi, err := os.Lstat(filepath.FromSlash(path)); err == nil && fi.Mode().IsRegular() {
+			return nil
+		}
+	}
+	upload := "s3://" + p.config.S3Bucket + "/" + manifest.UploadsPrefix(p.config.S3Prefix) + p.config.UploadID
+	return &NoStoredFilesError{UploadID: p.config.UploadID, Root: p.resumeSource, Upload: upload, Stored: len(paths)}
+}
+
 // refuseOtherTarget is the resume check NewPipeline makes on the partial
 // manifest it loaded (#1435).
 func refuseOtherTarget(m *manifest.Manifest, cfg *PipelineConfig) error {
