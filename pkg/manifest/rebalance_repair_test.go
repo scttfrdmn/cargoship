@@ -1,0 +1,275 @@
+package manifest
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+var repairedAt = time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+
+// repairable is v2's compacted manifest after the old balance, as compacted
+// gives it, with its two shards' statistics as the balance left them.
+func repairable(rebalanceKey string, at time.Time) *Manifest {
+	m := compacted(rebalanceKey, at)
+	m.Shards = []ShardEntry{{ID: 0, FileCount: 1, ChunkCount: 2}, {ID: 1, FileCount: 1, ChunkCount: 1}}
+	m.TotalChunks = len(m.Chunks)
+	return m
+}
+
+// storeV2Chunk stores v2's chunk with zero.txt before a.txt, so a.txt's data
+// starts at 1536: zero.txt's header, its data padded to a block, and
+// a.txt's header.
+func storeV2Chunk(t *testing.T, s *checkStore, a member) {
+	t.Helper()
+	s.put("p/"+v2Chunk, chunkTar(t, map[string]member{"0.txt": {"zero\n", v2Time}, "a.txt": a}), v2Time)
+}
+
+// TestRepairRebalancedFiles pins #1940's repair, PR 4 of its design (balance
+// --repair). An entry an old balance filled with another version's bytes
+// (MISBALANCED) is pointed back at its original chunk: its key, chunk ID,
+// shard and offset there, so restore reads its own bytes and header again.
+// An entry its content vouches for records the original it matched
+// (RebalancedFrom). The manifest is marked checked (RebalanceCheck) once
+// every moved file is cleared or repaired, or the operator accepts the rest;
+// the old rebalance chunk stays listed, so prune and delete reclaim it, and
+// the shard statistics are recomputed.
+func TestRepairRebalancedFiles(t *testing.T) {
+	type want struct {
+		repaired   []RepairedFile
+		unrepaired []string
+		origins    int
+		origin     string // a.txt's RebalancedFrom
+		marked     bool
+		unresolved []string // in the mark
+	}
+	repairedA := RepairedFile{Path: "a.txt", Key: v2Rebal, Original: v2Chunk, ChunkID: 0, ShardID: 0, ArchiveOffset: 1536}
+	for _, tc := range []struct {
+		name   string
+		build  func(t *testing.T, s *checkStore) *Manifest
+		accept bool
+		want   want
+	}{
+		{
+			name: "misbalanced, no per-file checksum: pointed back at its original chunk",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1)
+				storeV2Chunk(t, s, member{aV2, v2Time})
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{repaired: []RepairedFile{repairedA}, marked: true},
+		},
+		{
+			name: "misbalanced, with a per-file checksum: the original is the chunk whose copy matches it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1)
+				storeV2Chunk(t, s, member{aV2, v2Time.Add(time.Hour)}) // the checksum decides, not the mtime
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Files[0].Checksum = sha(aV2)
+				return m
+			},
+			want: want{repaired: []RepairedFile{repairedA}, marked: true},
+		},
+		{
+			name: "misbalanced, and no stored chunk holds its bytes: not repaired, and not marked",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Files[0].Checksum = sha(aV2)
+				return m
+			},
+			want: want{unrepaired: []string{"a.txt"}},
+		},
+		{
+			name: "misbalanced, and no stored chunk holds its bytes, accepted: marked with it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Files[0].Checksum = sha(aV2)
+				return m
+			},
+			accept: true,
+			want:   want{unrepaired: []string{"a.txt"}, marked: true, unresolved: []string{"a.txt"}},
+		},
+		{
+			name: "unresolved: not marked",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+		},
+		{
+			name: "unresolved, accepted: marked with it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			accept: true,
+			want:   want{marked: true, unresolved: []string{"a.txt"}},
+		},
+		{
+			name: "order unknown: not marked",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+		},
+		{
+			name: "order unknown, accepted: marked with it",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				delete(s.objects, "p/"+v2Chunk)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			accept: true,
+			want:   want{marked: true, unresolved: []string{"a.txt"}},
+		},
+		{
+			name: "vouched by its original chunk: records it, and marked",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{origins: 1, origin: v2Chunk, marked: true},
+		},
+		{
+			name: "vouched by its checksum: records the chunk that holds the same bytes, and marked",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV2)
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+				m.Files[0].Checksum = sha(aV2)
+				return m
+			},
+			want: want{origins: 1, origin: v2Chunk, marked: true},
+		},
+		{
+			name: "cleared by its order: marked, and its entry as it was",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				m := plainV2(true)
+				s.put("p/"+v2Rebal, chunkTar(t, map[string]member{"a.txt": {aV2, v2Time}}), v2Time)
+				return m
+			},
+			want: want{marked: true},
+		},
+		{
+			name: "cleared by its chunk's mark: marked, and its entry as it was",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				storeChunks(t, s, v2Rebal, aV1)
+				s.meta["p/"+v2Rebal] = map[string]string{RebalanceChunkMetaKey: RebalanceChunkByKey}
+				storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+				return repairable(v2Rebal, compactedAt.Add(time.Hour))
+			},
+			want: want{marked: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCheckStore()
+			m := tc.build(t, s)
+			before := m.Files[0]
+			r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p",
+				RebalanceRepairOptions{AcceptUnresolved: tc.accept, Version: "0.52.0", Now: repairedAt})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want.repaired, r.Repaired, "repaired")
+			var unrepaired []string
+			for _, f := range r.Unrepaired {
+				unrepaired = append(unrepaired, f.Path)
+			}
+			assert.Equal(t, tc.want.unrepaired, unrepaired, "unrepaired: %+v", r.Unrepaired)
+			assert.Equal(t, tc.want.origins, r.Origins, "origins recorded")
+			assert.Equal(t, tc.want.marked, r.Marked, "marked")
+			assert.Equal(t, tc.want.unresolved, r.Accepted, "accepted")
+
+			a := m.Files[0]
+			assert.Equal(t, tc.want.origin, a.RebalancedFrom, "a.txt's origin")
+			if len(tc.want.repaired) > 0 {
+				assert.Equal(t, v2Chunk, a.S3Key)
+				assert.Equal(t, 0, a.ChunkID)
+				assert.Equal(t, 0, a.ShardID)
+				assert.Equal(t, int64(1536), a.ArchiveOffset)
+			} else {
+				a.RebalancedFrom = before.RebalancedFrom
+				assert.Equal(t, before, a, "a.txt's entry is as it was")
+			}
+			if !tc.want.marked {
+				assert.Nil(t, m.RebalanceCheck, "not marked")
+				return
+			}
+			require.NotNil(t, m.RebalanceCheck, "marked")
+			assert.Equal(t, RebalanceCheck{CheckedAt: repairedAt, CargoshipVersion: "0.52.0", Unresolved: tc.want.unresolved},
+				*m.RebalanceCheck)
+		})
+	}
+}
+
+// TestRepairRebalancedFiles_KeepsTheOldChunkAndRecountsTheShards: the
+// rebalance chunk a repaired entry named stays listed, so prune and delete
+// reclaim it, and each shard's statistics count the entries as repaired.
+func TestRepairRebalancedFiles_KeepsTheOldChunkAndRecountsTheShards(t *testing.T) {
+	s := newCheckStore()
+	storeChunks(t, s, v2Rebal, aV1)
+	storeV2Chunk(t, s, member{aV2, v2Time})
+	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+	m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+	chunks := append([]ChunkEntry{}, m.Chunks...)
+
+	_, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", RebalanceRepairOptions{Version: "0.52.0", Now: repairedAt})
+	require.NoError(t, err)
+	assert.Equal(t, chunks, m.Chunks, "every chunk stays listed, the rebalance chunk too")
+	require.Len(t, m.Shards, 2)
+	assert.Equal(t, int64(2), m.Shards[0].FileCount, "a.txt is in shard 0 again")
+	assert.Equal(t, 2, m.Shards[0].ChunkCount)
+	assert.Equal(t, int64(0), m.Shards[1].FileCount)
+	assert.Equal(t, 1, m.Shards[1].ChunkCount, "the rebalance chunk is still in shard 1")
+	assert.ElementsMatch(t, []string{v2Rebal}, m.Shards[1].ChunkKeys)
+}
+
+// TestRepairRebalancedFiles_ASecondRunChangesNothing: a manifest a repair
+// marked isn't checked again, and with the mark gone, the repaired entry no
+// longer names a rebalance chunk.
+func TestRepairRebalancedFiles_ASecondRunChangesNothing(t *testing.T) {
+	s := newCheckStore()
+	storeChunks(t, s, v2Rebal, aV1)
+	storeV2Chunk(t, s, member{aV2, v2Time})
+	storeBackup(t, s, backupV2, plainV2(false), compactedAt)
+	m := repairable(v2Rebal, compactedAt.Add(time.Hour))
+	opts := RebalanceRepairOptions{Version: "0.52.0", Now: repairedAt}
+	r, err := RepairRebalancedFiles(context.Background(), s, m, "b", "p", opts)
+	require.NoError(t, err)
+	require.Len(t, r.Repaired, 1)
+	once, err := m.ToJSON()
+	require.NoError(t, err)
+
+	s.gets = nil
+	opts.Now = repairedAt.Add(time.Hour)
+	r, err = RepairRebalancedFiles(context.Background(), s, m, "b", "p", opts)
+	require.NoError(t, err)
+	assert.Equal(t, "0.52.0", r.CheckedBy)
+	assert.False(t, r.Marked, "already marked: not marked again")
+	assert.Empty(t, s.gets)
+	twice, err := m.ToJSON()
+	require.NoError(t, err)
+	assert.JSONEq(t, string(once), string(twice))
+
+	m.RebalanceCheck = nil
+	r, err = RepairRebalancedFiles(context.Background(), s, m, "b", "p", opts)
+	require.NoError(t, err)
+	assert.Zero(t, r.Unrecorded, "the repaired entry names its original chunk")
+	assert.False(t, r.Marked)
+	assert.Nil(t, m.RebalanceCheck, "nothing to mark")
+}

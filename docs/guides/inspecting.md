@@ -498,6 +498,63 @@ prints a note rather than an estimate, and doesn't ask.
 reports are text only, so since v0.51.0 either one with `--format json` is a
 usage error (exit 2). Before, they printed text where a script expected JSON.
 
+### Repairing what an older balance moved (`--repair`, since v0.52.0)
+
+A `balance --execute` of a release from v0.31.0 to v0.51.1, run on a version
+that `dataset prune` compacted, could store another version's bytes under a
+file's name ([#1930](https://github.com/scttfrdmn/cargoship/issues/1930)).
+Since v0.52.0 `verify --deep` reports such a file as MISBALANCED
+([files an old balance moved](/guides/verifying#files-an-old-balance-moved)).
+`--repair` checks each file such a balance moved, as `verify --deep` does. It
+points each MISBALANCED file back at its original chunk: the version's own
+chunk, not a balance's, that holds the file with the bytes its SHA-256 records,
+or, with no checksum, with the file's size and mtime. It writes no chunk and
+deletes none
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
+
+```bash
+# Show what it would repair: a dry run that stores nothing, and exits 1 when a file is damaged
+cargoship balance s3://my-bucket/.../20261203-9f3a6c2e1b0d4f57 --repair
+
+# Store the repair
+cargoship balance s3://my-bucket/.../20261203-9f3a6c2e1b0d4f57 --repair --execute
+```
+
+`--execute` stores the repaired manifest and marks the version checked
+(`rebalance_check`), so `verify --deep` doesn't check it again. When an original
+chunk is stored and holds a moved file's same bytes, that chunk is recorded in
+the file's `rebalanced_from`. The balance's chunk stays listed, for
+`dataset prune` and `delete` to reclaim. Like `--execute`, the write is
+conditional on the manifest still being the one it read. When another command
+changed the manifest meanwhile, nothing is stored and it exits `1`: run it
+again. For an upload stored at `<prefix>//uploads/` by a release before v0.44.0,
+it removes the legacy copy of the manifest, as `--execute` does. It then reads
+the manifest back and checks each entry it changed.
+
+Some files can be neither vouched for nor repaired:
+
+- **UNRESOLVED:** no stored chunk holds the file as its entry records it, or two
+  hold it with different bytes.
+- **Order unknown:** when the file was balanced, compared with the compaction,
+  can't be told.
+
+Either kind leaves the version unmarked. With an UNRESOLVED file, or a
+MISBALANCED one it can't repair, `--execute` exits `1`. An order-unknown file
+is a warning, with exit `0`, as in `verify --deep`. If the source still holds these files, `sync --force` stores a full
+version with their own bytes. `--accept-unresolved` marks the version checked,
+recording those files in `rebalance_check.unresolved`. Use it once you accept
+them as they are.
+
+`--repair` records nothing in the budget store. It writes no data object and
+deletes none. The pre-#1012 manifest copy it removes is a manifest, and no
+accrual entry counts manifests: `delete` and `dataset prune` close entries only
+for the data objects they delete.
+
+`--format json` reports what `--repair` found and did, whether it was a dry run
+or not. `--threshold`, `--tag-chunks` and `--yes` don't apply to `--repair`, so
+they are usage errors with it (exit `2`). `--accept-unresolved` is a usage error
+without it.
+
 ## A copied or moved upload
 
 An upload copied or moved to another upload ID still has a manifest that records

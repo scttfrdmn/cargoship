@@ -1754,3 +1754,36 @@ func ParseS3URL(s3URL string) (bucket, prefix string, err error) {
 	// #1118: without surrounding slashes (see NormalizePrefix).
 	return bucket, NormalizePrefix(prefix), nil
 }
+
+// RecomputeShardStats recounts each shard's statistics from m's entries: its
+// files (not counting duplicates, whose bytes are another file's) and their
+// sizes, by FileEntry.ShardID, and its chunks, their keys and their compressed
+// sizes, by ChunkEntry.ShardID. A balance moves entries between shards
+// (pipeline.RebalanceShards), and a repair of what an old one moved moves
+// them back (RepairRebalancedFiles, #1940).
+func (m *Manifest) RecomputeShardStats() {
+	for i := range m.Shards {
+		s := &m.Shards[i]
+		s.FileCount, s.UncompressedSize, s.CompressedSize, s.ChunkCount = 0, 0, 0, 0
+		for _, f := range m.Files {
+			if f.ShardID == s.ID && !f.IsDuplicate {
+				s.FileCount++
+				s.UncompressedSize += f.Size
+			}
+		}
+		seen := map[string]bool{}
+		keys := make([]string, 0, len(s.ChunkKeys))
+		for _, c := range m.Chunks {
+			if c.ShardID != s.ID {
+				continue
+			}
+			s.ChunkCount++
+			s.CompressedSize += c.CompressedSize
+			if !seen[c.S3Key] {
+				seen[c.S3Key] = true
+				keys = append(keys, c.S3Key)
+			}
+		}
+		s.ChunkKeys = keys
+	}
+}

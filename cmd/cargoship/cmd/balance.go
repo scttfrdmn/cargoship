@@ -36,6 +36,8 @@ var (
 	balanceDryRun    bool
 	balanceTagChunks bool
 	balanceYes       bool
+	balanceRepair    bool
+	balanceAccept    bool
 )
 
 // NewBalanceCmd creates the balance command for analyzing shard balance
@@ -105,6 +107,31 @@ that there is nothing to run again. When the store gave no ETag for the
 manifest, there is nothing to condition the write on: it is a plain one, and
 balance warns that it can't check for another run.
 
+--repair repairs what a balance of a release from v0.31.0 to v0.51.1 did to
+a version prune had compacted (#1940). Such a balance could read a file it
+moved from another version's chunk, and store those bytes as the file
+(#1930). --repair checks each file such a balance moved, as verify --deep
+does, and points each one that holds another version's bytes (MISBALANCED)
+back at its original chunk: the chunk of the version that holds it with the
+bytes its per-file checksum records or, with none, with its size and mtime
+(to the second). Restore then reads its own bytes and header again. It
+writes no data object, and the chunk the file was moved into stays listed,
+so prune and delete reclaim it. A file its content vouches for records its
+original chunk, so it isn't checked again. Once each moved file is cleared
+or repaired, the version is marked checked, and a second run changes
+nothing. A file it can neither vouch for nor repair (an UNRESOLVED or ORDER
+UNKNOWN file, or a MISBALANCED one with no original stored) leaves the
+version unmarked; --accept-unresolved marks it checked with those recorded
+as unresolved.
+
+--repair is a dry run unless --execute. --execute stores the repaired
+manifest only if it is still the one the run read, removes a pre-#1012 copy
+of it, as --execute does, and reads it back to check it. A dry run exits 1
+when it finds a MISBALANCED or an UNRESOLVED file; --execute exits 1 when
+an UNRESOLVED file, or a MISBALANCED one it can't repair, is left that the
+version's mark doesn't record. An ORDER UNKNOWN file is a warning, exit 0, as
+in verify --deep. --format json reports what it found and did.
+
 Examples:
   # Analyze shard balance only (read-only)
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
@@ -119,13 +146,17 @@ Examples:
   cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --threshold 3.0
 
   # Output as JSON
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --format json`,
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --format json
+
+  # Show what --repair would repair, then repair it (#1940)
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --repair
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --repair --execute`,
 		Args:    cobra.ExactArgs(1),
 		PreRunE: refuseBalanceJSONRebalance,
 		RunE:    runBalance,
 	}
 
-	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json); json reports the analysis, not --dry-run or --execute")
+	cmd.Flags().StringVarP(&balanceFormat, "format", "f", "table", "Output format (table, json); json reports the analysis, or --repair's report, not --dry-run or --execute")
 	cmd.Flags().Float64Var(&balanceThreshold, "threshold", 2.0, "Imbalance threshold: the largest shard over the average (max/avg ratio), 1 or more")
 	cmd.Flags().StringVar(&balanceProfile, "profile", "", "AWS profile to use")
 	cmd.Flags().StringVar(&balanceRegion, "region", "", regionFlagUsage)
@@ -133,6 +164,8 @@ Examples:
 	cmd.Flags().BoolVar(&balanceDryRun, "dry-run", false, "Show rebalancing plan without executing")
 	cmd.Flags().BoolVar(&balanceTagChunks, "tag-chunks", false, tagChunksFlagHelp) // #1077
 	cmd.Flags().BoolVar(&balanceYes, "yes", false, "With --execute, don't ask before deleting chunks younger than their storage class's minimum storage duration, which S3 bills as an early deletion")
+	cmd.Flags().BoolVar(&balanceRepair, "repair", false, "Repair the files a balance before v0.52.0 moved that hold another version's bytes, pointing each back at its original chunk (#1940); a dry run unless --execute")
+	cmd.Flags().BoolVar(&balanceAccept, "accept-unresolved", false, "With --repair, mark the version checked although some moved files can be neither vouched for nor repaired, recording them as unresolved")
 
 	// Mark execute and dry-run as mutually exclusive
 	cmd.MarkFlagsMutuallyExclusive("execute", "dry-run")
@@ -145,8 +178,12 @@ Examples:
 // printed text tables on stdout where a script expected JSON. --format json
 // reports the read-only analysis.
 func refuseBalanceJSONRebalance(cmd *cobra.Command, _ []string) error {
+	if err := refuseBalanceRepairFlags(cmd); err != nil {
+		return err
+	}
 	f, _ := cmd.Flags().GetString("format")
-	if f != "json" {
+	// #1940: --repair's report is JSON with --format json, a dry run or not.
+	if repair, _ := cmd.Flags().GetBool("repair"); f != "json" || repair {
 		return nil
 	}
 	for _, mode := range []string{"dry-run", "execute"} {
@@ -223,6 +260,11 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if err := refuseRelocatedRebalance(m, bucket, prefix); err != nil {
 			return err
 		}
+	}
+
+	if balanceRepair {
+		return runBalanceRepair(ctx, cmd, m, src, s3Client, kmsClient, bucket, prefix,
+			balanceRepairOptions{execute: balanceExecute, accept: balanceAccept, json: balanceFormat == "json"})
 	}
 
 	// If execute or dry-run, perform rebalancing

@@ -76,15 +76,18 @@ Then by the mark
 a balance of v0.52.0 or later stores on its chunks, then by its content: its
 per-file checksum, or its copy in the chunk it came from. A file whose bytes
 aren't its own is MISBALANCED, and one at risk that nothing vouches for is
-UNRESOLVED: either fails --deep. Don't prune, delete or balance such a
-version. If the source still holds the files, sync --force stores a full
-version with their own bytes; if the bucket has S3 Versioning, the manifest's
-noncurrent version from before the balance names the original chunks. One
-whose order can't be told (the backup is gone, archived, or can't be read)
-and that nothing vouches for is a warning; an archived backup is named, to
-restore with S3 RestoreObject. An incremental version that names only its
-own chunks costs no request. Else this costs two HEADs, and a GET of each one
-stored, of the backup of each upload such a file's chunk is under: one at
+UNRESOLVED: either fails --deep. balance --repair points each MISBALANCED
+file whose original chunk still holds its own bytes back at that chunk, and
+marks the version checked; until then, don't prune, delete or otherwise
+balance such a version, which can remove those chunks. For a file it can't
+repair, if the source still holds it, sync --force stores a full version with
+its own bytes; if the bucket has S3 Versioning, the manifest's noncurrent
+version from before the balance names the original chunks. One whose order
+can't be told (the backup is gone, archived, or can't be read) and that
+nothing vouches for is a warning; an archived backup is named, to restore
+with S3 RestoreObject. An incremental version that names only its own chunks
+costs no request. Else this costs two HEADs, and a GET of each one stored, of
+the backup of each upload such a file's chunk is under: one at
 <prefix>/uploads/, one at <prefix>//uploads/ (/uploads/ at a bucket root),
 where a prune before v0.52.0 left the backup of a version a release before
 v0.44.0 stored there. It also costs a HEAD of each such chunk the order
@@ -820,10 +823,16 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 		return failed
 	}
 	fmt.Printf("\n🔎 Files a balance before v0.52.0 moved (#1940): %d\n", moved)
-	var unknown []string
+	var unknown, repair, accept []string
 	for _, r := range results {
 		if r.Unrecorded == 0 {
 			continue
+		}
+		switch url := uploadURL(bucket, prefix, r.UploadID); {
+		case r.Failed():
+			repair = append(repair, url)
+		case len(r.OrderUnknown) > 0:
+			accept = append(accept, url)
 		}
 		fmt.Printf("   %s: %d cleared by when they were balanced, %d by their chunk's mark, %d by their content\n",
 			r.UploadID, r.ByOrder, r.ByMark, r.ByContent)
@@ -849,10 +858,15 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 	if failed {
 		fmt.Printf("❌ Balanced files FAIL: a balance of a release from v0.31.0 to v0.51.1 of a compacted version could " +
 			"store another version's bytes under a file's name (#1930), and these files hold them, or can't be " +
-			"vouched for. Restoring a MISBALANCED file restores those bytes. Don't prune, delete or balance this " +
-			"version, which can remove the chunks that hold their own bytes (#1940). If the source still holds " +
-			"these files, `cargoship sync --force` stores a full version with their own bytes. If the bucket has " +
-			"S3 Versioning, the manifest's noncurrent version from before the balance names the original chunks.\n")
+			"vouched for. Restoring a MISBALANCED file restores those bytes. `cargoship balance --repair`, a dry run " +
+			"until --execute, points each MISBALANCED file whose original chunk still holds its own bytes back at " +
+			"that chunk; until then, don't prune, delete or otherwise balance the version, which can remove those " +
+			"chunks (#1940). For a file it can't repair, if the source still holds it, `cargoship sync --force` " +
+			"stores a full version with its own bytes. If the bucket has S3 Versioning, the manifest's noncurrent " +
+			"version from before the balance names the original chunks.\n")
+		for _, url := range repair {
+			fmt.Printf("   cargoship balance %s --repair\n", url)
+		}
 	} else {
 		fmt.Printf("✅ Balanced files PASS\n")
 	}
@@ -861,8 +875,13 @@ func checkRebalancedFiles(ctx context.Context, c manifest.RebalanceCheckClient, 
 			"be told (the compaction's backup is gone, archived, or can't be read), and no per-file checksum "+
 			"or original chunk vouches for them. If the source still holds them, `cargoship sync --force` stores a "+
 			"full version with their own bytes; if the bucket has S3 Versioning, the manifest's noncurrent version "+
-			"from before the balance names the original chunks (#1940).\n",
+			"from before the balance names the original chunks (#1940). Once you accept them, `cargoship balance "+
+			"--repair --execute --accept-unresolved` marks the version checked, with them recorded as unresolved, "+
+			"so they aren't checked again.\n",
 			len(unknown), strings.Join(unknown, ", "))
+		for _, url := range accept {
+			fmt.Printf("   cargoship balance %s --repair --execute --accept-unresolved\n", url)
+		}
 	}
 	return failed
 }

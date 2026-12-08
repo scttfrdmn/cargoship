@@ -119,10 +119,27 @@ const (
 // checked again. bucket and readPrefix are where m is read from, which a
 // copied archive's differ from what it records.
 func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manifest, bucket, readPrefix string) (*RebalanceCheckResult, error) {
+	r, _, err := newRebalanceChecker(c, m, bucket, readPrefix, false).check(ctx)
+	return r, err
+}
+
+// contentChecked is an entry the order and the mark didn't clear, and what
+// its content showed.
+type contentChecked struct {
+	f       *FileEntry
+	verdict orderVerdict
+	found   vouchResult
+	vouched bool
+}
+
+// check is CheckRebalancedFiles, and the entries it checked by content, as
+// RepairRebalancedFiles needs them.
+func (ck *rebalanceChecker) check(ctx context.Context) (*RebalanceCheckResult, []contentChecked, error) {
+	m := ck.m
 	r := &RebalanceCheckResult{UploadID: m.UploadID}
 	if m.RebalanceCheck != nil {
 		r.CheckedBy = m.RebalanceCheck.CargoshipVersion
-		return r, nil
+		return r, nil, nil
 	}
 	var entries []*FileEntry
 	for i := range m.Files {
@@ -132,20 +149,14 @@ func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manife
 	}
 	r.Unrecorded = len(entries)
 	if len(entries) == 0 {
-		return r, nil
+		return r, nil, nil
 	}
-	ck := &rebalanceChecker{c: c, m: m, bucket: bucket, readPrefix: readPrefix, keys: NewObjectKeys(m, readPrefix),
-		backups: map[string]*backupInfo{}, marks: map[string]bool{}}
 
-	type pending struct {
-		f       *FileEntry
-		verdict orderVerdict
-	}
-	var left []pending
+	var left []contentChecked
 	for _, f := range entries {
 		v, err := ck.order(ctx, f)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if v == orderClean {
 			r.ByOrder++
@@ -153,19 +164,21 @@ func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manife
 		}
 		marked, err := ck.marked(ctx, f.S3Key)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if marked {
 			r.ByMark++
 			continue
 		}
-		left = append(left, pending{f, v})
+		left = append(left, contentChecked{f: f, verdict: v})
 	}
 	if len(left) == 0 {
-		return r, nil
+		return r, nil, nil
 	}
 
 	// Each chunk is read once, for the members of it the content checks need.
+	// A repair reads the candidates of an entry with a checksum too, to find
+	// the original that holds the bytes it records.
 	want := map[string]map[string]int64{}
 	need := func(key string, f *FileEntry) {
 		if want[key] == nil {
@@ -175,45 +188,45 @@ func CheckRebalancedFiles(ctx context.Context, c RebalanceCheckClient, m *Manife
 	}
 	for _, p := range left {
 		need(p.f.S3Key, p.f)
-		if expectedHash(m, p.f) == "" {
+		if ck.repair || expectedHash(m, p.f) == "" {
 			for _, o := range ck.candidates(p.f) {
 				need(o, p.f)
 			}
 		}
 	}
-	chunks := map[string]*chunkRead{}
 	for _, key := range sortedKeys(want) {
 		got, err := ck.readMembers(ctx, key, want[key])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		chunks[key] = got
+		ck.chunks[key] = got
 	}
 
-	for _, p := range left {
-		found, ok := ck.vouch(p.f, chunks)
+	for i := range left {
+		p := &left[i]
+		p.found, p.vouched = ck.vouch(p.f, ck.chunks)
 		switch {
-		case ok:
+		case p.vouched:
 			r.ByContent++
-		case found.misbalanced:
-			r.Misbalanced = append(r.Misbalanced, found.MovedFile)
+		case p.found.misbalanced:
+			r.Misbalanced = append(r.Misbalanced, p.found.MovedFile)
 		case p.verdict == orderAtRisk:
-			r.Unresolved = append(r.Unresolved, found.MovedFile)
+			r.Unresolved = append(r.Unresolved, p.found.MovedFile)
 		default:
 			// #2032 review round 3, L1: a backup a lifecycle rule archived
 			// is restored to be read, as an archived chunk is.
 			if b := ck.backups[uploadOfKey(m.Prefix, m.Bucket, p.f.S3Key)]; b != nil && len(b.archived) > 0 {
-				found.Why = strings.Join(b.archived, "; ") + "; and " + found.Why
+				p.found.Why = strings.Join(b.archived, "; ") + "; and " + p.found.Why
 				for _, a := range b.archived {
 					if !slices.Contains(r.ArchivedBackups, a) {
 						r.ArchivedBackups = append(r.ArchivedBackups, a)
 					}
 				}
 			}
-			r.OrderUnknown = append(r.OrderUnknown, found.MovedFile)
+			r.OrderUnknown = append(r.OrderUnknown, p.found.MovedFile)
 		}
 	}
-	return r, nil
+	return r, left, nil
 }
 
 // rebalanceChecker holds what CheckRebalancedFiles has read of m's bucket.
@@ -223,9 +236,17 @@ type rebalanceChecker struct {
 	bucket     string
 	readPrefix string
 	keys       *ObjectKeys // where m's chunks are, as restore reads them
+	repair     bool        // for RepairRebalancedFiles
 	e1         *bool
 	backups    map[string]*backupInfo // by upload ID
 	marks      map[string]bool        // by chunk key, as recorded
+	chunks     map[string]*chunkRead  // by chunk key, as recorded
+}
+
+// newRebalanceChecker is a checker of m, read from bucket and readPrefix.
+func newRebalanceChecker(c RebalanceCheckClient, m *Manifest, bucket, readPrefix string, repair bool) *rebalanceChecker {
+	return &rebalanceChecker{c: c, m: m, bucket: bucket, readPrefix: readPrefix, keys: NewObjectKeys(m, readPrefix),
+		repair: repair, backups: map[string]*backupInfo{}, marks: map[string]bool{}, chunks: map[string]*chunkRead{}}
 }
 
 // backupInfo is what the compaction backups beside an upload's manifest
@@ -520,12 +541,14 @@ func (ck *rebalanceChecker) candidates(f *FileEntry) []string {
 	return keys
 }
 
-// chunkMember is a tar member a check read: its header, and the SHA-256 of
-// its bytes when its size is the one wanted.
+// chunkMember is a tar member a check read: its header, where its data
+// starts in the chunk's tar stream (FileEntry.ArchiveOffset), and the
+// SHA-256 of its bytes when its size is the one wanted.
 type chunkMember struct {
-	hdr  *tar.Header
-	sum  string
-	read bool
+	hdr    *tar.Header
+	offset int64
+	sum    string
+	read   bool
 }
 
 // chunkRead is what a check read of one chunk: the members it wanted, or why
@@ -592,7 +615,10 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 		defer func() { _ = gz.Close() }()
 		in = gz
 	}
-	tr := tar.NewReader(in)
+	// After tr.Next() reads a header, the count is where the member's data
+	// starts, as the archiver records it (#436).
+	cr := &countingReader{r: in}
+	tr := tar.NewReader(cr)
 	for len(got.members) < len(want) {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -605,7 +631,7 @@ func (ck *rebalanceChecker) readMembers(ctx context.Context, key string, want ma
 		if !ok || got.members[hdr.Name] != nil {
 			continue
 		}
-		mem := &chunkMember{hdr: hdr}
+		mem := &chunkMember{hdr: hdr, offset: cr.n}
 		if hdr.Size == size {
 			// Bounded by the size the entry records, which the header's
 			// matches (CSH-SEC-003).
