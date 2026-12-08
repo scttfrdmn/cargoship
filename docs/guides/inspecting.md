@@ -217,6 +217,22 @@ run it again. Before, it stored
 a manifest that named the chunks the balance had deleted, so the version's
 files no longer restored, and it said the version was compacted.
 
+Since v0.52.0 the compaction also checks, in each version it merges, as stored,
+the files a balance of a release from v0.31.0 to v0.51.1 moved
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). It judges them
+as [`verify --deep`](/guides/verifying#files-an-old-balance-moved) does, by
+when each was balanced against its version's compaction and by its chunk's
+mark, but reads no chunk's data. When each such file the self-contained
+manifest keeps is cleared, or is in a version already marked checked, prune
+marks the manifest checked (`rebalance_check`), so `verify --deep` doesn't
+check those files again. Otherwise the manifest isn't marked, and `verify
+--deep` checks them, as before. The check costs requests only for a version
+with such files: two HEADs, and a GET of each one stored, of the
+`.pre-compact.bak` beside each upload such a file's chunk is under (none for an
+incremental version that names only its own chunks), and a HEAD of each such
+chunk the order doesn't clear. A check that can't run, such as one S3 denies a
+HEAD, warns on stderr, and the compaction goes on, unmarked.
+
 The compaction is stored at `<prefix>/uploads/<id>/`, with its
 `.pre-compact.bak` beside it. A version that a release before v0.44.0 stored
 at the legacy `<prefix>//uploads/<id>/`, for a prefix given with a trailing
@@ -316,7 +332,7 @@ chunks a balance of one stored while prune ran, whose manifest, the only one
 that names them, prune deleted, in an `Also deleted` line. It does so for each
 version whose manifest that listing no longer shows, even when S3 refused
 another of its deletes, as Object Lock does. S3's answer to the deletes isn't
-taken as showing a manifest gone: it lists only the keys it couldn't delete.
+taken as showing a manifest gone; the listing is.
 Under a version whose manifest is still there, it names those chunks in a
 warning and leaves them: that manifest may be the balance's, which names
 them, and a prune run again once it can be deleted deletes them with the
@@ -326,7 +342,11 @@ with nothing to run again. Only a balance's chunks,
 `shard-N/chunk-rebalance-M`, are deleted this way: a file of yours under a
 version's root, or a dataset whose
 prefix is below one, stays. When a listing fails, prune warns that such
-chunks, if any, are left in place. Before v0.52.0 they were left in place,
+chunks, if any, are left in place. When the listing of a version before the
+plan fails and the one once the deletes are done doesn't, the plan couldn't
+count what a failed balance left there, so the `Also deleted` line for that
+version says the chunks are a failed balance's or ones stored while prune
+ran. Before v0.52.0 they were left in place,
 billed, with nothing naming them.
 A kept range that starts at a full version compacts nothing, so it prunes
 whatever mode the older versions were stored in.
@@ -405,14 +425,17 @@ exits `130` for `SIGINT`, `143` for `SIGTERM`. A signal while the manifest's
 write is in flight reads the manifest back, as a write with no answer does:
 when S3 stored it, the balance stands; when S3 refused the write, or it was
 never sent, the new chunks are deleted; otherwise S3 may still store it, so
-the new chunks are kept and named. Either way the manifest is as it was, and
-it exits `130` or `143`. Once the manifest is stored, the balance stands: it
-finishes removing the chunks it vacated, given up to a minute after the
-signal, warns that the signal arrived after the manifest was stored, and
-exits `0`. A second signal ends it at once, which can leave the new chunks it
-wrote, named by nothing, or, once the manifest is stored, the chunks it
-vacated. Before v0.52.0 `balance` caught no signal: one ended it at once, and
-the new chunks it had written were left, billed, with nothing naming them.
+the new chunks are kept and named. Either way the manifest read back is as it
+was, and it exits `130` or `143`. Once the manifest is stored, the balance
+stands: it finishes removing the chunks it vacated, given up to a minute after
+the signal, warns that the signal arrived after the manifest was stored, and
+exits `0`, or `1` when what follows fails. A signal that arrives as the run
+fails on its own doesn't make that failure an interruption: it exits `1` with
+the run's own error, and says the signal arrived. A second signal ends it at
+once, which can leave the new chunks it wrote, named by nothing, or, once the
+manifest is stored, the chunks it vacated. Before v0.52.0 `balance` caught no
+signal: one ended it at once, and the new chunks it had written were left,
+billed, with nothing naming them.
 
 When the manifest's write fails, `balance` reads the manifest back first:
 

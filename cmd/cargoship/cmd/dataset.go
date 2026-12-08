@@ -25,6 +25,7 @@ import (
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
+	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -99,6 +100,18 @@ nothing. Prune reads the HEAD of the backup at each of the two keys a
 self-contained kept version's manifest may have, and its GET only when it
 records no check. A version another prune compacted meanwhile
 isn't compacted again.
+
+The compaction also checks, in each version it merges, as stored, the files a
+balance of a release from v0.31.0 to v0.51.1 moved (#1940), by when each was
+balanced against its version's compaction and by its chunk's mark, reading no
+chunk's data. When each such file the rewrite keeps is cleared, or is in a
+version already marked checked, the rewrite is marked checked
+(rebalance_check), so verify --deep doesn't check those files again. For a
+version with such files, this costs two HEADs, and a GET of each one stored,
+of the backup beside each upload their chunks are under (none for an
+incremental version that names only its own chunks), and a HEAD of each such
+chunk the order doesn't clear. A check that can't run warns on stderr, and the
+rewrite isn't marked.
 
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
@@ -314,8 +327,9 @@ records neither, so it only warns.`,
 			// wrote that no manifest names, as a balance that failed leaves
 			// them, in a dry run too, so the plan, the prompt and what is
 			// deleted agree.
-			if left := unnamedBalanceChunks(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan.Prune, all, nil,
-				deletionKeys); len(left) > 0 {
+			left, unlisted := unnamedBalanceChunks(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan.Prune, all, nil,
+				deletionKeys)
+			if len(left) > 0 {
 				deletionKeys = append(deletionKeys, left...)
 				_, _ = fmt.Fprintf(out, "  Also delete: %d chunk(s) under the pruned versions that a balance wrote and no "+
 					"manifest names (a balance that failed left them, or one is still running).\n", len(left))
@@ -435,7 +449,14 @@ records neither, so it only warns.`,
 			}
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys)
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
-			_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
+			// #2015: and when a delete failed, or its answer didn't confirm
+			// it, it doesn't say the versions are pruned.
+			if err != nil {
+				_, _ = fmt.Fprintf(out, "⚠️  Prune incomplete: deleted %d of %d object(s); the error names the rest.\n",
+					deleted, len(deletionKeys))
+			} else {
+				_, _ = fmt.Fprintf(out, "✅ Pruned %d version(s); deleted %d object(s).\n", len(plan.Prune), deleted)
+			}
 			// #1865: and the chunks a balance of a pruned version stored
 			// under its root while prune ran. Prune deleted the version's
 			// manifest, the only one that names them, and left them, billed.
@@ -451,7 +472,7 @@ records neither, so it only warns.`,
 			// whether the manifest is gone is what that listing shows, not
 			// what S3 answered.
 			confirmed = append(confirmed, sweepPrunedRoots(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix,
-				plan.Prune, after, deletionKeys)...)
+				plan.Prune, after, deletionKeys, unlisted)...)
 			// What S3 confirmed deleted is recorded however the prune ends:
 			// a failed delete, or a version a backup keeps, undoes none of it.
 			rec.record(ctx, out, cmd.ErrOrStderr(), confirmed)
@@ -527,26 +548,28 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 // gone: a balance of one of them stored those while the prune ran. Nothing
 // else under those roots is one: a user's file, or a dataset whose prefix is
 // below one. A listing that fails is a warning on errOut: those chunks, if
-// any, are left in place, billed.
+// any, are left in place, billed. unlisted holds the IDs of the versions
+// whose roots couldn't be listed.
 func unnamedBalanceChunks(ctx context.Context, errOut io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
-	pruned, manifests, except []*manifest.Manifest, keys []string) []string {
+	pruned, manifests, except []*manifest.Manifest, keys []string) (more []string, unlisted map[string]bool) {
 	planned := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		planned[k] = true
 	}
-	var more []string
+	unlisted = map[string]bool{}
 	for _, m := range pruned {
 		roots := uploadRoots(prefix, m.UploadID)
 		listed, err := listObjectsUnder(ctx, client, bucket, roots)
 		if err != nil {
 			warnUnlistedPrunedRoot(errOut, m.UploadID, err)
+			unlisted[m.UploadID] = true
 			continue
 		}
 		more = append(more, balanceChunksListed(listed, roots, planned)...)
 	}
 	more = keysNotNamedBy(more, manifests, except, prefix)
 	sort.Strings(more)
-	return more
+	return more, unlisted
 }
 
 // warnUnlistedPrunedRoot warns on errOut that the roots of pruned version id
@@ -592,13 +615,19 @@ func balanceChunksListed(listed map[string]listedObject, roots []string, planned
 // delete, so a key in neither list reads as deleted (round 4, L1). It says
 // on out how many it deleted, warns on errOut of each it couldn't, and
 // returns those S3 confirmed deleted.
+//
+// #2035 review, M2 (c): under the root of a version in unlisted, whose
+// listing before the plan failed, such a chunk may be one a failed balance
+// left before the plan, which the plan couldn't count; it is said to be one
+// or the other, not one stored while the prune ran.
 func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Client, bucket, prefix string,
-	pruned, kept []*manifest.Manifest, keys []string) []string {
+	pruned, kept []*manifest.Manifest, keys []string, unlisted map[string]bool) []string {
 	planned := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		planned[k] = true
 	}
 	var more []string
+	unplanned := map[string]bool{}
 	for _, m := range pruned {
 		roots := uploadRoots(prefix, m.UploadID)
 		listed, err := listObjectsUnder(ctx, client, bucket, roots)
@@ -625,27 +654,50 @@ func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Cli
 				strings.Join(urls, "\n  "))
 			continue
 		}
+		if unlisted[m.UploadID] {
+			for _, k := range left {
+				unplanned[k] = true
+			}
+		}
 		more = append(more, left...)
 	}
 	if len(more) == 0 {
 		return nil
 	}
-	n, confirmed, err := deleteS3ObjectsConfirmed(ctx, client, bucket, more)
-	_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) that a balance of a pruned version stored while this prune ran.\n", n)
-	if err != nil {
-		done := make(map[string]bool, len(confirmed))
-		for _, k := range confirmed {
-			done[k] = true
+	_, confirmed, err := deleteS3ObjectsConfirmed(ctx, client, bucket, more)
+	done := make(map[string]bool, len(confirmed))
+	for _, k := range confirmed {
+		done[k] = true
+	}
+	var meanwhile, before, left int
+	for _, k := range more {
+		switch {
+		case !done[k]:
+			left++
+		case unplanned[k]:
+			before++
+		default:
+			meanwhile++
 		}
-		var left []string
+	}
+	if len(unplanned) < len(more) {
+		_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) that a balance of a pruned version stored while this prune ran.\n",
+			meanwhile)
+	}
+	if len(unplanned) > 0 {
+		_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) under the pruned versions that a balance wrote and no manifest "+
+			"names, which the listing before the plan couldn't count (a balance that failed left them, or one stored "+
+			"them while this prune ran).\n", before)
+	}
+	if err != nil {
+		var urls []string
 		for _, k := range more {
 			if !done[k] {
-				left = append(left, "s3://"+bucket+"/"+k)
+				urls = append(urls, "s3://"+bucket+"/"+k)
 			}
 		}
-		_, _ = fmt.Fprintf(errOut, "Warning: couldn't delete %d chunk(s) that a balance of a pruned version stored while "+
-			"this prune ran; nothing names them, so they are left in place, billed, and can be deleted: %v\n  %s\n",
-			len(left), err, strings.Join(left, "\n  "))
+		_, _ = fmt.Fprintf(errOut, "Warning: couldn't delete %d of those chunk(s); nothing names them, so they are left "+
+			"in place, billed, and can be deleted: %v\n  %s\n", left, err, strings.Join(urls, "\n  "))
 	}
 	return confirmed
 }
@@ -772,6 +824,28 @@ func mixedCompactions(ctx context.Context, out io.Writer, plan *manifest.PrunePl
 		"same flag", strings.Join(mixed, "; "))
 }
 
+// rebalanceChecksOf is manifest.CheckMemberRebalanced's check of each version
+// of chain, the chain of the upload uploadID it compacts, as stored, read
+// from bucket and prefix (#1940 design, §6). A check costs requests only for
+// a version with files a balance before v0.52.0 moved: HEADs of the
+// compaction backups beside the uploads their chunks are under, a GET of
+// each one stored, and a HEAD of each chunk the order doesn't clear. One
+// that fails warns on warn, and leaves the merge unmarked, as before.
+func rebalanceChecksOf(ctx context.Context, warn io.Writer, s3Client *s3.Client, bucket, prefix, uploadID string,
+	chain []*manifest.Manifest) []*manifest.MemberRebalanceCheck {
+	checks := make([]*manifest.MemberRebalanceCheck, len(chain))
+	for i, m := range chain {
+		c, err := manifest.CheckMemberRebalanced(ctx, s3Client, m, bucket, prefix)
+		if err != nil {
+			_, _ = fmt.Fprintf(warn, "Warning: couldn't check the files a balance before v0.52.0 moved in upload %s, so the "+
+				"compaction of %s isn't marked checked, and verify --deep checks them (#1940): %v\n", m.UploadID, uploadID, err)
+			return nil
+		}
+		checks[i] = c
+	}
+	return checks
+}
+
 // preCompactBackupSuffix names the copy compactVersion keeps of a manifest
 // it rewrites, beside it. A writer that can't read its manifests takes one
 // for a compaction when it re-validates its expired cache entry (#1757
@@ -845,6 +919,9 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if err != nil {
 		return false, fmt.Errorf("resolve chain of %s: %w", uploadID, err)
 	}
+	// #1940 design, §6: each version's files a balance before v0.52.0 moved
+	// are judged as stored, before the merge, to mark the merge checked.
+	checks := rebalanceChecksOf(ctx, warn, s3Client, bucket, prefix, uploadID, chain)
 	merged := manifest.MergeChain(chain)
 	// #1637: a direct upload before v0.31.0 recorded full keys, which only
 	// its own format reads as such; written into this one, some would name
@@ -860,6 +937,7 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	merged.SyncType = manifest.SyncTypeFull
 	merged.Bucket, merged.Prefix, merged.UploadID = bucket, prefix, uploadID
 	merged.DatasetID = datasetID
+	merged.RebalanceCheck = manifest.CompactionRebalanceCheck(merged, checks, time.Now(), versionpkg.Version)
 	src := reads[uploadID]
 	// #1852: a store that gave no ETag leaves nothing to check against: the
 	// write is a plain one, and the ancestor isn't checked again.

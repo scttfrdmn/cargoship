@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -201,7 +202,7 @@ func TestBalanceExecute_ASignalOnceTheManifestIsStoredCompletes(t *testing.T) {
 	})
 	write.off.Store(true)
 	require.NoError(t, err, "the manifest was stored before the signal: %s", out)
-	assert.Contains(t, out, "⚠️  SIGINT arrived after the updated manifest of "+id+" was stored; the balance stands; "+
+	assert.Contains(t, out, "⚠️  SIGINT arrived after the updated manifest of "+id+" was stored; the balance stands, "+
 		"and this run finished what followed first")
 	assert.Equal(t, 1, strings.Count(out, "arrived after"), "once: %s", out)
 	assert.NotContains(t, out, "Interrupted once the updated manifest was stored", "said once")
@@ -209,6 +210,56 @@ func TestBalanceExecute_ASignalOnceTheManifestIsStoredCompletes(t *testing.T) {
 	assert.Contains(t, out, "🧹 Deleted 1 of 1 vacated chunk(s)", "what follows the store ran")
 	e.requireChunksStored(t, prefix, id)
 	assert.Empty(t, e.unnamedChunks(t, prefix, id), "the vacated chunks are deleted")
+}
+
+// TestBalanceExecute_ASignalOnceTheManifestIsStoredThenAFailureSaysSo pins
+// #2038 item 2, how balance wires its late-signal warning: a signal once
+// the updated manifest is stored, then a failure of what follows (the check
+// for a pre-#1012 copy of the manifest, refused), exits 1, and the warning
+// says to see above for what followed, not that this run finished it. Only
+// lateSignalWarning itself was pinned, so a warning given no error, as if
+// what followed had run to its end, passed every test.
+func TestBalanceExecute_ASignalOnceTheManifestIsStoredThenAFailureSaysSo(t *testing.T) {
+	e := newUploadEmulator(t)
+	prefix, id := balanceUpload(t, e, "signal-stored-then-fails", 2, 16*1024, 4, "STANDARD")
+	held := make(chan struct{}, 1)
+	write := &raceStep{match: func(r *http.Request) bool {
+		return r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/uploads/"+id+"/"+manifest.ManifestFileNameGZ)
+	}, serve: func(w http.ResponseWriter, r *http.Request, next http.Handler) {
+		rec := httptest.NewRecorder()
+		next.ServeHTTP(rec, r) // S3 stores it
+		held <- struct{}{}
+		select {
+		case <-r.Context().Done(): // the signal ended the write; the balance reads the manifest back
+			return
+		case <-time.After(20 * time.Second):
+		}
+		maps.Copy(w.Header(), rec.Header())
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}}
+	// Only the removal of a pre-#1012 copy, once the manifest is stored,
+	// asks for the legacy key with a HEAD.
+	legacy := &raceStep{match: func(r *http.Request) bool {
+		return r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "//uploads/"+id+"/"+manifest.ManifestFileNameGZ)
+	}, status: http.StatusForbidden}
+	raceProxy(t, write, legacy)
+
+	out, err := signalBalance(t, syscall.SIGINT, held, func() (string, error) {
+		return e.balance(t, prefix, id, nil, "--execute", "--yes")
+	})
+	write.off.Store(true)
+	legacy.off.Store(true)
+	require.Error(t, err, "what followed the store failed: %s", out)
+	assert.Equal(t, ExitError, ExitCode(err), "a failure, not an interruption: %v", err)
+	assert.ErrorContains(t, err, "rebalanced, but a pre-#1012 manifest of "+id+" could not be removed")
+	assert.True(t, legacy.fired.Load(), "the check for a pre-#1012 copy ran")
+	assert.Contains(t, out, "left the 1 vacated chunk(s) in place", "what followed said what it did")
+	assert.Contains(t, out, "⚠️  SIGINT arrived after the updated manifest of "+id+" was stored; the balance stands; "+
+		"see above for what followed")
+	assert.NotContains(t, out, "this run finished what followed first")
+	assert.Equal(t, 1, strings.Count(out, "arrived after"), "once: %s", out)
+	e.requireChunksStored(t, prefix, id)
 }
 
 // TestBalanceExecute_ASignalAsTheManifestIsWrittenKeepsTheChunks pins

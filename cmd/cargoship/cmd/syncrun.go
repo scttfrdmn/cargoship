@@ -17,6 +17,7 @@ import (
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	"github.com/dustin/go-humanize"
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -551,7 +552,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 			datasetID: datasetID, versionOrdinal: versionOrdinal, enc: p.enc,
 		})
 		if err != nil {
-			if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, "", []error{err}); refused != nil {
+			if refused := refusedCycleVersion(ctx, p, "", []error{err}); refused != nil {
 				return nil, refused
 			}
 			if !errors.As(err, new(*pipeline.ManifestUnconfirmedError)) {
@@ -1180,7 +1181,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// is a version its chain runs through, which a restore reads the
 		// manifest of though the dataset reads no file from it.
 		var warning, chainNote string
-		gone, links, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec)
+		gone, links, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec, rewriteRecords(p))
 		// #1861: or emptied by a balance since the entry.
 		emptied, emptiedNote := rec.Emptied, ""
 		if err == nil {
@@ -1619,7 +1620,7 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 	// Do NOT cache a partial upload. Its manifest would list files as stored that
 	// never landed, and the next delta would skip them forever — the one failure mode
 	// of this feature that loses data rather than wasting bandwidth.
-	if refused := refusedVersion(ctx, p.s3Client, p.bucket, p.prefix, result.UploadID, result.Errors); refused != nil {
+	if refused := refusedCycleVersion(ctx, p, result.UploadID, result.Errors); refused != nil {
 		return refused // #1506
 	}
 	// #1622: with the first error's text, since the pipeline doesn't print
@@ -1629,6 +1630,119 @@ func cycleFailure(ctx context.Context, p syncRunParams, result *pipeline.Result,
 		return fmt.Errorf("sync completed with %d error(s): %v", len(result.Errors), result.Errors[0])
 	}
 	return fmt.Errorf("sync completed with %d error(s)", len(result.Errors))
+}
+
+// refusedShown is how many of a refused cycle's objects its failure names.
+const refusedShown = 20
+
+// refusedCycleVersion is refusedVersion for a ghostship cycle (#2039). A
+// fleet writer's role is delete-free by design (fleet.WriterIAMPolicy), so
+// the DeleteObjects refusedVersion sends was refused: what the cycle stored
+// stayed, billed, and nothing recorded it in the budget ledger, which erred
+// low, though the gate enforces on it (#1987). As a cycle's resume deletes
+// nothing (#2004), neither does this. It lists the cycle's own uploads/<id>/,
+// which the role may, records what is there in the ledger, as the cycle
+// records what it stores, and its failure, the one line the agent logs and
+// the heartbeat carries, names those objects: by count and bytes, and the
+// first refusedShown keys, saying a role with s3:DeleteObject can delete
+// them. A listing that fails is said instead. It returns nil for a failure
+// that isn't the parent check's refusal.
+func refusedCycleVersion(ctx context.Context, p syncRunParams, uploadID string, errs []error) error {
+	changed := refusedChange(errs)
+	if changed == nil {
+		return nil
+	}
+	if uploadID == "" {
+		return fmt.Errorf("sync failed: %w", changed)
+	}
+	root := "s3://" + p.bucket + "/" + manifest.UploadKey(p.prefix, uploadID, "")
+	left, err := uploadRootHeld(ctx, p.s3Client, p.bucket, p.prefix, uploadID)
+	if err != nil {
+		return fmt.Errorf("sync failed: %w. This writer's role can't delete, by design, what this cycle stored under "+
+			"%s, and it couldn't be listed (%v): any object there stays billed, and the budget doesn't count it",
+			changed, root, err)
+	}
+	if len(left) == 0 {
+		return fmt.Errorf("sync failed: %w", changed)
+	}
+	counts := ""
+	if p.costMgr != nil && budgetStoreExists() {
+		counts = ", and the budget counts " + pronoun(len(left))
+		if rerr := p.costMgr.RecordCompletedUploadByClass(ctx, uploadID,
+			heldUsage(left, p.storageClass, cost.UploadLocation(p.bucket, p.prefix)), p.region, uploadID, p.projectID,
+			nil); rerr != nil {
+			counts = fmt.Sprintf(", and the budget doesn't count %s: cost tracking failed: %v", pronoun(len(left)), rerr)
+		}
+	}
+	return fmt.Errorf("sync failed: %w. %s", changed, heldLeft(p.bucket, root, "this cycle", left, counts))
+}
+
+// refusedCycleResume is refusedIncremental for a resume of a ghostship
+// cycle, whose check refused the version (refused), as refusedCycleVersion
+// is for the cycle itself (#2050 review round 1). A fleet writer's role
+// can't delete (fleet.WriterIAMPolicy), and a cycle's resume deletes nothing
+// (#2004), but the refusal deleted what the upload stored, with a
+// DeleteObjects the role refused, and left it unnamed and uncounted. It lists
+// the upload's own uploads/<id>/ now, records what is there with record,
+// which reports whether it did, nil when no budget records it, and names
+// it. The upload's local resume state is kept, as for a refusal before the
+// resume writes anything (keptResume): nothing deleted what it names, and
+// the agent retires it as a failed cycle's (#1907), with the upload listed
+// as unfinished.
+func refusedCycleResume(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string, refused error,
+	record func([]rootObject) bool) error {
+	root := "s3://" + bucket + "/" + manifest.UploadKey(prefix, uploadID, "")
+	kept := fmt.Sprintf("Upload %s's local resume state is kept; once what it stored is deleted, "+
+		"`cargoship resume clean %s` removes it", uploadID, uploadID)
+	left, err := uploadRootHeld(ctx, client, bucket, prefix, uploadID)
+	if err != nil {
+		return fmt.Errorf("%w. This writer's role can't delete, by design, what this upload stored under %s, and it "+
+			"couldn't be listed (%v): any object there stays billed, and the budget doesn't count it. %s",
+			refused, root, err, kept)
+	}
+	if len(left) == 0 {
+		return fmt.Errorf("%w. Nothing was deleted. %s", refused, kept)
+	}
+	counts := ""
+	if record != nil {
+		counts = ", and the budget counts " + pronoun(len(left))
+		if !record(left) {
+			counts = fmt.Sprintf(", and the budget doesn't count %s, as the warning above says", pronoun(len(left)))
+		}
+	}
+	return fmt.Errorf("%w. %s. %s", refused, heldLeft(bucket, root, "this upload", left, counts), kept)
+}
+
+// heldLeft is what a refused version's failure says of left, the objects
+// under root, its own uploads/<id>/, which a fleet writer's role can't
+// delete (#2039): what who stored there, by count and bytes, that it stays
+// billed, what the budget makes of it (counts), and the first refusedShown
+// keys, which a role with s3:DeleteObject can delete.
+func heldLeft(bucket, root, who string, left []rootObject, counts string) string {
+	keys := make([]string, 0, min(len(left), refusedShown))
+	for _, o := range left[:min(len(left), refusedShown)] {
+		keys = append(keys, "s3://"+bucket+"/"+o.key)
+	}
+	more := ""
+	if n := len(left) - refusedShown; n > 0 {
+		more = fmt.Sprintf(", and %d more", n)
+	}
+	stay := "They stay"
+	if len(left) == 1 {
+		stay = "It stays"
+	}
+	return fmt.Sprintf("This writer's role can't delete, by design, the %d %s (%s) %s stored under %s, which no "+
+		"manifest names. %s billed%s; a role with s3:DeleteObject can delete %s: %s%s", len(left),
+		plural(len(left), "object", "objects"), humanize.IBytes(uint64(heldBytes(left))), who, root, stay, counts,
+		pronoun(len(left)), strings.Join(keys, ", "), more)
+}
+
+// pronoun is "it" for one object, "them" for any other count.
+func pronoun(n int) string {
+	if n == 1 {
+		return "it"
+	}
+	return "them"
 }
 
 // resumableState reports whether uploadID has a local resume state that a
@@ -1866,7 +1980,11 @@ func balanceProofSince(ctx context.Context, p syncRunParams, cached *manifest.Ma
 // emptiedWarning is what the heartbeat says of ids, the versions a cycle
 // judged emptied by the balance that stored proof (#1976 review M1, item 2):
 // the writer can't tell such a balance from a delete since the entry, so the
-// judgment is said once, where an operator who deleted one sees it.
+// judgment is said once, where an operator who deleted one sees it. #2027:
+// if one was, the way it names to a full version is removing the entry. It
+// named a `cargoship sync --force`, whose full version restored, but which
+// doesn't touch the agent's manifest cache, so the writer's cycles still
+// built on the entry, through the deleted version.
 func emptiedWarning(p syncRunParams, ids []string, proof string) string {
 	what := fmt.Sprintf("%s, a version the dataset this source's manifest cache builds on reads files from, has "+
 		"nothing left under its uploads/%s/", uploadList(ids), ids[0])
@@ -1883,7 +2001,7 @@ func emptiedWarning(p syncRunParams, ids []string, proof string) string {
 		"that balance, not deleted, and builds on the dataset as before, and it says so until a cycle with a change "+
 		"records that. If %s deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
 		"--deep`, run where its manifests can be read, and if it doesn't restore, %s", what, p.bucket, p.prefix, it,
-		p.bucket, proof, it, was, fleetForceSync(p, "for a full version of the dataset"))
+		p.bucket, proof, it, was, removeCacheEntryFor(p, "make this writer's cycles build on one"))
 }
 
 // judgedEmptied is prev, the versions an entry records as judged emptied by
@@ -1923,9 +2041,10 @@ func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key st
 //
 // err is the failure of the listing of the roots. One of the listings the
 // chain takes is links.err, so a denial of it leaves gone standing (#2016
-// review, item 5).
+// review, item 5). records are what the writer recorded of the versions it
+// found rewritten (rewriteRecords), for the chain's (#2051).
 func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
-	rec manifestcache.Recorded) (gone []string, links chainLinks, err error) {
+	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite) (gone []string, links chainLinks, err error) {
 	lps := manifest.UploadsPrefixes(prefix)
 	present := make(map[string]bool)
 	for _, lp := range lps {
@@ -1948,7 +2067,7 @@ func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		}
 	}
 	sort.Strings(gone)
-	return gone, unchainedVersions(ctx, client, bucket, prefix, cached, rec, present, reads), nil
+	return gone, unchainedVersions(ctx, client, bucket, prefix, cached, rec, records, present, reads), nil
 }
 
 // chainLinks is what unchainedVersions found of the chain a cache entry
@@ -1989,8 +2108,24 @@ type chainLinks struct {
 // returned as cut, for the entry to record, so the cycles after list nothing
 // more (#2016 review, item 1). An entry that records no chain, as one written
 // before v0.52.0 doesn't, is checkCachedParent's (readEntryChain).
+//
+// #2051: a compaction is judged by records too, what the writer recorded of
+// the versions it found rewritten, as the expiry check judges it (#2005
+// review F2). A `cargoship balance --execute` of a version, recorded by a
+// cycle within the entry's age, leaves the entry's stamp of its manifest
+// from before the balance. The backup a prune's compaction of it leaves is
+// then the balance's manifest, which only the record lists, so by the
+// stamps alone the chain check saw no compaction, took the versions the
+// prune removed for deleted, and uploaded a full version. A version a record
+// marks compacted (Rewrite.Compacted) explains the versions before it only
+// while each final manifest listed of it is one the record lists, by ETag
+// (#2054 review): checkRewrites holds only the parent's manifest to its
+// record, and the expiry's, so the mark of a version below the parent would
+// vouch for a manifest stored over the compaction since, its backup kept,
+// as prune's failed undo or a put-back of the backup leaves it, which builds
+// on the versions the prune removed. The check fails closed on it.
 func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
-	rec manifestcache.Recorded, present, reads map[string]bool) chainLinks {
+	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite, present, reads map[string]bool) chainLinks {
 	chain := rec.Chain
 	if len(chain) < 2 || chain[0] != cached.UploadID {
 		return chainLinks{}
@@ -2011,12 +2146,13 @@ func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 		}
 		unchained = append(unchained, chain[i])
 	}
-	// No rewrite records: the chain's compactions are judged by the entry's
-	// stamps alone, as the expiry check judged them before #2005, and judged
-	// is the expiry check's. #2051 passes the records here, so a version a
-	// balance rewrote, a cycle recorded, and a prune then compacted is seen
-	// as compacted on this path too (#2005 review F2).
-	if through, compacted, _ := l.throughCompaction(chain, rec.Stamps, nil); compacted != "" {
+	// judged is set when the version's manifest is the compaction, of the
+	// manifest stamped or recorded. A version a record marks compacted is
+	// returned unjudged, whatever its manifest is: the expiry check holds it
+	// to the record, and so does this, before the mark explains the versions
+	// before it (#2054 review).
+	through, compacted, judged := l.throughCompaction(chain, rec.Stamps, records)
+	if compacted != "" && (judged || l.heldToRecord(compacted, records[compacted])) {
 		return chainLinks{cut: through}
 	}
 	sort.Strings(unchained)
@@ -2710,13 +2846,15 @@ func (l *expiredListing) throughCompaction(chain []string, stamps map[string]man
 // compaction of the one r, the record of the version, lists (#2005 review
 // F2): at a key r lists, another object is listed, beside a backup a
 // compaction leaves that is of the size r lists for it (of its ETag, when r
-// lists no size), as rewrittenByCompaction judges one against a stamp.
+// lists no size), as rewrittenByCompaction judges one against a stamp. An
+// object listed at the backup's size is no compaction, as
+// rewrittenByCompaction judges it (#2057).
 func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) bool {
 	for _, k := range l.finals[id] {
 		rec, ok := r.Manifests[k]
 		cur := l.objects[k]
 		bak, backed := l.objects[k+preCompactBackupSuffix]
-		if !ok || !backed || strings.Trim(cur.ETag, `"`) == strings.Trim(rec, `"`) {
+		if !ok || !backed || strings.Trim(cur.ETag, `"`) == strings.Trim(rec, `"`) || cur.Size == bak.Size {
 			continue
 		}
 		if size, sized := r.ManifestSizes[k]; sized && bak.Size == size {
@@ -2735,6 +2873,15 @@ func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) b
 // one recorded. A copy keeps an object's size, but not always its ETag (an
 // SSE-KMS object's isn't its MD5).
 //
+// #2057: so the object at the key, when it is the backup's size, is a copy
+// of the backup, not a compaction: the backup put back with the backup kept,
+// as prune's failed undo or an operator leaves it, under SSE-KMS or as a
+// multipart write, has a new ETag. It builds on the versions the prune
+// removed, and the writer, taking it for the compaction, built on a dataset
+// that didn't restore. A compaction folds in the versions it builds on and
+// names no parent, so it is the backup's size only by coincidence, and then
+// the writer uploads a full version.
+//
 // #1858 review round 6: a prune stores the compaction of a version a
 // release before v0.44.0 stored at the legacy key ("<p>//uploads/…", #1012)
 // at the normalized key, with its backup beside it, and removes the legacy
@@ -2751,7 +2898,21 @@ func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]mani
 	}
 	cur, listed := l.objects[st.Key]
 	bak, backed := l.objects[st.Key+preCompactBackupSuffix]
-	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size
+	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size && cur.Size != bak.Size
+}
+
+// heldToRecord reports whether each final manifest listed of version id is
+// the one r, the record of the version, lists, by ETag, and one is listed
+// (#2054 review): a version r marks compacted (Rewrite.Compacted) still has
+// the manifest a cycle recorded as its compaction.
+func (l *expiredListing) heldToRecord(id string, r manifestcache.Rewrite) bool {
+	for _, k := range l.finals[id] {
+		rec, ok := r.Manifests[k]
+		if !ok || strings.Trim(l.objects[k].ETag, `"`) != strings.Trim(rec, `"`) {
+			return false
+		}
+	}
+	return len(l.finals[id]) > 0
 }
 
 // unrecorded returns, sorted, the versions of chain, but those in rewrote,

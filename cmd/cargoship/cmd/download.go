@@ -168,6 +168,7 @@ Examples:
 				SetFlatten(flatten).
 				SetExisting(existing.policy()).
 				SetNewestNameWins(existing.newestNameWins). // #1433
+				SetKeepCopies(existing.keepCopies).         // #1972
 				SetConcurrency(workers)                     // #1173: --workers was accepted and never read
 
 			// Step 2: Determine which files to download based on filters
@@ -253,11 +254,25 @@ Examples:
 			if len(chunkFiles) > 0 {
 				fmt.Printf("🎯 Need to download %d chunks (out of %d total)\n\n", len(chunkFiles), m.TotalChunks)
 			}
+			targets := make([]string, len(filesToDownload))
+			for i, file := range filesToDownload {
+				targets[i] = file.Path
+			}
+			// #2017 review round 2: as restore decides them, the copies are
+			// decided before anything is written, and a dry run says how.
+			copies, err := planCopies(extractor, targets)
+			if err != nil {
+				return err
+			}
 			if dryRun {
 				printSlashed(cmd.ErrOrStderr(), "Would download", slashed)
+				copies.print(cmd.ErrOrStderr())
 				printDownloadPlan(m, bucket, chunkFiles, directFiles)
 				fmt.Printf("\nTotal: %d files, %s\n", len(filesToDownload), humanize.Bytes(uint64(totalSize)))
 				return nil
+			}
+			if copies.refusal != nil {
+				return copies.refusal
 			}
 
 			// Step 4: Create output directory
@@ -267,15 +282,12 @@ Examples:
 
 			// Step 5: Download and extract through the shared SelectiveExtractor.
 			startTime := time.Now()
-			targets := make([]string, len(filesToDownload))
-			for i, file := range filesToDownload {
-				targets[i] = file.Path
-			}
 			stats, err := extractor.BatchRestore(ctx, targets, outputDir)
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
 			}
 			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
+			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
 				return err
 			}

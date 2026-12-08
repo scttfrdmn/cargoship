@@ -75,7 +75,9 @@ func TestUpload_FailedDirectUploadLeavesNothing(t *testing.T) {
 // AccessDenied), and answers DeleteObjects the way S3 does when it can't
 // delete some keys: 200, with an <Error> for each key that ends in one of
 // fail's suffixes (the value is the error code), and those objects left in
-// place. It deletes every other key with a plain DeleteObject on the emulator.
+// place; a key whose code is keptQuietly is left in place and not listed at
+// all (#2035 review). It deletes every other key with a plain DeleteObject on
+// the emulator.
 // It matches DeleteObjects by method and query and keys by suffix, so it
 // works for path-style and virtual-hosted requests alike.
 type partialDeleteEndpoint struct {
@@ -84,6 +86,20 @@ type partialDeleteEndpoint struct {
 	deleted   []string // the keys it deleted
 	refused   []string // the keys it answered with an error
 }
+
+// keptQuietly is the code by which partialDeleteEndpoint keeps a key and
+// lists it neither deleted nor refused.
+const keptQuietly = "(kept quietly)"
+
+// refusedRaw and goneRefusedRaw are the codes by which partialDeleteEndpoint
+// refuses a key with AccessDenied, writing its key raw, as S3 may: XML reads
+// a raw CR as an LF, so the refusal of "Icon\r" reads as one of "Icon\n"
+// (#2035 review round 3). By refusedRaw it keeps the key; by goneRefusedRaw
+// it deletes it all the same.
+const (
+	refusedRaw     = "(refused raw)"
+	goneRefusedRaw = "(deleted, refused raw)"
+)
 
 // newPartialDeleteEndpoint starts the proxy and points the CLI at it.
 func newPartialDeleteEndpoint(t *testing.T, e *uploadEmulator, putSuffix string, fail map[string]string) *partialDeleteEndpoint {
@@ -113,6 +129,7 @@ func newPartialDeleteEndpoint(t *testing.T, e *uploadEmulator, putSuffix string,
 
 func (pd *partialDeleteEndpoint) deleteObjects(w http.ResponseWriter, r *http.Request, e *uploadEmulator, fail map[string]string) {
 	var req struct {
+		Quiet   bool `xml:"Quiet"`
 		Objects []struct {
 			Key string `xml:"Key"`
 		} `xml:"Object"`
@@ -133,13 +150,33 @@ func (pd *partialDeleteEndpoint) deleteObjects(w http.ResponseWriter, r *http.Re
 				code = c
 			}
 		}
+		if code == refusedRaw || code == goneRefusedRaw {
+			if code == goneRefusedRaw {
+				if _, err := e.s3.DeleteObject(r.Context(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(o.Key)}); err != nil {
+					http.Error(w, "the test proxy couldn't delete "+o.Key+": "+err.Error(), http.StatusInternalServerError)
+					return
+				}
+				pd.deleted = append(pd.deleted, o.Key)
+			}
+			pd.refused = append(pd.refused, o.Key)
+			body.WriteString("<Error><Key>" + o.Key + "</Key><Code>AccessDenied</Code><Message>refused by the test proxy</Message></Error>")
+			continue
+		}
 		if code == "" {
 			_, err := e.s3.DeleteObject(r.Context(), &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(o.Key)})
 			if err == nil {
 				pd.deleted = append(pd.deleted, o.Key)
+				if !req.Quiet { // as S3 does, each deleted key is listed unless the request is quiet
+					body.WriteString("<Deleted><Key>")
+					_ = xml.EscapeText(&body, []byte(o.Key))
+					body.WriteString("</Key></Deleted>")
+				}
 				continue
 			}
 			code = "InternalError"
+		}
+		if code == keptQuietly {
+			continue
 		}
 		pd.refused = append(pd.refused, o.Key)
 		body.WriteString("<Error><Key>")

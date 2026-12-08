@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -66,6 +67,16 @@ type RestoreStats struct {
 	// as path", path where the file is written under the destination
 	// (SlashedTargets).
 	Slashed []string
+	// CopiesLeftOut is the number of copies a restore didn't write of files
+	// that one version records under two or more spellings of a Windows
+	// source root, as a v0.51.1 dataset prune compacted a chain whose root
+	// changed case, because it wrote another copy of each at its place: a
+	// newer version's, one of the same bytes, or the one --keep-copy names
+	// (#1972).
+	CopiesLeftOut int64
+	// Copies names them, at most maxRecordedErrors, each as "path: left out
+	// for the copy written, and why".
+	Copies []string
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -227,6 +238,11 @@ type SelectiveExtractor struct {
 	// destination can't tell them apart (#1043). Off, such a restore is
 	// refused (#1433). Set with SetNewestNameWins(true).
 	newestNameWins bool
+
+	// keepCopies are the recorded paths of the copies to write of files one
+	// version records under two spellings of its source root (#1972). Set
+	// with SetKeepCopies.
+	keepCopies []string
 
 	// bucket overrides the bucket objects are fetched from. Empty means use
 	// manifest.Bucket, which is the historical behavior.
@@ -846,22 +862,34 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
 func (se *SelectiveExtractor) ChunkKeysForDVCStage(stage string) []string {
-	entries := se.query.FindFilesByDVCStage(stage)
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
-	}
-	return se.ChunkKeysForPaths(paths)
+	return se.ChunkKeysForPaths(se.DVCStagePaths(stage))
 }
 
 // ChunkKeysForCommit returns the S3 chunk keys for all files in a git commit.
 func (se *SelectiveExtractor) ChunkKeysForCommit(commit string) []string {
-	entries := se.query.FindFilesByCommit(commit)
+	return se.ChunkKeysForPaths(se.CommitPaths(commit))
+}
+
+// DVCStagePaths returns the recorded paths of the files in a DVC stage, the
+// targets BatchRestoreByDVCStage restores, so a restore can check them
+// (CheckKeepCopies) before it requests or writes anything.
+func (se *SelectiveExtractor) DVCStagePaths(stage string) []string {
+	return entryPaths(se.query.FindFilesByDVCStage(stage))
+}
+
+// CommitPaths returns the recorded paths of the files of a git commit, the
+// targets BatchRestoreByCommit restores.
+func (se *SelectiveExtractor) CommitPaths(commit string) []string {
+	return entryPaths(se.query.FindFilesByCommit(commit))
+}
+
+// entryPaths returns the path of each of entries.
+func entryPaths(entries []*FileEntry) []string {
 	paths := make([]string, len(entries))
 	for i, e := range entries {
 		paths[i] = e.Path
 	}
-	return se.ChunkKeysForPaths(paths)
+	return paths
 }
 
 // AllChunkKeys returns the resolved S3 object keys for every chunk in the
@@ -1032,13 +1060,26 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// #908: refuse before writing anything if two different files would land on
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
-	superseded, err := se.checkOutputCollisions(root, destDir, entries)
+	// #1972: of one file under two spellings of the root, one copy is written.
+	superseded, copies, err := se.checkOutputCollisions(root, destDir, entries)
 	if err != nil {
 		return nil, err
 	}
 	if len(superseded) > 0 && !se.newestNameWins {
 		return nil, supersededError(superseded)
 	}
+	var leftOut map[string]bool
+	for _, c := range copies {
+		if leftOut == nil {
+			leftOut = make(map[string]bool, len(copies))
+		}
+		leftOut[c.path] = true
+		stats.CopiesLeftOut++
+		if len(stats.Copies) < maxRecordedErrors {
+			stats.Copies = append(stats.Copies, c.note)
+		}
+	}
+	// A copy left out is at the place of the one written, which is checked.
 	active := entries
 	if len(superseded) > 0 {
 		active = make([]*FileEntry, len(entries))
@@ -1062,6 +1103,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 				stats.SupersededPaths = append(stats.SupersededPaths, fmt.Sprintf("%s (by %s)", entry.Path, superseded[entry.Path]))
 			}
 			continue
+		}
+		if entry != nil && leftOut[entry.Path] {
+			continue // #1972: counted in CopiesLeftOut
 		}
 		if skip[i] {
 			stats.Skipped++
@@ -1267,16 +1311,55 @@ func supersededError(superseded map[string]string) error {
 // resolves one path, and the older is returned as superseded, mapped to the
 // name that replaced it. Two such names from one version are two files on the
 // source and still a collision.
-func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string, err error) {
-	fold := caseInsensitive(root)
-	foldNorm := normalizationInsensitive(root)
-	type claim struct {
-		path, out string
-		depth     int
+//
+// #1972: but two paths at one place under two spellings of a Windows root
+// (fileOf), `//SRV/share/x.txt` and `//srv/share/x.txt`, are one file, as
+// a v0.51.1 dataset prune compacted a chain whose root changed case into a
+// version that holds it twice. They restore to one path on every
+// destination, and were refused as two files, with a hint that didn't help.
+// decideCopies writes one copy, or refuses with ErrTwoCopies, and copies are
+// the ones the restore leaves out.
+func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
+	copies []leftOutCopy, err error) {
+	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
+}
+
+// outputCollisions is checkOutputCollisions for a destination that ignores
+// case when fold, and Unicode normalization when foldNorm.
+//
+// #2017 review round 3: each entry was compared with the first to claim its
+// path on the destination. On one that ignores case, a copy of x.txt was
+// compared with X.txt, another file recorded before x.txt's copies, so the
+// copies weren't found. The restore then said a --keep-copy of one named no
+// copy, which wasn't so, counted a collision for each copy, and exited 2:
+// with X.txt recorded last, it exited 1 for the one collision. Each file is
+// now found first, by its path under the destination as the source records
+// it (fileAt), as placesOfCopies finds a file's copies, and the paths are
+// folded only between files. The copies decided are placesOfCopies', so a
+// restore refuses a --keep-copy only as CheckKeepCopies does.
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool) (superseded map[string]string,
+	copies []leftOutCopy, err error) {
+	type file struct {
+		out   string
+		paths []string // its entries' recorded paths, each once: its copies
+		depth int      // the newest chain depth among its entries
 	}
-	owner := make(map[string]claim, len(entries))
+	var files []*file
+	byFile := make(map[fileAt]*file, len(entries))
 	var collisions []string
 	n := 0
+	var byCase, byNorm bool // whether the destination's folding made a pair one path
+	collide := func(a, b, aOut, bOut string) {
+		n++
+		if len(collisions) < maxListedCollisions {
+			rel, _ := filepath.Rel(destDir, bOut)
+			collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", a, b, rel))
+		}
+		// #1993 review round 2: the destination is named only for a pair it
+		// makes one path, not one that a root's case or --flatten does.
+		byCase = byCase || fold && outputKey(aOut, false, foldNorm) != outputKey(bOut, false, foldNorm)
+		byNorm = byNorm || foldNorm && outputKey(aOut, fold, false) != outputKey(bOut, fold, false)
+	}
 	for _, e := range entries {
 		if e == nil {
 			continue
@@ -1285,30 +1368,47 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		if err != nil {
 			continue // fails on its own later, with its own reason
 		}
-		key := outputKey(out, fold, foldNorm)
+		k := fileAt{out, se.fileOf(e.Path)}
+		f := byFile[k]
+		if f == nil {
+			f = &file{out: out, paths: []string{e.Path}, depth: e.chainDepth}
+			byFile[k] = f
+			files = append(files, f)
+			continue
+		}
+		if slices.Contains(f.paths, e.Path) {
+			continue // parts of one split file, or one file named twice
+		}
+		s := slashed(true, e.Path)
+		if i := slices.IndexFunc(f.paths, func(p string) bool { return slashed(true, p) == s }); i >= 0 {
+			collide(f.paths[i], e.Path, out, out) // a separator variant of one path (#1004): two files
+			continue
+		}
+		f.paths = append(f.paths, e.Path) // #1972: a copy under another spelling of the root
+		f.depth = min(f.depth, e.chainDepth)
+	}
+	owner := make(map[string]*file, len(files))
+	for _, f := range files {
+		key := outputKey(f.out, fold, foldNorm)
 		prev, seen := owner[key]
 		switch {
 		case !seen:
-			owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
-		case prev.path == e.Path:
-			// Parts of one split file, or one file named twice.
-		case prev.out != out && prev.depth != e.chainDepth:
+			owner[key] = f
+		case prev.out != f.out && prev.depth != f.depth:
 			// A rename across versions: the newer name wins.
+			older, newer := f, prev
+			if f.depth < prev.depth {
+				older, newer = prev, f
+				owner[key] = f
+			}
 			if superseded == nil {
 				superseded = make(map[string]string)
 			}
-			if e.chainDepth < prev.depth {
-				superseded[prev.path] = e.Path
-				owner[key] = claim{path: e.Path, out: out, depth: e.chainDepth}
-			} else {
-				superseded[e.Path] = prev.path
+			for _, p := range older.paths {
+				superseded[p] = newer.paths[0]
 			}
 		default:
-			n++
-			if len(collisions) < maxListedCollisions {
-				rel, _ := filepath.Rel(destDir, out)
-				collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", prev.path, e.Path, rel))
-			}
+			collide(prev.paths[0], f.paths[0], prev.out, f.out)
 		}
 	}
 	// A name superseded by one that was itself superseded points at the winner.
@@ -1318,18 +1418,26 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 		}
 		superseded[old] = by
 	}
-	if n == 0 {
-		return superseded, nil
+	copies, copiesErr := se.decideCopies(se.placesOfCopies(entries))
+	if n == 0 && copiesErr == nil {
+		return superseded, copies, nil
 	}
-	hint := "restore them to separate directories or without --flatten"
-	if fold {
-		hint += "; the destination filesystem ignores case"
+	var collided error
+	if n > 0 {
+		hint := "restore them to separate directories"
+		if se.flatten {
+			hint += " or without --flatten"
+		}
+		if byCase {
+			hint += "; the destination filesystem ignores case"
+		}
+		if byNorm {
+			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+		}
+		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
+			n, hint, strings.Join(collisions, "; "))
 	}
-	if foldNorm {
-		hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
-	}
-	return nil, fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
-		n, hint, strings.Join(collisions, "; "))
+	return nil, nil, errors.Join(copiesErr, collided)
 }
 
 // outputKey is the form in which checkOutputCollisions compares output paths:
@@ -1757,13 +1865,9 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 // BatchRestoreByDVCStage restores all files tagged with the given DVC pipeline
 // stage name. Returns an error when the stage is not present in the manifest.
 func (se *SelectiveExtractor) BatchRestoreByDVCStage(ctx context.Context, stage, destDir string) (*RestoreStats, error) {
-	entries := se.query.FindFilesByDVCStage(stage)
-	if len(entries) == 0 {
+	paths := se.DVCStagePaths(stage)
+	if len(paths) == 0 {
 		return &RestoreStats{}, fmt.Errorf("no files found for DVC stage %q", stage)
-	}
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
 	}
 	return se.BatchRestore(ctx, paths, destDir)
 }
@@ -1771,13 +1875,9 @@ func (se *SelectiveExtractor) BatchRestoreByDVCStage(ctx context.Context, stage,
 // BatchRestoreByCommit restores all files associated with a git commit SHA.
 // Returns an error when the commit is not recorded in the manifest.
 func (se *SelectiveExtractor) BatchRestoreByCommit(ctx context.Context, commit, destDir string) (*RestoreStats, error) {
-	entries := se.query.FindFilesByCommit(commit)
-	if len(entries) == 0 {
+	paths := se.CommitPaths(commit)
+	if len(paths) == 0 {
 		return &RestoreStats{}, fmt.Errorf("no files found for git commit %q", commit)
-	}
-	paths := make([]string, len(entries))
-	for i, e := range entries {
-		paths[i] = e.Path
 	}
 	return se.BatchRestore(ctx, paths, destDir)
 }

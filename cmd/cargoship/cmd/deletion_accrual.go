@@ -569,23 +569,3 @@ func sumValues[K comparable](m map[K]int) int {
 	}
 	return n
 }
-
-// confirmedKeys is the keys deleteKeyBatches confirmed deleted of keys,
-// given what it returned: deleted, the count it deleted, and failed, the
-// keys S3 refused. Every batch it finished, in order, counts its deleted
-// keys and its refused ones; a batch whose request failed outright, and
-// every one after it, counts neither.
-func confirmedKeys(keys []string, deleted int, failed []s3types.Error) []string {
-	done := min(deleted+len(failed), len(keys))
-	refused := make(map[string]bool, len(failed))
-	for _, e := range failed {
-		refused[aws.ToString(e.Key)] = true
-	}
-	out := make([]string, 0, deleted)
-	for _, k := range keys[:done] {
-		if !refused[k] {
-			out = append(out, k)
-		}
-	}
-	return out
-}

@@ -648,6 +648,18 @@ a version chained to a manifest that was gone, which didn't restore. Sync lists
 the previous version's objects when it reads it, and again just before it writes
 its own manifest. If one of them is gone or was rewritten, the sync records
 nothing, deletes the objects it stored, and fails, naming that version. Since
+v0.52.0, if that delete fails, the budget counts the objects it leaves, which
+no manifest names, so the record errs high, not low, and the failure gives their
+count and bytes; before, nothing counted them
+([#2039](https://github.com/scttfrdmn/cargoship/issues/2039)). The count and
+bytes appear only when the objects were recorded: with `--project` or an
+existing budget store, once the sync lists them again. If that listing or the
+record fails, the failure says the budget doesn't count them. A `cargoship
+resume` of the sync whose version is refused while it runs does the same, as
+does an `upload --incremental`. A
+[`ghostship`](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)
+cycle deletes nothing, since the writer's role can't: it names what it stored,
+and the budget counts it. So does a `cargoship resume` of a cycle. Since
 v0.52.0 a manifest of that version stored since at a key a read tries first
 counts as a rewrite too, as one at the current location beside the legacy one
 read, or under an encrypted name beside the plaintext one read: readers now
@@ -660,10 +672,23 @@ endpoint in front of it, answers without an ETag leaves such a rewrite unseen,
 so it is refused before anything is stored
 ([#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). A store whose
 listings give no ETags, as some S3-compatible stores' don't while their reads
-do, costs one HEAD of that manifest per sync, which gives the ETag to compare;
-one that gives none to a HEAD either is refused as a store that reports no
-ETags, since a rewrite can't be told there. The next
-run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
+do, costs two HEADs of that manifest per sync, which give the ETag to compare:
+one after the first listing, and one at the write, since the listing there
+can't show a rewrite of the manifest since the read either, as a `dataset
+prune` compaction makes in place
+([#2026](https://github.com/scttfrdmn/cargoship/issues/2026)). Before, the
+check at the write on such a store didn't see that rewrite. A store that gives
+no ETag to a HEAD either is refused as one that reports no ETags, since a
+rewrite can't be told there. An `upload --incremental` on such a store makes
+the same two HEADs: one after its read of the manifest, since its first
+listing comes before that read, and one at the write. Before it stores
+anything, it refuses a read of the manifest that gives no ETag, and a HEAD
+that gives none. So does a resume of one that lists the version afresh,
+because the upload saved no snapshot of it. A resume that compares the
+version with the snapshot its upload saved still compares listings, so on such
+a store it doesn't see a rewrite of the manifest since the upload started
+([a known gap](https://github.com/scttfrdmn/cargoship/issues/2026#issuecomment-7513103220)).
+The next run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
 version in the same dataset when that version was deleted. Since v0.52.0 it also
@@ -722,18 +747,30 @@ A `dataset prune` also removes such versions, along with the manifests of the
 versions before the one it compacts. That isn't a delete: the compacted version
 builds on nothing. The writer tells the two apart by the backup the prune keeps
 beside the manifest it rewrites, as it does when it re-validates an expired
-entry. When a version of the chain is gone, the cycle lists what each newer
-version holds directly, two requests each, from the gone version up to the
-first newer one that still has a manifest. A cycle whose chain is whole makes
-no extra requests. Once a cycle finds the compaction, it records the chain as
-the prune left it, so the cycles after it make no extra requests. The entry
-still expires when it would have: the record doesn't count as a re-validation.
-A version gone with no compaction the listing shows gets a full version, and
-the heartbeat says that no compaction this writer can tell from a listing
-explains it. A `delete --allow-dependents` leaves that listing, but so does a
-`dataset prune` after a `cargoship balance --execute` the writer didn't record,
-after which the dataset may still restore. The full version is the safe choice
-in both cases.
+entry. When the compacted version is one a `cargoship balance --execute`
+rewrote, and this writer recorded the rewrite, the backup is the balance's
+manifest. The writer matches it against its record of that manifest, so it
+sees the compaction there too
+([#2051](https://github.com/scttfrdmn/cargoship/issues/2051)). When a version
+of the chain is gone, the cycle lists what each newer version holds directly,
+two requests each, from the gone version up to the first newer one that still
+has a manifest. A cycle whose chain is whole makes no extra requests. Once a
+cycle finds the compaction, it records the chain as the prune left it, so the
+cycles after it make no extra requests. The entry still expires when it would
+have: the record doesn't count as a re-validation. A version gone with no
+compaction the listing shows gets a full version, and the heartbeat says that
+no compaction this writer can tell from a listing explains it. A
+`delete --allow-dependents` leaves that listing, but so does a `dataset prune`
+after a `cargoship balance --execute` the writer didn't record, after which the
+dataset may still restore. The full version is the safe choice in both cases.
+
+A copy of the backup stored over the compaction, with the backup kept, isn't
+taken for the compaction, even when S3 gives the copy a new ETag, as under
+SSE-KMS or for a multipart write
+([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
+backup again, as prune's error says to when a version was rewritten meanwhile,
+leaves that. The copy builds on the versions the prune removed, so once one of
+them is gone the cycle gets this warning and a full version.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a

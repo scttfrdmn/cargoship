@@ -135,7 +135,7 @@ func TestCheckOutputCollisions_SameVersionStillRefused(t *testing.T) {
 	if !caseInsensitive(root) {
 		t.Skip("the destination filesystem is case-sensitive")
 	}
-	_, err = se.checkOutputCollisions(root, dest, []*FileEntry{&eff.Files[0], &eff.Files[1]})
+	_, _, err = se.checkOutputCollisions(root, dest, []*FileEntry{&eff.Files[0], &eff.Files[1]})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "collision")
 }

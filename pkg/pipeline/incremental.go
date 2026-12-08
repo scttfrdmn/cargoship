@@ -58,7 +58,10 @@ type IncrementalStats struct {
 type IncrementalScanner struct {
 	prev      *manifest.Manifest
 	fileIndex map[string]manifest.FileEntry // relative path → FileEntry
-	cache     *manifest.HashCache
+	// copies are the relative paths fileIndex leaves out, where prev holds
+	// two copies of a file that nothing orders (#1982, #1972).
+	copies map[string]bool
+	cache  *manifest.HashCache
 
 	mu    sync.Mutex
 	stats IncrementalStats
@@ -90,12 +93,19 @@ type NotRegularEntry struct {
 	// a caller can check that the copy which stands is stored, as it checks
 	// the files Skipped returns (#1818 review round 3, with #1805).
 	Previous manifest.FileEntry
+	// Copies is true when the previous manifest records two copies of a file
+	// at the path, under two spellings of its root, that nothing orders
+	// (#1982), which the scan has no entry for. Both stand (#1972).
+	Copies bool
 }
 
 // Note is the line a run prints about e, as the scan names a skipped entry.
 // A tracked entry's is manifest.NotRegularPath's, the line sync and
 // ghostship run print for such a path too (#1864).
 func (e NotRegularEntry) Note() string {
+	if e.Copies {
+		return manifest.NotRegularPath{Type: e.Mode.Type(), Files: 1, Unordered: 1}.Note(e.Path)
+	}
 	if e.Tracked {
 		p := manifest.NotRegularPath{Type: e.Mode.Type(), Files: 1}
 		if e.Previous.S3Key == "" {
@@ -138,11 +148,12 @@ func NewIncrementalScanner(prev *manifest.Manifest, cacheFile string) (*Incremen
 	// lies outside it. #1943: it places each as a restore of prev does, so a
 	// UNC root in slash form, `//srv/share`, keeps no case, and of two
 	// spellings of one file, the newer wins.
-	fileIndex := manifest.PlacedFiles(prev)
+	fileIndex, copies := manifest.PlacedFilesAndCopies(prev)
 
 	return &IncrementalScanner{
 		prev:      prev,
 		fileIndex: fileIndex,
+		copies:    copies,
 		cache:     cache,
 	}, nil
 }
@@ -189,7 +200,8 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 	// Tier 1: existence check against previous manifest. The index is keyed by
 	// slash-separated paths; the walk gives the OS separator, so on Windows every
 	// file in a subdirectory missed and looked new.
-	prev, found := s.fileIndex[filepath.ToSlash(relPath)]
+	rel := filepath.ToSlash(relPath)
+	prev, found := s.fileIndex[rel]
 
 	// #1818 review round 1: Lstat, as the archiver follows no link. Stat
 	// followed a link swapped in for the file, so when no hash was recorded,
@@ -206,7 +218,7 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 		return true
 	}
 	if !fi.Mode().IsRegular() {
-		s.recordNotRegular(NotRegularEntry{Path: absPath, Mode: fi.Mode().Type(), Tracked: found, Previous: prev})
+		s.recordNotRegular(NotRegularEntry{Path: absPath, Mode: fi.Mode().Type(), Tracked: found, Previous: prev, Copies: s.copies[rel]})
 		return false
 	}
 	if !found {

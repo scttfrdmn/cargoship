@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -204,40 +203,6 @@ func TestListedObjectOf(t *testing.T) {
 	assert.Equal(t, listedObject{class: "STANDARD", size: 3}, listedObjectOf(s3types.Object{Size: aws.Int64(3)}))
 	assert.Equal(t, listedObject{class: "GLACIER_IR", size: 4},
 		listedObjectOf(s3types.Object{Size: aws.Int64(4), StorageClass: s3types.ObjectStorageClassGlacierIr}))
-}
-
-// TestConfirmedKeys: the keys a deletion confirmed are those of the batches
-// it finished, but the ones S3 refused. A batch whose request failed, and
-// every one after it, confirms none.
-func TestConfirmedKeys(t *testing.T) {
-	keys := make([]string, 1500)
-	for i := range keys {
-		keys[i] = fmt.Sprintf("k%04d", i)
-	}
-	refused := func(ks ...string) []s3types.Error {
-		out := make([]s3types.Error, len(ks))
-		for i, k := range ks {
-			out[i] = s3types.Error{Key: aws.String(k), Code: aws.String("AccessDenied")}
-		}
-		return out
-	}
-	tests := []struct {
-		name    string
-		keys    []string
-		deleted int
-		failed  []s3types.Error
-		want    []string
-	}{
-		{"all deleted", keys[:3], 3, nil, keys[:3]},
-		{"one refused", keys[:3], 2, refused(keys[1]), []string{keys[0], keys[2]}},
-		{"the second batch's request failed", keys, 998, refused(keys[5], keys[6]), append(append([]string{}, keys[:5]...), keys[7:1000]...)},
-		{"the first batch's request failed", keys, 0, nil, []string{}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, confirmedKeys(tt.keys, tt.deleted, tt.failed))
-		})
-	}
 }
 
 // TestUploadsOfKey: the uploads a key may be an object of (#1941 review),
