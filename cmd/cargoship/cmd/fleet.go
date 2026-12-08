@@ -61,10 +61,14 @@ A writer is HEALTHY NO when a source failed its last cycle, its heartbeat lists
 no sources, its last config pull was refused (a config_error: it runs the last
 config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
 first that applies of: the clock skew, a failing source's error ("source PATH
-failed" when it left none), the refused config pull, and a source's warning
-("warning: ...", for a writer that is still healthy). The table shows what a
-writer wrote with characters that don't print dropped; --json has it as
-written.
+failed" when it left none), the refused config pull, a source's warning
+("warning: ...", for a writer that is still healthy), and a source's note
+("note: ..."). A note is a standing condition that needs no action now, such
+as a manifest cache entry written before v0.52.0 that records no chain, until
+it expires: it never makes a writer HEALTHY NO, and 'fleet monitor' doesn't
+warn or alert on it. In --json a source's note is "note", kept beside its
+"warning". The table shows what a writer wrote with characters that don't
+print dropped; --json has it as written.
 
 AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
@@ -450,6 +454,10 @@ Examples:
 						logger.Warn("writer ok, but its last cycle warned", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", w)
 						continue
 					}
+					if n := sourceNote(st.Sources); n != "" { // #2016 review: a note isn't a warning
+						logger.Info("writer ok", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", n)
+						continue
+					}
 					logger.Info("writer ok", "writer_id", st.WriterID, "age", humanizeAge(age))
 				}
 				// #1342: a writer with data but no usable heartbeat can't show it
@@ -758,7 +766,8 @@ func orDash(s string) string {
 
 // writerLastError is fleet status's LAST ERROR for a writer whose heartbeat
 // was read: a clock running ahead of S3's (#1418), else a failing source's
-// error, else a refused config pull (#1613), else a source's warning (#1561).
+// error, else a refused config pull (#1613), else a source's warning (#1561),
+// else a source's note (#2016 review).
 // A config_error used to be in --json only, so the table showed a writer the
 // monitor alerts on as healthy, with no error. What the writer wrote is made
 // printable.
@@ -772,7 +781,10 @@ func writerLastError(st fleet.WriterStatus) string {
 	if st.ConfigError != "" {
 		return fmt.Sprintf("config pull refused, running config %s: %s", configVersionLabel(st.ConfigVersion), printable(st.ConfigError))
 	}
-	return sourceWarning(st.Sources)
+	if w := sourceWarning(st.Sources); w != "" {
+		return w
+	}
+	return sourceNote(st.Sources)
 }
 
 // printable is s, which a writer wrote in its heartbeat, made safe for a
@@ -838,6 +850,18 @@ func sourceWarning(sources []fleet.SourceStatus) string {
 	for _, s := range sources {
 		if s.Warning != "" {
 			return "warning: " + printable(s.Warning)
+		}
+	}
+	return ""
+}
+
+// sourceNote is the first source's note (#2016 review), marked as one, or
+// empty when none has one. A note isn't a warning: it never makes a writer
+// unhealthy, and fleet monitor logs it at info.
+func sourceNote(sources []fleet.SourceStatus) string {
+	for _, s := range sources {
+		if s.Note != "" {
+			return "note: " + printable(s.Note)
 		}
 	}
 	return ""

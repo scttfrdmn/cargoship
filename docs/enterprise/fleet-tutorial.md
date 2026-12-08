@@ -289,7 +289,10 @@ lab-nas-1  lab-nas-1  6f1c2a9e  0.52.0   v1      2m   yes      2        0       
   [What a failed cycle leaves](/enterprise/ghost-ship#what-a-failed-cycle-leaves).
 - **LAST ERROR** is the first of these that applies: the writer's clock running ahead
   of S3's, a failing source's error (`source PATH failed` when it left none), a
-  refused config pull, or a source's warning (`warning: …`). A dash means none.
+  refused config pull, a source's warning (`warning: …`), or a source's note
+  (`note: …`). A dash means none. A note, since v0.52.0, needs no action now and
+  never makes a writer `HEALTHY NO` or `fleet monitor` alert; see
+  [Monitoring](/enterprise/ghost-ship#monitoring).
 
 `fleet status` on `s3://backups/nas` (the fleet base) finds no writers: it says so
 and suggests the bucket root, where agents started with `--config-url` report.
