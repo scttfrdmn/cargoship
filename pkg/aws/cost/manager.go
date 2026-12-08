@@ -55,8 +55,22 @@ type Manager struct {
 	fileGlobal  *config.GlobalBudget
 
 	// accrual is the accrual ledger (#1472) beside the store, with every
-	// legacy record adopted. Nothing enforces it yet (#1475).
+	// legacy record adopted. The budget gate enforces a cost budget on it
+	// (#1475, CheckWindowBudgets).
 	accrual *accrualBook
+
+	// fromMirror is why the budgets were read from the store's local mirror
+	// at the last load, wrapping errBudgetsFromMirror; nil when they were
+	// read from the store (#1987 review I2).
+	fromMirror error
+}
+
+// BudgetsFromMirror is why the budgets this Manager holds were read from the
+// S3 store's local mirror, which may be stale, at its last load or Reload:
+// an error wrapping S3's; nil when they were read from the store. The
+// budget gate refuses while a cost budget applies (CheckWindowBudgets).
+func (m *Manager) BudgetsFromMirror() error {
+	return m.fromMirror
 }
 
 // BudgetTracker tracks budget usage and alerts
@@ -255,10 +269,11 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 	// is then one that left, never one adopted again (accrualBook).
 	book := &accrualBook{store: accrualStoreFor(store), pricer: pricingMgr.accrualPricer(), lookup: pricingMgr.liveStoragePrice}
 	accrual, accrualErr := book.read()
-	state, _, err := store.Load()
+	state, tok, err := store.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load budgets: %w", err)
 	}
+	fromMirror := servedMirror(store, tok)
 	fileBudgets := maps.Clone(cfg.ProjectBudgets)
 	var fileGlobal *config.GlobalBudget
 	if cfg.GlobalBudget != nil {
@@ -314,6 +329,7 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 		awsConfig:     awsCfg, // Issue #147 Phase 4: For alert notification
 		fileBudgets:   fileBudgets,
 		fileGlobal:    fileGlobal,
+		fromMirror:    fromMirror,
 	}
 	// Budgets that came from the config file are part of the baseline, so they
 	// are not copied into the store unless this process changes them.
@@ -328,8 +344,9 @@ func newManagerWithStore(cfg *config.CostControlConfig, awsCfg aws.Config, logge
 
 // AccrualLedger is the accrual ledger (#1444, #1472) as this Manager holds
 // it: the store's, with the entries of the uploads this process recorded and
-// every legacy record in the store adopted. It is a copy. Nothing enforces it
-// yet: every limit is checked on the legacy ledger (#1475).
+// every legacy record in the store adopted. It is a copy. The budget gate
+// enforces a cost budget on it (#1475, CheckWindowBudgets); the volume quota
+// is checked on the legacy ledger's records.
 func (m *Manager) AccrualLedger() AccrualLedger {
 	return m.accrualBook().ledger()
 }
@@ -405,9 +422,11 @@ func (m *Manager) saveLedger() (*LedgerState, error) {
 // save, and the entries' first save attempt adopts what that save wrote,
 // which it read from the store after (accrualBook.save), so it reads the
 // store no further. An accrual save that fails is warned of, not returned:
-// nothing enforces the accrual ledger yet (#1475), the records are saved,
-// and a later load adopts them. ctx is the command's: the save's adoption
-// asks the Price List under it.
+// the upload has been made and its records are saved, and a later load
+// adopts them, so the gate counts them then; until a save can be made, a
+// ledger the gate can't use refuses an upload a cost budget applies to
+// (CheckWindowBudgets). ctx is the command's: the save's adoption asks the
+// Price List under it.
 func (m *Manager) saveRecorded(ctx context.Context) error {
 	book := m.accrualBook()
 	first, readErr := book.read()
@@ -513,10 +532,11 @@ func (m *Manager) Reload() error {
 	}
 	book := m.accrualBook()
 	accrual, accrualErr := book.read() // before the store: adoptLegacy's precondition
-	fresh, _, err := m.store.Load()
+	fresh, tok, err := m.store.Load()
 	if err != nil {
 		return fmt.Errorf("reload budgets: %w", err)
 	}
+	m.fromMirror = servedMirror(m.store, tok)
 	if m.baseline.budgets == nil {
 		m.baseline = fingerprintLedger(LedgerState{})
 	}
@@ -598,7 +618,11 @@ func (m *Manager) EstimateOperationCost(ctx context.Context, operation string, s
 	}
 }
 
-// CheckCostApproval checks if an operation requires cost approval
+// CheckCostApproval checks if an operation requires cost approval.
+//
+// It keeps the legacy budget check: the cost limits against the recorded
+// spend, cumulative, with no window. The CLI doesn't use it; its budget gate
+// is CheckWindowBudgets, on each budget's window (#1475).
 func (m *Manager) CheckCostApproval(ctx context.Context, operation string, estimatedCost float64) (bool, error) {
 	// Check if cost exceeds approval threshold
 	if estimatedCost > m.config.RequireApprovalOver {
@@ -636,6 +660,12 @@ func (m *Manager) RequestCostApproval(operation string, estimatedCost float64, j
 // EstimateArchivalCost takes it: the per-object charges (the minimum sizes,
 // the archive overhead, the requests and INTELLIGENT_TIERING's monitoring fee)
 // are priced on it (#1528).
+//
+// It keeps the legacy budget check (CheckProjectBudget): the cost limits
+// against the recorded spend, cumulative, with no window. The CLI doesn't use
+// it; its budget gate is CheckWindowBudgets, on each budget's window, and it
+// records an upload once it is stored (RecordCompletedUpload,
+// RecordCompletedUploadByClass) (#1475).
 func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	// #1441: enforce what the store holds now, not what it held at startup.
 	if err := m.Reload(); err != nil {
@@ -657,7 +687,11 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 		}
 	} else {
 		// Check global volume quota only
-		if err := m.checkGlobalVolumeQuota(sizeGB); err != nil {
+		err := m.volumeQuotaFromMirror("")
+		if err == nil {
+			err = m.checkGlobalVolumeQuota(sizeGB)
+		}
+		if err != nil {
 			m.logger.Warn("Operation blocked by volume quota enforcement",
 				"size_gb", sizeGB,
 				"error", err)

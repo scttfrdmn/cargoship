@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"testing"
 
@@ -41,7 +42,7 @@ func TestEnforceBudgetCaps_BudgetSetAfterLoad(t *testing.T) {
 	store := filepath.Join(t.TempDir(), "budgets.json")
 
 	agent := gateManager(t, store)
-	if err := enforceBudgetCaps(ctx, agent, "w1", "STANDARD", "us-east-1", budgetLoad{sizeGB: gibFor(5), objects: 1}); err != nil {
+	if err := enforceBudgetCaps(ctx, io.Discard, agent, "w1", "STANDARD", "us-east-1", budgetLoad{sizeGB: gibFor(5), objects: 1}); err != nil {
 		t.Fatalf("no budget yet, so a $5 cycle passes: %v", err)
 	}
 
@@ -49,7 +50,7 @@ func TestEnforceBudgetCaps_BudgetSetAfterLoad(t *testing.T) {
 		t.Fatalf("SetProjectBudget: %v", err)
 	}
 
-	err := enforceBudgetCaps(ctx, agent, "w1", "STANDARD", "us-east-1", budgetLoad{sizeGB: gibFor(5), objects: 1})
+	err := enforceBudgetCaps(ctx, io.Discard, agent, "w1", "STANDARD", "us-east-1", budgetLoad{sizeGB: gibFor(5), objects: 1})
 	var be *cost.BudgetExceededError
 	if !errors.As(err, &be) {
 		t.Fatalf("a $5 cycle against the $0.01 budget set after the agent loaded must be refused, got: %v", err)
@@ -71,7 +72,7 @@ func TestEnforceBudgetCaps_TwoAgentsShareTheCeiling(t *testing.T) {
 	load := budgetLoad{sizeGB: gibFor(0.90), objects: 1}
 	sizeBytes := int64(load.sizeGB * 1024 * 1024 * 1024)
 
-	if err := enforceBudgetCaps(ctx, a, "a", "STANDARD", "us-east-1", load); err != nil {
+	if err := enforceBudgetCaps(ctx, io.Discard, a, "a", "STANDARD", "us-east-1", load); err != nil {
 		t.Fatalf("agent A's $0.90 is under the $1 ceiling: %v", err)
 	}
 	if err := a.RecordCompletedUpload(ctx, "a1", sizeBytes, 1, "STANDARD", "us-east-1", "a1", "a", nil); err != nil {
@@ -79,7 +80,7 @@ func TestEnforceBudgetCaps_TwoAgentsShareTheCeiling(t *testing.T) {
 	}
 
 	var be *cost.BudgetExceededError
-	err := enforceBudgetCaps(ctx, b, "b", "STANDARD", "us-east-1", load)
+	err := enforceBudgetCaps(ctx, io.Discard, b, "b", "STANDARD", "us-east-1", load)
 	if !errors.As(err, &be) {
 		t.Fatalf("agent B's $0.90 on top of A's recorded $0.90 is over the $1 ceiling and must be refused, got: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestEnforceBudgetCaps_TwoAgentsShareTheCeiling(t *testing.T) {
 	if err := b.RecordCompletedUpload(ctx, "b1", sizeBytes, 1, "STANDARD", "us-east-1", "b1", "b", nil); err != nil {
 		t.Fatalf("record B: %v", err)
 	}
-	err = enforceBudgetCaps(ctx, a, "a", "STANDARD", "us-east-1", budgetLoad{sizeGB: 0.001, objects: 1})
+	err = enforceBudgetCaps(ctx, io.Discard, a, "a", "STANDARD", "us-east-1", budgetLoad{sizeGB: 0.001, objects: 1})
 	if !errors.As(err, &be) {
 		t.Fatalf("with $1.80 recorded against the $1 ceiling, agent A's next cycle must be refused, got: %v", err)
 	}

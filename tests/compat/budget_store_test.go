@@ -139,8 +139,19 @@ func binName(bin string) string { return filepath.Base(filepath.Dir(bin)) }
 
 // upload uploads a small directory with bin, recorded against project, and
 // fails t if the binary says it couldn't record the cost: every release only
-// warns about that and exits 0. It returns the binary's output.
-func (s *budgetStore) upload(t *testing.T, bin, project string) string {
+// warns about that and exits 0. It returns the binary's output. args are
+// added to the upload's.
+func (s *budgetStore) upload(t *testing.T, bin, project string, args ...string) string {
+	t.Helper()
+	out, stdout, stderr, err := s.tryUpload(t, bin, project, args...)
+	require.NoError(t, err, "%s upload --project %s %s\nstdout:\n%s\nstderr:\n%s", binName(bin), project, strings.Join(args, " "), stdout, stderr)
+	require.NotContains(t, out, "cost tracking", "%s recorded its upload's cost:\n%s", binName(bin), out)
+	return out
+}
+
+// tryUpload runs upload's upload, with args added, and returns what try
+// does.
+func (s *budgetStore) tryUpload(t *testing.T, bin, project string, args ...string) (out, stdout, stderr string, err error) {
 	t.Helper()
 	s.uploads++
 	src := filepath.Join(s.work, fmt.Sprintf("src-%d", s.uploads))
@@ -149,9 +160,7 @@ func (s *budgetStore) upload(t *testing.T, bin, project string) string {
 		require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte(content), 0o644))
 	}
 	dest := fmt.Sprintf("s3://%s/up-%d", s.data, s.uploads)
-	out := s.run(t, bin, "upload", src, dest, "--region", "us-east-1", "--project", project)
-	require.NotContains(t, out, "cost tracking", "%s recorded its upload's cost:\n%s", binName(bin), out)
-	return out
+	return s.try(bin, append([]string{"upload", src, dest, "--region", "us-east-1", "--project", project}, args...)...)
 }
 
 // awsConfig is an SDK config for the emulator.

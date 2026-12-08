@@ -33,9 +33,6 @@ Examples:
   # Open the interactive browser
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
 
-  # Use a larger cache for big datasets
-  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored --cache-gb 20
-
   # Restore from Glacier with standard tier, wait for completion
   cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 --tier standard --wait
 
@@ -49,7 +46,6 @@ cargoship browse S3_URL [OUTPUT_DIR] [flags]
 ```
       --allow-relocated            Read an upload copied or moved here whose manifest records another upload ID, from its own objects (keys under the recorded upload's uploads/<id>/ are read under this upload's)
       --as-of string               With --dataset-id: browse the newest version made on or before this day (YYYY-MM-DD, in the local time zone)
-      --cache-gb int               LRU chunk cache size in GB (0 = default 10 GB) (default 10)
       --dataset-id string          Browse a version of this dataset (S3_URL is then the bucket/prefix); see 'cargoship dataset list'
   -h, --help                       help for browse
       --max-restore-cost float     Abort if the estimated retrieval cost exceeds this USD amount (more than 0; default: no cap)

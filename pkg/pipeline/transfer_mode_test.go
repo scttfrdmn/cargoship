@@ -116,3 +116,36 @@ func TestKeepListedTransferMode(t *testing.T) {
 		})
 	}
 }
+
+// TestKeepListedTransferMode_HandedIn pins #1856 review round 1: a mode a
+// caller listed and handed in (KeepListedTransferMode) is kept as a listing's
+// is, and the pipeline doesn't list the upload again, so the two listings
+// can't disagree. A mode already kept, or an encrypted manifest, wins.
+func TestKeepListedTransferMode_HandedIn(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		mode       string
+		kept       string
+		encrypt    bool
+		wantDirect bool
+		wantChunks bool
+	}{
+		{name: "direct", mode: resume.TransferModeDirect, wantDirect: true},
+		{name: "chunked", mode: resume.TransferModeChunked, wantChunks: true},
+		{name: "neither or both", mode: ""},
+		{name: "a mode already kept", mode: resume.TransferModeDirect, kept: resume.TransferModeChunked, wantChunks: true},
+		{name: "an encrypted manifest", mode: resume.TransferModeDirect, encrypt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &PipelineConfig{S3Bucket: "b", S3Prefix: "pfx", DirectUploadMaxFiles: 1000, EncryptManifest: tc.encrypt,
+				Quiet: true}
+			KeepTransferMode(cfg, tc.kept)
+			KeepListedTransferMode(cfg, "u", tc.mode)
+			l := &fakeLister{keys: []string{"pfx/uploads/u/shard-0/chunk-0.tar", "pfx/uploads/u/files/a.txt"}}
+			keepListedTransferMode(context.Background(), l, cfg, "u")
+			assert.Zero(t, l.calls, "the pipeline doesn't list it again")
+			assert.Equal(t, tc.wantDirect, cfg.EnableDirectUpload, "direct mode")
+			assert.Equal(t, tc.wantChunks, cfg.DirectUploadMaxFiles < 0, "chunked mode")
+		})
+	}
+}

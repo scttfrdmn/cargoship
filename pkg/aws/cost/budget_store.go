@@ -186,6 +186,19 @@ func readLocalStore(path string) (LedgerState, Token, error) {
 	return state, localToken(data), nil
 }
 
+// modTime is when s's file was last written; zero when that can't be told.
+func (s localStore) modTime() time.Time {
+	path, err := s.file()
+	if err != nil {
+		return time.Time{}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
 // Load reads the persisted budget document. A missing file is not an error —
 // it returns an empty, current-version state (the store simply hasn't been
 // written yet). Legacy pre-versioning files (a bare

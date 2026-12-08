@@ -23,8 +23,10 @@ Budget windows (--period), in UTC:
 - lifetime: everything recorded, open-ended. A budget set before windows has
   no window, which is lifetime, and keeps it until you pass --period
 Without --period an existing budget keeps its window. The command prints the
-window it applied. Windows aren't enforced yet: the limits are checked on the
-spend recorded since the first record, as before, and the command says so.
+window it applied. The cost budget is enforced on it: an upload is refused
+when the window's projected total (what accrued in it, the data stored now
+kept to its end, and the upload) would be over the budget. The volume quota
+is cumulative.
 
 Examples:
   # Set cost budget only

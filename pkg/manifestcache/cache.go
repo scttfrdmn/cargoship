@@ -141,29 +141,40 @@ type Entry struct {
 	// when the balance is no longer since the entry. It is optional, as
 	// Chain is.
 	Emptied []string `json:"emptied,omitempty"`
+	// KMS is set when S3 reported SSE-KMS (aws:kms or aws:kms:dsse) on a
+	// write of the cycle that stored the entry's version, as it does for a
+	// bucket whose default encryption is SSE-KMS (#1952 review G3). Such an
+	// object's ETag isn't the MD5 of its bytes, so a writer that can't read
+	// its manifests finds a version whose manifest write it couldn't confirm
+	// by its size alone. It is optional, as Chain is.
+	KMS bool `json:"kms,omitempty"`
 }
 
 // Recorded is what an entry records of the dataset it describes, besides its
-// manifest: Entry.Chain, Entry.Stamps, Entry.Listed and Entry.Emptied.
+// manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied and
+// Entry.KMS.
 type Recorded struct {
 	Chain   []string
 	Stamps  map[string]manifest.ObjectStamp
 	Listed  time.Time
 	Emptied []string
+	KMS     bool
 }
 
 // recorded returns what e records besides its manifest.
 func (e Entry) recorded() Recorded {
-	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied}
+	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS}
 }
 
 // SaveOption changes what Save records.
 type SaveOption func(*saveOptions)
 
 type saveOptions struct {
-	stamp   *manifest.ObjectStamp
-	listed  time.Time
-	emptied []string
+	stamp        *manifest.ObjectStamp
+	listed       time.Time
+	emptied      []string
+	kms          bool
+	keepCachedAt bool
 }
 
 // WithStamp records stamp, the manifest object of the version Save saves as
@@ -182,6 +193,20 @@ func WithListed(listed time.Time) SaveOption {
 // the entry it replaces: the caller passes those still to be recorded.
 func WithEmptied(ids []string) SaveOption {
 	return func(o *saveOptions) { o.emptied = ids }
+}
+
+// WithKMS records kms as the entry's KMS: whether S3 reported SSE-KMS on a
+// write of the cycle that stored the version Save saves (#1952 review G3).
+func WithKMS(kms bool) SaveOption {
+	return func(o *saveOptions) { o.kms = kms }
+}
+
+// KeepCachedAt keeps the CachedAt of the entry Save replaces, when there is
+// one, so an entry saved over one that had expired has expired too (#1952
+// review). The caller then lists what it names before it trusts it, as for
+// the entry it replaced (#1757).
+func KeepCachedAt() SaveOption {
+	return func(o *saveOptions) { o.keepCachedAt = true }
 }
 
 // Store is a directory of cache entries.
@@ -239,7 +264,9 @@ func (s *Store) Dir() string { return s.dir }
 // version and recorded one (#1757). Otherwise the chain isn't known, and none is
 // recorded. Its Stamps are those the entry it replaces recorded of that chain, and
 // m's own when WithStamp gives it (#1830). Its Listed and Emptied are what WithListed
-// and WithEmptied give, and none otherwise (#1861).
+// and WithEmptied give, and none otherwise (#1861), and its KMS what WithKMS gives
+// (#1952 review G3). It is cached now, unless KeepCachedAt keeps the time of the
+// entry it replaces.
 func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts ...SaveOption) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
@@ -266,10 +293,14 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		}
 		stamps[m.UploadID] = *o.stamp
 	}
+	cachedAt := time.Now().UTC()
+	if o.keepCachedAt && beforeErr == nil && !before.CachedAt.IsZero() {
+		cachedAt = before.CachedAt
+	}
 	e := Entry{
 		SchemaVersion:    SchemaVersion,
 		Key:              k,
-		CachedAt:         time.Now().UTC(),
+		CachedAt:         cachedAt,
 		CargoshipVersion: cargoshipVersion,
 		UploadID:         m.UploadID,
 		ManifestSHA256:   sha256Hex(raw),
@@ -277,6 +308,7 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Chain:            chain,
 		Stamps:           stamps,
 		Listed:           o.listed.UTC(),
+		KMS:              o.kms,
 	}
 	if len(o.emptied) > 0 {
 		e.Emptied = slices.Sorted(slices.Values(o.emptied))

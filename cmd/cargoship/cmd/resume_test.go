@@ -199,7 +199,11 @@ func TestResumedUploadBytes(t *testing.T) {
 		{"split parts", &manifest.Manifest{TotalBytes: 1000, Files: []manifest.FileEntry{
 			{Path: "big", Size: 600, PartIndex: 0, TotalParts: 2}, {Path: "big", Size: 400, PartIndex: 1, TotalParts: 2}}}, 300, 1000},
 		{"no manifest", nil, 300, 300},
-		{"an empty manifest", &manifest.Manifest{}, 300, 300},
+		// #1856: a manifest that lists no file holds nothing, whatever its
+		// TotalBytes says.
+		{"an empty manifest", &manifest.Manifest{}, 300, 0},
+		{"a total but no files", &manifest.Manifest{TotalBytes: 900}, 300, 0},
+		{"files of no size", &manifest.Manifest{Files: []manifest.FileEntry{{Path: "empty"}}}, 300, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := resumedUploadBytes(tc.m, tc.fallback); got != tc.want {

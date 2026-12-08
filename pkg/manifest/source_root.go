@@ -287,8 +287,21 @@ func SourceRelative(m *Manifest) func(entryPath string) (rel string, under bool)
 // root, but not over its //srv/share/x.txt, which is another of that
 // version's entries, so the merged view holds that path twice, from two
 // versions. The one that places first wins (placedFirst).
+//
+// #1982: but of two entries of one version under two spellings of its root
+// that aren't known to hold the same bytes (sameBytes), neither is the file
+// at the place. Nothing the version records orders them, and the one under
+// the root as recorded can be the older copy, so a source that held it was
+// unchanged, while MergeChain keeps both and a restore refuses. The place
+// is left out, so a scan of the source finds the file new and stores it
+// again, and the version that does decides the place.
 func PlacedFiles(m *Manifest) map[string]FileEntry {
 	index, _ := placeFiles(m)
+	for rel, e := range index {
+		if e.unordered {
+			delete(index, rel)
+		}
+	}
 	return index
 }
 
@@ -296,14 +309,25 @@ func PlacedFiles(m *Manifest) map[string]FileEntry {
 // placed at the same place won over (shadowed): another spelling of the file
 // the place holds. Each is returned once, in the order it lost, and a path
 // that one of the entries kept has, as an older version's copy of a newer
-// one's path, isn't one, since the place still holds a file there.
+// one's path, isn't one, since the place still holds a file there. #1982:
+// a place of two copies that nothing orders keeps the entry that places
+// first, marked unordered and unstored (no S3Key), as an entry a failed run
+// recorded is (#902), so the sync delta stores the file again, and a
+// deletion records each spelling.
 func placeFiles(m *Manifest) (index map[string]FileEntry, shadowed []string) {
 	place := SourceRelative(m)
 	index = make(map[string]FileEntry, len(m.Files))
 	var lost []string
+	var unordered map[string]bool // #1982: places of two copies of one version
 	for _, f := range m.Files {
 		rel, _ := place(f.Path)
 		cur, taken := index[rel]
+		if taken && cur.chainDepth == f.chainDepth && slashed(true, cur.Path) != slashed(true, f.Path) && !sameBytes(cur, f) {
+			if unordered == nil {
+				unordered = make(map[string]bool)
+			}
+			unordered[rel] = true
+		}
 		switch {
 		case !taken || cur.Path == f.Path && cur.chainDepth == f.chainDepth:
 			index[rel] = f
@@ -313,6 +337,11 @@ func placeFiles(m *Manifest) (index map[string]FileEntry, shadowed []string) {
 		default:
 			lost = append(lost, f.Path)
 		}
+	}
+	for rel := range unordered {
+		e := index[rel]
+		e.S3Key, e.unordered = "", true
+		index[rel] = e
 	}
 	seen := make(map[string]bool, len(index)+len(lost))
 	for _, f := range index {
