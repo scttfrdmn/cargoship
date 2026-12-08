@@ -172,8 +172,10 @@ in this order:
    names only its own chunks: a balance from v0.31.0 to v0.51.1 of a compacted
    version could drop the other versions' chunks it read files from. A backup
    is a copy of the manifest as stored, so a version written under another
-   prefix and moved has a backup that records that prefix; the chunk keys it
-   names are compared relative to it. A version
+   prefix and moved has a backup that records that prefix. A chunk key it
+   names matches the file's when the two are equal relative to the prefix
+   each manifest records, or name the same object, as a full key that a
+   release before v0.42.0 recorded does. A version
    a release before v0.44.0 stored at `<prefix>//uploads/` (at a bucket root,
    `/uploads/`) can also have a backup there: a prune before v0.52.0 left one
    there, and a later prune stores one at `<prefix>/uploads/`. With two, a

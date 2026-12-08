@@ -283,10 +283,13 @@ func (ck *rebalanceChecker) order(ctx context.Context, f *FileEntry) (orderVerdi
 	// relative to the prefix each manifest records. A backup is a copy of the
 	// manifest as stored, so a version moved here from another prefix
 	// (#1032), then compacted, has a backup that records that prefix.
-	r := relKey(m.Prefix, m.Bucket, f.S3Key)
+	// Round 4, Low B: or as the objects they resolve to. A balance before
+	// v0.42.0 of a version moved into a nested prefix recorded R's full key
+	// under the prefix the version was written at.
+	r, abs := relKey(m.Prefix, m.Bucket, f.S3Key), ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)
 	v := orderAtRisk
 	for _, bm := range b.ms {
-		if !namesOtherUploads(bm) && namesKey(bm, r) {
+		if !namesOtherUploads(bm) && namesKey(bm, r, abs) {
 			v = orderClean // balanced while plain, then compacted
 		}
 	}
@@ -330,17 +333,21 @@ func namesOtherUploads(m *Manifest) bool {
 	return false
 }
 
-// namesKey reports whether m names rel, a key relative to a manifest's
-// prefix (relKey), in a file's or a chunk's key, relative to the prefix m
-// records.
-func namesKey(m *Manifest, rel string) bool {
+// namesKey reports whether m names, in a file's or a chunk's key, the key
+// that is rel relative to its manifest's prefix (relKey) and resolves to abs
+// (ResolveObjectKey): a key of m equal to it relative to the prefix m
+// records, or resolving to the same object.
+func namesKey(m *Manifest, rel, abs string) bool {
+	names := func(key string) bool {
+		return relKey(m.Prefix, m.Bucket, key) == rel || ResolveObjectKey(m.Prefix, m.Bucket, key) == abs
+	}
 	for i := range m.Chunks {
-		if relKey(m.Prefix, m.Bucket, m.Chunks[i].S3Key) == rel {
+		if names(m.Chunks[i].S3Key) {
 			return true
 		}
 	}
 	for i := range m.Files {
-		if relKey(m.Prefix, m.Bucket, m.Files[i].S3Key) == rel {
+		if names(m.Files[i].S3Key) {
 			return true
 		}
 	}
@@ -349,14 +356,17 @@ func namesKey(m *Manifest, rel string) bool {
 
 // relKey is key, of a manifest that records prefix and bucket, resolved
 // under prefix (ResolveObjectKey) and relative to it: "uploads/<id>/...",
-// whatever the prefix, and with the extra slash of a key at the legacy
-// "<prefix>//uploads/" dropped.
+// whatever the prefix. A key at the legacy "<prefix>//uploads/" keeps its
+// extra slash (#2032 review round 4, Low A): it is another object than the
+// one at "<prefix>/uploads/", and a backup and a compaction copy keys as
+// they are, so the two forms of a key mix only where a balance before
+// v0.42.0 reused a chunk's name.
 func relKey(prefix, bucket, key string) string {
 	k := ResolveObjectKey(prefix, bucket, key)
 	if p := strings.Trim(prefix, "/"); p != "" {
 		k = strings.TrimPrefix(k, p+"/")
 	}
-	return strings.TrimLeft(k, "/")
+	return k
 }
 
 // uploadOfKey is the <id> of the uploads/<id>/ a chunk key of a manifest

@@ -920,6 +920,81 @@ func TestCheckRebalancedFiles_ACopysTimesDecideNothing(t *testing.T) {
 	}
 }
 
+// TestCheckRebalancedFiles_AKeyEitherFormNames pins the #2032 review round
+// 4's Lows. A backup names R when the two keys are equal relative to the
+// prefix each manifest records, or when they resolve to the same object. Two
+// keys of different objects never match: a balance before v0.42.0 could reuse
+// a chunk's name, and "p//uploads/" is another object than "p/uploads/".
+func TestCheckRebalancedFiles_AKeyEitherFormNames(t *testing.T) {
+	type outcome struct {
+		byOrder                 int
+		misbalanced, unresolved []string
+	}
+	for _, tc := range []struct {
+		name       string
+		readPrefix string
+		build      func(t *testing.T, s *checkStore) *Manifest
+		want       outcome
+	}{
+		{
+			// Low A: a plain balance made R under "p/", and the backup names
+			// it. A balance before v0.42.0 of the compacted version reused its
+			// name at the twin "p//uploads/", with v1's bytes.
+			name:       "a name a later balance reused at the p//uploads/ twin: misbalanced",
+			readPrefix: "p/",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				s.put("p/"+v1Chunk, chunkTar(t, map[string]member{"a.txt": {aV1, v1Time}, "c.txt": {cBody, v1Time}}), v1Time)
+				s.put("p/"+v2Chunk, chunkTar(t, map[string]member{"a.txt": {aV2, v2Time}}), v2Time)
+				s.put("p//"+v2Rebal, chunkTar(t, map[string]member{"a.txt": {aV1, v2Time}}), compactedAt.Add(time.Hour))
+				b := plainV2(true)
+				b.Prefix = "p/"
+				storeBackup(t, s, backupV2, b, compactedAt)
+				m := compacted("p//"+v2Rebal, compactedAt.Add(time.Hour))
+				m.Prefix = "p/"
+				return m
+			},
+			want: outcome{misbalanced: []string{"a.txt"}},
+		},
+		{
+			// Low B: v1, written at x and moved to x/y, was balanced there
+			// while plain by a release before v0.42.0, which recorded R's full
+			// key under the prefix x. A compaction at x/y merged it, and both
+			// manifests name the one object x/y/uploads/v1/....
+			name:       "a member balanced while plain after a move into x/y, recording R's full key: its backup names R",
+			readPrefix: "x/y",
+			build: func(t *testing.T, s *checkStore) *Manifest {
+				s.put("x/y/"+v1Rebal, chunkTar(t, map[string]member{"a.txt": {aV2, v2Time}}), compactedAt)
+				b := plainV1(true)
+				b.Prefix = "x"
+				b.Chunks[1].S3Key, b.Files[0].S3Key = "x/y/"+v1Rebal, "x/y/"+v1Rebal
+				storeBackup(t, s, "x/y/uploads/v1/manifest.json.gz"+CompactionBackupSuffix, b, compactedAt)
+				m := compacted("x/y/"+v1Rebal, compactedAt.Add(-time.Hour))
+				m.Prefix = "x/y"
+				return m
+			},
+			want: outcome{byOrder: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newCheckStore()
+			m := tc.build(t, s)
+			r, err := CheckRebalancedFiles(context.Background(), s, m, "b", tc.readPrefix)
+			require.NoError(t, err)
+			paths := func(fs []MovedFile) []string {
+				var out []string
+				for _, f := range fs {
+					out = append(out, f.Path)
+				}
+				return out
+			}
+			got := outcome{byOrder: r.ByOrder, misbalanced: paths(r.Misbalanced), unresolved: paths(r.Unresolved)}
+			assert.Equal(t, tc.want, got, "misbalanced: %+v; unresolved: %+v; order unknown: %+v",
+				r.Misbalanced, r.Unresolved, r.OrderUnknown)
+			assert.Empty(t, r.OrderUnknown, "order unknown")
+		})
+	}
+}
+
 // TestCheckRebalancedFiles_WhatTheOrderCosts pins the #2032 review round 2's
 // F1 and its cost. A version that names only its own chunks was cleared
 // without a request, but a balance from v0.31.0 to v0.51.1 of a compacted
