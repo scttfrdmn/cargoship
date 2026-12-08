@@ -63,18 +63,6 @@ type sentBytesBuilder struct {
 	calls       int
 }
 
-func (b *sentBytesBuilder) SetFileContentHash(_, contentHash string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.contentHash = contentHash
-}
-
-func (b *sentBytesBuilder) SetFileMode(_ string, mode uint32) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.mode = mode
-}
-
 func (b *sentBytesBuilder) UpdateFileS3KeyByPath(_ string, _ int, _, checksum string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -82,10 +70,10 @@ func (b *sentBytesBuilder) UpdateFileS3KeyByPath(_ string, _ int, _, checksum st
 	b.calls++
 }
 
-func (b *sentBytesBuilder) RecordDirectFile(_ string, _ int, _, checksum string, size int64, modTime time.Time) {
+func (b *sentBytesBuilder) RecordDirect(_ string, r manifest.DirectFileRecord) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.checksum, b.size, b.modTime = checksum, size, modTime
+	b.checksum, b.contentHash, b.size, b.modTime, b.mode = r.Checksum, r.ContentHash, r.Size, r.ModTime, r.Mode
 	b.calls++
 }
 

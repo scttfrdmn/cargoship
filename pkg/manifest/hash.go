@@ -325,13 +325,3 @@ func (b *Builder) SetFileContentHashes(chunkID int, hashes map[string]string) {
 		}
 	}
 }
-
-// SetFileContentHash records the MD5 of the bytes a direct upload sent for the
-// file at path (#987). Thread-safe.
-func (b *Builder) SetFileContentHash(path, contentHash string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if f := b.fileByPath(path); f != nil {
-		f.ContentHash = contentHash
-	}
-}
