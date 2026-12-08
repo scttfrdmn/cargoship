@@ -41,6 +41,16 @@ finish it on the objects the delete removes, so resume it, or delete it, first. 
 error names the upload that blocks it. `--allow-dependents` and `--allow-unreadable`
 override those two checks, and leave whatever depended on the upload unrestorable.
 
+Since v0.52.0 `delete` also says when the upload is the last version of its
+dataset to hold some files, as when a later `sync --force` left out the files
+deleted locally: the delete takes them out of the backup. It names them, in a
+`--dry-run` too. A version that chains through the upload, which
+`--allow-dependents` leaves unrestorable, holds none of them. When every other
+version records that its sync doesn't track deletes, which promises that a file
+deleted from the source stays in the backup, `delete` refuses, before and again
+after the prompt, and exits `1`. Restore the files from the upload first if they
+matter; `--allow-dropping-files` deletes it anyway.
+
 Since v0.51.0 an interrupted upload, which has only a partial manifest, is
 deleted the same way, unless its partial manifest, or since v0.52.0 anything
 else under it, was written in the last 5 minutes, when the upload may still be

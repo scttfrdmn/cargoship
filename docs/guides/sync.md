@@ -330,6 +330,17 @@ v0.52.0 records none, and continues the versions below it only when they form
 one line, with no fork. In each case a copy whose branch isn't known is taken
 for unrecorded, and the prune is refused.
 
+`cargoship delete` of one version judges it the same way
+([#1891](https://github.com/scttfrdmn/cargoship/issues/1891)): the version is
+the one removed, and every other version of its dataset is kept. No version
+builds on the one before a full version, so deleting it used to remove the
+files the full version left out from the backup with no word, and exit `0`. Since
+v0.52.0 the delete names each file only that version holds and no version
+recorded deleted, in a dry run too, and when every other version records that
+its sync doesn't track deletes, it is refused unless `--allow-dropping-files`.
+When the version is the dataset's oldest, the refusal also names the `dataset
+prune --keep-last` that removes it alone.
+
 ### An empty or shrinking source is refused
 
 An unmounted share's mount point is an empty directory, and so is the directory
@@ -629,7 +640,17 @@ v0.52.0 a manifest of that version stored since at a key a read tries first
 counts as a rewrite too, as one at the current location beside the legacy one
 read, or under an encrypted name beside the plaintext one read: readers now
 resolve the version by it
-([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). The next
+([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). Since v0.52.0
+so does a rewrite of its manifest between the sync's read of it and the first
+listing, which came after the read: that listing holds the ETag of the
+manifest object the sync read, not the one it lists. A read that S3, or an
+endpoint in front of it, answers without an ETag leaves such a rewrite unseen,
+so it is refused before anything is stored
+([#1978](https://github.com/scttfrdmn/cargoship/issues/1978)). A store whose
+listings give no ETags, as some S3-compatible stores' don't while their reads
+do, costs one HEAD of that manifest per sync, which gives the ETag to compare;
+one that gives none to a HEAD either is refused as a store that reports no
+ETags, since a rewrite can't be told there. The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full

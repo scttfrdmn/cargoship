@@ -4,7 +4,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,14 +178,17 @@ func TestUpload_ResumeWithNothingLeftSaysWhatTheSourceHas(t *testing.T) {
 
 // loseOverTheCap deletes 1,600 of the 3,000 files of the version an
 // interruptedTrackedSync builds on, 53%: the 1,000 the interrupted run left
-// as they were and 600 of the 2,000 it was storing.
+// as they were and 600 of the 2,000 it was storing. One already gone, such
+// as the file the interrupted run recorded deleted, stays gone.
 func loseOverTheCap(t *testing.T, src string) {
 	t.Helper()
 	for i := 600; i < interruptedFiles; i++ {
 		if i >= 1200 && i < 2000 {
 			continue
 		}
-		require.NoError(t, os.Remove(filepath.Join(src, fmt.Sprintf("f%04d.dat", i))))
+		if err := os.Remove(filepath.Join(src, fmt.Sprintf("f%04d.dat", i))); !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
 	}
 }
 
@@ -197,39 +202,60 @@ func loseOverTheCap(t *testing.T, src string) {
 // right, and, if the deletions are real, to clear the upload away, its
 // stored objects with `cargoship delete` too, and run the sync again with a
 // higher cap.
+//
+// Approval nit: a state saved before v0.52.0 records no cap, so the default
+// applies, and the refusal says so: the sync may have run with another cap.
 func TestResumes_DeletionsOverTheCapAreRefused(t *testing.T) {
 	againBy := map[string]func(id string) string{
 		"cargoship resume":       func(id string) string { return "`cargoship resume " + id + "`" },
 		"create upload --resume": func(string) string { return "the same `cargoship create upload --resume` command" },
 	}
 	for _, rc := range replanResumes {
-		t.Run(rc.name+", the default cap", func(t *testing.T) {
-			require.Contains(t, againBy, rc.name)
-			e := newUploadEmulator(t)
-			prefix := fmt.Sprintf("resume-cap-1959-%d", time.Now().UnixNano())
-			src, id, _ := interruptedTrackedSync(t, e, prefix, "", nil)
-			st, err := resume.LoadState(id)
-			require.NoError(t, err)
-			before := e.keys(t, prefix+"/uploads/"+id)
-			loseOverTheCap(t, src)
+		for _, sc := range []struct {
+			name, gone string
+			set        func(*pipeline.PipelineConfig)
+			over, not  string // the cap the refusal names, and what it mustn't say
+			rerun      string // the run it says to run again with a higher cap
+		}{
+			{"the default cap", "", nil, "(54%, over the 50% cap the sync ran with)", "over the default", "`cargoship sync`"},
+			{"a state saved before v0.52.0", "f2500.dat", func(cfg *pipeline.PipelineConfig) {
+				cfg.TrackDeletes, cfg.SyncCycle = nil, ""
+			}, "(54%, over the default 50% cap; a resume state saved before v0.52.0 doesn't record the cap the sync " +
+				"ran with)", "over the 50% cap the sync ran with", "`cargoship sync` or a `cargoship ghostship run` cycle"},
+		} {
+			t.Run(rc.name+", "+sc.name, func(t *testing.T) {
+				require.Contains(t, againBy, rc.name)
+				e := newUploadEmulator(t)
+				prefix := fmt.Sprintf("resume-cap-1959-%d", time.Now().UnixNano())
+				src, id, _ := interruptedTrackedSync(t, e, prefix, sc.gone, sc.set)
+				st, err := resume.LoadState(id)
+				require.NoError(t, err)
+				if sc.set != nil {
+					require.Nil(t, st.Settings.TrackDeletes, "a state saved before v0.52.0")
+					require.Zero(t, st.Settings.MaxDeletePercent, "which records no cap")
+				}
+				before := e.keys(t, prefix+"/uploads/"+id)
+				loseOverTheCap(t, src)
 
-			out, err := rc.resume(t, e, src, prefix, id)
-			require.Error(t, err, out)
-			assert.NotEqual(t, ExitUsage, ExitCode(err), "%v", err)
-			var over *manifest.DeletionCapError
-			assert.ErrorAs(t, err, &over)
-			assert.ErrorContains(t, err, "upload "+id+" would record 1600 of the 3000 files of upload "+
-				st.Settings.PreviousUploadID+", the version it builds on, deleted (54%, over the 50% cap the sync ran with)")
-			assert.ErrorContains(t, err, "Check the source, then run "+againBy[rc.name](id)+" again; nothing was "+
-				"stored or deleted, and the resume state is kept")
-			assert.ErrorContains(t, err, "remove the upload's resume state with `cargoship resume clean "+id+"`, delete "+
-				"what it stored with `cargoship delete s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"` once nothing under "+
-				"it has been written for 15 minutes")
-			assert.ErrorContains(t, err, "run `cargoship sync` again with a higher --max-delete-percent")
-			assert.ElementsMatch(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing is stored or deleted")
-			_, serr := resume.LoadState(id)
-			assert.NoError(t, serr, "the local resume state is kept")
-		})
+				out, err := rc.resume(t, e, src, prefix, id)
+				require.Error(t, err, out)
+				assert.NotEqual(t, ExitUsage, ExitCode(err), "%v", err)
+				var over *manifest.DeletionCapError
+				assert.ErrorAs(t, err, &over)
+				assert.ErrorContains(t, err, "upload "+id+" would record 1600 of the 3000 files of upload "+
+					st.Settings.PreviousUploadID+", the version it builds on, deleted "+sc.over)
+				assert.NotContains(t, err.Error(), sc.not)
+				assert.ErrorContains(t, err, "Check the source, then run "+againBy[rc.name](id)+" again; nothing was "+
+					"stored or deleted, and the resume state is kept")
+				assert.ErrorContains(t, err, "remove the upload's resume state with `cargoship resume clean "+id+"`, "+
+					"delete what it stored with `cargoship delete s3://"+e.bucket+"/"+prefix+"/uploads/"+id+"` once "+
+					"nothing under it has been written for 15 minutes")
+				assert.ErrorContains(t, err, "run "+sc.rerun+" again with a higher --max-delete-percent")
+				assert.ElementsMatch(t, before, e.keys(t, prefix+"/uploads/"+id), "nothing is stored or deleted")
+				_, serr := resume.LoadState(id)
+				assert.NoError(t, serr, "the local resume state is kept")
+			})
+		}
 	}
 }
 

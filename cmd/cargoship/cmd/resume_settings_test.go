@@ -124,8 +124,10 @@ var notResumed = map[string]string{
 	"EnableAutoDirectUpload": "routing", "DirectUploadThresholdMB": "routing", "DirectUploadMaxFiles": "routing",
 	"DirectUploadAvgSizeMB": "routing", "DirectUploadWorkers": "routing",
 	"transferModeKept": "routing: unexported, set by KeepTransferMode from the recorded mode (#1359)",
-	"directKept":       "routing: unexported, set by KeepDirectUpload for an incremental; a resume keeps the recorded mode (#1798)",
-	"DVCPipelineData":  "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
+	"transferModeListed": "routing: unexported, set by KeepListedTransferMode for a mode create upload --resume " +
+		"listed, with nothing recorded (#1856)",
+	"directKept":      "routing: unexported, set by KeepDirectUpload for an incremental; a resume keeps the recorded mode (#1798)",
+	"DVCPipelineData": "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
 }
 
 // TestResume_RebuiltConfigEqualsOriginal pins #1011 end to end through the state

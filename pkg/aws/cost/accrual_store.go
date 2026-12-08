@@ -15,10 +15,11 @@ package cost
 //     removed never moves them, and a settlement or adoption of a project is
 //     one object's write. Each object is written with a conditional PUT, as
 //     the legacy objects are. Its offline mirror is the sibling of the legacy
-//     mirror's file, which names the S3 location it mirrors (mirror_of): the
-//     mirror is the default local store's file, which another store's mirror
-//     can have written. It is served only for that location, and never saved
-//     from.
+//     mirror's file, which names the S3 location it mirrors (mirror_of). The
+//     mirror is the location's own file (s3MirrorPath, #1776); it was the
+//     default local store's, which another store's mirror could have
+//     written, so the mirror is still served only for that location, and
+//     never saved from.
 //
 // Every document carries "format": 1. A document of a higher format was
 // written by a newer cargoship, and this one neither reads nor writes it

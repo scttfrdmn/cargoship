@@ -299,10 +299,13 @@ version instead.
 			// manifest stored under the prefix, which a full version in its
 			// place is numbered among (#1870 review round 2).
 			var chain, listed []*manifest.Manifest
+			// reads are the manifest objects findSyncVersions read, by upload
+			// ID, for the snapshot of parent (#1978).
+			var reads map[string]manifest.ManifestSource
 
 			if !force {
 				var versions manifest.RootVersions
-				versions, listed, err = findSyncVersions(ctx, store, root)
+				versions, listed, reads, err = findSyncVersions(ctx, store, root)
 				if err == nil {
 					previousManifest, chain, err = resolveSyncChain(ctx, store, versions.Latest, absPath)
 				}
@@ -345,7 +348,9 @@ version instead.
 					}
 					// #1506: as read, so a delete or prune of it while this
 					// sync runs is seen before the new version chains to it.
-					if parent, err = snapshotSyncParent(ctx, s3Client, bucket, prefix, previousManifest.UploadID); err != nil {
+					// #1978: and a rewrite of its manifest since the read.
+					if parent, err = snapshotReadParent(ctx, s3Client, bucket, prefix, previousManifest.UploadID,
+						reads[previousManifest.UploadID]); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
 					// #1638: nor on one an interrupted delete left without its data.
@@ -696,7 +701,7 @@ version instead.
 				if costMgr != nil {
 					load := budgetLoad{sizeGB: float64(totalSize) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
-					if err := enforceBudgetCaps(ctx, costMgr, projectID, cargoconfig.StorageClass(storageClass),
+					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
 						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
 						return err
 					}
@@ -1182,6 +1187,93 @@ func snapshotSyncParent(ctx context.Context, client *s3.Client, bucket, prefix, 
 	}
 	p.objects, p.modified = objects, modified
 	return p, nil
+}
+
+// snapshotReadParent is snapshotSyncParent of upload uploadID, the version a
+// sync read at read, the manifest object it parsed, and resolved as its
+// predecessor (#1978). The listing comes after the read, so a rewrite of the
+// manifest between the two, as a `cargoship balance --execute` or a `dataset
+// prune` makes, was in the snapshot, and the check at the write didn't see
+// it: the new version was recorded on a manifest nothing judged. The
+// snapshot holds the ETag of the object read instead (holdRead), as #1796
+// has an incremental upload's.
+func snapshotReadParent(ctx context.Context, client *s3.Client, bucket, prefix, uploadID string,
+	read manifest.ManifestSource) (*syncParent, error) {
+	p, err := snapshotSyncParent(ctx, client, bucket, prefix, uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.holdRead(ctx, read); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// holdRead sets the snapshot's entry for read, the manifest object a read
+// before the snapshot's listing parsed, to the ETag the read reported
+// (readETag), and leaves out of it each final manifest at a key a read tries
+// before read's (dropStoredSinceTheRead): the read found none there, so one
+// the listing holds was stored since, and a reader resolves the version by
+// it now (#1971 review). The check at the write then sees either as a
+// rewrite (compare). A read that reports no ETag, as from a proxy or an
+// S3-compatible store that drops the header, is refused: a rewrite after it
+// can't be told (#1796 review). So is a version no read was recorded of
+// (#2014 review N1). A listing that gives no ETag for read's key is checked
+// by a HEAD (holdUnlisted).
+func (p *syncParent) holdRead(ctx context.Context, read manifest.ManifestSource) error {
+	if read.Key == "" {
+		return fmt.Errorf("no read was recorded for upload %s, %s, so a rewrite of its manifest between that "+
+			"read and the listing of the version's objects after it can't be told (#1978), and nothing was stored",
+			p.uploadID, syncBuildsOn.name)
+	}
+	if read.ETag == "" {
+		return fmt.Errorf("no ETag was reported for s3://%s/%s, the manifest of upload %s, %s, when it was read, so "+
+			"a rewrite of it between that read and the listing of the version's objects after it can't be told "+
+			"(#1978), and nothing was stored. S3 reports one for every read; an endpoint in front of it that drops "+
+			"the ETag header, as a proxy or an S3-compatible store may, has to pass it on",
+			read.Bucket, read.Key, p.uploadID, syncBuildsOn.name)
+	}
+	switch listed, ok := p.objects[read.Key]; {
+	case ok && listed == "":
+		if err := p.holdUnlisted(ctx, read); err != nil {
+			return err
+		}
+	default:
+		p.objects[read.Key] = readETag(listed, read.ETag)
+	}
+	dropStoredSinceTheRead(p.objects, nil, manifest.ManifestReadOrder(p.prefix, p.uploadID), read.Key)
+	return nil
+}
+
+// holdUnlisted is holdRead's hold of read when the snapshot's listing gave
+// no ETag for its key (#2014 review L1), as an S3-compatible store's listing
+// may while its reads give one. Held as the listing's "", against the
+// read's ETag, every sync was refused as a rewrite. A HEAD after the
+// listing reads the key's ETag instead, one request, made only on such a
+// store. The read's ETag, quotes aside, is the object read: it stays held
+// as listed, which the listing at the write compares with. Another is a
+// rewrite since the read, and a key gone by the HEAD is gone since the
+// listing: either is held as read, which the check at the write sees. A
+// HEAD that gives no ETag either is a store that reports none, where a
+// rewrite can't be told, so the sync is refused, as that, not as a rewrite.
+func (p *syncParent) holdUnlisted(ctx context.Context, read manifest.ManifestSource) error {
+	head, err := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(read.Key)})
+	switch {
+	case manifest.IsNotFound(err):
+		p.objects[read.Key] = read.ETag
+	case err != nil:
+		return fmt.Errorf("read the ETag of s3://%s/%s, the manifest of upload %s, %s, which its listing gave "+
+			"none for: %w", p.bucket, read.Key, p.uploadID, syncBuildsOn.name, err)
+	case aws.ToString(head.ETag) == "":
+		return fmt.Errorf("the store reports no ETags: neither the listing of the objects of upload %s, %s, "+
+			"nor a HEAD of s3://%s/%s, its manifest, gave one, so a rewrite of the manifest between its read and "+
+			"that listing can't be detected (#1978), and nothing was stored. S3 reports one for every object; an "+
+			"endpoint in front of it that drops ETags, as a proxy or an S3-compatible store may, has to pass them on",
+			p.uploadID, syncBuildsOn.name, p.bucket, read.Key)
+	case strings.Trim(aws.ToString(head.ETag), `"`) != strings.Trim(read.ETag, `"`):
+		p.objects[read.Key] = read.ETag
+	}
+	return nil
 }
 
 // newest returns the latest time S3 listed an object of the snapshot as
@@ -1983,16 +2075,18 @@ func (s syncManifestStore) fetcherFor(head *manifest.Manifest) manifest.ChainFet
 // newest manifest of its resolved directory, and the newest one recorded under
 // the path as given. Encrypted manifests are read too (#990). It also returns
 // every manifest it listed, which a full version is numbered among
-// (manifest.NextFullVersion, #1870 review round 2). An error means the
+// (manifest.NextFullVersion, #1870 review round 2), and, by upload ID, the
+// manifest object each was read from, with its ETag, for the snapshot of the
+// version the sync builds on (snapshotReadParent, #1978). An error means the
 // previous state couldn't be read.
 func findSyncVersions(ctx context.Context, s syncManifestStore, root manifest.SourceRoot) (manifest.RootVersions,
-	[]*manifest.Manifest, error) {
-	all, err := manifest.ListAllManifestsWithDecryption(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
+	[]*manifest.Manifest, map[string]manifest.ManifestSource, error) {
+	all, reads, err := manifest.ListAllManifestsWithSources(ctx, s.s3, s.kmsClient(), s.bucket, s.prefix)
 	if err != nil {
 		// As manifest.FindRootVersionsWithDecryption words it.
-		return manifest.RootVersions{}, nil, fmt.Errorf("failed to find latest manifest: failed to list manifests: %w", err)
+		return manifest.RootVersions{}, nil, nil, fmt.Errorf("failed to find latest manifest: failed to list manifests: %w", err)
 	}
-	return manifest.LatestForRoot(all, root), all, nil
+	return manifest.LatestForRoot(all, root), all, reads, nil
 }
 
 // forcedPredecessor returns the version a --force sync of root replaces as
@@ -2094,6 +2188,10 @@ type syncPredecessor struct {
 	// listed is every manifest stored under the prefix, which a full version
 	// in place of dataset is numbered among (#1870 review round 2).
 	listed []*manifest.Manifest
+	// read is the manifest object dataset's newest version was read from,
+	// with its ETag, for the snapshot of that version (snapshotReadParent,
+	// #1978).
+	read manifest.ManifestSource
 }
 
 // resolveSyncPredecessor returns what a sync of sourcePath builds on
@@ -2106,7 +2204,7 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 	if err != nil {
 		return syncPredecessor{}, err
 	}
-	v, listed, err := findSyncVersions(ctx, s, root)
+	v, listed, reads, err := findSyncVersions(ctx, s, root)
 	if err != nil {
 		return syncPredecessor{}, err
 	}
@@ -2114,7 +2212,7 @@ func resolveSyncPredecessor(ctx context.Context, s syncManifestStore, sourcePath
 	if err != nil {
 		return syncPredecessor{}, err
 	}
-	return syncPredecessor{dataset: dataset, chain: chain, listed: listed}, nil
+	return syncPredecessor{dataset: dataset, chain: chain, listed: listed, read: reads[v.Latest.UploadID]}, nil
 }
 
 // resolveSyncChain resolves latest, the newest manifest of sourcePath, through

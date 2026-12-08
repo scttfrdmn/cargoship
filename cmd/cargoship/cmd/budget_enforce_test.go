@@ -40,10 +40,10 @@ func TestEnforceBudgetCaps(t *testing.T) {
 	ctx := context.Background()
 
 	// nil manager and an unconfigured project are both no-ops.
-	if err := enforceBudgetCaps(ctx, nil, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1.0}); err != nil {
+	if err := enforceBudgetCaps(ctx, io.Discard, nil, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1.0}); err != nil {
 		t.Fatalf("nil mgr should pass: %v", err)
 	}
-	if err := enforceBudgetCaps(ctx, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1.0}); err != nil {
+	if err := enforceBudgetCaps(ctx, io.Discard, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1.0}); err != nil {
 		t.Fatalf("no configured cap should pass: %v", err)
 	}
 
@@ -51,14 +51,14 @@ func TestEnforceBudgetCaps(t *testing.T) {
 	if err := mgr.SetProjectBudget("p", 1e6, 0.001, 0.8, 0.8); err != nil {
 		t.Fatalf("SetProjectBudget: %v", err)
 	}
-	err = enforceBudgetCaps(ctx, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1.0})
+	err = enforceBudgetCaps(ctx, io.Discard, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1.0})
 	var volErr *cost.VolumeQuotaExceededError
 	if !errors.As(err, &volErr) {
 		t.Fatalf("1 GB over a 0.001 GB quota should return *VolumeQuotaExceededError, got: %v", err)
 	}
 
 	// Within the quota → allowed (the $ estimate path fails open offline).
-	if err := enforceBudgetCaps(ctx, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 0.0001}); err != nil {
+	if err := enforceBudgetCaps(ctx, io.Discard, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 0.0001}); err != nil {
 		t.Fatalf("within quota should pass: %v", err)
 	}
 }
@@ -78,7 +78,7 @@ func TestEnforceBudgetCaps_NoBudgetNeverRefuses(t *testing.T) {
 		t.Fatalf("NewManager: %v", err)
 	}
 	// 100 TB at STANDARD is well over $1000.
-	if err := enforceBudgetCaps(context.Background(), mgr, "nobudget", "STANDARD", "us-east-1", budgetLoad{sizeGB: 100_000}); err != nil {
+	if err := enforceBudgetCaps(context.Background(), io.Discard, mgr, "nobudget", "STANDARD", "us-east-1", budgetLoad{sizeGB: 100_000}); err != nil {
 		t.Fatalf("no budget configured must never refuse an upload, got: %v", err)
 	}
 }

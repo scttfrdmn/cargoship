@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -58,12 +56,10 @@ func TestBudgetStore_GatesEnforceTheConfiguredStore(t *testing.T) {
 					cargoconfig.ClearGlobalCache()
 					t.Cleanup(cargoconfig.ClearGlobalCache)
 					runBudgetStore(t, "set", tc.project, "--volume", tinyGB, "--store", store)
-					// An S3 store keeps a local copy in the default store file. Remove
-					// it, as on another machine that shares only the S3 store: the
-					// gate must read the store itself.
-					if err := os.Remove(def); err != nil && !errors.Is(err, fs.ErrNotExist) {
-						require.NoError(t, err)
-					}
+					// An S3 store keeps a local copy of its own (#1776). Remove it,
+					// as on another machine that shares only the S3 store: the gate
+					// must read the store itself.
+					removeS3Mirrors(t, def)
 
 					prefix := fmt.Sprintf("store1330-%d", time.Now().UnixNano())
 					err := tc.run(prefix, tc.project)

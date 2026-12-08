@@ -229,7 +229,10 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 			}
 			p.Dir = p.Dir || at != key
 			p.Files++
-			if file.S3Key == "" {
+			switch {
+			case file.unordered:
+				p.Unordered++ // two copies stand (#1982)
+			case file.S3Key == "":
 				p.Unstored++
 			}
 			delete(manifestFiles, key)
@@ -635,7 +638,7 @@ func FindRootVersionsWithDecryption(ctx context.Context, s3Client *s3.Client, km
 }
 
 func findRootVersions(ctx context.Context, s3Client *s3.Client, bucket, prefix string, root SourceRoot, r manifestReader) (RootVersions, error) {
-	manifests, err := listAllManifests(ctx, s3Client, bucket, prefix, r)
+	manifests, _, err := listAllManifests(ctx, s3Client, bucket, prefix, r)
 	if err != nil {
 		return RootVersions{}, fmt.Errorf("failed to list manifests: %w", err)
 	}
@@ -823,13 +826,26 @@ func (e *UnreadableManifestsError) Unwrap() []error {
 // locations are listed too, and the upload ID is the segment right after the
 // list prefix, so a prefix with its own "uploads" segment parses correctly.
 func ListAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string) ([]*Manifest, error) {
-	return listAllManifests(ctx, s3Client, bucket, prefix, plaintextManifests)
+	manifests, _, err := listAllManifests(ctx, s3Client, bucket, prefix, plaintextManifests)
+	return manifests, err
 }
 
 // ListAllManifestsWithDecryption is ListAllManifests that also reads encrypted
 // manifests, decrypting them with kmsClient, as sync's own lookup does.
 func ListAllManifestsWithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
 	bucket, prefix string) ([]*Manifest, error) {
+	manifests, _, err := ListAllManifestsWithSources(ctx, s3Client, kmsClient, bucket, prefix)
+	return manifests, err
+}
+
+// ListAllManifestsWithSources is ListAllManifestsWithDecryption, also
+// returning, by upload ID, the manifest object each manifest it returns was
+// read from, with the ETag S3 gave that object (ManifestSource.ETag, "" when
+// S3 gave none). #1978: a sync lists the objects of the version it builds on
+// after it read the version's manifest here, and holds that ETag for it, so
+// a rewrite of the manifest between the two is seen at the write.
+func ListAllManifestsWithSources(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient,
+	bucket, prefix string) ([]*Manifest, map[string]ManifestSource, error) {
 	return listAllManifests(ctx, s3Client, bucket, prefix, decryptingManifests(kmsClient))
 }
 
@@ -859,17 +875,21 @@ func (r manifestReader) kind(name string) (isManifest, encrypted bool) {
 	return false, false
 }
 
-// download reads upload uploadID's manifest. Only an upload listed with an
-// encrypted manifest takes the decrypting read, which tries the encrypted names
-// first, so listing plaintext uploads costs no extra requests.
-func (r manifestReader) download(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string, encrypted bool) (*Manifest, error) {
+// download reads upload uploadID's manifest, and reports the object it read
+// and that object's ETag (#1978). Only an upload listed with an encrypted
+// manifest takes the decrypting read, which tries the encrypted names first,
+// so listing plaintext uploads costs no extra requests.
+func (r manifestReader) download(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
+	encrypted bool) (*Manifest, ManifestSource, error) {
+	opts := DownloadOptions{ETag: true}
 	if encrypted {
-		return DownloadFromS3WithDecryption(ctx, s3Client, r.kmsClient, bucket, prefix, uploadID)
+		return DownloadFromS3WithOptions(ctx, s3Client, r.kmsClient, bucket, prefix, uploadID, opts)
 	}
-	return DownloadFromS3(ctx, s3Client, bucket, prefix, uploadID)
+	return DownloadPlaintextWithOptions(ctx, s3Client, bucket, prefix, uploadID, opts)
 }
 
-func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string, r manifestReader) ([]*Manifest, error) {
+func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix string,
+	r manifestReader) ([]*Manifest, map[string]ManifestSource, error) {
 	var ids []string
 	seen := make(map[string]bool)
 	encrypted := make(map[string]bool)
@@ -882,7 +902,7 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 		for paginator.HasMorePages() {
 			page, err := paginator.NextPage(ctx)
 			if err != nil {
-				return nil, fmt.Errorf("failed to list S3 objects: %w", err)
+				return nil, nil, fmt.Errorf("failed to list S3 objects: %w", err)
 			}
 			for _, obj := range page.Contents {
 				uploadID, name, ok := UploadIDFromKey(listPrefix, aws.ToString(obj.Key))
@@ -904,9 +924,10 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 	}
 
 	var manifests []*Manifest
+	srcs := make(map[string]ManifestSource, len(ids))
 	var unreadable []UnreadableManifest
 	for _, uploadID := range ids {
-		manifest, err := r.download(ctx, s3Client, bucket, prefix, uploadID, encrypted[uploadID])
+		manifest, src, err := r.download(ctx, s3Client, bucket, prefix, uploadID, encrypted[uploadID])
 		if err != nil {
 			if isNotFound(err) {
 				continue // deleted since the list
@@ -915,13 +936,14 @@ func listAllManifests(ctx context.Context, s3Client *s3.Client, bucket, prefix s
 			continue
 		}
 		manifests = append(manifests, manifest)
+		srcs[uploadID] = src
 	}
 
 	if len(unreadable) > 0 {
 		dependentsOfUnreadable(unreadable, manifests)
-		return manifests, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
+		return manifests, srcs, &UnreadableManifestsError{Bucket: bucket, ListPrefix: listPrefixes[0], Manifests: unreadable}
 	}
-	return manifests, nil
+	return manifests, srcs, nil
 }
 
 // chainStop is where the walk of a readable manifest's chain stopped at a

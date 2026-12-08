@@ -102,7 +102,7 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 			if errors.As(err, &over) && !over.Full && over.LastScanRecord == "" {
 				return &deletionsOverCapError{err: over, uploadID: state.UploadID, prevUploadID: id,
 					upload: uploadURL(state.Bucket, state.Prefix, state.UploadID), again: way.again(state.UploadID),
-					cycle: s.Cycle}
+					cycle: s.Cycle, unsaved: s.TrackDeletes == nil}
 			}
 			return fmt.Errorf("resume refused: %w. A resume holds the deletions it works out again to the guard the "+
 				"sync ran with; nothing was stored or deleted, and the resume state is kept", err)
@@ -270,7 +270,8 @@ func (e *nothingLeftError) Error() string {
 
 // deletionsOverCapError refuses the resume of a sync's upload whose
 // deletions, worked out again (replanResume), are over the cap the sync ran
-// with (#1959 review round 2). It says how to go on either way (round 3):
+// with (#1959 review round 2), or over the default for a state that records
+// none, which it says (approval nit). It says how to go on either way (round 3):
 // once the source is right, run the resume again; if the deletions are real,
 // clear the upload away and run the sync again with a higher cap, since a
 // resume takes no guard flags. It wraps the guard's error.
@@ -281,6 +282,11 @@ type deletionsOverCapError struct {
 	upload       string // s3://bucket/prefix/uploads/<id>, for `cargoship delete`
 	again        string // the command to run again (incrementalWay.again)
 	cycle        string // the resume.UploadSettings.Cycle the state records
+	// unsaved: the state was saved before v0.52.0, so it records no cap, and
+	// the default applies (resumeGuard), whatever cap the sync ran with. A
+	// sync's state saved since records TrackDeletes, so one without it is
+	// such a state.
+	unsaved bool
 }
 
 func (e *deletionsOverCapError) Error() string {
@@ -289,14 +295,19 @@ func (e *deletionsOverCapError) Error() string {
 	if e.cycle == resume.CycleGhostship {
 		most += " (max_delete_percent in a watch path's config)"
 	}
+	limit := fmt.Sprintf("over the %d%% cap the sync ran with", c.MaxPercent)
+	if e.unsaved {
+		limit = fmt.Sprintf("over the default %d%% cap; a resume state saved before v0.52.0 doesn't record the cap "+
+			"the sync ran with", c.MaxPercent)
+	}
 	return fmt.Sprintf("resume refused: upload %s would record %d of the %d files of upload %s, the version it builds "+
-		"on, deleted (%d%%, over the %d%% cap the sync ran with). A source that is partly missing, such as a share "+
+		"on, deleted (%d%%, %s). A source that is partly missing, such as a share "+
 		"with a sub-mount gone, looks like a mass deletion, and a later dataset prune turns recorded deletions into "+
 		"deleted data. Check the source, then run %s again; nothing was stored or deleted, and the resume state is "+
 		"kept. If the deletions are real, remove the upload's resume state with `cargoship resume clean %s`, delete "+
 		"what it stored with `cargoship delete %s` once nothing under it has been written for 15 minutes (delete "+
 		"refuses sooner), and run %s again with a higher %s (100 turns the cap off), which records them deleted",
-		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), c.MaxPercent, e.again, e.uploadID, e.upload,
+		e.uploadID, c.Deleted, c.PreviousFiles, e.prevUploadID, c.Percent(), limit, e.again, e.uploadID, e.upload,
 		cycleName(e.cycle), most)
 }
 

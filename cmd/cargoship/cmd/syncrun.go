@@ -111,7 +111,8 @@ type syncRunResult struct {
 	CacheNote string
 	// CostNote carries a failure to record the cycle's cost against the writer's
 	// budget (#991), or the cost of the version it builds on when nothing
-	// recorded that (#1934), for the caller to log. The bytes are in S3 either
+	// recorded that (#1934), or a part of the cycle the budget gate couldn't
+	// price (#1987 review), for the caller to log. The bytes are in S3 either
 	// way.
 	CostNote string
 	// ParentWarning says, for the heartbeat, that the version this cycle
@@ -147,6 +148,17 @@ type syncRunResult struct {
 	// it in the heartbeat. A failed cycle records no version, so it has one
 	// only when its manifest may be stored (#1622). Empty otherwise.
 	ModeWarning string
+	// PendingNote says what the cycle did with the version the last one
+	// couldn't confirm it stored (#1952): it builds on it, or stores its
+	// changes again. The agent logs it at INFO. Empty otherwise.
+	PendingNote string
+	// PendingWarning is, for a cycle that failed, the warning of a version
+	// the last one couldn't confirm it stored, which this one didn't build
+	// on (#1952 review G2). The agent logs it at WARN and puts it in the
+	// heartbeat with the failure: the cycle that stores the change next
+	// stores a second version of it, if the first is stored. A cycle that
+	// succeeds has it in ParentWarning. Empty otherwise.
+	PendingWarning string
 }
 
 // runOneSync performs exactly one incremental-sync cycle headlessly (no prints, no
@@ -156,13 +168,16 @@ type syncRunResult struct {
 // performs, factored for reuse by the ghostship daemon. Unlike the sync command it
 // also treats a non-Success pipeline result as an error, so a daemon cycle that
 // fails is surfaced rather than silently logged as done.
-func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr error) {
+func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr error) {
 	store := syncManifestStore{s3: p.s3Client, kms: p.enc.kmsClient, bucket: p.bucket, prefix: p.prefix}
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
-	// Both are nil unless the cycle read S3.
+	// Both are nil unless the cycle read S3. read is the manifest object the
+	// version it builds on was read from then, for that version's snapshot
+	// (#1978).
 	var chain, listed []*manifest.Manifest
+	var read manifest.ManifestSource
 	adoptErr := adoptCacheEntryAsWritten(p) // #1939
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
@@ -170,7 +185,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 		// Resolve the chain to the effective dataset first — the same view restore and
 		// verify already use, and the same lookup `cargoship sync` makes (#992).
 		pred, err := resolveSyncPredecessor(ctx, store, p.sourcePath)
-		chain, listed = pred.chain, pred.listed
+		chain, listed, read = pred.chain, pred.listed, pred.read
 		return pred.dataset, err
 	})
 	if prev.err != nil {
@@ -185,6 +200,32 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	}
 	if adoptErr != nil {
 		prev.note = joinWarnings(prev.note, adoptErr.Error())
+	}
+	// #1952: the version the last cycle couldn't confirm it stored, when it
+	// recorded one, is looked for before the cycle builds on the cache.
+	prev, settle, pendErr := settlePendingVersion(ctx, p, prev)
+	if pendErr != nil {
+		return nil, pendErr
+	}
+	if settle != (pendingSettle{}) {
+		// #1952 review G2: a cycle that fails says what it found of that
+		// version too, its warning in the heartbeat with the failure, and a
+		// record that stays until a cycle stores a version with its warning
+		// goes once one has.
+		defer func() {
+			if rres == nil && rerr != nil {
+				rres = &syncRunResult{}
+			}
+			rres.PendingNote = settle.note
+			switch {
+			case rerr != nil:
+				rres.PendingWarning = settle.warning
+			case settle.held && rres.Result != nil && rres.Result.Success:
+				if err := p.manifestCache.RemovePending(cacheKeyFor(p)); err != nil {
+					rres.CacheNote = joinWarnings(rres.CacheNote, err.Error())
+				}
+			}
+		}()
 	}
 	// #1757: an entry refused only for its age is listed against what is
 	// stored. When everything it names is, it is refreshed and the cycle
@@ -233,7 +274,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	switch {
 	case previousManifest != nil && deltaSource == deltaSourceS3:
 		var err error
-		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
+		if parent, err = snapshotReadParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID, read); err != nil {
 			return nil, err
 		}
 		// #1638: a version an interrupted delete left without its data is
@@ -438,7 +479,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 		parentWarning); err != nil {
 		return nil, err
 	}
-	writeClient := parent.guard(p.s3Client)
+	// #1952 review G3: whether S3 reports SSE-KMS on this cycle's writes.
+	var kms kmsReports
+	writeClient := kms.observe(parent.guard(p.s3Client))
 	// #1757 round 2: only a cycle that uploads the full version says what it
 	// leaves out, and a dry run says what it would. One with no changes, as
 	// an emptied source's with allow_empty_source is, writes nothing.
@@ -446,6 +489,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
 		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset, prev.unlisted)) // #1939
 	}
+	// #1952: a version the last cycle couldn't confirm it stored, not built
+	// on, gets a second version of its changes. Review M5: a cycle with no
+	// changes stores none yet, but the heartbeat says it too.
+	parentWarning = joinWarnings(parentWarning, settle.warning)
 	// #1864: the agent names no skipped entry, so the heartbeat says which
 	// paths where the version this cycle builds on holds files are now links
 	// or special files, whose copies stand, each once. A full version, above,
@@ -509,11 +556,16 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 			// #1933: its manifest may be stored (#1622), so it returns the
 			// result a pipeline cycle's does then: the version failed, with
 			// what the cycle says of it, its ModeWarning too (#1888), uncached.
-			// The next cycle is the rerun.
+			// The next cycle is the rerun. #1952: one that can't read its
+			// manifests looks for it first.
+			var u *pipeline.ManifestUnconfirmedError
+			if errors.As(err, &u) {
+				err = withNote(err, recordPending(p, deltaSource, m, u, &kms))
+			}
 			res.Result.Errors = []error{err}
 			return res, err
 		}
-		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied)
+		cacheEffective(ctx, p, res, m, previousManifest, stamp, emptied, kms.reported())
 		res.recordScan(scan, guard, p.sourcePath, len(localFiles), previousManifest == nil, len(delta.Deleted), time.Now())
 		return res, nil
 	}
@@ -579,9 +631,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 		}
 		load := budgetLoad{sizeGB: float64(deltaBytes) / (1024 * 1024 * 1024),
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
-		if err := enforceBudgetCaps(ctx, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load); err != nil {
-			return nil, err
+		// #1987 review: a load the gate couldn't price is the cycle's
+		// CostNote, for the agent to log, or its refusal's.
+		var gateNote strings.Builder
+		gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		if gateErr != nil {
+			return nil, withNote(gateErr, noteText(gateNote.String()))
 		}
+		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
 	pipe, err := pipeline.NewPipeline(pc)
@@ -624,6 +681,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	}
 	// #1906: every failure returns here, so none drops the note.
 	if err := cycleFailure(ctx, p, result, runErr); err != nil {
+		// #1952: a cycle that can't read its manifests looks for one that may
+		// be stored first.
+		if u := unconfirmedManifest(result); u != nil {
+			err = withNote(err, recordPending(p, deltaSource, pipe.GetManifest(), u, &kms))
+		}
 		if !resumable && saveNote != "" {
 			// #1965 review N2: nothing resumes this cycle either, and the
 			// note went nowhere, so a state directory that stays broken,
@@ -659,7 +721,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	// not fail a cycle whose bytes are already safely in S3.
 	if p.manifestCache != nil {
 		if m := pipe.GetManifest(); m != nil {
-			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied)
+			cacheEffective(ctx, p, res, m, previousManifest, result.ManifestStamp, emptied, kms.reported())
 		} else {
 			res.CacheNote = "pipeline reported success but exposed no manifest to cache"
 		}
@@ -994,7 +1056,7 @@ func scanDropWarning(e *manifest.DeletionCapError) string {
 // (cachedParentCheck.emptied); the entry records those the dataset as of m
 // still reads files from.
 func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m, previous *manifest.Manifest,
-	stamp *manifest.ObjectStamp, emptied []string) {
+	stamp *manifest.ObjectStamp, emptied []string, kms bool) {
 	if p.manifestCache == nil {
 		return
 	}
@@ -1002,7 +1064,7 @@ func cacheEffective(ctx context.Context, p syncRunParams, res *syncRunResult, m,
 	if previous != nil {
 		effective = manifest.MergeChain([]*manifest.Manifest{m, previous})
 	}
-	var opts []manifestcache.SaveOption
+	opts := []manifestcache.SaveOption{manifestcache.WithKMS(kms)} // #1952 review G3
 	if stamp != nil {
 		opts = append(opts, manifestcache.WithStamp(*stamp))
 		if previous != nil {

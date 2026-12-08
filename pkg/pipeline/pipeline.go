@@ -139,9 +139,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		}
 		config.UploadID = id
 	}
-	// Multi-prefix is opt-in, not automatic
-	// Users must explicitly enable it via config.EnableMultiPrefix = true
-	// This allows benchmarks and tests to properly compare Phase 2 vs Phase 3.1
+	// Multi-prefix upload is the default: DefaultUploadConfig sets
+	// EnableMultiPrefix, and every upload the CLI runs is built from it.
+	// NewPipeline leaves the field as given, so a PipelineConfig not built
+	// from it that doesn't set the field uploads through the single-prefix
+	// uploader (S3UploaderStage), as some of this package's tests do (#2013).
 
 	// Phase 3.3: Compressed-aware chunking defaults (opt-in for now)
 	if config.MaxPaddingRatio == 0 {
@@ -410,10 +412,28 @@ func keepRunProject(st *resume.UploadState, config *PipelineConfig) {
 	st.Settings.Tags = maps.Clone(config.Tags)
 }
 
+// closeTransporter ends the background goroutines of the run's transporter,
+// if NewPipelineTransporter made it (#1991): its staging and adaptive
+// transporters start them as they are built. The transporter still uploads
+// after it, so a caller can run another pipeline with it. A transporter made
+// any other way is the caller's to close, so it is left alone. Close's error
+// is dropped: it can only say a background goroutine didn't stop cleanly,
+// which doesn't touch the upload, and the context Close cancels ends them
+// anyway.
+func (p *Pipeline) closeTransporter() {
+	if a, ok := p.config.Transporter.(*transporterAdapter); ok {
+		_ = a.Close()
+	}
+}
+
 // Run executes the pipeline
 func (p *Pipeline) Run(ctx context.Context, rootPath string) (*Result, error) {
 	// #2004: the sweep of a resumed upload leaves what S3 dates from here on.
 	p.runStarted = time.Now()
+	// #1991: a staging or adaptive transporter's background goroutines end
+	// with the run, however it returns.
+	defer p.closeTransporter()
+
 	// #1435: a resume scans the source its upload records, whatever SourcePath
 	// NewPipeline was given.
 	if p.resumeSource != "" && !sameSourcePath(p.resumeSource, rootPath) {
@@ -1607,7 +1627,7 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 		p.markInterrupted(ctx, result, fmt.Errorf("upload interrupted while writing the final manifest: %w", err))
 		return
 	case stored == storedUnknown:
-		p.manifestUnconfirmed(ctx, result, sent.Key, err, rerr)
+		p.manifestUnconfirmed(ctx, result, sent, err, rerr)
 		return
 	case stored == storedOther && !errors.Is(err, manifest.ErrManifestExists):
 		err = fmt.Errorf("%w: s3://%s/%s (the write failed: %w)", manifest.ErrManifestExists, p.config.S3Bucket, sent.Key, err)
@@ -1634,14 +1654,15 @@ func (p *Pipeline) manifestWriteFailed(ctx context.Context, result *Result, sent
 	}
 }
 
-// manifestUnconfirmed ends a run whose final manifest, at key, may or may not
+// manifestUnconfirmed ends a run whose final manifest, sent, may or may not
 // be stored (#1622): its write failed with werr, and reading the key back
 // failed with rerr. A stored manifest would name every object the run stored,
 // so the run is interrupted, not failed: nothing is cleaned up, and the resume
 // state is kept. It prints nothing: the caller reports the error in
 // result.Errors, with what to run next.
-func (p *Pipeline) manifestUnconfirmed(ctx context.Context, result *Result, key string, werr, rerr error) {
-	p.markInterrupted(ctx, result, &ManifestUnconfirmedError{Bucket: p.config.S3Bucket, Key: key, WriteErr: werr, ReadErr: rerr})
+func (p *Pipeline) manifestUnconfirmed(ctx context.Context, result *Result, sent *manifest.SentObject, werr, rerr error) {
+	p.markInterrupted(ctx, result, &ManifestUnconfirmedError{Bucket: p.config.S3Bucket, Key: sent.Key, WriteErr: werr,
+		ReadErr: rerr, Sent: sent.Expected()})
 }
 
 // ManifestUnconfirmedError is the error of a run whose final manifest may or
@@ -1654,6 +1675,10 @@ type ManifestUnconfirmedError struct {
 	Bucket, Key string
 	WriteErr    error // the write's error
 	ReadErr     error // the read-back's
+	// Sent is the object the write sent, as a listing would report it
+	// (manifest.SentObject.Expected), so a caller that can list the key,
+	// but not read it, can tell later whether it was stored (#1952).
+	Sent manifest.ObjectStamp
 }
 
 // Error says the final manifest may or may not be stored, why, and that

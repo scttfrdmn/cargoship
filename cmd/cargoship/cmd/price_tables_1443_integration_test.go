@@ -111,8 +111,7 @@ func TestUpload_AutoTierGateIsTheWorstCase(t *testing.T) {
 
 			var over *cost.BudgetExceededError
 			require.True(t, errors.As(err, &over), "the gate must price --auto-tier at its dearest class, got %v\n%s", err, out.String())
-			assert.InDelta(t, smallObjectsCost(n, tc.worst), over.AdditionalCost, 1e-9,
-				"the estimate for %d direct objects of 10 KB in %s", n, tc.worst)
+			requirePricedPerObject(t, over, project, src, n, tc.worst)
 			assert.Empty(t, e.keys(t, prefix), "nothing may be written over the budget")
 		})
 	}

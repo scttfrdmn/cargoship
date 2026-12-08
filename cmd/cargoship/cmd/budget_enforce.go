@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
@@ -84,22 +85,33 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 //
 // It is a no-op when mgr is nil or no cap is configured for projectID (the check
 // functions fall through to the global cap, then to "allow"). The volume quota is
-// enforced exactly; the $ budget is best-effort — if the cost estimate fails (e.g. a
-// pricing lookup is unavailable) it fails OPEN rather than blocking a backup, since
-// volume is the exact gate. With cost_control.require_live_pricing set and a cost
-// budget to enforce, it fails closed instead, and refuses an estimate priced
-// from the fallback table (#1391).
+// enforced exactly, on the records. A cost budget is enforced on its window's projected
+// total (#1475, cost.Manager.CheckWindowBudgets): what the window accrued, the data
+// stored now kept to the window's end, and the upload, priced on its raw bytes (#1970).
+// If a load's cost estimate fails in a class (e.g. a pricing lookup is unavailable),
+// it isn't priced there, rather than blocking a backup: the window is still checked
+// with every load and class that was priced, warn is told what wasn't when a cost
+// budget applies, and an accrual ledger the budget can't be enforced on still refuses.
+// Before #1987's review, the first failed estimate dropped every load already priced,
+// and nothing said so. With cost_control.require_live_pricing set and a cost budget to
+// enforce, it fails closed instead, and refuses an estimate priced from the fallback
+// table (#1391). Budgets read from an S3 store's local mirror
+// (cost.Manager.BudgetsFromMirror) refuse while a cost budget or volume quota
+// in it applies; with neither, the upload goes ahead, and warn is told that a
+// budget or quota set in the store since the mirror was written isn't
+// enforced.
 //
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
-// minimums.
+// minimums, and at the class it can land in whose cost in the window is the most.
 //
 // It re-reads the budget store first (#1441): ghostship run builds its manager
 // once and gates every cycle with it, so without the reload a budget set after
 // the agent started was never enforced, and each agent counted only its own
 // spend against a shared ceiling. A store that can't be re-read refuses, as one
 // that can't be loaded does (#1078).
-func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string, loads ...budgetLoad) error {
+func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string,
+	loads ...budgetLoad) error {
 	if mgr == nil {
 		return nil
 	}
@@ -112,25 +124,68 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 		sizeGB += l.sizeGB
 	}
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
-		return err
+		return refuseUnenforceable(err)
 	}
-	var estimated float64
+	// #1475 (issuecomment-7506047969): budgets read from the local mirror
+	// refuse while a cost budget in it applies (CheckWindowBudgets), or a
+	// volume quota (CheckProjectVolumeQuota, round 3). With neither, the
+	// upload goes ahead, but loudly: a budget or quota set in the store
+	// since the mirror was written isn't in it.
+	var fromMirror *cost.BudgetsFromMirrorError
+	if errors.As(mgr.BudgetsFromMirror(), &fromMirror) && !mgr.WindowBudgetsApply(projectID) && !mgr.VolumeQuotasApply(projectID) {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v; no cost budget or volume quota in it applies to this upload, so it goes ahead, "+
+			"but a budget or quota set in the store since %s isn't enforced on this run\n", fromMirror, fromMirror.Since())
+	}
+	priced := make([][]cost.NewUpload, 0, len(loads))
+	var unpriced []string
 	for _, l := range loads {
-		// #1443: at the dearest class the load's objects can land in.
-		var worst float64
+		// #1443: in each class the load's objects can land in; the gate
+		// prices it at the dearest in the window.
+		var alts []cost.NewUpload
 		for _, class := range l.storageClasses(sc) {
 			est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, class, region)
 			if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
 				return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
 			}
-			if err != nil || est == nil {
-				return nil // fail open: see above
+			if err == nil && est == nil {
+				err = errors.New("no estimate")
 			}
-			worst = max(worst, est.TotalCost)
+			var u cost.NewUpload
+			if err == nil {
+				u, err = cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+			}
+			if err != nil {
+				unpriced = append(unpriced, fmt.Sprintf("%.2f GiB in %s (%v)", l.sizeGB, class, err))
+				continue
+			}
+			alts = append(alts, u)
 		}
-		estimated += worst
+		if len(alts) > 0 {
+			priced = append(priced, alts)
+		}
 	}
-	return mgr.CheckProjectBudget(projectID, estimated)
+	if len(unpriced) > 0 && mgr.WindowBudgetsApply(projectID) {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: part of this upload couldn't be priced, so the cost budget was checked without it, "+
+			"which errs low: %s\n", strings.Join(unpriced, "; "))
+	}
+	return checkWindowBudgets(mgr, projectID, priced...)
+}
+
+// checkWindowBudgets is the cost budgets' gate on loads (CheckWindowBudgets).
+// A cost budget the accrual ledger can't be used for refuses, naming the way
+// through and what it skips.
+func checkWindowBudgets(mgr *cost.Manager, projectID string, loads ...[]cost.NewUpload) error {
+	return refuseUnenforceable(mgr.CheckWindowBudgets(projectID, loads...))
+}
+
+// refuseUnenforceable is err, a budget check's, naming the way through
+// when it is a *cost.BudgetUnenforceableError: a cost budget or volume quota
+// that can't be enforced. Any other err is returned as it is.
+func refuseUnenforceable(err error) error {
+	if ue := (*cost.BudgetUnenforceableError)(nil); errors.As(err, &ue) {
+		return fmt.Errorf("refusing: %w (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)", err)
+	}
+	return err
 }
 
 // budgetLoad is one upload the pre-write gate prices: its size, and the data
