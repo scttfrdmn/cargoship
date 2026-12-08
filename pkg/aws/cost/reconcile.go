@@ -1773,8 +1773,14 @@ type movePlan struct {
 // the data under key books the whole move, dated from the copies (#1979
 // review, round 4, the G8 decision). Adopting part of it would count it
 // twice beside them, or, closing them, err low by the data not yet read,
-// which a budget gate would let through.
-type moveWait struct{ project, key, why string }
+// which a budget gate would let through. classes is, where markWaiting
+// marks a location, the classes of the data there the move would adopt
+// (the project's, by their class): the wait is theirs alone, not that of
+// another project's data there (#1979 review, round 5, W7).
+type moveWait struct {
+	project, key, why string
+	classes           []string
+}
 
 // planMoves closes, in a run with --adopt, each moved upload's open entries
 // of the run's project where the move ended (closeMoved), booking the rest
@@ -1953,9 +1959,10 @@ func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
 }
 
 // markWaiting marks the data of upload's move of w.project's entries
-// (moves) at each location it would adopt but w.key as waiting for the data
-// under w.key (moveWait), which untrackedData then doesn't adopt. A nil w,
-// a move refused for good, marks nothing.
+// (moves) at each location it would adopt but w.key, in the classes it
+// would adopt there (ownedClasses), as waiting for the data under w.key
+// (moveWait), which untrackedData then doesn't adopt. A nil w, a move
+// refused for good, marks nothing.
 func (p *reconcilePlan) markWaiting(upload string, moves []*reconcileMove, w *moveWait) {
 	if w == nil {
 		return
@@ -1972,15 +1979,21 @@ func (p *reconcilePlan) markWaiting(upload string, moves []*reconcileMove, w *mo
 		if p.waiting[at] == nil {
 			p.waiting[at] = map[string]moveWait{}
 		}
-		p.waiting[at][w.project] = *w
+		mw := *w
+		mw.classes = p.ownedClasses(k, upload, w.project)
+		p.waiting[at][w.project] = mw
 	}
 }
 
-// waitFor is the wait (moveWait) of a move of one of owners' entries for
-// which upload's data under key isn't adopted, if any.
-func (p *reconcilePlan) waitFor(key, upload string, owners []string) (moveWait, bool) {
+// waitFor is the wait (moveWait) for which data, upload's under key, isn't
+// adopted, if any: that of a move of one of owners' entries, the projects
+// whose entries may stand for it, that would adopt data there in one of its
+// classes. Another project's wait at the same location isn't its own (#1979
+// review, round 5, W7): its move adopts none of it.
+func (p *reconcilePlan) waitFor(key, upload string, owners []string, data map[string]ListedClass) (moveWait, bool) {
 	for _, o := range owners {
-		if w, ok := p.waiting[[2]string{key, upload}][o]; ok {
+		w, ok := p.waiting[[2]string{key, upload}][o]
+		if ok && slices.ContainsFunc(w.classes, func(c string) bool { _, in := data[c]; return in }) {
 			return w, true
 		}
 	}
@@ -2924,13 +2937,21 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 		adopted = fmt.Sprintf("data no open entry stood for in full, adopted into project %q: %s, so part of it may be counted twice, which errs high",
 			p.req.Project, p.describe(s))
 	}
-	w, waits := p.waitFor(key, upload, owners)
+	w, waits := p.waitFor(key, upload, owners, u.Data)
 	switch {
 	case p.closedRecent[upload]:
 		x.Code, x.Reason = p.unadoptable(upload, u, s, owners)
-	case !p.req.Adopt && waits:
-		x.Code, x.Reason = ReconcileMoved, p.waitReason(w, s)
 	case !p.req.Adopt:
+		// As the run with --adopt would report it, so the reason never names
+		// a run that adopts none of it (#1979 review, round 5: the F6 shape,
+		// for data).
+		if x.Code, x.Reason = p.unready(u); x.Code != "" {
+			break
+		}
+		if waits {
+			x.Code, x.Reason = ReconcileMoved, p.waitReason(w, s)
+			break
+		}
 		x.Code, x.Reason = ReconcileUntracked, untracked
 	default:
 		if x.Code, x.Reason = p.unadoptable(upload, u, s, owners); x.Code != "" {
@@ -3042,6 +3063,14 @@ func (p *reconcilePlan) unadoptableFor(project, upload string, u ListedUpload, s
 		return ReconcileRecent, fmt.Sprintf("an entry of its upload was recorded or closed within %s of the snapshot, so the listing may not show the change yet; it isn't adopted; reconcile it again later", p.req.MinAge)
 	case why != "":
 		return ReconcileUntracked, why
+	}
+	return p.unready(u)
+}
+
+// unready is why upload u's data can't be adopted yet, whichever run's it
+// is, or "": it has no final manifest, or it was stored within --min-age.
+func (p *reconcilePlan) unready(u ListedUpload) (ReconcileCode, string) {
+	switch {
 	case !u.Manifest:
 		return ReconcileNoFinalManifest, "it has no final manifest: an upload still running, or interrupted, records itself when it completes"
 	case !u.Newest.Before(p.cutoff):

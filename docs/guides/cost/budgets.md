@@ -1111,7 +1111,9 @@ left open accrue as before, beside any opened.
 stands for is reported as untracked. `--adopt` opens entries for it in the
 project named, from the snapshot, once it has a final manifest, was stored
 before `--min-age`, and no entry of its upload, under any location or
-project, was closed within it:
+project, was closed within it. Until then a run reports it as
+`no_final_manifest` or `recent`, with or without `--adopt`, so the report
+names an `--adopt` run only for data that run adopts:
 
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
@@ -1310,8 +1312,13 @@ entries count it, once, at their recorded rate. The report gives that data
 as `moved`, naming the entries and the location the move waits for, and the
 entries' reason says why it waits. The first run with `--adopt` that can
 adopt that data books the whole move, dated from the copies, as if it hadn't
-waited. Adopting part of it would err low by the data not yet read, which a
-budget gate would let through. An upload that never completes leaves the
+waited, except across a settled month: a move that ended before the months
+the ledger has settled is closed where they end, so a wait that crosses one
+errs high, by the moved entries' rate from the last copy to that boundary.
+Adopting part of it would err low by the data not yet read, which a
+budget gate would let through. A move waits only for its own data: another
+project's data at the same location, in a class that is that project's, is
+reported as that project's run would book it. An upload that never completes leaves the
 move waiting, its entries counted at their recorded rate, until its data is
 deleted.
 

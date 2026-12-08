@@ -505,7 +505,9 @@ func TestPlanReconcile_UploadsItCantSplit(t *testing.T) {
 
 // TestPlanReconcile_Untracked: data no open entry stands for is reported;
 // --adopt opens it in the project named, only once its upload has a final
-// manifest and was stored before the minimum age (P9).
+// manifest and was stored before the minimum age (P9). A run without
+// --adopt reports it as the run with --adopt does, so it names --adopt only
+// for data that run adopts (#1979 review, round 5).
 func TestPlanReconcile_Untracked(t *testing.T) {
 	uploads := map[string]ListedUpload{
 		"up-done":    storedUpload(dataIn("STANDARD", gib, 2)),
@@ -517,9 +519,14 @@ func TestPlanReconcile_Untracked(t *testing.T) {
 	_, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing})
 	assert.Empty(t, rep.Changes)
 	require.Len(t, rep.Untracked, 3)
+	codes := map[string]ReconcileCode{}
 	for _, u := range rep.Untracked {
-		assert.Equal(t, ReconcileUntracked, u.Code, u.UploadID)
+		codes[u.UploadID] = u.Code
+		if u.Code != ReconcileUntracked {
+			assert.NotContains(t, u.Reason, "--adopt", u.UploadID)
+		}
 	}
+	assert.Equal(t, map[string]ReconcileCode{"up-done": ReconcileUntracked, "up-running": ReconcileNoFinalManifest, "up-fresh": ReconcileRecent}, codes)
 
 	out, rep := planOf(t, ReconcileRequest{MinAge: DefaultReconcileMinAge, Listings: listing, Project: "p", Adopt: true})
 	require.Equal(t, []ReconcileCode{ReconcileAdopted}, codesOf(rep))
@@ -527,7 +534,7 @@ func TestPlanReconcile_Untracked(t *testing.T) {
 	assert.Equal(t, [5]string{"p", "up-done", testLocation, "STANDARD", string(AccrualReconciled)},
 		[5]string{n.Project, n.UploadID, n.Location, string(n.Class), string(n.Origin)})
 	assert.Equal(t, reconcileAt, n.Start)
-	codes := map[string]ReconcileCode{}
+	codes = map[string]ReconcileCode{}
 	for _, u := range rep.Untracked {
 		codes[u.UploadID] = u.Code
 	}

@@ -402,7 +402,7 @@ func TestBudgetReconcile_QuotesWhatItNames(t *testing.T) {
 			found, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{loc}, apply: true})
 			require.NoError(t, err, found)
 			assert.Contains(t, found, "located")
-			assert.Contains(t, found, "untracked")
+			assert.Contains(t, found, "no_final_manifest", "the upload with no final manifest, as --adopt would report it (#1979 review, round 5)")
 			assert.Contains(t, found, "class_opened")
 
 			f.missing = map[string]bool{bucket: true}
