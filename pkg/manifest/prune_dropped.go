@@ -51,6 +51,12 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 		}
 	}
 	p.keptAt = kept
+	return p.droppedFrom(kept, at), nil
+}
+
+// droppedFrom returns, sorted, the paths of the stored entries of p's pruned
+// versions at places kept doesn't hold, once each.
+func (p *PrunePlan) droppedFrom(kept map[string]bool, at restoredAt) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range p.Prune {
@@ -67,7 +73,65 @@ func (p *PrunePlan) DroppedPaths(ctx context.Context, fetch ChainFetcher) ([]str
 	sort.Strings(out)
 	// #1890 review round 3: one spelling dropped at two places, as under two
 	// roots, is one path to name.
-	return slices.Compact(out), nil
+	return slices.Compact(out)
+}
+
+// DroppedPathsByEntries is DroppedPaths for a delete of the pruned versions
+// (#1891 review round 2): fetch reads no pruned version, so a kept version
+// whose chain passes through one doesn't resolve and holds no file a
+// restore can read. It keeps none. DroppedPaths returns such a version's
+// error, and, given the pruned versions, resolved the chain through them, so
+// a delete with --allow-dependents named nothing it dropped. gone, when not
+// nil, reports an entry whose object the delete removes, as a compacted
+// version's entry that names a pruned version's object (#1022): it keeps no
+// file either. The kept places are recorded in p, for UnrecordedDrops.
+//
+// It reads each kept version's own entries once. DroppedPaths merged each
+// kept version's chain, so a delete, which keeps every other version of the
+// dataset, took time and memory in the versions times the files: 14 s and
+// 21 GiB allocated at 400 versions of a 20,000-file root. A kept view holds
+// an entry of a version of its chain, the newest of its place, or none after
+// a tombstone, and that version is kept too and resolves, and its own view
+// holds its own entries. So the kept views hold the places the kept
+// versions' own stored entries hold, each placed where a restore of its
+// version writes it (restoredAt). A chain that reaches a version p doesn't
+// keep, as one of another dataset recorded before #521, is merged as
+// DroppedPaths merges it, since that version's own view isn't kept: a
+// tombstone after it takes its entries out of the kept views. A view places
+// an older version's entry under its own root, so under a chain of two roots
+// (--allow-mixed-roots), an older file outside the newer root is at its
+// whole path in the newer view and under its root in the older one. The own
+// entries place it only there, which can name more files dropped, never
+// fewer.
+func (p *PrunePlan) DroppedPathsByEntries(ctx context.Context, fetch ChainFetcher, gone func(*Manifest, *FileEntry) bool) ([]string, error) {
+	if len(p.Prune) == 0 {
+		return nil, nil
+	}
+	keep := make(map[string]bool, len(p.Keep))
+	for _, k := range p.Keep {
+		keep[k.UploadID] = true
+	}
+	kept, at := map[string]bool{}, restoredAt{}
+	for _, k := range p.Keep {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chain, err := ResolveChain(ctx, k, fetch)
+		if err != nil {
+			continue // it holds no file a restore can read
+		}
+		v := k
+		if slices.ContainsFunc(chain, func(v *Manifest) bool { return !keep[v.UploadID] }) {
+			v = MergeChain(chain)
+		}
+		for i := range v.Files {
+			if f := &v.Files[i]; f.S3Key != "" && (gone == nil || !gone(v, f)) {
+				kept[at.of(v, f.Path)] = true
+			}
+		}
+	}
+	p.keptAt = kept
+	return p.droppedFrom(kept, at), nil
 }
 
 // restoredAt places each path of a version as a restore of the version
