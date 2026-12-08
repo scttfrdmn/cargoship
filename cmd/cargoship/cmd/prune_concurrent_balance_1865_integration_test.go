@@ -5,7 +5,9 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -232,12 +234,18 @@ func TestPrune_SaysWhenItCantListAPrunedVersion(t *testing.T) {
 // the roots only when every delete succeeded: it exited 1 naming that key,
 // and left v1's balance chunks, named by nothing and never mentioned, where
 // no later prune or delete finds them. It sweeps each pruned root whose
-// manifest S3 confirmed deleted, whatever happened to the other keys, and
-// says what it leaves under a root whose manifest it couldn't delete.
+// manifest is gone, whatever happened to the other keys, and says what it
+// leaves under a root whose manifest is still there; a prune run again once
+// it can be deleted deletes them with the version. Round 4, L1: a quiet
+// DeleteObjects lists only the keys it couldn't delete, so a 200 that
+// deleted nothing and listed nothing read as every key deleted, and both
+// roots were swept with both manifests still there. A root is swept only
+// when its listing after the deletes shows no manifest of its version.
 func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		fail func(ids []string, keys func(id string) []string) string // the key S3 refuses to delete
+		name  string
+		fail  func(ids []string, keys func(id string) []string) string // the key S3 refuses to delete
+		empty bool                                                     // S3 answers 200, empty, and deletes nothing
 	}{
 		{name: "a data key of another pruned version is refused", fail: func(ids []string, keys func(string) []string) string {
 			for _, k := range keys(ids[1]) {
@@ -248,6 +256,9 @@ func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
 			return ""
 		}},
 		{name: "the balanced version's manifest is refused", fail: func(ids []string, _ func(string) []string) string {
+			return "/uploads/" + ids[0] + "/" + manifest.ManifestFileNameGZ
+		}},
+		{name: "S3 answers 200 with nothing deleted and nothing refused", empty: true, fail: func(ids []string, _ func(string) []string) string {
 			return "/uploads/" + ids[0] + "/" + manifest.ManifestFileNameGZ
 		}},
 	} {
@@ -264,6 +275,13 @@ func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
 			pd := &partialDeleteEndpoint{}
 			balance := &raceStep{match: isObjectsDelete, serve: func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
 				balanceOut, balanceErr = e.balanceNow(prefix, balanced)
+				if tc.empty {
+					_, _ = io.Copy(io.Discard, r.Body)
+					w.Header().Set("Content-Type", "application/xml")
+					_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?>` +
+						`<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></DeleteResult>`))
+					return
+				}
 				pd.deleteObjects(w, r, e, map[string]string{refused: "AccessDenied"})
 			}}
 			raceProxy(t, balance)
@@ -273,9 +291,13 @@ func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
 			require.True(t, balance.fired.Load(), "the balance ran: %s", out)
 			require.NoError(t, balanceErr, balanceOut)
 			require.Contains(t, balanceOut, "Files moved:")
-			require.Error(t, err, out)
-			assert.Contains(t, err.Error(), refused, "the refused key is named")
-			assert.Contains(t, pd.refused[0], refused)
+			if tc.empty {
+				require.NotEmpty(t, e.keysUnder(t, prefix, ids[1]), "nothing was deleted: %s", out)
+			} else {
+				require.Error(t, err, out)
+				assert.Contains(t, err.Error(), refused, "the refused key is named")
+				assert.Contains(t, pd.refused[0], refused)
+			}
 
 			var left []string
 			for _, k := range e.keysUnder(t, prefix, balanced) {
@@ -288,12 +310,30 @@ func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
 				// stay with it, and are named.
 				require.NotEmpty(t, left, out)
 				assert.NotContains(t, out, "stored while this prune ran.")
-				assert.Contains(t, out, "Warning: the manifest of pruned version "+balanced+" couldn't be deleted, so the "+
-					fmt.Sprint(len(left))+" chunk(s) a balance of it stored while this prune ran are left with it")
+				assert.Contains(t, out, "Warning: the manifest of pruned version "+balanced+" is still stored once this "+
+					"prune's deletes are done, so the "+fmt.Sprint(len(left))+" chunk(s) a balance of it stored while "+
+					"this prune ran are left with it")
 				for _, k := range left {
 					assert.Contains(t, out, "s3://"+e.bucket+"/"+k)
 				}
 				assert.Contains(t, out, "run prune again once it can be deleted")
+				m := e.manifestOf(t, prefix, balanced)
+				for _, k := range left {
+					assert.True(t, slices.ContainsFunc(m.Chunks, func(c manifest.ChunkEntry) bool {
+						return manifest.ResolveObjectKey(m.Prefix, m.Bucket, c.S3Key) == k
+					}), "v1's manifest names %s", k)
+				}
+
+				// The advice holds: a prune run again, that S3 lets delete
+				// v1's manifest, deletes v1 and the balance's chunks.
+				out, err = e.pruneKeeping(t, prefix, dataset, 1)
+				require.NoError(t, err, out)
+				assert.NotContains(t, out, "is still stored")
+				for _, k := range e.keysUnder(t, prefix, balanced) {
+					assert.NotContains(t, k, "/chunk-rebalance-", "the balance's chunks are deleted: %s", out)
+					assert.NotContains(t, k, "/manifest.json", "v1's manifest is deleted: %s", out)
+				}
+				e.requireOnlyNamedBy(t, prefix, balanced, kept, out)
 			} else {
 				assert.Empty(t, left, "the balance's chunks under v1's root are deleted: %s", out)
 				assert.Contains(t, out, "that a balance of a pruned version stored while this prune ran.")

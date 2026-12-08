@@ -63,11 +63,11 @@ Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
 there when it plans, which a dry run and the prompt count, and, listed again
 once its deletes are done, those a balance stored while it ran, under each
-version whose manifest it deleted, whatever happened to its other deletes.
-Under a version whose manifest it couldn't delete, it names them in a warning
-and leaves them: that manifest may name them, and a prune run again deletes
-them with the version. Each listing is one LIST request per 1,000 objects of
-each version it removes.
+version whose manifest that listing no longer shows, whatever happened to its
+other deletes. Under a version whose manifest is still there, it names them
+in a warning and leaves them: that manifest may name them, and a prune run
+again deletes them with the version. Each listing is one LIST request per
+1,000 objects of each version it removes.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the

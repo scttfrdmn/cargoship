@@ -114,11 +114,11 @@ Prune also deletes the chunks a balance of a version it removes wrote under
 that version's root (shard-N/chunk-rebalance-M) that no manifest names: those
 there when it plans, which a dry run and the prompt count, and, listed again
 once its deletes are done, those a balance stored while it ran, under each
-version whose manifest it deleted, whatever happened to its other deletes.
-Under a version whose manifest it couldn't delete, it names them in a warning
-and leaves them: that manifest may name them, and a prune run again deletes
-them with the version. Each listing is one LIST request per 1,000 objects of
-each version it removes.
+version whose manifest that listing no longer shows, whatever happened to its
+other deletes. Under a version whose manifest is still there, it names them
+in a warning and leaves them: that manifest may name them, and a prune run
+again deletes them with the version. Each listing is one LIST request per
+1,000 objects of each version it removes.
 
 An interrupted upload (one with a partial manifest only) that builds on a
 version prune would remove, or names an object it would delete, stops the
@@ -444,15 +444,14 @@ records neither, so it only warns.`,
 			// its manifest before the deletes, is in it. A balance whose
 			// manifest lands after them finds the manifest gone, and deletes
 			// its own new chunks. #1981 review round 3, N1: each root whose
-			// manifest S3 confirmed deleted is swept, whatever happened to
-			// the other keys. The sweep ran only when every delete
-			// succeeded, so one key S3 refused, as Object Lock does, left a
-			// balance's chunks named by nothing, and no later prune or
-			// delete finds them.
-			gone, stays := prunedManifestsDeleted(prefix, plan.Prune, deletionKeys, confirmed)
-			confirmed = append(confirmed, deleteBalanceChunksStoredMeanwhile(ctx, out, cmd.ErrOrStderr(), s3Client,
-				bucket, prefix, gone, after, deletionKeys)...)
-			balanceChunksLeftWith(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, stays, after, plan.Prune, deletionKeys)
+			// manifest is gone is swept, whatever happened to the other keys.
+			// The sweep ran only when every delete succeeded, so one key S3
+			// refused, as Object Lock does, left a balance's chunks named by
+			// nothing, and no later prune or delete finds them. Round 4, L1:
+			// whether the manifest is gone is what that listing shows, not
+			// what S3 answered.
+			confirmed = append(confirmed, sweepPrunedRoots(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix,
+				plan.Prune, after, deletionKeys)...)
 			// What S3 confirmed deleted is recorded however the prune ends:
 			// a failed delete, or a version a backup keeps, undoes none of it.
 			rec.record(ctx, out, cmd.ErrOrStderr(), confirmed)
@@ -540,37 +539,94 @@ func unnamedBalanceChunks(ctx context.Context, errOut io.Writer, client s3.ListO
 		roots := uploadRoots(prefix, m.UploadID)
 		listed, err := listObjectsUnder(ctx, client, bucket, roots)
 		if err != nil {
-			_, _ = fmt.Fprintf(errOut, "Warning: couldn't list the objects of pruned version %s, so the chunks a balance "+
-				"of it wrote that no manifest names, if any, are left in place: %v\n", m.UploadID, err)
+			warnUnlistedPrunedRoot(errOut, m.UploadID, err)
 			continue
 		}
-		for k := range listed {
-			if planned[k] {
-				continue
-			}
-			for _, root := range roots {
-				if rel, under := strings.CutPrefix(k, root); under {
-					if _, _, ok := parseBalanceChunkName(rel); ok {
-						more = append(more, k)
-					}
-					break
-				}
-			}
-		}
+		more = append(more, balanceChunksListed(listed, roots, planned)...)
 	}
 	more = keysNotNamedBy(more, manifests, except, prefix)
 	sort.Strings(more)
 	return more
 }
 
-// deleteBalanceChunksStoredMeanwhile deletes, once a prune's deletes, keys,
-// are done, the chunks a balance of a pruned version stored while the prune
-// ran (unnamedBalanceChunks), which no manifest of manifests, the versions it
-// keeps, names (#1865). It says how many on out, warns on errOut of each it
-// couldn't delete, and returns those S3 confirmed deleted.
-func deleteBalanceChunksStoredMeanwhile(ctx context.Context, out, errOut io.Writer, client *s3.Client, bucket, prefix string,
-	pruned, manifests []*manifest.Manifest, keys []string) []string {
-	more := unnamedBalanceChunks(ctx, errOut, client, bucket, prefix, pruned, manifests, pruned, keys)
+// warnUnlistedPrunedRoot warns on errOut that the roots of pruned version id
+// couldn't be listed, so the chunks a balance of it wrote that no manifest
+// names, if any, are left in place.
+func warnUnlistedPrunedRoot(errOut io.Writer, id string, err error) {
+	_, _ = fmt.Fprintf(errOut, "Warning: couldn't list the objects of pruned version %s, so the chunks a balance "+
+		"of it wrote that no manifest names, if any, are left in place: %v\n", id, err)
+}
+
+// balanceChunksListed returns the objects of listed, a listing of roots, an
+// upload's, that a balance wrote (parseBalanceChunkName) and that planned
+// doesn't hold.
+func balanceChunksListed(listed map[string]listedObject, roots []string, planned map[string]bool) []string {
+	var more []string
+	for k := range listed {
+		if planned[k] {
+			continue
+		}
+		for _, root := range roots {
+			if rel, under := strings.CutPrefix(k, root); under {
+				if _, _, ok := parseBalanceChunkName(rel); ok {
+					more = append(more, k)
+				}
+				break
+			}
+		}
+	}
+	return more
+}
+
+// sweepPrunedRoots deletes, once a prune's deletes, keys, are done, the
+// chunks a balance of a pruned version stored while the prune ran (#1865):
+// under the roots of each of pruned, the versions it removes, those a
+// balance wrote (parseBalanceChunkName) that keys leave out and that no
+// manifest of kept but pruned's names. Each root is listed once, and swept
+// only when that listing shows none of its version's manifest keys
+// (ManifestObjectKeys): a manifest still there may be the balance's, which
+// names them, so they are left with it, with a warning on errOut, and a
+// prune run again once it can be deleted deletes them with the version
+// (#1981 review round 3, N1). S3's answer to the deletes doesn't show a
+// manifest gone: a quiet DeleteObjects lists only the keys it couldn't
+// delete, so a key in neither list reads as deleted (round 4, L1). It says
+// on out how many it deleted, warns on errOut of each it couldn't, and
+// returns those S3 confirmed deleted.
+func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Client, bucket, prefix string,
+	pruned, kept []*manifest.Manifest, keys []string) []string {
+	planned := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		planned[k] = true
+	}
+	var more []string
+	for _, m := range pruned {
+		roots := uploadRoots(prefix, m.UploadID)
+		listed, err := listObjectsUnder(ctx, client, bucket, roots)
+		if err != nil {
+			warnUnlistedPrunedRoot(errOut, m.UploadID, err)
+			continue
+		}
+		left := keysNotNamedBy(balanceChunksListed(listed, roots, planned), kept, pruned, prefix)
+		if len(left) == 0 {
+			continue
+		}
+		sort.Strings(left)
+		if slices.ContainsFunc(manifest.ManifestObjectKeys(prefix, m.UploadID), func(k string) bool {
+			_, ok := listed[k]
+			return ok
+		}) {
+			urls := make([]string, len(left))
+			for i, k := range left {
+				urls[i] = "s3://" + bucket + "/" + k
+			}
+			_, _ = fmt.Fprintf(errOut, "Warning: the manifest of pruned version %s is still stored once this prune's "+
+				"deletes are done, so the %d chunk(s) a balance of it stored while this prune ran are left with it, "+
+				"which it may name; run prune again once it can be deleted:\n  %s\n", m.UploadID, len(left),
+				strings.Join(urls, "\n  "))
+			continue
+		}
+		more = append(more, left...)
+	}
 	if len(more) == 0 {
 		return nil
 	}
@@ -592,53 +648,6 @@ func deleteBalanceChunksStoredMeanwhile(ctx context.Context, out, errOut io.Writ
 			len(left), err, strings.Join(left, "\n  "))
 	}
 	return confirmed
-}
-
-// prunedManifestsDeleted splits pruned, the versions a prune removes, into
-// those whose manifest is gone once it deleted keys, of which S3 confirmed
-// confirmed, and those whose manifest it couldn't delete, or can't tell it
-// did: a manifest key it asked to delete that isn't confirmed (#1981 review
-// round 3, N1).
-func prunedManifestsDeleted(prefix string, pruned []*manifest.Manifest, keys, confirmed []string) (gone, stays []*manifest.Manifest) {
-	asked := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		asked[k] = true
-	}
-	for _, k := range confirmed {
-		delete(asked, k)
-	}
-	for _, m := range pruned {
-		if slices.ContainsFunc(manifest.ManifestObjectKeys(prefix, m.UploadID), func(k string) bool { return asked[k] }) {
-			stays = append(stays, m)
-			continue
-		}
-		gone = append(gone, m)
-	}
-	return gone, stays
-}
-
-// balanceChunksLeftWith warns on errOut of the chunks a balance of each of
-// stays, pruned versions whose manifest a prune couldn't delete, stored
-// while it ran (unnamedBalanceChunks, with the manifests of pruned, the
-// versions it removes, naming none of them), which it doesn't delete: the
-// manifest still there may be the balance's, which names them (#1981 review
-// round 3, N1). A prune run again once the manifest can be deleted deletes
-// them with the version.
-func balanceChunksLeftWith(ctx context.Context, errOut io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
-	stays, manifests, pruned []*manifest.Manifest, keys []string) {
-	for _, m := range stays {
-		left := unnamedBalanceChunks(ctx, errOut, client, bucket, prefix, []*manifest.Manifest{m}, manifests, pruned, keys)
-		if len(left) == 0 {
-			continue
-		}
-		urls := make([]string, len(left))
-		for i, k := range left {
-			urls[i] = "s3://" + bucket + "/" + k
-		}
-		_, _ = fmt.Fprintf(errOut, "Warning: the manifest of pruned version %s couldn't be deleted, so the %d chunk(s) a "+
-			"balance of it stored while this prune ran are left with it, which it may name; run prune again once it "+
-			"can be deleted:\n  %s\n", m.UploadID, len(left), strings.Join(urls, "\n  "))
-	}
 }
 
 func prunedManifestKeys(prefix string, plan *manifest.PrunePlan) []string {
