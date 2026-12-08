@@ -19,7 +19,7 @@ import (
 // name a run that books it (F6). A moved entry whose data a run adopts in
 // its place is closed then, not left beside it (F3).
 
-// openOf is the project and class of each of out's open entries.
+// openClasses is the project and class of each of out's open entries.
 func openClasses(out AccrualLedger) []string {
 	var open []string
 	for i := range out.Entries {
@@ -343,4 +343,37 @@ func TestPlanReconcile_AReplicaInAnOpenEntrysClassOfAnotherProject(t *testing.T)
 	_, _, err = planReconcile(l, ReconcileRequest{Project: "p", Adopt: true, At: reconcileAt, Listings: listings,
 		MovedAt: map[string]time.Time{"up-a": daysBefore(5)}}, testOpen, nil)
 	require.ErrorIs(t, err, ErrMovedAt)
+}
+
+// TestPlanReconcile_AMoveRefusedForAnUnlistedLocationDoesntWait (G8
+// decision): "a" was moved to movedTo and to s3://n/x, both listed and
+// adoptable, but p's "b", of the same upload, is open under s3://o/x, which
+// the run doesn't list, and may stand for that data. A run that lists
+// s3://o/x checks there, so the move isn't one that waits for data it can't
+// read yet (moveWait): without --adopt, "a" is reported as a move that
+// can't be booked, and the data at neither location as waiting for the
+// other's.
+func TestPlanReconcile_AMoveRefusedForAnUnlistedLocationDoesntWait(t *testing.T) {
+	const n, o = "s3://n/x", "s3://o/x"
+	a := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
+	b := locatedEntry("b", "p", config.StorageClassStandard, gib, gib, 1)
+	b.UploadID, b.Location = "up-a", o
+	copied := daysBefore(30)
+	listings := append(movedFrom(movedUploadAt(dataIn("GLACIER_IR", gib, 1), copied, copied)),
+		listingAt(n, map[string]ListedUpload{"up-a": movedUploadAt(dataIn("GLACIER_IR", gib, 1), copied, copied)}))
+	for _, adopt := range []bool{true, false} {
+		out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: adopt, Listings: listings}, a, b)
+		assert.Empty(t, rep.Changes, "adopt %v", adopt)
+		assert.Empty(t, entryByID(t, out, "a").Closes, "adopt %v", adopt)
+		require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep), "adopt %v", adopt)
+		assert.Contains(t, rep.Skipped[0].Reason, `its upload has an open entry under "`+o+`", which this run doesn't list`, "adopt %v", adopt)
+		if !adopt {
+			assert.Contains(t, rep.Skipped[0].Reason, "its move can't be booked: ", "it doesn't wait")
+		}
+		require.Len(t, rep.Untracked, 2, "adopt %v", adopt)
+		for _, u := range rep.Untracked {
+			assert.NotEqual(t, ReconcileMoved, u.Code, "adopt %v: %s", adopt, u.Location)
+			assert.NotContains(t, u.Reason, "waits for", "adopt %v: %s", adopt, u.Location)
+		}
+	}
 }

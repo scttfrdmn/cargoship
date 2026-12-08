@@ -263,7 +263,10 @@ const (
 	// untracked, and adoptable (round 3). A run with Adopt moves it instead
 	// (ReconcileMovedClosed, ReconcileMovedOpened), unless the data there
 	// can't be adopted yet, or an entry of the upload with no location can't
-	// be closed with it, which the reason then names (#1979).
+	// be closed with it, which the reason then names (#1979). It is also the
+	// data of such a move that waits for its upload's data elsewhere, which
+	// can't be adopted yet (moveWait): it isn't adopted while the move waits
+	// (#1979 review, round 4).
 	ReconcileMoved ReconcileCode = "moved"
 	// ReconcileUnlisted is an entry none of whose upload is stored where it
 	// is recorded, or in a bucket confirmed gone, that isn't closed while a
@@ -729,6 +732,10 @@ type reconcilePlan struct {
 	// movedTo is, by location and upload, the moved uploads' data the run
 	// adopts in place of their entries (moved_opened).
 	movedTo map[[2]string]*movedData
+	// waiting is, by location and upload, and by project, the data of a
+	// move of that project's entries that waits for its upload's data
+	// elsewhere (moveWait), which isn't adopted then.
+	waiting map[[2]string]map[string]moveWait
 	// groups is every group, by canonical location and upload, and
 	// candidates each one's movedCandidates, found before any is reconciled.
 	groups     map[[2]string]*reconcileGroup
@@ -795,6 +802,7 @@ func planReconcile(l AccrualLedger, req ReconcileRequest, open func(*AccrualEntr
 		closedRecent: map[string]bool{},
 		moves:        map[string][]*reconcileMove{},
 		movedTo:      map[[2]string]*movedData{},
+		waiting:      map[[2]string]map[string]moveWait{},
 		claims:       map[[2]string][]standing{},
 		claimed:      map[[2]string]map[string]ListedClass{},
 		candidates:   map[[2]string][]string{},
@@ -1748,12 +1756,25 @@ type movedData struct {
 
 // movePlan is how a run with --adopt books a moved upload (unmovable): the
 // classes it adopts at each location now holding it, and, where the listing
-// can't date the move, why (replica).
+// can't date the move, why (replica). A move refused for now says what it
+// waits for (waits).
 type movePlan struct {
 	classes     map[string][]string
 	replica     string
 	latestStart time.Time // the latest Start of the entries the move closes
+	waits       *moveWait
 }
+
+// moveWait is a move of project's entries that waits for its upload's data
+// under key, which can't be adopted yet (why): it has no final manifest, or
+// it, or an entry of its upload, was stored or recorded within --min-age.
+// The data at the other locations the move adopts isn't adopted while it
+// waits, so the moved entries count it once, and the run that can adopt
+// the data under key books the whole move, dated from the copies (#1979
+// review, round 4, the G8 decision). Adopting part of it would count it
+// twice beside them, or, closing them, err low by the data not yet read,
+// which a budget gate would let through.
+type moveWait struct{ project, key, why string }
 
 // planMoves closes, in a run with --adopt, each moved upload's open entries
 // of the run's project where the move ended (closeMoved), booking the rest
@@ -1776,7 +1797,9 @@ type movePlan struct {
 // It closes nothing of an upload, leaving its entries moved and naming why,
 // unless the data at every location now holding it can be adopted
 // (unadoptable), and its loose entries can be closed with it (unmovable):
-// closing one while its data went unadopted would leave it uncounted. Nor
+// closing one while its data went unadopted would leave it uncounted. While
+// it waits for data that can't be adopted yet (moveWait), the data at the
+// other locations isn't adopted either (markWaiting). Nor
 // of one moved by S3 Replication, which its listing can't date (replicaOf),
 // unless --moved-at dates it (ReconcileRequest.MovedAt): its entries stay
 // open, as replica, and the data there isn't adopted, on every run (round
@@ -1794,6 +1817,7 @@ func (p *reconcilePlan) planMoves() error {
 		case why != "" && dated:
 			return fmt.Errorf("%w %s: this run doesn't book its move: %s", ErrMovedAt, movedAtArg(upload, at), why)
 		case why != "":
+			p.markWaiting(upload, moves, plan.waits)
 			for _, mv := range moves {
 				for _, i := range mv.entries {
 					p.skip(&p.out.Entries[i], mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, "+
@@ -1890,9 +1914,13 @@ func replicaReason(why, project, upload string, adopt bool) string {
 // F6); where the listing can't date the move, as made by S3 Replication
 // (replicaFor), whose data where the upload is now isn't adopted on any run
 // until one dates it (round 3); and otherwise as moved, naming that run
-// (movedReason).
+// (movedReason). A move that waits (moveWait) is reported as one, and the
+// data it waits to adopt isn't reported adoptable (markWaiting).
 func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
-	type verdict struct{ refused, replica string }
+	type verdict struct {
+		refused, replica string
+		waits            bool
+	}
 	by := map[string]*verdict{} // by project
 	for _, mv := range moves {
 		for _, i := range mv.entries {
@@ -1900,14 +1928,18 @@ func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
 			v := by[e.Project]
 			if v == nil {
 				v = &verdict{}
-				if _, why := p.unmovable(upload, moves, e.Project); why != "" {
-					v.refused = why
+				if plan, why := p.unmovable(upload, moves, e.Project); why != "" {
+					v.refused, v.waits = why, plan.waits != nil
+					p.markWaiting(upload, moves, plan.waits)
 				} else {
 					v.replica = p.replicaFor(upload, moves, e.Project)
 				}
 				by[e.Project] = v
 			}
 			switch {
+			case v.waits:
+				p.skip(e, mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, counted at its recorded rate, "+
+					"and its move isn't booked yet: "+v.refused)
 			case v.refused != "":
 				p.skip(e, mv.at, ReconcileMoved, mv.where+": it may have been moved there, so it stays open, counted at its recorded rate, "+
 					"and its move can't be booked: "+v.refused)
@@ -1918,6 +1950,41 @@ func (p *reconcilePlan) reportMoves(upload string, moves []*reconcileMove) {
 			}
 		}
 	}
+}
+
+// markWaiting marks the data of upload's move of w.project's entries
+// (moves) at each location it would adopt but w.key as waiting for the data
+// under w.key (moveWait), which untrackedData then doesn't adopt. A nil w,
+// a move refused for good, marks nothing.
+func (p *reconcilePlan) markWaiting(upload string, moves []*reconcileMove, w *moveWait) {
+	if w == nil {
+		return
+	}
+	own := p.movesOf(moves, w.project)
+	if len(own) == 0 {
+		return
+	}
+	for _, k := range own[0].to {
+		if k == w.key {
+			continue
+		}
+		at := [2]string{k, upload}
+		if p.waiting[at] == nil {
+			p.waiting[at] = map[string]moveWait{}
+		}
+		p.waiting[at][w.project] = *w
+	}
+}
+
+// waitFor is the wait (moveWait) of a move of one of owners' entries for
+// which upload's data under key isn't adopted, if any.
+func (p *reconcilePlan) waitFor(key, upload string, owners []string) (moveWait, bool) {
+	for _, o := range owners {
+		if w, ok := p.waiting[[2]string{key, upload}][o]; ok {
+			return w, true
+		}
+	}
+	return moveWait{}, false
 }
 
 // movesOf is moves with project's entries alone, without those left with
@@ -2082,7 +2149,11 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 		}
 		u := p.req.Listings[p.byKey[k]].Uploads[upload]
 		if code, why := p.unadoptableFor(project, upload, u, all, p.owners(upload, all)); code != "" {
-			return movePlan{}, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
+			var plan movePlan
+			if code == ReconcileNoFinalManifest || code == ReconcileRecent {
+				plan.waits = &moveWait{project: project, key: k, why: why}
+			}
+			return plan, fmt.Sprintf("the data under %q isn't adopted: %s", k, why)
 		}
 		free := p.free(k, upload)
 		for _, x := range s {
@@ -2791,13 +2862,20 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 		adopted = fmt.Sprintf("data no open entry stood for in full, adopted into project %q: %s, so part of it may be counted twice, which errs high",
 			p.req.Project, p.describe(s))
 	}
+	w, waits := p.waitFor(key, upload, owners)
 	switch {
 	case p.closedRecent[upload]:
 		x.Code, x.Reason = p.unadoptable(upload, u, s, owners)
+	case !p.req.Adopt && waits:
+		x.Code, x.Reason = ReconcileMoved, p.waitReason(w, s)
 	case !p.req.Adopt:
 		x.Code, x.Reason = ReconcileUntracked, untracked
 	default:
 		if x.Code, x.Reason = p.unadoptable(upload, u, s, owners); x.Code != "" {
+			break
+		}
+		if waits {
+			x.Code, x.Reason = ReconcileMoved, p.waitReason(w, s)
 			break
 		}
 		covered := p.adoptedCover(u.Data, s)
@@ -2821,6 +2899,14 @@ func (p *reconcilePlan) untrackedData(li int, upload string, u ListedUpload, s [
 	}
 	p.rep.Untracked = append(p.rep.Untracked, x)
 	return nil
+}
+
+// waitReason is why data a move waits to adopt (w), which the entries s may
+// stand for, isn't adopted.
+func (p *reconcilePlan) waitReason(w moveWait, s []standing) string {
+	return fmt.Sprintf("it isn't adopted while the move here of %s waits for its upload's data under %q, which isn't adopted yet: %s. "+
+		"Until then it is counted as they count it, and the first run with --adopt that can adopt that data books the move, dated from the copies",
+		p.named(s), w.key, w.why)
 }
 
 // adoptedCover is the run's project's moved entries among s whose data, in

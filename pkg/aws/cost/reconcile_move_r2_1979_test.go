@@ -440,11 +440,15 @@ func TestPlanReconcile_AMovedClassChangeAmongProjects(t *testing.T) {
 // TestPlanReconcile_AMoveToTwoLocations (#1979 review, round 2, decision 3
 // and G8): "a" was moved to movedTo and to s3://n/x, both listed. S3 bills
 // both copies, so the move closes "a" once and adopts the data at each. But
-// with no final manifest at s3://n/x, the second in order, the data there
-// can't be adopted yet: the move books nothing, and nothing is opened there.
-// Checking the first location alone (mutant G8) opened it. The data at
-// movedTo, which "a" counts no more than, is adopted in its place, from the
-// snapshot, so "a" is closed then, gone, not left beside it (round 4, F3).
+// while the data at s3://n/x, the second in order, can't be adopted yet (no
+// final manifest, or stored within --min-age), the move books nothing, and
+// nothing is opened there. Checking the first location alone (mutant G8)
+// opened it. Nor is the data at movedTo adopted while the move waits, with
+// or without --adopt: "a" counts it, once, and the run that can adopt the
+// data at s3://n/x books the move, dated from the copies. Adopting it as
+// untracked counted it twice, beside "a" (round 3), or, closing "a" in its
+// place (round 4's first cut), booked part of the move from the snapshot
+// (round 4, G8 decision).
 func TestPlanReconcile_AMoveToTwoLocations(t *testing.T) {
 	const n = "s3://n/x"
 	copied := daysBefore(30)
@@ -454,6 +458,13 @@ func TestPlanReconcile_AMoveToTwoLocations(t *testing.T) {
 		second := movedUploadAt(dataIn("GLACIER_IR", gib, 1), later, later)
 		second.Manifest = manifest
 		return append(movedFrom(there), listingAt(n, map[string]ListedUpload{"up-a": second}))
+	}
+	recent := func() []ReconcileListing {
+		l := listings(true)
+		u := l[2].Uploads["up-a"]
+		u.Newest = reconcileAt.Add(-time.Minute)
+		l[2].Uploads["up-a"] = u
+		return l
 	}
 	a := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
 	t.Run("both adoptable", func(t *testing.T) {
@@ -466,20 +477,57 @@ func TestPlanReconcile_AMoveToTwoLocations(t *testing.T) {
 		assert.Equal(t, n, rep.Changes[2].Location)
 		assert.Equal(t, later, rep.Changes[2].At, "each opened from its own copy")
 	})
-	t.Run("the second with no final manifest", func(t *testing.T) {
-		out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings(false)}, a)
-		for _, c := range rep.Changes {
-			assert.NotEqual(t, ReconcileMovedClosed, c.Code)
-			assert.NotEqual(t, ReconcileMovedOpened, c.Code)
-			assert.NotEqual(t, n, c.Location, "nothing is opened at %s", n)
-		}
-		require.ElementsMatch(t, []ReconcileCode{ReconcileAdopted, ReconcileGone}, codesOf(rep))
-		closedA := entryByID(t, out, "a")
-		end, ok := closedA.ClosedAt()
-		require.True(t, ok)
-		assert.Equal(t, reconcileAt, end, "closed at the snapshot, from when the data adopted at movedTo is counted")
-		assert.Empty(t, skipCodes(rep))
-	})
+	for name, tc := range map[string]struct {
+		listings []ReconcileListing
+		why      string
+	}{
+		"the second with no final manifest":  {listings(false), "it has no final manifest: an upload still running, or interrupted, records itself when it completes"},
+		"the second stored within --min-age": {recent(), "it was stored within 15m0s of the snapshot, and its upload may be recording it now; reconcile it again later"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			waiting := `waits for its upload's data under "` + n + `", which isn't adopted yet: ` + tc.why
+			for _, adopt := range []bool{true, false} {
+				out, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: adopt, Listings: tc.listings, MinAge: DefaultReconcileMinAge}, a)
+				assert.Empty(t, rep.Changes, "adopt %v: nothing is booked while the move waits", adopt)
+				assert.Empty(t, entryByID(t, out, "a").Closes, "adopt %v: a counts the data at %s, once", adopt, movedTo)
+				require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(rep), "adopt %v", adopt)
+				assert.Contains(t, rep.Skipped[0].Reason, `the data under "`+n+`" isn't adopted: `+tc.why, "adopt %v", adopt)
+				assert.NotContains(t, rep.Skipped[0].Reason, "--adopt", "adopt %v", adopt)
+				if !adopt {
+					assert.Contains(t, rep.Skipped[0].Reason, "its move isn't booked yet: ", "it waits; it isn't refused for good")
+				}
+				var there, waitedOn *ReconcileUntrackedData
+				for i := range rep.Untracked {
+					switch rep.Untracked[i].Location {
+					case movedTo:
+						there = &rep.Untracked[i]
+					case n:
+						waitedOn = &rep.Untracked[i]
+					}
+				}
+				require.NotNil(t, there, "adopt %v: the data at %s is reported", adopt, movedTo)
+				assert.Equal(t, ReconcileMoved, there.Code, "adopt %v", adopt)
+				assert.Contains(t, there.Reason, waiting, "adopt %v: it names what the move waits for", adopt)
+				assert.Contains(t, there.Reason, `entry "a"`, "adopt %v", adopt)
+				require.NotNil(t, waitedOn, "adopt %v: the data at %s is reported", adopt, n)
+				assert.NotEqual(t, ReconcileMoved, waitedOn.Code, "adopt %v: the data waited for doesn't wait for itself", adopt)
+				assert.NotContains(t, waitedOn.Reason, "waits for", "adopt %v", adopt)
+				if !adopt {
+					continue
+				}
+				// Once the data there can be adopted, the next run books the
+				// whole move, dated from the copies, as if it hadn't waited.
+				out, rep = planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings(true), At: reconcileAt.Add(24 * time.Hour)}, out.Entries...)
+				require.Equal(t, []ReconcileCode{ReconcileMovedClosed, ReconcileMovedOpened, ReconcileMovedOpened}, codesOf(rep))
+				closedA := entryByID(t, out, "a")
+				end, ok := closedA.ClosedAt()
+				require.True(t, ok)
+				assert.Equal(t, later, end, "closed when the last copy was made")
+				assert.Equal(t, copied, rep.Changes[1].At)
+				assert.Equal(t, later, rep.Changes[2].At)
+			}
+		})
+	}
 }
 
 // TestPlanReconcile_AMoveToDifferentLocationsWaits: p's entries of "up-a"

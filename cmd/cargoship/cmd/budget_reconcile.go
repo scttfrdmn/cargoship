@@ -183,10 +183,16 @@ It leaves an entry as it is, and says why, when it can't tell:
                  the upload with no location can't be closed with them: then
                  they stay, and the reason says why. A run without --adopt
                  gives that reason too, naming no run, where a run with
-                 --adopt would refuse the move. Where such a move stays, but
-                 data where the upload is now is adopted, its entries that
-                 data counts all of, in their class, are closed as gone then,
-                 at the snapshot, so they aren't counted beside it.
+                 --adopt would refuse the move. While the data at one
+                 location the move adopts can't be adopted yet (no final
+                 manifest, or within --min-age), the move waits: the data
+                 at the others is reported moved, naming the location it
+                 waits for, and isn't adopted, so the entries count it once;
+                 the first run that can adopt it books the whole move. Where
+                 a move is refused for good, but data where the upload is
+                 now is adopted, its entries that data counts all of, in
+                 their class, are closed as gone then, at the snapshot, so
+                 they aren't counted beside it.
   replica        it was moved, but its data where it is now was last
                  modified no later than the ledger knows its entries' data
                  was written (when they were recorded, or a later correction

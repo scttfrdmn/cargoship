@@ -1032,7 +1032,10 @@ with its code and the reason:
 
   With `--adopt`, its entries stay `moved` only when the move can't be
   booked, and the reason says why. Where a run with `--adopt` would refuse
-  the move, a run without it gives that reason, and names no run.
+  the move, a run without it gives that reason, and names no run. While the
+  move waits for data it can't read yet, such as data with no final
+  manifest, the data it would adopt elsewhere is reported `moved` too, and
+  isn't adopted ([waiting](#an-upload-moved-outside-cargoship)).
 - `replica`: it was `moved`, but its data where the upload is now was last
   modified no later than the ledger knows its entries' data was written, so
   the move may have been made with S3 Replication, and its listing can't
@@ -1298,11 +1301,25 @@ A run without `--adopt` reports such a move as `moved` too, with the reason
 a run of the entries' project with `--adopt` would refuse it, and names no
 run, since none books it.
 
-The data where the upload is now may still be adopted when the move isn't
-booked: when it is the project's, by its class, and adoptable, as untracked
-data is. That happens when an entry of the upload with no location stops the
-move, or another location the upload may have been moved to holds data that
-isn't the project's. The moved entries that data counts all of, in their
+**A move waits** while the data at a location it adopts can't be read yet:
+that data has no final manifest, or it was stored within `--min-age`, or an
+entry of its upload was recorded or closed within it. Nothing of the move is
+booked then, and the data at the other locations the upload may have been
+moved to isn't adopted either, with or without `--adopt`. So the moved
+entries count it, once, at their recorded rate. The report gives that data
+as `moved`, naming the entries and the location the move waits for, and the
+entries' reason says why it waits. The first run with `--adopt` that can
+adopt that data books the whole move, dated from the copies, as if it hadn't
+waited. Adopting part of it would err low by the data not yet read, which a
+budget gate would let through. An upload that never completes leaves the
+move waiting, its entries counted at their recorded rate, until its data is
+deleted.
+
+The data where the upload is now may still be adopted when the move is
+refused for good, not waiting: when it is the project's, by its class, and
+adoptable, as untracked data is. That happens when an entry of the upload
+with no location stops the move, or another location the upload may have
+been moved to holds data that isn't the project's. The moved entries that data counts all of, in their
 class, in bytes and objects, are then closed as `gone`, at the snapshot, in
 the same run, since it is adopted in their place from then. So the ledger
 counts their old rate in place of the new one until the snapshot.
