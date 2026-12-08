@@ -188,20 +188,37 @@ func listingsError(where string, err error) error {
 		"bounds a move made by S3 Replication until a run with --apply records another)", ErrBudgetStoreCorrupt, where, err)
 }
 
+// unreadListings is err, why the listing record can't be read, with what
+// to do for its cause (#2066 review, round 2): upgrade, for a record a newer
+// cargoship wrote, which moving aside would lose; grant the access S3
+// denied; and retry a read that failed. A corrupt record's error says to
+// move it aside already (listingsError).
+func unreadListings(err error) error {
+	switch {
+	case errors.Is(err, ErrBudgetStoreCorrupt):
+		return err
+	case errors.Is(err, errAccrualNewerFormat):
+		return fmt.Errorf("%w; upgrade cargoship to a release that reads it: moving it aside would lose the newer release's record", err)
+	case errors.Is(err, errAccrualAccessDenied):
+		return fmt.Errorf("%w; grant that access, or run as an identity that has it", err)
+	}
+	return fmt.Errorf("%w; retry once the store can be read", err)
+}
+
 // mergeListings is have with seen recorded, against have as the write read
 // it (#2066 review, round 1): each location's later listing, have's where
-// the two are of the same time. An upload the earlier record found there
+// the two are of the same time, and how many of seen it recorded: not one
+// whose location's record is of the same listing or a later one (round 2). An upload the earlier record found there
 // too keeps its times; one it didn't is first listed now, and last absent
 // at the earlier record; and where there is no earlier record, it is first
 // listed now with no time it was absent, which bounds nothing. An upload
-// the later listing didn't find is dropped. It reports whether that changed
-// anything.
-func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[string]ListingRecord, bool) {
+// the later listing didn't find is dropped.
+func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[string]ListingRecord, int) {
 	out := maps.Clone(have)
 	if out == nil {
 		out = map[string]ListingRecord{}
 	}
-	changed := false
+	n := 0
 	for _, s := range seen {
 		cur, ok := out[s.location]
 		if ok && !s.at.After(cur.At) {
@@ -217,9 +234,10 @@ func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[strin
 			}
 			r.Uploads = append(r.Uploads, u)
 		}
-		out[s.location], changed = r, true
+		out[s.location] = r
+		n++
 	}
-	return out, changed
+	return out, n
 }
 
 // listingStore keeps the listing record beside an accrual ledger.
@@ -227,8 +245,9 @@ type listingStore interface {
 	// loadListings is the record, by location; none where there is none.
 	loadListings() (map[string]ListingRecord, error)
 	// recordListings records seen, each location's later listing kept
-	// (mergeListings), against the record as it is when it writes.
-	recordListings(seen []listingSeen) error
+	// (mergeListings), against the record as it is when it writes, and
+	// reports how many of seen it recorded.
+	recordListings(seen []listingSeen) (int, error)
 }
 
 // listingsSibling is the listing record's file beside a local store's file:
@@ -273,29 +292,32 @@ func (s *localAccrualStore) loadListings() (map[string]ListingRecord, error) {
 
 // recordListings merges seen into the file under its own lock, as the file
 // is then, never writing over a file it can't read.
-func (s *localAccrualStore) recordListings(seen []listingSeen) error {
+func (s *localAccrualStore) recordListings(seen []listingSeen) (int, error) {
 	path, err := s.listingsFile()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	unlock, err := lockStoreFile(path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer unlock()
 	have, err := readListingsFile(path)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	merged, changed := mergeListings(have, seen)
-	if !changed {
-		return nil
+	merged, n := mergeListings(have, seen)
+	if n == 0 {
+		return 0, nil
 	}
 	data, err := encodeListings(merged)
 	if err != nil {
-		return fmt.Errorf("encode listing record: %w", err)
+		return 0, fmt.Errorf("encode listing record: %w", err)
 	}
-	return atomicWriteFile(path, data)
+	if err := atomicWriteFile(path, data); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 // listingsKey is the listing record's object, beside the ledger's.
@@ -333,27 +355,30 @@ const listingAttempts = 5
 // If-Match its ETag as read, or If-None-Match where it was absent; on a 412
 // it reads the record again and merges into that, each upload's times
 // worked out against the record as that attempt read it.
-func (s *s3AccrualStore) recordListings(seen []listingSeen) error {
+func (s *s3AccrualStore) recordListings(seen []listingSeen) (int, error) {
 	var err error
 	for range listingAttempts {
 		var have map[string]ListingRecord
 		var etag string
 		if have, etag, err = s.readListings(); err != nil {
-			return err
+			return 0, err
 		}
-		merged, changed := mergeListings(have, seen)
-		if !changed {
-			return nil
+		merged, n := mergeListings(have, seen)
+		if n == 0 {
+			return 0, nil
 		}
 		data, encErr := encodeListings(merged)
 		if encErr != nil {
-			return fmt.Errorf("encode listing record: %w", encErr)
+			return 0, fmt.Errorf("encode listing record: %w", encErr)
 		}
-		if err = s.put(s.listingsKey(), data, etag); !errors.Is(err, ErrBudgetStoreConflict) {
-			return err
+		switch err = s.put(s.listingsKey(), data, etag); {
+		case err == nil:
+			return n, nil
+		case !errors.Is(err, ErrBudgetStoreConflict):
+			return 0, err
 		}
 	}
-	return fmt.Errorf("record the listings: other writers kept changing the record: %w", err)
+	return 0, fmt.Errorf("record the listings: other writers kept changing the record: %w", err)
 }
 
 // listingsOf is what a run of req records: each location it listed in

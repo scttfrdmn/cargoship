@@ -60,12 +60,13 @@ func TestListingStores_KeepTheLatestListingOfEachLocation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, got)
 
-			require.NoError(t, ls.recordListings([]listingSeen{
+			assert.Equal(t, 2, recorded(t, ls, []listingSeen{
 				{location: movedTo, at: t1, uploads: []string{"up-a", "up-b"}},
 				{location: testLocation, at: t1},
 			}))
-			require.NoError(t, ls.recordListings([]listingSeen{{location: movedTo, at: t2, uploads: []string{"up-a", "up-c"}}}))
-			require.NoError(t, ls.recordListings([]listingSeen{{location: testLocation, at: t1.Add(-time.Hour), uploads: []string{"up-x"}}}))
+			assert.Equal(t, 1, recorded(t, ls, []listingSeen{{location: movedTo, at: t2, uploads: []string{"up-a", "up-c"}}}))
+			assert.Zero(t, recorded(t, ls, []listingSeen{{location: testLocation, at: t1.Add(-time.Hour), uploads: []string{"up-x"}}}),
+				"an earlier listing records nothing")
 			got, err = ls.loadListings()
 			require.NoError(t, err)
 			assert.Equal(t, map[string]ListingRecord{
@@ -76,7 +77,7 @@ func TestListingStores_KeepTheLatestListingOfEachLocation(t *testing.T) {
 				testLocation: {Location: testLocation, At: t1},
 			}, got)
 
-			require.NoError(t, ls.recordListings([]listingSeen{{location: movedTo, at: t3, uploads: []string{"up-a", "up-b", "up-c"}}}))
+			recorded(t, ls, []listingSeen{{location: movedTo, at: t3, uploads: []string{"up-a", "up-b", "up-c"}}})
 			got, err = ls.loadListings()
 			require.NoError(t, err)
 			assert.Equal(t, []ListingUpload{
@@ -119,7 +120,8 @@ func TestListingStores_RefuseARecordTheyCantRead(t *testing.T) {
 				write([]byte(doc))
 				_, err := ls.loadListings()
 				require.ErrorIs(t, err, want)
-				require.ErrorIs(t, ls.recordListings([]listingSeen{{location: movedTo, at: reconcileAt}}), want, "never written over")
+				_, err = ls.recordListings([]listingSeen{{location: movedTo, at: reconcileAt}})
+				require.ErrorIs(t, err, want, "never written over")
 			})
 		}
 	}
@@ -171,10 +173,10 @@ func TestS3ListingStore_MergesARacingRecord(t *testing.T) {
 	})
 	require.NoError(t, err)
 	a.client = &racingS3{fakeS3: f, key: a.listingsKey(), other: other}
-	require.NoError(t, a.recordListings([]listingSeen{
+	assert.Equal(t, 1, recorded(t, a, []listingSeen{
 		{location: movedTo, at: reconcileAt, uploads: []string{"up-b"}},
 		{location: testLocation, at: t1},
-	}))
+	}), "testLocation's racing record is later")
 	got, err := a.loadListings()
 	require.NoError(t, err)
 	assert.Equal(t, map[string]ListingRecord{
@@ -291,8 +293,16 @@ type failingListings struct {
 	listingStore
 }
 
-func (failingListings) recordListings([]listingSeen) error {
-	return errors.New("the store went away")
+func (failingListings) recordListings([]listingSeen) (int, error) {
+	return 0, errors.New("the store went away")
+}
+
+// recorded is how many of seen ls records, failing t on an error.
+func recorded(t *testing.T, ls listingStore, seen []listingSeen) int {
+	t.Helper()
+	n, err := ls.recordListings(seen)
+	require.NoError(t, err)
+	return n
 }
 
 // TestManager_AListingRecordThatIsntWrittenFailsTheRun: a run with --apply
@@ -307,7 +317,7 @@ func TestManager_AListingRecordThatIsntWrittenFailsTheRun(t *testing.T) {
 	e.Start, e.AccrueFrom = at.AddDate(0, 0, -3), at.AddDate(0, 0, -3)
 	seedAccrual(t, s, e)
 	ls := accrualStoreFor(s).(listingStore)
-	require.NoError(t, ls.recordListings([]listingSeen{{location: testLocation, at: at.Add(-48 * time.Hour)}}))
+	recorded(t, ls, []listingSeen{{location: testLocation, at: at.Add(-48 * time.Hour)}})
 
 	m := testManager(t, s, nil)
 	m.accrual.store = failingListings{accrualStore: m.accrual.store, listingStore: m.accrual.store.(listingStore)}

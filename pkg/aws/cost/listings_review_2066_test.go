@@ -155,7 +155,7 @@ func TestManager_ARecordWrittenAfterTheRunBeganBoundsNothing(t *testing.T) {
 			seedAccrual(t, s, c.a)
 			m := testManager(t, s, nil)
 			start := m.StartReconcile()
-			require.NoError(t, ls.recordListings([]listingSeen{{location: movedTo, at: c.at.Add(-time.Minute)}}), "another run's")
+			recorded(t, ls, []listingSeen{{location: movedTo, at: c.at.Add(-time.Minute)}}) // another run's
 
 			rep, err := m.Reconcile(context.Background(), ReconcileRequest{Project: "p", Adopt: true, At: c.at, MinAge: DefaultReconcileMinAge,
 				Given: []string{movedTo}, Start: start,
@@ -183,7 +183,7 @@ func TestManager_AnUploadsTimesAreWorkedOutAsTheWriteReadsTheRecord(t *testing.T
 			seedAccrual(t, s, c.a)
 			m := testManager(t, s, nil)
 			start := m.StartReconcile()
-			require.NoError(t, ls.recordListings([]listingSeen{{location: movedTo, at: c.t0}}), "another run's")
+			recorded(t, ls, []listingSeen{{location: movedTo, at: c.t0}}) // another run's
 
 			_, err := m.Reconcile(context.Background(), ReconcileRequest{At: c.t1, MinAge: DefaultReconcileMinAge, Given: []string{movedTo}, Start: start,
 				Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{"up-a": c.copy}),
@@ -242,13 +242,17 @@ func TestPlanReconcile_AClassWithAnyObjectRewrittenIsBoundedByTheListing(t *test
 // TestManager_AnUnreadableListingRecordDoesntStopADryRun (L3): a dry run
 // whose listing record can't be read is bounded by no listing, and says
 // why; a run with --apply is refused, saying that moving the record aside
-// is safe.
+// is safe, and writes nothing: "g", whose upload is gone, stays open
+// (#2066 review, round 2). Before, a run with --apply that went ahead
+// wrote the ledger and then failed on the record, which no assertion saw.
 func TestManager_AnUnreadableListingRecordDoesntStopADryRun(t *testing.T) {
 	for name, mk := range listingStores(t) {
 		t.Run(name, func(t *testing.T) {
 			s, _, write := mk(t)
 			c := newBoundCase()
-			seedAccrual(t, s, c.a)
+			g := locatedEntry("g", "p", config.StorageClassStandard, gib, gib, 1)
+			g.Start, g.AccrueFrom = c.at.AddDate(0, 0, -3), c.at.AddDate(0, 0, -3)
+			seedAccrual(t, s, c.a, g)
 			write([]byte(`{`))
 			req := ReconcileRequest{Project: "p", Adopt: true, At: c.at, MinAge: DefaultReconcileMinAge, Given: []string{movedTo},
 				Listings: []ReconcileListing{listingAt(testLocation, nil), listingAt(movedTo, map[string]ListedUpload{"up-a": c.copy})}}
@@ -258,10 +262,13 @@ func TestManager_AnUnreadableListingRecordDoesntStopADryRun(t *testing.T) {
 			assert.Zero(t, rep.ListingsRecorded, "--apply records nothing")
 			require.NotNil(t, skipOf(rep, "a"))
 			assert.Equal(t, ReconcileReplica, skipOf(rep, "a").Code)
+			assert.Equal(t, []ReconcileCode{ReconcileGone}, codesOf(rep), "what --apply would write, were it not refused")
 
 			_, err = reconcileStarted(t, s, req, true)
 			require.ErrorIs(t, err, ErrBudgetStoreCorrupt)
+			assert.NotErrorIs(t, err, ErrListingsNotRecorded, "refused before the ledger is written")
 			assert.Contains(t, err.Error(), "moving it aside is safe")
+			assert.Empty(t, storedEntry(t, s, "g").Closes, "the ledger is as it was")
 		})
 	}
 }

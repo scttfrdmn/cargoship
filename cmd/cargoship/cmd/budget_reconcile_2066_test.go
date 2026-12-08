@@ -75,3 +75,28 @@ func TestBudgetReconcile_AnUnreadableListingRecordWarnsADryRun(t *testing.T) {
 	require.ErrorIs(t, err, cost.ErrBudgetStoreCorrupt)
 	assert.Contains(t, err.Error(), "moving it aside is safe")
 }
+
+// TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade (#2066 review,
+// round 2, N1): the dry run's warning, and the refusal of --apply, for a
+// listing record a newer cargoship wrote say to upgrade, not to move it
+// aside, which would lose the newer release's record. Before, the warning
+// said "moved aside or restored" whatever the cause.
+func TestBudgetReconcile_ARecordANewerCargoshipWroteSaysUpgrade(t *testing.T) {
+	sibling := reconcileStore(t)
+	recordUpload(t, "p", "up-1", cargoconfig.StorageClassStandard, 1000, 2)
+	f := &fakeBuckets{pageSize: 1}
+	storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
+	require.NoError(t, os.WriteFile(listingRecordOf(sibling), []byte(`{"format": 2}`), 0o600))
+
+	var out, stderr bytes.Buffer
+	o := reconcileOptions{project: "p", locations: []string{"s3://b/p"}, stderr: &stderr}
+	require.NoError(t, runBudgetReconcile(context.Background(), &out, "", o, f.lister()), out.String())
+	assert.Contains(t, stderr.String(), "upgrade cargoship to a release that reads it")
+	assert.NotContains(t, stderr.String(), "moved aside")
+	assert.NotContains(t, stderr.String(), "moving it aside is safe")
+
+	o.apply = true
+	err := runBudgetReconcile(context.Background(), &out, "", o, f.lister())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "upgrade cargoship to a release that reads it")
+}

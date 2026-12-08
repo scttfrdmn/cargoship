@@ -526,15 +526,17 @@ type ReconcileReport struct {
 	// a move opened (AccrualLedger.Sightings).
 	SightingsRecorded int `json:"sightings_recorded,omitempty"`
 	SightingsRemoved  int `json:"sightings_removed,omitempty"`
-	// ListingsRecorded counts the locations whose listing the run records,
-	// or, without --apply, would: each it listed in full, but one S3 says is
-	// missing (ListingRecord, #2029). It is written beside the ledger, so it
-	// is counted apart from Written.
+	// ListingsRecorded counts the locations whose listing the run records
+	// (ListingRecord, #2029): each it listed in full, but one S3 says is
+	// missing, and one whose record is of a later listing already, another
+	// run's, which stands (#2066 review, round 2). Without --apply, it is
+	// those it would, against the record as the run began. It is written
+	// beside the ledger, so it is counted apart from Written.
 	ListingsRecorded int `json:"listings_recorded,omitempty"`
 	// ListingRecordUnread is, for a run without --apply, why the listing
-	// record can't be read, so that no listing bounds a move on it, and a
-	// run with --apply is refused until it is moved aside (#2066 review,
-	// L3); "" where it was read, or there is none.
+	// record can't be read, and what to do for that cause (unreadListings),
+	// so that no listing bounds a move on it, and a run with --apply is
+	// refused (#2066 review, L3); "" where it was read, or there is none.
 	ListingRecordUnread string `json:"listing_record_unread,omitempty"`
 }
 
@@ -1948,12 +1950,16 @@ func (b *moveBound) detail(class string, from []string, project string) string {
 
 // bounded is how each location the move of upload (plan) adopts data at
 // is opened where listings bound a move made by S3 Replication (moveBound,
-// #2029), or why they don't: no reconcile with --apply recorded a listing
-// of one before this run began, or each recorded listing of it, from the
-// first, found the upload there. A recorded listing that found it there,
+// #2029), or why they don't: the record can't be read (round 2), no
+// reconcile with --apply recorded a listing of one before this run began,
+// or each recorded listing of it, from the first, found the upload there. A recorded listing that found it there,
 // a copy beside its source then, keeps the bound of the one before that
 // found none of it, however many runs list it since (#2066 review, H1).
 func (p *reconcilePlan) bounded(upload string, plan movePlan) (map[string]*moveBound, string) {
+	if p.req.Start.unread != nil {
+		return nil, "the listing record can't be read, so no listing bounds when the copy there was made (listing_record_unread says why), " +
+			"and a run with --apply is refused until it can be"
+	}
 	out := map[string]*moveBound{}
 	for _, k := range slices.Sorted(maps.Keys(plan.classes)) {
 		r, ok := p.req.listed[k]
@@ -3723,7 +3729,7 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 		case req.Start.unread != nil:
 			rep.ListingRecordUnread = req.Start.unread.Error()
 		case ls != nil:
-			rep.ListingsRecorded = len(records)
+			_, rep.ListingsRecorded = mergeListings(req.Start.listed, records)
 		}
 		return rep, nil
 	}
@@ -3741,7 +3747,8 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 	// The record is written after the ledger, so a failure leaves an older
 	// one, which bounds a later move less tightly, or not at all, and never
 	// wrongly (#2029). The report says what the ledger got (L2).
-	if err := ls.recordListings(records); err != nil {
+	n, err := ls.recordListings(records)
+	if err != nil {
 		ledger := "the accrual ledger had nothing to change"
 		if wrote {
 			ledger = "the accrual ledger was written"
@@ -3749,7 +3756,7 @@ func (b *accrualBook) reconcile(ctx context.Context, req ReconcileRequest, apply
 		return rep, fmt.Errorf("reconcile: %s, but %w, so a later move made by S3 Replication is bounded by an earlier listing, or none: %w",
 			ledger, ErrListingsNotRecorded, err)
 	}
-	rep.ListingsRecorded = len(records)
+	rep.ListingsRecorded = n
 	return rep, nil
 }
 
@@ -3784,7 +3791,10 @@ func (m *Manager) StartReconcile() ReconcileStart {
 	defer b.mu.Unlock()
 	st := ReconcileStart{At: b.storeNowLocked()}
 	if ls, ok := b.store.(listingStore); ok {
-		st.listed, st.unread = ls.loadListings()
+		var err error
+		if st.listed, err = ls.loadListings(); err != nil {
+			st.unread = unreadListings(err)
+		}
 	}
 	return st
 }

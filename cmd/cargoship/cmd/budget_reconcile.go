@@ -561,7 +561,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		warnUncounted(o.stderr, rep)
 		if rep.ListingRecordUnread != "" {
 			_, _ = fmt.Fprintf(o.stderr, "warning: the listing record can't be read, so no listing bounds a move made by S3 Replication on this "+
-				"run, and a run with --apply is refused until it is moved aside or restored: %s\n", rep.ListingRecordUnread)
+				"run, and a run with --apply is refused: %s\n", rep.ListingRecordUnread)
 		}
 	}
 	var failed error // the listing record's, which exits 1 too

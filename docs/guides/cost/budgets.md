@@ -1493,8 +1493,8 @@ lists the copy beside its source, before the source is deleted. So a run
 without `--adopt` reports a move a listing bounds as one the project's run
 with `--adopt` books, and that run books it, however many runs list the
 location in between. A recorded listing that finds none of the upload there
-drops its times; if it is copied there again, the bound is that listing. A
-run reads the record when it begins, before it lists anything, so a listing
+drops its times; if it is copied there again, the bound is the latest
+listing that found none of it. A run reads the record when it begins, before it lists anything, so a listing
 another run records meanwhile doesn't bound this run's move: that listing
 may have come after this run's, and after the copy this run found was
 deleted, which would err low.
@@ -1540,11 +1540,22 @@ run prints what the ledger got and exits 1, saying the ledger was written,
 or had nothing to change, and the record wasn't; the older record stands,
 which bounds a later move less tightly, or not at all, and never wrongly. A
 run with `--apply` whose ledger has nothing to change still records its
-listings, and says so. A record that can't be read, corrupt or written by a
-newer cargoship, is never written over. A dry run warns of it and is
-bounded by no listing; a run with `--apply` is refused. Moving the record
-aside is safe: without it, no listing bounds a move until a run with
-`--apply` records another.
+listings, and says so. The count it gives (`listings_recorded`) leaves out
+a location whose record is of a later listing already, another run's,
+which stands; a dry run counts against the record as it began.
+
+A record that can't be read is never written over. A dry run warns of it,
+and its `replica` reasons say so, and it is bounded by no listing; a run
+with `--apply` is refused, and writes nothing. What to do depends on why,
+and the message says which:
+
+- written by a newer cargoship: upgrade. Moving it aside would lose the
+  newer release's record.
+- S3 denied the read: grant `s3:GetObject` on the store's `accrual/*`, or
+  run as an identity that has it.
+- the read failed: retry once the store can be read.
+- corrupt: move it aside, which is safe. Without it, no listing bounds a
+  move until a run with `--apply` records another.
 
 **A run that doesn't list where the upload is now** can't see it there, and
 closes its entries as `gone`, at its snapshot, as it closes any entry whose
