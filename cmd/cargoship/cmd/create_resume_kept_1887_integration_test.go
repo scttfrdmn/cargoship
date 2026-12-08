@@ -132,17 +132,13 @@ func TestCreateUploadResume_KeepsTheStorageClass(t *testing.T) {
 		useBudgetStore(t)
 		const prefix, project = "create-resume-class-1887-gate", "create-resume-class-1887-gate"
 		src, _ := interrupted(t, e, prefix)
-		ctx := context.Background()
-		mgr, err := loadCostManager(ctx)
-		require.NoError(t, err)
-		want, err := mgr.EstimateOperationCost(ctx, "upload", treeGB(t, src), 0, cargoconfig.StorageClassGlacier, testRegion)
-		require.NoError(t, err)
-		standard, err := mgr.EstimateOperationCost(ctx, "upload", treeGB(t, src), 0, cargoconfig.StorageClassStandard, testRegion)
-		require.NoError(t, err)
-		require.NotEqual(t, standard.TotalCost, want.TotalCost)
-
 		over := e.gateRefusal(t, src, prefix, project)
-		assert.InDelta(t, want.TotalCost, over.AdditionalCost, 1e-15, "priced at GLACIER, not at --storage-class's STANDARD")
+		mgr, err := loadCostManager(context.Background())
+		require.NoError(t, err)
+		load := budgetLoad{sizeGB: treeGB(t, src)}
+		want := gatedCost(t, mgr, cargoconfig.StorageClassGlacier, *over.Projection, project, load)
+		require.NotEqual(t, gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project, load), want)
+		assert.InDelta(t, want, over.AdditionalCost, 1e-12, "priced at GLACIER, not at --storage-class's STANDARD")
 	})
 
 	t.Run("another --storage-class", func(t *testing.T) {
@@ -252,21 +248,13 @@ func TestCreateUploadResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		useBudgetStore(t)
 		const prefix, project = "create-resume-tiers-1887-gate", "create-resume-tiers-1887-gate"
 		src, _ := interrupted(t, e, prefix)
+		over := e.gateRefusal(t, src, prefix, project)
 		mgr, err := loadCostManager(ctx)
 		require.NoError(t, err)
-		gb := treeGB(t, src)
-		standard, err := mgr.EstimateOperationCost(ctx, "upload", gb, 0, cargoconfig.StorageClassStandard, testRegion)
-		require.NoError(t, err)
-		var worst float64
-		for _, class := range autoTierClasses(selector) {
-			est, err := mgr.EstimateOperationCost(ctx, "upload", gb, 0, class, testRegion)
-			require.NoError(t, err)
-			worst = max(worst, est.TotalCost)
-		}
-		require.Less(t, standard.TotalCost, worst)
-
-		over := e.gateRefusal(t, src, prefix, project)
-		assert.InDelta(t, worst, over.AdditionalCost, 1e-15, "priced at the dearest class --auto-tier reaches")
+		load := budgetLoad{sizeGB: treeGB(t, src)}
+		worst := dearestGated(t, mgr, autoTierClasses(selector), *over.Projection, project, load)
+		require.Less(t, gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project, load), worst)
+		assert.InDelta(t, worst, over.AdditionalCost, 1e-12, "priced at the dearest class --auto-tier reaches, in the window")
 	})
 
 	t.Run("the ledger records each class", func(t *testing.T) {

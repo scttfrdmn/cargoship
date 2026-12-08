@@ -360,8 +360,14 @@ type Pipeline struct {
 	uploadedKeysMu sync.Mutex   // Protects uploadedKeys list
 	uploadIDTaken  bool         // #1436: the final manifest's key was taken by another upload; set and read on Run's goroutine
 	// #1440: stored chunks a resume uploaded again, left out of the final
-	// manifest and deleted once it is stored. Set and read on Run's goroutine.
+	// manifest and deleted once it is stored. #1959: and those holding only
+	// files the source no longer has, and the direct files' entries it left
+	// out (replacedFiles), whose objects are deleted too. undeleted is what
+	// of them couldn't be deleted (Result.Undeleted). Set and read on Run's
+	// goroutine.
 	replacedChunks []manifest.ChunkEntry
+	replacedFiles  []manifest.FileEntry
+	undeleted      map[types.StorageClass]ClassTotal
 
 	// #1497: the classes of the objects a resume skips, listed once.
 	resumed resumedClasses
@@ -408,7 +414,11 @@ type PipelineConfig struct {
 
 	// Advanced transporter configuration (v0.6.2)
 	// If set, uses advanced S3 transporters (staging, adaptive, optimized) instead of basic SDK transfer manager
-	// Set via NewPipelineTransporter() factory
+	// Set via NewPipelineTransporter() factory. Run closes a transporter that
+	// factory made as it returns, ending its background goroutines (#1991):
+	// it is an io.Closer, and still uploads after Close. If Run is never
+	// called, the caller must close it (#1742). Run leaves a transporter the
+	// caller built some other way open, even an io.Closer.
 	Transporter interface{} // s3transport.BasicTransporter for advanced uploads (type: github.com/scttfrdmn/cargoship/pkg/aws/s3.BasicTransporter)
 
 	// Multi-prefix optimization (Phase 3)
@@ -488,11 +498,20 @@ type PipelineConfig struct {
 	PreviousUploadID string   // Previous upload ID (for manifest chaining)
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
 	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
+	AllowEmptySource bool     // The sync's --allow-empty-source (#1450), saved so a resume that works its deletions out again guards them as the sync did (#1959 review round 2)
+	MaxDeletePercent int      // The sync's --max-delete-percent (#1450; 0 = manifest.DefaultMaxDeletePercent), saved as AllowEmptySource is
 	Replaces         string   // The upload a full version written in place of an incremental one replaced as HEAD (#1890 review round 3, Manifest.ReplacesManifestID); "" for any other upload
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
 	SyncCycle        string   // The command whose cycle this is (resume.CycleSync, resume.CycleGhostship), recorded in its resume state; "" for an upload (#1625 review)
 	AllowMixedRoots  *bool    // Whether `upload --incremental` was run with --allow-mixed-roots (#1827), recorded in its resume state so a resume applies it; nil for an upload that builds on no version, and for a sync or ghostship cycle, which takes no --allow-mixed-roots
+	// ResumeReplanned is set on a resume whose change set (IncludeOnlyFiles,
+	// DeletedPaths) was worked out again against the source as it is now
+	// (#1959 review round 1). Its DeletedPaths then replace the ones the
+	// partial manifest records, the interrupted run's (round 2): those were
+	// kept, so a deletion undone since was still recorded, and one made since
+	// wasn't.
+	ResumeReplanned bool
 
 	// Progress tracking
 	EnableProgress   bool
@@ -512,6 +531,9 @@ type PipelineConfig struct {
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
+	// transferModeListed is set by KeepListedTransferMode: the caller listed
+	// the upload's objects for its mode, so the pipeline doesn't (#1856).
+	transferModeListed bool
 	// directKept is set by KeepDirectUpload: the version an incremental
 	// builds on stores each file as its own object, so this one does too.
 	directKept bool
@@ -668,17 +690,25 @@ type Result struct {
 	// direct objects, land in different classes, and the budget ledger records
 	// each class at its own rate. Empty when no S3 uploader stored anything.
 	StoredByClass map[types.StorageClass]ClassTotal
+	// Undeleted is what a resume left out of its final manifest and couldn't
+	// delete (#1959): stored chunks whose files it stored again, or which
+	// hold only files the source no longer has, and the objects of direct
+	// files the source no longer has. No manifest lists them and they stay
+	// billed, so the budget ledger counts them: StoredObjects and
+	// StoredByClass include them, and a resume's recorded bytes add Bytes.
+	Undeleted ClassTotal
 }
 
 // StoredObjects returns how many data objects the upload stored: one per file
 // in direct mode, one per chunk otherwise, counting the chunks a resume found
-// already stored. The budget recorder prices each one (#1294): S3 bills every
-// object at least its class's minimum size, and each is a PUT.
+// already stored, and those it couldn't delete (Undeleted, #1959). The budget
+// recorder prices each one (#1294): S3 bills every object at least its
+// class's minimum size, and each is a PUT.
 func (r *Result) StoredObjects() int64 {
 	if r.DirectUpload {
-		return r.TotalFiles
+		return r.TotalFiles + r.Undeleted.Objects
 	}
-	return int64(r.TotalChunks)
+	return int64(r.TotalChunks) + r.Undeleted.Objects
 }
 
 // ScannerConfig configures the scanner stage

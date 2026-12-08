@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 
@@ -24,7 +25,8 @@ This enables granular cost control where operations can be blocked if they would
 EITHER cost budgets OR volume quotas.
 
 Features:
-- Set cost budgets per project (e.g., $1000), cumulative and never reset
+- Set cost budgets per project (e.g., $1000), over a window: a calendar
+  month, quarter or year, a fixed span of days, or the budget's lifetime
 - Set volume quotas per project (e.g., 500GB), cumulative and never reset
 - Separate alert thresholds for cost vs volume
 - Hierarchical enforcement (project limits, then global limits)
@@ -100,13 +102,17 @@ func newBudgetStatusCmd(store *string) *cobra.Command {
 		Short: "Show budget status for a project",
 		Long: `Display detailed budget status for a specific project.
 
-Budgets are cumulative: spending and volume count everything recorded for the
-project since its first upload, and they never reset.
+The cost budget is enforced on its window (see budget set --period): an upload
+is refused when the window's projected total would be over the budget with it.
+That total is what accrued in the window, the data stored now kept to the
+window's end, and the upload. The Window line is the window and what accrued
+in it so far. A budget set before windows has none, which is lifetime:
+everything accrued since the first record, and the data stored kept a month
+ahead or to its minimum storage duration's end, whichever is later.
 
-The Window line is the budget's window (see budget set --period) and what
-accrued in it so far. Windows aren't enforced yet: the limits are checked on
-the cumulative figures, as before. A budget set before windows has none, which
-is lifetime: everything recorded since the first record.
+The volume quota is cumulative: volume counts everything recorded for the
+project since its first upload, and never resets. So do the spending figures
+below the Window line, which are what each upload recorded.
 
 Shows:
 - Maximum cost budget and current spending
@@ -133,12 +139,12 @@ Examples:
 				if len(args) != 0 {
 					return fmt.Errorf("%w: --global shows the org-wide budget; do not also pass a project ID", ErrUsage)
 				}
-				return runGlobalBudgetStatus(cmd.Context(), *store, jsonOutput)
+				return runGlobalBudgetStatus(cmd.Context(), cmd.ErrOrStderr(), *store, jsonOutput)
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("%w: a project ID is required (or use --global for the org-wide budget)", ErrUsage)
 			}
-			return runBudgetStatus(cmd.Context(), *store, args[0], jsonOutput)
+			return runBudgetStatus(cmd.Context(), cmd.ErrOrStderr(), *store, args[0], jsonOutput)
 		},
 	}
 
@@ -181,8 +187,10 @@ Budget windows (--period), in UTC:
 - lifetime: everything recorded, open-ended. A budget set before windows has
   no window, which is lifetime, and keeps it until you pass --period
 Without --period an existing budget keeps its window. The command prints the
-window it applied. Windows aren't enforced yet: the limits are checked on the
-spend recorded since the first record, as before, and the command says so.
+window it applied. The cost budget is enforced on it: an upload is refused
+when the window's projected total (what accrued in it, the data stored now
+kept to its end, and the upload) would be over the budget. The volume quota
+is cumulative.
 
 Examples:
   # Set cost budget only
@@ -283,7 +291,7 @@ Examples:
   cargoship budget list --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBudgetList(cmd.Context(), *store, jsonOutput)
+			return runBudgetList(cmd.Context(), cmd.ErrOrStderr(), *store, jsonOutput)
 		},
 	}
 
@@ -333,12 +341,13 @@ func refuseInheritedJSON(cmd *cobra.Command) error {
 
 // Implementation functions
 
-func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bool) error {
+func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID string, jsonOutput bool) error {
 	// Load cost manager
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+	noteBudgetsFromMirror(warn, manager)
 
 	// Get budget status
 	status, err := manager.GetProjectBudgetStatus(projectID)
@@ -362,13 +371,14 @@ func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bo
 	}
 	fmt.Printf("Budget Status for Project: %s%s\n\n", projectID, dvcNote)
 
-	// #1247: the totals are cumulative, as the gate enforces them.
+	// #1247: the recorded totals are cumulative, as the volume quota is
+	// enforced on them; the cost budget is enforced on its window (#1475).
 	if status.PeriodStart != "" {
-		fmt.Printf("History: since %s (%d days). Budgets are cumulative and never reset.\n", status.PeriodStart, status.DaysElapsed)
+		fmt.Printf("History: since %s (%d days). The volume quota and the figures below are cumulative; the cost budget is enforced on its window.\n", status.PeriodStart, status.DaysElapsed)
 	} else {
-		fmt.Println("History: nothing recorded yet. Budgets are cumulative and never reset.")
+		fmt.Println("History: nothing recorded yet. The volume quota and the figures below are cumulative; the cost budget is enforced on its window.")
 	}
-	// #1474: the window, and what accrued in it, not enforced yet.
+	// #1474: the window, and what accrued in it.
 	if status.Window != nil {
 		fmt.Println(windowStatusLine(status, projectMonthHint(projectID)))
 	}
@@ -541,12 +551,15 @@ func printBudgetLimits(costBudget, volumeQuota, costAlert, volumeAlert float64) 
 	}
 }
 
-// runGlobalBudgetStatus prints the org/team-wide budget status (#246 PR2).
-func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) error {
+// runGlobalBudgetStatus prints the org/team-wide budget status (#246 PR2),
+// saying on warn when the budgets came from the local mirror (#1987
+// review, round 3, L1).
+func runGlobalBudgetStatus(ctx context.Context, warn io.Writer, store string, jsonOutput bool) error {
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+	noteBudgetsFromMirror(warn, manager)
 
 	status := manager.GetGlobalTeamBudgetStatus()
 	if jsonOutput {
@@ -559,7 +572,7 @@ func runGlobalBudgetStatus(ctx context.Context, store string, jsonOutput bool) e
 	}
 
 	fmt.Printf("📊 Global (org/team-wide) Budget Status\n\n")
-	// #1474: the window, and what accrued in it, not enforced yet.
+	// #1474: the window, and what accrued in it.
 	if status.Window != nil {
 		fmt.Println(windowStatusLine(status, globalMonthHint))
 		fmt.Println()
@@ -603,12 +616,13 @@ func ceilingStatus(over, alert bool, overLabel string) string {
 	}
 }
 
-func runBudgetList(ctx context.Context, store string, jsonOutput bool) error {
+func runBudgetList(ctx context.Context, warn io.Writer, store string, jsonOutput bool) error {
 	// Load cost manager
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+	noteBudgetsFromMirror(warn, manager)
 
 	// Get all project budgets
 	budgets := manager.ListProjectBudgets()
@@ -669,11 +683,7 @@ func runBudgetList(ctx context.Context, store string, jsonOutput bool) error {
 		}
 		// #1474: the window, on every budget's lines (delta 3).
 		if status, err := manager.GetProjectBudgetStatus(budget.ProjectID); err == nil && status.Window != nil {
-			line := windowDescription(status.Window, projectMonthHint(budget.ProjectID))
-			if !cost.WindowsEnforced {
-				line += " (not enforced yet)"
-			}
-			fmt.Printf("  Window:         %s\n", line)
+			fmt.Printf("  Window:         %s\n", windowDescription(status.Window, projectMonthHint(budget.ProjectID)))
 		}
 		fmt.Println()
 	}
@@ -704,6 +714,20 @@ func runBudgetRemove(ctx context.Context, store, projectID string) error {
 // Projects named "dvc_cache" or starting with "dvc_" are treated as DVC projects.
 func isDVCProject(id string) bool {
 	return id == "dvc_cache" || strings.HasPrefix(id, "dvc_")
+}
+
+// noteBudgetsFromMirror says on w when the budgets m holds were read from
+// the S3 store's local mirror, which may be stale, S3 having refused or
+// failed the read (#1987 review I2). `budget status`, `budget status
+// --global` (round 3) and `budget list` showed them as the store's, saying
+// nothing. The budget gate refuses an upload a cost budget or volume quota
+// applies to then (cost.Manager.CheckWindowBudgets,
+// cost.Manager.CheckProjectVolumeQuota).
+func noteBudgetsFromMirror(w io.Writer, m *cost.Manager) {
+	if err := m.BudgetsFromMirror(); err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  %v. The budgets shown may not be the store's, "+
+			"and an upload a cost budget or volume quota applies to is refused until S3 can be read\n", err)
+	}
 }
 
 // loadCostManager loads the cost manager from the budget store the

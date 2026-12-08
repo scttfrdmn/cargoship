@@ -156,11 +156,20 @@ type Entry struct {
 	// Save writes, and a recorded Chain, clear it. It is optional, as Chain
 	// is.
 	ChainUnread string `json:"chain_unread,omitempty"`
+	// Pruned are the versions the entry's dataset reads files from that a
+	// cycle found with objects under their roots but no final manifest, as a
+	// `dataset prune` leaves a version whose manifest it removed (#1984). A
+	// root found empty since is taken for one a balance emptied only when its
+	// version is one of these: only a delete removes a manifest besides a
+	// prune, and a balance never does. Each cycle that finds one adds it,
+	// through RecordPruned, and Save keeps them for a version built on the
+	// entry's. It is optional, as Chain is.
+	Pruned []string `json:"pruned,omitempty"`
 }
 
 // Recorded is what an entry records of the dataset it describes, besides its
 // manifest: Entry.Chain, Entry.Stamps, Entry.Listed, Entry.Emptied,
-// Entry.KMS and Entry.ChainUnread.
+// Entry.KMS, Entry.ChainUnread and Entry.Pruned.
 type Recorded struct {
 	Chain       []string
 	Stamps      map[string]manifest.ObjectStamp
@@ -168,12 +177,13 @@ type Recorded struct {
 	Emptied     []string
 	KMS         bool
 	ChainUnread string
+	Pruned      []string
 }
 
 // recorded returns what e records besides its manifest.
 func (e Entry) recorded() Recorded {
 	return Recorded{Chain: e.Chain, Stamps: e.Stamps, Listed: e.Listed, Emptied: e.Emptied, KMS: e.KMS,
-		ChainUnread: e.ChainUnread}
+		ChainUnread: e.ChainUnread, Pruned: e.Pruned}
 }
 
 // SaveOption changes what Save records.
@@ -275,8 +285,9 @@ func (s *Store) Dir() string { return s.dir }
 // recorded. Its Stamps are those the entry it replaces recorded of that chain, and
 // m's own when WithStamp gives it (#1830). Its Listed and Emptied are what WithListed
 // and WithEmptied give, and none otherwise (#1861), and its KMS what WithKMS gives
-// (#1952 review G3). It is cached now, unless KeepCachedAt keeps the time of the
-// entry it replaces.
+// (#1952 review G3). Its Pruned are those of the entry it replaces when m is that
+// entry's version or built on it, and none otherwise (#1984). It is cached now,
+// unless KeepCachedAt keeps the time of the entry it replaces.
 func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts ...SaveOption) (err error) {
 	if m == nil {
 		return errors.New("manifestcache: save: nil manifest")
@@ -319,11 +330,24 @@ func (s *Store) Save(k Key, m *manifest.Manifest, cargoshipVersion string, opts 
 		Stamps:           stamps,
 		Listed:           o.listed.UTC(),
 		KMS:              o.kms,
+		Pruned:           prunedOf(before, beforeErr, m),
 	}
 	if len(o.emptied) > 0 {
 		e.Emptied = slices.Sorted(slices.Values(o.emptied))
 	}
 	return s.write(k, e)
+}
+
+// prunedOf is the Pruned of the entry Save writes for m, given before, the
+// entry it replaces, and the error reading it (#1984): before's, when m is
+// before's version or built on it, as a version built on another reads what
+// it read. A full version reads no other version's root.
+func prunedOf(before Entry, err error, m *manifest.Manifest) []string {
+	if err != nil || len(before.Pruned) == 0 || m.PreviousManifestID == "" ||
+		before.UploadID != m.UploadID && before.UploadID != m.PreviousManifestID {
+		return nil
+	}
+	return slices.Clone(before.Pruned)
 }
 
 // chainOf is the Chain of the entry Save writes for m, given before, the entry
@@ -538,6 +562,35 @@ func (s *Store) setChain(op string, k Key, uploadID string, chain []string, stam
 	e.Chain = slices.Clone(chain)
 	e.Stamps = stampsFor(stamps, chain)
 	e.ChainUnread = ""
+	return s.write(k, e)
+}
+
+// RecordPruned records pruned as the entry for k's Pruned, in place (#1984):
+// the versions its dataset reads files from that the caller, or a cycle
+// before, found with objects under their roots but no final manifest. Its
+// age and everything else in it are left as they are: a cycle that records
+// them hasn't checked what Refresh's caller has. uploadID is the version the
+// caller listed for: an entry that describes another version now isn't
+// changed, nor is one Load would refuse for anything but its age. It holds
+// k's entry lock, as Save does.
+func (s *Store) RecordPruned(k Key, uploadID string, pruned []string) (err error) {
+	unlock, err := s.lockEntry(k)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, unlock()) }()
+	e, err := s.entry(k)
+	if err != nil {
+		return err
+	}
+	if e.UploadID != uploadID {
+		return fmt.Errorf("manifestcache: record pruned versions: the entry now describes upload %s, not %s", e.UploadID,
+			uploadID)
+	}
+	e.Pruned = nil
+	if len(pruned) > 0 {
+		e.Pruned = slices.Compact(slices.Sorted(slices.Values(pruned)))
+	}
 	return s.write(k, e)
 }
 

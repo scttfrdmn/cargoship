@@ -135,7 +135,7 @@ func TestUpdateGlobalBudget_Window(t *testing.T) {
 	reloaded := testManager(t, store, nil)
 	st := reloaded.GetGlobalTeamBudgetStatus()
 	assert.Equal(t, 200.0, st.MaxBudget)
-	assert.Equal(t, &BudgetWindowStatus{Type: WindowFixed, Start: "2026-07-01", End: "2027-06-30", EndInclusive: true, Timezone: "UTC"}, st.Window,
+	assert.Equal(t, &BudgetWindowStatus{Type: WindowFixed, Start: "2026-07-01", End: "2027-06-30", EndInclusive: true, Timezone: "UTC", Enforced: true}, st.Window,
 		"kept without Window, as a reload reads it")
 	require.NotNil(t, st.WindowAccrued)
 
@@ -290,7 +290,7 @@ func TestBudgetStatus_WindowAccrued(t *testing.T) {
 	assert.True(t, lo.NetCost <= got && got <= hi.NetCost,
 		"the ledger's cost in the month so far: %.15g, between %.15g at t0 and %.15g at t1", got, lo.NetCost, hi.NetCost)
 	assert.Positive(t, st.WindowAccrued.NetCost)
-	assert.False(t, st.Window.Enforced, "not enforced yet")
+	assert.True(t, st.Window.Enforced, "the gate enforces it (#1475)")
 
 	require.NoError(t, os.WriteFile(sibling, []byte("{not json"), 0o600))
 	broken := testManager(t, store, nil)

@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -27,9 +28,12 @@ type headObjectAPI interface {
 // a chunk be skipped only when a stored chunk holds exactly the same files, each
 // with the same size and modification time.
 type resumeIndex struct {
-	entries  map[string]manifest.FileEntry  // path#part -> stored entry
-	perChunk map[string]int                 // chunk S3Key -> stored entries bound to it
-	chunks   map[string]manifest.ChunkEntry // uploaded chunks by S3Key
+	entries  map[string]manifest.FileEntry // path#part -> stored entry
+	perChunk map[string]int                // chunk S3Key -> stored entries bound to it
+	// perChunkBytes is the size of the stored entries bound to each chunk,
+	// what the budget counts of one a resume couldn't delete (#1959).
+	perChunkBytes map[string]int64
+	chunks        map[string]manifest.ChunkEntry // uploaded chunks by S3Key
 	// nextChunkID is above every chunk ID the stored state uses, so a new chunk's
 	// key (derived from its ID) can never overwrite a stored chunk object.
 	nextChunkID int
@@ -43,7 +47,9 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 	ix := &resumeIndex{
 		entries:  make(map[string]manifest.FileEntry, len(m.Files)),
 		perChunk: make(map[string]int),
-		chunks:   make(map[string]manifest.ChunkEntry, len(m.Chunks)),
+
+		perChunkBytes: make(map[string]int64),
+		chunks:        make(map[string]manifest.ChunkEntry, len(m.Chunks)),
 	}
 	maxID := -1
 	for _, c := range m.Chunks {
@@ -63,9 +69,28 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 		}
 		ix.entries[chunkFileKey(f.Path, f.PartIndex)] = f
 		ix.perChunk[f.S3Key]++
+		ix.perChunkBytes[f.S3Key] += f.Size
 	}
 	ix.nextChunkID = maxID + 1
 	return ix
+}
+
+// storedPaths returns the paths of the files the resumed upload stored, each
+// once, sorted; nil for a run that resumes nothing.
+func (ix *resumeIndex) storedPaths() []string {
+	if ix == nil {
+		return nil
+	}
+	seen := make(map[string]bool, len(ix.entries))
+	var out []string
+	for _, e := range ix.entries {
+		if !seen[e.Path] {
+			seen[e.Path] = true
+			out = append(out, e.Path)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // storedChunkFor returns the stored chunk holding exactly files, unchanged.
@@ -136,12 +161,19 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // storedDirectFile returns the stored entry of a direct-mode file: the object
 // the interrupted run stored for it at key, recorded with the file's current
 // size and modification time (#1318).
+//
+// #1628: and with a mode. Every release from v0.47.0 records a direct file's
+// mode, and one up to v0.51.1 recorded it last, in a builder call of its own,
+// after the MD5. A partial manifest saved between those calls recorded the
+// file as stored with neither, and a resume that kept the entry restored the
+// file 0644 and gave DVC no MD5 for it. Such a file is sent again, and
+// recorded whole.
 func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.FileEntry, bool) {
 	if ix == nil {
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	if !ok || e.S3Key != key || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) {
+	if !ok || e.S3Key != key || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
 		return manifest.FileEntry{}, false
 	}
 	return e, true
