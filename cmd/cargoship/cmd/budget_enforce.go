@@ -95,7 +95,10 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 // Before #1987's review, the first failed estimate dropped every load already priced,
 // and nothing said so. With cost_control.require_live_pricing set and a cost budget to
 // enforce, it fails closed instead, and refuses an estimate priced from the fallback
-// table (#1391).
+// table (#1391). Budgets read from an S3 store's local mirror
+// (cost.Manager.BudgetsFromMirror) refuse while a cost budget in it applies;
+// with none, the upload goes ahead, and warn is told that a budget set in the
+// store since the mirror was written isn't enforced.
 //
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
@@ -121,6 +124,15 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 	}
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
 		return err
+	}
+	// #1475 (issuecomment-7506047969): budgets read from the local mirror
+	// refuse while a cost budget in it applies (CheckWindowBudgets). With
+	// none, the upload goes ahead, but loudly: a budget set in the store
+	// since the mirror was written isn't in it.
+	var fromMirror *cost.BudgetsFromMirrorError
+	if errors.As(mgr.BudgetsFromMirror(), &fromMirror) && !mgr.WindowBudgetsApply(projectID) {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: %v; no cost budget in it applies to this upload, so it goes ahead, "+
+			"but a budget set in the store since %s isn't enforced on this run\n", fromMirror, fromMirror.Since())
 	}
 	priced := make([][]cost.NewUpload, 0, len(loads))
 	var unpriced []string

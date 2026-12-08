@@ -205,7 +205,43 @@ func (e *BudgetWindowEndedError) Error() string {
 // budgets were read from the S3 store's local mirror (#1987 review I2): the
 // store's read was refused or failed, and the mirror may be stale, so a
 // budget lowered or set since isn't in it.
-var errBudgetsFromMirror = errors.New("the budgets were read from the budget store's local mirror, which may be stale, because S3 couldn't be read")
+var errBudgetsFromMirror = errors.New("the budgets were read from the budget store's local mirror, which may be stale")
+
+// BudgetsFromMirrorError is why the budgets were read from an S3 store's
+// local mirror (Manager.BudgetsFromMirror): S3 refused or failed the read.
+// It matches errBudgetsFromMirror and Err.
+type BudgetsFromMirrorError struct {
+	// Store is the S3 store, s3://bucket/prefix/.
+	Store string
+	// Written is when the mirror was last written, so a budget set in the
+	// store since isn't in it; zero when that can't be told.
+	Written time.Time
+	// Err is S3's error.
+	Err error
+}
+
+// Error names the mirror, when it was last written, the store and S3's
+// error.
+func (e *BudgetsFromMirrorError) Error() string {
+	written := ""
+	if !e.Written.IsZero() {
+		written = " (last written " + e.Written.UTC().Format("2006-01-02 15:04 UTC") + ")"
+	}
+	return fmt.Sprintf("%s%s, because S3 couldn't be read: %s: %v", errBudgetsFromMirror, written, e.Store, e.Err)
+}
+
+// Unwrap is errBudgetsFromMirror and S3's error.
+func (e *BudgetsFromMirrorError) Unwrap() []error { return []error{errBudgetsFromMirror, e.Err} }
+
+// Since is when a budget set in the store isn't in the mirror from, as a
+// message names it: the time the mirror was last written, or "the mirror
+// was last written" when that can't be told.
+func (e *BudgetsFromMirrorError) Since() string {
+	if e.Written.IsZero() {
+		return "the mirror was last written"
+	}
+	return e.Written.UTC().Format("2006-01-02 15:04 UTC")
+}
 
 // BudgetUnenforceableError is the gate's refusal when a cost budget applies
 // but the accrual ledger it is enforced on can't be used (#1768's contract

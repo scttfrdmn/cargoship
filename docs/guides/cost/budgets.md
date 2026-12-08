@@ -445,12 +445,21 @@ Error: refusing: the cost budget can't be enforced: the budget store couldn't be
 ```
 
 ```
-Error: refusing: the cost budget can't be enforced: the budgets were read from the budget store's local mirror, which may be stale, because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; S3 denied the read: grant s3:ListBucket on the bucket and s3:GetObject on the store's objects (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
+Error: refusing: the cost budget can't be enforced: the budgets were read from the budget store's local mirror, which may be stale (last written 2026-12-01 09:30 UTC), because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; S3 denied the read: grant s3:ListBucket on the bucket and s3:GetObject on the store's objects (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
 ```
 
 `--ignore-budget` skips the whole check, the volume quota too. A volume quota
 alone, another project's cost budget, or no budget refuses nothing for the
 ledger: the volume quota is checked on the records.
+
+When the budgets came from the mirror and no cost budget in it applies, the
+upload goes ahead, but it warns on stderr why S3 couldn't be read, and that a
+budget set in the store since the mirror was last written isn't enforced on
+this run:
+
+```
+⚠️  budget check: the budgets were read from the budget store's local mirror, which may be stale (last written 2026-12-01 09:30 UTC), because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; no cost budget in it applies to this upload, so it goes ahead, but a budget set in the store since 2026-12-01 09:30 UTC isn't enforced on this run
+```
 
 ## Checking status
 
