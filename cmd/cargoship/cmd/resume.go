@@ -1356,9 +1356,11 @@ func displayUploadInfo(state *resume.UploadState) {
 // stored file entry's size, once. #1837: it was the final manifest's
 // TotalBytes, which counts every file an --enable-dedup upload recorded as a
 // duplicate of another, though no object holds it again. Without a manifest
-// it is fallback.
+// it is fallback. #1856: a manifest that lists no file holds nothing, so it
+// is 0. It was fallback whenever TotalBytes, a figure it no longer reads, was
+// 0, and `cargoship resume`'s fallback is the interrupted run's scan.
 func resumedUploadBytes(m *manifest.Manifest, fallback int64) int64 {
-	if m == nil || m.TotalBytes <= 0 {
+	if m == nil {
 		return fallback
 	}
 	var stored int64
