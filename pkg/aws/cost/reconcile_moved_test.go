@@ -571,15 +571,16 @@ func TestPlanReconcile_AnotherCopysEntryOwnsTheUpload(t *testing.T) {
 	assert.Equal(t, "q", theirs.Changes[0].Project)
 }
 
-// TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedIntoEither: "up-a"
-// has an entry in p and one in q at testLocation, where none of it is
-// stored, and more than they count is under movedTo. Either project's run
-// adopts it, closing its own moved entry, as S3 bills a move (#1979), and
-// leaving the other's, which errs high until that project's run closes it
-// as gone: whose it is can't be told, as with mixed_projects, and refusing
-// both would leave what they don't count uncounted for good, which errs low
-// (#1969 review, round 4).
-func TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedIntoEither(t *testing.T) {
+// TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedByClass: "up-a"
+// has an entry in p (STANDARD) and one in q (GLACIER) at testLocation,
+// where none of it is stored, and 3 GiB of STANDARD, more than they count,
+// is under movedTo. By its class it is p's: p's run moves "a", adopting all
+// of it, and q's books nothing, since none of it is in q's class, and says
+// why. A run of every project names p's run as the one that adopts it.
+// Before, either project's run adopted it, since whose it is couldn't be
+// told (#1969 review, round 4), so q's run could book p's STANDARD data to
+// q (#1979 review, round 2).
+func TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedByClass(t *testing.T) {
 	a := locatedEntry("a", "p", config.StorageClassStandard, gib, gib, 1)
 	g := locatedEntry("g", "q", config.StorageClassGlacier, gib, gib, 1)
 	g.UploadID = "up-a"
@@ -589,16 +590,20 @@ func TestPlanReconcile_AnUploadSharedByTwoProjectsIsAdoptedIntoEither(t *testing
 		listingAt(testLocation, map[string]ListedUpload{}),
 		listingAt(movedTo, map[string]ListedUpload{"up-a": storedUpload(dataIn("STANDARD", 3*gib, 3)), "up-c": storedUpload(dataIn("STANDARD", gib, 1))}),
 	}
-	for _, project := range []string{"p", "q"} {
-		_, rep := planOf(t, ReconcileRequest{Project: project, Adopt: true, Listings: listings}, a, g, c)
-		require.Equal(t, []ReconcileCode{ReconcileMovedClosed, ReconcileMovedOpened}, codesOf(rep), project)
-		assert.Equal(t, project, rep.Changes[0].Project, "its own entry closed")
-		assert.Equal(t, project, rep.Changes[1].Project)
-		assert.Equal(t, "up-a", rep.Changes[1].UploadID)
-	}
+	_, rep := planOf(t, ReconcileRequest{Project: "p", Adopt: true, Listings: listings}, a, g, c)
+	require.Equal(t, []ReconcileCode{ReconcileMovedClosed, ReconcileMovedOpened}, codesOf(rep))
+	assert.Equal(t, "a", rep.Changes[0].EntryID, "its own entry closed")
+	assert.Equal(t, "p", rep.Changes[1].Project)
+	assert.Equal(t, 3*gib, rep.Changes[1].ToBytes)
+
+	_, theirs := planOf(t, ReconcileRequest{Project: "q", Adopt: true, Listings: listings}, a, g, c)
+	assert.Empty(t, theirs.Changes)
+	require.Equal(t, []ReconcileCode{ReconcileMoved}, skipCodes(theirs))
+	assert.Contains(t, theirs.Skipped[0].Reason, `none of its data there is in "GLACIER", the class of entry "g", so which of it is project "q"'s can't be told`)
+
 	_, every := planOf(t, ReconcileRequest{Listings: listings}, a, g, c)
 	require.Len(t, every.Untracked, 1)
-	assert.Contains(t, every.Untracked[0].Reason, `budget reconcile PROJECT --adopt, for one of "p", "q", adopts it, and closes the moved entries`)
+	assert.Contains(t, every.Untracked[0].Reason, `budget reconcile "p" --adopt adopts it, and closes the moved entries`)
 }
 
 // TestPlanReconcile_AnAmbiguousEntryDoesntHideMoreThanItCounts is the

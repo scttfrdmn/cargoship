@@ -839,7 +839,7 @@ zero-width space, shows as an escape.
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
 | `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
-| `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of its entries at the snapshot, which charges the rest of each one's minimum storage duration, and a new entry for its data where it is now, per class, at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |
+| `moved_closed`, `moved_opened` | with `--adopt`, an upload moved outside CargoShip (`moved`, below) | a close of each of the project's entries of it when the move ended, which charges the rest of each one's minimum storage duration there, and a new entry for its data where it is now, per class, from when its copy there began, at that location's region, in the project named: S3 bills a move as a copy there and a delete here ([moves](#an-upload-moved-outside-cargoship)) |
 | `repriced` | its data didn't change, but the AWS Price List or a price override prices it otherwise, or the contract pricing changed its net price | a re-pricing of its entry: the new rate from the snapshot on ([re-pricing](#re-pricing)) |
 
 **A close dates the deletion at the snapshot, so it errs high.** The data left
@@ -848,14 +848,16 @@ correction of its size, which the output gives) and the snapshot. Its storage
 is counted to the snapshot. Before the class's minimum storage duration it
 makes no difference, since the rest of the minimum is charged either way.
 After it, the overcount is the storage from when the data left to the
-snapshot.
+snapshot. A move's close is dated when the move ended instead
+([moves](#an-upload-moved-outside-cargoship)).
 
 An entry it opens is priced at today's prices: the AWS Price List's where it
 answers, otherwise the built-in table's, which the output warns of, with the
 table's date. It books no requests, since the data wasn't uploaded then. Its
 class's minimum counts from the snapshot, later than S3 counts it, so an
 early deletion of it can be charged more than S3 charges, or when S3 charges
-none (errs high).
+none (errs high). A move's entry is opened from when its copy began
+instead.
 
 **It leaves an entry as it is when it can't tell.** Each such entry is listed
 with its code and the reason:
@@ -886,9 +888,13 @@ with its code and the reason:
   reported untracked, naming the entry, and `--adopt` opens entries for it
   beside it, which errs high.
 - `moved`: none of the upload is stored where the entry is recorded, or its
-  bucket is gone, but another location this run lists holds the upload, and
-  none of the upload's open entries is recorded there. It may have been moved
-  there outside CargoShip. Without `--adopt`, nothing changes: its entries
+  bucket is gone, but another location this run lists holds the upload in a
+  class no open entry recorded there is in, and none of the upload's open
+  entries in the entry's project is recorded there. It may have been moved
+  there outside CargoShip. So when one project's share of an upload is moved,
+  and its new entry is recorded where the upload is now, another project's
+  entries of it are still `moved`, not `gone`: the data they stand for is
+  there, in their class. Without `--adopt`, nothing changes: its entries
   stay open, counted at their recorded rates. They are reported, naming where
   the upload is, on each run that lists it there, and closed once no location
   listed holds it. The reason names the run that books the move,
@@ -915,7 +921,10 @@ with its code and the reason:
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
   upload can't be matched to one entry, or its location can't be listed. An
   upload whose entries are in more than one project is still closed, `gone`
-  or `bucket_gone`, when none of it is stored.
+  or `bucket_gone`, when none of it is stored. Where such an upload was moved,
+  data in a class that is no one project's is reported `mixed_projects`, and
+  an entry where it is now none of whose data is in its class there stays
+  open as `mixed_projects` ([moves](#an-upload-moved-outside-cargoship)).
 
 Any other listing failure, such as access denied, stops the reconcile before
 it writes anything. The one exception is a run with a project that S3
@@ -985,7 +994,9 @@ adopted by a run of a project with entries under that location, or one that
 that adopts it (`budget reconcile "p" --adopt`). So adopting doesn't move an
 upload's spend from one project to another. An upload with entries in more
 than one project is adopted by a run of either, since whose it is can't be
-told.
+told; but where its entries of either may have been moved there, each run
+adopts only the data in its own project's classes
+([moves](#an-upload-moved-outside-cargoship)).
 
 A run doesn't adopt data whose upload has an open entry under a location the
 run doesn't list, since that entry may stand for it. Nor is a copy under
@@ -1042,33 +1053,75 @@ cargoship budget reconcile project1 --adopt --apply
 ```
 
 - `moved_closed`: each of the upload's open entries of the project is
-  closed at the snapshot, which charges the rest of its minimum, as a
-  deletion does.
+  closed when the move ended, which charges the rest of its minimum there,
+  as a deletion does. A move deletes each object once it is copied, so the
+  move ended at the latest LastModified of the upload's data where it is
+  now. If a snapshot the ledger holds saw the entry's data stored later (a
+  correction of its size, or a re-pricing), it is closed there instead.
 - `moved_opened`: the data where the upload is now is opened in the project,
-  per class, from the snapshot, priced at that location's region. Its
-  minimum counts from the snapshot, later than S3 counts it from the copy,
-  which errs high.
+  per class, from the earliest LastModified of its data there, when its copy
+  began, priced at that location's region, with a minimum of its own.
+
+So the ledger counts each object at its old location until the move ended,
+and at its new one from when the move began. **It errs high by at most the
+dearer class's rate over the move's own duration**, from the first copy to
+the last: an object copied partway through is counted at both locations for
+the rest of the move. An upload of one object, copied at once, is counted
+exactly as S3 bills it. **It errs low only if the old copy was deleted after
+the move ended, and after every snapshot that saw it**: copied, then
+deleted later. A move that ended before the months the ledger has settled
+([the accrual ledger](#the-accrual-ledger)) is closed where they end, since
+they already hold the old copy's storage to there: that errs high by the
+old class's rate from the move's end to there.
 
 These aren't in the accrual ledger, so a budget doesn't count them: restoring
 a GLACIER or DEEP_ARCHIVE object, which S3 needs before it can copy one (the
-retrieval fee, and the restored copy's storage while it is kept), and the
-requests the copy and the delete made. Budget for them separately.
+retrieval fee, and the restored copy's storage while it is kept), the
+requests the copy and the delete made, and the data transfer between regions
+that a move to another region pays. Budget for them separately.
+
+An upload moved to more than one location listed is booked at each: its
+entries are closed once, and the data at each location is opened, since S3
+bills each copy. The rule below that an upload stored under more than one
+location stops the move applies only to an entry of it with no location.
 
 An entry of the upload with no location may stand for part of it. It is
-closed in the move too, at the snapshot, with the same early-deletion rule,
-when it is the run's project's, was recorded before `--min-age`, and the
-upload is stored under only one location listed, the one it was moved to.
-If what it stood for is the data there, not data moved, that books the rest
-of its minimum, which S3 doesn't charge: it errs high by at most that. Left
-open beside the data adopted, its class would be counted twice for good.
+closed in the move too, when the move ended, with the same early-deletion
+rule, when it is the run's project's, was recorded before `--min-age`, and
+the upload is stored under only one location listed, the one it was moved
+to. If what it stood for is the data there, not data moved, what it books
+is counted twice, since the data there is opened from its copy: it errs
+high by at most its whole minimum, or its storage up to the last snapshot
+that saw it, if that is longer. Left open beside the data adopted, its
+class would be counted twice for good.
+
+**An upload whose entries are in more than one project** is moved one
+project at a time, each by its own run, and each adopts only its share. The
+data where the upload is now is attributed to a project by its class: the
+class of that project's moved entries, when no other project's entry that
+may stand for it is in that class. So with project P's entries in STANDARD
+and Q's in GLACIER, P's run closes P's entries and adopts the STANDARD data,
+and reports the GLACIER data as Q's, naming `budget reconcile "Q" --adopt`.
+Q's entries stay `moved` until Q's run moves them; P's new entry where the
+upload is now doesn't close them as `gone`. Data in a class that is no one
+project's, such as one a copy into another class, or a lifecycle rule,
+leaves, is reported `mixed_projects`, naming the projects, and isn't
+adopted; a project whose entries' class isn't there books no move, and the
+reason says why. An entry where the upload is now none of whose data is in
+its class there now isn't closed as `class_closed` while another project's
+moved entries may stand for the data there: its data may be in another
+class, and closing it would leave its share to the other project, or to no
+one. It stays open as `mixed_projects`, counted at its recorded rate.
 
 Otherwise no part of the move is booked: the entries stay `moved`, and the
 reason says why. That happens when:
 
-- the data where the upload is now can't be adopted yet: it has no final
-  manifest, it was stored within `--min-age`, an entry of its upload was
-  recorded or closed within it, or it isn't the project's to adopt (see
-  **Untracked data** above);
+- the data at a location where the upload is now can't be adopted yet: it
+  has no final manifest, it was stored within `--min-age`, an entry of its
+  upload was recorded or closed within it, or it isn't the project's to
+  adopt (see **Untracked data** above, and the projects' shares above);
+- the upload's entries under two locations may have been moved to
+  different locations listed, so which data is whose can't be told;
 - an entry of the upload with no location can't be closed with the rest: it
   is another project's, was recorded within `--min-age`, or the upload is
   stored under more than one location listed. Closing the rest without it

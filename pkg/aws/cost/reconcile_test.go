@@ -38,9 +38,9 @@ func dataIn(class string, bytes, objects int64) map[string]ListedClass {
 }
 
 // storedUpload is an upload with a final manifest and data, stored long
-// before the snapshot.
+// before the snapshot, when the tests' entries were recorded.
 func storedUpload(data map[string]ListedClass) ListedUpload {
-	return ListedUpload{Data: data, Manifest: true, Newest: recordedAt}
+	return ListedUpload{Data: data, Manifest: true, Newest: recordedAt, Oldest: recordedAt, NewestData: recordedAt}
 }
 
 // listingAt is a listing of loc.

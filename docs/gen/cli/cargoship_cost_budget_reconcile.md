@@ -12,7 +12,7 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began.
+listing began, but a move's, which are dated when the move was made.
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -48,16 +48,26 @@ For each upload it finds one of these, each with a code that --json gives:
                  project named, from the snapshot.
   moved_closed   with --adopt, an upload moved outside CargoShip (moved,
                  below) is reconciled as S3 bills a move, a copy to the new
-                 location and a delete at the old one: its entries are closed
-                 at the snapshot, which charges the rest of each one's
-                 minimum, and
+                 location and a delete at the old one once each object is
+                 copied: the project's entries of it are closed when the move
+                 ended, the latest LastModified of its data where it is now,
+                 or later where a snapshot the ledger holds saw them, which
+                 charges the rest of each one's minimum there, and
   moved_opened   its data is opened in the project named where it is now,
-                 per class, from the snapshot, at that location's region. Its
-                 minimum counts from the snapshot, later than S3 counts it,
-                 which errs high. Its entries with no location are closed too,
-                 when that is the one location listed that holds any of it.
-                 Restoring an archived object to copy it, and the requests,
-                 aren't counted.
+                 per class, from the earliest LastModified of its data there,
+                 at that location's region, with a minimum of its own. That
+                 errs high by at most the dearer class's rate over the move,
+                 from the first copy to the last, and low only if the old
+                 copy was deleted after the move ended and after every
+                 snapshot that saw it. A move that ended before the months
+                 the ledger has settled is closed where they end, which errs
+                 high. Where the upload's entries are in more than one
+                 project, only the data in the classes of the project's own
+                 entries is adopted, and the rest is reported. Its entries
+                 with no location are closed too, when that is the one
+                 location listed that holds any of it. Restoring an archived
+                 object to copy it, the requests, and the transfer between
+                 regions aren't counted.
   repriced      its data didn't change, but its price did: the AWS Price
                  List, or a price override, prices it otherwise than the
                  rate in force, or the contract pricing changed its net
@@ -101,9 +111,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  for, where it counts at least what is stored, class by
                  class; otherwise the data is reported untracked, naming it.
   moved          none of the upload is where its entry is recorded, or its
-                 bucket is gone, but another location listed holds it, which
-                 none of its open entries is recorded under: it may have been
-                 moved there. Without --adopt its entries stay open, counted
+                 bucket is gone, but another location listed holds it in a
+                 class no open entry recorded there is in, and no open entry
+                 of the upload in the entry's project is recorded there: it
+                 may have been moved there. Without --adopt its entries stay open, counted
                  at their recorded rates, and close once no location listed
                  holds it. If it is at one such location, and they count at
                  least what is stored there, class by class, in bytes and
@@ -120,7 +131,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  names the location and the permission a run needs to list
                  it.
   mixed_projects, shared_class, empty_objects, bad_location
-                 its upload can't be matched to one entry, or listed.
+                 its upload can't be matched to one entry, or listed. Data
+                 moved where the upload's entries are in more than one
+                 project, in a class that is no one project's, is reported
+                 mixed_projects, naming them, and isn't adopted.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location
