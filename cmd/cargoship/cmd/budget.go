@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"strings"
 
@@ -106,7 +107,8 @@ is refused when the window's projected total would be over the budget with it.
 That total is what accrued in the window, the data stored now kept to the
 window's end, and the upload. The Window line is the window and what accrued
 in it so far. A budget set before windows has none, which is lifetime:
-everything accrued since the first record, and a month ahead.
+everything accrued since the first record, and the data stored kept a month
+ahead or to its minimum storage duration's end, whichever is later.
 
 The volume quota is cumulative: volume counts everything recorded for the
 project since its first upload, and never resets. So do the spending figures
@@ -142,7 +144,7 @@ Examples:
 			if len(args) != 1 {
 				return fmt.Errorf("%w: a project ID is required (or use --global for the org-wide budget)", ErrUsage)
 			}
-			return runBudgetStatus(cmd.Context(), *store, args[0], jsonOutput)
+			return runBudgetStatus(cmd.Context(), cmd.ErrOrStderr(), *store, args[0], jsonOutput)
 		},
 	}
 
@@ -289,7 +291,7 @@ Examples:
   cargoship budget list --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBudgetList(cmd.Context(), *store, jsonOutput)
+			return runBudgetList(cmd.Context(), cmd.ErrOrStderr(), *store, jsonOutput)
 		},
 	}
 
@@ -339,12 +341,13 @@ func refuseInheritedJSON(cmd *cobra.Command) error {
 
 // Implementation functions
 
-func runBudgetStatus(ctx context.Context, store, projectID string, jsonOutput bool) error {
+func runBudgetStatus(ctx context.Context, warn io.Writer, store, projectID string, jsonOutput bool) error {
 	// Load cost manager
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+	noteBudgetsFromMirror(warn, manager)
 
 	// Get budget status
 	status, err := manager.GetProjectBudgetStatus(projectID)
@@ -610,12 +613,13 @@ func ceilingStatus(over, alert bool, overLabel string) string {
 	}
 }
 
-func runBudgetList(ctx context.Context, store string, jsonOutput bool) error {
+func runBudgetList(ctx context.Context, warn io.Writer, store string, jsonOutput bool) error {
 	// Load cost manager
 	manager, err := loadCostManagerAt(ctx, store)
 	if err != nil {
 		return fmt.Errorf("failed to load cost manager: %w", err)
 	}
+	noteBudgetsFromMirror(warn, manager)
 
 	// Get all project budgets
 	budgets := manager.ListProjectBudgets()
@@ -707,6 +711,18 @@ func runBudgetRemove(ctx context.Context, store, projectID string) error {
 // Projects named "dvc_cache" or starting with "dvc_" are treated as DVC projects.
 func isDVCProject(id string) bool {
 	return id == "dvc_cache" || strings.HasPrefix(id, "dvc_")
+}
+
+// noteBudgetsFromMirror says on w when the budgets m holds were read from
+// the S3 store's local mirror, which may be stale, S3 having refused or
+// failed the read (#1987 review I2). `budget status` and `budget list`
+// showed them as the store's, saying nothing. The budget gate refuses an
+// upload a cost budget applies to then (cost.Manager.CheckWindowBudgets).
+func noteBudgetsFromMirror(w io.Writer, m *cost.Manager) {
+	if err := m.BudgetsFromMirror(); err != nil {
+		_, _ = fmt.Fprintf(w, "⚠️  %v. The budgets shown may not be the store's, "+
+			"and an upload a cost budget applies to is refused until S3 can be read\n", err)
+	}
 }
 
 // loadCostManager loads the cost manager from the budget store the

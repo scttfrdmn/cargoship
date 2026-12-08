@@ -46,8 +46,9 @@ func minEntry(id, project string, class config.StorageClass, bytes, objects int6
 // before t, what the data stored at t accrues to the window's end, and the
 // new upload to the window's end with its requests, each with what a delete
 // at t can't avoid, through its minimum's end or the window's (#1475, #1444
-// §3.2). A lifetime window projects existing data a month ahead, and the new
-// upload a month or its minimum, whichever is longer (P3).
+// §3.2). A lifetime window projects existing data and the new upload a
+// month ahead or to the minimum's end, whichever is later (P3, #1987 review
+// I1).
 func TestProjectWindow(t *testing.T) {
 	std, deep, ir := config.StorageClassStandard, config.StorageClassDeepArchive, config.StorageClassGlacierIR
 	std100, std50 := monthOf(std, 100*gib, 1000), monthOf(std, 50*gib, 500)
@@ -62,6 +63,8 @@ func TestProjectWindow(t *testing.T) {
 	// each, at the table's rate, net at 80% of list.
 	iaEmpty := 2000 * 128.0 / (1 << 20) * pricingfallback.StoragePrice(config.StorageClassStandardIA)
 	iaEmptyMonth := pricelist.NewAmount(iaEmpty, 0.8*iaEmpty)
+	deletedLater := minEntry("deleted-later", "p1", ir, 100*gib, 1000, day(2027, 1, 12))
+	deletedLater.Closes = []AccrualClose{{ID: "d2", At: day(2027, 1, 14), Whole: true, Reason: CloseDelete}}
 	ahead := testEntry("ahead", "p1", std, 100*gib, 1000, day(2027, 1, 16))
 	ahead.OneTime = pricelist.NewAmount(0.02, 0.016)
 	fixedToTomorrow := Window{Type: WindowFixed, Start: day(2027, 1, 1), End: day(2027, 1, 17)} // its last day is the 16th
@@ -80,6 +83,8 @@ func TestProjectWindow(t *testing.T) {
 		accrued, existing, existCom pricelist.Amount
 		newer, newCom               pricelist.Amount
 		end, newEnd                 time.Time
+		// existEnd is where existing data is projected to, when it isn't end.
+		existEnd time.Time
 	}{
 		{
 			name:    "accrued alone is under the budget, but the projection is over",
@@ -195,14 +200,30 @@ func TestProjectWindow(t *testing.T) {
 		},
 		{
 			// 15 January 2027 12:00 + 180 days is 14 July 12:00: 16.5/31 of
-			// January, February to June, and 13.5/31 of July.
-			name:    "a lifetime window projects a new DEEP_ARCHIVE upload to its 180 days",
+			// January, February to June, and 13.5/31 of July. The existing
+			// entry's 180 days end on 9 July: 16.5/31 of January, February
+			// to June, and 8/31 of July.
+			name:    "a lifetime window projects a new DEEP_ARCHIVE upload, and existing data, to its 180 days",
 			entries: []AccrualEntry{minEntry("deep", "p1", deep, 1024*gib, 1000, day(2027, 1, 10))},
 			w:       lifetime, at: projectedAt, upload: gatedUpload(deep, 1024*gib, 1000), budget: 10,
 			over:    [3]bool{false, false, false},
-			accrued: deepTiB.Times(5.5 / 31), existing: deepTiB, existCom: deepTiB,
+			accrued: deepTiB.Times(5.5 / 31), existing: deepTiB.Times(5 + 24.5/31), existCom: deepTiB.Times(5 + 24.5/31),
 			newer: deepTiB.Times(5 + 30.0/31), newCom: deepTiB.Times(5 + 30.0/31),
-			end: monthAfter(projectedAt), newEnd: time.Date(2027, 7, 14, 12, 0, 0, 0, time.UTC),
+			end: monthAfter(projectedAt), newEnd: time.Date(2027, 7, 14, 12, 0, 0, 0, time.UTC), existEnd: day(2027, 7, 9),
+		},
+		{
+			// Its 90 days end on 1 April: 16.5/31 of January, February, and
+			// March. A month ahead alone, existing data was under the
+			// budget. The entry deleted on the 14th booked the rest of its
+			// 90 days, to 12 April, then.
+			name:    "a lifetime window projects existing GLACIER_IR to its 90 days, but not data already deleted",
+			entries: []AccrualEntry{minEntry("ir", "p1", ir, 100*gib, 1000, day(2027, 1, 1)), deletedLater},
+			w:       lifetime, at: projectedAt, upload: gatedUpload(std, 50*gib, 500), budget: 1.80,
+			over:     [3]bool{false, true, true},
+			accrued:  ir100.Times(14.5 / 31).Plus(ir100.Times(2.0 / 31)).Plus(ir100.Times(18.0/31 + 2 + 11.0/30)),
+			existing: ir100.Times(2 + 16.5/31), existCom: ir100.Times(2 + 16.5/31),
+			newer: std50, newCom: none,
+			end: monthAfter(projectedAt), newEnd: monthAfter(projectedAt), existEnd: day(2027, 4, 1),
 		},
 	}
 	for _, tt := range tests {
@@ -229,6 +250,11 @@ func TestProjectWindow(t *testing.T) {
 			assert.True(t, p.At.Equal(tt.at), "at %s", p.At)
 			assert.True(t, p.End.Equal(tt.end), "end %s, want %s", p.End, tt.end)
 			assert.True(t, p.NewEnd.Equal(tt.newEnd), "new end %s, want %s", p.NewEnd, tt.newEnd)
+			existEnd := tt.existEnd
+			if existEnd.IsZero() {
+				existEnd = tt.end
+			}
+			assert.True(t, p.ExistingEnd.Equal(existEnd), "existing end %s, want %s", p.ExistingEnd, existEnd)
 		})
 	}
 }

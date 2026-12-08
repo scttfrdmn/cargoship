@@ -15,11 +15,15 @@ package cost
 // deletion, past E too, so deleting data still in its minimum never takes
 // the window below its committed part, and can take it above its projection.
 //
-// A lifetime window has no end, so it projects to a horizon (P3): existing
-// data a month past t, and the new upload a month past t or to its minimum's
+// A lifetime window has no end, so it projects to a horizon (P3): each
+// entry open at t, and the new upload, a month past t or to its minimum's
 // end, whichever is later. The month is one of storage as S3 bills it
 // (monthAfter), so a new upload's projection in a lifetime window is what
 // the gate charged before windows: a month of storage and its requests.
+// Existing data is kept to its minimum's end as the upload is (#1987 review
+// I1): kept only a month, an upload's 180 days of DEEP_ARCHIVE were counted
+// on the day it was gated and a month of them from the next day on, so
+// daily uploads under a $1 budget committed $2.05 by the fourth day.
 //
 // The budget gate refuses an upload on it (Manager.CheckWindowBudgets).
 
@@ -70,8 +74,14 @@ type Projection struct {
 	// projection starts.
 	At time.Time
 	// End is where existing data is projected to: the window's End, or, for
-	// a lifetime window, a month of storage past At (monthAfter).
+	// a lifetime window, a month of storage past At (monthAfter), and each
+	// entry still in its minimum storage duration there to the minimum's end
+	// (ExistingEnd).
 	End time.Time
+	// ExistingEnd is the latest existing data is projected to: End, or, for
+	// a lifetime window, the latest minimum storage duration's end past it
+	// of the entries in the projection's scope.
+	ExistingEnd time.Time
 	// NewEnd is where the new upload is projected to: End, or, for a
 	// lifetime window, End or its minimum storage duration's end, whichever
 	// is later (the latest of them, for more than one upload).
@@ -82,12 +92,14 @@ type Projection struct {
 	Accrued pricelist.Amount
 	// Existing is what the ledger accrues in [At, End), with the data open
 	// at At kept to End: storage, at each entry's own stored rate, and any
-	// requests and early deletion booked then.
+	// requests and early deletion booked then. In a lifetime window, an
+	// entry's storage runs on to its minimum's end where that is past End.
 	Existing pricelist.Amount
 	// ExistingCommitted is the part of Existing's storage a delete at At
 	// can't avoid: each open entry's to its minimum's end or End, whichever
-	// is first. A delete at At books more, the rest of the minimum past End
-	// too, as S3 bills early deletion.
+	// is first (in a lifetime window, to its minimum's end). In a fixed or
+	// calendar window, a delete at At books more, the rest of the minimum
+	// past End too, as S3 bills early deletion.
 	ExistingCommitted pricelist.Amount
 	// New is the new upload's storage in [At, NewEnd).
 	New pricelist.Amount
@@ -136,7 +148,7 @@ func (l AccrualLedger) ProjectWindow(w Window, project string, global bool, at t
 	if err != nil {
 		return Projection{}, fmt.Errorf("budget projection: %w", err)
 	}
-	p := Projection{Window: w, At: at, End: end, NewEnd: end}
+	p := Projection{Window: w, At: at, End: end, ExistingEnd: end, NewEnd: end}
 	for _, u := range uploads {
 		n, err := u.projected(w, at, end)
 		if err != nil {
@@ -155,9 +167,20 @@ func (l AccrualLedger) ProjectWindow(w Window, project string, global bool, at t
 	p.Accrued = cost(w.Start, at).Total()
 	p.Existing = cost(at, end).Total()
 	for _, i := range l.live() {
-		if e := &l.Entries[i]; global || e.Project == project {
-			p.ExistingCommitted = p.ExistingCommitted.Plus(e.committed(at, end))
+		e := &l.Entries[i]
+		if !global && e.Project != project {
+			continue
 		}
+		to := end
+		closedAt, closed := e.ClosedAt()
+		if m := e.minimumEnd(); w.End.IsZero() && m.After(end) && (!closed || closedAt.After(end)) {
+			// I1: kept to its minimum's end, as the upload is. Data deleted
+			// already booked the rest of it then.
+			to = m
+			p.ExistingEnd = latest(p.ExistingEnd, m)
+			p.Existing = p.Existing.Plus(e.Cost(end, m).Storage)
+		}
+		p.ExistingCommitted = p.ExistingCommitted.Plus(e.committed(at, to))
 	}
 	return p, nil
 }

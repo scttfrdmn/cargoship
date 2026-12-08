@@ -97,9 +97,9 @@ The volume quota is **cumulative**: it is compared with everything recorded for
 the project since its first record, and it never resets. The cost budget is
 enforced on its [window](#budget-windows): a calendar month, quarter or year, a
 fixed span, or lifetime. `budget status` reports the cumulative recorded totals
-of both, and on its Window line what the window has accrued. Its daily rates are averaged over the project's
-recorded history, from the date of its first record through today, and its
-projection carries those rates 30 days forward.
+of both, and on its Window line what the window has accrued. Its daily rates
+are averaged over the project's recorded history, from the date of its first
+record through today, and its projection carries those rates 30 days forward.
 
 Set either or both. Use `0` for unlimited on either axis:
 
@@ -281,10 +281,11 @@ Without `--period`, a budget that exists keeps its window, and only a new
 budget gets `monthly`. A budget set before v0.52.0 has no window, which is
 lifetime: it counts everything accrued since its first record, and stays
 lifetime until you pass `--period`. Its gate counts that, and the data stored
-now for a month ahead, where v0.51.1 counted each upload's first month once, so
-a lifetime budget whose data has been stored for months can refuse an upload
-that v0.51.1 let through. Give it a window to cap a month, a quarter or a year
-instead. Nothing is migrated or written for it, and
+now for a month ahead or to the end of its minimum storage duration, whichever
+is later, where v0.51.1 counted each upload's first month once. So a lifetime
+budget whose data has been stored for months, or is still in its minimum, can
+refuse an upload that v0.51.1 let through. Give it a window to cap a month, a
+quarter or a year instead. Nothing is migrated or written for it, and
 `budget status` and `budget list` say so on each of its lines: "lifetime, since
 2026-03-04 (UTC); `budget set P --period monthly` to cap a month".
 
@@ -377,10 +378,13 @@ would be over the budget. The projected total is the sum of:
 - **existing data**: the data stored now, kept to the window's end;
 - **this upload**: kept to the window's end, with **its requests**.
 
-A lifetime window has no end, so it keeps the data stored now a month ahead,
-and the upload a month or to the end of its storage class's minimum storage
-duration, whichever is later: 100 GiB of DEEP_ARCHIVE is charged 180 days.
-Each term gives how much of it is **committed**: the storage inside a minimum
+A lifetime window has no end, so it keeps the data stored now, and the upload,
+a month ahead or to the end of its storage class's minimum storage duration,
+whichever is later. 100 GiB of DEEP_ARCHIVE is charged its 180 days on the day
+it is uploaded, and the rest of them on each day after, until they end, so
+uploads a day apart can't commit more than the budget between them. Data
+deleted already is in **accrued so far**, with the rest of its minimum. Each
+term gives how much of it is **committed**: the storage inside a minimum
 storage duration, which deleting the data wouldn't save, since S3 bills the
 rest of the minimum anyway.
 
@@ -418,8 +422,8 @@ Where the projection errs:
   in the window is the most.
 
 The gate fails closed. A cost budget is enforced on the accrual ledger, so
-when one applies and the ledger can't be used, the upload is refused, with
-exit `1`, and the error names why:
+when one applies and the ledger, or the budgets themselves, can't be used,
+the upload is refused, with exit `1`, and the error names why:
 
 - **Denied**: the credentials may not read the store's `accrual/` objects. The
   error names the object, the permission, and the `accrual/*` resource the
@@ -428,9 +432,20 @@ exit `1`, and the error names why:
 - **Corrupt**: the ledger can't be parsed. It is kept as found.
 - **The mirror**: S3 couldn't be reached, and the ledger was read from its
   local copy, which may be stale. Retry once the store can be reached.
+- **The budgets from the mirror**: S3 refused or failed the read of the
+  budgets, and they were read from the store's local copy, which may be
+  stale: a budget lowered or set since isn't in it. The error gives S3's.
+  When S3 denied the read, the credentials need `s3:ListBucket` on the
+  bucket and `s3:GetObject` on the store's objects; otherwise, retry once S3
+  can be read. `budget status` and `budget list` say on stderr when the
+  budgets they show came from the mirror.
 
 ```
 Error: refusing: the cost budget can't be enforced: the budget store couldn't be reached, and was read from its local mirror, which may be stale, so the accrual ledger isn't saved from it; a budget isn't enforced on a copy that may be stale, so retry once the store can be reached (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
+```
+
+```
+Error: refusing: the cost budget can't be enforced: the budgets were read from the budget store's local mirror, which may be stale, because S3 couldn't be read: s3://research-data/budgets/: … AccessDenied …; S3 denied the read: grant s3:ListBucket on the bucket and s3:GetObject on the store's objects (pass --ignore-budget to skip the budget check, the cost budget and the volume quota both)
 ```
 
 `--ignore-budget` skips the whole check, the volume quota too. A volume quota
@@ -1116,9 +1131,10 @@ cargoship budget set clinical-trial --cost 25000 --cost-alert 0.90
 ```
 
 When an upload is blocked, your options are to raise the budget (if funds
-allow), upload less, or pass `--ignore-budget` to go ahead deliberately. Waiting
-doesn't help: budgets never reset, and deleting data already uploaded doesn't
-lower the recorded total.
+allow), upload less, delete data past its minimum storage duration, or pass
+`--ignore-budget` to go ahead deliberately. A monthly, quarterly or yearly
+window starts afresh with the next one; a fixed or lifetime window doesn't
+([The budget gate](#the-budget-gate)). The volume quota never resets.
 
 ## Exporting for external monitoring
 
@@ -1140,16 +1156,20 @@ Every checked run goes through this sequence before transferring data:
 1. **Check the volume quota** — would the run's size (before compression) push
    the projected volume past the limit? The volume recorded afterwards is the
    same measure, plus any archive padding.
-2. **Estimate** the run's cost from its size, storage class and region, at list
-   prices, or net of your contract pricing when `cost_control.pricing` is set.
-3. **Check the cost budget** — would that push projected spend past the limit?
+2. **Estimate** the run's cost from its size, object count, storage class and
+   region, at list prices, or net of your contract pricing when
+   `cost_control.pricing` is set.
+3. **Check the cost budget** — would the window's projected total, with the
+   run, be over the limit? That total is what the accrual ledger accrued in
+   the window, the data stored now kept to the window's end, and the run
+   ([The budget gate](#the-budget-gate)).
 4. **Proceed or refuse.**
 
 When the run completes, its estimated cost and size are recorded in the budget
-store; nothing is reconciled with your AWS bill afterwards. Only recorded runs
-count, as the table above says; other tools are never recorded. Programmatic
-access to
-the same checks (`CheckProjectBudget`, `CheckProjectVolumeQuota`,
+store, and its entry in the accrual ledger; nothing is reconciled with your AWS
+bill afterwards. Only recorded runs count, as the table above says; other tools
+are never recorded. Programmatic access to the same checks
+(`CheckWindowBudgets`, `ProjectWindow`, `CheckProjectVolumeQuota`,
 `SetProjectBudget`, `GetProjectBudgetStatus`) lives in the
 `github.com/scttfrdmn/cargoship/pkg/aws/cost` package.
 :::

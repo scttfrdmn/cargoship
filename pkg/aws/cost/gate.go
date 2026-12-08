@@ -9,7 +9,8 @@ package cost
 // A cost budget is enforced on the accrual ledger, so a ledger this build
 // can't use refuses while one applies (the fail-closed contract of #1768):
 // one the store denied, one a newer cargoship wrote, one that can't be
-// parsed, and one read from the local mirror, which may be stale. With no
+// parsed, and one read from the local mirror, which may be stale. So do
+// budgets read from the S3 store's local mirror (#1987 review I2). With no
 // cost limit nothing is enforced on it, and the volume quota is the
 // records', as before (#1702, P6).
 
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
@@ -57,21 +59,24 @@ func NewUploadOf(class config.StorageClass, bytes int64, est *CostEstimate) (New
 // It refuses, too, with a *BudgetWindowEndedError when a fixed window has
 // ended, so no window counts the uploads; and with a
 // *BudgetUnenforceableError when a cost budget applies and the accrual
-// ledger can't be used. A fixed window that hasn't started is projected
-// from its start, erring high: an upload's requests are counted in it.
+// ledger can't be used, or the budgets were read from the S3 store's local
+// mirror (BudgetsFromMirror). A fixed window that hasn't started is
+// projected from its start, erring high: an upload's requests are counted
+// in it.
 //
 // It checks the cost budgets set in the budget store: a library's
 // BudgetPeriods and MaxMonthlyBudget are checked by CheckProjectBudget,
 // which the CLI doesn't use. The store is the one this Manager last read:
 // Reload re-reads it.
 func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) error {
-	pb, hasProject := m.config.ProjectBudgets[projectID]
-	project := projectID != "" && hasProject && pb.MaxBudget > 0
-	gb := m.config.GlobalBudget
-	global := gb != nil && gb.MaxBudget > 0
+	project, global := m.windowBudgets(projectID)
 	if !project && !global {
 		return nil
 	}
+	if m.fromMirror != nil {
+		return &BudgetUnenforceableError{Err: m.fromMirror}
+	}
+	pb, gb := m.config.ProjectBudgets[projectID], m.config.GlobalBudget
 	b := m.accrualBook()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -92,6 +97,21 @@ func (m *Manager) CheckWindowBudgets(projectID string, loads ...[]NewUpload) err
 		return g.check(b.view, now, loads)
 	}
 	return nil
+}
+
+// WindowBudgetsApply reports whether CheckWindowBudgets checks a cost
+// budget for projectID: the project's or the global one, with a limit.
+func (m *Manager) WindowBudgetsApply(projectID string) bool {
+	project, global := m.windowBudgets(projectID)
+	return project || global
+}
+
+// windowBudgets is whether projectID's cost budget, and the global one,
+// have a limit for CheckWindowBudgets to check.
+func (m *Manager) windowBudgets(projectID string) (project, global bool) {
+	pb, ok := m.config.ProjectBudgets[projectID]
+	gb := m.config.GlobalBudget
+	return projectID != "" && ok && pb.MaxBudget > 0, gb != nil && gb.MaxBudget > 0
 }
 
 // windowGate is one cost budget the gate checks: project's, or the global
@@ -171,7 +191,7 @@ type BudgetWindowEndedError struct {
 
 // Error names the window, when it ended, and both ways on.
 func (e *BudgetWindowEndedError) Error() string {
-	kind, subject, set := "project budget", fmt.Sprintf("project %q's", e.ProjectID), "cargoship budget set "+e.ProjectID
+	kind, subject, set := "project budget", fmt.Sprintf("project %q's", e.ProjectID), "cargoship budget set "+shellarg.Quote(e.ProjectID)
 	if e.ProjectID == "" {
 		kind, subject, set = "global budget", "the global", "cargoship budget set --global"
 	}
@@ -181,10 +201,17 @@ func (e *BudgetWindowEndedError) Error() string {
 		kind, subject, windowName(e.Window), e.Window.Last().Format(time.DateOnly), set, set)
 }
 
+// errBudgetsFromMirror is why a cost budget can't be enforced when the
+// budgets were read from the S3 store's local mirror (#1987 review I2): the
+// store's read was refused or failed, and the mirror may be stale, so a
+// budget lowered or set since isn't in it.
+var errBudgetsFromMirror = errors.New("the budgets were read from the budget store's local mirror, which may be stale, because S3 couldn't be read")
+
 // BudgetUnenforceableError is the gate's refusal when a cost budget applies
 // but the accrual ledger it is enforced on can't be used (#1768's contract
 // for #1475): the store denied it, a newer cargoship wrote it, it can't be
-// parsed, or only the local mirror, which may be stale, could be read.
+// parsed, or only the local mirror, which may be stale, could be read. Or
+// the budgets themselves were read from the local mirror (#1987 review I2).
 type BudgetUnenforceableError struct {
 	// Err is why: the ledger's read or save error.
 	Err error
@@ -202,6 +229,10 @@ func (e *BudgetUnenforceableError) Error() string {
 		lead = "the accrual ledger is corrupt: "
 	case errors.Is(e.Err, errAccrualFromMirror):
 		advice = "; a budget isn't enforced on a copy that may be stale, so retry once the store can be reached"
+	case errors.Is(e.Err, errBudgetsFromMirror) && isAccessDenied(e.Err):
+		advice = "; S3 denied the read: grant s3:ListBucket on the bucket and s3:GetObject on the store's objects"
+	case errors.Is(e.Err, errBudgetsFromMirror):
+		advice = "; a budget isn't enforced on it, so retry once S3 can be read"
 	default:
 		lead = "the accrual ledger can't be used: "
 	}
@@ -237,7 +268,7 @@ func (e *BudgetExceededError) projectionText() string {
 	}
 	usd := func(v float64) string { return smallAmount(v) + " " + e.Currency }
 
-	kind, subject, set := "project budget exceeded", fmt.Sprintf("project %q's", e.ProjectID), "cargoship budget set "+e.ProjectID
+	kind, subject, set := "project budget exceeded", fmt.Sprintf("project %q's", e.ProjectID), "cargoship budget set "+shellarg.Quote(e.ProjectID)
 	if e.ProjectID == "" {
 		kind, subject, set = "global budget exceeded", "the global", "cargoship budget set --global"
 	}
@@ -259,15 +290,19 @@ func (e *BudgetExceededError) projectionText() string {
 		}
 		return "kept a month, to " + end.Format("2006-01-02 15:04 UTC")
 	}
+	existing := to(p.End, false)
+	if p.ExistingEnd.After(p.End) {
+		existing += ", or to its minimum storage duration's end where that is later, as late as " + p.ExistingEnd.Format("2006-01-02 15:04 UTC")
+	}
 	fmt.Fprintf(&b, "  accrued so far: %s\n", money(p.Accrued))
-	fmt.Fprintf(&b, "  existing data, %s: %s, of which committed %s\n", to(p.End, false), money(p.Existing), money(p.ExistingCommitted))
+	fmt.Fprintf(&b, "  existing data, %s: %s, of which committed %s\n", existing, money(p.Existing), money(p.ExistingCommitted))
 	fmt.Fprintf(&b, "  this upload, %s: %s, of which committed %s\n", to(p.NewEnd, p.NewEnd.After(p.End)), money(p.New), money(p.NewCommitted))
 	fmt.Fprintf(&b, "  this upload's requests: %s", money(p.NewOneTime))
 
 	if without := p.WithoutUpload(); without.NetCost > e.MaxBudget {
 		by := "by the window's end (" + p.Window.Last().Format(time.DateOnly) + ")"
 		if p.Window.End.IsZero() {
-			by = "by " + p.End.Format("2006-01-02 15:04 UTC")
+			by = "by " + latest(p.End, p.ExistingEnd).Format("2006-01-02 15:04 UTC")
 		}
 		raise := "raise the budget ('" + set + " --cost USD')"
 		remedy := "delete data past its minimum storage duration, or " + raise
@@ -285,7 +320,8 @@ func (e *BudgetExceededError) projectionText() string {
 		if !e.Since.IsZero() {
 			since = e.Since.Format(time.DateOnly)
 		}
-		fmt.Fprintf(&b, "\nwith no window, a budget counts all the storage accrued since %s, and a month ahead; before v0.52.0, only each upload's first month counted. "+
+		fmt.Fprintf(&b, "\nwith no window, a budget counts all the storage accrued since %s, and the data stored kept a month ahead or to its minimum storage duration's end, "+
+			"whichever is later; before v0.52.0, only each upload's first month counted. "+
 			"'%s --period monthly' (or quarterly, yearly, or fixed with --start and --end) counts a window instead", since, set)
 	}
 	return b.String()

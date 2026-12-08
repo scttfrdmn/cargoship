@@ -80,7 +80,7 @@ func TestEnforceBudgetCaps_OnNet(t *testing.T) {
 			require.NoError(t, mgr.SetProjectBudget("p", 22.5, 0, 0.8, 0.75))
 			_, err = mgr.UpdateProjectBudget("p", cost.BudgetLimitsUpdate{Window: &cost.WindowSpec{Type: cost.WindowLifetime}})
 			require.NoError(t, err)
-			err = enforceBudgetCaps(ctx, mgr, "p", cargoconfig.StorageClassStandard, "us-east-1", budgetLoad{sizeGB: 1024})
+			err = enforceBudgetCaps(ctx, io.Discard, mgr, "p", cargoconfig.StorageClassStandard, "us-east-1", budgetLoad{sizeGB: 1024})
 			var exceeded *cost.BudgetExceededError
 			assert.Equal(t, tt.refused, errors.As(err, &exceeded), "%v", err)
 		})

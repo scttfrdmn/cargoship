@@ -1077,7 +1077,7 @@ func (b *accrualBook) loadFrom(r accrualRead, err error, legacy LedgerState) {
 	if b.store != nil {
 		if err != nil {
 			b.problem, b.stored, b.mirror = err, AccrualLedger{}, false
-			b.warn(err)
+			b.warn(err, warnAccrualUnread)
 		} else {
 			b.problem, b.stored, b.mirror = nil, r.ledger, r.mirror
 			if !r.now.IsZero() {
@@ -1102,12 +1102,13 @@ func (b *accrualBook) refresh(legacy LedgerState) {
 func (b *accrualBook) refreshLocked(now time.Time) {
 	l, err := applyOwnEntries(b.stored, b.pending, b.legacy)
 	if err != nil {
-		b.warn(fmt.Errorf("this process's accrual entries don't merge with the store's, so they're left out of the view: %w", err))
+		b.warn(fmt.Errorf("this process's accrual entries don't merge with the store's, so they're left out of the view: %w", err), warnAccrualPartial)
 		l = b.stored.clone()
 	}
 	view, skipped := adoptLegacy(l, b.legacy, b.pricer, now)
 	if len(skipped) > 0 {
-		b.warn(fmt.Errorf("%d legacy records have no time or a negative size, so they aren't adopted into the accrual ledger (only a hand edit makes one): %v", len(skipped), skipped))
+		b.warn(fmt.Errorf("%d legacy records have no time or a negative size, so they aren't adopted into the accrual ledger (only a hand edit makes one): %v", len(skipped), skipped),
+			warnAccrualPartial)
 	}
 	b.view = view
 }
@@ -1291,7 +1292,11 @@ func (b *accrualBook) failed(err error) error {
 	if isAccrualProblem(err) {
 		b.problem = err
 	}
-	b.warn(err)
+	otherwise := warnAccrualUnsaved
+	if b.problem != nil {
+		otherwise = warnAccrualUnsavedUnread
+	}
+	b.warn(err, otherwise)
 	b.refreshLocked(b.now())
 	return err
 }
@@ -1318,9 +1323,27 @@ func isAccrualProblem(err error) bool {
 	return errors.Is(err, errAccrualAccessDenied) || errors.Is(err, errAccrualNewerFormat) || errors.Is(err, ErrBudgetStoreCorrupt)
 }
 
+// The warnings for a ledger that can't be read or saved, or used in part,
+// for a reason that is none of the problems warn names, each saying what
+// the gate then does (#1987 review): warnAccrualUnread for a read that
+// failed, which leaves the ledger unusable (unusableLocked);
+// warnAccrualUnsaved for a save that failed, which leaves the view as last
+// read, or warnAccrualUnsavedUnread when the last read failed too; and
+// warnAccrualPartial for a view that leaves part of it out.
+const (
+	warnAccrualUnread = "budget store: the accrual ledger couldn't be read, so a cost budget can't be enforced: " +
+		"an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
+	warnAccrualUnsaved = "budget store: the accrual ledger couldn't be saved; a cost budget is enforced on it as last read, " +
+		"with this process's entries, and a later save adopts the store's records"
+	warnAccrualUnsavedUnread = "budget store: the accrual ledger couldn't be saved, and the last read of it failed, so a cost budget can't be enforced: " +
+		"an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
+	warnAccrualPartial = "budget store: part of the accrual ledger is left out of the view, and a cost budget is enforced on the rest"
+)
+
 // warn logs err, the reason the ledger can't be read or written, once per
-// reason, saying what cargoship does instead. The caller holds b.mu.
-func (b *accrualBook) warn(err error) {
+// reason, saying what cargoship does instead: otherwise, for a reason that
+// is none of the problems it names. The caller holds b.mu.
+func (b *accrualBook) warn(err error, otherwise string) {
 	var msg string
 	switch {
 	case errors.Is(err, errAccrualAccessDenied):
@@ -1332,8 +1355,11 @@ func (b *accrualBook) warn(err error) {
 	case errors.Is(err, ErrBudgetStoreCorrupt):
 		msg = "budget store: the accrual ledger can't be read, so cargoship won't write it (it is kept as found, for diagnosis), and a cost budget can't be enforced: " +
 			"an upload a cost budget applies to is refused (--ignore-budget skips the check)"
+	case errors.Is(err, errAccrualFromMirror):
+		msg = "budget store: the store was read from its local mirror, which may be stale, so the accrual ledger isn't saved, and a cost budget can't be enforced: " +
+			"an upload a cost budget applies to is refused until the store can be reached (--ignore-budget skips the check)"
 	default:
-		msg = "budget store: the accrual ledger couldn't be read or saved; budgets are enforced on the ledger as last read, and a later save adopts the store's records"
+		msg = otherwise
 	}
 	if key := msg + err.Error(); key != b.warned {
 		b.warned = key

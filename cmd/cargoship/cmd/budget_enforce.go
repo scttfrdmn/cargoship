@@ -88,11 +88,14 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 // enforced exactly, on the records. A cost budget is enforced on its window's projected
 // total (#1475, cost.Manager.CheckWindowBudgets): what the window accrued, the data
 // stored now kept to the window's end, and the upload, priced on its raw bytes (#1970).
-// If the upload's cost estimate fails (e.g. a pricing lookup is unavailable) the upload
-// isn't priced, rather than blocking a backup, but the window is still checked without
-// it, and an accrual ledger the budget can't be enforced on still refuses. With
-// cost_control.require_live_pricing set and a cost budget to enforce, it fails closed
-// instead, and refuses an estimate priced from the fallback table (#1391).
+// If a load's cost estimate fails in a class (e.g. a pricing lookup is unavailable),
+// it isn't priced there, rather than blocking a backup: the window is still checked
+// with every load and class that was priced, warn is told what wasn't when a cost
+// budget applies, and an accrual ledger the budget can't be enforced on still refuses.
+// Before #1987's review, the first failed estimate dropped every load already priced,
+// and nothing said so. With cost_control.require_live_pricing set and a cost budget to
+// enforce, it fails closed instead, and refuses an estimate priced from the fallback
+// table (#1391).
 //
 // loads are the uploads the operation makes, usually one. Each is priced on its
 // own, so one upload's large chunks can't average away another's per-object
@@ -103,7 +106,8 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 // the agent started was never enforced, and each agent counted only its own
 // spend against a shared ceiling. A store that can't be re-read refuses, as one
 // that can't be loaded does (#1078).
-func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string, loads ...budgetLoad) error {
+func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, projectID string, sc cargoconfig.StorageClass, region string,
+	loads ...budgetLoad) error {
 	if mgr == nil {
 		return nil
 	}
@@ -119,6 +123,7 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 		return err
 	}
 	priced := make([][]cost.NewUpload, 0, len(loads))
+	var unpriced []string
 	for _, l := range loads {
 		// #1443: in each class the load's objects can land in; the gate
 		// prices it at the dearest in the window.
@@ -128,16 +133,26 @@ func enforceBudgetCaps(ctx context.Context, mgr *cost.Manager, projectID string,
 			if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
 				return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
 			}
-			if err != nil || est == nil {
-				return checkWindowBudgets(mgr, projectID) // the upload unpriced: see above
+			if err == nil && est == nil {
+				err = errors.New("no estimate")
 			}
-			u, err := cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+			var u cost.NewUpload
+			if err == nil {
+				u, err = cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+			}
 			if err != nil {
-				return checkWindowBudgets(mgr, projectID)
+				unpriced = append(unpriced, fmt.Sprintf("%.2f GiB in %s (%v)", l.sizeGB, class, err))
+				continue
 			}
 			alts = append(alts, u)
 		}
-		priced = append(priced, alts)
+		if len(alts) > 0 {
+			priced = append(priced, alts)
+		}
+	}
+	if len(unpriced) > 0 && mgr.WindowBudgetsApply(projectID) {
+		_, _ = fmt.Fprintf(warn, "⚠️  budget check: part of this upload couldn't be priced, so the cost budget was checked without it, "+
+			"which errs low: %s\n", strings.Join(unpriced, "; "))
 	}
 	return checkWindowBudgets(mgr, projectID, priced...)
 }

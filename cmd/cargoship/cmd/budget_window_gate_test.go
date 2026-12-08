@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -59,7 +60,7 @@ func storeData(t *testing.T, path, project, id string, class cargoconfig.Storage
 // a fresh load of the store at path.
 func gate(t *testing.T, path, project string, class cargoconfig.StorageClass, gib float64, objects int64) error {
 	t.Helper()
-	return enforceBudgetCaps(context.Background(), gateManager(t, path), project, class, "us-east-1", budgetLoad{sizeGB: gib, objects: objects})
+	return enforceBudgetCaps(context.Background(), io.Discard, gateManager(t, path), project, class, "us-east-1", budgetLoad{sizeGB: gib, objects: objects})
 }
 
 // requireOver requires err to be the gate's refusal of a window's total,

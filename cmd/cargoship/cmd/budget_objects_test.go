@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -55,7 +56,7 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 
 	mgr := gateTestManager(t)
 	require.NoError(t, mgr.SetProjectBudget("p", 0.005, 0, 0.8, 0.8))
-	err := enforceBudgetCaps(ctx, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB, objects: gateObjects(ctx, cfg, root, n)})
+	err := enforceBudgetCaps(ctx, io.Discard, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB, objects: gateObjects(ctx, cfg, root, n)})
 	var over *cost.BudgetExceededError
 	require.True(t, errors.As(err, &over), "1,000 direct objects of 10 KB are over a $0.005 budget, got %v", err)
 	// The window's projection keeps the upload to the window's end (#1475),
@@ -68,14 +69,14 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 	billed := pricingfallback.BilledStorageGB(ia, n, sizeGB, smallObjectBytes/1024)
 	assert.InDelta(t, billed.ClassGB/sizeGB, p.New.NetCost/one.New.NetCost, 1e-9, "1,000 x 128 KB against one 10 MB object")
 	assert.Greater(t, want, one.New.Plus(one.NewOneTime).NetCost)
-	assert.NoError(t, enforceBudgetCaps(ctx, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB}),
+	assert.NoError(t, enforceBudgetCaps(ctx, io.Discard, mgr, "p", ia, "us-east-1", budgetLoad{sizeGB: sizeGB}),
 		"as one 10 MB object the same bytes are under it")
 
 	// Several uploads are priced one by one, so a large one doesn't average
 	// away the small one's per-object minimums.
 	require.NoError(t, mgr.SetProjectBudget("p", 1e6, 0, 0.8, 0.8))
 	require.NoError(t, mgr.SetProjectBudget("q", 0.0001, 0, 0.8, 0.8))
-	err = enforceBudgetCaps(ctx, mgr, "q", ia, "us-east-1",
+	err = enforceBudgetCaps(ctx, io.Discard, mgr, "q", ia, "us-east-1",
 		budgetLoad{sizeGB: sizeGB, objects: n}, budgetLoad{sizeGB: 1})
 	require.True(t, errors.As(err, &over), "got %v", err)
 	both := projectedLoads(t, mgr, ia, *over.Projection, "q", budgetLoad{sizeGB: sizeGB, objects: n}, budgetLoad{sizeGB: 1})

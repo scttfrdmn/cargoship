@@ -11,7 +11,8 @@ is refused when the window's projected total would be over the budget with it.
 That total is what accrued in the window, the data stored now kept to the
 window's end, and the upload. The Window line is the window and what accrued
 in it so far. A budget set before windows has none, which is lifetime:
-everything accrued since the first record, and a month ahead.
+everything accrued since the first record, and the data stored kept a month
+ahead or to its minimum storage duration's end, whichever is later.
 
 The volume quota is cumulative: volume counts everything recorded for the
 project since its first upload, and never resets. So do the spending figures

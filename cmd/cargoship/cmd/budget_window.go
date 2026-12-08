@@ -4,13 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
@@ -228,14 +228,9 @@ func globalSetError(cmd *cobra.Command, m *cost.Manager, err error) error {
 	return fmt.Errorf("failed to set global budget: %w", err)
 }
 
-// plainArg matches an argument a POSIX shell takes as it is.
-var plainArg = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
 // shellArg is s quoted for a POSIX shell when it needs it, so a command a
-// message names can be pasted as it is.
+// message names can be pasted as it is (shellarg.Quote, which the budget
+// gate's refusals use too).
 func shellArg(s string) string {
-	if plainArg.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return shellarg.Quote(s)
 }

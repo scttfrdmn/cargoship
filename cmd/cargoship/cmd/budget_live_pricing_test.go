@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -34,10 +35,10 @@ func TestEnforceBudgetCaps_RequireLivePricing(t *testing.T) {
 	ctx := context.Background()
 
 	// No cost budget: nothing to enforce, so nothing is refused.
-	require.NoError(t, enforceBudgetCaps(ctx, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1}))
+	require.NoError(t, enforceBudgetCaps(ctx, io.Discard, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1}))
 
 	require.NoError(t, mgr.SetProjectBudget("p", 1000, 0, 0.8, 0.8))
-	err = enforceBudgetCaps(ctx, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1})
+	err = enforceBudgetCaps(ctx, io.Discard, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1})
 	var lerr *cost.LivePricingRequiredError
 	require.True(t, errors.As(err, &lerr), "want *cost.LivePricingRequiredError, got %v", err)
 	for _, want := range []string{
@@ -53,7 +54,7 @@ func TestEnforceBudgetCaps_RequireLivePricing(t *testing.T) {
 	dc.CostControl.RequireLivePricing = false
 	mgr, err = cost.NewManager(&dc.CostControl, aws.Config{}, slog.Default())
 	require.NoError(t, err)
-	require.NoError(t, enforceBudgetCaps(ctx, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1}))
+	require.NoError(t, enforceBudgetCaps(ctx, io.Discard, mgr, "p", "STANDARD", "us-east-1", budgetLoad{sizeGB: 1}))
 }
 
 // TestRequireLivePricing_ReadFromTheConfigFile: the budget gate's manager
