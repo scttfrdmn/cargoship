@@ -32,7 +32,8 @@ import (
 )
 
 // DefaultChunkCacheSize is the default maximum in-memory cache size for
-// downloaded S3 chunks (10 GB).
+// downloaded S3 chunks (10 GB): NewChunkCache's for a size of 0 or less, and
+// `cargoship shell`'s for --cache-gb 0.
 const DefaultChunkCacheSize = int64(10 * 1024 * 1024 * 1024)
 
 // RestoreStats tracks the outcome of a restore operation (Issue #189).
@@ -103,8 +104,12 @@ func NewChunkCache(maxSize int64) *ChunkCache {
 }
 
 // get returns the cached data for key and moves the entry to the MRU position.
-// Returns nil when key is absent.
+// Returns nil when key is absent, or c is nil: an extractor that keeps no
+// cache (#2008).
 func (c *ChunkCache) get(key string) []byte {
+	if c == nil {
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.items[key]
@@ -118,8 +123,11 @@ func (c *ChunkCache) get(key string) []byte {
 // put stores data under key. If the entry already exists, it is updated in
 // place. Otherwise, LRU entries are evicted until there is room, then the new
 // entry is inserted at the MRU position. A chunk larger than maxSize is not
-// cached.
+// cached, and a nil c caches nothing (#2008).
 func (c *ChunkCache) put(key string, data []byte) {
+	if c == nil {
+		return
+	}
 	size := int64(len(data))
 	if size > c.maxSize {
 		return // too large to cache
@@ -150,29 +158,36 @@ func (c *ChunkCache) put(key string, data []byte) {
 	c.currSize += size
 }
 
-// Len returns the number of entries currently in the cache.
+// Len returns the number of entries currently in the cache: 0 for a nil one.
 func (c *ChunkCache) Len() int {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.items)
 }
 
-// Size returns the total byte size of all cached entries.
+// Size returns the total byte size of all cached entries: 0 for a nil cache.
 func (c *ChunkCache) Size() int64 {
+	if c == nil {
+		return 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.currSize
 }
 
 // SelectiveExtractor provides hash-based and DVC-aware selective file
-// restoration from CargoShip archives. It uses an LRU ChunkCache to avoid
-// redundant S3 downloads when multiple target files reside in the same chunk.
-// (Issue #189)
+// restoration from CargoShip archives. The files a call restores from one
+// object share its one download; an extractor made with a cache
+// (NewSelectiveExtractor) also keeps objects for later calls. (Issue #189)
 type SelectiveExtractor struct {
 	manifest *Manifest
 	query    *ManifestQuery
 	s3Client S3Downloader
-	cache    *ChunkCache
+	// cache keeps objects for later calls; nil keeps none (#2008).
+	cache *ChunkCache
 
 	// concurrency bounds how many chunk groups BatchRestore fetches and
 	// extracts at once; 0 means DefaultRestoreConcurrency. Set with
@@ -231,17 +246,25 @@ type SelectiveExtractor struct {
 	reading     pathReading
 }
 
-// NewSelectiveExtractor creates a SelectiveExtractor. maxCacheSize sets the
-// LRU cache bound in bytes; pass 0 to use DefaultChunkCacheSize (10 GB).
-// Restore-time checksum verification is enabled by default.
+// NewSelectiveExtractor creates a SelectiveExtractor. maxCacheSize bounds, in
+// bytes, the objects it keeps in memory for later calls, as a caller that
+// reads from one archive again and again wants (`cargoship shell`); 0 or less
+// keeps none. Restore-time checksum verification is enabled by default.
+//
+// #2008: 0 meant a 10 GB cache, and a restore makes one call. A call reads
+// each object it needs once, so the cache saved it nothing, and it kept every
+// object the call read whole: memory that grew with the restore, up to 10 GB.
 func NewSelectiveExtractor(manifest *Manifest, s3Client S3Downloader, maxCacheSize int64) *SelectiveExtractor {
-	return &SelectiveExtractor{
+	se := &SelectiveExtractor{
 		manifest: manifest,
 		query:    NewManifestQuery(manifest),
 		s3Client: s3Client,
-		cache:    NewChunkCache(maxCacheSize),
 		verify:   true,
 	}
+	if maxCacheSize > 0 {
+		se.cache = NewChunkCache(maxCacheSize)
+	}
+	return se
 }
 
 // SetVerify toggles restore-time checksum verification. It returns the receiver
@@ -945,8 +968,9 @@ func (se *SelectiveExtractor) ExtractFileByHash(ctx context.Context, hash, destD
 
 // BatchRestore restores the files identified by targets (file paths as recorded
 // in the manifest) to destDir. Files are grouped by their S3 chunk key so that
-// each distinct chunk is downloaded at most once. The LRU cache further reduces
-// downloads across multiple BatchRestore calls on the same SelectiveExtractor.
+// each distinct chunk is downloaded at most once. An extractor made with a
+// cache (NewSelectiveExtractor) also serves later calls from it; one made
+// without keeps no object past the group that read it (#2008).
 // (Issue #189)
 // chunkGroup collects the files that live in one S3 object (one download).
 type chunkGroup struct {
@@ -1398,8 +1422,9 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 const maxBufferedObject = 64 << 20
 
 // objectReader returns a reader over the object at s3Key and a func to call
-// when done with it (#1034). The bytes come from the cache; or from a download
-// held in memory and cached, when the object turns out to be at most
+// when done with it (#1034). The bytes come from the cache, when the
+// extractor keeps one; or from a download held in memory (and cached, by an
+// extractor that keeps a cache), when the object turns out to be at most
 // maxBufferedObject; or else straight from the response body. Either way the
 // read is bounded and checked as openChunkStream describes, so a body that is
 // cut short or runs past its bound fails the read in progress and the file

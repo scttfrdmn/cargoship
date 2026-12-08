@@ -296,33 +296,23 @@ func TestRunOneSync_ADeleteAfterAnOlderBalanceOfAPrunedDatasetIsStillSeen(t *tes
 // which still names a.dat's chunk under v1. A balance of v2 moved that chunk
 // into v2's root, so v1's root is empty, and the balance's chunk is under a
 // root the cached dataset doesn't read. The check lists the roots of the
-// entry's chain too, so it isn't taken for a delete.
+// entry's chain too, so it isn't taken for a delete. #1984: a cycle between
+// the prune and the balance recorded v1 pruned, as an agent's cadence has
+// one; without it, the empty root is a delete's
+// (TestRunOneSync_APruneAndABalanceWithNoCycleBetweenAreTakenForADelete).
 func TestRunOneSync_ABalanceOfACompactedVersionTheDatasetDoesntReadIsNoDelete(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
-	p, src, v1, v2, want := twoVersionsWriter1976(t, e)
-	want["b.dat"] = randomText(t, 5<<20+1<<19)
-	touchFile(t, src, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
-	res, err := runOneSync(ctx, p)
-	require.NoError(t, err)
-	require.False(t, res.NoChanges)
-	pruneWriter(t, e, p, 2)
-	require.Len(t, deletionTestVersions(t, e, p.prefix), 2)
-	nextListedSecond(t) // the balance's chunks list after v2's backup
-	for i := 0; i < 4 && len(e.keysUnder(t, p.prefix, v1)) > 0; i++ {
-		out, err := e.balance(t, p.prefix, v2, nil, "--execute", "--yes", "--threshold", "1")
-		require.NoError(t, err, out)
-	}
-	require.Empty(t, e.keysUnder(t, p.prefix, v1), "a balance of v2 moved v1's last chunk into v2's root")
-	assertDatasetRestores(t, e, p.prefix, want)
+	p, v1, v2, want := compactedUnreadWriter(t, e, true)
 
-	res, err = runOneSync(ctx, p)
+	res, err := runOneSync(ctx, p)
 	require.NoError(t, err)
 	t.Logf("parent warning: %s", res.ParentWarning)
 	assert.True(t, res.NoChanges)
 	assertNotTakenForADelete(t, res.ParentWarning, v1)
 	assertEmptiedNoted(t, p, res.ParentWarning, v1, v2)
 	assert.Len(t, deletionTestVersions(t, e, p.prefix), 2, "no full version")
+	assertDatasetRestores(t, e, p.prefix, want)
 }
 
 // TestRunOneSync_AnEmptiedJudgmentEndsWhenTheEntryExpires (#1976 review M1,

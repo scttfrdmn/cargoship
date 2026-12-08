@@ -8,8 +8,9 @@ package cost
 // global budget (R2: no new budget meaning in a legacy object). Every bound
 // is a UTC midnight (P10).
 //
-// Nothing enforces a window yet (WindowsEnforced): until #1475, every limit
-// is checked on the legacy ledger, cumulative, as before.
+// The budget gate enforces a cost budget on its window's projected total
+// (#1475, Manager.CheckWindowBudgets). The volume quota is still checked on
+// the records, cumulative.
 
 import (
 	"errors"
@@ -22,12 +23,12 @@ import (
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
-// WindowsEnforced reports whether the gates enforce a budget's window. Until
-// #1475 they don't: every limit is checked on the recorded spend since the
-// project's first record, as before, and status and `budget set` say so.
-// #1475 flips it with the gate, so no build between says a window is
-// enforced.
-const WindowsEnforced = false
+// WindowsEnforced reports whether the gates enforce a budget's window. They
+// do since #1475, which flipped it with the gate: a cost budget is enforced
+// on its window's projected total (Manager.CheckWindowBudgets). Before, every
+// limit was checked on the recorded spend since the project's first record,
+// and status and `budget set` said so.
+const WindowsEnforced = true
 
 // WindowType names a budget window.
 type WindowType string
@@ -349,8 +350,8 @@ type BudgetWindowStatus struct {
 	// Timezone is the bounds' time zone: always UTC (P10).
 	Timezone string `json:"timezone"`
 	// Enforced is whether the gates enforce the window (WindowsEnforced):
-	// false until #1475, so the limits are checked on the recorded spend
-	// since the first record, as before.
+	// true since #1475. A build before it gave false, and checked the limits
+	// on the recorded spend since the first record.
 	Enforced bool `json:"enforced"`
 	// Unsupported says why a stored period this build doesn't support counts
 	// as lifetime; empty for one it supports.

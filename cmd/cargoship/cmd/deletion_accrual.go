@@ -525,7 +525,8 @@ func earlyDeletionBookings(reps []cost.DeletionReport) []cost.Booking {
 
 // printOverruns warns on errW of each budget overs says what (the early
 // deletion it booked) took, or left, over its cost limit. It refuses
-// nothing: enforcement is #1475's.
+// nothing: what is deleted is gone either way. The budget gate refuses the
+// uploads after it (#1475).
 func printOverruns(errW io.Writer, overs []cost.BudgetOverrun, what string) {
 	for _, o := range overs {
 		whose := fmt.Sprintf("project %q's cost budget", o.Project)
@@ -536,11 +537,8 @@ func printOverruns(errW io.Writer, overs []cost.BudgetOverrun, what string) {
 		if !o.Crossed {
 			how = fmt.Sprintf("adds to %s of %s, which was already over", whose, dollars(o.Limit))
 		}
-		msg := fmt.Sprintf("⚠️  Budget: %s (%s) %s: %s accrued in its window", what, money(o.Booked), how, money(o.Accrued))
-		if c := windowCaveat(o.Project == "", o.Since); c != "" {
-			msg += " (" + c + ")"
-		}
-		_, _ = fmt.Fprintln(errW, msg+". `cargoship budget status` shows it.")
+		_, _ = fmt.Fprintf(errW, "⚠️  Budget: %s (%s) %s: %s accrued in its window. `cargoship budget status` shows it.\n",
+			what, money(o.Booked), how, money(o.Accrued))
 	}
 }
 

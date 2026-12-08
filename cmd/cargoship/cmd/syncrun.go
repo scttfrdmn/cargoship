@@ -111,7 +111,8 @@ type syncRunResult struct {
 	CacheNote string
 	// CostNote carries a failure to record the cycle's cost against the writer's
 	// budget (#991), or the cost of the version it builds on when nothing
-	// recorded that (#1934), for the caller to log. The bytes are in S3 either
+	// recorded that (#1934), or a part of the cycle the budget gate couldn't
+	// price (#1987 review), for the caller to log. The bytes are in S3 either
 	// way.
 	CostNote string
 	// ParentWarning says, for the heartbeat, that the version this cycle
@@ -172,8 +173,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// chain is the version chain read from S3, newest first, for the source
 	// roots it records (#1870), and listed every manifest stored under the
 	// prefix, which a full version is numbered among (#1870 review round 2).
-	// Both are nil unless the cycle read S3.
+	// Both are nil unless the cycle read S3. read is the manifest object the
+	// version it builds on was read from then, for that version's snapshot
+	// (#1978).
 	var chain, listed []*manifest.Manifest
+	var read manifest.ManifestSource
 	adoptErr := adoptCacheEntryAsWritten(p) // #1939
 	prev := resolvePreviousManifest(p, func() (*manifest.Manifest, error) {
 		// #691: the newest manifest lists only ITS OWN increment, so diffing against it
@@ -181,7 +185,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		// Resolve the chain to the effective dataset first — the same view restore and
 		// verify already use, and the same lookup `cargoship sync` makes (#992).
 		pred, err := resolveSyncPredecessor(ctx, store, p.sourcePath)
-		chain, listed = pred.chain, pred.listed
+		chain, listed, read = pred.chain, pred.listed, pred.read
 		return pred.dataset, err
 	})
 	if prev.err != nil {
@@ -270,7 +274,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	switch {
 	case previousManifest != nil && deltaSource == deltaSourceS3:
 		var err error
-		if parent, err = snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID); err != nil {
+		if parent, err = snapshotReadParent(ctx, p.s3Client, p.bucket, p.prefix, previousManifest.UploadID, read); err != nil {
 			return nil, err
 		}
 		// #1638: a version an interrupted delete left without its data is
@@ -627,9 +631,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		load := budgetLoad{sizeGB: float64(deltaBytes) / (1024 * 1024 * 1024),
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
-		if err := enforceBudgetCaps(ctx, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load); err != nil {
-			return nil, err
+		// #1987 review: a load the gate couldn't price is the cycle's
+		// CostNote, for the agent to log, or its refusal's.
+		var gateNote strings.Builder
+		gateErr := enforceBudgetCaps(ctx, &gateNote, p.costMgr, p.projectID, cargoconfig.StorageClass(p.storageClass), p.region, load)
+		if gateErr != nil {
+			return nil, withNote(gateErr, noteText(gateNote.String()))
 		}
+		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
 	pipe, err := pipeline.NewPipeline(pc)
@@ -1183,6 +1192,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
 				"again as a full version of the dataset instead of chaining to it"}, nil
 		}
+		// #1984: and records which of the versions it reads a prune left
+		// without a manifest, for the next cycle's emptiedByBalance.
+		if err == nil {
+			note, rErr := recordPruned(ctx, p, cached, rec, emptied)
+			if rErr != nil {
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, rErr)
+			}
+			warning = joinWarnings(warning, note)
+		}
 		// #1638: a version an interrupted delete left without its data is
 		// gone as far as the dataset goes. The writer can't read the version
 		// before it to build on, as a sync that reads its manifests does once
@@ -1639,6 +1657,18 @@ func balancedSince(ctx context.Context, p syncRunParams, cached *manifest.Manife
 // isn't seen otherwise. An entry without an S3 time, from a build before it
 // kept one, keeps #1643's rule: as the judgment is kept, a balance it can't
 // place in time would stand the check down for good.
+//
+// #1984: and only a version the entry records pruned (recordPruned) is
+// taken for emptied. A balance never removes a manifest, so a version whose
+// manifest a cycle since the entry's last record of it still listed was
+// deleted, whatever balance ran since: a finished balance, or the chunk of
+// an interrupted one a compaction whose check isn't recorded has its
+// manifest after (#1976 review rounds 3 and 4), stood the check down for a
+// `delete --allow-dependents` of it. Each version gone must be recorded so,
+// or the cycle uploads a full version. It names as deleted only those that
+// aren't when a balance since the entry may have emptied the others. An
+// entry that records none, as one a build before this saves doesn't, takes
+// every one for deleted.
 func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	parent *syncParent, gone []string) (deleted, emptied []string, note string, err error) {
 	emptied = rec.Emptied
@@ -1647,12 +1677,21 @@ func emptiedByBalance(ctx context.Context, p syncRunParams, cached *manifest.Man
 			deleted = append(deleted, id)
 		}
 	}
-	if len(deleted) == 0 || rec.Listed.IsZero() {
+	var unpruned []string
+	for _, id := range deleted {
+		if !slices.Contains(rec.Pruned, id) {
+			unpruned = append(unpruned, id)
+		}
+	}
+	if len(deleted) == 0 || rec.Listed.IsZero() || len(unpruned) == len(deleted) {
 		return deleted, emptied, "", nil
 	}
 	proof, err := balanceProofSince(ctx, p, cached, rec, parent)
-	if err != nil || proof == "" {
+	switch {
+	case err != nil || proof == "":
 		return deleted, emptied, "", err
+	case len(unpruned) > 0: // the cycle says which were deleted, not those the balance emptied
+		return unpruned, emptied, "", nil
 	}
 	return nil, judgedEmptied(emptied, deleted), emptiedWarning(p, deleted, proof), nil
 }
@@ -1707,20 +1746,20 @@ func balanceProofSince(ctx context.Context, p syncRunParams, cached *manifest.Ma
 func emptiedWarning(p syncRunParams, ids []string, proof string) string {
 	what := fmt.Sprintf("%s, a version the dataset this source's manifest cache builds on reads files from, has "+
 		"nothing left under its uploads/%s/", uploadList(ids), ids[0])
-	it := "it"
+	it, was := "it", "it was"
 	if len(ids) > 1 {
 		what = fmt.Sprintf("%s, versions the dataset this source's manifest cache builds on reads files from, have "+
 			"nothing left under their uploads/<id>/", uploadList(ids))
-		it = "them"
+		it, was = "them", "they were"
 	}
 	return fmt.Sprintf("%s in s3://%s/%s, not even a manifest, as a `cargoship delete --allow-dependents` would leave "+
 		"%s. But S3 lists s3://%s/%s, a chunk a `cargoship balance --execute` stored since this writer cached the dataset, "+
 		"with its version's manifest written after it, and a `dataset prune` compacted the dataset, which leaves the "+
 		"chunks of a version whose manifest it removes for a balance to move. So this cycle takes %s for emptied by "+
 		"that balance, not deleted, and builds on the dataset as before, and it says so until a cycle with a change "+
-		"records that. If %s was deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
+		"records that. If %s deleted, the dataset as cached doesn't restore: check it with `cargoship verify "+
 		"--deep`, run where its manifests can be read, and if it doesn't restore, %s", what, p.bucket, p.prefix, it,
-		p.bucket, proof, it, it, removeCacheEntryFor(p, "make this writer's cycles build on one"))
+		p.bucket, proof, it, was, removeCacheEntryFor(p, "make this writer's cycles build on one"))
 }
 
 // judgedEmptied is prev, the versions an entry records as judged emptied by
@@ -3257,5 +3296,7 @@ func ghostshipPipelineParams(p syncRunParams, includeFiles []string, syncType, p
 		enc:              p.enc, // #990
 		ghostship:        true,  // #1625 review round 3
 		trackDeletes:     p.trackDeletes,
+		allowEmptySource: p.allowEmptySource, // #1959 review round 2
+		maxDeletePercent: p.maxDeletePercent, // #1959 review round 2
 	}
 }

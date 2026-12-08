@@ -6,13 +6,17 @@ Show budget status for a project
 
 Display detailed budget status for a specific project.
 
-Budgets are cumulative: spending and volume count everything recorded for the
-project since its first upload, and they never reset.
+The cost budget is enforced on its window (see budget set --period): an upload
+is refused when the window's projected total would be over the budget with it.
+That total is what accrued in the window, the data stored now kept to the
+window's end, and the upload. The Window line is the window and what accrued
+in it so far. A budget set before windows has none, which is lifetime:
+everything accrued since the first record, and the data stored kept a month
+ahead or to its minimum storage duration's end, whichever is later.
 
-The Window line is the budget's window (see budget set --period) and what
-accrued in it so far. Windows aren't enforced yet: the limits are checked on
-the cumulative figures, as before. A budget set before windows has none, which
-is lifetime: everything recorded since the first record.
+The volume quota is cumulative: volume counts everything recorded for the
+project since its first upload, and never resets. So do the spending figures
+below the Window line, which are what each upload recorded.
 
 Shows:
 - Maximum cost budget and current spending

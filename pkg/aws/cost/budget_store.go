@@ -24,9 +24,10 @@ const budgetStoreEnvOverride = "CARGOSHIP_BUDGET_STORE"
 //   - ~/.cargoship/budgets.json
 //
 // A CARGOSHIP_BUDGET_STORE URL (s3://bucket/prefix) names the S3 store, not a
-// file: the local copy kept alongside that store is the default file. It used
-// to be a relative path made from the URL, under whatever directory cargoship
-// ran in (#1317).
+// file. The local copy kept alongside an S3 store is a file of its own
+// (s3MirrorPath, #1776). It used to be a relative path made from the URL,
+// under whatever directory cargoship ran in (#1317), and then the default
+// file.
 //
 // This mirrors the state-dir convention used by the restore and resume packages.
 func budgetStorePath() (string, error) {
@@ -38,6 +39,30 @@ func budgetStorePath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(base, "budgets.json"), nil
+}
+
+// s3MirrorsDir is the directory in the data directory that holds the S3
+// stores' local mirrors, one directory for each location (s3MirrorPath).
+const s3MirrorsDir = "budget-mirrors"
+
+// s3MirrorPath is the file of the local mirror of the S3 store at bucket and
+// prefix, the copy it serves while S3 can't be read: budgets.json in a
+// directory of the location's own, named for a hash of s3://bucket/prefix, in
+// this host's data directory. The mirror of its accrual ledger is the file
+// beside it (accrualSibling).
+//
+// It was budgetStorePath, the default local store's file or the
+// CARGOSHIP_BUDGET_STORE file, for every S3 store (#1776). So a host that used
+// a local store and an S3 store read each one's budgets as the other's, and a
+// host that used two S3 stores served one's budgets for the other while S3
+// was down.
+func s3MirrorPath(bucket, prefix string) (string, error) {
+	dir, err := dataDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte("s3://" + bucket + "/" + prefix))
+	return filepath.Join(dir, s3MirrorsDir, hex.EncodeToString(sum[:8]), "budgets.json"), nil
 }
 
 // dataDir is cargoship's data directory on this host:
@@ -159,6 +184,19 @@ func readLocalStore(path string) (LedgerState, Token, error) {
 		return LedgerState{}, "", corruptStoreError(path, err)
 	}
 	return state, localToken(data), nil
+}
+
+// modTime is when s's file was last written; zero when that can't be told.
+func (s localStore) modTime() time.Time {
+	path, err := s.file()
+	if err != nil {
+		return time.Time{}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
 }
 
 // Load reads the persisted budget document. A missing file is not an error —
