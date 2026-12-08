@@ -42,6 +42,18 @@ It matches by path, not by machine or dataset name, which has consequences:
 - **Moving or remounting the source** (a new mount point, a renamed parent
   directory) means nothing matches, so the next sync uploads everything as a new
   dataset. Keep the absolute path stable in scheduled runs.
+- **Spelling the path in other case** (`/Users/me/data` for `/Users/me/Data`)
+  is another path, even on a volume that compares names without case, as
+  macOS's default does, where the two are one directory. A macOS or Linux path
+  is matched with its case, so the sync uploads every file again as a new
+  dataset, and later syncs of that spelling continue the new one. Since v0.52.0
+  ([#1973](https://github.com/scttfrdmn/cargoship/issues/1973)) that sync warns
+  on stderr that the two are one directory, and names the spelling to give to
+  continue the dataset; before, it said nothing. A
+  [`ghostship`](/enterprise/ghost-ship) cycle gives the same warning in its
+  heartbeat, from its manifest cache when it can't read its manifests. A
+  link to the directory under another spelling isn't taken for such a
+  volume, and gets no warning.
 - **Two machines syncing the same path** (say `/data`) to one prefix build on each
   other's versions. The machine that wrote a version isn't compared, only the
   path. A version then holds both machines' files, and a file both machines have
@@ -668,6 +680,72 @@ its cache entry expires and
 [is checked against what is stored](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated),
 and, for a version a balance rewrote, through the record described below.
 
+The same listing covers a version the dataset's chain runs through but reads no
+file from, such as one whose files a later version all replaced
+([#2012](https://github.com/scttfrdmn/cargoship/issues/2012)). A restore still
+reads that version's manifest, so deleting it with `delete --allow-dependents`
+breaks the dataset. Before v0.52.0, the writer went on reporting no changes and
+chaining new versions to it, and none of them restored. The cache entry records
+the chain, so the cycle now uploads a full version in the same dataset when a
+version of the chain has nothing left under its `uploads/<id>/`.
+
+A cache entry written before v0.52.0 records no chain, and a version built on it
+records none either. On the first cycle that finds such an entry, a writer that
+can read its manifests reads the chain once, as a restore reads it, following
+each version's manifest back to the full version or to one a prune compacted.
+It records the chain in the entry, along with what it listed of each version's
+manifest (two requests a version, once). A version whose manifest it doesn't
+find makes the cycle upload a full version, as above. A writer that can't read
+its manifests, such as one with the write-only role or one that can't decrypt
+encrypted manifests, can't find the chain. Each of its cycles builds on the
+entry as before, and its heartbeat carries a
+[note](/enterprise/ghost-ship#monitoring), not a warning, that a deleted version
+the chain runs through isn't seen. Every write-only writer has one after the
+upgrade, and a note doesn't make the writer unhealthy or `fleet monitor` alert.
+The note gives the date the entry expires. The entry's expiry gives such a
+writer a full version in the same dataset, which records a chain, since an entry
+with no chain can't be
+[re-validated](/enterprise/ghost-ship#an-expired-cache-entry-is-re-validated)
+from a listing. Until then, a `cargoship delete --allow-dependents` of a version
+the chain runs through but the dataset reads no file from isn't seen, and the
+versions built after it don't restore. That delete says so. Nothing needs doing
+unless such a version is deleted before the entry expires. If one is, remove the
+entry with the `docker compose exec ghostship rm …` command the note names. The
+next cycle uploads every file as a full version of a new dataset, with the watch
+path's excludes and encryption. A `cargoship sync --force` uploads a full
+version, but this writer's cycles don't build on it: they stay on its cache
+entry. The writer asks S3 for the chain once
+for each version it caches: the entry records the refusal, so the cycles after
+don't ask again.
+
+A `dataset prune` also removes such versions, along with the manifests of the
+versions before the one it compacts. That isn't a delete: the compacted version
+builds on nothing. The writer tells the two apart by the backup the prune keeps
+beside the manifest it rewrites, as it does when it re-validates an expired
+entry. When a version of the chain is gone, the cycle lists what each newer
+version holds directly, two requests each, from the gone version up to the
+first newer one that still has a manifest. A cycle whose chain is whole makes
+no extra requests. Once a cycle finds the compaction, it records the chain as
+the prune left it, so the cycles after it make no extra requests. The entry
+still expires when it would have: the record doesn't count as a re-validation.
+A version gone with no compaction the listing shows gets a full version, and
+the heartbeat says that no compaction this writer can tell from a listing
+explains it. A `delete --allow-dependents` leaves that listing, but so does a
+`dataset prune` after a `cargoship balance --execute` the writer didn't record,
+after which the dataset may still restore. The full version is the safe choice
+in both cases.
+
+If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
+the cycle builds on the version as before, and its heartbeat warns that a
+delete of a version the chain runs through isn't seen. A deleted version the
+dataset reads files from, found by the first listing, still gets a full
+version. A version deleted while a cycle runs, after the cycle checked the
+chain and before it writes its manifest, isn't seen by that cycle. That applies
+to a version the chain runs through or the dataset reads files from, other than
+the one the cycle builds on, which it lists again just before that write. The
+version that cycle writes doesn't restore. The next cycle finds the version
+gone and uploads a full version, so the newest version restores again.
+
 A `cargoship balance --execute` can leave a version with nothing under its
 `uploads/<id>/` too ([#1861](https://github.com/scttfrdmn/cargoship/issues/1861)).
 Once a `dataset prune` has removed a version's manifest, keeping the chunks the
@@ -676,6 +754,9 @@ into chunks under its own root, and the dataset still restores. So the writer ta
 an empty root for a balance since the entry, not for a delete, only when all of these
 hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
 
+- A cycle recorded the version as one a prune left: objects under its roots, and
+  no final manifest ([#1984](https://github.com/scttfrdmn/cargoship/issues/1984),
+  below).
 - A root of the dataset holds a balance chunk that the cache entry doesn't name.
   That is a root the dataset reads files from, or one of the versions the entry's
   chain records, as a compacted version whose own files the dataset no longer reads
@@ -709,23 +790,46 @@ costs one more listing request in each cycle that writes a version on another. T
 judgment costs one listing of each root of the dataset, in a cycle that finds a
 version gone.
 
-The writer can't tell such a balance from a delete since the entry. So in a dataset
-a prune compacted, a `delete --allow-dependents` of a version, after a balance and
-before the next cycle, isn't seen. The judgment stands until a full version, or
-until the entry expires, 30 days after the last cycle with a change saved it. Then
-re-validation finds the version's files gone, and the cycle uploads a full version.
-The heartbeat note is how to catch it sooner
-([#1984](https://github.com/scttfrdmn/cargoship/issues/1984) tracks closing it).
-A chunk an interrupted balance left still passes for a finished balance's in one
-case: a compaction whose check isn't recorded on its backup, because the prune
-failed the check and said so, couldn't record the check it passed and warned
-`couldn't record on s3://…, the backup of a compaction, that prune is done checking
-the compaction`, or was stopped between its write of the manifest and the check.
-The backup then lists before that write, so a chunk the balance stored between the
-two, while that prune ran, has the compaction's manifest after it.
-That prune deleted nothing, so a root of the dataset is empty only once something
-else removes what is under it, and a `delete --allow-dependents` that does so then
-isn't seen either.
+Each cycle that checks the version it builds on records, in the cache entry, which
+of the versions the dataset reads files from hold objects under their
+`uploads/<id>/` but no final manifest, as a `dataset prune` leaves a version whose
+manifest it removed ([#1984](https://github.com/scttfrdmn/cargoship/issues/1984)).
+It records that in place, so the entry's age doesn't change, and the entry a cycle
+with a change saves keeps it. A balance never removes a manifest, so a version
+whose manifest a cycle since the entry still listed was deleted, whatever balance
+ran since. So a `delete --allow-dependents` of a version after a balance, before
+the next cycle, is seen. So is one after a chunk an interrupted balance left beside
+a compaction whose check isn't recorded on its backup, because the prune failed the
+check and said so, couldn't record the check it passed and warned `couldn't record
+on s3://…, the backup of a compaction, that prune is done checking the compaction`,
+or was stopped between its write of the manifest and the check. When a version a
+balance may have emptied is gone beside one that was deleted, the heartbeat names
+the deleted one.
+
+The record costs a writer that can't read its manifests one listing per cycle for
+each version the dataset reads files from that isn't recorded yet, other than the
+version the entry names. That listing is of the version's `uploads/<id>/`, with a
+`/` delimiter, so its chunks aren't listed. A version with no manifest there, as one
+a prune removed or one a release before v0.44.0 stored, gets a second listing, of
+the `PREFIX//uploads/<id>/` such a release used. That is every cycle, in any
+dataset, as nothing a cycle already lists shows that a prune with `--keep-last 2`
+or more removed a manifest under a version it didn't compact. So a dataset that
+reads files from many versions costs as many listings each cycle. A version
+recorded isn't listed again. A prune and then a balance with no cycle
+between them still read as a delete, and the cycle after uploads a full version, a
+cost, not a loss. So does an entry a build before v0.52.0 saved, when a balance
+empties a root before a cycle of this build records it.
+
+What a cycle still can't see: a version recorded so whose remaining objects are
+removed after a balance since the entry, outside CargoShip or by a `cargoship
+delete --allow-unreadable`. `cargoship delete` keeps the objects another upload's
+manifest names. With `--allow-unreadable` it keeps only those a manifest it could
+read names, so it removes objects that only unreadable manifests name. A prune
+keeps what the versions it keeps read, so no other CargoShip command empties such
+a root. The judgment
+stands until a full version, or until the entry expires, 30 days after the last
+cycle with a change saved it. Then re-validation finds the version's files gone,
+and the cycle uploads a full version. The heartbeat note is how to catch it sooner.
 
 The other way round costs a full version, not a loss. After a balance of a
 version, a prune that compacts it before the next cycle lists its backup after the

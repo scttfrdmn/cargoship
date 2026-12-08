@@ -139,6 +139,116 @@ separately from missing and corrupted) and the verification fails, because nothi
 in that object was read. Restore it (`cargoship restore` requests the retrieval),
 then run `verify --deep` again.
 
+### Files an old balance moved
+
+A `balance` of a release from v0.31.0 to v0.51.1 of a version that `dataset
+prune` compacted could store another version's bytes under a file's name
+([#1930](https://github.com/scttfrdmn/cargoship/issues/1930)): it read the
+file from the first chunk with the ID of its own, and a compacted version holds
+a chunk 0 of each version it merged. It stored those bytes under a digest of
+the chunk it built, so with no per-file checksum (`sync` before v0.38.0, or
+`--no-file-checksums`) the chunk and file checks above pass it, and `restore`
+restores the other version's bytes.
+
+Since v0.52.0 `--deep` checks each file such a balance moved, in each version's
+manifest as stored: an entry that names a `chunk-rebalance-*` chunk and records
+no origin (`rebalanced_from`), as no balance before v0.52.0 records one
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). Each is judged
+in this order:
+
+1. **When it was balanced, against the compaction.** A version balanced while
+   it named only its own chunks can't hold another version's bytes, and is
+   clean without reading them. The `.pre-compact.bak` backup prune leaves
+   beside a version it compacts is that version's manifest from before the
+   compaction. When it names the balance's chunk, the balance came first, and
+   the file is clean. When it doesn't, the balance came after the compaction,
+   and the file is at risk. A file in a chunk of a version prune merged into
+   this one is judged the same way, by that version's backup. The backup's
+   content decides, not when it was stored, so a copy of the archive (`aws s3
+   sync` or `cp`, rclone, s5cmd, S3 Batch Operations, a change of storage
+   class) changes nothing. An incremental version was never compacted, and is
+   clean. So is a full version with no backup, such as one a `sync --force`
+   stored. A full version with a backup is judged by it, though its manifest
+   names only its own chunks: a balance from v0.31.0 to v0.51.1 of a compacted
+   version could drop the other versions' chunks it read files from. A backup
+   is a copy of the manifest as stored, so a version written under another
+   prefix and moved has a backup that records that prefix. A chunk key it
+   names matches the file's when the two are equal relative to the prefix
+   each manifest records, or name the same object, as a full key that a
+   release before v0.42.0 recorded does. A version
+   a release before v0.44.0 stored at `<prefix>//uploads/` (at a bucket root,
+   `/uploads/`) can also have a backup there: a prune before v0.52.0 left one
+   there, and a later prune stores one at `<prefix>/uploads/`. With two, a
+   balance is clean only if a backup of the plain manifest names its chunk.
+2. **The chunk's mark.** A balance of v0.52.0 or later stores the user
+   metadata `cargoship-rebalance: by-key` on each chunk it builds of files that
+   each record their origin. A chunk with it is clean, though an older prune
+   dropped the origins when it merged the version.
+3. **The content.** The file's per-file SHA-256, or for a duplicate its
+   original's, vouches for it. With none, it is compared with its copy in the
+   chunk it came from: the version's chunk, not a balance's, that lists its
+   path with a member of its size and mtime. The mtime matches to the second:
+   the archiver's tar header holds it rounded to the nearest second, so the
+   two may be up to a second apart, either way.
+
+What is left is reported under `🔎 Files a balance before v0.52.0 moved`:
+
+- **MISBALANCED**: its bytes differ from its checksum, or from its copy in its
+  original chunk, or its size from its entry's. Restoring it restores those
+  bytes.
+- **UNRESOLVED**: it is at risk, and nothing vouches for it: no checksum, and
+  no stored chunk holds it with its size and mtime (the balance deleted the
+  chunk it vacated), or two hold it with different bytes, or a chunk it needs
+  is archived and not restored.
+
+Either fails `--deep` with `❌ Balanced files FAIL`, exit `1`. Don't prune,
+delete or balance that version, which can remove the chunks that hold the
+files' own bytes. If the source still holds the files, `sync --force` stores a
+full version with their own bytes. If the bucket has S3 Versioning, the
+manifest's noncurrent version from before the balance names the original
+chunks, as a last resort.
+
+A file whose order can't be told, and that nothing vouches for, is a warning,
+`⚠️  order unknown: N moved files`, with exit `0`. Its order can't be told
+when the backup of a version that names other versions' chunks is gone, or
+when a backup is stored but can't be read: it is gone by the time it is read,
+it is archived, or it isn't a manifest. Such a backup clears nothing, though
+another backup can still show the file at risk. The remedy is the same. A
+backup a lifecycle rule moved to an archival class, such as GLACIER or
+DEEP_ARCHIVE, is named, with `⚠ the compaction backup s3://… is in the GLACIER
+storage class and can't be read until it is restored`: restore it (S3
+`RestoreObject`; `cargoship restore` doesn't restore it), then run `verify
+--deep` again.
+
+Two cases read as clean, with no per-file checksums and the backup gone:
+
+- a version prune compacted, balanced by such a release, then merged into a
+  later version by another prune;
+- a full version prune compacted that a balance from v0.31.0 to v0.51.1 left
+  naming only its own chunks. Nothing in it shows it was compacted, so the
+  check can't tell it from a full version never compacted.
+
+Where a checksum exists, `--deep` still finds wrong bytes. A manifest marked
+checked (`rebalance_check`) isn't checked again.
+
+The check adds requests to `--deep` only for the files such a balance moved,
+and reads data only for those the order and the mark don't clear:
+
+- None for an incremental version whose manifest names only its own chunks.
+- Otherwise, two HEADs of the `.pre-compact.bak` beside each upload a moved
+  file's chunk is under, one at `<prefix>/uploads/<id>/` and one at
+  `<prefix>//uploads/<id>/` (at a bucket root, `uploads/<id>/` and
+  `/uploads/<id>/`), and a GET of each one stored. So a full version that names
+  only its own chunks costs two HEADs.
+- For each moved file the order doesn't clear, a HEAD of its chunk, for the
+  mark.
+- For each one the mark doesn't clear either, a GET of its chunk, and with no
+  per-file checksum, of each chunk that lists its path. Each chunk is read
+  once, where restore reads it. A chunk at the `<prefix>//uploads/` key a
+  release before v0.44.0 stored an archive at is asked for at
+  `<prefix>/uploads/` first, so its HEAD and its GET each cost one more
+  request, answered 404.
+
 ### A plaintext manifest beside KMS-encrypted data
 
 An encrypted manifest (`--encrypt-manifest`) is authenticated by its KMS key.

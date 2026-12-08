@@ -174,14 +174,11 @@ func PlanDirectUploadFor(cfg *PipelineConfig, rootPath string, fileCount, totalS
 // directManifestBuilder is the interface satisfied by *manifest.Builder for direct upload mode.
 // Using a minimal interface keeps direct_uploader.go decoupled from the concrete type.
 type directManifestBuilder interface {
-	// RecordDirectFile records a stored file's key and the checksum, size and
-	// modification time of the bytes sent (#1015).
-	RecordDirectFile(path string, shardID int, s3Key, checksum string, size int64, modTime time.Time)
-	// SetFileContentHash records the MD5 of the bytes sent, for DVC (#987).
-	SetFileContentHash(path, contentHash string)
-	// SetFileMode records the file's Unix mode bits, which a direct object has
-	// no tar header to carry (#1241).
-	SetFileMode(path string, mode uint32)
+	// RecordDirect records a stored file's key, the checksum, MD5 (#987),
+	// size and modification time of the bytes sent (#1015), and the file's
+	// Unix mode bits (#1241), all in one call (#1628), so a partial-manifest
+	// save records all of it or none.
+	RecordDirect(path string, r manifest.DirectFileRecord)
 }
 
 // The pipeline finds the direct builder by asserting this interface on its
@@ -536,12 +533,14 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 
 		// Record what was sent in the manifest: the key, the checksum of the
 		// bytes sent (when enabled), and their size and modification time (#1015).
+		// #1628: in one call. Three, the mode last, let a partial-manifest save
+		// between them record the file as stored with no mode, which a resume
+		// kept and restore applied as 0644.
 		if s.config.ManifestBuilder != nil {
-			s.config.ManifestBuilder.RecordDirectFile(file.Path, 0, s3Key, sent.checksum, sent.size, sent.modTime)
-			if sent.contentHash != "" {
-				s.config.ManifestBuilder.SetFileContentHash(file.Path, sent.contentHash)
-			}
-			s.config.ManifestBuilder.SetFileMode(file.Path, sent.mode) // #1241
+			s.config.ManifestBuilder.RecordDirect(file.Path, manifest.DirectFileRecord{
+				S3Key: s3Key, Checksum: sent.checksum, ContentHash: sent.contentHash,
+				Size: sent.size, ModTime: sent.modTime, Mode: sent.mode,
+			})
 		}
 		if s.config.OnFileStored != nil {
 			s.config.OnFileStored()

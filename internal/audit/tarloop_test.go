@@ -31,6 +31,7 @@ var tarLoopAllowlist = map[string]string{
 	"pkg/manifest/batch_restore.go":              "the shared SelectiveExtractor; sanitizes header names and asserts containment (see TestBatchRestore_ChunkedTraversalIsContained)",
 	"pkg/extraction/extractor.go":                "checks containment in extractFile, and validates symlink targets in createSymlink",
 	"pkg/manifest/deep_verify.go":                "hashes entries in memory via io.CopyN; never writes to disk",
+	"pkg/manifest/rebalance_check.go":            "hashes the entries it compares as they stream (#1940); never writes to disk",
 	"pkg/pipeline/rebalance.go":                  "reads entries into memory for re-chunking; never writes to disk",
 	"examples/library-usage/03-manifest/main.go": "example program, not shipped in the binary; reads entries in memory",
 }
