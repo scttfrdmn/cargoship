@@ -35,11 +35,12 @@ package cost
 // show a record another writer has since trimmed and counted, and adopting
 // it would count it twice (the #1768 review).
 //
-// Nothing enforces the accrual ledger yet (#1475, PR 7 of #1444): every
-// limit is still checked on the legacy ledger. So until then a ledger this
-// build can't use (its credentials are denied it, a newer cargoship wrote
-// it, or it doesn't parse) is warned of, never written, and the legacy store
-// carries on (accrualBook.problem).
+// The budget gate enforces a cost budget on the accrual ledger (#1475, PR 7
+// of #1444); the volume quota is still checked on the legacy ledger's
+// records. A ledger this build can't use (its credentials are denied it, a
+// newer cargoship wrote it, or it doesn't parse) is warned of, never written,
+// and the legacy store carries on (accrualBook.problem); while it is, the
+// gate refuses an upload a cost budget applies to.
 
 import (
 	"cmp"
@@ -651,24 +652,37 @@ func recordedEntry(r CostRecord, estimate *CostEstimate) (AccrualEntry, error) {
 	if estimate == nil {
 		return AccrualEntry{}, errors.New("no estimate to price it from")
 	}
-	objects := estimate.Objects
-	if estimate.ObjectsAssumed {
-		objects = 0
+	e := NewAccrualEntry(r, estimate.knownObjects(), AccrualRate{}, estimate.RequestCostListNet, AccrualFromRecord)
+	e.Rate = estimate.accrualRate(e.Class)
+	return e, e.Validate()
+}
+
+// knownObjects is the object count est was given, 0 when it assumed one
+// (ObjectsAssumed), as an entry records it.
+func (est *CostEstimate) knownObjects() int64 {
+	if est.ObjectsAssumed {
+		return 0
 	}
-	rates := estimate.rates
+	return est.Objects
+}
+
+// accrualRate is the rate an entry of est's upload in class accrues at: the
+// prices est priced its storage at (P11), and, for INTELLIGENT_TIERING, its
+// monitoring fee.
+func (est *CostEstimate) accrualRate(class config.StorageClass) AccrualRate {
+	rates := est.rates
 	rate := AccrualRate{
 		List: rates.storage.List, Net: rates.storage.Net,
 		StandardList: rates.standard.List, StandardNet: rates.standard.Net,
 		Source:     rates.source,
-		PricedAt:   estimate.EstimatedAt.UTC(),
-		VerifiedOn: estimate.FallbackVerifiedOn,
-		Discounts:  slices.Clone(estimate.DiscountsApplied),
+		PricedAt:   est.EstimatedAt.UTC(),
+		VerifiedOn: est.FallbackVerifiedOn,
+		Discounts:  slices.Clone(est.DiscountsApplied),
 	}
-	e := NewAccrualEntry(r, objects, rate, estimate.RequestCostListNet, AccrualFromRecord)
-	if pricingfallback.MonitoringCost(e.Class, 1, 1<<20) > 0 {
-		e.Rate.MonitoringList, e.Rate.MonitoringNet = rates.monitoring.List, rates.monitoring.Net
+	if pricingfallback.MonitoringCost(class, 1, 1<<20) > 0 {
+		rate.MonitoringList, rate.MonitoringNet = rates.monitoring.List, rates.monitoring.Net
 	}
-	return e, e.Validate()
+	return rate
 }
 
 // carriedBytes is the raw bytes of c's records: SizeBytes, or SizeGB for
@@ -1014,8 +1028,8 @@ type accrualBook struct {
 	skew time.Duration
 
 	// problem is why the store's ledger couldn't be read, at the last read,
-	// or nil. Nothing reads it yet: PR 7 (#1475), which enforces the ledger,
-	// refuses while it is set, as isAccrualProblem tells.
+	// or nil (isAccrualProblem). While it is set the budget gate refuses an
+	// upload a cost budget applies to (CheckWindowBudgets, #1475).
 	problem error
 	// warned is the last warning given, so a long-running process gives each
 	// once.
@@ -1063,7 +1077,7 @@ func (b *accrualBook) loadFrom(r accrualRead, err error, legacy LedgerState) {
 	if b.store != nil {
 		if err != nil {
 			b.problem, b.stored, b.mirror = err, AccrualLedger{}, false
-			b.warn(err)
+			b.warn(err, warnAccrualUnread)
 		} else {
 			b.problem, b.stored, b.mirror = nil, r.ledger, r.mirror
 			if !r.now.IsZero() {
@@ -1088,12 +1102,13 @@ func (b *accrualBook) refresh(legacy LedgerState) {
 func (b *accrualBook) refreshLocked(now time.Time) {
 	l, err := applyOwnEntries(b.stored, b.pending, b.legacy)
 	if err != nil {
-		b.warn(fmt.Errorf("this process's accrual entries don't merge with the store's, so they're left out of the view: %w", err))
+		b.warn(fmt.Errorf("this process's accrual entries don't merge with the store's, so they're left out of the view: %w", err), warnAccrualPartial)
 		l = b.stored.clone()
 	}
 	view, skipped := adoptLegacy(l, b.legacy, b.pricer, now)
 	if len(skipped) > 0 {
-		b.warn(fmt.Errorf("%d legacy records have no time or a negative size, so they aren't adopted into the accrual ledger (only a hand edit makes one): %v", len(skipped), skipped))
+		b.warn(fmt.Errorf("%d legacy records have no time or a negative size, so they aren't adopted into the accrual ledger (only a hand edit makes one): %v", len(skipped), skipped),
+			warnAccrualPartial)
 	}
 	b.view = view
 }
@@ -1277,7 +1292,11 @@ func (b *accrualBook) failed(err error) error {
 	if isAccrualProblem(err) {
 		b.problem = err
 	}
-	b.warn(err)
+	otherwise := warnAccrualUnsaved
+	if b.problem != nil {
+		otherwise = fmt.Sprintf(warnAccrualUnsavedUnusable, b.problem)
+	}
+	b.warn(err, otherwise)
 	b.refreshLocked(b.now())
 	return err
 }
@@ -1298,25 +1317,51 @@ func (b *accrualBook) ledger() AccrualLedger {
 }
 
 // isAccrualProblem reports whether err is a ledger the store holds but this
-// build can't use: denied it, a newer format's, or unreadable. PR 7 (#1475)
-// refuses on one.
+// build can't use: denied it, a newer format's, or unreadable. The budget
+// gate refuses on one while a cost budget applies (#1475).
 func isAccrualProblem(err error) bool {
 	return errors.Is(err, errAccrualAccessDenied) || errors.Is(err, errAccrualNewerFormat) || errors.Is(err, ErrBudgetStoreCorrupt)
 }
 
+// The warnings for a ledger that can't be read or saved, or used in part,
+// for a reason that is none of the problems warn names, each saying what
+// the gate then does (#1987 review): warnAccrualUnread for a read that
+// failed, which leaves the ledger unusable (unusableLocked);
+// warnAccrualUnsaved for a save that failed, which leaves the view as last
+// read, or warnAccrualUnsavedUnusable, naming the problem, when an earlier
+// read or save found it can't be used (#1987 review, round 3: it said "the
+// last read of it failed", though the problem may be a save's); and
+// warnAccrualPartial for a view that leaves part of it out.
+const (
+	warnAccrualUnread = "budget store: the accrual ledger couldn't be read, so a cost budget can't be enforced: " +
+		"an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
+	warnAccrualUnsaved = "budget store: the accrual ledger couldn't be saved; a cost budget is enforced on it as last read, " +
+		"with this process's entries, and a later save adopts the store's records"
+	warnAccrualUnsavedUnusable = "budget store: the accrual ledger couldn't be saved, and an earlier read or save found it can't be used (%v), " +
+		"so a cost budget can't be enforced: an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
+	warnAccrualPartial = "budget store: part of the accrual ledger is left out of the view, and a cost budget is enforced on the rest"
+)
+
 // warn logs err, the reason the ledger can't be read or written, once per
-// reason, saying what cargoship does instead. The caller holds b.mu.
-func (b *accrualBook) warn(err error) {
+// reason, saying what cargoship does instead: otherwise, for a reason that
+// is none of the problems it names. The caller holds b.mu.
+func (b *accrualBook) warn(err error, otherwise string) {
 	var msg string
 	switch {
 	case errors.Is(err, errAccrualAccessDenied):
-		msg = "budget store: cargoship may not read or write the accrual ledger, so it isn't kept; budgets are enforced on the store's records, as before, and a later load adopts them once the policy allows it"
+		msg = "budget store: cargoship may not read or write the accrual ledger, so it isn't kept, and a cost budget can't be enforced: " +
+			"an upload a cost budget applies to is refused (--ignore-budget skips the check); a later load adopts the store's records once the policy allows it"
 	case errors.Is(err, errAccrualNewerFormat):
-		msg = "budget store: a newer cargoship wrote the accrual ledger; this one doesn't read or write it, and keeps budgets on its own records"
+		msg = "budget store: a newer cargoship wrote the accrual ledger; this one doesn't read or write it, so a cost budget can't be enforced: " +
+			"an upload a cost budget applies to is refused until cargoship is upgraded (--ignore-budget skips the check)"
 	case errors.Is(err, ErrBudgetStoreCorrupt):
-		msg = "budget store: the accrual ledger can't be read, so cargoship won't write it (it is kept as found, for diagnosis); budgets are enforced on the store's records, as before"
+		msg = "budget store: the accrual ledger can't be read, so cargoship won't write it (it is kept as found, for diagnosis), and a cost budget can't be enforced: " +
+			"an upload a cost budget applies to is refused (--ignore-budget skips the check)"
+	case errors.Is(err, errAccrualFromMirror):
+		msg = "budget store: the store was read from its local mirror, which may be stale, so the accrual ledger isn't saved, and a cost budget can't be enforced: " +
+			"an upload a cost budget applies to is refused until the store can be reached (--ignore-budget skips the check)"
 	default:
-		msg = "budget store: the accrual ledger couldn't be read or saved; budgets are enforced on the store's records, as before, and a later load adopts them"
+		msg = otherwise
 	}
 	if key := msg + err.Error(); key != b.warned {
 		b.warned = key

@@ -146,8 +146,9 @@ upload whatever its age or progress. See
   [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored).
 - **What a record counts.** One month's storage of what the upload stored, plus its
   requests, recorded once; later months aren't added
-  ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). See
-  [Budgets & volume quotas](/guides/cost/budgets).
+  ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). A cost budget
+  is enforced on the accrual ledger instead, which books every month (see
+  [The budget gate](/guides/cost/budgets#the-budget-gate)).
 
 ## Pricing lookups
 

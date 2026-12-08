@@ -710,8 +710,11 @@ exceeded` or `global volume quota exceeded`, with the limit, the current figure,
 what this run adds, and the overage. With contract pricing set, the spend
 figures are net.
 
-- **Waiting doesn't help.** Budgets are cumulative and never reset, and deleting
-  data already uploaded doesn't lower the recorded spend.
+- **Waiting helps only a calendar window.** A monthly, quarterly or yearly cost
+  budget starts again in the next window; a fixed or lifetime one doesn't, and
+  the volume quota is cumulative and never resets. Deleting data past its
+  minimum storage duration lowers a cost budget's projection, not the volume
+  ([The budget gate](/guides/cost/budgets#the-budget-gate)).
 - **Raise the limit** if the spend is approved: `cargoship budget set P --cost NEW`
   or `--volume NEW`, or `budget set --global …` for the org-wide ceiling. Only the
   flags you pass change.
