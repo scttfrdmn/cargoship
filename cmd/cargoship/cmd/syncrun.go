@@ -124,11 +124,14 @@ type syncRunResult struct {
 	// keeps that until the dataset's next full version (#1798 review round
 	// 1). Empty otherwise.
 	ModeNote string
-	// SnapshotNote says that the snapshot of the version a cycle that
-	// completed builds on couldn't be saved (#1906). That matters only to a
-	// resume, and the cycle left nothing to resume, so the agent logs it at
-	// info and the heartbeat doesn't carry it. A state directory that stays
-	// broken was otherwise seen nowhere. Empty otherwise.
+	// SnapshotNote says that the snapshot of the version a cycle builds on
+	// couldn't be saved, when the cycle left nothing to resume (#1906). That
+	// matters only to a resume, so the heartbeat doesn't carry it, and the
+	// agent logs it: at info for a cycle that completed, and at warn for one
+	// that failed and left no state to resume from either (#1965 review N2).
+	// A state directory that stays broken was otherwise seen nowhere. It is
+	// set on a failed cycle's result too, which is then not nil. Empty
+	// otherwise.
 	SnapshotNote string
 	// ModeWarning says that the cycle's version mixes its dataset's transfer
 	// modes: --encrypt-manifest packed an incremental of a dataset whose
@@ -579,7 +582,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	saveNote := noteText(snapNote.String())
 	snapNote.Reset()
 	result, runErr := pipe.Run(ctx, p.sourcePath)
-	resumable := resumableState(pc.UploadID)
+	// #1965 review I1: a cycle that completed left nothing to resume, even
+	// when it could neither delete its state nor mark it completed (#1438),
+	// as when Windows AV holds the file, or it is immutable.
+	resumable := (runErr != nil || !result.Success) && resumableState(pc.UploadID)
 	dropSnapshot()
 	snapshotNote := noteText(snapNote.String())
 	if resumable {
@@ -600,13 +606,21 @@ func runOneSync(ctx context.Context, p syncRunParams) (_ *syncRunResult, rerr er
 	}
 	// #1906: every failure returns here, so none drops the note.
 	if err := cycleFailure(ctx, p, result, runErr); err != nil {
+		if !resumable && saveNote != "" {
+			// #1965 review N2: nothing resumes this cycle either, and the
+			// note went nowhere, so a state directory that stays broken,
+			// which makes every interrupted cycle upload again what it
+			// stored, showed nowhere. The agent logs it at warn.
+			if res == nil {
+				res = &syncRunResult{}
+			}
+			res.SnapshotNote = unsavedSnapshot(saveNote) + "; the cycle failed, and left no local resume state either"
+		}
 		return res, withNote(err, snapshotNote)
 	}
 	res.ParentWarning = joinWarnings(res.ParentWarning, snapshotNote)
 	if !resumable && saveNote != "" {
-		// #1906: what wasn't saved, without what a resume of the cycle misses.
-		unsaved, _, _ := strings.Cut(saveNote, ", so a resume of ")
-		res.SnapshotNote = unsaved + "; the cycle completed, so it left nothing to resume"
+		res.SnapshotNote = unsavedSnapshot(saveNote) + "; the cycle completed, so it left nothing to resume"
 	}
 
 	// #991: record what this cycle stored against the writer, so its quota
@@ -1317,6 +1331,14 @@ func joinWarnings(a, b string) string {
 // "⚠️  " and its newline.
 func noteText(line string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "⚠️  "))
+}
+
+// unsavedSnapshot is note, saveParentSnapshot's of a snapshot it couldn't
+// save, without what a resume of the cycle doesn't see, for a cycle that
+// left nothing to resume (#1906).
+func unsavedSnapshot(note string) string {
+	unsaved, _, _ := strings.Cut(note, ", so a resume of ")
+	return unsaved
 }
 
 // withNote is err followed by note, or err for none (#1848). errors.Is and

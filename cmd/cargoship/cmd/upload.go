@@ -2566,7 +2566,9 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 		return func() {}
 	}
 	return func() {
-		if resume.StateExists(uploadID) {
+		// #1965 review N3: only a state a resume takes up keeps it, not one
+		// marked completed (#1438), nor one that can't be read.
+		if resumableState(uploadID) {
 			return
 		}
 		if err := resume.DeleteParentSnapshot(uploadID); err != nil {

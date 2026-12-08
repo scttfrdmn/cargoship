@@ -761,6 +761,11 @@ Examples:
 							// and with it a version that mixes the dataset.
 							srcLog.Warn("transfer mode", "warning", res.ModeWarning)
 						}
+						if res != nil && res.SnapshotNote != "" {
+							// #1965 review N2: the cycle left no state either, so
+							// the state directory may be broken.
+							srcLog.Warn("parent snapshot", "note", res.SnapshotNote)
+						}
 						if firstErr == nil {
 							firstErr = rerr
 						}

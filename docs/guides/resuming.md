@@ -269,10 +269,14 @@ resumes check it the same way
   (upload …) doesn't see a rewrite of it made before the resume, by `dataset
   prune` or `balance --execute`"
   ([#1848](https://github.com/scttfrdmn/cargoship/issues/1848)). An agent's
-  cycle that completes leaves nothing to resume, so its heartbeat doesn't
-  carry the note. The agent logs it at info instead
+  cycle that completes leaves nothing to resume, even when it could neither
+  delete its state nor mark it completed, so its heartbeat doesn't carry the
+  note. The agent logs it at info instead
   ([#1906](https://github.com/scttfrdmn/cargoship/issues/1906)), so a state
-  directory that stays broken still shows. A state saved
+  directory that stays broken still shows. A cycle that failed and left no
+  state to resume from either logs it at warn ("…; the cycle failed, and left
+  no local resume state either"): every interrupted cycle then uploads again
+  what it stored. A state saved
   before v0.52.0 has no snapshot, and neither has one whose upload or cycle
   couldn't list the version or save the snapshot. The warning says which. For
   a state saved since v0.52.0, it says the upload, or the cycle it names,
