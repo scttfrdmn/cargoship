@@ -466,6 +466,18 @@ credential chain). `--profile` on `dashboard` and `fleet monitor` names the
 credentials for their S3 target, so it doesn't apply to the store. Every machine
 that shares the store needs a profile that can read and write `s3://bucket/prefix`.
 
+Each machine keeps a local copy of an S3 store, written on each save to it, and
+read only while S3 can't be: `~/.cargoship/budget-mirrors/<id>/budgets.json`
+(under `$XDG_DATA_HOME/cargoship` when that is set), one directory for each
+bucket and prefix, with the copy of its [accrual ledger](#the-accrual-ledger)
+beside it. Before v0.52.0 every S3 store's copy was the default local store's
+file ([#1776](https://github.com/scttfrdmn/cargoship/issues/1776)). So a save to
+an S3 store replaced the local store's budgets with the S3 store's, and while
+one S3 store couldn't be read, another's budgets could be served in its place.
+A copy is never written until the store is saved to, so on a machine that
+hasn't saved to an S3 store since it was upgraded, a command that can't read S3
+fails rather than serving the old copy.
+
 ::: warning Changed in v0.47.0
 The budget-checked commands used to read only `CARGOSHIP_BUDGET_STORE` or the
 default store, and `cost_control.budget_store_location` was ignored
