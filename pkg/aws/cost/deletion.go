@@ -35,8 +35,9 @@ package cost
 // entries of the upload are in one class, or its open entries are in more
 // than one project, which of them stands for the data deleted can't be told,
 // so none of them is closed. An entry left open errs high. A later `budget
-// reconcile` corrects one with no location once a --location finds it, but
-// not the entries a partial deletion left as ambiguous, for sharing a class,
+// reconcile` corrects one with no location once it is matched to one
+// location, where a --location finds its upload or the upload's other open
+// entries are recorded (#1926), but not the entries a partial deletion left as ambiguous, for sharing a class,
 // or as mixed_projects: reconcile can't tell them apart either (shared_class,
 // mixed_projects). While any of the upload's data is listed there they stay
 // open, erring high, until a deletion of all of it closes them, or a

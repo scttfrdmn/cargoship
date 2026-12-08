@@ -350,9 +350,11 @@ func TestPlanReconcile_LeavesRecentUploads(t *testing.T) {
 	assert.Equal(t, []ReconcileCode{ReconcileRecent, ReconcileRecent}, skipCodes(rep))
 }
 
-// TestPlanReconcile_NoLocation: an entry with no location is matched by its
-// upload ID under the locations given, and given the one it is found under;
-// it is never closed as gone, since it may be stored anywhere.
+// TestPlanReconcile_NoLocation: an entry with no location, of an upload no
+// other entry of which is located, is matched by its upload ID under the
+// locations given, and given the one it is found under; it is never closed
+// as gone, since it may be stored anywhere. (One whose upload's other
+// entries are located: reconcile_unlocated_test.go, #1926.)
 func TestPlanReconcile_NoLocation(t *testing.T) {
 	unlocated := func(id string) AccrualEntry {
 		e := locatedEntry(id, "p", config.StorageClassStandard, gib, gib, 1)

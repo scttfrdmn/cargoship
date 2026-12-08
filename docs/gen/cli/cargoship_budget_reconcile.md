@@ -35,8 +35,11 @@ For each upload it finds one of these, each with a code that --json gives:
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded.
   located        an entry with no location (one adopted from a release before
-                 v0.52.0) was found under a --location by its upload ID, and
-                 is given that location, so later runs check it unasked.
+                 v0.52.0) was matched by its upload ID to one location: where
+                 its upload's other open entries are recorded, or a
+                 --location that lists the upload. It is given that location,
+                 so later runs check it unasked, and reconciled with the
+                 upload's other entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
 
@@ -55,7 +58,9 @@ It leaves an entry as it is, and says why, when it can't tell:
   not_found      it has no location, and its upload isn't under any
                  --location given. It is never closed: it may be stored
                  anywhere.
-  ambiguous, mixed_projects, shared_class, empty_objects, bad_location
+  ambiguous      it has no location, and its upload is under, or recorded
+                 under, more than one location.
+  mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent).

@@ -793,7 +793,7 @@ zero-width space, shows as an escape.
 | `gone` | none of the upload's objects is stored | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
-| `located` | an entry with no location was found under a `--location` by its upload ID | the location, so later runs check it unasked |
+| `located` | an entry with no location was matched by its upload ID to one location: where its upload's other open entries are recorded, or a `--location` that lists the upload | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
 
 **A close dates the deletion at the snapshot, so it errs high.** The data left
@@ -828,8 +828,9 @@ with its code and the reason:
   `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
   still there.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
-  `--location` given, or is under more than one. It is never closed for
-  that, since it may be stored anywhere.
+  `--location` given, or is under, or its upload is recorded under, more
+  than one location. It is never closed for that, since it may be stored
+  anywhere.
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
   upload can't be matched to one entry, or its location can't be listed. An
   upload whose entries are in more than one project is still closed, `gone`
@@ -846,6 +847,18 @@ entry to it by its upload ID:
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --apply
 ```
+
+An upload can have both kinds of entry: one adopted with no location, and
+one recorded since with a location, or located by a reconcile of another
+project's entries. Then the entry with no
+location is matched by its upload ID to where the other entries are
+recorded, with or without `--location`, and reconciled with them as one
+upload ([#1926](https://github.com/scttfrdmn/cargoship/issues/1926)). So no
+entry is opened for data it already stands for, and it is closed with them
+when none of the upload is stored. Entries in more than one project leave
+the upload as `mixed_projects`, as a deletion leaves it. If the upload is
+recorded under more than one location, or a `--location` finds it under
+another, the entry stays open (`ambiguous`).
 
 **Untracked data.** An upload under a listed location that no open entry
 stands for is reported as untracked. `--adopt` opens entries for it in the
