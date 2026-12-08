@@ -742,6 +742,19 @@ func (e *AccrualEntry) closedSince(cutoff time.Time) bool {
 	return slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.At.Before(cutoff) })
 }
 
+// earlyDeletionBy is the early-deletion charge e's close id books, and no
+// other close's booked at the same instant (#2058 review, round 4).
+func (e *AccrualEntry) earlyDeletionBy(id string) pricelist.Amount {
+	_, charges := e.timeline()
+	var a pricelist.Amount
+	for _, c := range charges {
+		if c.close == id {
+			a = a.Plus(c.amount)
+		}
+	}
+	return a
+}
+
 // earlyDeletionAt is the early-deletion charge e books at at.
 func (e *AccrualEntry) earlyDeletionAt(at time.Time) pricelist.Amount {
 	_, charges := e.timeline()
