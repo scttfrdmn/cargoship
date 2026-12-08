@@ -6,10 +6,11 @@ import (
 	"time"
 )
 
-// TestRecordDirectFile pins #1015's manifest side: a direct file's entry takes
+// TestRecordDirect pins #1015's manifest side: a direct file's entry takes
 // the key, checksum, size and modification time of what was sent, and the
-// upload's byte total follows the size.
-func TestRecordDirectFile(t *testing.T) {
+// upload's byte total follows the size. #1628: and its MD5 and mode, in the
+// same call.
+func TestRecordDirect(t *testing.T) {
 	b, err := NewBuilder("u", "/src", "b", "p", "r")
 	if err != nil {
 		t.Fatal(err)
@@ -19,17 +20,19 @@ func TestRecordDirectFile(t *testing.T) {
 	b.AddFile(FileEntry{Path: "/src/b", Size: 5, ModTime: scanned})
 
 	sent := scanned.Add(time.Minute)
-	b.RecordDirectFile("/src/a", 0, "p/uploads/u/files/a", "abc", 12, sent)
-	b.RecordDirectFile("/src/b", 0, "p/uploads/u/files/b", "", 5, scanned)
-	b.RecordDirectFile("/src/missing", 0, "k", "x", 1, sent) // no entry: no-op
+	b.RecordDirect("/src/a", DirectFileRecord{S3Key: "p/uploads/u/files/a", Checksum: "abc", ContentHash: "md5",
+		Size: 12, ModTime: sent, Mode: 0o600})
+	b.RecordDirect("/src/b", DirectFileRecord{S3Key: "p/uploads/u/files/b", Size: 5, ModTime: scanned, Mode: 0o644})
+	b.RecordDirect("/src/missing", DirectFileRecord{S3Key: "k", Checksum: "x", Size: 1, ModTime: sent}) // no entry: no-op
 
 	m := b.Build()
 	a := m.Files[0]
-	if a.S3Key != "p/uploads/u/files/a" || a.Checksum != "abc" || a.Size != 12 || !a.ModTime.Equal(sent) || a.ChunkID != 0 {
+	if a.S3Key != "p/uploads/u/files/a" || a.Checksum != "abc" || a.ContentHash != "md5" || a.Size != 12 ||
+		!a.ModTime.Equal(sent) || a.ChunkID != 0 || a.Mode == nil || *a.Mode != 0o600 {
 		t.Fatalf("entry a = %+v", a)
 	}
-	if m.Files[1].Checksum != "" || m.Files[1].Size != 5 {
-		t.Fatalf("entry b = %+v (an empty checksum must leave none)", m.Files[1])
+	if m.Files[1].Checksum != "" || m.Files[1].ContentHash != "" || m.Files[1].Size != 5 {
+		t.Fatalf("entry b = %+v (an empty checksum or MD5 must leave none)", m.Files[1])
 	}
 	if m.TotalBytes != 17 {
 		t.Fatalf("TotalBytes = %d, want 17 (follows the sent size)", m.TotalBytes)
@@ -73,9 +76,8 @@ func TestBuilder_DirectSettersUseFirstEntryForPath(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			b := build(t)
 			for _, p := range []string{"/src/a", "/src/split", "/src/missing"} {
-				b.RecordDirectFile(p, 0, "key"+p, "sha"+p, 2, sent)
-				b.SetFileContentHash(p, "md5"+p)
-				b.SetFileMode(p, 0o640)
+				b.RecordDirect(p, DirectFileRecord{S3Key: "key" + p, Checksum: "sha" + p, ContentHash: "md5" + p,
+					Size: 2, ModTime: sent, Mode: 0o640})
 			}
 			b.UpdateFileS3KeyByPath("/src/z", 0, "key/src/z", "sha/src/z")
 
@@ -115,7 +117,7 @@ func TestBuilder_DirectSettersAfterReorder(t *testing.T) {
 	m := b.Build()
 	m.Files[0], m.Files[1] = m.Files[1], m.Files[0]
 
-	b.SetFileMode("/src/a", 0o600)
+	b.RecordDirect("/src/a", DirectFileRecord{S3Key: "k", Size: 1, Mode: 0o600})
 	if m.Files[1].Path != "/src/a" || m.Files[1].Mode == nil || *m.Files[1].Mode != 0o600 || m.Files[0].Mode != nil {
 		t.Fatalf("files = %+v, want only /src/a's mode set", m.Files)
 	}

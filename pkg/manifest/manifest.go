@@ -96,8 +96,8 @@ type Builder struct {
 
 	// byPath indexes manifest.Files by Path: the position of the first entry
 	// recorded for each path. A direct upload updates one entry per stored file
-	// (RecordDirectFile, SetFileContentHash, SetFileMode), and finding it by a
-	// scan made an upload of n files O(n²) under the lock (#1342). Entries are
+	// (RecordDirect), and finding it by a scan made an upload of n files O(n²)
+	// under the lock (#1342). Entries are
 	// only ever appended, so a position never moves.
 	byPath map[string]int
 
