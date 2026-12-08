@@ -167,6 +167,14 @@ func TestDeletionsOverCapError(t *testing.T) {
 	msg = e.Error()
 	assert.Contains(t, msg, "run a `cargoship ghostship run` cycle again with a higher --max-delete-percent "+
 		"(max_delete_percent in a watch path's config)")
+
+	// A state saved before v0.52.0 records no cap: the default applies,
+	// whatever cap the sync ran with (approval nit).
+	e.cycle, e.unsaved = resume.CycleSync, true
+	msg = e.Error()
+	assert.Contains(t, msg, "deleted (54%, over the default 50% cap; a resume state saved before v0.52.0 doesn't "+
+		"record the cap the sync ran with). A source")
+	assert.NotContains(t, msg, "over the 50% cap the sync ran with")
 }
 
 // TestNothingToResume_SaysWhatTheSourceHas pins #1959 review round 3: an
