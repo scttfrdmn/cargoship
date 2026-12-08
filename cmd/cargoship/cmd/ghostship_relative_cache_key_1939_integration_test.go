@@ -216,6 +216,7 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 			assert.Equal(t, manifest.SyncTypeFull, vs[1].SyncType)
 			assert.Contains(t, ss.Warning, "this writer can't read its manifests under s3://"+e.bucket+"/"+prefix+
 				", and "+tc.why+", so this cycle starts a new dataset", "the heartbeat says so, and why")
+			assert.NotContains(t, ss.Warning, "iam-policy", "it lists its prefix, so its role needs nothing more")
 
 			ss, vs = cycle("cargoship-test 1939 a, v3\n")
 			require.Len(t, vs, 3)
@@ -226,6 +227,57 @@ func TestGhostshipRun_ANewDatasetOfAWriteOnlyWriterIsNamed(t *testing.T) {
 				assert.NotEqual(t, vs[1].DatasetID, vs[2].DatasetID, "without a cache every cycle starts one")
 				assert.Contains(t, ss.Warning, tc.why, "and says so")
 			}
+		})
+	}
+}
+
+// TestGhostshipRun_NoEntryToMoveInACacheItCantWrite pins #1961's review, M1:
+// the move took the absolute key's entry lock, which creates a lock file,
+// before it looked for an entry under the key as written. With the entry
+// gone and a cache directory the agent can't write, the cycle of a
+// write-only writer with a relative watch path was refused, saying it "could
+// not move the manifest cache entry" of an entry that didn't exist. The same
+// writer with an absolute watch path got the new-dataset warning, and with
+// nothing to move so does the relative one now.
+func TestGhostshipRun_NoEntryToMoveInACacheItCantWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		relative bool
+	}{
+		{name: "a relative watch path", relative: true},
+		{name: "an absolute watch path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			cache := t.TempDir()
+			src, prefix, v1, legacy := relativeDataset1939(t, e, cache)
+			touchFile(t, src, "d.txt", "cargoship-test 1939 d, v2\n", time.Now().Add(-time.Hour))
+			store, err := manifestcache.NewStore(cache)
+			require.NoError(t, err)
+			require.NoError(t, store.Delete(legacy), "the entry is gone")
+			require.NoError(t, os.Chmod(cache, 0o500))
+			t.Cleanup(func() { _ = os.Chmod(cache, 0o700) })
+			writeOnlyEndpoint(t, prefix)
+
+			path := src
+			if tc.relative {
+				path = "src"
+			}
+			out, err := runGhostship(t, "run", path, "s3://"+e.bucket+"/ro", "--writer-id", "w1", "--once",
+				"--ignore-budget", "--region", testRegion, "--manifest-cache-dir", cache)
+			t.Log(out)
+			require.NoError(t, err, "nothing to move, so nothing refuses the cycle: %s", out)
+			assert.NotContains(t, out, "could not move")
+			vs := deletionTestVersions(t, e, prefix)
+			require.Len(t, vs, 2, out)
+			assert.NotEqual(t, v1.DatasetID, vs[1].DatasetID, "no entry, so a new dataset")
+			st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Len(t, st.Sources, 1)
+			assert.Contains(t, st.Sources[0].Warning, "its manifest cache has no entry for this watch path, so this "+
+				"cycle starts a new dataset", "the heartbeat says so, as for an absolute watch path")
+			assert.NotContains(t, st.Sources[0].Warning, "could not move")
 		})
 	}
 }

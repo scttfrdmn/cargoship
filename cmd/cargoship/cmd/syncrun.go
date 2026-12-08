@@ -404,7 +404,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (*syncRunResult, error) {
 	// an emptied source's with allow_empty_source is, writes nothing.
 	if delta.HasChanges() {
 		parentWarning = joinWarnings(parentWarning, expiry.warning(p, localFiles))
-		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset)) // #1939
+		parentWarning = joinWarnings(parentWarning, newDatasetWarning(p, prev.newDataset, prev.unlisted)) // #1939
 	}
 	// #1864: the agent names no skipped entry, so the heartbeat says which
 	// paths where the version this cycle builds on holds files are now links
@@ -2309,6 +2309,10 @@ type previousManifestResolution struct {
 	// (#1939): its manifest cache has no entry for it, or none it can read
 	// the dataset from, or it keeps none. "" otherwise.
 	newDataset string
+	// unlisted is set when S3 denied the writer the listing of its prefix,
+	// so a first cycle, which has nothing to fork, can't be told from one
+	// that does (#1961 review): newDatasetWarning says how to grant it.
+	unlisted bool
 	// expired is an entry refused only for its age, read whole, and the
 	// chain of versions it records (#1757): revalidateExpired lists what it
 	// names before the cycle diffs against it. nil otherwise.
@@ -2389,9 +2393,10 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			"cannot read the previous backup state under s3://%s/%s: %w; refusing to back up on top of it "+
 				"(the manifest cache stands in only when S3 denies access). %s", p.bucket, p.prefix, err, way)}
 	}
+	unlisted := listingDenied(err)
 	if p.manifestCache == nil {
 		return previousManifestResolution{source: deltaSourceNone,
-			newDataset: "it keeps no manifest cache (--no-manifest-cache)"}
+			newDataset: "it keeps no manifest cache (--no-manifest-cache)", unlisted: unlisted}
 	}
 	pm, err = p.manifestCache.Load(cacheKeyFor(p), p.manifestCacheMaxAge)
 	switch {
@@ -2402,9 +2407,9 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// #1939: but after one the entry was lost, and the new dataset forks
 		// the path's, so the heartbeat says so.
 		return previousManifestResolution{source: deltaSourceNone,
-			newDataset: "its manifest cache has no entry for this watch path"}
+			newDataset: "its manifest cache has no entry for this watch path", unlisted: unlisted}
 	default:
-		res := previousManifestResolution{source: deltaSourceNone, note: err.Error()}
+		res := previousManifestResolution{source: deltaSourceNone, note: err.Error(), unlisted: unlisted}
 		// #1454: an entry refused only for its age still names the dataset, so
 		// the full re-upload continues it instead of starting a new one. So
 		// does an entry at an older schema (#1586).
@@ -2806,14 +2811,33 @@ func adoptCacheEntryAsWritten(p syncRunParams) error {
 // (#1939); "" when why is. Right on the path's first cycle, it forks the
 // dataset after one, as when the writer's manifest cache entry is lost, and
 // the cycle said nothing of it.
-func newDatasetWarning(p syncRunParams, why string) string {
+//
+// #1961 review: unlisted is set when S3 denied the writer the listing of its
+// prefix too. A writer that may list it sees that nothing is stored on its
+// first cycle, and says nothing; one that may not can't tell, so it says this
+// on every first cycle, and how to grant the listing.
+func newDatasetWarning(p syncRunParams, why string, unlisted bool) string {
 	if why == "" {
 		return ""
 	}
-	return fmt.Sprintf("this writer can't read its manifests under s3://%s/%s, and %s, so this cycle starts a new "+
+	w := fmt.Sprintf("this writer can't read its manifests under s3://%s/%s, and %s, so this cycle starts a new "+
 		"dataset of the watch path, with a full version. That is right on the path's first cycle. After one, the "+
 		"versions before are in another dataset, which this one doesn't build on, and a restore of this one has only "+
 		"the files this cycle found (#1939)", p.bucket, p.prefix, why)
+	if unlisted {
+		w += ". S3 denied this writer the listing of its prefix as well, so it can't tell a first cycle, with nothing " +
+			"stored to fork, from a later one. Give its role the policy `cargoship ghostship iam-policy --write-only` " +
+			"prints, as `ghostship init --mint` does, which lists its own prefix"
+	}
+	return w
+}
+
+// listingDenied reports whether err is S3 denying a listing (ListObjectsV2),
+// as a role without s3:ListBucket on the writer's prefix is denied, rather
+// than a read of an object (#1961 review).
+func listingDenied(err error) bool {
+	var op *smithy.OperationError
+	return isAccessDenied(err) && errors.As(err, &op) && op.Operation() == "ListObjectsV2"
 }
 
 func prevUploadID(m *manifest.Manifest) string {

@@ -26,8 +26,17 @@ var ErrNotAnEntry = errors.New("manifestcache: not an entry for the key it is st
 // under any key. from's entry is removed once to's is installed; an error
 // removing it is returned with moved true, and the entry left under from is
 // moved no more, as to has one.
+//
+// With nothing under from it returns before it takes the lock, whose file it
+// would create (#1961 review): in a cache directory the agent can't write, or
+// none, as on a fresh install, there is nothing to move, and the cycle isn't
+// refused for an entry that doesn't exist. What is under from is read again
+// under the lock.
 func (s *Store) Adopt(from, to Key) (moved bool, err error) {
 	if from == to {
+		return false, nil
+	}
+	if _, err := os.Lstat(filepath.Join(s.dir, from.filename())); os.IsNotExist(err) {
 		return false, nil
 	}
 	unlock, err := s.lockEntry(to)

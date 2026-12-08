@@ -1139,7 +1139,9 @@ can't read its manifests also warns when a cycle starts a new dataset of a watch
 does that when its manifest cache has no entry for the path, or none it can read the
 dataset from, or it runs with `--no-manifest-cache`
 ([#1939](https://github.com/scttfrdmn/cargoship/issues/1939)). That is right on the path's
-first cycle, but after one the cycle forks the path's dataset. The `warning` is the latest
+first cycle, but after one the cycle forks the path's dataset. A writer that can't list its
+prefix can't tell the two apart, so it warns on a first cycle too, and says to give its role
+the policy `cargoship ghostship iam-policy --write-only` prints. The `warning` is the latest
 cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
 ([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)). Given a prefix below the bucket root,
