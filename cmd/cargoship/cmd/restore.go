@@ -1073,15 +1073,28 @@ func restoreBanner(stats *manifest.RestoreStats) string {
 // per-file failures and continues rather than returning an error, so without
 // this a restore that produced nothing exits 0. (#336)
 func restoreOutcomeError(stats *manifest.RestoreStats) error {
+	return readOutcomeError(stats, "restore", "restored")
+}
+
+// downloadOutcomeError is restoreOutcomeError for download, whose error said
+// "restore failed" (#2047).
+func downloadOutcomeError(stats *manifest.RestoreStats) error {
+	return readOutcomeError(stats, "download", "downloaded")
+}
+
+// readOutcomeError is the outcome error of a command that reads files out of
+// an upload: what is the command's verb ("restore"), and done says what a
+// file it read is ("restored").
+func readOutcomeError(stats *manifest.RestoreStats, what, done string) error {
 	if stats.Failed == 0 {
 		return nil
 	}
 	var err error
 	if stats.Restored == 0 {
-		err = fmt.Errorf("restore failed: 0 of %d file(s) restored", stats.Failed)
+		err = fmt.Errorf("%s failed: 0 of %d file(s) %s", what, stats.Failed, done)
 	} else {
-		err = fmt.Errorf("restore incomplete: %d of %d file(s) failed",
-			stats.Failed, stats.Restored+stats.Failed)
+		err = fmt.Errorf("%s incomplete: %d of %d file(s) failed",
+			what, stats.Failed, stats.Restored+stats.Failed)
 	}
 	// #905: say why. The counts alone left a failed restore undiagnosable.
 	if len(stats.Errors) > 0 {

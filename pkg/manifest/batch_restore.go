@@ -945,9 +945,10 @@ func (se *SelectiveExtractor) AlternateObjectKeys(key string) []string {
 
 // getObject fetches the object the manifest key s3Key names, or the byte range
 // rng of it when rng is non-nil, at a legacy location if need be
-// (getStoredObject).
+// (getStoredObject). An archived object that isn't restored fails with what
+// to do (archivedReads, #2047).
 func (se *SelectiveExtractor) getObject(ctx context.Context, s3Key string, rng *string) (*s3.GetObjectOutput, error) {
-	return getStoredObject(ctx, se.s3Client, &s3.GetObjectInput{
+	return getStoredObject(ctx, archivedReads{se.s3Client}, &s3.GetObjectInput{
 		Bucket: aws.String(se.objectBucket()),
 		Key:    aws.String(se.resolveKey(s3Key)),
 		Range:  rng,
