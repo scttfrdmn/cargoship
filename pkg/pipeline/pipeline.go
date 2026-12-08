@@ -139,9 +139,11 @@ func NewPipeline(config *PipelineConfig) (*Pipeline, error) {
 		}
 		config.UploadID = id
 	}
-	// Multi-prefix is opt-in, not automatic
-	// Users must explicitly enable it via config.EnableMultiPrefix = true
-	// This allows benchmarks and tests to properly compare Phase 2 vs Phase 3.1
+	// Multi-prefix upload is the default: DefaultUploadConfig sets
+	// EnableMultiPrefix, and every upload the CLI runs is built from it.
+	// NewPipeline leaves the field as given, so a PipelineConfig not built
+	// from it that doesn't set the field uploads through the single-prefix
+	// uploader (S3UploaderStage), as some of this package's tests do (#2013).
 
 	// Phase 3.3: Compressed-aware chunking defaults (opt-in for now)
 	if config.MaxPaddingRatio == 0 {

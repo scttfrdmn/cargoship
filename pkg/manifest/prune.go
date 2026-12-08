@@ -141,13 +141,7 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		return nil, fmt.Errorf("no versions found for this dataset")
 	}
 
-	sorted := append([]*Manifest(nil), members...)
-	sort.Slice(sorted, func(i, j int) bool {
-		if sorted[i].VersionOrdinal != sorted[j].VersionOrdinal {
-			return sorted[i].VersionOrdinal > sorted[j].VersionOrdinal
-		}
-		return sorted[i].CreatedAt.After(sorted[j].CreatedAt)
-	})
+	sorted := newestFirst(members)
 
 	plan := &PrunePlan{KeepObjectKeys: map[string]bool{}}
 	if n >= len(sorted) {
@@ -204,6 +198,47 @@ func PlanKeepLast(ctx context.Context, members []*Manifest, n int, fetch ChainFe
 		}
 	}
 	return plan, nil
+}
+
+// KeepLastOf returns the --keep-last of members, the versions of a dataset,
+// whose PlanKeepLast prunes target alone, or 0 when no plan does (#1891
+// review round 2). That needs target to be the oldest, each other version's
+// chain to resolve on fetch, and each chain it compacts to have one mode, as
+// PlanKeepLast checks them. PlanKeepLast also resolves each kept version's
+// view, to protect the objects it names, so a delete that asked it for the
+// --keep-last to name merged every other version's chain; this resolves
+// their chains only, which is all its plan can fail on.
+func KeepLastOf(ctx context.Context, members []*Manifest, target *Manifest, fetch ChainFetcher) int {
+	n := len(members) - 1
+	if n < 1 || target == nil {
+		return 0
+	}
+	sorted := newestFirst(members)
+	if sorted[n] != target {
+		return 0
+	}
+	if _, mixed, err := compactions(ctx, sorted, n, fetch); err != nil || mixed != nil {
+		return 0
+	}
+	for _, k := range sorted[:n] {
+		if _, err := ResolveChain(ctx, k, fetch); err != nil {
+			return 0
+		}
+	}
+	return n
+}
+
+// newestFirst returns members sorted as --keep-last counts them: the highest
+// VersionOrdinal first, and of one ordinal, the latest CreatedAt.
+func newestFirst(members []*Manifest) []*Manifest {
+	sorted := append([]*Manifest(nil), members...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].VersionOrdinal != sorted[j].VersionOrdinal {
+			return sorted[i].VersionOrdinal > sorted[j].VersionOrdinal
+		}
+		return sorted[i].CreatedAt.After(sorted[j].CreatedAt)
+	})
+	return sorted
 }
 
 // keepLastThatPlans reports whether a --keep-last m of sorted (newest first)
