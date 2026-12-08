@@ -267,7 +267,7 @@ func TestRebalance_NewChunkCarriesTheChunkTag(t *testing.T) {
 		})
 		_, err := createAndUploadChunk(context.Background(), client, bucket, key, []extractedFile{
 			{Entry: manifest.FileEntry{Path: "a.txt", ModTime: time.Now()}, Data: []byte("cargoship-test rebalance a\n")},
-		}, "zstd", types.StorageClassStandard, tagChunks)
+		}, "zstd", types.StorageClassStandard, tagChunks, true)
 		require.NoError(t, err)
 		if tagChunks {
 			assert.Equal(t, lifecycle.ChunkTagValue, objectTags(t, client, bucket, key)[lifecycle.ChunkTagKey])

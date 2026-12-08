@@ -22,6 +22,40 @@ import (
 // files of 10 KB in STANDARD_IA are billed as 1,000 objects of the 128 KB
 // minimum plus 1,000 PUTs, and were priced as one 10 MB object and one PUT.
 
+// gatedCost is what p, the gate's projection, charges load in class for
+// project: its storage to the projection's end and its requests, net. The
+// gate refuses with it as AdditionalCost (#1475), which depends on the date
+// for a calendar window.
+func gatedCost(t *testing.T, mgr *cost.Manager, class cargoconfig.StorageClass, p cost.Projection, project string, load budgetLoad) float64 {
+	t.Helper()
+	got := projectedLoads(t, mgr, class, p, project, load)
+	return got.New.Plus(got.NewOneTime).NetCost
+}
+
+// dearestGated is the most gatedCost charges load in any of classes.
+func dearestGated(t *testing.T, mgr *cost.Manager, classes []cargoconfig.StorageClass, p cost.Projection, project string, load budgetLoad) float64 {
+	t.Helper()
+	var most float64
+	for _, class := range classes {
+		most = max(most, gatedCost(t, mgr, class, p, project, load))
+	}
+	return most
+}
+
+// requirePricedPerObject requires over, the gate's refusal for project, to
+// price n direct objects of src in class: what its projection charges them,
+// more than as one object.
+func requirePricedPerObject(t *testing.T, over *cost.BudgetExceededError, project, src string, n int64, class cargoconfig.StorageClass) {
+	t.Helper()
+	require.NotNil(t, over.Projection)
+	mgr, err := loadCostManager(context.Background())
+	require.NoError(t, err)
+	gb := treeGB(t, src)
+	perObject := gatedCost(t, mgr, class, *over.Projection, project, budgetLoad{sizeGB: gb, objects: n})
+	assert.InDelta(t, perObject, over.AdditionalCost, 1e-12, "the gate's projection of %d direct objects of 10 KB in %s", n, class)
+	assert.Greater(t, perObject, gatedCost(t, mgr, class, *over.Projection, project, budgetLoad{sizeGB: gb}), "more than one object's")
+}
+
 // smallFilesTree writes n files of 10 KB: few and small enough that an upload
 // stores them directly, one object each.
 func smallFilesTree(t *testing.T, n int) string {
@@ -81,8 +115,7 @@ func TestUpload_DirectSmallFilesArePricedPerObject(t *testing.T) {
 		err := uploadWithBudget(t, e, src, "objects-gate", "--project", "objgate")
 		var over *cost.BudgetExceededError
 		require.True(t, errors.As(err, &over), "the gate must refuse an upload over the project budget, got %v", err)
-		assert.InDelta(t, want, over.AdditionalCost, 1e-9,
-			"the gate's estimate for %d direct objects of 10 KB in STANDARD_IA", n)
+		requirePricedPerObject(t, over, "objgate", src, n, cargoconfig.StorageClassStandardIA)
 		assert.Empty(t, e.keys(t, "objects-gate"), "nothing may be written over the budget")
 	})
 
@@ -100,7 +133,7 @@ func TestUpload_DirectSmallFilesArePricedPerObject(t *testing.T) {
 		err := runSyncCmd(t, e, src, "objects-sync-gate", "--project", "objsyncgate", "--storage-class", "STANDARD_IA")
 		var over *cost.BudgetExceededError
 		require.True(t, errors.As(err, &over), "the gate must refuse a sync over the project budget, got %v", err)
-		assert.InDelta(t, want, over.AdditionalCost, 1e-9)
+		requirePricedPerObject(t, over, "objsyncgate", src, n, cargoconfig.StorageClassStandardIA)
 		assert.Empty(t, e.keys(t, "objects-sync-gate"), "nothing may be written over the budget")
 	})
 }

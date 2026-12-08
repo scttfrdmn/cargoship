@@ -85,8 +85,9 @@ type BudgetStatus struct {
 
 	// Window is the budget's window (#1474): a project's budget_period, or
 	// the accrual ledger's global_period for the global budget; nil for a
-	// global status with no global budget. It isn't enforced yet
-	// (Window.Enforced): the figures above are, as before.
+	// global status with no global budget. The budget gate enforces the
+	// cost budget on it (Window.Enforced, #1475); the figures above are the
+	// records', cumulative, which the volume quota is enforced on.
 	Window *BudgetWindowStatus `json:"window,omitempty"`
 	// WindowAccrued is what the accrual ledger accrued in Window so far, at
 	// list prices and net; nil when the ledger can't be used
@@ -94,7 +95,13 @@ type BudgetStatus struct {
 	WindowAccrued *pricelist.Amount `json:"window_accrued,omitempty"`
 }
 
-// BudgetExceededError represents an error when budget would be exceeded
+// BudgetExceededError represents an error when budget would be exceeded.
+//
+// The gate's (CheckWindowBudgets, #1475) has the projection it refused on:
+// CurrentSpend is the window's total without the upload (accrued, and the
+// data stored kept to the window's end), AdditionalCost the upload's
+// storage to it and its requests, and ProjectedSpend their sum, each net.
+// CheckProjectBudget's has none: its figures are the recorded spend.
 type BudgetExceededError struct {
 	ProjectID      string
 	BudgetType     string // "global" or "project"
@@ -104,11 +111,25 @@ type BudgetExceededError struct {
 	ProjectedSpend float64
 	Overage        float64
 	Currency       string
+
+	// Projection is the projected window total the gate refused on; nil for
+	// a refusal on the recorded spend.
+	Projection *Projection
+	// Since is the day of the first accrual a lifetime window counts from;
+	// zero for another window, or before any.
+	Since time.Time
+	// Unsupported says why the budget's stored period counts as lifetime
+	// (WindowOf); empty for a period this build supports.
+	Unsupported string
 }
 
 // Error names the budget and its amounts, each to the cent or, under a cent,
-// to its first two significant digits (smallAmount).
+// to its first two significant digits (smallAmount): for the gate's, its
+// window and each term of the projection.
 func (e *BudgetExceededError) Error() string {
+	if e.Projection != nil {
+		return e.projectionText()
+	}
 	if e.ProjectID != "" {
 		return fmt.Sprintf(
 			"project budget exceeded: project=%s, max_budget=%s %s, current_spend=%s %s, "+
@@ -207,8 +228,14 @@ func (m *Manager) CheckProjectBudget(projectID string, additionalCost float64) e
 }
 
 // CheckProjectVolumeQuota checks if a project would exceed its volume quota
-// Returns nil if within quota, VolumeQuotaExceededError otherwise
+// Returns nil if within quota, VolumeQuotaExceededError otherwise. With the
+// budgets read from the S3 store's local mirror, a quota that applies can't
+// be enforced, and it refuses with a *BudgetUnenforceableError (#1987
+// review, round 3, M1).
 func (m *Manager) CheckProjectVolumeQuota(projectID string, additionalGB float64) error {
+	if err := m.volumeQuotaFromMirror(projectID); err != nil {
+		return err
+	}
 	// Check if project has a specific volume quota configured
 	projectBudget, hasProjectBudget := m.config.ProjectBudgets[projectID]
 

@@ -369,6 +369,32 @@ a compaction by its `dataset prune`) drops both. That leaves the entries it
 wrote unrecorded and the manifest unmarked, which is what it must be: that
 release may have changed them.
 
+Since v0.52.0 a chunk a balance stores also carries the S3 user metadata
+`cargoship-rebalance: by-key` (the header `x-amz-meta-cargoship-rebalance`)
+when every file the balance moved into it records where its bytes came from:
+its entry records `rebalanced_from` already, or it was moved out of a chunk
+that isn't a balance's. The mark says that the balance read each of those
+files from the chunk the file's entry named
+([#1938](https://github.com/scttfrdmn/cargoship/issues/1938)) and recorded its
+origin. It is on the chunk object, which no compaction rewrites, so it stays
+where a compaction by an earlier release drops `rebalanced_from`. A chunk that
+holds a file moved out of an earlier balance's chunk with no recorded origin
+is stored without it: that file may hold another version's bytes
+([#1930](https://github.com/scttfrdmn/cargoship/issues/1930)), which only the
+content checks can vouch for. The mark is sent with the chunk's PutObject, so
+it needs no permission beyond `s3:PutObject` and no request of its own. An
+upload's own chunks never carry it.
+
+The mark survives a copy in place that is a single CopyObject under the
+default `COPY` metadata directive, such as a change of storage class, and a
+lifecycle transition. A multipart copy keeps it only if the tool copies the
+metadata: AWS CLI v2 does by default, unless `--metadata-directive` is set;
+v1 doesn't. A copy that drops it is safe: the chunk's files then go to the
+content checks, as an older balance's do. On an S3-compatible store, one that
+rejects the header fails the balance before its manifest is written, and the
+new chunks are removed; one that drops it leaves the chunk to the content
+checks.
+
 ### The `Metadata` map
 
 Several attributes are carried as string keys in the `metadata` map rather than

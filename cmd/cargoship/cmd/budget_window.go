@@ -4,20 +4,20 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/scttfrdmn/cargoship/internal/shellarg"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 )
 
 // Budget windows in the budget commands (#1474): `budget set`'s --period,
-// --start and --end, and the window each budget command prints. Nothing
-// enforces a window yet (cost.WindowsEnforced), so each says so.
+// --start and --end, and the window each budget command prints. The budget
+// gate enforces a cost budget on its window (#1475).
 
 // windowFlags are `budget set`'s window flags.
 type windowFlags struct {
@@ -137,52 +137,29 @@ func windowAccrued(w *cost.BudgetWindowStatus, a *pricingpkg.Amount) string {
 	return newListNetView(contractConfigured(), digits, *a).text(*a) + " accrued so far"
 }
 
-// windowCaveat is the transition caveat (#1474's delta 6): what the budget
-// is enforced on while windows aren't (cost.WindowsEnforced), as `budget
-// status` and `budget set` say it; "" once they are. since is the date of
-// the project's first record, "" for the global budget or a project with
-// none.
-func windowCaveat(global bool, since string) string {
-	if cost.WindowsEnforced {
-		return ""
-	}
-	switch {
-	case global:
-		return "not enforced yet: this budget caps all recorded spend, as before"
-	case since == "":
-		return "not enforced yet: this budget caps recorded spend since the project's first record, as before"
-	}
-	return "not enforced yet: this budget caps recorded spend since " + since + ", as before"
-}
-
 // windowStatusLine is `budget status`'s Window line.
 func windowStatusLine(s *cost.BudgetStatus, hint string) string {
 	line := "Window: " + windowDescription(s.Window, hint)
 	if s.Window.Type == cost.WindowUnknown {
 		return line + windowUnavailable(s.Window)
 	}
-	line += ": " + windowAccrued(s.Window, s.WindowAccrued)
-	if c := windowCaveat(s.BudgetType == "global", s.PeriodStart); c != "" {
-		line += " (" + c + ")"
-	}
-	return line
+	return line + ": " + windowAccrued(s.Window, s.WindowAccrued)
 }
 
-// printWindowApplied prints `budget set`'s Window lines for s, the budget's
+// printWindowApplied prints `budget set`'s Window line for s, the budget's
 // status after the set.
 func printWindowApplied(s *cost.BudgetStatus, hint string) {
 	if s == nil || s.Window == nil {
 		return
 	}
 	fmt.Printf("   Window:           %s\n", windowApplied(s.Window, s.MaxBudget, hint))
-	if c := windowCaveat(s.BudgetType == "global", s.PeriodStart); c != "" && s.Window.Type != cost.WindowUnknown {
-		fmt.Printf("                     (%s)\n", c)
-	}
 }
 
-// projectMonthHint is the command that caps project's budget to a month.
+// projectMonthHint is the command that caps project's budget to a month:
+// the project ID after "--", since one may start with "-", which would read
+// as a flag (#1987 review, round 3).
 func projectMonthHint(project string) string {
-	return "budget set " + shellArg(project) + " --period monthly"
+	return "budget set --period monthly -- " + shellArg(project)
 }
 
 // globalMonthHint is the command that caps the global budget to a month.
@@ -253,14 +230,9 @@ func globalSetError(cmd *cobra.Command, m *cost.Manager, err error) error {
 	return fmt.Errorf("failed to set global budget: %w", err)
 }
 
-// plainArg matches an argument a POSIX shell takes as it is.
-var plainArg = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
-
 // shellArg is s quoted for a POSIX shell when it needs it, so a command a
-// message names can be pasted as it is.
+// message names can be pasted as it is (shellarg.Quote, which the budget
+// gate's refusals use too).
 func shellArg(s string) string {
-	if plainArg.MatchString(s) {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	return shellarg.Quote(s)
 }

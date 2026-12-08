@@ -75,6 +75,12 @@ type s3Store struct {
 
 	// logger gets the store's warnings; nil is slog.Default.
 	logger *slog.Logger
+
+	// mirrorCause is why the last Load served the mirror: S3's error; nil
+	// when it read S3 (servedMirror). mirrorWritten is when the mirror it
+	// served was last written, zero when that can't be told.
+	mirrorCause   error
+	mirrorWritten time.Time
 }
 
 // loadedObject is one store object as read by Load.
@@ -237,17 +243,35 @@ func (s *s3Store) reread() (LedgerState, Token, error) {
 // load is Load, reading the store with read.
 func (s *s3Store) load(read func() (LedgerState, Token, error)) (LedgerState, Token, error) {
 	state, tok, err := read()
+	s.mirrorCause, s.mirrorWritten = nil, time.Time{}
 	if err != nil {
 		if s.mirror != nil && !errors.Is(err, ErrBudgetStoreCorrupt) &&
 			!errors.Is(err, ErrBudgetStoreConflict) && !errors.Is(err, errStoreMoved) &&
 			!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			if ms, mTok, mErr := s.mirror.Load(); mErr == nil && mTok != localTokenAbsent {
+				s.mirrorCause, s.mirrorWritten = err, s.mirror.modTime()
 				return ms, "", nil // empty token: reads OK, writes must re-Load from S3
 			}
 		}
 		return LedgerState{}, "", err
 	}
 	return state, tok, nil
+}
+
+// servedMirror is why a Load of store that returned tok served the S3
+// store's local mirror, a *BudgetsFromMirrorError; nil when it read the
+// store (#1987 review I2). Only the mirror gives an S3
+// store's read an empty token: S3's always names its objects' ETags.
+func servedMirror(store BudgetStore, tok Token) error {
+	s, ok := store.(*s3Store)
+	if !ok || s.mirror == nil || tok != "" {
+		return nil
+	}
+	cause := s.mirrorCause
+	if cause == nil {
+		cause = errors.New("the cause wasn't kept")
+	}
+	return &BudgetsFromMirrorError{Store: "s3://" + s.bucket + "/" + s.prefix, Written: s.mirrorWritten, Err: cause}
 }
 
 // corruptObjectError names an unparseable store object (#1031).

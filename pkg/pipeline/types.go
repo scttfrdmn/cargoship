@@ -408,7 +408,11 @@ type PipelineConfig struct {
 
 	// Advanced transporter configuration (v0.6.2)
 	// If set, uses advanced S3 transporters (staging, adaptive, optimized) instead of basic SDK transfer manager
-	// Set via NewPipelineTransporter() factory
+	// Set via NewPipelineTransporter() factory. Run closes a transporter that
+	// factory made as it returns, ending its background goroutines (#1991):
+	// it is an io.Closer, and still uploads after Close. If Run is never
+	// called, the caller must close it (#1742). Run leaves a transporter the
+	// caller built some other way open, even an io.Closer.
 	Transporter interface{} // s3transport.BasicTransporter for advanced uploads (type: github.com/scttfrdmn/cargoship/pkg/aws/s3.BasicTransporter)
 
 	// Multi-prefix optimization (Phase 3)
@@ -512,6 +516,9 @@ type PipelineConfig struct {
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool
+	// transferModeListed is set by KeepListedTransferMode: the caller listed
+	// the upload's objects for its mode, so the pipeline doesn't (#1856).
+	transferModeListed bool
 	// directKept is set by KeepDirectUpload: the version an incremental
 	// builds on stores each file as its own object, so this one does too.
 	directKept bool

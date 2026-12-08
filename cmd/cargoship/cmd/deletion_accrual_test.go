@@ -389,18 +389,18 @@ func TestPrintDeletions_ShowsNet(t *testing.T) {
 }
 
 // TestPrintOverruns: each budget an early deletion took, or left, over its
-// cost limit is named, with its limit and what its window accrued, and that
-// it isn't enforced yet (#1941 review, Q1).
+// cost limit is named, with its limit and what its window accrued (#1941
+// review, Q1).
 func TestPrintOverruns(t *testing.T) {
 	var errW bytes.Buffer
 	printOverruns(&errW, []cost.BudgetOverrun{
-		{Project: "p", Limit: 5, Booked: pricelist.NewAmount(2, 2), Accrued: pricelist.NewAmount(6, 6), Crossed: true, Since: "2026-11-01"},
+		{Project: "p", Limit: 5, Booked: pricelist.NewAmount(2, 2), Accrued: pricelist.NewAmount(6, 6), Crossed: true},
 		{Limit: 1, Booked: pricelist.NewAmount(2, 2), Accrued: pricelist.NewAmount(9, 9)},
 	}, "the early deletion it booked")
 	lines := strings.Split(strings.TrimSuffix(errW.String(), "\n"), "\n")
 	require.Len(t, lines, 2)
-	assert.Equal(t, `⚠️  Budget: the early deletion it booked ($2.00) takes project "p"'s cost budget of $5.00 over: $6.00 accrued in its window`+
-		` (`+windowCaveat(false, "2026-11-01")+"). `cargoship budget status` shows it.", lines[0])
+	const status = ". `cargoship budget status` shows it."
+	assert.Equal(t, `⚠️  Budget: the early deletion it booked ($2.00) takes project "p"'s cost budget of $5.00 over: $6.00 accrued in its window`+status, lines[0])
 	assert.Equal(t, `⚠️  Budget: the early deletion it booked ($2.00) adds to the global cost budget of $1.00, which was already over: `+
-		`$9.00 accrued in its window (`+windowCaveat(true, "")+"). `cargoship budget status` shows it.", lines[1])
+		`$9.00 accrued in its window`+status, lines[1])
 }
