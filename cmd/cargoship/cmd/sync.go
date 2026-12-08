@@ -1214,17 +1214,18 @@ func (p *syncParent) balancedSince(named map[string]bool, since time.Time) bool 
 // is still running, has none after it. It returns "" for none.
 //
 // #1976 review round 3: and that S3 lists after the newest backup a `dataset
-// prune` keeps beside the version's manifest (isCompactionBackup), in a root
-// that holds one. A compaction stores that backup before it writes the
-// manifest, and records its check on it after, so a chunk an interrupted
-// balance left before a compaction has the compaction's manifest after it,
-// not a balance's, and the backup after it too. A prune that finds a backup
-// beside a version doesn't compact it (#1905). A chunk listed in the
-// backup's second is taken for one before it: a needless full version, not a
-// delete taken for a balance. A compaction whose check isn't recorded, as
-// one that failed it or a prune stopped before it leaves, has its manifest
-// write after its backup, so a chunk stored between the two is still taken
-// for a balance's.
+// prune` keeps beside the version's manifest (isCompactionBackup), of any in
+// the version's roots, when they hold one. A compaction stores that backup
+// before it writes the manifest, and records its check on it after, so a
+// chunk an interrupted balance left before a compaction has the compaction's
+// manifest after it, not a balance's, and the backup after it too. A prune
+// that finds a backup beside a version doesn't compact it (#1905). A chunk
+// listed in the backup's second is taken for one before it: a needless full
+// version, not a delete taken for a balance. A compaction whose check isn't
+// recorded, as one that failed it, one whose record of it failed
+// (markCompactionChecked only warns), or a prune stopped before it leaves,
+// has its manifest write after its backup, so a chunk stored between the two
+// is still taken for a balance's.
 func (p *syncParent) balanceProof(named map[string]bool, since time.Time) string {
 	var manifestAt, backupAt time.Time
 	for k, at := range p.modified {

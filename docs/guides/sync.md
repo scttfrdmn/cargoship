@@ -650,20 +650,21 @@ hold ([#1976](https://github.com/scttfrdmn/cargoship/pull/1976)):
 - S3 lists the chunk's version's manifest as written at the chunk's time or after.
   A balance writes its manifest after its chunks, so a chunk that an interrupted
   balance left, or that one still running stored, has no manifest after it.
-- In a root that holds the `.pre-compact.bak` a prune keeps of a manifest it
-  compacts, S3 lists the chunk in a later second than that backup. A compaction
-  writes the version's manifest too, after any chunk stored before it. It stores
-  the backup before that write, and once it has checked the compaction, it records
-  that on the backup, which S3 then lists as written after the compaction. A prune
-  that finds a backup beside a version doesn't compact the version. So a chunk an
-  interrupted balance left before a compaction isn't taken for a balance's, and
-  neither is one in the backup's second: a balance in the same second as a prune's
-  check costs a full version.
+- When the version's roots hold the `.pre-compact.bak` a prune keeps of a manifest
+  it compacts, S3 lists the chunk in a later second than the newest such backup in
+  the version's roots. A compaction writes the version's manifest too, after any
+  chunk stored before it. It stores the backup before that write, and once it has
+  checked the compaction, it records that on the backup, which S3 then lists as
+  written after the compaction. A prune that finds a backup beside a version
+  doesn't compact the version. So a chunk an interrupted balance left before a
+  compaction isn't taken for a balance's, and neither is one in the backup's
+  second: a balance in the same second as a prune's check costs a full version.
 - A root of the dataset holds such a backup: a final manifest's name with
-  `.pre-compact.bak` after it, directly under the version's `uploads/<id>/`, not a
-  file of a direct upload under its `files/`. Only a delete or a prune removes a
-  version's manifest, so without one, no prune removed it, and the empty root is a
-  delete's.
+  `.pre-compact.bak` after it, directly under the version's `uploads/<id>/` or
+  under its `PREFIX//uploads/<id>/`, where a release before v0.44.0 stored the
+  manifest, not a file of a direct upload under its `files/`. Only a delete or a
+  prune removes a version's manifest, so without one, no prune removed it, and the
+  empty root is a delete's.
 
 The cycle then builds on the dataset as before. Its heartbeat names the version and
 the chunk it took for the proof, and says what to run if the version was deleted,
@@ -682,9 +683,11 @@ The heartbeat note is how to catch it sooner
 ([#1984](https://github.com/scttfrdmn/cargoship/issues/1984) tracks closing it).
 A chunk an interrupted balance left still passes for a finished balance's in one
 case: a compaction whose check isn't recorded on its backup, because the prune
-failed the check and said so, or was stopped between its write of the manifest and
-the check. The backup then lists before that write, so a chunk the balance stored
-between the two, while that prune ran, has the compaction's manifest after it.
+failed the check and said so, couldn't record the check it passed and warned
+`couldn't record on s3://…, the backup of a compaction, that prune is done checking
+the compaction`, or was stopped between its write of the manifest and the check.
+The backup then lists before that write, so a chunk the balance stored between the
+two, while that prune ran, has the compaction's manifest after it.
 That prune deleted nothing, so a root of the dataset is empty only once something
 else removes what is under it, and a `delete --allow-dependents` that does so then
 isn't seen either.

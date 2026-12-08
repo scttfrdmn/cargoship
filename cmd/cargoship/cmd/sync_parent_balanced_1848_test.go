@@ -127,6 +127,11 @@ func TestSyncParentCompare_ALegacyManifestARewriteReplaced(t *testing.T) {
 		{name: "a delete", snapshot: atLegacy,
 			now:  map[string]string{legacy: `"m1"`, chunk1: `"c1"`},
 			want: "lost 1 of its 3 objects (a delete removes them before the manifest)"},
+		// Round 4, R3-L1: a manifest gone beside one unchanged is a loss. Only
+		// a rewrite's manifests gone are its own.
+		{name: "a manifest gone, and none rewritten", snapshot: map[string]string{legacy: `"m1"`, current: `"m1"`},
+			now:  map[string]string{current: `"m1"`},
+			want: "lost 1 of its 2 objects (a delete removes them before the manifest)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -143,8 +148,8 @@ func TestSyncParentCompare_ALegacyManifestARewriteReplaced(t *testing.T) {
 // finished balance's once a `dataset prune` compacted its version, as the
 // compaction writes the version's manifest after it. A compaction stores the
 // manifest's .pre-compact.bak before it writes it, and records its check on
-// the backup after, so a chunk listed before the newest backup in its root,
-// or in its second, isn't proof of a balance. A tie is taken for before: a
+// the backup after, so a chunk listed before the newest backup in the
+// version's roots, or in its second, isn't proof of a balance. A tie is taken for before: a
 // needless full version, not a hidden delete. N2: a backup is a final
 // manifest's name and the suffix, directly under the upload's root; a user's
 // file of a direct upload named so, under files/, isn't one.
@@ -156,6 +161,7 @@ func TestSyncParent_BalanceProofIsAfterTheNewestBackup(t *testing.T) {
 	chunk := own + "shard-1/chunk-rebalance-9.tar.zst"
 	mf := own + "manifest.json.gz"
 	bak := mf + preCompactBackupSuffix
+	legacyBak := "p//uploads/" + id + "/manifest.json.gz" + preCompactBackupSuffix
 	tests := []struct {
 		name     string
 		modified map[string]time.Time
@@ -168,8 +174,7 @@ func TestSyncParent_BalanceProofIsAfterTheNewestBackup(t *testing.T) {
 		{name: "a balance in a root with no backup", modified: map[string]time.Time{chunk: at(1), mf: at(2)}, want: chunk},
 		{name: "an orphan no manifest follows", modified: map[string]time.Time{bak: at(1), mf: at(2), chunk: at(3)}},
 		{name: "an orphan a compaction at the legacy key followed",
-			modified: map[string]time.Time{chunk: at(1), "p//uploads/" + id + "/manifest.json.gz" + preCompactBackupSuffix: at(2),
-				mf: at(3)}},
+			modified: map[string]time.Time{chunk: at(1), legacyBak: at(2), mf: at(3)}},
 		{name: "a user's file named like a backup",
 			modified: map[string]time.Time{chunk: at(1), own + "files/notes" + preCompactBackupSuffix: at(2), mf: at(3)},
 			want:     chunk},
@@ -177,11 +182,20 @@ func TestSyncParent_BalanceProofIsAfterTheNewestBackup(t *testing.T) {
 			modified: map[string]time.Time{chunk: at(1), own + "files/manifest.json.gz" + preCompactBackupSuffix: at(2),
 				mf: at(3)},
 			want: chunk},
+		// Round 4, R3-N4: the newest backup in the version's roots, not the
+		// first listed, nor the oldest.
+		{name: "an orphan between two backups",
+			modified: map[string]time.Time{legacyBak: at(1), chunk: at(2), bak: at(3), mf: at(4)}},
+		{name: "an orphan between two backups, the newer at the legacy key",
+			modified: map[string]time.Time{bak: at(1), chunk: at(2), legacyBak: at(3), mf: at(4)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			p := &syncParent{bucket: "b", prefix: "p", uploadID: id, modified: tt.modified}
-			assert.Equal(t, tt.want, p.balanceProof(nil, at(0)))
+			// A map's order is random: each case is judged in more than one.
+			for range 16 {
+				assert.Equal(t, tt.want, p.balanceProof(nil, at(0)))
+			}
 		})
 	}
 }
