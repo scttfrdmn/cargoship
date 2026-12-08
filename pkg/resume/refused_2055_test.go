@@ -44,3 +44,19 @@ func TestMarkRefused(t *testing.T) {
 		t.Errorf("MarkRefused of a missing state = %v, want ErrStateNotFound", err)
 	}
 }
+
+// TestShouldPromptForResume_NotForARefusedState pins #2060 review round 2. A
+// state marked refused is refused by every resume before it writes anything,
+// so `upload`'s prompt offered one only to resume it into the refusal, on
+// Enter. It isn't offered, as recent and as far along as it is.
+func TestShouldPromptForResume_NotForARefusedState(t *testing.T) {
+	st := &UploadState{UploadID: "prompt-2060", StartTime: time.Now().Add(-time.Hour), TotalFiles: 100,
+		CompletedFiles: 50, TotalBytes: 1 << 20, CompletedBytes: 1 << 19}
+	if !ShouldPromptForResume(st) {
+		t.Fatal("the unmarked state isn't offered; the pin would prove nothing")
+	}
+	st.RefusedParent, st.RefusedWhat = "parent-2060", "was rewritten (as a dataset prune compacts a version)"
+	if ShouldPromptForResume(st) {
+		t.Error("a state marked refused is offered for resume")
+	}
+}

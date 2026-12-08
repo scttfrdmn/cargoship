@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -230,4 +231,39 @@ func TestResume_ARefusedSyncResumeWhoseDeleteFailedIsRefusedUpFront(t *testing.T
 	assert.NotContains(t, versionsUnder(t, e, prefix), id, "no version is recorded")
 	assert.True(t, resume.StateExists(id))
 	assert.Equal(t, left, ledgerEntriesOf(t, id), "the ledger keeps the leftovers' one entry")
+}
+
+// TestUpload_ARefusedStateIsNotOfferedForResume pins #2060 review round 2.
+// The way on a refused upload's state is `cargoship upload --incremental`
+// again. That run found the marked state and offered it: in a terminal with
+// "Resume this upload? [Y/n]", where Enter resumed it into the same refusal,
+// and without one with a note to pass --resume, which is refused too. It
+// isn't offered now. The run starts a new upload on the version it is given,
+// and leaves the marked state, which `cargoship resume clean` removes.
+func TestUpload_ARefusedStateIsNotOfferedForResume(t *testing.T) {
+	e := newUploadEmulator(t)
+	u := newInterruptedIncremental(t, e, "refused-prompt-2060")
+	st, err := resume.LoadState(u.id)
+	require.NoError(t, err)
+	require.True(t, resume.ShouldPromptForResume(st), "the interrupted upload is offered before it is marked")
+	require.NoError(t, resume.MarkRefused(u.id, u.parent, "was rewritten (as a dataset prune compacts a version)", ""))
+
+	prev := e.prevManifestFile(t, u.prefix, u.parent)
+	var out string
+	stdout := captureStdout(t, func() {
+		out, err = e.upload(t, u.src, u.prefix, "--incremental", "--prev-manifest", prev, "--direct-upload=false")
+	})
+	t.Log(out)
+	t.Log(stdout)
+	require.NoError(t, err)
+	assert.NotContains(t, stdout, "Detected interrupted upload", "the marked state isn't offered")
+	assert.NotContains(t, stdout, "Use --resume to continue the interrupted upload")
+	assert.NotContains(t, stdout, "Resuming upload")
+	id := e.newUploadID(t, u.prefix, u.root, u.parent, u.id)
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, u.prefix, id)
+	require.NoError(t, err, "a new upload, with its own ID, records the version")
+	assert.Equal(t, u.parent, m.PreviousManifestID)
+	kept, err := resume.LoadState(u.id)
+	require.NoError(t, err, "the marked state is left")
+	assert.Equal(t, u.parent, kept.RefusedParent)
 }

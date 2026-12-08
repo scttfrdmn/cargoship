@@ -651,6 +651,8 @@ resumes check it the same way
   snapshot, and keeps the local state. It says why the version was refused,
   or that the check couldn't run and nothing showed a change, and what to run
   instead: let the agent run its next cycle, or run the sync or upload again.
+  An `upload` of the source doesn't offer to resume a marked state: it starts
+  a new upload, and leaves the state for `cargoship resume clean`.
   Before, a resume of one with no snapshot couldn't see the version change,
   and completed the upload on that version as it is now. It would also count
   what the first run stored in the budget a second time
