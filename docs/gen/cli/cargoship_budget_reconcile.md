@@ -15,7 +15,9 @@ re-pricings and new entries dated at the snapshot, the store's time when the
 listing began.
 
 For each upload it finds one of these, each with a code that --json gives:
-  gone           none of the upload's objects is stored: its entry is closed
+  gone           none of the upload's objects is stored, where its entry is
+                 recorded or under another location listed that no other
+                 open entry of it is recorded under: its entry is closed
                  at the snapshot. The data left at some time between when the
                  ledger last saw it (its upload, or the last correction of
                  its size) and the snapshot, so its storage is counted to the
@@ -36,8 +38,12 @@ For each upload it finds one of these, each with a code that --json gives:
                  An entry priced on its raw size is measured from then on;
                  its past stays as recorded.
   located        an entry with no location (one adopted from a release before
-                 v0.52.0) was found under a --location by its upload ID, and
-                 is given that location, so later runs check it unasked.
+                 v0.52.0) was matched by its upload ID to one location, where
+                 its upload's other open entries are recorded or a location
+                 listed holds the upload: one that holds it, or that a
+                 --location names. It is given that location, so later runs
+                 check it unasked, and reconciled with the upload's other
+                 entries there, as one upload.
   adopted        with --adopt, data no open entry stands for is opened in the
                  project named, from the snapshot.
   repriced       its data didn't change, but its price did: the AWS Price
@@ -72,20 +78,51 @@ It leaves an entry as it is, and says why, when it can't tell:
                  uploads/&lt;id&gt;/. A direct upload before v0.31.0 stored its
                  files at &lt;prefix&gt;/&lt;path&gt;, outside it, so its data may be
                  there still.
-  not_found      it has no location, and its upload isn't under any
-                 --location given. It is never closed: it may be stored
+  not_found      it has no location, and its upload isn't under any location
+                 listed, or is matched only by where its other entries are
+                 recorded, which the reason names: --location with it checks
+                 it there. It is never closed for that: it may be stored
                  anywhere.
-  ambiguous, mixed_projects, shared_class, empty_objects, bad_location
+  ambiguous      it has no location, and its upload is under, or recorded
+                 under, more than one location. Such an entry stands for its
+                 upload's data only at one location no other entry stands
+                 for, where it counts at least what is stored, class by
+                 class; otherwise the data is reported untracked, naming it.
+  moved          none of the upload is where its entry is recorded, or its
+                 bucket is gone, but another location listed holds it, which
+                 none of its open entries is recorded under: it may have been
+                 moved there, so its entries stay open, counted at their
+                 recorded rates, and close once no location listed holds it.
+                 If it is at one such location, and they count at least what
+                 is stored there, class by class, in bytes and objects, the
+                 data there isn't adopted beside them. Otherwise it is
+                 reported untracked, and --adopt opens entries for it beside
+                 them, which errs high until the next run closes these.
+  unlisted       with a project: none of the upload is where its entry is
+                 recorded, or its bucket is gone, but S3 denied listing a
+                 location only other projects' entries are recorded under,
+                 where it may have been moved: it stays open, and the
+                 reason names the location.
+  mixed_projects, shared_class, empty_objects, bad_location
                  its upload can't be matched to one entry, or listed.
 Data that no open entry stands for is reported as untracked
-(untracked, no_final_manifest, recent).
+(untracked, no_final_manifest, recent). --adopt opens it only in a project
+whose entries may stand for it, or whose entries are under its location
+when none of its upload has an open entry; otherwise the reason names the
+run that adopts it, so its spend doesn't move to another project.
 
 It lists the locations of the open entries, and each --location: under each
 it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release before
 #1012 put some), paginated, which needs only s3:ListBucket on each bucket.
 Every object under uploads/&lt;id&gt;/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
-accrual ledger (accrual/*), and only with --apply.
+accrual ledger (accrual/*), and only with --apply. With a project it lists
+every project's locations too, so it judges that project's entries as a run
+of every project does (an upload moved to another project's location is
+moved there, not gone), and changes only them. A listing that fails stops
+the run before it writes anything, but for one: with a project, S3 denying
+a location only other projects' entries are recorded under is a warning,
+and that run closes none of the project's entries as gone (unlisted).
 
 Noncurrent versions and incomplete multipart uploads aren't listed: in a
 versioned bucket a deleted upload is closed as gone though its noncurrent

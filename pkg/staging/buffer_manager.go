@@ -27,8 +27,12 @@ func NewStagingBufferManager(config *StagingConfig) *StagingBufferManager {
 	}
 }
 
-// Start begins the staging buffer manager operations.
+// Start begins the staging buffer manager operations. They end when ctx
+// does, or at Shutdown. #1991: ctx was ignored, so a stager's Stop, which
+// cancels the context it starts its subsystems on, left these running.
 func (sbm *StagingBufferManager) Start(ctx context.Context) {
+	context.AfterFunc(ctx, sbm.cancel)
+
 	// Start staging workers
 	for i := 0; i < sbm.config.MaxConcurrentStaging; i++ {
 		sbm.wg.Add(1)
@@ -203,13 +207,18 @@ func (sbm *StagingBufferManager) AdjustBufferSizes() {
 	}
 }
 
-// stagingWorker processes staging requests.
+// stagingWorker processes staging requests until ctx ends or the queue is
+// closed. #1991: Shutdown cancels ctx and closes the queue at once, and a
+// worker that took the closed queue's zero value, a nil request, panicked.
 func (sbm *StagingBufferManager) stagingWorker(ctx context.Context, workerID int) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case req := <-sbm.stagingQueue:
+		case req, ok := <-sbm.stagingQueue:
+			if !ok {
+				return
+			}
 			sbm.processStagingRequest(req, workerID)
 		}
 	}

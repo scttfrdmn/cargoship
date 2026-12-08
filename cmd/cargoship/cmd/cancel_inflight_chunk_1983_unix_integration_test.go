@@ -34,6 +34,29 @@ import (
 // way, which made the write look as if it outlived the run.
 func TestUpload_AStopEndsItsInFlightChunkWrite(t *testing.T) {
 	e := newUploadEmulator(t)
+	const prefix = "stop-inflight-1983"
+	stopWithAChunkWriteInFlight(t, e, prefix, func(src string) (string, error) {
+		return e.upload(t, src, prefix, "--direct-upload=false")
+	})
+}
+
+// TestCreateUpload_AStopEndsItsInFlightChunkWrite is #1983's pin for
+// `cargoship create upload`, which stops on a signal since #1898 and uploads
+// its chunks through the transfer manager, not a transporter.
+func TestCreateUpload_AStopEndsItsInFlightChunkWrite(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "create-stop-inflight-1983"
+	stopWithAChunkWriteInFlight(t, e, prefix, func(src string) (string, error) {
+		return e.createUpload(t, src, "--prefix", prefix)
+	})
+}
+
+// stopWithAChunkWriteInFlight runs run on a source of one chunk that goes up
+// as a multipart upload, holds its chunk write, stops the run with SIGTERM,
+// and requires the held write to end with the run, the run to say it was
+// interrupted, and no multipart upload of it to be left open under prefix.
+func stopWithAChunkWriteInFlight(t *testing.T, e *uploadEmulator, prefix string, run func(src string) (string, error)) {
+	t.Helper()
 	// One file of 72 MiB of incompressible data: one chunk, over the 64 MiB
 	// part size, so it goes up as a multipart upload.
 	src := t.TempDir()
@@ -42,7 +65,6 @@ func TestUpload_AStopEndsItsInFlightChunkWrite(t *testing.T) {
 	require.NoError(t, err)
 	copy(buf, "cargoship-test 1983\n")
 	require.NoError(t, os.WriteFile(filepath.Join(src, "big.dat"), buf, 0o600))
-	const prefix = "stop-inflight-1983"
 
 	var created, held atomic.Int32
 	var ended atomic.Int64
@@ -78,18 +100,18 @@ func TestUpload_AStopEndsItsInFlightChunkWrite(t *testing.T) {
 	}
 	done := make(chan ran, 1)
 	go func() {
-		out, err := e.upload(t, src, prefix, "--direct-upload=false")
+		out, err := run(src)
 		done <- ran{out, err}
 	}()
 	select {
 	case <-heldOnce:
 	case r := <-done:
-		t.Fatalf("the upload ended before a chunk write was held: %v\n%s", r.err, r.out)
+		t.Fatalf("the run ended before a chunk write was held: %v\n%s", r.err, r.out)
 	case <-time.After(60 * time.Second):
 		t.Fatal("no chunk write was held")
 	}
 
-	// Without this, a SIGTERM the upload's handler doesn't take ends the test binary.
+	// Without this, a SIGTERM the run's handler doesn't take ends the test binary.
 	keep := make(chan os.Signal, 1)
 	signal.Notify(keep, syscall.SIGTERM)
 	defer signal.Stop(keep)
@@ -103,7 +125,7 @@ func TestUpload_AStopEndsItsInFlightChunkWrite(t *testing.T) {
 	select {
 	case r = <-done:
 	case <-time.After(60 * time.Second):
-		t.Fatal("the upload did not return after SIGTERM")
+		t.Fatal("the run did not return after SIGTERM")
 	}
 	var interrupted *InterruptedError
 	require.True(t, errors.As(r.err, &interrupted), "want an interrupted upload: %v\n%s", r.err, r.out)
@@ -120,5 +142,5 @@ func TestUpload_AStopEndsItsInFlightChunkWrite(t *testing.T) {
 			open = append(open, aws.ToString(u.Key))
 		}
 	}
-	assert.Empty(t, open, "a stopped upload aborts the multipart uploads it had in flight")
+	assert.Empty(t, open, "a stopped run aborts the multipart uploads it had in flight")
 }

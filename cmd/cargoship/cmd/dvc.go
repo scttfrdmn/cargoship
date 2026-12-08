@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
@@ -117,6 +119,9 @@ func newDVCStatusCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("resolve local path: %w", err)
 			}
+			if err := checkStatusLocalPath(localPath, absLocal); err != nil {
+				return err
+			}
 
 			m, _, err := loadManifestFromS3URL(ctx, s3URL, region, cmd.ErrOrStderr())
 			if err != nil {
@@ -143,6 +148,7 @@ func newDVCStatusCmd() *cobra.Command {
 			results := make([]fileStatus, 0, len(files))
 
 			localCopy := manifest.DVCLocalPathFunc(m, absLocal)
+			notRegular := 0
 			for _, fe := range files {
 				// #984: by the path relative to the upload's source, as dvc
 				// export lays out its .dvc files.
@@ -156,17 +162,24 @@ func newDVCStatusCmd() *cobra.Command {
 					rel = localFile
 				}
 				results = append(results, fileStatus{Path: fe.Path, LocalPath: rel, Status: status})
+				if status == statusNotRegular {
+					notRegular++
+				}
 			}
 
+			var outErr error
 			if jsonOutput {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(results)
+				outErr = json.NewEncoder(cmd.OutOrStdout()).Encode(results)
+			} else {
+				// #1254: the file compared, not the uploading host's recorded
+				// path.
+				for _, r := range results {
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %-12s %s\n", r.Status, r.LocalPath)
+				}
 			}
-
-			// #1254: the file compared, not the uploading host's recorded path.
-			for _, r := range results {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  %-12s %s\n", r.Status, r.LocalPath)
-			}
-			return nil
+			// #1829 review round 2: after the results it sums up, not before.
+			_, _ = fmt.Fprint(cmd.ErrOrStderr(), notRegularSummary(notRegular))
+			return outErr
 		},
 	}
 
@@ -308,34 +321,172 @@ const (
 // (pipeline.OpenSourceFile), following no link below root and refusing a
 // FIFO, socket or device without opening it. It was hashed by path, so a
 // FIFO hung the command, and a link to a device such as /dev/zero (which a
-// git checkout can hold) was read without end. A file that can't be read
-// was reported missing; why is said on w.
+// git checkout can hold) was read without end. Why a file can't be read is
+// said on w, in dvc status's words (#1829), but not for a file that isn't
+// regular: its status says so, and the command sums them up in one line
+// (notRegularSummary). #1829 review round 2: a Windows reparse point that is
+// neither a link nor a directory, such as a OneDrive placeholder, is the
+// exception, whose warning gives the open's reason, which names its tag.
 func computeFileStatus(w io.Writer, root, localPath, contentHash string) string {
+	rel := relToRoot(root, localPath)
 	f, err := pipeline.OpenSourceFile(root, localPath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "missing"
 		}
-		_, _ = fmt.Fprintf(w, "warning: dvc status: %v\n", err)
-		if fi, lerr := os.Lstat(localPath); lerr == nil && !fi.Mode().IsRegular() {
-			return statusNotRegular
+		u := unopenedStatus(root, localPath)
+		switch {
+		case u.linked != "":
+			_, _ = fmt.Fprintf(w, "warning: dvc status: %s wasn't compared: %s on its path is %s, "+
+				"and dvc status follows no link, as an upload doesn't\n", rel, u.linked, u.linkKind)
+		case u.status == statusUnreadable:
+			_, _ = fmt.Fprintf(w, "warning: dvc status: can't read %s: %v\n", rel, err)
+		case u.reparse:
+			_, _ = fmt.Fprintf(w, "warning: dvc status: %s wasn't compared: %v\n", rel, err)
 		}
-		return statusUnreadable
+		return u.status
 	}
 	defer func() { _ = f.Close() }()
+	return openedFileStatus(w, rel, f, contentHash)
+}
+
+// openedFileStatus is computeFileStatus for the opened file r, at rel below
+// the checkout.
+func openedFileStatus(w io.Writer, rel string, r io.Reader, contentHash string) string {
 	if contentHash == "" {
 		// #984: no MD5 in the manifest (--no-file-checksums, or an upload from
 		// before #987), so there is nothing to compare with. Presence alone
 		// isn't "unchanged".
 		return "cannot compare (no checksum)"
 	}
-	h, err := manifest.ContentHashOf(f)
+	h, err := manifest.ContentHashOf(r)
 	if err != nil {
-		_, _ = fmt.Fprintf(w, "warning: dvc status: read %s: %v\n", localPath, err)
+		_, _ = fmt.Fprintf(w, "warning: dvc status: can't read %s: %v\n", rel, err)
 		return statusUnreadable
 	}
 	if h == contentHash {
 		return "unchanged"
 	}
 	return "modified"
+}
+
+// unopened is unopenedStatus's account of a file the open refused.
+type unopened struct {
+	status string
+	// linked is the directory on the path, relative to root, that is a link,
+	// if one is, and linkKind what kind of link it is.
+	linked, linkKind string
+	// reparse is set for a file that is a Windows reparse point other than a
+	// link or a directory (reparseFile).
+	reparse bool
+}
+
+// unopenedStatus accounts for localPath, below root, that
+// pipeline.OpenSourceFile didn't open, by what an lstat of each component of
+// its path finds, as the open follows no link below root.
+//
+// #1829: a file where a directory of the path would be, as a parent that is
+// a regular file, leaves nothing at the path, so it is "missing", as when the
+// directory is missing. It was statusUnreadable, with a warning.
+func unopenedStatus(root, localPath string) unopened {
+	rel, err := filepath.Rel(root, localPath)
+	if err != nil {
+		return unopened{status: statusUnreadable}
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	cur := root
+	for i, part := range parts {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		last := i == len(parts)-1
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+			return unopened{status: "missing"}
+		case err != nil:
+			return unopened{status: statusUnreadable}
+		case !last && linkOnPath(fi.Mode()):
+			return unopened{status: statusUnreadable, linked: filepath.Join(parts[:i+1]...), linkKind: linkKind(fi.Mode())}
+		case !last && !fi.IsDir():
+			return unopened{status: "missing"}
+		case last && !fi.Mode().IsRegular():
+			return unopened{status: statusNotRegular, reparse: reparseFile(fi.Mode())}
+		}
+	}
+	return unopened{status: statusUnreadable}
+}
+
+// linkOnPath reports whether mode, what an lstat found at a directory of a
+// path, is a link, which the open follows none of: a symbolic link, or on
+// Windows a junction or a mount point, which Go's Lstat gives ModeIrregular
+// without ModeDir since Go 1.23. #1829 review round 2: one was taken for a
+// file, so every file under it was reported "missing". A OneDrive folder is
+// ModeDir with ModeIrregular, a directory, which the open reads through, as
+// the scan does (pipeline's windowsScanMode).
+func linkOnPath(mode fs.FileMode) bool {
+	return mode&(fs.ModeSymlink|fs.ModeIrregular) != 0 && !mode.IsDir()
+}
+
+// linkKind is what linkOnPath's link of mode is, for a warning.
+func linkKind(mode fs.FileMode) string {
+	if mode&fs.ModeSymlink != 0 {
+		return "a symbolic link"
+	}
+	return "a junction, mount point or other reparse point"
+}
+
+// reparseFile reports whether mode, what an lstat found at the file, is
+// ModeIrregular without ModeDir: on Windows, a reparse point that isn't a
+// symbolic link or a directory, such as a OneDrive placeholder file, which
+// the open refuses with its tag (#1829 review round 2). A junction or a mount
+// point there has the same mode.
+func reparseFile(mode fs.FileMode) bool {
+	return mode&fs.ModeIrregular != 0 && !mode.IsDir()
+}
+
+// relToRoot is localPath relative to root, as the status lines print it, or
+// localPath when it isn't below root.
+func relToRoot(root, localPath string) string {
+	rel, err := filepath.Rel(root, localPath)
+	if err != nil {
+		return localPath
+	}
+	return rel
+}
+
+// notRegularSummary is dvc status's one line about the n files it didn't
+// compare because they aren't regular files, or "" for none (#1829). Each
+// one's status says it too. A checkout from a DVC symlink cache is all
+// links, and a line per file said the upload's "source-file TOCTOU".
+func notRegularSummary(n int) string {
+	var count string
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		count = "1 file isn't a regular file, so it wasn't compared."
+	default:
+		count = fmt.Sprintf("%d files aren't regular files, so they weren't compared.", n)
+	}
+	return "warning: dvc status: " + count + " dvc status follows no symbolic link, as an upload doesn't, and a " +
+		"checkout from DVC's symlink cache type is all links: check one made with the copy, reflink or hardlink type.\n"
+}
+
+// checkStatusLocalPath refuses a LOCAL_PATH, absLocal made absolute, that
+// isn't a directory, as a usage error (#1829 review round 2). Every file of
+// the manifest was reported "missing" below a regular file, or a path that
+// doesn't exist, without a word about LOCAL_PATH. A link to a directory is
+// one: the upload's source may be a link too.
+func checkStatusLocalPath(localPath, absLocal string) error {
+	fi, err := os.Stat(absLocal)
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		return fmt.Errorf("%w: dvc status: LOCAL_PATH %s doesn't exist: pass the directory the upload was made "+
+			"from, or a checkout of it", ErrUsage, localPath)
+	case err != nil:
+		return fmt.Errorf("dvc status: LOCAL_PATH: %w", err)
+	case !fi.IsDir():
+		return fmt.Errorf("%w: dvc status: LOCAL_PATH %s isn't a directory: pass the directory the upload was "+
+			"made from, or a checkout of it", ErrUsage, localPath)
+	}
+	return nil
 }

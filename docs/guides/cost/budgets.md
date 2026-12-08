@@ -834,10 +834,10 @@ zero-width space, shows as an escape.
 
 | Code | What it found | What it writes |
 |---|---|---|
-| `gone` | none of the upload's objects is stored | a close of its entry at the snapshot |
+| `gone` | none of the upload's objects is stored where its entry is recorded, nor under another location listed that no other open entry of it is recorded under (`moved`) | a close of its entry at the snapshot |
 | `class_closed`, `class_opened` | the upload's data is in another class now | a close of the old class's entry, which charges the rest of that class's minimum storage duration, as S3 bills a transition, and a new entry in the class it is in now |
 | `resized` | it stores another size in its entry's class | a correction to the size listed, from the snapshot on. If a measured entry shrank, the difference is charged as deleted, with any early deletion. An entry priced on its raw size is measured from then on, and its past stays as recorded |
-| `located` | an entry with no location was found under a `--location` by its upload ID | the location, so later runs check it unasked |
+| `located` | an entry with no location was matched by its upload ID to one location, where its upload's other open entries are recorded or a location listed holds the upload: one that holds it, or that a `--location` names | the location, so later runs check it unasked. It is reconciled with the upload's other entries there, as one upload |
 | `adopted` | with `--adopt`, data no open entry stands for | a new entry in the project named |
 | `repriced` | its data didn't change, but the AWS Price List or a price override prices it otherwise, or the contract pricing changed its net price | a re-pricing of its entry: the new rate from the snapshot on ([re-pricing](#re-pricing)) |
 
@@ -873,15 +873,52 @@ with its code and the reason:
   `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
   still there.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
-  `--location` given, or is under more than one. It is never closed for
-  that, since it may be stored anywhere.
+  location listed, or is matched only by where its upload's other entries
+  are recorded, or is under, or its upload is recorded under, more than one
+  location. It is never closed for that, since it may be stored anywhere.
+  One matched only by where its upload's other entries are recorded names
+  that location, and `--location` with it checks it there: it is closed with
+  them if none of the upload is stored. Such an entry stands for its
+  upload's data at a location listed only if the upload is at one location
+  no other open entry stands for, and it counts at least what is stored
+  there, class by class, in bytes and in objects. Otherwise the data is
+  reported untracked, naming the entry, and `--adopt` opens entries for it
+  beside it, which errs high.
+- `moved`: none of the upload is stored where the entry is recorded, or its
+  bucket is gone, but another location this run lists holds the upload, and
+  none of the upload's open entries is recorded there. It may have been moved
+  there outside CargoShip, so its entries stay open, counted at their
+  recorded rates. They are reported, naming where the upload is, on each run
+  that lists it there, and closed once no location listed holds it. Whether
+  the data there is adopted beside them depends on what they count:
+  - If the upload is at one such location, and its open entries, with any of
+    its entries that have no location, count at least what is stored there,
+    class by class, in bytes and in objects, the data there isn't adopted
+    beside them, which would count it twice.
+  - Otherwise they may count less than is stored: it is in another class
+    there, or is larger, or is stored at more than one location. Then the
+    data there is reported untracked, naming the entry that stays open, and
+    `--adopt` opens entries for it beside them. That counts it twice until
+    the next run, which closes the stale entries as `gone`: it errs high,
+    never low.
+
+  Moving them to where the upload is listed is
+  [#1979](https://github.com/scttfrdmn/cargoship/issues/1979).
+- `unlisted`: in a run with a project, none of the upload is stored where
+  the entry is recorded, or its bucket is gone, but S3 denied listing a
+  location where only other projects' entries are recorded. The upload may
+  have been moved there, so the entry stays open, and the reason names the
+  location. A run that can list it (`--location`, with `s3:ListBucket` on
+  its bucket) checks there.
 - `mixed_projects`, `shared_class`, `empty_objects`, `bad_location`: its
   upload can't be matched to one entry, or its location can't be listed. An
   upload whose entries are in more than one project is still closed, `gone`
   or `bucket_gone`, when none of it is stored.
 
 Any other listing failure, such as access denied, stops the reconcile before
-it writes anything.
+it writes anything. The one exception is a run with a project that S3
+denies listing another project's location: it carries on, as `unlisted`
+above ([permissions](#reconcile-permissions)).
 
 **Entries with no location.** An entry adopted from a release before v0.52.0
 has none: that release's records don't say where an upload is stored.
@@ -892,6 +929,34 @@ entry to it by its upload ID:
 cargoship budget reconcile project1 --location s3://research-data/backups --apply
 ```
 
+An entry with no location is also matched to every location the run lists
+that holds its upload, given or not, such as one listed for another upload's
+entry.
+
+An upload can have both kinds of entry: one adopted with no location, and
+one recorded since with a location, or located by a reconcile of another
+project's entries. Then the entry with no location is matched by its upload
+ID to where the other entries are recorded, and reconciled with them as one
+upload ([#1926](https://github.com/scttfrdmn/cargoship/issues/1926)), when
+the listing there holds the upload, with or without `--location`. So no
+entry is opened for data it already stands for. If none of the upload is
+stored where they are recorded, the entry with no location is closed with
+them only when `--location` names that location: that its siblings' copy is
+gone says nothing of where it is, so without `--location` it stays open
+(`not_found`), and the reason names the `--location` that checks it
+([#1969](https://github.com/scttfrdmn/cargoship/issues/1969)). Nor is it
+given a location in a bucket S3 says doesn't exist. If the upload is
+recorded under more than one location, or another location listed holds
+it, the entry stays open (`ambiguous`).
+
+Entries in more than one project leave the upload as `mixed_projects`, as a
+deletion leaves it, and two open entries of it in one class and cohort
+leave it as `shared_class`: they are reported, not merged, since which of
+the data listed is whose can't be told. An `ambiguous` entry doesn't stop its
+upload's other entries from being reconciled where they are recorded, and a
+class none of them is in from opening there. Each errs high: the entries
+left open accrue as before, beside any opened.
+
 **Untracked data.** An upload under a listed location that no open entry
 stands for is reported as untracked. `--adopt` opens entries for it in the
 project named, from the snapshot, once it has a final manifest, was stored
@@ -901,6 +966,30 @@ project, was closed within it:
 ```bash
 cargoship budget reconcile project1 --location s3://research-data/backups --adopt --apply
 ```
+
+**A run with a project lists every project's locations**, not only its own
+([#1969](https://github.com/scttfrdmn/cargoship/issues/1969)). So it judges
+its project's entries on what every location holds, as a run of every
+project does: an upload moved to a location where only another project's
+entries are recorded is `moved` there, not `gone`. It changes only its own
+project's entries.
+
+It adopts data only into a project whose entries may stand for it. Those
+are the entries the reason names (a `moved` entry, or one with no
+location), or else the upload's other open entries, whose data this is
+another copy of. Data none of whose upload has an open entry anywhere is
+adopted by a run of a project with entries under that location, or one that
+`--location` names. Otherwise the data is reported untracked, naming the run
+that adopts it (`budget reconcile "p" --adopt`). So adopting doesn't move an
+upload's spend from one project to another. An upload with entries in more
+than one project is adopted by a run of either, since whose it is can't be
+told.
+
+A run doesn't adopt data whose upload has an open entry under a location the
+run doesn't list, since that entry may stand for it. Nor is a copy under
+another location marked `moved` while its entries' bucket is
+`bucket_not_found`. That copy is reported untracked and adoptable, which
+errs high until `--bucket-gone` closes the entries in the missing bucket.
 
 **Where it errs, and which way:**
 
@@ -933,12 +1022,30 @@ cargoship budget reconcile project1 --location s3://research-data/backups --adop
   ([above](#deleting-data-closes-its-entries)) matches an entry with no
   location by its upload ID alone. Say you copied an upload elsewhere outside
   CargoShip, with `aws s3 sync`, and then deleted the copy. The deletion
-  closes the entry, which stood for the original, still stored. Once `--min-age` has passed, `budget reconcile
-  <project> --location <original> --adopt --apply` opens it again.
+  closes the entry, which stood for the original, still stored. Once
+  `--min-age` has passed, `budget reconcile <project> --location <original>
+  --adopt --apply` opens it again.
 - It doesn't see incomplete multipart uploads.
 
-Reconcile needs `s3:ListBucket` on each bucket it lists, and, with `--apply`,
-the store's `accrual/*` permissions above:
+#### Reconcile permissions
+
+Reconcile needs `s3:ListBucket` on each bucket it lists. With `--apply` it
+also needs the store's `accrual/*` permissions above. Which buckets it must
+list depends on the run:
+
+- **A run of every project** lists every bucket an open entry is recorded
+  in, and each `--location`'s. A listing that fails stops it before it
+  writes anything, and the error names the location.
+- **A run with a project** must list its own project's buckets and each
+  `--location`'s, under the same rule. It needs another project's buckets
+  only to close its entries as `gone`. If S3 denies listing a location
+  where only other projects' entries are recorded, the run warns, names
+  that location, and carries on. On that run it closes none of its
+  project's entries as `gone` or `bucket_gone`, since their uploads may
+  have been moved there. Each is left open as `unlisted`, and the reason
+  names the location and the `--location` that checks it. That errs high.
+  So a project's operator who can list only that project's buckets can
+  still reconcile it. Any other failure there stops the run, as above.
 
 ```json
 {
@@ -947,6 +1054,10 @@ the store's `accrual/*` permissions above:
   "Resource": "arn:aws:s3:::research-data"
 }
 ```
+
+A run with a project costs what a run of every project does: one
+`ListObjectsV2` request per 1,000 objects under each location's `uploads/`,
+billed at the LIST request price (in us-east-1, $0.005 per 1,000 requests).
 
 #### Re-pricing
 
@@ -983,7 +1094,14 @@ the contract pricing changed its net price. The dry run lists each one as
 - An entry the same run corrects (`resized`) is re-priced by the next run. A
   provisional adoption isn't re-priced by reconcile: the first save the Price
   List answers re-prices it from its start
-  ([the accrual ledger](#the-accrual-ledger)).
+  ([the accrual ledger](#the-accrual-ledger)). An entry with no location
+  that the run locates (`located`) is re-priced in the same run, where it
+  is located.
+- **A `moved` entry isn't re-priced**, and isn't counted under "Not
+  re-priced" either. None of its upload is where it is recorded, so it keeps
+  its recorded rate, at the region it is recorded in, until it is moved to
+  where its upload is
+  ([#1979](https://github.com/scttfrdmn/cargoship/issues/1979)).
 - **The contract pricing and price overrides are the ones in the config of
   the machine that runs reconcile.** Two machines with different configs
   re-price the same entries back and forth on each run, each to its own
