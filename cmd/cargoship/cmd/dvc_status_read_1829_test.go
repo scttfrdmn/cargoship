@@ -32,9 +32,14 @@ func TestOpenedFileStatus_AReadErrorIsUnreadable(t *testing.T) {
 // compare because they aren't regular files (#1829).
 func TestNotRegularSummary(t *testing.T) {
 	assert.Empty(t, notRegularSummary(0))
-	line := notRegularSummary(3)
-	assert.True(t, strings.HasPrefix(line, "warning: dvc status: 3 file(s) aren't regular files, so they weren't compared."), line)
-	assert.Contains(t, line, "follows no symbolic link")
-	assert.Equal(t, 1, strings.Count(line, "\n"), "one line")
-	assert.True(t, strings.HasSuffix(line, "\n"))
+	for n, starts := range map[int]string{
+		1: "warning: dvc status: 1 file isn't a regular file, so it wasn't compared. dvc status",
+		3: "warning: dvc status: 3 files aren't regular files, so they weren't compared. dvc status",
+	} {
+		line := notRegularSummary(n)
+		assert.True(t, strings.HasPrefix(line, starts), line)
+		assert.Contains(t, line, "follows no symbolic link")
+		assert.Equal(t, 1, strings.Count(line, "\n"), "one line")
+		assert.True(t, strings.HasSuffix(line, "\n"))
+	}
 }

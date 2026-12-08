@@ -60,14 +60,18 @@ Since v0.52.0 each file is opened as an upload opens a source file
 followed, and a FIFO, socket or device isn't opened, so one can't hang the
 command. Such a file, or a directory, reports
 `cannot compare (not a regular file)`. A file that can't be read, or one
-below a linked directory, reports `cannot compare (unreadable)`, and the
-reason goes to stderr. Before, these were reported `missing`, or a link's
+below a linked directory (on Windows, a junction or mount point too), reports
+`cannot compare (unreadable)`, and the reason goes to stderr. Before, these were reported `missing`, or a link's
 target was compared. A checkout made with DVC's `symlink` cache type holds
 links, so check one made with the `copy`, `reflink` or `hardlink` type.
-Since v0.52.0 the files that aren't regular get one line on stderr between
-them, not one each, and a path below a file where the archive has a
-directory reports `missing`, as when the directory is missing
-([#1829](https://github.com/scttfrdmn/cargoship/issues/1829)).
+Since v0.52.0 the files that aren't regular get one line on stderr for all of
+them, after the results, not one each, and a path below a file where the
+archive has a directory reports `missing`, as when the directory is missing
+([#1829](https://github.com/scttfrdmn/cargoship/issues/1829)). A Windows
+reparse point that is neither a link nor a directory, such as a OneDrive
+placeholder file, also gets its own warning, which gives its reparse tag. A
+local path that doesn't exist, or isn't a directory, is a usage error
+(exit 2): every file was reported `missing`.
 `--stage` filters the comparison to files from one DVC stage; `--json` and
 `--region` behave as above.
 
