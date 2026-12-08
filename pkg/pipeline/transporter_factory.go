@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -17,6 +18,28 @@ import (
 type transporterAdapter struct {
 	uploadFunc func(ctx context.Context, archive s3transport.Archive) (*s3transport.UploadResult, error)
 	config     awsconfig.S3Config
+
+	// stop ends the transporter's background goroutines, or is nil for one
+	// that starts none (#1991).
+	stop     func() error
+	stopOnce sync.Once
+	stopErr  error
+}
+
+// Close ends the transporter's background goroutines. The staging and
+// adaptive transporters start them as they are built, and the adapter hid
+// the Stop that ends them, so they ran until the process exited (#1991). A
+// Pipeline closes its transporter as each Run returns. Upload still works
+// after Close, since those goroutines never took part in an upload: these
+// types upload through the embedded basic transporter (#1044). Close can be
+// called more than once.
+func (a *transporterAdapter) Close() error {
+	a.stopOnce.Do(func() {
+		if a.stop != nil {
+			a.stopErr = a.stop()
+		}
+	})
+	return a.stopErr
 }
 
 func (a *transporterAdapter) Upload(ctx context.Context, archive s3transport.Archive) (*s3transport.UploadResult, error) {
@@ -192,8 +215,8 @@ func createStagingTransporter(config TransporterConfig, s3Config awsconfig.S3Con
 		stagingConfig.OptimizationConfig = createOptimizationConfig(config.CongestionControl)
 	}
 
-	// Create staging transporter with context
-	ctx := context.Background()
+	// #1991: its background goroutines run on ctx, which Close cancels.
+	ctx, cancel := context.WithCancel(context.Background())
 	transporter, err := s3transport.NewStagingTransporter(
 		ctx,
 		config.S3Client,
@@ -202,6 +225,7 @@ func createStagingTransporter(config TransporterConfig, s3Config awsconfig.S3Con
 		logger,
 	)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("failed to create staging transporter: %w", err)
 	}
 
@@ -212,7 +236,18 @@ func createStagingTransporter(config TransporterConfig, s3Config awsconfig.S3Con
 		"stage_ahead_chunks", stagingConfig.StageAheadChunks)
 
 	// Wrap in interface adapter since StagingTransporter doesn't implement GetConfig yet
-	return wrapValueTransporter(transporter, s3Config), nil
+	adapter := wrapValueTransporter(transporter, s3Config)
+	adapter.stop = stopThenCancel(transporter.Stop, cancel)
+	return adapter, nil
+}
+
+// stopThenCancel is a transporter's stop: its Stop, then the cancel of the
+// context it was built on, which ends any goroutine Stop leaves (#1991).
+func stopThenCancel(stop func() error, cancel context.CancelFunc) func() error {
+	return func() error {
+		defer cancel()
+		return stop()
+	}
 }
 
 // createAdaptiveTransporter creates an adaptive transporter with real-time network adaptation
@@ -241,8 +276,8 @@ func createAdaptiveTransporter(config TransporterConfig, s3Config awsconfig.S3Co
 		MaxAdaptationsPerSession: 10,  // Max 10 adaptations per upload session
 	}
 
-	// Create adaptive transporter with context
-	ctx := context.Background()
+	// #1991: its background goroutines run on ctx, which Close cancels.
+	ctx, cancel := context.WithCancel(context.Background())
 	transporter, err := s3transport.NewAdaptiveTransporter(
 		ctx,
 		config.S3Client,
@@ -251,6 +286,7 @@ func createAdaptiveTransporter(config TransporterConfig, s3Config awsconfig.S3Co
 		logger,
 	)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("failed to create adaptive transporter: %w", err)
 	}
 
@@ -261,7 +297,9 @@ func createAdaptiveTransporter(config TransporterConfig, s3Config awsconfig.S3Co
 		"real_time_adaptation", adaptiveConfig.EnableRealTimeAdaptation)
 
 	// Wrap in interface adapter since AdaptiveTransporter doesn't implement GetConfig yet
-	return wrapValueTransporter(transporter, s3Config), nil
+	adapter := wrapValueTransporter(transporter, s3Config)
+	adapter.stop = stopThenCancel(transporter.Stop, cancel)
+	return adapter, nil
 }
 
 // createOptimizedTransporter creates an optimized transporter with BBR/CUBIC congestion control
