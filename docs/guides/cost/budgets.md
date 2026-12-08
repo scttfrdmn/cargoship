@@ -584,6 +584,52 @@ credential chain). `--profile` on `dashboard` and `fleet monitor` names the
 credentials for their S3 target, so it doesn't apply to the store. Every machine
 that shares the store needs a profile that can read and write `s3://bucket/prefix`.
 
+Each machine keeps a local copy of an S3 store, written on each save to it, and
+read only while S3 can't be: `~/.cargoship/budget-mirrors/<id>/budgets.json`
+(under `$XDG_DATA_HOME/cargoship` when that is set), one directory for each
+bucket and prefix, with the copy of its [accrual ledger](#the-accrual-ledger)
+beside it. A copy is never written until the store is saved to, so on a
+machine that hasn't saved to an S3 store since it was upgraded, a command that
+can't read S3 fails rather than serving an old copy.
+
+::: warning Fixed in v0.52.0: an S3 store's copy replaced the local store
+From v0.14.0 to v0.51.1, every S3 store's copy was the default local store's
+file: `~/.cargoship/budgets.json`, or the `CARGOSHIP_BUDGET_STORE` file when
+that names one ([#1776](https://github.com/scttfrdmn/cargoship/issues/1776)).
+Each save to an S3 store replaced that file's whole ledger with the S3
+store's: the local store's budgets, its global budget, its alert channels and
+its recorded spend. From v0.47.0 that was so also for an S3 store that
+`CARGOSHIP_BUDGET_STORE` or `cost_control.budget_store_location` names. And
+while one S3 store couldn't be read, another's budgets could be served in its
+place.
+
+To tell whether it happened on a machine, list both stores:
+
+```bash
+cargoship budget list --store ~/.cargoship/budgets.json
+cargoship budget list --store s3://research-data/budgets
+```
+
+If the first lists the S3 store's projects instead of the local store's, a
+save to the S3 store replaced the local store's budgets, global budget, alert
+channels and recorded spend. Move the file aside, as
+[recovery](/reference/recovery#the-budget-store-can-t-be-loaded) step 3 says,
+then set the budgets (`budget set`), the global budget (`budget set --global`)
+and the alerts (`alerts configure`) again. The local store's earlier spend
+can't be recovered: nothing kept it.
+
+Nothing is moved or copied for you. The old file doesn't say which store it
+holds, and on a machine that used both kinds it mixes the two. Moving it
+would leave the local store with no budgets, so nothing would be enforced,
+and copying it to an S3 store's new copy would serve the wrong store's
+budgets as that store's.
+
+On a machine that named its S3 store only with `--store`, the budget-checked
+commands enforced from the default file, which was that store's copy. Nothing
+updates that file now, so set `cost_control.budget_store_location`, or
+`CARGOSHIP_BUDGET_STORE`, to the S3 store, and they enforce from it.
+:::
+
 ::: warning Changed in v0.47.0
 The budget-checked commands used to read only `CARGOSHIP_BUDGET_STORE` or the
 default store, and `cost_control.budget_store_location` was ignored

@@ -70,12 +70,12 @@ func TestUpload_ABudgetlessUploadOnTheMirrorsBudgetsWarns(t *testing.T) {
 	_, err := e.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(storeBucket)})
 	require.NoError(t, err)
 	store := "s3://" + storeBucket + "/budgets"
-	mirror := budgetStoreHome(t, store)
+	def := budgetStoreHome(t, store)
 	cargoconfig.ClearGlobalCache()
 	t.Cleanup(cargoconfig.ClearGlobalCache)
 	runBudgetStore(t, "set", "capped", "--cost", "1000", "--store", store) // writes the store and its mirror
 	runBudgetStore(t, "set", "quota", "--volume", "500", "--store", store)
-	info, err := os.Stat(mirror)
+	info, err := os.Stat(s3MirrorFile(t, def))
 	require.NoError(t, err, "the mirror is written")
 	written := info.ModTime().UTC().Format("2006-01-02 15:04 UTC")
 
