@@ -80,8 +80,9 @@ type SyncOptions struct {
 // RelativeToSource returns entryPath relative to sourcePath when it sits under it,
 // otherwise entryPath unchanged. Manifests store FileEntry.Path as the full
 // (source-prefixed) walked path; readers that compare against source-relative paths
-// — incremental delta detection (ComputeDelta) and restore layout — normalize
-// through this. Comparison is in slash form and requires a path-segment boundary so
+// normalize through this, or, with the version's files to judge its OS by, through
+// SourceRelative, as incremental delta detection (ComputeDelta) and restore layout
+// do (#1943). Comparison is in slash form and requires a path-segment boundary so
 // "/a/bc" is not treated as under "/a/b" (Issue #624).
 //
 // #1782: a path that isn't under the root as recorded is compared again with
@@ -159,14 +160,16 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		Same:     make([]FileInfo, 0),
 	}
 
-	// Build index of previous manifest files for O(1) lookups
+	// Build index of previous manifest files for O(1) lookups, keyed by the
+	// source-relative path so it matches ScanLocalFiles output; FileEntry.Path
+	// is stored as the full (source-prefixed) walked path (#624). #1943: as a
+	// restore of it places them (PlacedFiles), in slash form, as deltaKey
+	// gives them. Of two spellings of one file, the newer wins, and the
+	// other's path is shadowed.
 	manifestFiles := make(map[string]FileEntry)
+	var shadowed []string
 	if previousManifest != nil {
-		for _, file := range previousManifest.Files {
-			// Key by the source-relative path so it matches ScanLocalFiles output;
-			// FileEntry.Path is stored as the full (source-prefixed) walked path (#624).
-			manifestFiles[deltaKey(RelativeToSource(previousManifest.SourcePath, file.Path))] = file
-		}
+		manifestFiles, shadowed = placeFiles(previousManifest)
 	}
 
 	// Compare local files against manifest
@@ -244,13 +247,32 @@ func ComputeDelta(localFiles []FileInfo, previousManifest *Manifest, opts *SyncO
 		for _, file := range manifestFiles {
 			result.Deleted = append(result.Deleted, file.Path)
 		}
+		// #1943 review round 2: and each other spelling of a file the
+		// dataset holds, which no scan finds, as before #1943, so the newer
+		// version records one. Round 3: only when its place no longer holds
+		// a file in the source, as its spelling's is recorded. MergeChain
+		// gives an older version's paths the newest root's spelling (#1826)
+		// and keys the newest version's tombstones as written, so a
+		// tombstone of a shadowed spelling can name the live file's entry
+		// and take it out of the dataset. A place the scan found, or one
+		// under a link or a special file (#1864), is no longer in the index.
+		if len(shadowed) > 0 {
+			place := SourceRelative(previousManifest)
+			for _, p := range shadowed {
+				rel, _ := place(p)
+				if _, gone := manifestFiles[rel]; !gone {
+					continue // the place still holds a file
+				}
+				result.Deleted = append(result.Deleted, p)
+			}
+		}
 	}
 
 	return result, nil
 }
 
 // deltaKey is the form ComputeDelta matches a path in: slash-separated. The
-// previous manifest's side comes from RelativeToSource, in slash form; the local
+// previous manifest's side comes from SourceRelative, in slash form; the local
 // scan's from filepath.Rel, in OS separators. Matching them raw made every file
 // below the top level New on every Windows sync (a full re-upload) and, with
 // --track-deletes, Deleted too (#1004). The delta still reports the OS form,
@@ -1158,9 +1180,11 @@ func leftOut(local []FileInfo, replaced *Manifest) []string {
 	}
 	seen := make(map[string]bool, len(replaced.Files))
 	var out []string
+	place := SourceRelative(replaced)
 	for i := range replaced.Files {
 		f := &replaced.Files[i]
-		k := deltaKey(RelativeToSource(replaced.SourcePath, f.Path))
+		rel, _ := place(f.Path)
+		k := deltaKey(rel)
 		if have[k] || seen[k] {
 			continue
 		}

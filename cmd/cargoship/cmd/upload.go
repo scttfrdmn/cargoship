@@ -2124,12 +2124,22 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 	}
 	switch {
 	case !rule.allowed && way.resumed == "":
+		if one := oneDirectoryNote(prev.SourcePath, absPath); one != "" {
+			return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s.%s Give the source as "+
+				"%s, as upload %s records it, to build on it; --allow-mixed-roots records the chain anyway", ErrUsage,
+				prev.UploadID, prev.SourcePath, roots[1].SourcePath, one, prev.SourcePath, prev.UploadID)
+		}
 		return fmt.Errorf("%w: --prev-manifest is upload %s, of %s, and this upload is of %s: a version of one directory "+
 			"built on a version of another keeps the files it replaced, and a restore refuses the chain without "+
 			"--allow-mixed-roots (#1713). Upload %s without --incremental to start its own chain, or give the manifest of "+
 			"an upload of it; --allow-mixed-roots records the chain anyway", ErrUsage, prev.UploadID, prev.SourcePath,
 			roots[1].SourcePath, roots[1].SourcePath)
 	case !rule.allowed:
+		if one := oneDirectoryNote(prev.SourcePath, absPath); one != "" {
+			return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
+				"--allow-mixed-roots.%s %s", ErrUsage, way.resumed, roots[1].SourcePath, prev.UploadID, prev.SourcePath, one,
+				way.mixedRootsWay())
+		}
 		return fmt.Errorf("%w: upload %s is of %s, and builds on upload %s, of %s, and it was started without "+
 			"--allow-mixed-roots: a version of one directory built on a version of another keeps the files it replaced, "+
 			"and a restore refuses the chain without --allow-mixed-roots (#1713, #1827). %s", ErrUsage, way.resumed,
@@ -2144,6 +2154,49 @@ func refuseMixedRoot(w io.Writer, prev *manifest.Manifest, absPath string, rule 
 		"has two source roots: a file this version replaced under the other root stays in the dataset, and restore "+
 		"refuses the chain without --allow-mixed-roots\n", roots[1].SourcePath, prev.UploadID, prev.SourcePath)
 	return nil
+}
+
+// oneDirectoryNote says, of a version's recorded root and the root given,
+// when they are spelled the same but for case and name one directory on this
+// machine, that they do, and why a restore still counts two roots; "" when
+// they aren't (#1943). macOS's default volume compares names without case, so
+// `upload --incremental` of /Users/a/data on a version of /Users/a/Data was
+// refused as a version of one directory built on a version of another. A
+// POSIX root is compared with its case (rootOf.same), since a reader can't
+// tell the writer's volume from its manifest.
+//
+// #1943 review round 2: the roots are compared clean, as MixedSourceRoots
+// compares them, so a recorded trailing slash still gets the note (N3). And
+// two that name one directory by a link, as a recorded Data renamed to data
+// with a link Data -> data left behind on a volume that compares names with
+// case, get none (L2): it said the volume compares names without case, and
+// its advice to give Data resolved back to data (ResolveSourceRoot). Nor do
+// two that differ by more than case, as the two Unicode forms of an accented
+// name, which macOS's default volume takes for one too.
+func oneDirectoryNote(recorded, given string) string {
+	recorded, given = filepath.Clean(recorded), filepath.Clean(given)
+	if recorded == given || !strings.EqualFold(recorded, given) {
+		return ""
+	}
+	ra, err := filepath.EvalSymlinks(recorded)
+	if err != nil {
+		return ""
+	}
+	rb, err := filepath.EvalSymlinks(given)
+	if err != nil || ra == rb {
+		return ""
+	}
+	a, err := os.Stat(ra)
+	if err != nil {
+		return ""
+	}
+	b, err := os.Stat(rb)
+	if err != nil || !os.SameFile(a, b) {
+		return ""
+	}
+	return " On this machine the two are one directory, on a volume that compares names without case, as macOS's " +
+		"default does (#1943). But a version records its root with its case, and a restore compares the roots of a " +
+		"chain as recorded, so it would refuse this chain without --allow-mixed-roots."
 }
 
 // loadPrevManifest reads --prev-manifest's file. One that records no upload
