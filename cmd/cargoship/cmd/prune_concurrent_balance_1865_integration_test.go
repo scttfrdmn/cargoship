@@ -104,32 +104,58 @@ func TestPrune_DeletesTheChunksABalanceOfAPrunedVersionStoredMeanwhile(t *testin
 // manifest names, under the version's root, before prune planned. Prune
 // deleted it among the chunks "a balance of a pruned version stored while
 // this prune ran", which it wasn't, and neither --dry-run nor the prompt
-// counted it. The plan counts it, and says what it is.
+// counted it. The plan counts it, and says what it is. #2035 review, M2
+// (b): one S3 refuses, or quietly keeps, is the plan's too: the prune names
+// it and fails, and its sweep, which leaves out what the plan holds, doesn't
+// delete it again as one stored while the prune ran.
 func TestPrune_TheChunksAFailedBalanceLeftArePlanned(t *testing.T) {
-	e := newUploadEmulator(t)
-	const prefix = "prune-leftover-1981"
-	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
-	pruned, kept := ids[0], ids[1]
-	left := prefix + "/uploads/" + pruned + "/shard-1/chunk-rebalance-981.tar.zst"
-	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(left),
-		Body: strings.NewReader("cargoship-test #1981 a failed balance's chunk")})
-	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		code string // what S3 does with the chunk: "" deletes it
+	}{
+		{name: "deleted"},
+		{name: "refused", code: "AccessDenied"},
+		{name: "kept quietly", code: keptQuietly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			const prefix = "prune-leftover-1981"
+			want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+			pruned, kept := ids[0], ids[1]
+			left := prefix + "/uploads/" + pruned + "/shard-1/chunk-rebalance-981.tar.zst"
+			_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(left),
+				Body: strings.NewReader("cargoship-test #1981 a failed balance's chunk")})
+			require.NoError(t, err)
 
-	const planned = "Also delete: 1 chunk(s) under the pruned versions that a balance wrote and no manifest names " +
-		"(a balance that failed left them, or one is still running)."
-	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", dataset,
-		"--keep-last", "1", "--dry-run", "--region", testRegion)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, planned, "the dry run counts it")
-	assert.Contains(t, e.keys(t, prefix), left, "a dry run deletes nothing")
+			const planned = "Also delete: 1 chunk(s) under the pruned versions that a balance wrote and no manifest names " +
+				"(a balance that failed left them, or one is still running)."
+			out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", dataset,
+				"--keep-last", "1", "--dry-run", "--region", testRegion)
+			require.NoError(t, err, out)
+			assert.Contains(t, out, planned, "the dry run counts it")
+			assert.Contains(t, e.keys(t, prefix), left, "a dry run deletes nothing")
 
-	out, err = e.pruneKeeping(t, prefix, dataset, 1)
-	require.NoError(t, err, out)
-	assert.Contains(t, out, planned)
-	assert.NotContains(t, out, "stored while this prune ran", "it was there before the plan")
-	assert.NotContains(t, e.keys(t, prefix), left)
-	e.requireOnlyNamedBy(t, prefix, pruned, kept, out)
-	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+			if tc.code != "" {
+				pd := &partialDeleteEndpoint{}
+				raceProxy(t, &raceStep{match: isObjectsDelete, every: true, serve: func(w http.ResponseWriter, r *http.Request, _ http.Handler) {
+					pd.deleteObjects(w, r, e, map[string]string{left: tc.code})
+				}})
+			}
+			out, err = e.pruneKeeping(t, prefix, dataset, 1)
+			assert.Contains(t, out, planned)
+			assert.NotContains(t, out, "stored while this prune ran", "it was there before the plan")
+			if tc.code != "" {
+				require.Error(t, err, out)
+				assert.ErrorContains(t, err, left, "the chunk S3 didn't delete is named")
+				assert.Contains(t, e.keys(t, prefix), left)
+				return
+			}
+			require.NoError(t, err, out)
+			assert.NotContains(t, e.keys(t, prefix), left)
+			e.requireOnlyNamedBy(t, prefix, pruned, kept, out)
+			restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+		})
+	}
 }
 
 // TestPrune_ABalancedPrunedVersionsChunksAreThePlans pins the #1981
@@ -228,6 +254,40 @@ func TestPrune_SaysWhenItCantListAPrunedVersion(t *testing.T) {
 	}
 }
 
+// TestPrune_SaysWhatItSweptUnderARootItCouldntListBeforeThePlan pins the
+// #2035 review's M2 (c). The listing of a pruned version's root before the
+// plan failed, so a chunk a failed balance left there wasn't in the plan;
+// the listing once the deletes were done found it, and the sweep deleted it
+// as one "a balance of a pruned version stored while this prune ran", which
+// it wasn't. It says what it deleted: a balance's chunks that no manifest
+// names, under a root the plan couldn't list.
+func TestPrune_SaysWhatItSweptUnderARootItCouldntListBeforeThePlan(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "prune-unplanned-2035"
+	want, ids, dataset := compactionRaceChain(t, e, prefix, 2)
+	pruned, kept := ids[0], ids[1]
+	left := prefix + "/uploads/" + pruned + "/shard-1/chunk-rebalance-2035.tar.zst"
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(left),
+		Body: strings.NewReader("cargoship-test #2035 a failed balance's chunk")})
+	require.NoError(t, err)
+	deny := &raceStep{status: http.StatusForbidden, match: isListOf(prefix + "/uploads/" + pruned + "/")}
+	raceProxy(t, deny)
+
+	out, err := e.pruneKeeping(t, prefix, dataset, 1)
+	deny.off.Store(true)
+	require.True(t, deny.fired.Load(), "the listing before the plan was denied: %s", out)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Warning: couldn't list the objects of pruned version "+pruned)
+	assert.NotContains(t, out, "Also delete:", "the plan couldn't count it")
+	assert.NotContains(t, out, "that a balance of a pruned version stored while this prune ran")
+	assert.Contains(t, out, "  Also deleted 1 chunk(s) under the pruned versions that a balance wrote and no manifest "+
+		"names, which the listing before the plan couldn't count (a balance that failed left them, or one stored "+
+		"them while this prune ran).")
+	assert.NotContains(t, e.keys(t, prefix), left)
+	e.requireOnlyNamedBy(t, prefix, pruned, kept, out)
+	restoresAll(t, "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, want)
+}
+
 // TestPrune_SweepsEachRootWhoseManifestItDeleted pins the #1981 review
 // round 3's N1. A balance of a pruned version, v1, lands just before the
 // deletes, and S3 refuses one planned key, as Object Lock does. Prune swept
@@ -298,6 +358,9 @@ func TestPrune_SweepsEachRootWhoseManifestItDeleted(t *testing.T) {
 				assert.Contains(t, err.Error(), refused, "the refused key is named")
 				assert.Contains(t, pd.refused[0], refused)
 			}
+			// #2035 review, M2 (a): v2 had no balance, so no chunk is left
+			// with its manifest, stored or not, and nothing is said of it.
+			assert.NotContains(t, out, "pruned version "+ids[1]+" is still stored")
 
 			var left []string
 			for _, k := range e.keysUnder(t, prefix, balanced) {

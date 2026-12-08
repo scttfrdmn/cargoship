@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -654,8 +655,16 @@ Examples:
 // when the answer lists it so. In Quiet mode the answer listed only the keys
 // S3 couldn't delete, so a key in neither list read as deleted: an endpoint
 // that answered 200 with nothing, and deleted nothing, had delete and prune
-// say every key was. A key the answer doesn't list is a per-key error
-// (errNotConfirmed), as a refused one is.
+// say every key was.
+//
+// #2035 review, M1: and the answer's keys aren't always the keys sent. XML
+// reads a raw CR as an LF, so a direct upload's "Icon\r" came back as
+// "Icon\n", and an answer with a character XML can't carry, such as U+0001,
+// can't be read at all; each such delete failed every run, of keys S3 had
+// deleted. So a key the answer lists neither as deleted nor as refused is
+// HEADed (keyGone), and one S3 no longer stores is deleted; an answer that
+// can't be read HEADs each key of its batch. A key still stored, or whose
+// HEAD fails, is a per-key error (errNotConfirmed), as a refused one is.
 func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int, progress func(int)) (int, []types.Error, error) {
 	const batchSize = 1000 // the DeleteObjects limit
 	deleted := 0
@@ -670,26 +679,57 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 			Bucket: aws.String(bucket),
 			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(false)}, // each key's result comes back
 		})
-		if err != nil {
+		// The SDK gives a DeserializationError for a 200 answer it can't
+		// read; an error answer it can't read is an error of its own, and
+		// stops the batch, as a failed request does.
+		unread := ""
+		var undecoded *smithy.DeserializationError
+		switch {
+		case errors.As(err, &undecoded):
+			unread = fmt.Sprintf("the answer to its DeleteObjects couldn't be read (%v)", undecoded.Err)
+			out = &s3.DeleteObjectsOutput{}
+		case err != nil:
 			return deleted, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
 		}
 		gone := make(map[string]bool, len(out.Deleted))
 		for _, d := range out.Deleted {
 			gone[aws.ToString(d.Key)] = true
 		}
-		refused := make(map[string]bool, len(out.Errors))
+		refused := make(map[string]types.Error, len(out.Errors))
 		for _, e := range out.Errors {
-			refused[aws.ToString(e.Key)] = true
+			refused[aws.ToString(e.Key)] = e
 		}
-		failed = append(failed, out.Errors...)
 		for _, key := range keys[i:end] {
-			switch {
-			case refused[key]:
-			case gone[key]:
+			if e, ok := refused[key]; ok {
+				failed = append(failed, e)
+				delete(refused, key)
+				continue
+			}
+			if gone[key] {
 				deleted++
+				continue
+			}
+			why := unread
+			if why == "" {
+				why = "the answer to its DeleteObjects doesn't list it as deleted"
+			}
+			ok, err := keyGone(ctx, client, bucket, key)
+			switch {
+			case ok:
+				deleted++
+				continue
+			case err != nil:
+				why += fmt.Sprintf(", and a HEAD of it failed (%v), so its delete isn't confirmed", err)
 			default:
-				failed = append(failed, types.Error{Key: aws.String(key), Code: aws.String(errNotConfirmed),
-					Message: aws.String("the answer to its DeleteObjects doesn't list it as deleted, so its delete isn't confirmed")})
+				why += ", and it is still stored, so its delete isn't confirmed"
+			}
+			failed = append(failed, types.Error{Key: aws.String(key), Code: aws.String(errNotConfirmed), Message: aws.String(why)})
+		}
+		// An error whose key isn't one sent, as XML read it, is the error of
+		// a key the loop above HEADed: reported as it came, it is named too.
+		for _, e := range out.Errors {
+			if _, left := refused[aws.ToString(e.Key)]; left {
+				failed = append(failed, e)
 			}
 		}
 		if progress != nil {
@@ -699,14 +739,29 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 	return deleted, failed, nil
 }
 
+// keyGone reports, with a HEAD, whether S3 no longer stores key in bucket.
+func keyGone(ctx context.Context, client s3DeleteObjectsAPI, bucket, key string) (bool, error) {
+	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case err == nil:
+		return false, nil
+	case manifest.IsNotFound(err):
+		return true, nil
+	}
+	return false, err
+}
+
 // errNotConfirmed is the code of a per-key error deleteKeyBatches reports for
-// a key the DeleteObjects answer lists neither as deleted nor as refused
-// (#2015).
+// a key the DeleteObjects answer lists neither as deleted nor as refused, and
+// that S3 still stores, or whose HEAD failed (#2015).
 const errNotConfirmed = "NotConfirmed"
 
-// s3DeleteObjectsAPI is the DeleteObjects call; *s3.Client satisfies it.
+// s3DeleteObjectsAPI is the DeleteObjects call, and the HEAD by which
+// deleteKeyBatches checks a key its answer doesn't confirm; *s3.Client
+// satisfies it.
 type s3DeleteObjectsAPI interface {
 	DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
+	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 }
 
 // uploadObjectKeys returns the S3 keys of the data objects an upload stored: the

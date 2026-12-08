@@ -618,21 +618,29 @@ prune again. See [Destructive operations](/reference/commands/destructive).
 ### Delete or prune: a delete isn't confirmed
 
 ```
-Error: 3 object(s) failed to delete: p/uploads/20260721-a1b2c3d4/manifest.json.gz: the answer to its DeleteObjects doesn't list it as deleted, so its delete isn't confirmed; …
+Error: 3 object(s) failed to delete: p/uploads/20260721-a1b2c3d4/manifest.json.gz: the answer to its DeleteObjects doesn't list it as deleted, and it is still stored, so its delete isn't confirmed; …
 ```
 
 Since v0.52.0 `delete` and `dataset prune` count an object as deleted only
-when the answer to their `DeleteObjects` lists it as deleted
-([#2015](https://github.com/scttfrdmn/cargoship/issues/2015)). S3 lists each
-key it deleted, and each it couldn't, with its error. A key the answer lists
-neither way, as from a store or proxy that answers `200` with an empty body,
-is reported as one that failed to delete, with the code `NotConfirmed`. It
-isn't counted, the budget store doesn't close its storage, and the command
-exits `1`; `delete` keeps the manifest, so running it again retries the rest.
-Check whether the objects are still stored, and how the endpoint answers
-`DeleteObjects`. Before v0.52.0 both asked for errors only (Quiet mode), so
-such an answer read as every key deleted, and `prune` said it had deleted
-objects that were still stored.
+when the answer to their `DeleteObjects` lists it as deleted, or a `HEAD`
+finds it gone ([#2015](https://github.com/scttfrdmn/cargoship/issues/2015)).
+S3 lists each key it deleted, and each it couldn't, with its error. A key the
+answer lists neither way is checked with a `HEAD`. An answer's key isn't
+always the key sent: XML reads a carriage return as a line feed, so a file
+named `Icon\r`, as macOS makes them, comes back as another key, and an answer
+holding a character XML can't carry can't be read at all; each key of such an
+answer is checked with a `HEAD` too. A key S3 no longer stores is deleted. One
+still stored, or whose `HEAD` fails, as from a store or proxy that answers
+`200` with an empty body and deletes nothing, is reported as one that failed
+to delete, with the code `NotConfirmed`. It isn't counted, the budget store
+doesn't close its storage, and the command exits `1`; `delete` keeps the
+manifest, so running it again retries the rest. Check how the endpoint
+answers `DeleteObjects`. Before v0.52.0 both asked for errors only (Quiet
+mode), so such an answer read as every key deleted, and `prune` said it had
+deleted objects that were still stored.
+
+Each `HEAD` is a request, billed as a `GET` is; there is one only for a key
+the answer doesn't confirm.
 
 ### `sync` exits non-zero
 

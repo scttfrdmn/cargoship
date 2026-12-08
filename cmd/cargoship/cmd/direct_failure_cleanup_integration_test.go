@@ -75,7 +75,9 @@ func TestUpload_FailedDirectUploadLeavesNothing(t *testing.T) {
 // AccessDenied), and answers DeleteObjects the way S3 does when it can't
 // delete some keys: 200, with an <Error> for each key that ends in one of
 // fail's suffixes (the value is the error code), and those objects left in
-// place. It deletes every other key with a plain DeleteObject on the emulator.
+// place; a key whose code is keptQuietly is left in place and not listed at
+// all (#2035 review). It deletes every other key with a plain DeleteObject on
+// the emulator.
 // It matches DeleteObjects by method and query and keys by suffix, so it
 // works for path-style and virtual-hosted requests alike.
 type partialDeleteEndpoint struct {
@@ -84,6 +86,10 @@ type partialDeleteEndpoint struct {
 	deleted   []string // the keys it deleted
 	refused   []string // the keys it answered with an error
 }
+
+// keptQuietly is the code by which partialDeleteEndpoint keeps a key and
+// lists it neither deleted nor refused.
+const keptQuietly = "(kept quietly)"
 
 // newPartialDeleteEndpoint starts the proxy and points the CLI at it.
 func newPartialDeleteEndpoint(t *testing.T, e *uploadEmulator, putSuffix string, fail map[string]string) *partialDeleteEndpoint {
@@ -146,6 +152,9 @@ func (pd *partialDeleteEndpoint) deleteObjects(w http.ResponseWriter, r *http.Re
 				continue
 			}
 			code = "InternalError"
+		}
+		if code == keptQuietly {
+			continue
 		}
 		pd.refused = append(pd.refused, o.Key)
 		body.WriteString("<Error><Key>")

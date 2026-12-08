@@ -314,8 +314,9 @@ records neither, so it only warns.`,
 			// wrote that no manifest names, as a balance that failed leaves
 			// them, in a dry run too, so the plan, the prompt and what is
 			// deleted agree.
-			if left := unnamedBalanceChunks(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan.Prune, all, nil,
-				deletionKeys); len(left) > 0 {
+			left, unlisted := unnamedBalanceChunks(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, plan.Prune, all, nil,
+				deletionKeys)
+			if len(left) > 0 {
 				deletionKeys = append(deletionKeys, left...)
 				_, _ = fmt.Fprintf(out, "  Also delete: %d chunk(s) under the pruned versions that a balance wrote and no "+
 					"manifest names (a balance that failed left them, or one is still running).\n", len(left))
@@ -458,7 +459,7 @@ records neither, so it only warns.`,
 			// whether the manifest is gone is what that listing shows, not
 			// what S3 answered.
 			confirmed = append(confirmed, sweepPrunedRoots(ctx, out, cmd.ErrOrStderr(), s3Client, bucket, prefix,
-				plan.Prune, after, deletionKeys)...)
+				plan.Prune, after, deletionKeys, unlisted)...)
 			// What S3 confirmed deleted is recorded however the prune ends:
 			// a failed delete, or a version a backup keeps, undoes none of it.
 			rec.record(ctx, out, cmd.ErrOrStderr(), confirmed)
@@ -534,26 +535,28 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 // gone: a balance of one of them stored those while the prune ran. Nothing
 // else under those roots is one: a user's file, or a dataset whose prefix is
 // below one. A listing that fails is a warning on errOut: those chunks, if
-// any, are left in place, billed.
+// any, are left in place, billed. unlisted holds the IDs of the versions
+// whose roots couldn't be listed.
 func unnamedBalanceChunks(ctx context.Context, errOut io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
-	pruned, manifests, except []*manifest.Manifest, keys []string) []string {
+	pruned, manifests, except []*manifest.Manifest, keys []string) (more []string, unlisted map[string]bool) {
 	planned := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		planned[k] = true
 	}
-	var more []string
+	unlisted = map[string]bool{}
 	for _, m := range pruned {
 		roots := uploadRoots(prefix, m.UploadID)
 		listed, err := listObjectsUnder(ctx, client, bucket, roots)
 		if err != nil {
 			warnUnlistedPrunedRoot(errOut, m.UploadID, err)
+			unlisted[m.UploadID] = true
 			continue
 		}
 		more = append(more, balanceChunksListed(listed, roots, planned)...)
 	}
 	more = keysNotNamedBy(more, manifests, except, prefix)
 	sort.Strings(more)
-	return more
+	return more, unlisted
 }
 
 // warnUnlistedPrunedRoot warns on errOut that the roots of pruned version id
@@ -599,13 +602,19 @@ func balanceChunksListed(listed map[string]listedObject, roots []string, planned
 // delete, so a key in neither list reads as deleted (round 4, L1). It says
 // on out how many it deleted, warns on errOut of each it couldn't, and
 // returns those S3 confirmed deleted.
+//
+// #2035 review, M2 (c): under the root of a version in unlisted, whose
+// listing before the plan failed, such a chunk may be one a failed balance
+// left before the plan, which the plan couldn't count; it is said to be one
+// or the other, not one stored while the prune ran.
 func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Client, bucket, prefix string,
-	pruned, kept []*manifest.Manifest, keys []string) []string {
+	pruned, kept []*manifest.Manifest, keys []string, unlisted map[string]bool) []string {
 	planned := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		planned[k] = true
 	}
 	var more []string
+	unplanned := map[string]bool{}
 	for _, m := range pruned {
 		roots := uploadRoots(prefix, m.UploadID)
 		listed, err := listObjectsUnder(ctx, client, bucket, roots)
@@ -632,27 +641,50 @@ func sweepPrunedRoots(ctx context.Context, out, errOut io.Writer, client *s3.Cli
 				strings.Join(urls, "\n  "))
 			continue
 		}
+		if unlisted[m.UploadID] {
+			for _, k := range left {
+				unplanned[k] = true
+			}
+		}
 		more = append(more, left...)
 	}
 	if len(more) == 0 {
 		return nil
 	}
-	n, confirmed, err := deleteS3ObjectsConfirmed(ctx, client, bucket, more)
-	_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) that a balance of a pruned version stored while this prune ran.\n", n)
-	if err != nil {
-		done := make(map[string]bool, len(confirmed))
-		for _, k := range confirmed {
-			done[k] = true
+	_, confirmed, err := deleteS3ObjectsConfirmed(ctx, client, bucket, more)
+	done := make(map[string]bool, len(confirmed))
+	for _, k := range confirmed {
+		done[k] = true
+	}
+	var meanwhile, before, left int
+	for _, k := range more {
+		switch {
+		case !done[k]:
+			left++
+		case unplanned[k]:
+			before++
+		default:
+			meanwhile++
 		}
-		var left []string
+	}
+	if len(unplanned) < len(more) {
+		_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) that a balance of a pruned version stored while this prune ran.\n",
+			meanwhile)
+	}
+	if len(unplanned) > 0 {
+		_, _ = fmt.Fprintf(out, "  Also deleted %d chunk(s) under the pruned versions that a balance wrote and no manifest "+
+			"names, which the listing before the plan couldn't count (a balance that failed left them, or one stored "+
+			"them while this prune ran).\n", before)
+	}
+	if err != nil {
+		var urls []string
 		for _, k := range more {
 			if !done[k] {
-				left = append(left, "s3://"+bucket+"/"+k)
+				urls = append(urls, "s3://"+bucket+"/"+k)
 			}
 		}
-		_, _ = fmt.Fprintf(errOut, "Warning: couldn't delete %d chunk(s) that a balance of a pruned version stored while "+
-			"this prune ran; nothing names them, so they are left in place, billed, and can be deleted: %v\n  %s\n",
-			len(left), err, strings.Join(left, "\n  "))
+		_, _ = fmt.Fprintf(errOut, "Warning: couldn't delete %d of those chunk(s); nothing names them, so they are left "+
+			"in place, billed, and can be deleted: %v\n  %s\n", left, err, strings.Join(urls, "\n  "))
 	}
 	return confirmed
 }
