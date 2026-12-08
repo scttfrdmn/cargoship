@@ -119,6 +119,14 @@ func TestDropStoredSinceTheRead(t *testing.T) {
 			map[string]string{plain: `"p"`, legacy: `"l"`}, plain, map[string]string{plain: `"p"`, legacy: `"l"`}},
 		{"a key read that isn't a final manifest's", map[string]string{},
 			map[string]string{enc: `"e"`, chunk: `"c"`}, chunk, map[string]string{enc: `"e"`, chunk: `"c"`}},
+		// #2014 review L1: a listing that gives no ETags lists a manifest
+		// stored since with the "" a key the first listing didn't hold reads as.
+		{"listed without an ETag, with no first listing", nil,
+			map[string]string{enc: "", plain: `"p"`}, plain, map[string]string{plain: `"p"`}},
+		{"listed without an ETag, not held by the first listing", map[string]string{plain: ""},
+			map[string]string{enc: "", plain: ""}, plain, map[string]string{plain: ""}},
+		{"listed without an ETag, held so by the first listing", map[string]string{enc: "", plain: ""},
+			map[string]string{enc: "", plain: ""}, plain, map[string]string{enc: "", plain: ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dropStoredSinceTheRead(tc.now, tc.first, order, tc.read)
