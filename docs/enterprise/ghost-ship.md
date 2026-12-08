@@ -773,8 +773,15 @@ and the next one lists the manifest's key
 when S3 lists the manifest the cycle sent there, by its size and ETag, and uploads the
 changes again when nothing is there. Before, it always uploaded them again, as a second
 version of the same change when the manifest was stored. It still does that when another
-object is at the key, or the listing is denied, and its heartbeat warning says so. Its
-`s3:ListBucket` already lets it see that the version it builds on was deleted. To grant
+object is at the key, or the listing is denied. The heartbeat warning says so, from the
+first cycle that finds it, failed or not, until a cycle stores that second version. Under
+a KMS key an object's ETag isn't the MD5 of its bytes, so the size alone is matched when
+the config sets `s3_config.kms_key_id`, or when S3 reported SSE-KMS on a write of that
+cycle, or of the one that stored the version it built on, as it does for a bucket whose
+default encryption is SSE-KMS. Without either, such a bucket's manifest is taken for
+another object, and so is one on an S3-compatible store whose ETags aren't MD5s: the
+cycle uploads the changes again, and warns. Setting `s3_config.kms_key_id` avoids that.
+Its `s3:ListBucket` already lets it see that the version it builds on was deleted. To grant
 the read, regenerate the policy with `ghostship iam-policy … --write-only` (add
 `--kms-key-arn …` as before) and make it the attached policy. For a writer made with
 `--mint`, that is a new default version of the managed policy `cargoship-writer-<id>` under the IAM path `/cargoship/`

@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/middleware"
 
 	versionpkg "github.com/scttfrdmn/cargoship/internal/version"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
@@ -23,16 +27,22 @@ import (
 // second version of the same change, parented as the first, after the
 // pipeline uploaded every changed file again. The next cycle lists u's key
 // instead (settlePendingVersion). A cycle that read S3 records nothing: the
-// next one sees the version there. It returns what the cycle's failure says
-// of it, "" when nothing is recorded.
-func recordPending(p syncRunParams, source string, m *manifest.Manifest, u *pipeline.ManifestUnconfirmedError) string {
+// next one sees the version there.
+//
+// The record's KMS is set when the manifest's ETag may not be the MD5 of its
+// bytes (#1952 review G3): the writer's config names a KMS key, or S3
+// reported SSE-KMS on a write of this cycle (reports), or of the cycle that
+// stored the entry, as for a bucket whose default encryption is SSE-KMS. It
+// returns what the cycle's failure says of it, "" when nothing is recorded.
+func recordPending(p syncRunParams, source string, m *manifest.Manifest, u *pipeline.ManifestUnconfirmedError,
+	reports *kmsReports) string {
 	if p.manifestCache == nil || source == deltaSourceS3 || m == nil || u == nil || u.Sent.Key == "" {
 		return ""
 	}
 	base, err := pendingBase(p)
 	if err == nil {
-		err = p.manifestCache.SavePending(cacheKeyFor(p),
-			manifestcache.Pending{Base: base, Sent: u.Sent, KMS: p.enc.kmsKeyID != ""}, m)
+		err = p.manifestCache.SavePending(cacheKeyFor(p), manifestcache.Pending{Base: base.id, Sent: u.Sent,
+			KMS: p.enc.kmsKeyID != "" || reports.reported() || base.kms}, m)
 	}
 	if err != nil {
 		return fmt.Sprintf("this writer couldn't record upload %s as a version to look for (%v), so if its manifest is "+
@@ -43,123 +53,253 @@ func recordPending(p syncRunParams, source string, m *manifest.Manifest, u *pipe
 		p.bucket, u.Sent.Key, m.UploadID)
 }
 
-// pendingBase is the upload ID of p's manifest cache entry, of any age, or
-// "" when there is none: what a pending version is settled against (#1952).
-func pendingBase(p syncRunParams) (string, error) {
-	m, _, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
+// pendingEntry is p's manifest cache entry as a pending version is recorded
+// beside it and settled against (#1952): its upload ID, "" when there is
+// none, and whether S3 reported SSE-KMS on the writes that stored it.
+type pendingEntry struct {
+	id  string
+	kms bool
+}
+
+// pendingBase is p's manifest cache entry, of any age (#1952).
+func pendingBase(p syncRunParams) (pendingEntry, error) {
+	m, rec, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
 	switch {
 	case err == nil:
-		return m.UploadID, nil
+		return pendingEntry{id: m.UploadID, kms: rec.KMS}, nil
 	case errors.Is(err, manifestcache.ErrNotFound):
-		return "", nil
+		return pendingEntry{}, nil
 	}
-	return "", err
+	return pendingEntry{}, err
+}
+
+// kmsReports records whether S3 reported SSE-KMS, aws:kms or aws:kms:dsse,
+// on a write of a cycle's (#1952 review G3). A bucket whose default
+// encryption is SSE-KMS gives every object it stores so an ETag that isn't
+// the MD5 of its bytes, though the writer's config names no KMS key. A
+// write-only writer that lists the manifest its cycle couldn't confirm it
+// stored compares the ETag only when no write reported it.
+type kmsReports struct{ seen atomic.Bool }
+
+// observe returns c, with each response to a write it makes reported to r.
+// A nil c returns nil.
+func (r *kmsReports) observe(c *s3.Client) *s3.Client {
+	if c == nil {
+		return nil
+	}
+	mw := middleware.InitializeMiddlewareFunc("CargoShipKMSReports", func(ctx context.Context, in middleware.InitializeInput,
+		next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		out, md, err := next.HandleInitialize(ctx, in)
+		if err == nil && reportsKMS(out.Result) {
+			r.seen.Store(true)
+		}
+		return out, md, err
+	})
+	return s3.New(c.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(mw, middleware.Before)
+		})
+	})
+}
+
+// reported reports whether a write r observed reported SSE-KMS. A nil r
+// observed none.
+func (r *kmsReports) reported() bool {
+	return r != nil && r.seen.Load()
+}
+
+// reportsKMS reports whether result, the output of an S3 call, is a write's
+// that reports SSE-KMS.
+func reportsKMS(result any) bool {
+	var sse types.ServerSideEncryption
+	switch o := result.(type) {
+	case *s3.PutObjectOutput:
+		sse = o.ServerSideEncryption
+	case *s3.UploadPartOutput:
+		sse = o.ServerSideEncryption
+	case *s3.CreateMultipartUploadOutput:
+		sse = o.ServerSideEncryption
+	case *s3.CompleteMultipartUploadOutput:
+		sse = o.ServerSideEncryption
+	case *s3.CopyObjectOutput:
+		sse = o.ServerSideEncryption
+	}
+	return sse == types.ServerSideEncryptionAwsKms || sse == types.ServerSideEncryptionAwsKmsDsse
+}
+
+// pendingSettle is what a cycle found of the version the last one recorded
+// as one it couldn't confirm it stored (settlePendingVersion, #1952).
+type pendingSettle struct {
+	// note says what the cycle did, for the agent's log at info: it builds
+	// on the version, or stores its changes again.
+	note string
+	// warning is for the heartbeat: the cycle doesn't build on the version,
+	// which may be stored, so a version it stores of the change is a second
+	// one, or for a first version, of a second dataset.
+	warning string
+	// held is set when the record stays until a cycle stores a version with
+	// warning on its result (#1952 review G2). A cycle that fails, or stores
+	// nothing, warns again, and so does the next.
+	held bool
 }
 
 // settlePendingVersion settles the version the last cycle recorded as one it
 // couldn't confirm it stored (recordPending, #1952), before this cycle
 // builds on prev. The record is settled only against the entry it was
-// recorded beside: one saved since makes it stale. A cycle that read S3
-// sees the version there, so it only drops the record. Otherwise the cycle
+// recorded beside: one saved since makes it stale, and it is removed. One
+// that can't be read keeps it (#1952 review G5). A cycle that read S3 sees
+// the version there, so it only removes the record. Otherwise the cycle
 // lists the version's manifest key, which the writer's role may list:
 //
-//   - The manifest the last cycle sent, by its size and ETag (any ETag,
-//     under a KMS key): the version is stored. It is saved as the entry, on
-//     the entry it builds on, as that cycle would have saved it, and the
-//     cycle builds on it. Its local resume state goes: nothing resumes it.
+//   - The manifest the last cycle sent, by its size and ETag (any ETag, when
+//     the record says the manifest is under a KMS key): the version is
+//     stored. It is saved as the entry, on the entry it builds on, as that
+//     cycle would have saved it, and the cycle builds on it. Its local
+//     resume state goes: nothing resumes it. An entry that had expired is
+//     saved as old as it was, and re-validated as #1757 re-validates it.
 //   - Nothing: the write didn't land, so the cycle stores the changes again.
 //   - Another object: it isn't trusted, and the cycle builds on the entry, as
 //     before, which leaves the dataset with both versions.
-//   - A listing that S3 denies: the record stays, and the cycle builds on the
-//     entry, as before.
+//   - A listing that S3 denies: the cycle builds on the entry, as before.
 //
-// The last two, and a version the cycle can't record as its entry, return
-// warning, which a cycle with changes puts in its heartbeat: it stores a
-// second version of the change, if the first is stored. The rest are said in
-// the resolution's note. Any other failure to list fails the cycle, as a
-// failure to list the cached version does (checkCachedParent).
+// The last two, a stored version that doesn't build on the entry, and one
+// the cycle can't record as its entry, return a warning, which the cycle's
+// heartbeat carries, and the record stays until a cycle stores a version
+// with it (#1952 review G2): that version is a second one of the change, if
+// the first is stored. The rest are said in the settle's note. Any other
+// failure to list fails the cycle, as a failure to list the cached version
+// does (checkCachedParent).
 func settlePendingVersion(ctx context.Context, p syncRunParams, prev previousManifestResolution) (
-	_ previousManifestResolution, warning string, _ error) {
+	previousManifestResolution, pendingSettle, error) {
 	if p.manifestCache == nil || p.force {
-		return prev, "", nil
+		return prev, pendingSettle{}, nil
 	}
 	k := cacheKeyFor(p)
 	pend, m, ok, err := p.manifestCache.LoadPending(k)
 	if err != nil {
-		return prev, fmt.Sprintf("%v. Remove it: until then, a version a cycle couldn't confirm it stored isn't looked "+
-			"for, and if one is stored, the next version with its changes is a second one", err), nil
+		return prev, pendingSettle{warning: fmt.Sprintf("%v. Remove it: until then, a version a cycle couldn't confirm "+
+			"it stored isn't looked for, and if one is stored, the next version with its changes is a second one", err)}, nil
 	}
 	if !ok {
-		return prev, "", nil
+		return prev, pendingSettle{}, nil
 	}
-	// drop removes the record, with note for the resolution and warning to return.
-	drop := func(note, warning string) (previousManifestResolution, string, error) {
+	// drop removes the record, with s for the settle.
+	drop := func(s pendingSettle) (previousManifestResolution, pendingSettle, error) {
 		if err := p.manifestCache.RemovePending(k); err != nil {
-			note = joinWarnings(note, err.Error())
+			prev.note = joinWarnings(prev.note, err.Error())
 		}
-		prev.note = joinWarnings(prev.note, note)
-		return prev, warning, nil
+		return prev, s, nil
 	}
-	if base, err := pendingBase(p); prev.source == deltaSourceS3 || err != nil || base != pend.Base {
-		return drop("", "")
+	if prev.source == deltaSourceS3 {
+		return drop(pendingSettle{})
 	}
 	what := fmt.Sprintf("upload %s, the version the last cycle couldn't confirm it stored,", m.UploadID)
+	base, err := pendingBase(p)
+	switch {
+	case err != nil:
+		prev.note = joinWarnings(prev.note, fmt.Sprintf("%s is looked for once this writer's manifest cache entry, "+
+			"which it was recorded beside, can be read", what))
+		return prev, pendingSettle{}, nil
+	case base.id != pend.Base:
+		return drop(pendingSettle{})
+	}
 	second := "so this cycle builds on the version before it, and if it has changes, the dataset gets a second version of them"
+	if pend.Base == "" {
+		second = "so this cycle uploads a full version that doesn't build on it, and if it is stored, this watch path " +
+			"has a second dataset"
+	}
+	held := func(warning string) (previousManifestResolution, pendingSettle, error) {
+		return prev, pendingSettle{warning: warning, held: true}, nil
+	}
 	listed, found, err := listedStamp(ctx, p.s3Client, p.bucket, pend.Sent.Key)
 	switch {
 	case isAccessDenied(err):
-		return prev, fmt.Sprintf("%s can't be looked for: listing s3://%s/%s was denied (%v), %s", what, p.bucket,
-			pend.Sent.Key, err, second), nil
+		return held(fmt.Sprintf("%s can't be looked for: listing s3://%s/%s was denied (%v), %s", what, p.bucket,
+			pend.Sent.Key, err, second))
 	case err != nil:
-		return prev, "", fmt.Errorf("list s3://%s/%s, the manifest of %s: %w", p.bucket, pend.Sent.Key, what, err)
+		return prev, pendingSettle{}, fmt.Errorf("list s3://%s/%s, the manifest of %s: %w", p.bucket, pend.Sent.Key, what, err)
 	case !found:
-		return drop(fmt.Sprintf("%s isn't stored: nothing is at s3://%s/%s, so this cycle stores its changes again", what,
-			p.bucket, pend.Sent.Key), "")
-	case !pend.Stored(listed):
-		return drop("", fmt.Sprintf("%s isn't built on: the object at s3://%s/%s (%d bytes, ETag %s) isn't the manifest "+
+		return drop(pendingSettle{note: fmt.Sprintf("%s isn't stored: nothing is at s3://%s/%s, so this cycle stores its "+
+			"changes again", what, p.bucket, pend.Sent.Key)})
+	case !pend.Stored(listed.ObjectStamp):
+		return held(fmt.Sprintf("%s isn't built on: the object at s3://%s/%s (%d bytes, ETag %s) isn't the manifest "+
 			"that cycle sent (%d bytes, ETag %s), and this writer can't read it, %s", what, p.bucket, pend.Sent.Key,
 			listed.Size, listed.ETag, pend.Sent.Size, pend.Sent.ETag, second))
 	}
 	effective := m
+	opts := []manifestcache.SaveOption{manifestcache.WithStamp(listed.ObjectStamp), manifestcache.WithKMS(pend.KMS)}
 	if m.PreviousManifestID != "" {
-		base, _, err := p.manifestCache.LoadExpired(k)
-		if err != nil || base.UploadID != m.PreviousManifestID {
-			return drop("", fmt.Sprintf("%s is stored, but it doesn't build on the version this writer's manifest cache "+
+		baseM, _, err := p.manifestCache.LoadExpired(k)
+		if err != nil || baseM.UploadID != m.PreviousManifestID {
+			return held(fmt.Sprintf("%s is stored, but it doesn't build on the version this writer's manifest cache "+
 				"records, %s", what, second))
 		}
-		effective = manifest.MergeChain([]*manifest.Manifest{m, base})
+		effective = manifest.MergeChain([]*manifest.Manifest{m, baseM})
+		opts = append(opts, manifestcache.WithListed(listed.at)) // #1861, as cacheEffective records it
 	}
-	if err := p.manifestCache.Save(k, effective, versionpkg.Version, manifestcache.WithStamp(listed)); err != nil {
-		return prev, fmt.Sprintf("%s is stored, but this writer couldn't record it in its manifest cache (%v), %s", what,
-			err, second), nil
+	if prev.expired != nil {
+		opts = append(opts, manifestcache.KeepCachedAt())
 	}
-	note := fmt.Sprintf("%s is: S3 lists the manifest it sent at s3://%s/%s, so this cycle builds on it", what, p.bucket,
-		pend.Sent.Key)
+	if err := p.manifestCache.Save(k, effective, versionpkg.Version, opts...); err != nil {
+		return held(fmt.Sprintf("%s is stored, but this writer couldn't record it in its manifest cache (%v), %s", what,
+			err, second))
+	}
+	settled := pendingSettle{note: fmt.Sprintf("%s is: S3 lists the manifest it sent at s3://%s/%s, so this cycle builds "+
+		"on it", what, p.bucket, pend.Sent.Key)}
+	if m.PreviousManifestID == "" {
+		// #1952 review G6: a full version builds on no earlier one, as
+		// cacheEffective clears the record for one a cycle stores.
+		if err := p.manifestCache.SaveRewrites(k, nil); err != nil {
+			settled.warning = fmt.Sprintf("the record of the versions this writer found rewritten, %s, couldn't be "+
+				"cleared after %s a full version, was saved as the entry (%v). Remove it: while it is there and can't "+
+				"be read, each cycle uploads every file again as a full version", p.manifestCache.RewritesPath(k), what, err)
+		}
+	}
+	note := ""
 	if err := p.manifestCache.RemovePending(k); err != nil {
-		note = joinWarnings(note, err.Error())
+		note = err.Error()
 	}
 	if err := resume.DeleteState(m.UploadID); err != nil {
-		note = joinWarnings(note, fmt.Sprintf("its local resume state couldn't be removed (%v), but it is stored, so "+
-			"don't resume it", err))
+		note = joinWarnings(note, fmt.Sprintf("the local resume state of upload %s couldn't be removed (%v), but it is "+
+			"stored, so don't resume it", m.UploadID, err))
 	}
-	pm, err := p.manifestCache.Load(k, p.manifestCacheMaxAge)
+	if prev.expired != nil {
+		// #1952 review: as resolvePreviousManifest resolves an expired entry,
+		// for revalidateExpired to list what it names.
+		xm, rec, err := p.manifestCache.LoadExpired(k)
+		if err != nil {
+			return prev, pendingSettle{}, fmt.Errorf("read the manifest cache entry this cycle saved for %s: %w", what, err)
+		}
+		return previousManifestResolution{source: deltaSourceNone, note: joinWarnings(prev.note, note), unlisted: prev.unlisted, identity: xm,
+			own: true, expired: xm, expiredChain: rec.Chain, expiredStamps: rec.Stamps, recorded: rec}, settled, nil
+	}
+	pm, rec, err := p.manifestCache.LoadRecorded(k, p.manifestCacheMaxAge)
 	if err != nil {
-		return prev, "", fmt.Errorf("read the manifest cache entry this cycle saved for %s: %w", what, err)
+		return prev, pendingSettle{}, fmt.Errorf("read the manifest cache entry this cycle saved for %s: %w", what, err)
 	}
-	return previousManifestResolution{manifest: pm, source: deltaSourceCache, note: joinWarnings(prev.note, note)}, "", nil
+	return previousManifestResolution{manifest: pm, source: deltaSourceCache, note: joinWarnings(prev.note, note),
+		recorded: rec}, settled, nil
 }
 
-// listedStamp returns the object a listing finds at key, as an
-// ObjectStamp, with found false when none is there.
-func listedStamp(ctx context.Context, client s3ListObjectsAPI, bucket, key string) (manifest.ObjectStamp, bool, error) {
+// listedManifest is an object a listing found: its stamp, and when S3 stored
+// it.
+type listedManifest struct {
+	manifest.ObjectStamp
+	at time.Time
+}
+
+// listedStamp returns the object a listing finds at key, with found false
+// when none is there.
+func listedStamp(ctx context.Context, client s3ListObjectsAPI, bucket, key string) (listedManifest, bool, error) {
 	out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(key),
 		MaxKeys: aws.Int32(1)})
 	if err != nil {
-		return manifest.ObjectStamp{}, false, err
+		return listedManifest{}, false, err
 	}
 	if len(out.Contents) == 0 || aws.ToString(out.Contents[0].Key) != key {
-		return manifest.ObjectStamp{}, false, nil
+		return listedManifest{}, false, nil
 	}
 	o := out.Contents[0]
-	return manifest.ObjectStamp{Key: key, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}, true, nil
+	return listedManifest{ObjectStamp: manifest.ObjectStamp{Key: key, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)},
+		at: aws.ToTime(o.LastModified)}, true, nil
 }

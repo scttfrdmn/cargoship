@@ -305,7 +305,13 @@ or the write's own check found another upload's manifest at the key.
   cycle built on the version before, as its cache still named it, so when the
   manifest was stored, the dataset got a second version of the same change.
   That still happens when another object is at the key, or the listing is
-  denied, and the cycle's heartbeat warning says so.
+  denied. The heartbeat warning says so from the first cycle that finds it,
+  failed or not, until a cycle stores that second version. Under a KMS key
+  the manifest's ETag isn't the MD5 of its bytes, so its size alone is
+  matched when the config sets `s3_config.kms_key_id`, or S3 reported SSE-KMS
+  on the agent's writes, as for a bucket whose default encryption is SSE-KMS.
+  Without either, as on an S3-compatible store whose ETags aren't MD5s, the
+  cycle uploads the changes again, and warns.
 
 A `sync` or `ghostship` cycle whose only change is deletions writes its
 manifest itself: the version stores nothing else. Since v0.52.0 it settles a

@@ -81,19 +81,31 @@ func TestRunOneSync_AWriteOnlyWritersUnconfirmedVersionIsBuiltOn(t *testing.T) {
 
 			next, err := runOneSync(ctx, p)
 			require.NoError(t, err)
-			t.Logf("cache note: %s; parent warning: %s", next.CacheNote, next.ParentWarning)
+			t.Logf("pending note: %s; cache note: %s; parent warning: %s", next.PendingNote, next.CacheNote,
+				next.ParentWarning)
 			assert.True(t, next.NoChanges, "the next cycle builds on the version stored, which has the change")
 			assert.Equal(t, v2, next.PrevUploadID)
 			assert.Equal(t, deltaSourceCache, next.DeltaSource)
-			assert.Contains(t, next.CacheNote, "upload "+v2+", the version the last cycle couldn't confirm it stored, is")
+			assert.Contains(t, next.PendingNote, "upload "+v2+", the version the last cycle couldn't confirm it stored, is")
+			assert.Empty(t, next.CacheNote, "the agent logs that at INFO, not as a cache problem")
+			assert.Empty(t, heartbeatWarning(next))
 			assert.Len(t, deletionTestVersions(t, e, p.prefix), n, "no second version of the change")
 			assert.False(t, resumableState(v2), "the version is stored, so nothing resumes it")
 			assertDatasetRestores(t, e, p.prefix, want)
+			// #1952 review M10: the entry records the manifest as listed
+			// (#1830), so a manifest replaced since shows.
+			listed, ok, err := listedStamp(ctx, e.s3, e.bucket, key)
+			require.NoError(t, err)
+			require.True(t, ok)
+			_, rec, err := p.manifestCache.LoadExpired(cacheKeyFor(p))
+			require.NoError(t, err)
+			assert.Equal(t, listed.ObjectStamp, rec.Stamps[v2])
 
 			again, err := runOneSync(ctx, p)
 			require.NoError(t, err)
 			assert.True(t, again.NoChanges)
 			assert.Empty(t, again.CacheNote)
+			assert.Empty(t, again.PendingNote)
 		})
 	}
 }
@@ -126,10 +138,11 @@ func TestRunOneSync_AWriteOnlyWritersUnstoredVersionIsStoredAgain(t *testing.T) 
 
 	next, err := runOneSync(ctx, p)
 	require.NoError(t, err)
-	t.Logf("cache note: %s", next.CacheNote)
+	t.Logf("pending note: %s", next.PendingNote)
 	require.False(t, next.NoChanges, "the change isn't stored")
 	assert.Equal(t, v1, next.PrevUploadID)
-	assert.Contains(t, next.CacheNote, "upload "+v2+", the version the last cycle couldn't confirm it stored, isn't")
+	assert.Contains(t, next.PendingNote, "upload "+v2+", the version the last cycle couldn't confirm it stored, isn't")
+	assert.Empty(t, heartbeatWarning(next))
 	vs := deletionTestVersions(t, e, p.prefix)
 	require.Len(t, vs, 2, "the change is stored once")
 	assert.Equal(t, v1, vs[1].PreviousManifestID)
