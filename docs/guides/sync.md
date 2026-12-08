@@ -710,7 +710,11 @@ A `dataset prune` also removes such versions, along with the manifests of the
 versions before the one it compacts. That isn't a delete: the compacted version
 builds on nothing. The writer tells the two apart by the backup the prune keeps
 beside the manifest it rewrites, as it does when it re-validates an expired
-entry. When a version of the chain is gone, the cycle lists what each newer
+entry. When the compacted version is one a `cargoship balance --execute`
+rewrote, and this writer recorded the rewrite, the backup is the balance's
+manifest. The writer matches it against its record of that manifest, so it
+sees the compaction there too
+([#2051](https://github.com/scttfrdmn/cargoship/issues/2051)). When a version of the chain is gone, the cycle lists what each newer
 version holds directly, two requests each, from the gone version up to the
 first newer one that still has a manifest. A cycle whose chain is whole makes
 no extra requests. Once a cycle finds the compaction, it records the chain as

@@ -1179,7 +1179,7 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 		// is a version its chain runs through, which a restore reads the
 		// manifest of though the dataset reads no file from it.
 		var warning, chainNote string
-		gone, links, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec)
+		gone, links, err := goneUploads(ctx, p.s3Client, p.bucket, p.prefix, cached, rec, rewriteRecords(p))
 		// #1861: or emptied by a balance since the entry.
 		emptied, emptiedNote := rec.Emptied, ""
 		if err == nil {
@@ -1922,9 +1922,10 @@ func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key st
 //
 // err is the failure of the listing of the roots. One of the listings the
 // chain takes is links.err, so a denial of it leaves gone standing (#2016
-// review, item 5).
+// review, item 5). records are what the writer recorded of the versions it
+// found rewritten (rewriteRecords), for the chain's (#2051).
 func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
-	rec manifestcache.Recorded) (gone []string, links chainLinks, err error) {
+	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite) (gone []string, links chainLinks, err error) {
 	lps := manifest.UploadsPrefixes(prefix)
 	present := make(map[string]bool)
 	for _, lp := range lps {
@@ -1947,7 +1948,7 @@ func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		}
 	}
 	sort.Strings(gone)
-	return gone, unchainedVersions(ctx, client, bucket, prefix, cached, rec, present, reads), nil
+	return gone, unchainedVersions(ctx, client, bucket, prefix, cached, rec, records, present, reads), nil
 }
 
 // chainLinks is what unchainedVersions found of the chain a cache entry
@@ -1988,8 +1989,17 @@ type chainLinks struct {
 // returned as cut, for the entry to record, so the cycles after list nothing
 // more (#2016 review, item 1). An entry that records no chain, as one written
 // before v0.52.0 doesn't, is checkCachedParent's (readEntryChain).
+//
+// #2051: a compaction is judged by records too, what the writer recorded of
+// the versions it found rewritten, as the expiry check judges it (#2005
+// review F2). A `cargoship balance --execute` of a version, recorded by a
+// cycle within the entry's age, leaves the entry's stamp of its manifest
+// from before the balance. The backup a prune's compaction of it leaves is
+// then the balance's manifest, which only the record lists, so by the
+// stamps alone the chain check saw no compaction, took the versions the
+// prune removed for deleted, and uploaded a full version.
 func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
-	rec manifestcache.Recorded, present, reads map[string]bool) chainLinks {
+	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite, present, reads map[string]bool) chainLinks {
 	chain := rec.Chain
 	if len(chain) < 2 || chain[0] != cached.UploadID {
 		return chainLinks{}
@@ -2010,12 +2020,12 @@ func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 		}
 		unchained = append(unchained, chain[i])
 	}
-	// No rewrite records: the chain's compactions are judged by the entry's
-	// stamps alone, as the expiry check judged them before #2005, and judged
-	// is the expiry check's. #2051 passes the records here, so a version a
-	// balance rewrote, a cycle recorded, and a prune then compacted is seen
-	// as compacted on this path too (#2005 review F2).
-	if through, compacted, _ := l.throughCompaction(chain, rec.Stamps, nil); compacted != "" {
+	// judged, whether the compaction is of the manifest stamped or recorded
+	// rather than one a record marks compacted, is the expiry check's: it
+	// says which manifest the version's data is checked against there. Here
+	// a compaction of either kind explains the versions before it, which is
+	// all this asks.
+	if through, compacted, _ := l.throughCompaction(chain, rec.Stamps, records); compacted != "" {
 		return chainLinks{cut: through}
 	}
 	sort.Strings(unchained)

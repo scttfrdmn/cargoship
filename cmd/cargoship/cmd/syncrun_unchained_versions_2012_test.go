@@ -127,7 +127,7 @@ func TestGoneUploads_UnchainedVersions(t *testing.T) {
 			requests := 0
 			l := objectLister2012{objects: tt.objects(), requests: &requests}
 			gone, links, err := goneUploads(context.Background(), l, "b", prefix, cached,
-				manifestcache.Recorded{Chain: tt.chain, Stamps: stamps})
+				manifestcache.Recorded{Chain: tt.chain, Stamps: stamps}, nil)
 			require.NoError(t, err)
 			require.NoError(t, links.err)
 			assert.Empty(t, gone, "the dataset reads files from h and o, which are stored")
@@ -141,7 +141,7 @@ func TestGoneUploads_UnchainedVersions(t *testing.T) {
 	requests := 0
 	objects := stored("h", "m")
 	gone, links, err := goneUploads(context.Background(), denyRoots2012{objectLister2012{objects: objects,
-		requests: &requests}, up}, "b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps})
+		requests: &requests}, up}, "b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps}, nil)
 	require.NoError(t, err, "the listing of the roots isn't denied")
 	assert.Equal(t, []string{"o"}, gone, "the dataset reads b.txt from o, which is deleted")
 	assert.True(t, isAccessDenied(links.err), "links.err = %v, want the denial of the listing of h's root", links.err)
@@ -151,7 +151,7 @@ func TestGoneUploads_UnchainedVersions(t *testing.T) {
 	// object: the two listings of goneUploads' roots.
 	requests = 0
 	_, _, err = goneUploads(context.Background(), objectLister2012{objects: stored("h", "m", "g", "o"), requests: &requests},
-		"b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps})
+		"b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, requests)
 }
