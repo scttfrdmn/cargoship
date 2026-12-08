@@ -1158,24 +1158,21 @@ func DownloadPlaintextWithSource(ctx context.Context, s3Client *s3.Client, bucke
 
 // DownloadPlaintextWithOptions is DownloadPlaintextWithSource with opts, as
 // DownloadFromS3WithOptions takes them (#1796): opts.ETag sets
-// ManifestSource.ETag to the ETag of the object read, and opts.AllowRelocated
-// re-roots a manifest that records another upload ID at uploadID.
+// ManifestSource.ETag to the ETag of the object read. opts.AllowRelocated
+// isn't taken: a manifest that records another upload ID is refused, as
+// DownloadPlaintextWithSource refuses it.
 func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string,
 	opts DownloadOptions) (*Manifest, ManifestSource, error) {
 	m, key, etag, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
+	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
+		return nil, ManifestSource{}, err
+	}
 	src := ManifestSource{Bucket: bucket, Key: key}
 	if opts.ETag {
 		src.ETag = etag
-	}
-	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
-		if !opts.AllowRelocated {
-			return nil, ManifestSource{}, err
-		}
-		src.RelocatedFrom = m.UploadID
-		RelocateUploadID(m, uploadID)
 	}
 	return m, src, nil
 }

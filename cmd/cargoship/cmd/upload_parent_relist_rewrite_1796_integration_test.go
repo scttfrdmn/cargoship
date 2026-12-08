@@ -4,7 +4,14 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,6 +89,64 @@ func TestCheckIncrementalParentData_ARewriteAfterTheReadIsCaughtAtTheWrite(t *te
 		assert.Equal(t, after, listed.objects, "the second listing, as it is")
 		assert.NoError(t, listed.verify(ctx), "the check at the write passes")
 	})
+
+	// #1796 review: a read answered without an ETag, by a proxy or an
+	// S3-compatible store, left the second listing's ETag in place, so a
+	// rewrite between the read and that listing was adopted, as before #1796.
+	t.Run("a read that reports no ETag is refused", func(t *testing.T) {
+		e := newUploadEmulator(t)
+		const prefix = "incr-relist-no-etag-1796"
+		var before []types.Object
+		src, _, v1, prev := rebalancedVersionWith(t, e, prefix, func(id string) { before = listRoot(t, e, prefix, id) })
+		sl := newStaleRootList(t, e, prefix, v1, before, 0)
+		sl.readETag = func(string) string { return "" }
+		sl.afterRead = func() { rewriteManifest1796(t, e, prefix, v1) }
+		endpointFor1625(t, sl.url)
+
+		touchFile(t, src, "f000.dat", "cargoship-test 1796 f000, version two\n", time.Now().Add(-time.Hour))
+		out, err := e.upload(t, src, prefix, "--direct-upload=false", "--incremental", "--prev-manifest", prev)
+		require.Positive(t, sl.stale.Load(), "the version was never listed before its manifest was read:\n%s", out)
+		require.Positive(t, sl.passed.Load(), "the version was never listed again:\n%s", out)
+		require.Positive(t, sl.rewrites.Load(), "the manifest was never rewritten:\n%s", out)
+		require.Error(t, err, "a rewrite after the read can't be told without the read's ETag:\n%s", out)
+		t.Log(err)
+		assert.ErrorContains(t, err, "no ETag was reported for s3://"+e.bucket+"/"+manifest.UploadsPrefix(prefix)+v1+"/"+
+			manifest.ManifestFileNameGZ+", the manifest of the version this upload builds on (upload "+v1)
+	})
+
+	// #1796 review: an ETag the read reports without the quotes the listing
+	// gives it is the same object, as manifest.ObjectStamp.SameObject
+	// compares them. The snapshot held the read's, so the check at the
+	// write refused every adopted second listing as a rewrite.
+	t.Run("a read that reports the ETag without its quotes keeps the second listing", func(t *testing.T) {
+		ctx := context.Background()
+		e := newUploadEmulator(t)
+		const prefix = "incr-relist-quotes-1796"
+		var before []types.Object
+		_, _, v1, prev := rebalancedVersionWith(t, e, prefix, func(id string) { before = listRoot(t, e, prefix, id) })
+		local, err := manifest.LoadManifestFromFile(prev)
+		require.NoError(t, err)
+		after := rootKeys(listRoot(t, e, prefix, v1))
+		sl := newStaleRootList(t, e, prefix, v1, before, 0)
+		var stored atomic.Value
+		sl.readETag = func(etag string) string {
+			stored.Store(etag)
+			return strings.Trim(etag, `"`)
+		}
+		client := s3.NewFromConfig(aws.Config{Region: testRegion, BaseEndpoint: aws.String(sl.url),
+			Credentials: e.s3.Options().Credentials}, func(o *s3.Options) { o.UsePathStyle = true })
+		listed, err := incrementalParent(ctx, io.Discard, client, e.bucket, prefix, v1, parentRole{})
+		require.NoError(t, err)
+
+		store := syncManifestStore{s3: client, bucket: e.bucket, prefix: prefix}
+		require.NoError(t, checkIncrementalParentData(ctx, io.Discard, listed, parentRole{}, local,
+			storedVersion(store, v1, false)))
+		etag, _ := stored.Load().(string)
+		require.True(t, strings.HasPrefix(etag, `"`), "the manifest was never read, or its ETag wasn't quoted: %q", etag)
+		require.Positive(t, sl.passed.Load(), "the version was never listed again")
+		assert.Equal(t, after, listed.objects, "the second listing, as it is")
+		assert.NoError(t, listed.verify(ctx), "the check at the write passes")
+	})
 }
 
 // TestStoredVersion_ReportsTheETagOfTheObjectItParsed pins the read #1796's
@@ -131,4 +196,50 @@ func TestStoredVersion_ReportsTheETagOfTheObjectItParsed(t *testing.T) {
 			assert.Empty(t, plain.ETag, "readVersion's callers see no change")
 		})
 	}
+
+	// #1796 review: read encrypted first, a plaintext manifest is read in
+	// readVersionWith's own fallback when S3 refuses the encrypted form, as
+	// it refuses a GET of a key that isn't there to a role without
+	// s3:ListBucket. No case above reaches it: the emulator answers 404, and
+	// the restore's read gives way to the plaintext form itself.
+	t.Run("a plaintext manifest, read encrypted first, the encrypted form refused", func(t *testing.T) {
+		const plain = prefix + "/plain"
+		id := uploadIDFromKeys(t, plain, e.keys(t, plain))
+		want := manifest.UploadsPrefix(plain) + id + "/" + manifest.ManifestFileNameGZ
+		refused := atomic.Int32{}
+		client := refusingEncryptedReads1796(t, e, &refused)
+		_, src, err := storedVersion(syncManifestStore{s3: client, kms: e.kms, bucket: e.bucket, prefix: plain}, id, true)(ctx)
+		require.NoError(t, err)
+		require.Positive(t, refused.Load(), "S3 never refused the encrypted form")
+		assert.False(t, src.Encrypted)
+		assert.Equal(t, want, src.Key)
+		assert.Equal(t, etagOf(want), src.ETag)
+	})
+}
+
+// refusingEncryptedReads1796 is an S3 client of the emulator through a proxy
+// that answers each read of an encrypted manifest with 403 AccessDenied, as
+// S3 answers a GET of a key that isn't there to a role without
+// s3:ListBucket, and counts each in refused.
+func refusingEncryptedReads1796(t *testing.T, e *uploadEmulator, refused *atomic.Int32) *s3.Client {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(name == manifest.EncryptedManifestFileNameGZ || name == manifest.EncryptedManifestFileName) {
+			refused.Add(1)
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code>`+
+				`<Message>cargoship-test 1796 review</Message></Error>`)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return s3.NewFromConfig(aws.Config{Region: testRegion, BaseEndpoint: aws.String(srv.URL),
+		Credentials: e.s3.Options().Credentials}, func(o *s3.Options) { o.UsePathStyle = true })
 }
