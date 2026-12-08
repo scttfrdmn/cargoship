@@ -449,9 +449,36 @@ func (s *Store) LoadExpired(k Key) (*manifest.Manifest, Recorded, error) {
 // version now, as one a second cycle saved since does, isn't refreshed, nor is one
 // Load would refuse for anything but its age. Refresh holds k's entry lock, as Save
 // does, so a Save by another agent sharing the cache directory isn't written over.
-func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) (err error) {
+func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) error {
+	return s.setChain("refresh", k, uploadID, chain, stamps, true)
+}
+
+// RecordChain records chain and stamps as the entry for k's Chain and Stamps, as
+// Refresh does, but keeps the time it was cached, so it expires when it would have
+// (#2012 review). Its caller found the chain without listing the data objects the
+// entry names: the versions a `dataset prune` cut from the chain the entry recorded,
+// once it compacted one, or the chain of an entry that recorded none, as one written
+// before v0.52.0 doesn't, read from S3. An entry that describes another version
+// than uploadID now isn't changed, as Refresh changes none.
+func (s *Store) RecordChain(k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp) error {
+	return s.setChain("record chain", k, uploadID, chain, stamps, false)
+}
+
+// CachedAt returns when the entry for k was cached, with every check Load makes but
+// its age, so the caller can say when it expires (#2016 review).
+func (s *Store) CachedAt(k Key) (time.Time, error) {
+	e, err := s.entry(k)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return e.CachedAt, nil
+}
+
+// setChain is Refresh, as op, and with recache unset RecordChain.
+func (s *Store) setChain(op string, k Key, uploadID string, chain []string, stamps map[string]manifest.ObjectStamp,
+	recache bool) (err error) {
 	if len(chain) == 0 || chain[0] != uploadID {
-		return fmt.Errorf("manifestcache: refresh: the chain %v doesn't start at upload %s", chain, uploadID)
+		return fmt.Errorf("manifestcache: %s: the chain %v doesn't start at upload %s", op, chain, uploadID)
 	}
 	unlock, err := s.lockEntry(k)
 	if err != nil {
@@ -463,9 +490,11 @@ func (s *Store) Refresh(k Key, uploadID string, chain []string, stamps map[strin
 		return err
 	}
 	if e.UploadID != uploadID {
-		return fmt.Errorf("manifestcache: refresh: the entry now describes upload %s, not %s", e.UploadID, uploadID)
+		return fmt.Errorf("manifestcache: %s: the entry now describes upload %s, not %s", op, e.UploadID, uploadID)
 	}
-	e.CachedAt = time.Now().UTC()
+	if recache {
+		e.CachedAt = time.Now().UTC()
+	}
 	e.Chain = slices.Clone(chain)
 	e.Stamps = stampsFor(stamps, chain)
 	return s.write(k, e)

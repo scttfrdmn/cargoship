@@ -1157,6 +1157,13 @@ func (g *deleteGuard) report(uploadID string, o guardOverrides) {
 		fmt.Println("   Deleting it would make those uploads unrestorable.")
 		if o.dependents {
 			fmt.Println("   --allow-dependents set: proceeding anyway — the dependent uploads above WILL be corrupted.")
+			// #2016 review (#2012): such a writer checks the chain its
+			// entry records, and one written before v0.52.0 records none.
+			fmt.Println("   A ghostship writer that can't read its manifests, and builds on a manifest cache entry written " +
+				"before v0.52.0, which records no chain, doesn't see this delete until that entry expires, 30 days " +
+				"after it was cached, unless its dataset reads files from this upload: until then its versions chain " +
+				"through it and don't restore. For a full version now, run `cargoship sync --force` for that watch " +
+				"path on that writer, with the watch path's excludes and encryption (its heartbeat note names the command).")
 		}
 	}
 }

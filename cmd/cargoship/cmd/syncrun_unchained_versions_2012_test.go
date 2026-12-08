@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -90,52 +91,81 @@ func TestGoneUploads_UnchainedVersions(t *testing.T) {
 		objects func() map[string]manifest.ObjectStamp
 		chain   []string
 		want    []string
+		// cut is the chain for the entry to record (#2016 review, item 1).
+		cut []string
 	}{
-		{"every version is stored", func() map[string]manifest.ObjectStamp { return stored("h", "m", "g", "o") }, chain, nil},
-		{"a version is deleted", func() map[string]manifest.ObjectStamp { return stored("h", "m", "o") }, chain, []string{"g"}},
+		{"every version is stored", func() map[string]manifest.ObjectStamp { return stored("h", "m", "g", "o") }, chain, nil, nil},
+		{"a version is deleted", func() map[string]manifest.ObjectStamp { return stored("h", "m", "o") }, chain, []string{"g"}, nil},
 		{"and one between has no manifest", func() map[string]manifest.ObjectStamp {
 			objects := stored("h", "m", "o")
 			delete(objects, mkey("m"))
 			return objects
-		}, chain, []string{"g", "m"}},
+		}, chain, []string{"g", "m"}, nil},
 		{"a prune compacted a newer version", func() map[string]manifest.ObjectStamp {
 			objects := stored("h", "m", "o")
 			delete(objects, mkey("m"))
 			delete(objects, mkey("o"))
 			compacted(objects, "h")
 			return objects
-		}, chain, nil},
+		}, chain, nil, []string{"h"}},
 		{"a prune interrupted before the rewrite", func() map[string]manifest.ObjectStamp {
 			objects := stored("h", "m", "o")
 			objects[mkey("h")+preCompactBackupSuffix] = stamp("h")
 			return objects
-		}, chain, []string{"g"}},
+		}, chain, []string{"g"}, nil},
 		{"a version older than the one compacted", func() map[string]manifest.ObjectStamp {
 			objects := stored("h", "g", "o")
 			compacted(objects, "g")
 			return objects
-		}, chain, []string{"m"}},
-		{"the entry records no chain", func() map[string]manifest.ObjectStamp { return stored("h", "o") }, nil, nil},
+		}, chain, []string{"m"}, nil},
+		{"the entry records no chain", func() map[string]manifest.ObjectStamp { return stored("h", "o") }, nil, nil, nil},
 		{"the chain doesn't start at the version", func() map[string]manifest.ObjectStamp { return stored("h", "o") },
-			[]string{"x", "m"}, nil},
+			[]string{"x", "m"}, nil, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			requests := 0
 			l := objectLister2012{objects: tt.objects(), requests: &requests}
-			gone, unchained, err := goneUploads(context.Background(), l, "b", prefix, cached,
+			gone, links, err := goneUploads(context.Background(), l, "b", prefix, cached,
 				manifestcache.Recorded{Chain: tt.chain, Stamps: stamps})
 			require.NoError(t, err)
+			require.NoError(t, links.err)
 			assert.Empty(t, gone, "the dataset reads files from h and o, which are stored")
-			assert.Equal(t, tt.want, unchained)
+			assert.Equal(t, tt.want, links.unchained)
+			assert.Equal(t, tt.cut, links.cut)
 		})
 	}
 
+	// #2016 review, item 5: a listing of the chain S3 denies is its own
+	// error, and the versions #1643 found deleted stand beside it.
+	requests := 0
+	objects := stored("h", "m")
+	gone, links, err := goneUploads(context.Background(), denyRoots2012{objectLister2012{objects: objects,
+		requests: &requests}, up}, "b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps})
+	require.NoError(t, err, "the listing of the roots isn't denied")
+	assert.Equal(t, []string{"o"}, gone, "the dataset reads b.txt from o, which is deleted")
+	assert.True(t, isAccessDenied(links.err), "links.err = %v, want the denial of the listing of h's root", links.err)
+	assert.Empty(t, links.unchained)
+
 	// Nothing more is listed while every version of the chain holds an
 	// object: the two listings of goneUploads' roots.
-	requests := 0
-	_, _, err := goneUploads(context.Background(), objectLister2012{objects: stored("h", "m", "g", "o"), requests: &requests},
+	requests = 0
+	_, _, err = goneUploads(context.Background(), objectLister2012{objects: stored("h", "m", "g", "o"), requests: &requests},
 		"b", prefix, cached, manifestcache.Recorded{Chain: chain, Stamps: stamps})
 	require.NoError(t, err)
 	assert.Equal(t, 2, requests)
+}
+
+// denyRoots2012 is objectLister2012 with each listing of a version's root
+// under up, uploads/<id>/, denied.
+type denyRoots2012 struct {
+	objectLister2012
+	up string
+}
+
+func (l denyRoots2012) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if id, ok := strings.CutPrefix(aws.ToString(in.Prefix), l.up); ok && id != "" {
+		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	}
+	return l.objectLister2012.ListObjectsV2(ctx, in, opts...)
 }
