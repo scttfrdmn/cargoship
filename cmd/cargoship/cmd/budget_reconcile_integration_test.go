@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,7 +121,7 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 	assert.Empty(t, std(old).Location, "a dry run writes nothing")
 	out, err = reconcileCLI(t, "p", "--location", loc, "--apply")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "corrections 1, entries opened 0, locations given 1.", "only the unlocated entry changes")
+	assert.Contains(t, out, "corrections 1, entries opened 0, locations given 1, re-pricings 0.", "only the unlocated entry changes")
 	measured, recorded := std(old), std(kept)
 	assert.Equal(t, loc, measured.Location)
 	require.NotEmpty(t, measured.Closes)
@@ -195,4 +197,49 @@ func TestBudgetReconcile_Emulator(t *testing.T) {
 		require.NoError(t, err, out)
 		assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
 	})
+}
+
+// TestBudgetReconcile_EmulatorReprices (#1883): an upload's entry, priced
+// from the fallback table, isn't re-priced while the Price List doesn't
+// answer, and the output says why. Once a price override applies,
+// reconcile re-prices it from its snapshot, keeping its start and its rate
+// before, and the next run changes nothing.
+func TestBudgetReconcile_EmulatorReprices(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the table's prices
+	id := e.uploadedID(t, writeSourceTree(t, map[string]string{"a.txt": strings.Repeat("a", 64<<10)}), "rep")
+	before := openEntriesOf(t, id)[cargoconfig.StorageClassStandard]
+	require.Equal(t, cost.RateTable, before.Rate.Source)
+
+	out, err := reconcileCLI(t, "p", "--apply")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "fallback_price")
+	assert.Contains(t, out, "the AWS Price List didn't answer for STANDARD in "+testRegion)
+	assert.Contains(t, out, "Nothing to change, so nothing was written.")
+	assert.Empty(t, openEntriesOf(t, id)[cargoconfig.StorageClassStandard].Repricings)
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	require.NoError(t, os.WriteFile(filepath.Join(home, ".cargoship.yaml"),
+		[]byte("cost_control:\n  pricing:\n    price_overrides:\n      STANDARD:\n        storage_per_gb_month: 0.02\n"), 0o600))
+	out, err = reconcileCLI(t, "p", "--apply")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "repriced")
+	assert.Contains(t, out, "re-pricings 1.")
+	after := openEntriesOf(t, id)[cargoconfig.StorageClassStandard]
+	require.Len(t, after.Repricings, 1)
+	r := after.Repricings[0]
+	assert.Equal(t, cost.RateCustom, r.Rate.Source)
+	assert.InDelta(t, 0.02, r.Rate.Net, 1e-12)
+	assert.Equal(t, before.Rate.List, r.Rate.List, "the list price in force, beside the override")
+	assert.True(t, r.At.After(after.Start), "from the snapshot")
+	assert.Equal(t, before.Start, after.Start)
+	assert.Equal(t, before.Rate, after.Rate, "what it accrued before keeps its rate")
+
+	out, err = reconcileCLI(t, "p", "--apply")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Nothing to change, so nothing was written.", "idempotent")
+	assert.Len(t, openEntriesOf(t, id)[cargoconfig.StorageClassStandard].Repricings, 1)
 }

@@ -77,7 +77,11 @@ resumes one without retyping the source and destination. See
 - **`create upload --resume` keeps the upload's storage class and shard count**
   (since v0.52.0), from its local resume state. Another `--storage-class`, or a
   `--shards` that disagrees, exits `2`: resume without the flag, or run it without
-  `--resume` to start a new upload.
+  `--resume` to start a new upload. Without the local state, it keeps the class
+  the upload's stored objects are listed in.
+- **The resume keeps the upload's project** (since v0.52.0). Every resume records
+  the cost under the project the upload's local state records, and a `--project`
+  that names another exits `2`.
 - **A resume refuses another source's upload** (since v0.51.0): `refusing to
   resume: upload … is an upload of source … (this run: …)`, or of another bucket
   or prefix. Resuming it would add this run's files to that upload. Resume it with
@@ -315,8 +319,9 @@ cycle that builds on the version. It records it as it records an upload of its
 own, with the budget rules that apply to any upload: it records when it has a
 project or a budget store exists, and a ghostship cycle only into a budget store
 that exists. The project is the one the upload's resume state records, the one
-it was started under, as every resume takes it; the run's own `--project` only
-when the state records none. A dry run records nothing. It records only what
+it was started under, as every resume takes it, with the `--tag` values the
+state records; the run's own `--project` and `--tag` only when the state
+records no project. A dry run records nothing. It records only what
 this machine's resume state names, and only while the budget has no entry of the
 upload, so a second run records nothing. A ghostship agent reads the budget
 store again before it checks, so it doesn't record a version that a resume or a

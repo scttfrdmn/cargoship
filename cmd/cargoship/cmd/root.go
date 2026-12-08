@@ -135,8 +135,23 @@ func NewRootCmdWithVersion(lo io.Writer, versionInfo string) *cobra.Command {
 	attachUsageClassifier(cmd)
 	rejectUnknownSubcommands(cmd) // #1461
 
+	// #1651: the logger every command installs in its pre-run, installed
+	// now too. An error raised before the pre-run, as a flag cobra can't
+	// parse, an Args validator's, or an unknown --context, was logged by
+	// slog's default handler, in the stdlib log format, and every other
+	// error by this one.
+	setupLogging(errWriter{cmd})
+
 	return cmd
 }
+
+// errWriter writes to cmd's err writer as it is when written to, so the
+// logger installed as the root is built writes where a SetErr after that
+// points it (#1651).
+type errWriter struct{ cmd *cobra.Command }
+
+// Write writes p to the command's err writer (cobra's ErrOrStderr).
+func (w errWriter) Write(p []byte) (int, error) { return w.cmd.ErrOrStderr().Write(p) }
 
 func init() {
 	cobra.OnInitialize(initConfig)

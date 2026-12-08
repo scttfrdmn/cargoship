@@ -610,7 +610,12 @@ it does. Nothing reserves that version, and before v0.51.0 the sync then recorde
 a version chained to a manifest that was gone, which didn't restore. Sync lists
 the previous version's objects when it reads it, and again just before it writes
 its own manifest. If one of them is gone or was rewritten, the sync records
-nothing, deletes the objects it stored, and fails, naming that version. The next
+nothing, deletes the objects it stored, and fails, naming that version. Since
+v0.52.0 a manifest of that version stored since at a key a read tries first
+counts as a rewrite too, as one at the current location beside the legacy one
+read, or under an encrypted name beside the plaintext one read: readers now
+resolve the version by it
+([#1967](https://github.com/scttfrdmn/cargoship/issues/1967)). The next
 run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
@@ -715,7 +720,7 @@ in the record lists, and that S3 lists as written since the version was
 recorded. A chunk the record lists for any version, this one or another, was
 stored when that version was recorded, so it doesn't count: a balance of another
 version before the prune stores one after this version's time
-([#1847](https://github.com/scttfrdmn/cargoship/pull/1847)). The record keeps
+([#1801](https://github.com/scttfrdmn/cargoship/issues/1801)). The record keeps
 the newest time S3 listed under the version's `uploads/<id>/` then, so the time
 is S3's, not the fleet box's clock. S3 lists times to the second, so a chunk
 written in that same second counts as written since.
@@ -729,8 +734,12 @@ written in that same second counts as written since.
   changes, with no warning, on a dataset that didn't restore.
 
 A record written before it kept that time counts every such chunk. Either way,
-once a balance has run since the record, a later loss of the version's objects
-isn't seen. A cycle that runs while a balance is underway, after it stored its
+a balance since the record hides a later loss of the version's objects only
+while no record lists that balance's new chunks: when no cycle since recorded
+the balanced version again, or when no cycle ran between the balance and the
+loss. Once a cycle has recorded them, they no longer count, and a later loss is
+seen ([#1901](https://github.com/scttfrdmn/cargoship/issues/1901)). A cycle that
+runs while a balance is underway, after it stored its
 new chunks and before it deleted the ones it vacated, records the new ones, so
 when the balance then deletes one of the version's objects, the next cycle takes
 it for a loss and uploads a full version. That costs a full upload, but loses

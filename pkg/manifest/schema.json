@@ -41,6 +41,7 @@
     "deleted_paths": { "type": "array", "items": { "type": "string" } },
     "track_deletes": { "type": "boolean", "description": "Whether the sync that wrote this version records deletions (#1757); dataset prune reads it. Omitted on uploads that are not syncs and before v0.52.0." },
     "replaces_manifest_id": { "type": "string", "description": "The version a full version written in place of an incremental one continues (#1890): for a sync, the HEAD it replaced, only when that is the dataset's only head; for a fleet cycle, the writer's own last version, as its manifest cache names it, or, when the cycle read its versions from S3, the version it replaced, only when that is the dataset's only head. dataset prune reads it. Omitted on any other version, when the version isn't known, and before v0.52.0." },
+    "rebalance_check": { "$ref": "#/definitions/rebalanceCheck" },
     "bucket": { "type": "string" },
     "prefix": { "type": "string" },
     "region": { "type": "string" },
@@ -90,7 +91,18 @@
         "original_chunk_id": { "type": "integer" },
         "original_shard_id": { "type": "integer" },
         "original_s3_key": { "type": "string" },
-        "deduplication_refs": { "type": "integer" }
+        "deduplication_refs": { "type": "integer" },
+        "rebalanced_from": { "type": "string", "description": "The key, as manifests record keys, of the chunk this file was in before balance --execute moved it into a chunk-rebalance-* chunk (#1940); kept through later balances. Omitted on a file no balance moved, on one a balance before v0.52.0 moved, and on one a balance moved out of such a chunk." }
+      }
+    },
+    "rebalanceCheck": {
+      "type": "object",
+      "description": "The mark a check of a manifest's balanced files leaves on it (#1940): each entry that names a chunk-rebalance-* chunk and records no rebalanced_from was checked against its original chunk. It vouches only for the manifest it is in. Omitted on a manifest no check marked, and before v0.52.0.",
+      "required": ["checked_at", "cargoship_version"],
+      "properties": {
+        "checked_at": { "type": "string", "format": "date-time" },
+        "cargoship_version": { "type": "string" },
+        "unresolved": { "type": "array", "items": { "type": "string" }, "description": "Paths of the moved files the check could neither vouch for nor repair, which the operator accepted as they are." }
       }
     },
     "chunkEntry": {
