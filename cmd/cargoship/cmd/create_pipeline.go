@@ -651,6 +651,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) error
 			if kept.shardCount > 0 {
 				pipelineConfig.ShardCount = kept.shardCount
 			}
+			// #1968: and the chunk size, which ApplyUploadSettings doesn't
+			// apply: it is outside the state's settings.
+			pipelineConfig.ForceChunkSizeMB = kept.chunkSizeMB
+			found.warnChunkSizeUnrecorded(cmd.ErrOrStderr(), cmd.Flags().Changed("chunk-size-mb"))
 		} else if err := requireEncryption(settings, kmsKeyID, "create upload"); err != nil {
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -1471,7 +1475,7 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 		// into the others, as GLACIER_IR and ONEZONE_IA aren't.
 		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s or a warmer class, "+
 			"the class it was started in: a lifecycle rule moves objects from %s into each of them, and from none of "+
-			"them into %s", from, from, plural(len(classes)-1, "the other", "another"))
+			"them into %s", from, from, plural(len(classes)-1, "the other", "all the others"))
 	case from != "":
 		// Round 4 (Low 4): the class named is a lower bound.
 		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s, or the class the "+
@@ -1560,6 +1564,23 @@ func joinAnd(items []string) string {
 	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }
 
+// warnChunkSizeUnrecorded warns on w, for a resume of an upload found by its
+// partial manifest alone, that nothing here records the chunk size it was
+// started with (#1975 review): its local resume state does, and the partial
+// manifest doesn't. Without --chunk-size-mb, flagSet false, the rest is
+// packed in adaptive sizes, so the chunks it stored are found only if it was
+// packed so too.
+func (f *createResumeFound) warnChunkSizeUnrecorded(w io.Writer, flagSet bool) {
+	if f.local != nil || flagSet || f.partial == nil || len(f.partial.Chunks) == 0 {
+		return
+	}
+	n := len(f.partial.Chunks)
+	_, _ = fmt.Fprintf(w, "⚠️  Upload %s has no local resume state here, and its partial manifest doesn't record the chunk "+
+		"size it was started with, so the rest is packed in adaptive sizes. If it was started with --chunk-size-mb, "+
+		"the %d %s it stored %s none of this run's, and their files are stored again: pass the same --chunk-size-mb "+
+		"to resume it\n", f.id, n, plural(n, "chunk", "chunks"), plural(n, "matches", "match"))
+}
+
 // createResumeAsked is what the flags of a `create upload --resume` ask of
 // the upload it resumes, local being its local resume state, nil when none is
 // saved (#1887). create upload takes no --auto-tier and no --tier-* flag, and
@@ -1575,9 +1596,11 @@ func createResumeAsked(cmd *cobra.Command, local *resume.UploadState, enc encryp
 		shards, _ = cmd.Flags().GetInt("shards")
 	}
 	project, _ := cmd.Flags().GetString("project")
+	chunkSizeMB, _ := cmd.Flags().GetInt64("chunk-size-mb")
 	return resumeAsked{by: resumeByCreate, encryption: enc, storageClass: storageClass,
 		autoTier: local != nil && local.Settings != nil && local.Settings.Tier != nil,
-		changed:  cmd.Flags().Changed, shardCount: shards, project: project}
+		changed:  cmd.Flags().Changed, shardCount: shards, project: project,
+		chunkSizeMB: int(chunkSizeMB), noLocalState: local == nil}
 }
 
 // localResumeState returns upload id's local resume state, nil when none is

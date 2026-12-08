@@ -130,6 +130,7 @@ blocks are:
 - `previous_manifest_id`, `sync_type`, `deleted_paths` — incremental sync chaining
 - `track_deletes` — whether the sync records deletions (since v0.52.0; `dataset prune` reads it)
 - `replaces_manifest_id` — the version a full version continues, when it is known (since v0.52.0; `dataset prune` reads it)
+- `rebalance_check`, and per file `rebalanced_from` — the chunk a balance moved a file out of, and the mark of a check of a balance's moves (since v0.52.0; see [`rebalanced_from` and `rebalance_check`](/reference/format/manifest#rebalanced-from-and-rebalance-check-since-v0-52-0))
 - `dataset_id`, `version_ordinal` — dataset versioning (2.2; see [dataset versioning](/guides/inspecting))
 - `writer_id` — writer isolation (the `writers` feature; see [Writer segment](/reference/format/archive-layout#writer-segment))
 - `checksum_algorithm` — the hash used for chunk and per-file checksums (`sha256`)

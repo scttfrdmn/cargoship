@@ -465,6 +465,7 @@ Examples:
 			var resumeMode string           // #1282: the interrupted upload's transfer mode
 			var parentMode string           // #1798 review round 2: --incremental's dataset's transfer mode
 			var resumed *resume.UploadState // #1625: the state of the upload this run resumes
+			var resumeChunkSizeMB int       // #1968: the fixed chunk size it was started with, 0 for adaptive
 			// #1623 review: --prev-manifest is read once, for the resume's check
 			// and the plan, so both see the same manifest.
 			var prevLoaded *manifest.Manifest
@@ -602,6 +603,7 @@ Examples:
 						tierMax, tierStrategy = kept.tiers.max, kept.tiers.strategy
 						resumeMode, shardCount, dvcProject = kept.mode, kept.shardCount, kept.project
 						uploadTagMap = kept.tags // #1957 review round 3
+						resumeChunkSizeMB = kept.chunkSizeMB
 						if !autoTier {
 							jsonRes.StorageClass = storageClass
 						}
@@ -1132,6 +1134,9 @@ Examples:
 
 			// Sharding configuration (Issue #95)
 			pipelineConfig.ShardCount = shardCount
+			// #1968: a resume packs the files as the upload did; upload takes
+			// no --chunk-size-mb, so a new upload's are adaptive (0).
+			pipelineConfig.ForceChunkSizeMB = resumeChunkSizeMB
 
 			// #316: shard strategy and compression level now reach the
 			// archiver. Both flags were accepted and discarded before this.
@@ -1887,6 +1892,12 @@ type resumeAsked struct {
 	prev                                            *manifest.Manifest // --prev-manifest, read; nil without --incremental
 	project                                         string             // --project
 	tags                                            map[string]string  // --tag, parsed
+
+	// chunkSizeMB is create upload's --chunk-size-mb, 0 for adaptive; upload
+	// has none. noLocalState is create upload's resume of an upload it found
+	// by its partial manifest alone, whose state records no chunk size (#1968).
+	chunkSizeMB  int
+	noLocalState bool
 }
 
 // resumeKept is what a resume keeps from the upload it continues.
@@ -1899,6 +1910,7 @@ type resumeKept struct {
 	shardCount      int
 	project         string            // the project its cost is recorded under
 	tags            map[string]string // the --tag values recorded with it
+	chunkSizeMB     int               // the fixed chunk size, 0 for adaptive (#1968)
 }
 
 // restart is how the command of a resume asked of starts a new upload instead,
@@ -1950,6 +1962,12 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags), restart)
 	}
 	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
+		return resumeKept{}, err
+	}
+	// #1968: and packs the files it hasn't stored as it did, so the chunks it
+	// stored are found.
+	if k.chunkSizeMB, err = resumeChunkSize(state, asked.chunkSizeMB, asked.changed("chunk-size-mb"), !asked.noLocalState,
+		restart); err != nil {
 		return resumeKept{}, err
 	}
 	// #1896: and under the project it started under. #1957 review round 3:

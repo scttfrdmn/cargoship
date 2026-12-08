@@ -62,6 +62,7 @@ func TestSchemaMatchesStructs(t *testing.T) {
 		{"ChunkEntry", reflect.TypeOf(ChunkEntry{}), doc.Definitions["chunkEntry"].Properties},
 		{"FrameEntry", reflect.TypeOf(FrameEntry{}), doc.Definitions["frameEntry"].Properties},
 		{"ShardEntry", reflect.TypeOf(ShardEntry{}), doc.Definitions["shardEntry"].Properties},
+		{"RebalanceCheck", reflect.TypeOf(RebalanceCheck{}), doc.Definitions["rebalanceCheck"].Properties},
 	}
 
 	for _, tc := range cases {
