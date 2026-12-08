@@ -1358,7 +1358,7 @@ func partialOnlyClass(started *resume.UploadState, classes []string, listErr err
 		// into the others, as GLACIER_IR and ONEZONE_IA aren't.
 		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s or a warmer class, "+
 			"the class it was started in: a lifecycle rule moves objects from %s into each of them, and from none of "+
-			"them into %s", from, from, plural(len(classes)-1, "the other", "another"))
+			"them into %s", from, from, plural(len(classes)-1, "the other", "all the others"))
 	case from != "":
 		// Round 4 (Low 4): the class named is a lower bound.
 		resumeIt = fmt.Sprintf("If a lifecycle rule moved them, resume it with --storage-class %s, or the class the "+
