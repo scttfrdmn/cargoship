@@ -248,8 +248,8 @@ func (s *budgetStore) snapshot(t *testing.T) map[string][]byte {
 }
 
 // seed writes s with this build: a project budget and a global one, an
-// upload recorded by the CLI, and an upload recorded with the stored size the
-// upload stream's pipeline half measures (#1702, #1444 PR 4), in two classes.
+// upload recorded by the CLI, with the stored size it measures (#1702), and
+// an upload recorded with a stored size in two classes (#1444 PR 4).
 func (s *budgetStore) seed(t *testing.T) {
 	t.Helper()
 	s.run(t, currentBin, "budget", "set", "p", "--cost", "1000", "--volume", "1000")
@@ -271,7 +271,8 @@ func (s *budgetStore) seed(t *testing.T) {
 			byOperation[r.OperationID]++
 		}
 	}
-	require.Equal(t, 2, stored, "the store holds the records with a stored size, or the lane tests nothing")
+	require.Equal(t, 3, stored,
+		"the store holds the records with a stored size: the CLI's upload's (#1702) and the two-class upload's, or the lane tests nothing")
 	require.Len(t, byOperation, 1, "one operation")
 	for id, n := range byOperation {
 		require.NotEmpty(t, id, "the multi-class upload's records share an operation id, or the lane tests nothing")

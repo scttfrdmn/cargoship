@@ -759,7 +759,7 @@ version instead.
 			// global ceiling fill. Best-effort: the bytes are already in S3.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-				uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				location: cost.UploadLocation(bucket, prefix),
 			})
 
@@ -1120,7 +1120,12 @@ type completedCost struct {
 	region       string
 	uploadID     string
 	bytes        int64
-	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
+	// stored is what S3 stores of it, which its storage is priced on
+	// (#1702): pipeline.Result.StoredBytes, or, for an upload recorded from
+	// its manifest, manifest.UploadStoredBytes. 0 is not known, priced on
+	// bytes.
+	stored  int64
+	objects int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
 	// usage is what it stored in each storage class (uploadClassUsage), for
 	// one whose objects can be in several (--auto-tier, #1497, #1607); nil
 	// records bytes and objects in storageClass.
@@ -1153,7 +1158,8 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	}
 	usage := c.usage
 	if len(usage) == 0 {
-		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
+		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, StoredBytes: c.stored,
+			Objects: c.objects}}
 	}
 	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
@@ -1409,6 +1415,66 @@ func (p *syncParent) sizeHeadless(now map[string]string, sizes map[string]int64)
 	}
 }
 
+// untimedListing reports whether at, the time a listing gives an object as
+// last modified, tells nothing of it: none, the zero time, or one at or
+// before the Unix epoch, which a store or a gateway that doesn't know the
+// time lists for every object (#2101 re-review). Such a store lists a
+// manifest written over another at the same time, so the two can't be told
+// by it, and a snapshot that holds it records no time.
+func untimedListing(at time.Time) bool {
+	return !at.After(time.Unix(0, 0))
+}
+
+// modifiedHeadless notes in now, a listing at the resume or the write, a
+// change to each final manifest of headless that modified, the times that
+// listing gave, show (#2101 review): one listed with "" as last modified at
+// another time than the snapshot's listing gave is held in now as that time,
+// which no listing gives as an ETag, so compare sees a rewrite, of its size
+// too. A later time is a manifest written over it. So is an earlier one
+// (re-review): in a versioned bucket, deleting the current version makes the
+// one before it current again, listed at its own time, so the manifest the
+// upload judged is gone and an older one, which can be of its size, is back.
+// Both times are a listing's, of one precision, and two listings of an
+// unchanged object give the same one, so none is allowed for, as
+// rewrittenSinceListing allows for a HEAD's. One a listing or the snapshot
+// gives no time of (untimedListing) is left (untoldUnlisted), and so, on a
+// store that lists times to the second, is a rewrite in the second the
+// manifest listed was written in.
+func (p *syncParent) modifiedHeadless(now map[string]string, modified map[string]time.Time) {
+	for k := range p.headless {
+		was, at := p.modified[k], modified[k]
+		if cur, ok := now[k]; !ok || cur != "" || untimedListing(was) || untimedListing(at) || at.Equal(was) {
+			continue
+		}
+		now[k] = fmt.Sprintf("(no ETag; listed as last modified at %s, not at the %s the snapshot holds)",
+			at.UTC().Format(time.RFC3339Nano), was.UTC().Format(time.RFC3339Nano))
+	}
+}
+
+// etagsListedSince leaves "" in now, a listing at the resume or the write,
+// for each object the snapshot holds with the "" of a listing that gave no
+// ETag and that now lists with one, as a store does once the proxy in front
+// of it passes them on (#2101 review): the "" held can't be compared with
+// it, and was taken for a rewrite. Each is judged as before: a final
+// manifest the snapshot holds the ETag a read or a HEAD gave of
+// (heldUnlisted) by that ETag, so another one, quotes aside, is left for
+// compare to see as a rewrite; one it holds none of by its size and the
+// time it is listed as last modified (sizeHeadless, modifiedHeadless); and
+// any other object as a listing that gives no ETag lists it. Call it after
+// headUnlisted, which HEADs a manifest held only when it is listed with "".
+func (p *syncParent) etagsListedSince(now map[string]string) {
+	held := p.heldUnlisted()
+	for k, cur := range now {
+		if was, ok := p.objects[k]; !ok || was != "" || cur == "" {
+			continue
+		}
+		if etag, ok := held[k]; ok && strings.Trim(cur, `"`) != strings.Trim(etag, `"`) {
+			continue
+		}
+		now[k] = ""
+	}
+}
+
 // unshownUnchangedError is headUnlisted's failure, as verify returns it: the
 // manifest was listed at the write, but a HEAD couldn't show it unchanged
 // since it was read (#2026 review nit). A refusal says that, not that it
@@ -1657,27 +1723,26 @@ func (p *syncParent) headManifests(ctx context.Context) error {
 // long after the manifest the listing found. A HEAD that gives neither shows
 // nothing.
 func (p *syncParent) rewrittenSinceListing(k string, head *s3.HeadObjectOutput) string {
-	if size, sized := p.sizes[k]; sized && head.ContentLength != nil && *head.ContentLength != size {
+	size, sized := p.sizes[k]
+	return rewrittenSince(p.bucket, k, size, sized, p.modified[k], head)
+}
+
+// rewrittenSince is rewrittenSinceListing's rule for head, a HEAD of k, a
+// final manifest in bucket a listing gave no ETag for, which listed it of
+// size, when sized, and last modified at listed, when that isn't zero. The
+// chain check's listing and an expiry's hold their HEADs to the same rule
+// (expiredListing.headSinceListing, #2083 review L1).
+func rewrittenSince(bucket, k string, size int64, sized bool, listed time.Time, head *s3.HeadObjectOutput) string {
+	if sized && head.ContentLength != nil && *head.ContentLength != size {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found %d bytes, "+
-			"not the %d listed", p.bucket, k, *head.ContentLength, size)
+			"not the %d listed", bucket, k, *head.ContentLength, size)
 	}
-	if listed, ok := p.modified[k]; ok && !listed.IsZero() && head.LastModified != nil &&
-		head.LastModified.Sub(listed) > time.Second {
+	if !listed.IsZero() && head.LastModified != nil && head.LastModified.Sub(listed) > time.Second {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found it last "+
-			"modified at %s, after the %s listed", p.bucket, k, head.LastModified.UTC().Format(time.RFC3339),
+			"modified at %s, after the %s listed", bucket, k, head.LastModified.UTC().Format(time.RFC3339),
 			listed.UTC().Format(time.RFC3339))
 	}
 	return ""
-}
-
-// headETag reads, with a HEAD, the ETag of key, a final manifest of upload
-// id a listing gave none for (#2070), as headManifest does.
-func headETag(ctx context.Context, client objectHeader, bucket, key, id string) (etag, why string, err error) {
-	head, why, err := headManifest(ctx, client, bucket, key, id)
-	if err != nil || why != "" {
-		return "", why, err
-	}
-	return aws.ToString(head.ETag), "", nil
 }
 
 // headManifest reads, with a HEAD, key, a final manifest of upload id a
@@ -2210,11 +2275,6 @@ func (e *parentDataLostError) url() string {
 	return "s3://" + e.bucket + "/" + manifest.UploadsPrefix(e.prefix) + e.uploadID
 }
 
-// list returns every object under the parent's uploads/<id>/ with its ETag.
-func (p *syncParent) list(ctx context.Context) (map[string]string, error) {
-	return uploadRootObjects(ctx, p.client, p.bucket, p.prefix, p.uploadID)
-}
-
 // uploadRootObjects returns every object under upload uploadID's own
 // uploads/<id>/, current and pre-#1012 forms (uploadRoots), with its ETag.
 func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (map[string]string, error) {
@@ -2270,16 +2330,21 @@ func hasFinalManifest(objects map[string]string) bool {
 // listing gives no ETag for a manifest read, a HEAD reads it again
 // (headUnlisted, #2026), and one that fails can't show it unchanged either.
 // #2075: so does one a HEAD after the snapshot's listing read, and one with
-// no ETag at all is compared by size (sizeHeadless).
+// no ETag at all is compared by size (sizeHeadless). #2101 review: and by
+// the time it is listed as last modified (modifiedHeadless), and a store that
+// lists ETags since the snapshot's listing gave none isn't taken for a
+// rewrite (etagsListedSince).
 func (p *syncParent) verify(ctx context.Context) error {
-	now, _, sizes, err := uploadRootListingSized(ctx, p.client, p.bucket, p.prefix, p.uploadID)
+	now, modified, sizes, err := uploadRootListingSized(ctx, p.client, p.bucket, p.prefix, p.uploadID)
 	if err != nil {
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
 	}
 	if err := p.headUnlisted(ctx, now); err != nil { // #2026
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: &unshownUnchangedError{err}}
 	}
+	p.etagsListedSince(now)
 	p.sizeHeadless(now, sizes)
+	p.modifiedHeadless(now, modified)
 	if changed := p.compare(now); changed != nil {
 		return changed
 	}

@@ -66,7 +66,10 @@ func TestGuardsWriteOf(t *testing.T) {
 		{"read at the key, with its ETag", ManifestSource{Bucket: bucket, Key: current, ETag: `"e"`}, false, true},
 		{"read at the key, with no ETag", ManifestSource{Bucket: bucket, Key: current}, false, false},
 		{"read at a legacy key, with no ETag", ManifestSource{Bucket: bucket, Key: "p//uploads/u-guard/" + ManifestFileNameGZ}, false, true},
-		{"read in another bucket", ManifestSource{Bucket: "other", Key: current, ETag: `"e"`}, false, false},
+		// #2090: the write isn't sent (ErrConditionNotApplicable), so it
+		// isn't a plain one.
+		{"read in another bucket", ManifestSource{Bucket: "other", Key: current, ETag: `"e"`}, false, true},
+		{"read at another upload's key", ManifestSource{Bucket: bucket, Key: UploadKey("p", "u-other", ManifestFileNameGZ)}, false, true},
 		// The read tried the encrypted key first and found nothing there.
 		{"an encrypted write where the read found a plaintext manifest", ManifestSource{Bucket: bucket, Key: current}, true, true},
 		{"an encrypted read and write, with its ETag",

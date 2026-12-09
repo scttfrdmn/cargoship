@@ -357,8 +357,9 @@ func TestResume_TheSweepBooksTheEarlyDeletionOfWhatItRemoves(t *testing.T) {
 	assert.Equal(t, cost.CloseDelete, c.Reason)
 	assert.Equal(t, int64(3000+2000), c.StoredBytes, "the bytes the sweep deleted")
 	assert.Equal(t, int64(2), c.Objects, "the objects it deleted")
-	objects, held := e.heldUnder(t, prefix, id)
-	assert.Equal(t, held, c.RemainingBytes, "what is left open is what S3 holds")
+	// #1702: in the bytes S3 stores of it, which the entry accrues on.
+	objects, stored := e.storedChunks(t, prefix, id)
+	assert.Equal(t, stored, c.RemainingBytes, "what is left open is what S3 stores")
 	assert.Equal(t, objects, c.RemainingObjects)
 	booked := en.Cost(en.Start, en.Start.AddDate(1, 0, 0))
 	assert.Positive(t, booked.EarlyDeletion.ListCost, "GLACIER_IR deleted at once books the rest of its 90 days")

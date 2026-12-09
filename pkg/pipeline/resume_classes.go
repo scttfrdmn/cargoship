@@ -15,15 +15,23 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // resumedClasses is the storage class of each object stored under the upload
 // a run resumes, by full key, listed once when the first stored object is
-// skipped (#1497).
+// skipped (#1497), and the size it is listed at (#2094 review).
 type resumedClasses struct {
 	once  sync.Once
-	byKey map[string]types.StorageClass
+	byKey map[string]listedObject
+}
+
+// listedObject is an object as listStoredClasses lists it: its class, and its
+// size, 0 where the listing gives none.
+type listedObject struct {
+	class types.StorageClass
+	size  int64
 }
 
 // resumedClass returns the storage class of the object at key, which the
@@ -43,22 +51,54 @@ type resumedClasses struct {
 // each stored chunk it skipped, the tier its scan gave a stored file, and
 // each chunk it couldn't delete took the class this run picks, not the one S3
 // holds it in. Its direct files are under the first root, as buildS3Key keys
-// them as the manifests are keyed (#2052). A file a run before #2052 stored
-// under a prefix with an interior "//", or a "." or ".." segment, is under
-// the prefix cleaned (x/y/uploads/<id>/files/… under x//y), which neither
-// root is, and takes rule. A root whose listing fails is warned of, and the
-// pages it read and the other roots' listings still count.
+// them as the manifests are keyed (#2052). A root whose listing fails is
+// warned of, and the pages it read and the other roots' listings still count.
+//
+// #2095 item 2: a run before #2052 stored a direct file under a prefix with
+// an interior "//", or a "." or ".." segment, under the prefix cleaned
+// (x/y/uploads/<id>/files/… under x//y), which neither root is, and a resume
+// skips it there (storedAtKey). It took rule, and so did such a file the
+// resume couldn't delete. The upload's own files/ root under the prefix
+// cleaned (manifest.CleanedFilesRoot) is listed too. Each key is looked up
+// exactly: the one the file's entry records (storedFileClass, noteUndeleted).
+// The listing is read only, for the class, and only of the upload's files:
+// the cleaned prefix's other uploads, and their chunks, aren't listed (#2088
+// review H1).
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
+	if o, ok := p.resumedObject(ctx, key); ok {
+		return o.class
+	}
+	return rule
+}
+
+// resumedSize returns the size S3 lists the object at key at, in the listing
+// resumedClass makes under --auto-tier, and whether it lists one (#2094
+// review): what S3 stores of an object the interrupted run stored, which the
+// budget prices it on.
+func (p *Pipeline) resumedSize(ctx context.Context, key string) (int64, bool) {
+	o, ok := p.resumedObject(ctx, key)
+	return o.size, ok && o.size > 0
+}
+
+// resumedObject returns the object at key as resumedClass's listing lists it,
+// listing the upload's roots on the first call. Without --auto-tier, or an S3
+// client that lists, there is no listing.
+func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject, bool) {
 	if p == nil || p.config == nil || p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
-		return rule
+		return listedObject{}, false
 	}
 	client, ok := p.config.S3Client.(listObjectsAPI)
 	if !ok {
-		return rule
+		return listedObject{}, false
 	}
+	cleaned := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
 	p.resumed.once.Do(func() {
-		p.resumed.byKey = map[string]types.StorageClass{}
-		for _, root := range p.sweepRoots() {
+		p.resumed.byKey = map[string]listedObject{}
+		roots := p.sweepRoots()
+		if cleaned != "" {
+			roots = append(roots, cleaned)
+		}
+		for _, root := range roots {
 			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
 			if err != nil {
 				fmt.Printf("Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
@@ -67,10 +107,30 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 			maps.Copy(p.resumed.byKey, byKey)
 		}
 	})
-	if class, ok := p.resumed.byKey[key]; ok {
-		return class
+	o, ok := p.resumed.byKey[key]
+	return o, ok
+}
+
+// storedFileClass is resumedClass for the direct file f a resume skips,
+// which this run keys at key (DirectUploaderConfig.StoredClass): the class of
+// the object at the key f's entry records, the object the skip keeps the
+// entry naming (storedDirectFile), as noteUndeleted looks up a replaced
+// one's.
+//
+// #2103 review, Lows 1 and 2: it looked up this run's key, then its form
+// cleaned, whichever the entry records. So the file took the class of an
+// object the entry doesn't name, one an upload at the cleaned prefix under
+// the same ID stored there, or one at this run's key beside the one the
+// entry records under the prefix cleaned. A prefix with a leading slash, as
+// a state before #1012 carries, has no cleaned root, so its file, stored
+// at /x/uploads/<id>/files/…, took rule.
+func (p *Pipeline) storedFileClass(ctx context.Context, f chunking.File, key string, rule types.StorageClass) types.StorageClass {
+	if p != nil {
+		if e, ok := p.resumeIdx.storedDirectFile(f, key); ok {
+			key = e.S3Key
+		}
 	}
-	return rule
+	return p.resumedClass(ctx, key, rule)
 }
 
 // replacedClassTimeout bounds replacedClasses' reads, which get at most half
@@ -222,11 +282,11 @@ func (p *Pipeline) resumedChunkClass(ctx context.Context, job *Job, cfg *S3Uploa
 	return p.resumedClass(ctx, objectKeyFor(cfg.Prefix, chunk.S3Key), rule)
 }
 
-// listStoredClasses lists the storage class of every object under prefix.
-// S3 lists a STANDARD object's class as STANDARD; an empty one is read as
-// STANDARD too.
-func listStoredClasses(ctx context.Context, client listObjectsAPI, bucket, prefix string) (map[string]types.StorageClass, error) {
-	out := map[string]types.StorageClass{}
+// listStoredClasses lists the storage class of every object under prefix,
+// and its size. S3 lists a STANDARD object's class as STANDARD; an empty one
+// is read as STANDARD too.
+func listStoredClasses(ctx context.Context, client listObjectsAPI, bucket, prefix string) (map[string]listedObject, error) {
+	out := map[string]listedObject{}
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
@@ -238,7 +298,7 @@ func listStoredClasses(ctx context.Context, client listObjectsAPI, bucket, prefi
 			if class == "" {
 				class = types.StorageClassStandard
 			}
-			out[aws.ToString(o.Key)] = class
+			out[aws.ToString(o.Key)] = listedObject{class: class, size: aws.ToInt64(o.Size)}
 		}
 	}
 	return out, nil

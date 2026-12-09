@@ -204,7 +204,7 @@ Examples:
 			if result.UploadID != "" {
 				recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 					projectID: projectID, storageClass: storageClass, region: cfg.Region,
-					uploadID: result.UploadID, bytes: result.BytesUploaded, objects: result.ObjectsStored,
+					uploadID: result.UploadID, bytes: result.BytesUploaded, stored: result.StoredBytes, objects: result.ObjectsStored,
 					location: cost.UploadLocation(destBucket, destPrefix),
 				})
 			}

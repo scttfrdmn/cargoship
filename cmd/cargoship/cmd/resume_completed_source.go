@@ -242,7 +242,7 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 	if state.StorageClass != "" {
 		c.storageClass = state.StorageClass
 	}
-	c.bytes, c.objects = resumedUploadBytes(m, state.TotalBytes), manifestObjects(m)
+	c.bytes, c.stored, c.objects = resumedUploadBytes(m, state.TotalBytes), manifest.UploadStoredBytes(m), manifestObjects(m) // #1702
 	recordCompletedCost(ctx, warn, mgr, c)
 }
 

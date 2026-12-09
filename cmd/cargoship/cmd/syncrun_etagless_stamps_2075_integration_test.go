@@ -205,16 +205,22 @@ func regzipped2075(t *testing.T, gz []byte, n int) []byte {
 // warning, and the dataset didn't restore ("fetch ancestor … NoSuchKey").
 // The refresh records the ETag a HEAD gives, where the role may make one,
 // and the expiry compares a HEAD with it; where it may not, a stamp with no
-// ETag can't be told from a manifest of its size.
+// ETag can't be told from a manifest of its size. #2078: there, the cycle
+// within the entry's age cuts the chain with a stamp of the compaction that
+// holds no ETag, so the first expiry is already that full version. With no
+// cycle within the entry's age, the first expiry judges the compaction and
+// refreshes, and the next one is that full version (#2083 merge review).
 func TestRunOneSync_AManifestOfItsSizeOverACompactionOnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		head    bool
 		putBack bool // the backup, of the compaction's size, is written over the compaction
+		within  bool // a cycle within the entry's age runs between the prune and the expiry
 	}{
-		{"HEAD allowed", true, true},
-		{"HEAD allowed, nothing written over it", true, false},
-		{"HEAD denied", false, true},
+		{"HEAD allowed", true, true, true},
+		{"HEAD allowed, nothing written over it", true, false, true},
+		{"HEAD denied", false, true, true},
+		{"HEAD denied, the expiry first", false, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
@@ -242,10 +248,23 @@ func TestRunOneSync_AManifestOfItsSizeOverACompactionOnAStoreWhoseListingsGiveNo
 
 			// A cycle within the entry's age cuts the chain at the compaction
 			// before the expiry, as the first cycle after a prune does (#2074).
-			res = requireCacheCycle(t, p)
-			require.True(t, res.NoChanges)
-			require.Equal(t, []string{v3}, entryChain(t, p))
+			if c.within {
+				res = requireCacheCycle(t, p)
+				require.True(t, res.NoChanges)
+				require.Equal(t, []string{v3}, entryChain(t, p))
+			}
 			expireEntry(t, p)
+			if c.within && !c.head {
+				// #2078: the cut records the compaction's stamp as listed,
+				// and the role can't HEAD it, so the stamp holds no ETag: the
+				// first expiry after the cut can't tell the compaction from a
+				// manifest of its size either, and uploads the full version
+				// the second one did.
+				res, err = runOneSync(ctx, p)
+				require.NoError(t, err)
+				requireUntoldExpiry(t, e, p, res, v3, want)
+				return
+			}
 			res = requireCacheCycle(t, p)
 			t.Logf("expiry 1: warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
 			require.True(t, res.NoChanges, "the compaction is judged: the entry is refreshed")

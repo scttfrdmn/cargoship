@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -690,6 +691,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// change set. The checks run again just before the manifest is written.
 	var resumed *resume.UploadState
 	role := parentRole{}
+	// #2100 review: the resume's warning that its state's frame size is below
+	// the minimum, said once its pipeline is set up, so a resume refused
+	// before then (replanResume, the budget gate) doesn't say how it frames.
+	var frameWarn bytes.Buffer
 	if resumeMode {
 		id := pipelineConfig.ResumeUploadID
 		if resumed, err = found.state(); err != nil {
@@ -716,7 +721,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			case err != nil:
 				return err
 			default:
-				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings, &frameWarn)
 				// #1957 review round 3: the project the resume kept, the state's
 				// or, for a state that records none, --project's. It gates and
 				// records the upload, and ApplyUploadSettings put the state's,
@@ -833,6 +838,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
+		_, _ = frameWarn.WriteTo(cmd.ErrOrStderr()) // --resume takes one directory
 		if progressCallback != nil {
 			pipe.SetProgressCallback(progressCallback)
 		}
@@ -963,16 +969,17 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		// only what it sent. #1887: per class, as upload records it (#1497):
 		// a resume of an --auto-tier upload is tiered. It recorded the whole
 		// upload in --storage-class's class.
-		uploadedBytes := result.TotalBytes
+		uploadedBytes, uploadedStored := result.TotalBytes, result.StoredBytes() // #1702
 		if resumeMode {
 			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
+			uploadedStored = resumeRecordedStored(pipe.GetManifest(), result, uploadedStored)
 		}
 		// #2043 review M1: with the early deletion of what a resume's sweep
 		// deleted (recordResumeCost).
 		recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
-			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
-			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
+			uploadID: result.UploadID, bytes: uploadedBytes, stored: uploadedStored, objects: result.StoredObjects(),
+			usage:    uploadClassUsage(storageClass, result, uploadedBytes, uploadedStored),
 			location: cost.UploadLocation(bucket, prefix),
 			// #1896: with the upload's --tag values, as `cargoship resume`
 			// records them: the state's, which a resume applies; none for a new

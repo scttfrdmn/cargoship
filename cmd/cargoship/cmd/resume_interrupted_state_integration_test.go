@@ -184,7 +184,8 @@ func TestResume_InterruptedUploadGatesAndRecordsWhole(t *testing.T) {
 // TestResumes_RecordTheWholeUpload pins #1438's cost: `cargoship resume`,
 // `upload --resume` and `create upload --resume` each recorded the bytes its
 // resumed run sent, without the bytes of the chunk the interrupted run had
-// stored, which the resumed run skips.
+// stored, which the resumed run skips. And each records what S3 stores of
+// it, that chunk's object too, which its storage is priced on (#1702).
 func TestResumes_RecordTheWholeUpload(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -213,6 +214,7 @@ func TestResumes_RecordTheWholeUpload(t *testing.T) {
 			require.NoError(t, err, out)
 			e.assertRecordedWhole(t, prefix, id, "resproj")
 			e.assertRecordedWhereStored(t, prefix)
+			e.assertPricedOnWhatS3Stores(t, prefix)
 		})
 	}
 }
