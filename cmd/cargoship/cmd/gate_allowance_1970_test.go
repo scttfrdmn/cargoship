@@ -97,12 +97,19 @@ func TestResumeGateLoad(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		settings *resume.UploadSettings
+		// files and bytes are what the state counts: the scan is priced
+		// where it finds more.
+		files, bytes int64
 	}{
-		{"an include list", &resume.UploadSettings{IncludeOnlyFiles: []string{"f000.bin"}}},
-		{"an exclusion", &resume.UploadSettings{ExcludePatterns: []string{"big"}}},
+		{"an include list", &resume.UploadSettings{IncludeOnlyFiles: []string{"f000.bin"}}, 1, 1 << 20},
+		{"an exclusion", &resume.UploadSettings{ExcludePatterns: []string{"big"}}, 1, 1 << 20},
+		// The list names a file by its path relative to the source, as the
+		// scanner matches it, not by its base name (#2097 re-review, nit).
+		// The state counts none, so only the scan's count is priced.
+		{"an include list naming a nested file", &resume.UploadSettings{IncludeOnlyFiles: []string{filepath.Join("big", "f001.bin")}}, 0, 0},
 	} {
 		for _, encrypt := range []bool{false, true} {
-			s := &resume.UploadState{SourceDir: tree, TotalFiles: 1, TotalBytes: 1 << 20, EncryptManifest: encrypt, Settings: tc.settings}
+			s := &resume.UploadState{SourceDir: tree, TotalFiles: tc.files, TotalBytes: tc.bytes, EncryptManifest: encrypt, Settings: tc.settings}
 			load := resumeGateLoad(ctx, s)
 			assert.InDelta(t, 1.0/1024, load.sizeGB, 1e-15, "%s: the 1 MiB the run uploads, not the 100 MiB source", tc.name)
 			files := load.objects
