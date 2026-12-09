@@ -932,25 +932,50 @@ type RefusedTarget struct {
 }
 
 // UnwritableTargets returns each of targets, resolved as BatchRestore resolves
-// them, whose path under destDir the destination can't create, with the
-// refusal BatchRestore fails it with before it fetches anything for it
-// (#2072). Only Windows refuses such names. A restore asks it before it
-// requests a Glacier retrieval, which is paid, so that it requests none of a
-// chunk that only such files need (#2104). A target that names no file is
-// BatchRestore's to report.
+// them, that BatchRestore fails before it fetches anything for it, with the
+// refusal it fails it with: one whose path under destDir the destination
+// can't create (#2072), and one written through a name of the 8.3 alias form
+// that opens another file or directory already there (#2071 step 3,
+// aliasedTargets; #2112). Only Windows refuses either. A restore asks it
+// before it requests a Glacier retrieval, which is paid, so that it requests
+// none of a chunk that only such files need (#2104). The second is asked of
+// the destination as it is then (aliasedThere). A target that names no file
+// is BatchRestore's to report.
 func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
+	entries := make([]*FileEntry, len(targets))
+	for i, target := range targets {
+		entries[i] = se.resolveEntry(target)
+	}
+	aliased := se.aliasedThere(destDir, entries)
 	var refused []RefusedTarget
-	for _, target := range targets {
-		e := se.resolveEntry(target)
+	for i, target := range targets {
+		e := entries[i]
 		if e == nil {
 			continue
 		}
 		var unwritable *unwritableError
 		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
+		} else if err := aliased[i]; err != nil {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
 		}
 	}
 	return refused
+}
+
+// aliasedThere is aliasedTargets of entries under destDir, by index, for a
+// restore's pre-flight (UnwritableTargets, #2112), with the restore's probe
+// of its volume. It is of the destination as it is when asked. A destDir
+// that isn't there holds nothing to alias, and the pre-flight, a dry run's
+// too, doesn't make it, so it is opened, not made (destRoot). One that
+// can't be opened is BatchRestore's to refuse.
+func (se *SelectiveExtractor) aliasedThere(destDir string, entries []*FileEntry) map[int]error {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return se.aliasedTargets(root, destDir, entries, nil, shortNamesProbe(root, destDir))
 }
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.

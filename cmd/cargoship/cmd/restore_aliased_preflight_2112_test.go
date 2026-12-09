@@ -40,7 +40,7 @@ func TestGlacierPreflight_AShortNameOfAFileThere(t *testing.T) {
 	assert.Equal(t, []string{"c1.tar.zst"}, requested, "%s", out)
 	require.Len(t, plan.refused, 1)
 	assert.Equal(t, "/src/LONGFI~1.TXT", plan.refused[0].Path)
-	assert.Contains(t, out, "1 file(s) will fail")
+	assert.Contains(t, out, "1 file(s) will fail, so nothing is requested or fetched for them:\n")
 	assert.Contains(t, out, `refusing to restore LONGFI~1.TXT: Windows opens that name as the 8.3 short name of `+
 		`"LongFileName.txt" in its directory, which the restore would replace`)
 	kept, err := os.ReadFile(filepath.Join(dest, "LongFileName.txt"))

@@ -183,6 +183,12 @@ restore that refuses more of them than the five reasons its error lists.
 chunks out. With `--json` it gives each one's `path` and `reason` under
 `would_fail`.
 
+The same goes for a stored 8.3 name that Windows would open as a file or
+directory already at the destination, as described under Windows 8.3 short
+names below ([#2112](https://github.com/scttfrdmn/cargoship/issues/2112)).
+That check looks at the destination as it is when the retrieval is
+requested.
+
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
 chain whose root changed case
