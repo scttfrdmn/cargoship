@@ -278,6 +278,12 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if err := refuseRelocatedRebalance(m, bucket, prefix, balanceRepair); err != nil {
 			return err
 		}
+		// #2090: a manifest that records no bucket is this bucket's
+		// (refuseRelocatedRebalance), so it records this one before it is
+		// stored: the write goes to the bucket the manifest records.
+		if m.Bucket == "" {
+			m.Bucket = bucket
+		}
 	}
 
 	if balanceRepair {

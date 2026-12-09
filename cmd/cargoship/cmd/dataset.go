@@ -238,6 +238,15 @@ records neither, so it only warns.`,
 					return fmt.Errorf("prune does not yet support a copied or moved dataset: version %s records prefix %q but was read from %q "+
 						"(restore and verify read it from here; delete --allow-relocated removes it one upload at a time)", m.UploadID, m.Prefix, prefix)
 				}
+				// #2090: and for a dataset copied or replicated here from
+				// another bucket, the manifests record that bucket, where a
+				// manifest's undo, stored as read, would go: over the
+				// original's manifest. A manifest that records no bucket is
+				// taken as this one's, as balance takes it (#1209).
+				if m.Bucket != "" && m.Bucket != bucket {
+					return fmt.Errorf("prune does not yet support a copied or moved dataset: version %s records bucket %q but was read from %q "+
+						"(restore and verify read it from here; delete --allow-relocated removes it one upload at a time)", m.UploadID, m.Bucket, bucket)
+				}
 				members = append(members, m)
 			}
 			if len(encrypted) > 0 {
@@ -1256,6 +1265,12 @@ func undoIfAncestorChanged(ctx context.Context, warn io.Writer, s3Client *s3.Cli
 		m, err := manifest.FromJSON(original)
 		if err != nil {
 			return err
+		}
+		// #2090: the write goes to the bucket the manifest records, which
+		// prune refused unless it is this one. One that records none is
+		// stored here, as it was read.
+		if m.Bucket == "" {
+			m.Bucket = bucket
 		}
 		err = m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours), manifest.RecordSent(&undo))
 		other = errors.Is(err, manifest.ErrManifestChanged) && !manifest.IsNotFound(err)
