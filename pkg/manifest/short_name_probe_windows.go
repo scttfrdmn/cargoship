@@ -23,7 +23,10 @@ import (
 // a name by its long and its short names alike (FindFirstFile), and says
 // which one it found. It is asked just before the rename, so another process
 // can still make such a file in between; a name that opens nothing, or
-// itself, is written. A name it can't look up is refused.
+// itself, is written. A name it can't look up is refused. The existing-file
+// policy asks it too, of a path that opens something, for a volume that
+// stopped making short names but keeps old ones, which aliasedTargets
+// doesn't ask (checkExisting, #2105 review, L2).
 func aliasedAtWrite(root *os.Root, rel string) error {
 	if !hasAliasForm(rel) {
 		return nil

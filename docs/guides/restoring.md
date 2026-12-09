@@ -275,14 +275,24 @@ policy too, with the same error
 ([#2105](https://github.com/scttfrdmn/cargoship/issues/2105)). Before, the
 alias was taken for a file of that name: `--skip-existing` counted the stored
 file as kept, and the default policy refused the whole restore, saying
-`LONGFI~1.TXT` already exists. The other files restore.
+`LONGFI~1.TXT` already exists. The other files restore. A volume where 8.3
+names have been turned off keeps the ones it made before, and the probe finds
+that it makes none. So under those two policies, a stored name in 8.3 form
+that opens something at the destination is also asked which name it opens, on
+any Windows volume.
 
 Each file whose path has a name in 8.3 form is checked once more just before
 it is written, on any Windows volume. So a file that another process creates
 during the restore, such as `LongFileName.txt`, isn't replaced through the alias
 the volume gives it: the stored `LONGFI~1.TXT` fails with the same error, and
-the rest of its chunk restores. Another process can still create such a file
-between that check and the write.
+the rest of its chunk restores. That includes an `--enable-dedup` duplicate
+written from it, and the other files of a direct upload's object. Under
+`--overwrite` this is also what catches an alias on a volume where 8.3 names
+have been turned off. Another process can still create such a file between
+that check and the write. When the name is a directory's and is caught only
+here, the directories the restore made under it for that file are left in
+the other directory, empty: a stored `LONGDI~1/sub/a.txt` leaves an empty
+`LongDirName\sub`.
 
 A volume mounted in a directory under the destination is a reparse point
 there, as a junction is. The restore writes nothing through one: the files

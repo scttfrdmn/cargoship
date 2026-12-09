@@ -2,6 +2,8 @@ package manifest
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -104,33 +106,49 @@ func (w *writerS3) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ..
 // LONGFI~1.TXT. The stored LONGFI~1.TXT then replaced it, through that
 // alias. Each name of that form is checked again as its file is written: the
 // file fails now with the name of the one it opens, which is kept, and the
-// rest of its chunk restores.
+// rest of its chunk restores. That holds too for files with no checksum of
+// their own, which wait for their chunk's proof and are published after it
+// (#978; #2105 review, nit).
 func TestBatchRestore_AShortNameOfAFileMadeDuringTheRestore(t *testing.T) {
-	m, client := shortNameChunk(t)
-	dest := t.TempDir()
-	there := filepath.Join(dest, "LongFileName.txt")
-	var aliased bool
-	writer := &writerS3{mockS3Client: client, during: func() { // on a restore goroutine: no FailNow
-		assert.NoError(t, os.WriteFile(there, []byte("another process's file"), 0o600))
-		long, lerr := os.Stat(there)
-		short, serr := os.Stat(filepath.Join(dest, "LONGFI~1.TXT"))
-		aliased = lerr == nil && serr == nil && os.SameFile(long, short)
-	}}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	stats, err := NewSelectiveExtractor(m, writer, 0).BatchRestore(ctx, []string{"/src/other.txt", "/src/LONGFI~1.TXT"}, dest)
-	require.NoError(t, err)
-	got, rerr := os.ReadFile(there)
-	require.NoError(t, rerr)
-	assert.Equal(t, "another process's file", string(got), "the other process's file is kept")
-	if !aliased {
-		assert.Equal(t, int64(2), stats.Restored, "the name opens no other file: %v", stats.Errors)
-		return
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%v", held), func(t *testing.T) {
+			m, client := shortNameChunk(t)
+			if held {
+				m.ChecksumAlgorithm = ChecksumAlgorithmSHA256
+				sum := sha256.Sum256(client.chunks[m.Chunks[0].S3Key])
+				m.Chunks[0].Checksum = hex.EncodeToString(sum[:])
+			}
+			dest := t.TempDir()
+			there := filepath.Join(dest, "LongFileName.txt")
+			var aliased bool
+			writer := &writerS3{mockS3Client: client, during: func() { // on a restore goroutine: no FailNow
+				assert.NoError(t, os.WriteFile(there, []byte("another process's file"), 0o600))
+				long, lerr := os.Stat(there)
+				short, serr := os.Stat(filepath.Join(dest, "LONGFI~1.TXT"))
+				aliased = lerr == nil && serr == nil && os.SameFile(long, short)
+			}}
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			se := NewSelectiveExtractor(m, writer, 0)
+			if held {
+				require.NotNil(t, se.restoreProof(m.Chunks[0].S3Key, []*FileEntry{&m.Files[0]}), "the files wait for the proof")
+			}
+			stats, err := se.BatchRestore(ctx, []string{"/src/other.txt", "/src/LONGFI~1.TXT"}, dest)
+			require.NoError(t, err)
+			got, rerr := os.ReadFile(there)
+			require.NoError(t, rerr)
+			assert.Equal(t, "another process's file", string(got), "the other process's file is kept")
+			if !aliased {
+				assert.Equal(t, int64(2), stats.Restored, "the name opens no other file: %v", stats.Errors)
+				return
+			}
+			assert.Equal(t, int64(1), stats.Restored, "other.txt: %v", stats.Errors)
+			assert.Equal(t, int64(1), stats.Failed)
+			require.Len(t, stats.Errors, 1)
+			assert.Contains(t, stats.Errors[0], refusedAsAlias)
+			noTempFiles(t, dest)
+		})
 	}
-	assert.Equal(t, int64(1), stats.Restored, "other.txt: %v", stats.Errors)
-	assert.Equal(t, int64(1), stats.Failed)
-	require.Len(t, stats.Errors, 1)
-	assert.Contains(t, stats.Errors[0], refusedAsAlias)
 }
 
 // TestBatchRestore_NothingIsWrittenThroughAMountPoint pins what #2105 item 5
@@ -186,18 +204,94 @@ func TestCheckExisting_LeavesStep3sRefusalsToIt(t *testing.T) {
 	aliased := map[int]error{0: assert.AnError}
 
 	skip := NewSelectiveExtractor(m, &mockS3Client{}, 0).SetExisting(ExistingSkip)
-	kept, err := skip.checkExisting(root, dest, entries, nil)
+	kept, refused, err := skip.checkExisting(root, dest, entries, nil)
 	require.NoError(t, err)
 	assert.Equal(t, map[int]bool{0: true}, kept, "a file of its name is kept")
-	kept, err = skip.checkExisting(root, dest, entries, aliased)
+	assert.Empty(t, refused)
+	kept, refused, err = skip.checkExisting(root, dest, entries, aliased)
 	require.NoError(t, err)
 	assert.Empty(t, kept, "step 3 fails it, so it isn't counted kept")
+	assert.Equal(t, aliased, refused, "step 3's refusal stands")
 
 	refuse := NewSelectiveExtractor(m, &mockS3Client{}, 0).SetExisting(ExistingRefuse)
-	_, err = refuse.checkExisting(root, dest, entries, nil)
+	_, _, err = refuse.checkExisting(root, dest, entries, nil)
 	require.ErrorIs(t, err, ErrExistingFiles, "a file of its name refuses the restore")
-	_, err = refuse.checkExisting(root, dest, entries, aliased)
+	_, refused, err = refuse.checkExisting(root, dest, entries, aliased)
 	assert.NoError(t, err, "step 3 fails it alone, naming the file its alias opens")
+	assert.Equal(t, aliased, refused)
+}
+
+// TestCheckExisting_AnAliasStep3DidntAsk pins #2105 review's L2 on every
+// platform. Step 3 asks only a volume the probe finds makes short names, but
+// a volume that stopped making them keeps the ones it made. So where step 3
+// refused nothing, a stored LONGFI~1.TXT whose name opens the
+// LongFileName.txt there was kept under --skip-existing, and refused the
+// whole restore under the default policy. The write-time check is asked of
+// what a path opens, and refuses it, so it fails alone under each. A file
+// really named LONGFI~1.TXT, and a check that refuses it, stand here for the
+// alias Windows opens; the real check is TestCheckExisting_WhatAnAliasOpens.
+func TestCheckExisting_AnAliasStep3DidntAsk(t *testing.T) {
+	dest := t.TempDir()
+	root, err := os.OpenRoot(dest)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.WriteFile("LONGFI~1.TXT", []byte("x"), 0o600))
+	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{{Path: "/src/LONGFI~1.TXT"},
+		{Path: "/src/plain.txt"}}}
+	require.NoError(t, root.WriteFile("plain.txt", []byte("x"), 0o600))
+	entries := []*FileEntry{&m.Files[0], &m.Files[1]}
+	opensAnother := &aliasedWriteError{errors.New(refusedAsAlias)}
+	extractor := func(policy ExistingFilePolicy, asked *[]string) *SelectiveExtractor {
+		se := NewSelectiveExtractor(m, &mockS3Client{}, 0).SetExisting(policy)
+		se.atWrite = func(_ *os.Root, rel string) error {
+			*asked = append(*asked, rel)
+			if rel == "LONGFI~1.TXT" {
+				return opensAnother
+			}
+			return nil
+		}
+		return se
+	}
+
+	var asked []string
+	kept, refused, err := extractor(ExistingSkip, &asked).checkExisting(root, dest, entries, nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{1: true}, kept, "plain.txt is kept, and the alias isn't")
+	assert.Equal(t, map[int]error{0: opensAnother}, refused, "the alias fails alone")
+	assert.Equal(t, []string{"LONGFI~1.TXT", "plain.txt"}, asked, "each path that opens something is asked")
+
+	asked = nil
+	_, refused, err = extractor(ExistingRefuse, &asked).checkExisting(root, dest, entries[:1], nil)
+	require.NoError(t, err, "the alias doesn't refuse the restore")
+	assert.Equal(t, map[int]error{0: opensAnother}, refused, "it fails alone")
+	_, _, err = extractor(ExistingRefuse, &asked).checkExisting(root, dest, entries, nil)
+	require.ErrorIs(t, err, ErrExistingFiles, "plain.txt is there, and the default refuses it")
+	assert.Contains(t, err.Error(), "1 file(s) already exist at the destination and would be replaced (plain.txt)")
+}
+
+// TestCheckExisting_WhatAnAliasOpens pins L2 through the real write-time
+// check: on a Windows volume that gave LongFileName.txt the alias
+// LONGFI~1.TXT, with step 3 not asked, as on a volume that stopped making
+// short names, a stored LONGFI~1.TXT is refused, naming the file it opens,
+// and not kept. Elsewhere the name opens nothing there.
+func TestCheckExisting_WhatAnAliasOpens(t *testing.T) {
+	dest := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dest, "LongFileName.txt"), []byte("x"), 0o600))
+	root, err := os.OpenRoot(dest)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{{Path: "/src/LONGFI~1.TXT"}}}
+	se := NewSelectiveExtractor(m, &mockS3Client{}, 0).SetExisting(ExistingSkip)
+	kept, refused, err := se.checkExisting(root, dest, []*FileEntry{&m.Files[0]}, nil)
+	require.NoError(t, err)
+	if !aliasOf(t, dest) {
+		assert.Empty(t, kept, "nothing of that name is there")
+		assert.Empty(t, refused)
+		return
+	}
+	assert.Empty(t, kept, "no file of its name is there to keep")
+	require.Len(t, refused, 1)
+	assert.ErrorContains(t, refused[0], refusedAsAlias)
 }
 
 // TestNoteGroupFailure_CountsEachRefusalAlone pins #2105 item 4's count on
