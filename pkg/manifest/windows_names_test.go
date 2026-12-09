@@ -47,7 +47,7 @@ func TestWindowsDeviceName(t *testing.T) {
 		{"CON", always}, {"con", always}, {"Prn", always}, {"AUX", always}, {"NUL", always},
 		{"COM1", always}, {"com9", always}, {"LPT1", always}, {"LPT9", always},
 		{"COM¹", always}, {"COM²", always}, {"COM³", always}, {"LPT¹", always}, {"LPT²", always}, {"lpt³", always},
-		{"CONIN$", always}, {"conout$", always},
+		{"CONIN$", always}, {"conout$", always}, {"CONIN$ ", always}, {"CONOUT$.", always},
 		{"CON ", always}, {"CON.", always}, {"CON . ", always}, {"NUL  ", always},
 		{"aux.c", withExt}, {"CON.txt", withExt}, {"CON .txt", withExt}, {"COM¹.log", withExt},
 		{"CONIN$.x", withExt}, {"nul.tar.gz", withExt},
@@ -88,7 +88,11 @@ func TestWindowsDirTrailRule(t *testing.T) {
 		{"d...", `ends in "...": Windows makes it as "d", but looks for a file under it in "d..."`},
 		{"d .", `ends in " .": Windows makes it as "d", but looks for a file under it in "d "`},
 		{"d. ", `ends in ". ": Windows makes it as "d", but looks for a file under it in "d. "`},
+		{"d. .", `ends in ". .": Windows makes it as "d", but looks for a file under it in "d. "`},
+		{"d ..", `ends in " ..": Windows makes it as "d", but looks for a file under it in "d .."`},
+		{"d.. ", `ends in ".. ": Windows makes it as "d", but looks for a file under it in "d.. "`},
 		{"...", "is only dots and spaces, which Windows drops when it makes a directory"},
+		{". .", "is only dots and spaces, which Windows drops when it makes a directory"},
 		{" ", "is only dots and spaces, which Windows drops when it makes a directory"},
 	} {
 		assert.Equal(t, c.want, windowsDirTrailRule(c.name), "%q", c.name)
