@@ -295,7 +295,13 @@ func storeRepairedManifest(ctx context.Context, w, errOut io.Writer, s3Client *s
 func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Client, m *manifest.Manifest,
 	ours manifest.ManifestSource, bucket, lead string) error {
 	current := manifest.UploadKey(m.Prefix, m.UploadID, manifest.ManifestFileNameGZ)
-	restore := func(ctx context.Context) error { return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours)) }
+	// #2096 review, L2: restoring is whether m is being stored again, so a
+	// failure of that write isn't said to be one to remove the copy.
+	var restoring bool
+	restore := func(ctx context.Context) error {
+		restoring = true
+		return m.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours))
+	}
 	var kept []pipeline.KeptLegacyManifest
 	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore,
 		pipeline.KeepLegacyCopiesStoredAfter(&kept))
@@ -321,6 +327,11 @@ func removeLegacyRepairCopies(ctx context.Context, w io.Writer, s3Client *s3.Cli
 	case errors.Is(lerr, manifest.ErrManifestChanged):
 		return fmt.Errorf("%sanother command, such as a balance, stored a manifest of %s while balance --repair removed "+
 			"its pre-#1012 copy, so that command's manifest is kept; run balance --repair again: %w", lead, m.UploadID, lerr)
+	case restoring:
+		return fmt.Errorf("%sstoring the repaired manifest of %s again, once balance --repair removed its pre-#1012 "+
+			"copy, failed, so what is at s3://%s/%s now can't be told: %w. Check it with `cargoship verify %s --deep`, "+
+			"and run balance --repair --execute again if it is there", lead, m.UploadID, bucket, current, lerr,
+			uploadURL(bucket, m.Prefix, m.UploadID))
 	default:
 		return fmt.Errorf("%sa pre-#1012 manifest of %s, which names the chunks the repair moved its files out of, could "+
 			"not be removed: %w. The repair is stored; run balance --repair --execute again to remove it",

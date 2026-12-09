@@ -772,7 +772,10 @@ backup again, as prune's error says to when a version was rewritten meanwhile,
 leaves that. So does prune's own undo of a compaction when a version it merges
 was rewritten meanwhile: the undo stores the backup's bytes, not the manifest
 re-encoded, which can be another size, as for a manifest a later release stored
-([#2062](https://github.com/scttfrdmn/cargoship/issues/2062)). The copy builds
+([#2062](https://github.com/scttfrdmn/cargoship/issues/2062)). So it does for a
+dataset copied or replicated from another bucket, whose manifests and backups
+record that bucket: the undo stores the backup's bytes in the bucket prune runs
+against ([#2090](https://github.com/scttfrdmn/cargoship/issues/2090)). The copy builds
 on the versions the prune removed, so once one of them is gone the cycle gets
 this warning and a full version.
 

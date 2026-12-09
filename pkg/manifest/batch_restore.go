@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -760,7 +761,9 @@ func (a *atomicFile) finish() error {
 }
 
 // publish does commit's second half: it renames the finished temporary file
-// over the destination. On failure the temporary file is removed.
+// over the destination. On failure the temporary file is removed. A name
+// that opens another file, as that file's 8.3 short name, is refused before
+// anything is written for it (aliasedTargets, #2071).
 func (a *atomicFile) publish() error {
 	if err := a.root.Rename(a.tmp, a.rel); err != nil {
 		_ = a.root.Remove(a.tmp)
@@ -1126,7 +1129,8 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
 	// #1972: of one file under two spellings of the root, one copy is written.
-	superseded, copies, err := se.checkOutputCollisions(root, destDir, entries)
+	shortNames := shortNamesProbe(root, destDir)
+	superseded, copies, err := se.collisionsProbing(root, destDir, entries, shortNames)
 	if err != nil {
 		return nil, err
 	}
@@ -1159,6 +1163,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	if err != nil {
 		return nil, err
 	}
+	// #2071 step 3: a name that opens what is already there, through its
+	// 8.3 alias, fails before anything is written for it.
+	aliased := se.aliasedTargets(root, destDir, active, skip, shortNames)
 
 	for i, target := range targets {
 		entry := entries[i]
@@ -1189,6 +1196,10 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 		// stopped the stream, and failed the files after it too.
 		var unwritable *unwritableError
 		if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
+			se.noteFailure(stats, 1, err)
+			continue
+		}
+		if err := aliased[i]; err != nil {
 			se.noteFailure(stats, 1, err)
 			continue
 		}
@@ -1399,11 +1410,76 @@ func supersededError(superseded map[string]string) error {
 // on a Linux or macOS source, are one file there (rootName).
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
-	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
+	return se.collisionsProbing(root, destDir, entries, shortNamesProbe(root, destDir))
+}
+
+// collisionsProbing is checkOutputCollisions with shortNames, the restore's
+// probe of its volume's 8.3 short names (shortNamesProbe), which step 3
+// shares (aliasedTargets), so a restore probes once.
+func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, entries []*FileEntry,
+	shortNames func() bool) (superseded map[string]string, copies []leftOutCopy, err error) {
+	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root), shortNames)
+}
+
+// shortNamesProbe is whether the volume of destDir, which root holds, makes
+// 8.3 short names (makesShortNames), asked once a restore and only when
+// asked (#2071). It is nil off Windows, where no restore asks.
+func shortNamesProbe(root *os.Root, destDir string) func() bool {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	var probed, makes bool
+	return func() bool {
+		if !probed {
+			probed, makes = true, makesShortNames(root, destDir)
+		}
+		return makes
+	}
+}
+
+// aliasedTargets is #2071 step 3 for a restore of entries to destDir, by
+// the index of each entry it refuses (dirNames.aliasedTarget): one written
+// through a name of the 8.3 alias form that opens another file or
+// directory already there. Step 1, the pairs of names in the restore
+// (shortAliasPairs), covers an alias one of its own files gets. Only a
+// restore on Windows, to a volume that makes short names (shortNames), asks,
+// and only of an entry with a name of that form (#2093 review, L2). Each
+// directory it looks in is read once. skip are the entries the restore
+// leaves alone (checkExisting).
+func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entries []*FileEntry, skip map[int]bool,
+	shortNames func() bool) map[int]error {
+	if shortNames == nil {
+		return nil
+	}
+	rels := map[int]string{}
+	for i, e := range entries {
+		if e == nil || skip[i] {
+			continue
+		}
+		out, err := se.restorePath(destDir, e.Path)
+		if err != nil {
+			continue
+		}
+		if rel, err := destRelPath(destDir, out); err == nil && hasAliasForm(rel) {
+			rels[i] = rel
+		}
+	}
+	if len(rels) == 0 || !shortNames() {
+		return nil
+	}
+	names := newDirNames(root)
+	refused := map[int]error{}
+	for _, i := range slices.Sorted(maps.Keys(rels)) {
+		if err := names.aliasedTarget(rels[i]); err != nil {
+			refused[i] = err
+		}
+	}
+	return refused
 }
 
 // outputCollisions is checkOutputCollisions for a destination that ignores
-// case when fold, and Unicode normalization when foldNorm.
+// case when fold, and Unicode normalization when foldNorm, and that makes
+// 8.3 short names when shortNames, if set, reports so.
 //
 // #2017 review round 3: each entry was compared with the first to claim its
 // path on the destination. On one that ignores case, a copy of x.txt was
@@ -1415,7 +1491,7 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 // it (fileAt), as placesOfCopies finds a file's copies, and the paths are
 // folded only between files. The copies decided are placesOfCopies', so a
 // restore refuses a --keep-copy only as CheckKeepCopies does.
-func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool) (superseded map[string]string,
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() bool) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
 	type file struct {
 		out   string
@@ -1504,6 +1580,34 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		superseded[old] = by
 	}
+	// #2071: and two names in one directory that a volume making 8.3 short
+	// names opens as one file, by the alias it gives the longer. The volume
+	// is asked only when the names hold such a pair.
+	var byShort bool
+	if shortNames != nil {
+		outputs := make(map[string]string, len(owner))
+		for _, f := range owner {
+			if rel, err := filepath.Rel(destDir, rootName(destDir, f.out)); err == nil {
+				outputs[f.paths[0]] = filepath.ToSlash(rel)
+			}
+		}
+		if pairs := shortAliasPairs(outputs); len(pairs) > 0 && shortNames() {
+			byShort = true
+			for _, p := range pairs {
+				n++
+				switch {
+				case len(collisions) >= maxListedCollisions:
+				case p[1].stored == "": // restoreTempName
+					collisions = append(collisions, fmt.Sprintf("%s restores under a name of the restore's own "+
+						"temporary files there, as Windows opens %q as the 8.3 short name of one (%s<hex>.tmp)",
+						p[0].stored, p[0].name, restoreTempPrefix))
+				default:
+					collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
+						"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
+				}
+			}
+		}
+	}
 	copies, copiesErr := se.decideCopies(se.placesOfCopies(entries))
 	if n == 0 && copiesErr == nil {
 		return superseded, copies, nil
@@ -1513,6 +1617,10 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		hint := "restore them to separate directories"
 		if se.flatten {
 			hint += " or without --flatten"
+		}
+		if byShort {
+			hint += "; the destination volume makes 8.3 short names (Windows): restore on Linux or macOS, or " +
+				"to a volume that makes none"
 		}
 		if byCase {
 			hint += "; the destination filesystem ignores case"
