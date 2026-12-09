@@ -21,13 +21,15 @@ const aliasRefusal = `refusing to restore LONGFI~1.TXT: Windows opens that name 
 
 // shortNameChunk is an upload of a file named LONGFI~1.TXT and other.txt,
 // from a Linux or macOS source, in one chunk, and a client that serves it.
+// LONGFI~1.TXT is stored first, so a refusal of it found as the chunk is
+// written must leave the stream going for other.txt.
 func shortNameChunk(t *testing.T) (*Manifest, *mockS3Client) {
 	t.Helper()
 	const key = "uploads/u/shard-0/chunk-0.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
 		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
-		Files: []FileEntry{{Path: "/src/other.txt", Size: 128, S3Key: key},
-			{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key}}}
+		Files: []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key},
+			{Path: "/src/other.txt", Size: 128, S3Key: key}}}
 	return m, &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 }
 
