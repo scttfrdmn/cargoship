@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/rand"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -93,22 +94,22 @@ func TestArchiveMembers_Allowance(t *testing.T) {
 			want: perFile + 3},
 		"a name of 257 bytes, two": {m: ArchiveMembers{Files: 1, LongestName: 257},
 			want: perFile + 512 + 3},
-		// 16,431 frames of 64 KiB and 24,647 blocks.
+		// 16,431 frames of 64 KiB and 32,863 blocks.
 		"1,000 files of 1 GiB": {m: ArchiveMembers{Files: 1000, LongestName: 60}, bytes: 1 << 30,
-			want: 1000*perFile + 16431*22 + 24647*3},
+			want: 1000*perFile + 16431*22 + 32863*3},
 		"negative bytes count none": {m: ArchiveMembers{Files: 1, LongestName: 20}, bytes: -5,
 			want: perFile + 3},
 		// The review's figure: 2,624 bytes, not 3,135.
 		"summed: a 10 KiB file, its padding exact": {m: tenKiB, bytes: 10 << 10, want: 2624 + 3},
 		"summed: each file's records for its own name": {m: twoNames, bytes: 1536,
 			want: 2*(512+512+1024+64) + 512 + 1024 + 3},
-		// 65,731 frames and 65,740 blocks: frames of 16 bytes, as a resumed
+		// 65,731 frames and 65,748 blocks: frames of 16 bytes, as a resumed
 		// state from before v0.50.0 can record (#1627).
 		"frames of 16 bytes": {m: ArchiveMembers{Files: 1, LongestName: 20, FrameSize: 16}, bytes: 1 << 20,
-			want: perFile + 65731*22 + 65740*3},
-		// 64 frames of 16 MiB, 8,257 blocks.
+			want: perFile + 65731*22 + 65748*3},
+		// 64 frames of 16 MiB, 16,449 blocks of 64 KiB (#2097 re-review, Low).
 		"the default frames": {m: ArchiveMembers{Files: 1, LongestName: 20, FrameSize: DefaultFrameSize}, bytes: 1 << 30,
-			want: perFile + 64*22 + 8257*3},
+			want: perFile + 64*22 + 16449*3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.m.Allowance(tc.bytes))
@@ -122,28 +123,40 @@ func TestArchiveMembers_Allowance(t *testing.T) {
 // to the default, is at most its bytes and zstdOverhead, beside its last
 // frame (zstdLastFrame). It assumed frames of 64 KiB, and frames of 16 bytes
 // store about twice their bytes.
+//
+// #2097 re-review, Low: at every encoder level the archiver uses, built as
+// NewEncoderPool builds them, with NumCPU concurrency. It ran SpeedDefault
+// alone, which cuts 128 KiB blocks; SpeedFastest, which levels 1 and 2 use,
+// cuts 64 KiB ones, twice the block headers, and zstdBlock counted 128 KiB.
 func TestZstdOverhead_BoundsRealFrames(t *testing.T) {
-	data := make([]byte, 2<<20)
+	data := make([]byte, 8<<20)
 	_, err := rand.Read(data)
 	require.NoError(t, err)
-	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(1))
-	require.NoError(t, err)
-	for _, frame := range []int64{16, 1 << 10, 64 << 10, 1 << 20, DefaultFrameSize} {
-		var out countingSink
-		for off := int64(0); off < int64(len(data)); off += frame {
-			end := off + frame
-			if end > int64(len(data)) {
-				end = int64(len(data))
+	for _, level := range []zstd.EncoderLevel{zstd.SpeedFastest, zstd.SpeedDefault, zstd.SpeedBetterCompression,
+		zstd.SpeedBestCompression} {
+		enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(runtime.NumCPU()))
+		require.NoError(t, err)
+		for _, frame := range []int64{16, 1 << 10, 64 << 10, 1 << 20, DefaultFrameSize} {
+			in := data
+			if frame < 64<<10 {
+				in = data[:256<<10] // as many frames as the larger sizes cut, and quicker
 			}
-			var buf bytes.Buffer
-			enc.Reset(&buf)
-			_, err := enc.Write(data[off:end])
-			require.NoError(t, err)
-			require.NoError(t, enc.Close())
-			out.n += int64(buf.Len())
+			var out countingSink
+			for off := int64(0); off < int64(len(in)); off += frame {
+				end := off + frame // the package's own min is of ints
+				if end > int64(len(in)) {
+					end = int64(len(in))
+				}
+				var buf bytes.Buffer
+				enc.Reset(&buf)
+				_, err := enc.Write(in[off:end])
+				require.NoError(t, err)
+				require.NoError(t, enc.Close())
+				out.n += int64(buf.Len())
+			}
+			total := int64(len(in))
+			assert.LessOrEqual(t, out.n, total+zstdOverhead(total, frame)+zstdLastFrame, "%s, frames of %d bytes", level, frame)
 		}
-		total := int64(len(data))
-		assert.LessOrEqual(t, out.n, total+zstdOverhead(total, frame)+zstdLastFrame, "frames of %d bytes", frame)
 	}
 }
 

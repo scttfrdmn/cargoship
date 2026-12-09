@@ -78,6 +78,10 @@ func TestArchiveAllowance_BoundsWhatAChunkedUploadStores(t *testing.T) {
 		{name: "one large file, the smallest frames", files: 1, size: 24 << 20, ext: ".txt", frameSize: 64 << 10, level: 1,
 			most: 0.001},
 		{name: "one large file, as plain tar", files: 1, size: 24 << 20, ext: ".dat", frameSize: DefaultFrameSize, most: 0.001},
+		// #2097 re-review, Low: level 1 cuts 64 KiB blocks, each with its
+		// header, which a 128 KiB block's count left 877 bytes short of.
+		{name: "a very large file at level 1", files: 1, size: 128 << 20, ext: ".txt", frameSize: DefaultFrameSize, level: 1,
+			most: 0.001},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newModeFixture(t)
@@ -113,7 +117,11 @@ func TestArchiveAllowance_BoundsWhatAChunkedUploadStores(t *testing.T) {
 				raw += sf.Size
 			}
 			require.Greater(t, stored, raw, "data that doesn't compress stores more than its bytes, or the case tests nothing")
-			allowance := ArchiveMembersOf(src, scanned).Allowance(raw)
+			// #2097 re-review, Low: at the frames the run cut, as the gate
+			// prices it. Left at 0, every case was bounded at 64 KiB frames.
+			members := ArchiveMembersOf(src, scanned)
+			members.FrameSize = tc.frameSize
+			allowance := members.Allowance(raw)
 			t.Logf("S3 stores %d bytes of %d in %d chunks; the allowance is %d", stored, raw, r.TotalChunks, allowance)
 			assert.GreaterOrEqual(t, raw+allowance, stored, "the gate's size errs high: %d chunks", r.TotalChunks)
 			if tc.most > 0 {

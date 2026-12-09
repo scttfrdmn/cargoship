@@ -66,6 +66,7 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 			assert.EqualValues(t, 2, gotMembers.Files, "the hook gets the files the chunks archive")
 			assert.Greater(t, gotMembers.LongestName, len("data/a.txt"), "and the longest member name, with the extraction's directory")
 			assert.Less(t, gotMembers.LongestName, pipeline.UnknownMemberName, "from a scan of the extracted tree")
+			assert.Equal(t, pipeline.DefaultFrameSize, gotMembers.FrameSize, "at the frames the upload cuts (#2097 re-review)")
 
 			out, lerr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(migrateBucket), Prefix: aws.String(prefix + "/")})
 			require.NoError(t, lerr)

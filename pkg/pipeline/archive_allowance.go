@@ -20,9 +20,14 @@ const (
 	// exceeded, by user and group names of about 80 bytes or more beside a
 	// 256-byte path, which push the records into another block. A chunk of
 	// two or more files still fits, as each file is counted a chunk's end
-	// blocks and last frame, 1,088 bytes, which a chunk has once; and a
-	// chunk of one file is a large file's, whose bytes' zstd term covers it.
-	// Raising it would charge every file another block.
+	// blocks and last frame, 1,088 bytes, which a chunk has once. A chunk of
+	// one file doesn't: it can store up to about 446 bytes more than it is
+	// charged. That is a large file's chunk, or a lone small file's in a
+	// chunked upload. The zstd term's slack, about 7 to 15 bytes a frame,
+	// covers it only past about 30 frames, about 0.5 GiB at 16 MiB frames,
+	// and only at levels 3 and above; never at levels 1 and 2, nor for a
+	// plain-tar chunk (#2097 re-review). Raising it would charge every file
+	// another block, 512 bytes, to cover at most 446 for a chunk of one.
 	paxOtherRecords = 256
 	// zstdLastFrame bounds a chunk's last zstd frame's header, checksum and
 	// block header.
@@ -30,10 +35,15 @@ const (
 	// zstdFrame bounds what a zstd frame adds beyond its blocks: its magic
 	// number (4 bytes), its header (at most 14) and its checksum (4).
 	zstdFrame = 22
-	// zstdBlock is zstd's largest block. zstd stores a block it can't
-	// compress as it is, after a zstdBlockHeader of its own, and a frame
-	// holds at least one block.
-	zstdBlock       = 128 << 10
+	// zstdBlock is the smallest whole block the archiver's encoders cut:
+	// klauspost's SpeedFastest, which levels 1 and 2 use, cuts 64 KiB
+	// blocks, and the other levels 128 KiB ones. zstd stores a block it
+	// can't compress as it is, after a zstdBlockHeader of its own, and a
+	// frame holds at least one block, so the most block headers are its
+	// bytes over the smallest block. #2097 re-review, Low: 128 KiB, zstd's
+	// largest block, counted half SpeedFastest's, and a 128 MiB file at
+	// level 1 in 16 MiB frames stored 877 bytes more than it was charged.
+	zstdBlock       = 64 << 10
 	zstdBlockHeader = 3
 	// zstdSmallestFrame is the smallest frame size ArchiveMembers assumes
 	// where none is given: the smallest --frame-size but 0 (#1627), 64 KiB.
