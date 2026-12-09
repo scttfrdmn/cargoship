@@ -1364,6 +1364,82 @@ func (m *Manifest) UploadToS3(ctx context.Context, s3Client *s3.Client, compress
 	return nil
 }
 
+// ErrNotThisManifest is the error UploadObjectToS3 returns, wrapped, when
+// the object it would store isn't the manifest's own: nothing is sent then.
+var ErrNotThisManifest = errors.New("the object isn't this manifest")
+
+// UploadObjectToS3 stores the object at key in bucket, m's compressed
+// manifest as a write stored it, such as a backup of it, where
+// UploadToS3(ctx, s3Client, true, opts...) stores m, and as it does, but
+// byte for byte, not m encoded again (#2062). The write goes to m.Bucket,
+// the bucket m records, at m's normalized gz key (UploadKey(m.Prefix,
+// m.UploadID, ManifestFileNameGZ)), with opts. The object stored is then of
+// that one's size, and of its ETag where S3's ETag is the MD5, as it isn't
+// under SSE-KMS. This release's encoding of m can be another size: of a
+// manifest a later release stored, with a field this one doesn't know, or
+// one an earlier release stored, once a field it didn't encode is added.
+// Prune's undo of a compaction stores the compaction's backup so, since a
+// writer that can't read its manifests tells a copy of the backup from a
+// compaction by its size (#2057).
+//
+// It sends nothing when it fails before the write: when the read of the
+// object fails, and when it refuses. It refuses an m that records a bucket
+// other than bucket, since the write would go to that one (#2087 review);
+// an object that isn't gzip whose JSON is m as this release encodes it
+// (ErrNotThisManifest); and an m marked ManifestEncrypted, as UploadToS3
+// does. A write recorded with RecordSent is then left as it was, so a
+// caller can tell that nothing was sent.
+func (m *Manifest) UploadObjectToS3(ctx context.Context, s3Client *s3.Client, bucket, key string, opts ...WriteOption) error {
+	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
+		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted (--encrypt-manifest)", m.UploadID)
+	}
+	if m.Bucket != bucket {
+		return fmt.Errorf("refusing to store s3://%s/%s as the manifest of %s: the manifest records bucket %q, where it "+
+			"would be stored, not %s", bucket, key, m.UploadID, m.Bucket, bucket)
+	}
+	body, _, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
+	if err != nil {
+		return fmt.Errorf("read s3://%s/%s, to store as the manifest of %s: %w", bucket, key, m.UploadID, err)
+	}
+	want, err := m.ToJSON()
+	if err != nil {
+		return fmt.Errorf("failed to serialize manifest: %w", err)
+	}
+	got, err := FromJSONCompressed(body)
+	if err != nil {
+		return fmt.Errorf("%w: s3://%s/%s: %w", ErrNotThisManifest, bucket, key, err)
+	}
+	have, err := got.ToJSON()
+	if err != nil {
+		return fmt.Errorf("%w: s3://%s/%s: %w", ErrNotThisManifest, bucket, key, err)
+	}
+	if !bytes.Equal(have, want) {
+		return fmt.Errorf("%w: s3://%s/%s holds another manifest of %s", ErrNotThisManifest, bucket, key, m.UploadID)
+	}
+	const what = "manifest"
+	if err := checkWriteCounts(what, m.UploadID, len(m.Files), len(m.Chunks)); err != nil {
+		return err
+	}
+	if err := checkWriteJSON(what, m.UploadID, len(want)); err != nil {
+		return err
+	}
+	if err := checkWriteObject(what, m.UploadID, len(body)); err != nil {
+		return err
+	}
+	input := &s3.PutObjectInput{
+		Bucket:          aws.String(m.Bucket),
+		Key:             aws.String(UploadKey(m.Prefix, m.UploadID, ManifestFileNameGZ)),
+		Body:            bytes.NewReader(body),
+		ContentType:     aws.String("application/json"),
+		ContentEncoding: aws.String("gzip"),
+	}
+	m.applyManifestSSE(input)
+	if err := putManifestObject(ctx, s3Client, input, body, manifestReadOrder(m.Prefix, m.UploadID), opts); err != nil {
+		return fmt.Errorf("failed to upload manifest to S3: %w", err)
+	}
+	return nil
+}
+
 // applyManifestSSE stores a manifest object with SSE-KMS under the upload's
 // data key (--kms-key-id) when it has one (#1016). The manifest holds every
 // path, size and checksum; without this it sat under the bucket default (often

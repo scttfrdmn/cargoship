@@ -406,7 +406,7 @@ func TestResume_AStoredFileDeletedBeforeTheResume(t *testing.T) {
 				for _, key := range leftOver {
 					assert.Contains(t, stderr, "⚠️  Could not delete s3://"+f.bucket+"/"+key+",")
 				}
-				assert.Contains(t, stderr, "it stays billed until you delete it; the budget counts it")
+				assert.Contains(t, stderr, "it may still be stored and billed until you delete it; the budget counts it")
 				assert.Equal(t, int64(len(leftOver)), r2.Undeleted.Objects)
 			} else {
 				assert.Empty(t, leftOver, "every data object stored is one the manifest lists")

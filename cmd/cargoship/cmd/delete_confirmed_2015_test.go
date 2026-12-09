@@ -24,6 +24,8 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // answeringDeleter answers each DeleteObjects with the keys of the request
@@ -561,7 +563,7 @@ func TestDeleteKeyBatches_ConfirmsEachKeyOnceAcrossBatches(t *testing.T) {
 	assert.Len(t, confirmed, 999)
 	assert.Len(t, failed, 2, "the key sent, and the refusal as it came: %v", failed)
 	assert.Equal(t, keys[1:1000], confirmed, "the second batch's key isn't confirmed")
-	assert.Equal(t, 1, unconfirmedCount(keys, confirmed, failed), "one key isn't deleted")
+	assert.Equal(t, 1, manifest.UnconfirmedCount(keys, confirmed, failed), "one key isn't deleted")
 }
 
 // TestDeleteS3ObjectsConfirmed_CountsEachKeyItCouldntDeleteOnce: the two
@@ -680,7 +682,7 @@ func TestUnconfirmedCount(t *testing.T) {
 			failed: []types.Error{keyErr("Icon\n")}, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, unconfirmedCount(tc.keys, tc.confirmed, tc.failed))
+			assert.Equal(t, tc.want, manifest.UnconfirmedCount(tc.keys, tc.confirmed, tc.failed))
 		})
 	}
 }
