@@ -26,11 +26,15 @@ import (
 // item 1 through `cargoship resume`. A direct run before #2052 under x//j
 // stored its files under the prefix path.Join cleaned, x/j/uploads/<id>/files/,
 // and one stopped before its first partial-manifest save recorded none of
-// them. The resume stores each file again under the prefix as typed, and its
-// sweep listed only x//j/uploads/<id>/, so the stopped run's copy stayed,
-// named by no manifest, and billed. The sweep lists the files/ root under the
-// prefix cleaned too now, and deletes the copy there, unless a manifest is
-// stored in its root, as `cargoship delete` leaves one then (#2088 review H1).
+// them. The resume stores each file the source has again under the prefix as
+// typed, and its sweep listed only x//j/uploads/<id>/, so the stopped run's
+// copy of a file the source no longer has stayed, named by no manifest, and
+// billed. The sweep lists the files/ root under the prefix cleaned too now,
+// and deletes such a copy, unless a manifest is stored in its root, as
+// `cargoship delete` leaves one then (#2088 review H1). The copy of a file
+// the resume stored again is kept, and said: Substrate, as a store can, lists
+// x//j/… and x/j/… apart but holds one body for the two, so deleting the copy
+// deleted the resume's file, which the restore found gone.
 func TestResume_SweepsWhatAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name     string
@@ -56,8 +60,12 @@ func TestResume_SweepsWhatAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 					Body: bytes.NewReader(body)})
 				require.NoError(t, err)
 			}
-			leftover := parent + "/j/uploads/" + id + "/files/a.txt" // as the run before #2052 keyed it
-			put(leftover, data)
+			// As the run before #2052 keyed them: a file the source has, and
+			// one it no longer has.
+			copied := parent + "/j/uploads/" + id + "/files/a.txt"
+			put(copied, data)
+			leftover := parent + "/j/uploads/" + id + "/files/gone.txt"
+			put(leftover, []byte("cargoship-test 2111 gone\n"))
 			if tc.manifest {
 				put(parent+"/j/uploads/"+id+"/"+manifest.ManifestFileNameGZ, []byte("cargoship-test 2111"))
 			}
@@ -74,10 +82,16 @@ func TestResume_SweepsWhatAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 			if tc.manifest {
 				require.NoError(t, err, "kept: it may be that upload's")
 				assert.NotContains(t, out, "🧹 Removed")
+				assert.NotContains(t, out, "slashes collapsed")
 			} else {
 				assert.True(t, manifest.IsNotFound(err), "the stopped run's copy is swept: %v", err)
-				assert.Contains(t, out, "🧹 Removed 1 object (")
+				assert.Contains(t, out, "🧹 Removed 1 object (25 B)")
+				assert.Contains(t, out, "⚠️  Kept 1 file (22 B) a stopped run left in s3://"+e.bucket+"/"+parent+"/j/uploads/"+
+					id+"/files/")
+				assert.Contains(t, out, "slashes collapsed")
 			}
+			_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(copied)})
+			require.NoError(t, err, "the copy of a file the resume stored again is kept")
 			assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, id), "the version restores the source")
 		})
 	}

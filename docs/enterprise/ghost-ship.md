@@ -1531,6 +1531,10 @@ Only the upload's own chunks and files are named. An object the partial manifest
 at another key, such as another writer's file, is left out of the line and the count, and
 named apart as kept: `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in upload
 <upload-id>'s own root, …` ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)).
+A direct cycle before v0.52.0 under a prefix with an interior `//`, or a `.` or `..`
+segment, stored its files under the prefix cleaned. The line names and counts what a
+stopped cycle left there too, and a warning of its own names the copies kept there
+([Resuming](/guides/resuming), [#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 Delete the named objects with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
 cycles. A cycle that builds on this version checks that none of the objects under it is
 gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the

@@ -160,9 +160,25 @@ whole upload:
   `--auto-tier` the budget records each such file in the class S3 holds it
   in, as for any other skipped file
   ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The sweep
-  still doesn't list the prefix cleaned, which holds the uploads stored
-  there: a file that run stored before its first partial-manifest save, and
-  so never recorded, stays there, named by no manifest, and billed.
+  lists `x/y/uploads/<upload-id>/files/` too, for the files that run stored
+  before its first partial-manifest save, or after its last, and so never
+  recorded ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
+  That prefix holds the uploads stored there, so the sweep deletes such a
+  file, by the rules above, only when no upload's manifest is stored in
+  `x/y/uploads/<upload-id>/`, the rule `cargoship delete` follows there. A
+  key with a `.`, `..` or empty segment below that root is kept. The sweep
+  keeps the stopped run's copy of each file the resume stored again, under
+  `x//y/uploads/<upload-id>/files/`. The two keys are one with their slashes
+  collapsed, and a store can hold them as one object, so deleting the copy
+  could delete the resume's file. It names those copies on stderr, `⚠️  Kept
+  <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
+  … each has the key, its slashes collapsed, of a file this upload stores in
+  …`, and the budget counts them. S3 keeps the two keys apart, so there each
+  copy is a second one, billed. Delete them with `aws s3 rm` once you know
+  your store keeps the keys apart, as S3 does. If the root can't be listed,
+  the resume warns and the files stay. If the root's manifests can't be
+  listed, the files are kept, named, and counted. A cycle's resume names and
+  counts what it would delete there, in its one line (below).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
