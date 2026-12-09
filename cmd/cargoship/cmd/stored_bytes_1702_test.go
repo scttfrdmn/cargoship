@@ -158,7 +158,7 @@ func TestRecordResumeCost_StoredBytes(t *testing.T) {
 	recordResumeCost(context.Background(), &warn, nil, completedCost{projectID: "p", storageClass: "GLACIER_IR", region: "us-east-1",
 		uploadID: "up-r", bytes: 300, stored: 200, objects: 2, location: "s3://b/p"},
 		&pipeline.Result{Swept: pipeline.SweepTotal{ByClass: map[types.StorageClass]pipeline.ClassTotal{
-			types.StorageClassGlacierIr: {Bytes: 40, Objects: 1}}}})
+			types.StorageClassGlacierIr: {Bytes: 40, Stored: 40, Objects: 1}}}})
 
 	entries := accrualEntryOf(t, "up-r")
 	require.Len(t, entries, 1, warn.String())

@@ -47,7 +47,8 @@ type SweepTotal struct {
 }
 
 // noteDeleted adds a data object of bytes in class, which the sweep deleted,
-// to ByClass.
+// to ByClass. bytes is the size S3 listed it at, which is what S3 stores of
+// it (ClassTotal.Stored, #2110 item 3).
 func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	if class == "" {
 		class = types.StorageClassStandard
@@ -57,6 +58,7 @@ func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	}
 	t := s.ByClass[class]
 	t.Bytes += bytes
+	t.Stored += bytes
 	t.Objects++
 	s.ByClass[class] = t
 }

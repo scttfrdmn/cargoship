@@ -54,21 +54,35 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 	for _, class := range slices.Sorted(maps.Keys(swept)) {
 		t := swept[class]
 		i := slices.IndexFunc(usage, func(u cost.ClassUsage) bool { return string(u.StorageClass) == string(class) })
-		if i < 0 {
+		fresh := i < 0
+		if fresh {
 			usage = append(usage, cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class)})
 			i = len(usage) - 1
 		}
+		u := &usage[i]
 		// The entry accrues on its stored bytes when they were measured
-		// (AccrualEntry.PricedBytes), so what is left is given in them then.
-		remaining := usage[i].SizeBytes
-		if usage[i].StoredBytes > 0 {
-			remaining = usage[i].StoredBytes
-			usage[i].StoredBytes += t.Bytes
+		// (AccrualEntry.PricedBytes), so what is deleted, and what is left,
+		// is given in them then.
+		//
+		// #2110 item 3: what was deleted was added to them, and closed, at
+		// its raw bytes, which for a chunk deleteReplaced deleted is its
+		// files' bytes: 4096 B of a chunk S3 stores 200 B of was closed, and
+		// charged early deletion. What S3 stores of it is now (t.Stored).
+		// Where that is an estimate the class can't be measured, and is
+		// recorded raw, as #1702 records one. A class that only what was
+		// deleted is in is measured by it.
+		deleted, remaining := t.Bytes, u.SizeBytes
+		switch measured := u.StoredBytes > 0 || fresh && t.Stored > 0; {
+		case measured && t.Estimated:
+			u.StoredBytes = 0
+		case measured:
+			deleted, remaining = t.Stored, u.StoredBytes
+			u.StoredBytes += t.Stored
 		}
-		classes[string(class)] = cost.DeletedClass{DeletedBytes: t.Bytes, DeletedObjects: t.Objects,
-			RemainingBytes: remaining, RemainingObjects: usage[i].Objects}
-		usage[i].SizeBytes += t.Bytes
-		usage[i].Objects += t.Objects
+		classes[string(class)] = cost.DeletedClass{DeletedBytes: deleted, DeletedObjects: t.Objects,
+			RemainingBytes: remaining, RemainingObjects: u.Objects}
+		u.SizeBytes += t.Bytes
+		u.Objects += t.Objects
 	}
 	c.usage = usage
 	if !recordCompletedCost(ctx, warn, mgr, c) {
@@ -82,7 +96,8 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 
 // minimumDurationDeleted is what result's run deleted in each class with a
 // minimum storage duration (pricingfallback.MinStorageDays): what its sweep
-// deleted, and what it left out of its manifest and deleted (#2049).
+// deleted, and what it left out of its manifest and deleted (#2049), with
+// what S3 stored of them, and whether that is an estimate (#2110 item 3).
 func minimumDurationDeleted(result *pipeline.Result) map[types.StorageClass]pipeline.ClassTotal {
 	if result == nil {
 		return nil
@@ -98,7 +113,9 @@ func minimumDurationDeleted(result *pipeline.Result) map[types.StorageClass]pipe
 			}
 			sum := out[class]
 			sum.Bytes += t.Bytes
+			sum.Stored += t.Stored
 			sum.Objects += t.Objects
+			sum.Estimated = sum.Estimated || t.Estimated
 			out[class] = sum
 		}
 	}

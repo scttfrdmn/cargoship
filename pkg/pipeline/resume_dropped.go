@@ -116,9 +116,15 @@ func (p *Pipeline) noteUndeletedIn(class types.StorageClass, o ClassTotal) {
 	p.undeleted[class] = t
 }
 
-// noteReplacedDeleted counts an object of bytes in class that deleteReplaced
+// noteReplacedDeleted counts o, an object in class that deleteReplaced
 // deleted, in Result.ReplacedDeleted (#2049). A class of "" is STANDARD.
-func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, bytes int64) {
+//
+// #2110 item 3: o is replacedObject.total, as Undeleted counts one it
+// couldn't delete, with what S3 stores of it. It counted the bytes of a
+// chunk's files alone, which recordResumeCost closed as what S3 stores of a
+// measured class, and charged early deletion on: 4096 B of a chunk S3
+// stores 200 B of.
+func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, o ClassTotal) {
 	if class == "" {
 		class = types.StorageClassStandard
 	}
@@ -126,8 +132,7 @@ func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, bytes int64) {
 		p.replacedDeleted = make(map[types.StorageClass]ClassTotal, 1)
 	}
 	t := p.replacedDeleted[class]
-	t.Bytes += bytes
-	t.Objects++
+	t.add(o)
 	p.replacedDeleted[class] = t
 }
 

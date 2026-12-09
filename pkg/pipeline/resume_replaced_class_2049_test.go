@@ -200,7 +200,7 @@ func TestDeleteReplaced_BooksTheClassS3Holds(t *testing.T) {
 				p.config.TierSelector = &StorageTierSelector{Enabled: true}
 			}
 			stderr := captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
-			assert.Equal(t, map[types.StorageClass]ClassTotal{tc.want: {Bytes: 4096, Objects: 1}}, p.replacedDeleted)
+			assert.Equal(t, map[types.StorageClass]ClassTotal{tc.want: {Bytes: 4096, Stored: 4096, Objects: 1, Estimated: true}}, p.replacedDeleted)
 			assert.Equal(t, []int{1, 0, 1}, []int{store.heads, store.lists, store.deletes},
 				"one HEAD per replaced key, no listing, and the delete")
 			assert.NotContains(t, stderr, "Could not")
@@ -231,7 +231,7 @@ func TestDeleteReplaced_WhatAHeadCantRead(t *testing.T) {
 		p := replacedPipeline(t, store, "p", "GLACIER_IR", chunks)
 		stderr := captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
 		t.Log(stderr)
-		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Objects: 2}},
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}},
 			p.replacedDeleted)
 		assert.Equal(t, 1, strings.Count(stderr, "Could not read the storage class"), "one warning")
 		assert.Contains(t, stderr, "⚠️  Could not read the storage class of 2 stored objects this resume deletes (")
@@ -260,7 +260,7 @@ func TestDeleteReplaced_ASlowClassReadStillDeletes(t *testing.T) {
 	assert.Equal(t, 1, store.deletes, "the delete is sent")
 	assert.NotContains(t, stderr, "Could not delete")
 	assert.Empty(t, p.undeleted)
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Objects: 2}},
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}},
 		p.replacedDeleted)
 	assert.Contains(t, stderr, "⚠️  Could not read the storage class of 2 stored objects this resume deletes (")
 	assert.Contains(t, stderr, "context deadline exceeded")

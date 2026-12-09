@@ -120,7 +120,12 @@ whole upload:
   `cargoship delete` does: `💰 Budget store: closed 1 accrual entry of the
   objects the resume removed, booking $… of early deletion …`. The minimum
   is counted from the resume, not from when the stopped run stored the
-  object, so the booking errs high.
+  object, so the booking errs high. It books what S3 stores of the object:
+  the size S3 lists it at, or, for a chunk whose files the resume stored
+  again, the size its entry records. Where its entry doesn't prove that
+  size, the class is recorded at its files' raw size, as an upload whose
+  stored size isn't known is
+  ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)).
 - A resume interrupted once its final manifest is stored (a Ctrl-C after
   S3's answer to that write was lost) doesn't look for what a stopped run
   left. It says so in one line, `⚠️  Interrupted before it looked under

@@ -1529,7 +1529,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 				// #2056 review round 2 (N1): S3 doesn't hold it, so it was
 				// billed for nothing, and is booked as neither.
 			case confirmed[key]:
-				p.noteReplacedDeleted(classes[key], left[key].bytes)
+				p.noteReplacedDeleted(classes[key], left[key].total())
 				deleted++
 			case err != nil:
 				warn(key, manifest.DeleteCause(err).Error())
