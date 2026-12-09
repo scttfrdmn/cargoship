@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -1437,13 +1438,15 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 // #2097 review, Q4: what is left is what the state counts, or, for a source
 // that has grown since the interruption, what a scan of it finds beyond
 // what the state says is stored, whichever is more, in files and bytes
-// alike. A scan that fails leaves the state's counts. The archive's frames
-// are the size the state recorded (L2), which the resume runs with.
+// alike. The scan counts only what the resumed run uploads, with its
+// state's exclusions and include list (gateScan, #2097 re-review). A scan
+// that fails leaves the state's counts. The archive's frames are the size
+// the state recorded (L2), which the resume runs with.
 func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	cfg := newResumePipelineConfig(state, nil, nil)
 	left := max(state.TotalFiles-state.CompletedFiles, 0)
 	leftBytes := max(state.TotalBytes-state.CompletedBytes, 0)
-	files, scanErr := manifest.ScanLocalFiles(state.SourceDir)
+	files, scanErr := gateScan(state.SourceDir, cfg)
 	if scanErr == nil {
 		var scanned int64
 		for _, f := range files {
@@ -1462,6 +1465,27 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 		load.members.FrameSize = cfg.FrameSize
 	}
 	return load
+}
+
+// gateScan scans root, a resume's source, for the files the resumed run
+// uploads, as cfg restores its upload's settings: none an exclusion matches
+// (manifest.ScanLocalFilesExcluding, which the scanner agrees with, #716),
+// and, when the upload has an include list, only the files it names, by
+// their path relative to root, as pipeline.ScannerStage.shouldInclude keeps
+// them (#148). An interrupted --incremental run's include list is its
+// changed files: #2097's re-review found the scan pricing the whole tree for
+// them, 2 TB for a 5 GB change, which the cost check and the volume quota
+// both refused.
+func gateScan(root string, cfg *pipeline.PipelineConfig) ([]manifest.FileInfo, error) {
+	files, err := manifest.ScanLocalFilesExcluding(root, cfg.ExcludePatterns)
+	if err != nil || len(cfg.IncludeOnlyFiles) == 0 {
+		return files, err
+	}
+	include := make(map[string]bool, len(cfg.IncludeOnlyFiles))
+	for _, rel := range cfg.IncludeOnlyFiles {
+		include[rel] = true
+	}
+	return slices.DeleteFunc(files, func(f manifest.FileInfo) bool { return !include[f.Path] }), nil
 }
 
 // resumeMembers is the ArchiveMembers the budget gate prices a resume's

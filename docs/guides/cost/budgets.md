@@ -421,11 +421,14 @@ Where the projection errs:
   `--frame-size`, 64 KiB, and more for the smaller frames a resume of an
   upload interrupted before v0.50.0 can still cut. That errs high: for data
   that compresses, and for many tiny files, whose headers zstd mostly
-  compresses away. A resume counts each file left, by its state or by a scan
-  of its source if that has grown since, at 3.1 KiB with the longest path in
-  its source; a resume or migration that can't scan its source, at about
-  7 KiB. A direct upload stores each file as it is, so it gets no allowance. The
-  volume quota counts the files' size alone. Before v0.52.0 a chunked
+  compresses away. A resume counts each file left, by its state or, if its
+  source has grown since, by a scan of what the resumed run uploads, with the
+  upload's exclusions and its include list (an `--incremental` run's changed
+  files), at 3.1 KiB with the longest path in its source; a resume or
+  migration that can't scan its source, at about 7 KiB. A direct upload
+  stores each file as it is, so it gets no allowance. The volume quota counts
+  the files' size alone, a resume's by the same count, so a grown source's
+  new files too. Before v0.52.0 a chunked
   upload's archive overhead wasn't counted, so the gate erred low for many
   tiny files that don't compress
   ([#1970](https://github.com/scttfrdmn/cargoship/issues/1970)).

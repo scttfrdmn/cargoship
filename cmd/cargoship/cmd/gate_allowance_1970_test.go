@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -70,6 +71,41 @@ func TestResumeGateLoad(t *testing.T) {
 			continue
 		}
 		assert.Equal(t, int64(7), load.objects, "a direct upload's: the 8 files scanned, less the 1 stored")
+	}
+
+	// #2097 re-review, Medium: the scan counts only what the resumed run
+	// uploads. Its state's include list (an interrupted --incremental run's
+	// changed files) and its exclusions leave the rest of the source out;
+	// the scan priced all of it, here 100 MiB for the 1 MiB left.
+	tree := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(tree, "big"), 0o755))
+	for i := range 100 {
+		name := filepath.Join(tree, fmt.Sprintf("f%03d.bin", i))
+		if i > 0 {
+			name = filepath.Join(tree, "big", fmt.Sprintf("f%03d.bin", i))
+		}
+		f, err := os.Create(name)
+		require.NoError(t, err)
+		require.NoError(t, f.Truncate(1<<20)) // sparse: 1 MiB, on no disk
+		require.NoError(t, f.Close())
+	}
+	for _, tc := range []struct {
+		name     string
+		settings *resume.UploadSettings
+	}{
+		{"an include list", &resume.UploadSettings{IncludeOnlyFiles: []string{"f000.bin"}}},
+		{"an exclusion", &resume.UploadSettings{ExcludePatterns: []string{"big"}}},
+	} {
+		for _, encrypt := range []bool{false, true} {
+			s := &resume.UploadState{SourceDir: tree, TotalFiles: 1, TotalBytes: 1 << 20, EncryptManifest: encrypt, Settings: tc.settings}
+			load := resumeGateLoad(ctx, s)
+			assert.InDelta(t, 1.0/1024, load.sizeGB, 1e-15, "%s: the 1 MiB the run uploads, not the 100 MiB source", tc.name)
+			files := load.objects
+			if encrypt {
+				files = load.members.Files
+			}
+			assert.Equal(t, int64(1), files, "%s (encrypted manifest %t): the 1 file the run uploads", tc.name, encrypt)
+		}
 	}
 }
 
