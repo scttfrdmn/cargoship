@@ -1,0 +1,26 @@
+{
+  "version": "v0.43.1",
+  "layout": "direct",
+  "set": "rooted-direct",
+  "upload_id": "20261209-3285daec",
+  "prefix": "/archives",
+  "manifest_key": "/archives/uploads/20261209-3285daec/manifest.json.gz",
+  "key_prefix": "/",
+  "upload_ids": [
+    "20261209-3285daec"
+  ],
+  "files": [
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.43.1rooted-direct2868971874/003/data.bin",
+      "base": "data.bin",
+      "sha256": "5ab775379b00e0ca28b6ee8c0b71b2e54307875de77c156356740d946a181be6",
+      "size": 4096
+    },
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.43.1rooted-direct2868971874/003/notes.txt",
+      "base": "notes.txt",
+      "sha256": "66c47963ad4a0786773e952b84a4915068ac3e86616336318e5f981a860bea96",
+      "size": 34
+    }
+  ]
+}

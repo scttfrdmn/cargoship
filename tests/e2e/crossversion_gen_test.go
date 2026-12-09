@@ -70,6 +70,10 @@ var extraFixtureSets = map[string][]string{
 	// Format 2.2 (dataset versions), and the first `dataset prune`, which
 	// compacts the oldest version it keeps behind a .pre-compact.bak.
 	"v0.31.0": {"chain", "compacted"},
+	// The last release that kept the slash after the bucket in s3://b//x
+	// (rootedSet, #2132): from v0.44.0 (#1012) a prefix has no surrounding
+	// slashes.
+	"v0.43.1": {"rooted-direct", "rooted-chunked", "rooted-chain"},
 	// Direct objects under files/ (#1020), prune's backup and deletes fixed
 	// (#906, #1086), and the first chosen release whose balance keeps the
 	// chunks its files still name (#903, v0.42.0). Earlier balances fail
@@ -88,6 +92,16 @@ func fixtureSets(version string) []string {
 
 // fixturePrefix is the S3 prefix every fixture is written under.
 const fixturePrefix = "archives"
+
+// rootedSet reports whether set is written to s3://bucket//archives, a
+// rooted set (#2132). A release before v0.44.0 kept the slash after the
+// bucket, so it recorded the prefix "/archives" and stored every key of the
+// upload under "/archives/uploads/<id>/", its manifest, its chunks and its
+// direct files alike. A file path can't begin with that slash, so the set's
+// fixture.json records it as KeyPrefix.
+func rootedSet(set string) bool {
+	return strings.HasPrefix(set, "rooted-")
+}
 
 // TestGenerateArchiveFixtures captures archives from released binaries. It skips
 // unless scripts/gen-archive-fixtures.sh has staged the binaries and named the
@@ -243,7 +257,14 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	if err := createBucket(substrateURL, bucket); err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}
-	dest := fmt.Sprintf("s3://%s/%s", bucket, fixturePrefix)
+	fm := fixtureManifest{Version: r.version, Layout: "chunked", Prefix: fixturePrefix}
+	if rootedSet(set) {
+		// #2132: the prefix as the release recorded it, so the readers'
+		// URL is s3://bucket//archives/uploads/<id>, as typed.
+		fm.Prefix, fm.KeyPrefix = "/"+fixturePrefix, "/"
+		r.prefix = fm.Prefix
+	}
+	dest := fmt.Sprintf("s3://%s/%s", bucket, fm.Prefix)
 	src := t.TempDir()
 
 	// Note deliberately NOT passed: --direct-upload-threshold-mb. Older releases
@@ -251,8 +272,7 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	// chosen by DATA SHAPE — file sizes that fall on either side of the
 	// direct-upload heuristic — which every version honors. write asserts the
 	// binary took the layout the shape selects.
-	fm := fixtureManifest{Version: r.version, Layout: "chunked", Prefix: fixturePrefix}
-	if set == "direct" || set == "encrypted-direct" {
+	if set == "direct" || set == "encrypted-direct" || set == "rooted-direct" {
 		fm.Layout = "direct"
 	}
 	if set != "direct" && set != "chunked" {
@@ -267,10 +287,10 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	var want map[string][]byte
 	var kmsKeyID string
 	switch set {
-	case "direct", "chunked":
-		want = fixtureSourceFiles(t, src, set)
-		fm.UploadIDs = []string{r.write(t, bucket, set, upload...)}
-	case "chain", "compacted":
+	case "direct", "chunked", "rooted-direct", "rooted-chunked":
+		want = fixtureSourceFiles(t, src, fm.Layout)
+		fm.UploadIDs = []string{r.write(t, bucket, fm.Layout, upload...)}
+	case "chain", "compacted", "rooted-chain":
 		want = map[string][]byte{}
 		for v := 1; v <= len(chainVersions); v++ {
 			for name, content := range writeChainVersion(t, src, v) {
@@ -296,7 +316,7 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	}
 	fm.UploadID = fm.UploadIDs[len(fm.UploadIDs)-1]
 
-	manifests := uploadManifests(t, bucket, fixturePrefix)
+	manifests := uploadManifests(t, bucket, fm.Prefix)
 	fm.ManifestKey = manifests[fm.UploadID]
 	if fm.ManifestKey == "" {
 		t.Fatalf("%s/%s: upload %s has no manifest; the bucket holds %v", r.version, set, fm.UploadID, manifests)
@@ -310,7 +330,7 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	if kmsKeyID != "" {
 		recorded, fm.Bucket = r.encryptedFilePaths(t, bucket, fm.UploadID)
 	} else {
-		recorded = chainFilePaths(t, bucket, fixturePrefix, fm.UploadID)
+		recorded = chainFilePaths(t, bucket, fm.Prefix, fm.UploadID)
 	}
 	if len(recorded) != len(want) {
 		t.Fatalf("%s/%s: the manifests name %d files %v, wrote %d", r.version, set, len(recorded), recorded, len(want))
@@ -337,7 +357,7 @@ func generateFixture(t *testing.T, r *releaseRun, set string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	captureObjectTree(t, bucket, dir)
+	captureObjectTree(t, bucket, dir, fm.KeyPrefix)
 	if kmsKeyID != "" {
 		captureKMSKey(t, dir, kmsKeyID)
 	}
@@ -356,6 +376,9 @@ type releaseRun struct {
 	workDir string
 	front   *emulatorFront
 	trap    *proxyTrap
+	// prefix is the prefix write finds the release's uploads under:
+	// fixturePrefix, or for a rooted set "/" + fixturePrefix (rootedSet).
+	prefix string
 }
 
 func newReleaseRun(t *testing.T, version, bin string, front *emulatorFront, trap *proxyTrap) *releaseRun {
@@ -367,6 +390,7 @@ func newReleaseRun(t *testing.T, version, bin string, front *emulatorFront, trap
 		workDir: t.TempDir(),
 		front:   front,
 		trap:    trap,
+		prefix:  fixturePrefix,
 	}
 	t.Logf("%s runs with exactly this environment: %s", version, strings.Join(r.env, " "))
 	return r
@@ -480,10 +504,10 @@ func (r *releaseRun) mustRun(t *testing.T, args ...string) (stdout, combined str
 // the difference between "two fixtures" and "the same fixture twice".
 func (r *releaseRun) write(t *testing.T, bucket, layout string, args ...string) string {
 	t.Helper()
-	before := uploadManifests(t, bucket, fixturePrefix)
+	before := uploadManifests(t, bucket, r.prefix)
 	_, out := r.mustRun(t, args...)
 	var added []string
-	for id := range uploadManifests(t, bucket, fixturePrefix) {
+	for id := range uploadManifests(t, bucket, r.prefix) {
 		if _, ok := before[id]; !ok {
 			added = append(added, id)
 		}
@@ -495,7 +519,7 @@ func (r *releaseRun) write(t *testing.T, bucket, layout string, args ...string) 
 
 	saidDirect := strings.Contains(out, "direct upload mode")
 	chunks := 0
-	for _, key := range listKeys(t, bucket, fmt.Sprintf("%s/uploads/%s/", fixturePrefix, id)) {
+	for _, key := range listKeys(t, bucket, fmt.Sprintf("%s/uploads/%s/", r.prefix, id)) {
 		if strings.Contains(key, "/shard-") {
 			chunks++
 		}
@@ -712,13 +736,20 @@ func listKeys(t *testing.T, bucket, prefix string) []string {
 }
 
 // captureObjectTree copies every object in bucket to dir, preserving key paths
-// so the tree can be replayed verbatim later.
-func captureObjectTree(t *testing.T, bucket, dir string) {
+// so the tree can be replayed verbatim later. Each key must start with
+// keyPrefix, which is cut from its path (fixtureManifest.KeyPrefix), and the
+// rest of it must be a path that holds every segment of the key: one with an
+// empty segment would be replayed at another key.
+func captureObjectTree(t *testing.T, bucket, dir, keyPrefix string) {
 	t.Helper()
 	ctx := context.Background()
 	client := fixtureS3Client()
 
 	for _, key := range listKeys(t, bucket, "") {
+		rel, ok := strings.CutPrefix(key, keyPrefix)
+		if !ok || rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, "//") {
+			t.Fatalf("can't capture the key %q under the key prefix %q: a file path would lose a segment of it", key, keyPrefix)
+		}
 		body, err := client.GetObject(ctx, &s3.GetObjectInput{
 			Bucket: aws.String(bucket),
 			Key:    aws.String(key),
@@ -730,7 +761,7 @@ func captureObjectTree(t *testing.T, bucket, dir string) {
 
 		// The upload ID is part of the key, so keys are stored relative to
 		// the bucket root and replayed as-is.
-		dest := filepath.Join(dir, "objects", filepath.FromSlash(key))
+		dest := filepath.Join(dir, "objects", filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 			t.Fatal(err)
 		}
