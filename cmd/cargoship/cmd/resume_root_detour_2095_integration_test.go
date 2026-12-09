@@ -63,6 +63,30 @@ func TestResume_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 	assert.Equal(t, []string{stored}, e.keys(t, "uploads/"+id), "and leaves the first run's copy at the bucket root")
 }
 
+// TestResume_ADirectUploadAtARootDetourDropsAFileTheSourceNoLongerHas pins
+// the one bucket-root copy such a resume removes (#2107 re-review): that of
+// a file the interrupted v0.51.1 run stored and the source no longer has.
+// The resume leaves the file out of the manifest, and deletes the object its
+// entry records once the manifest is stored, as it does any stored object
+// its manifest leaves out (#1959). The copy of a file the source still has
+// stays, as in TestResume_ADirectUploadAtARootDetourStoredBeforeTheFix.
+func TestResume_ADirectUploadAtARootDetourDropsAFileTheSourceNoLongerHas(t *testing.T) {
+	e := newUploadEmulator(t)
+	const prefix = "x/.."
+	src := writeSourceTree(t, files2052)
+	id, stored := e.interruptedAtARootDetourWith(t, src, prefix, "a.txt", "b.txt")
+	require.NoError(t, os.Remove(filepath.Join(src, "a.txt")))
+
+	out, err := runResumeCmd(t, id)
+	require.NoError(t, err, out)
+	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.Len(t, m.Files, 1)
+	assert.Equal(t, manifest.UploadKey(prefix, id, "files/b.txt"), m.Files[0].S3Key)
+	assert.Equal(t, []string{stored[1]}, e.keys(t, "uploads/"+id),
+		"the resume deletes %s, the copy of a.txt, and keeps b.txt's", stored[0])
+}
+
 // TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix is the Upgrading
 // note's other path for such an upload, from a host with no local state for
 // it: delete the interrupted upload, and upload the source again to the
@@ -91,21 +115,33 @@ func TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 // there. It returns the upload's ID and that key.
 func (e *uploadEmulator) interruptedAtARootDetour(t *testing.T, src, prefix string) (id, stored string) {
 	t.Helper()
+	id, keys := e.interruptedAtARootDetourWith(t, src, prefix, "a.txt")
+	return id, keys[0]
+}
+
+// interruptedAtARootDetourWith is interruptedAtARootDetour for a run
+// interrupted once it stored names, files of files2052, each at the key
+// v0.51.1 gave it, which it returns in the order of names.
+func (e *uploadEmulator) interruptedAtARootDetourWith(t *testing.T, src, prefix string, names ...string) (id string, stored []string) {
+	t.Helper()
 	id = fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
 	e.saveInterruptedState(t, src, prefix, id, resume.TransferModeDirect)
-	a := filepath.Join(src, "a.txt")
-	info, err := os.Stat(a)
-	require.NoError(t, err)
-	stored = path.Join(prefix, "uploads", id, "files", "a.txt")
-	require.Equal(t, "uploads/"+id+"/files/a.txt", stored)
-	_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-		Key: aws.String(stored), Body: bytes.NewReader([]byte(files2052["a.txt"]))})
-	require.NoError(t, err)
 	b, err := manifest.NewBuilder(id, src, e.bucket, prefix, testRegion)
 	require.NoError(t, err)
 	b.SetShardCount(4) // as the run's pipeline sets it
-	b.AddFile(manifest.FileEntry{Path: a, Size: info.Size(), ModTime: info.ModTime()})
-	b.RecordDirect(a, manifest.DirectFileRecord{S3Key: stored, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600})
+	for _, name := range names {
+		p := filepath.Join(src, name)
+		info, err := os.Stat(p)
+		require.NoError(t, err)
+		key := path.Join(prefix, "uploads", id, "files", name)
+		require.Equal(t, "uploads/"+id+"/files/"+name, key)
+		_, err = e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(key), Body: bytes.NewReader([]byte(files2052[name]))})
+		require.NoError(t, err)
+		b.AddFile(manifest.FileEntry{Path: p, Size: info.Size(), ModTime: info.ModTime()})
+		b.RecordDirect(p, manifest.DirectFileRecord{S3Key: key, Size: info.Size(), ModTime: info.ModTime(), Mode: 0o600})
+		stored = append(stored, key)
+	}
 	data, err := b.Build().ToJSONCompressed()
 	require.NoError(t, err)
 	e.storeUnder(t, prefix, id, manifest.PartialManifestFileNameGZ, data)
