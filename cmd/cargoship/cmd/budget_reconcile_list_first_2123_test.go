@@ -174,21 +174,29 @@ func TestListReconcileLocation_ListsTheCleanedRootOnce(t *testing.T) {
 // requestLog is f with each request it answers logged in order: a LIST as
 // "LIST <prefix>", with " after <token>" for a page after the first, and a
 // GET as "GET <key>". A LIST of a page of deniedPages after its first is
-// denied (AccessDenied).
+// denied (AccessDenied). The first page of emptyFirst is truncated and holds
+// nothing, as ListObjectsV2 may answer ("some or all (up to 1,000)"), and an
+// S3-compatible gateway that filters what it lists does: its token, the
+// prefix, goes on from the start.
 type requestLog struct {
 	*fakeBuckets
 	log         []string
 	deniedPages string
+	emptyFirst  string
 }
 
 func (r *requestLog) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	line := "LIST " + aws.ToString(in.Prefix)
+	prefix := aws.ToString(in.Prefix)
+	line := "LIST " + prefix
 	if in.ContinuationToken != nil {
 		line += " after " + aws.ToString(in.ContinuationToken)
 	}
 	r.log = append(r.log, line)
-	if in.ContinuationToken != nil && aws.ToString(in.Prefix) == r.deniedPages {
+	switch {
+	case in.ContinuationToken != nil && prefix == r.deniedPages:
 		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	case in.ContinuationToken == nil && prefix == r.emptyFirst:
+		return &s3.ListObjectsV2Output{IsTruncated: aws.Bool(true), NextContinuationToken: aws.String(prefix)}, nil
 	}
 	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
 }
@@ -208,6 +216,8 @@ func (r *requestLog) GetObject(ctx context.Context, in *s3.GetObjectInput, opts 
 // it refuses has no page after the first listed. S3 denying a later page
 // refuses the upload, as a denied first page does; and one denying the first
 // is asked nothing more of the root, not Holding, nor the first page again.
+// A first page that is truncated and empty is gone on from, to the first
+// page that holds an object (round 2).
 func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 	const root = "x/y/uploads/V/"
 	counted := cost.ListedUpload{Manifest: true, Newest: cleanedAt,
@@ -220,6 +230,7 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 		another  bool // the root holds a manifest, another upload's
 		denied   bool // S3 denies a LIST of the root's pages after the first
 		first    bool // S3 denies a LIST of the root's first page, and of every other
+		empty    bool // the root's first page is truncated and holds nothing
 		want     cost.ListedUpload
 		requests []string // those of the root, and the GETs, in order
 		warns    string
@@ -234,6 +245,12 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 			warns:    `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
 		{name: "the first page denied", pageSize: 1, first: true, want: refused, requests: read[:2],
 			warns: `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
+		// #2137 review, round 2, Low: an empty first page that is truncated
+		// isn't an empty root. Taken for one, the upload was counted from
+		// its root under the prefix as typed alone, and a resize booked its
+		// files under the prefix cleaned deleted, which never were.
+		{name: "an empty first page, truncated", pageSize: 1000, empty: true, want: counted,
+			requests: slices.Concat(read[:1], []string{"LIST " + root + " after " + root}, read[1:])},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, files := claimsUploadV()
@@ -243,6 +260,9 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 			}
 			if tc.first {
 				r.deniedPrefixes = map[string]bool{"b/" + root: true}
+			}
+			if tc.empty {
+				r.emptyFirst = root
 			}
 			for _, k := range append(files, root+"files/c.txt") { // c.txt is an object there no entry records
 				r.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
