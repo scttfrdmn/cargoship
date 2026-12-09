@@ -762,6 +762,14 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // whose s3:ListBucket has an s3:prefix condition does, stopped the run at
 // the project's own location, where a denied read of the manifest didn't.
 // The upload is refused instead.
+//
+// #2123: it lists that root first, and reads no manifest when it holds
+// nothing, as an upload stored since #2052 has there: the listing of prefix
+// has all of it, and counts it as it counts an upload under any other
+// prefix, whatever its manifest is. A manifest it couldn't read left such an
+// upload unmeasured, and every run read each one. S3 denying the listing
+// says nothing of what is there, so the manifest is read then, as before,
+// and an upload it records a file there of is refused.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
 	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
@@ -779,14 +787,24 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 	}
 	for _, id := range slices.Sorted(maps.Keys(manifests)) {
 		where := "s3://" + bucket + "/" + manifests[id].key
+		root := manifest.UploadKey(cleaned, id, "")
+		deniedRoot := func(err error) string {
+			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)
+		}
+		var there []s3types.Object
+		missing, listErr := listEveryObject(ctx, c, bucket, root, func(o s3types.Object) { there = append(there, o) })
+		switch {
+		case listErr != nil && !isAccessDenied(listErr):
+			return false, listErr
+		case missing:
+			return true, nil
+		case listErr == nil && len(there) == 0:
+			continue // nothing stored under cleaned: the listing has it all
+		}
 		m, err := readListedManifest(ctx, c, bucket, manifests[id].key, id)
 		if err != nil {
 			refuse(err.Error(), id)
 			continue
-		}
-		root := manifest.UploadKey(cleaned, id, "")
-		deniedRoot := func(err error) string {
-			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)
 		}
 		files, bad := cleanedFileKeys(m, prefix, id, root)
 		switch {
@@ -795,6 +813,9 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue
 		case len(files) == 0:
 			continue // none stored under cleaned: the listing has them all
+		case listErr != nil:
+			refuse(deniedRoot(listErr), id)
+			continue
 		}
 		// The roots the upload's manifest would be in there: Holding finds a
 		// root in each uploads/ segment of the key, and this one has none
@@ -811,18 +832,11 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue
 		}
 		u := uploads[id]
-		missing, err := listEveryObject(ctx, c, bucket, root, func(o s3types.Object) {
+		for _, o := range there {
 			if files[aws.ToString(o.Key)] {
 				addListedData(&u, o)
 				noteListed(&u, o)
 			}
-		})
-		switch {
-		case isAccessDenied(err):
-			refuse(deniedRoot(err), id)
-			continue
-		case missing || err != nil:
-			return missing, err
 		}
 		uploads[id] = u
 	}
