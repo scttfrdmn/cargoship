@@ -10,22 +10,23 @@ are accessible. If a job ID is given, only that job is checked.
 A chunk whose restored copy has expired is requested again, which is billed
 again. Before that, the check makes the checks the job's download would make
 first, with the job's settings: when that download would be refused as a
-whole (two files at one path at the destination, an older version's name for a
-newer version's file, or a file already there without the restore's
---overwrite or --skip-existing), nothing is requested, and the job stays
-pending.
+whole, nothing is requested.
 
-The refusal names the flag that lifts it: --overwrite, --skip-existing,
---newest-name-wins or --keep-copy. Give it to the check of that job, as in
-'cargoship restore jobs check &lt;job-id&gt; --overwrite'. The check records it with
-the job, as the restore records its own, makes the checks with it, and
-requests the retrieval again, and the job's download then applies it. These
-flags need the ID of a pending job.
+A refusal a flag lifts leaves the job pending, and names the flag:
+--overwrite or --skip-existing for a file already there, --newest-name-wins
+for an older version's name for a newer version's file, or --keep-copy for
+copies of one file recorded under two spellings of its source root. Give it
+to the check of that job, as in 'cargoship restore jobs check &lt;job-id&gt;
+--overwrite'. The check records it with the job, as the restore records its
+own, makes the checks with it, and requests the retrieval again, and the
+job's download then applies it. These flags need the ID of a pending job.
 
-A job whose selection names no file of its manifest (a content hash, DVC stage
-or commit it doesn't hold) can't be downloaded with any flag: the check
-requests nothing, and marks the job failed, as its download would, so
-'restore jobs clean' removes it.
+No flag lifts two of the job's files restoring to one path at its destination
+(with --flatten, or on a filesystem that ignores case), or a selection that
+names no file of its manifest (a content hash, DVC stage or commit it doesn't
+hold). Then the check requests nothing, and marks the job failed, as its
+download would, so 'restore jobs clean' removes it. For two files at one
+path, run the restore again, to separate directories or without --flatten.
 
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed

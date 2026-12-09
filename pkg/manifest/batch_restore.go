@@ -1470,6 +1470,14 @@ const maxListedCollisions = 10
 // restore can be retried elsewhere or with --newest-name-wins.
 var ErrSupersededNames = errors.New("refusing to restore")
 
+// ErrOutputCollision is returned (wrapped) when a restore is refused because
+// two of its files restore to one path at the destination (#908): with
+// --flatten, or on a destination that ignores case, Unicode normalization or
+// trailing dots and spaces, or that makes 8.3 short names. Nothing has been
+// written, and no flag lifts it: the restore can be retried to separate
+// directories, or without --flatten (#2128 review).
+var ErrOutputCollision = errors.New("refusing to restore")
+
 // supersededError is the refusal for superseded, older names mapped to the
 // newer names that would replace them (#1433). An older version's name and a
 // newer version's that differ only in case or normalization are a rename
@@ -1756,8 +1764,8 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		if byTrim {
 			hint += "; the destination ignores trailing dots and spaces in a name (Windows)"
 		}
-		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
-			n, hint, strings.Join(collisions, "; "))
+		collided = fmt.Errorf("%w: %d output path collision(s), so a file would be silently lost (%s): %s",
+			ErrOutputCollision, n, hint, strings.Join(collisions, "; "))
 	}
 	return nil, nil, errors.Join(copiesErr, collided)
 }

@@ -101,22 +101,23 @@ are accessible. If a job ID is given, only that job is checked.
 A chunk whose restored copy has expired is requested again, which is billed
 again. Before that, the check makes the checks the job's download would make
 first, with the job's settings: when that download would be refused as a
-whole (two files at one path at the destination, an older version's name for a
-newer version's file, or a file already there without the restore's
---overwrite or --skip-existing), nothing is requested, and the job stays
-pending.
+whole, nothing is requested.
 
-The refusal names the flag that lifts it: --overwrite, --skip-existing,
---newest-name-wins or --keep-copy. Give it to the check of that job, as in
-'cargoship restore jobs check <job-id> --overwrite'. The check records it with
-the job, as the restore records its own, makes the checks with it, and
-requests the retrieval again, and the job's download then applies it. These
-flags need the ID of a pending job.
+A refusal a flag lifts leaves the job pending, and names the flag:
+--overwrite or --skip-existing for a file already there, --newest-name-wins
+for an older version's name for a newer version's file, or --keep-copy for
+copies of one file recorded under two spellings of its source root. Give it
+to the check of that job, as in 'cargoship restore jobs check <job-id>
+--overwrite'. The check records it with the job, as the restore records its
+own, makes the checks with it, and requests the retrieval again, and the
+job's download then applies it. These flags need the ID of a pending job.
 
-A job whose selection names no file of its manifest (a content hash, DVC stage
-or commit it doesn't hold) can't be downloaded with any flag: the check
-requests nothing, and marks the job failed, as its download would, so
-'restore jobs clean' removes it.
+No flag lifts two of the job's files restoring to one path at its destination
+(with --flatten, or on a filesystem that ignores case), or a selection that
+names no file of its manifest (a content hash, DVC stage or commit it doesn't
+hold). Then the check requests nothing, and marks the job failed, as its
+download would, so 'restore jobs clean' removes it. For two files at one
+path, run the restore again, to separate directories or without --flatten.
 
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed
@@ -195,8 +196,8 @@ or its download would be refused.`,
 				if errors.As(err, &refused) {
 					// The job stays pending, for a check once the destination
 					// allows it, or one with the flag the refusal names. One
-					// whose selection no flag lifts fails (failUnselectable).
-					fmt.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnselectable(store, j, refused))
+					// whose refusal no flag lifts fails (failUnliftable).
+					fmt.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnliftable(store, j, refused))
 					failed++
 					continue
 				}
@@ -287,16 +288,20 @@ func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run e
 	return nil
 }
 
-// failUnselectable marks j failed when refused, its check's refusal, is that
-// its selection names no file of its manifest (jobSelectionError), as its
-// download would fail it, so that `restore jobs clean` removes it, and says
-// so; for any other refusal it does nothing, and says nothing.
-func failUnselectable(store *restore.Store, j *restore.Job, refused *downloadRefusedError) string {
-	var sel *jobSelectionError
-	if !errors.As(refused.refusal, &sel) {
+// failUnliftable marks j failed when refused, its check's refusal, is one no
+// flag lifts (noFlagLifts), as its download would fail it, so that `restore
+// jobs clean` removes it, and says so; for any other refusal it does
+// nothing, and says nothing. That leaves pending a job whose check was
+// canceled, or couldn't create its destination, for a check that can.
+//
+// A refusal no flag lifts beside one a flag lifts, two files at one path
+// and copies of a third, fails too: the download leaves such a job ready
+// for its --keep-copy, and then fails it for the collision.
+func failUnliftable(store *restore.Store, j *restore.Job, refused *downloadRefusedError) string {
+	if !noFlagLifts(refused.refusal) {
 		return ""
 	}
-	j.Status, j.Error = restore.JobStatusFailed, sel.Error()
+	j.Status, j.Error = restore.JobStatusFailed, refused.refusal.Error()
 	if err := store.Save(j); err != nil {
 		return fmt.Sprintf(" (and the job couldn't be marked failed: %v)", err)
 	}
@@ -494,14 +499,27 @@ func (e *downloadRefusedError) Error() string {
 
 // flagLiftsRefusal reports whether refusal, a download's, is one a flag
 // lifts: --overwrite or --skip-existing (#915), --newest-name-wins (#1043),
-// or --keep-copy (#1972).
+// or --keep-copy (#1972), and holds none no flag lifts (noFlagLifts).
 func flagLiftsRefusal(refusal error) bool {
+	if noFlagLifts(refusal) {
+		return false
+	}
 	for _, err := range []error{manifest.ErrExistingFiles, manifest.ErrSupersededNames, manifest.ErrTwoCopies, manifest.ErrKeepCopy} {
 		if errors.Is(refusal, err) {
 			return true
 		}
 	}
 	return false
+}
+
+// noFlagLifts reports whether refusal, a download's, holds one no flag
+// lifts (#2128 review): a selection that names no file of the job's
+// manifest (jobSelectionError), or two of its files that restore to one
+// path at its destination (#908), which a restore to separate directories,
+// or without --flatten, avoids.
+func noFlagLifts(refusal error) bool {
+	var sel *jobSelectionError
+	return errors.As(refusal, &sel) || errors.Is(refusal, manifest.ErrOutputCollision)
 }
 
 func (e *downloadRefusedError) Unwrap() error { return e.refusal }

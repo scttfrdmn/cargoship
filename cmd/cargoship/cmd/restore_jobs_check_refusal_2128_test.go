@@ -107,6 +107,21 @@ func TestJobRefusal(t *testing.T) {
 		})
 	}
 
+	// #2128 review: two files at one path (#908), which no flag lifts.
+	t.Run("two files that --flatten restores to one path", func(t *testing.T) {
+		job, load := jobRefusalCase(t)
+		m, err := load(t.Context(), "b", "p", "u1", false)
+		require.NoError(t, err)
+		m.Files = []manifest.FileEntry{{Path: "/src/x/config.txt", Size: 1, ChunkID: 0, S3Key: "c0.tar.zst"},
+			{Path: "/src/y/config.txt", Size: 1, ChunkID: 0, S3Key: "c0.tar.zst"}}
+		job.Selection, job.Flatten = restore.SelectionCriteria{FilePaths: []string{"/src/x/config.txt", "/src/y/config.txt"}}, true
+		refusal, unchecked := jobRefusal(t.Context(), job, load)
+		require.NoError(t, unchecked)
+		require.ErrorIs(t, refusal, manifest.ErrOutputCollision)
+		assert.ErrorContains(t, refusal, "1 output path collision(s)")
+		assert.False(t, flagLiftsRefusal(refusal))
+	})
+
 	t.Run("it reads the manifest as the job's --allow-relocated says", func(t *testing.T) {
 		for _, allow := range []bool{false, true} {
 			job, load := jobRefusalCase(t)
@@ -143,6 +158,18 @@ func TestRequestAgain(t *testing.T) {
 			"(no retrieval was requested): refusing to restore: … re-run with --the-flag; to lift it, pass the flag it names to "+
 			"`cargoship restore jobs check j1`, which records it with the job, for its download too, and requests the retrieval again")
 		assert.Empty(t, client.requested, "RestoreObject requests sent")
+	}
+	// #2128 review: one no flag lifts names none, beside a copies refusal too.
+	collided := fmt.Errorf("%w: 1 output path collision(s), so a file would be silently lost", manifest.ErrOutputCollision)
+	for _, refusal := range []error{collided, errors.Join(fmt.Errorf("%w: … re-run with --keep-copy", manifest.ErrTwoCopies), collided),
+		&jobSelectionError{err: errors.New(`no file with content hash "h-x" in manifest`)}} {
+		gr := s3pkg.NewGlacierRestorer(&retrievalsS3{}, 1)
+		job := &restore.Job{ID: "j1", Bucket: "b", ChunkKeys: []string{"c0.tar.zst"}}
+		_, err := requestAgain(t.Context(), io.Discard, gr, job, s3pkg.RestoreTierStandard, func() (error, error) {
+			return refusal, nil
+		})
+		require.ErrorIs(t, err, refusal)
+		assert.NotContains(t, err.Error(), "restore jobs check", "no flag of the check's lifts it")
 	}
 	for _, tc := range []struct {
 		name       string
@@ -282,25 +309,47 @@ func TestRecordCheckFlags(t *testing.T) {
 	assert.Equal(t, restore.JobStatusPendingGlacier, got.Status)
 }
 
-// TestFailUnselectable pins what a check does with a job whose selection
-// names no file of its manifest (#2128 review): it marks the job failed, as
-// its download would, so `restore jobs clean` removes it, and says so. Any
-// other refusal leaves the job pending, and adds nothing.
-func TestFailUnselectable(t *testing.T) {
-	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
-	store := checkStore2128(t, job)
-	other := &downloadRefusedError{job: job.ID, frozen: 1, refusal: fmt.Errorf("%w: …", manifest.ErrExistingFiles)}
-	assert.Empty(t, failUnselectable(store, job, other))
-	got, err := store.Load(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, restore.JobStatusPendingGlacier, got.Status, "a refusal a flag lifts leaves the job pending")
-
-	sel := &downloadRefusedError{job: job.ID, frozen: 1, refusal: &jobSelectionError{err: errors.New(`no file with content hash "h-x" in manifest`)}}
-	assert.Equal(t, "; no flag lifts that, so the job is marked failed, as its download would be, and 'cargoship restore jobs clean' "+
-		"removes it", failUnselectable(store, job, sel))
-	got, err = store.Load(job.ID)
-	require.NoError(t, err)
-	assert.Equal(t, restore.JobStatusFailed, got.Status)
-	assert.Equal(t, `no file with content hash "h-x" in manifest`, got.Error)
-	assert.NotContains(t, sel.Error(), "restore jobs check", "no flag of the check's lifts it")
+// TestFailUnliftable pins what a check does with a job whose download
+// would be refused whatever its flags (#2128 review): one whose selection
+// names no file of its manifest, or two of whose files restore to one path
+// (#908), alone or beside a refusal a flag lifts. It marks the job failed,
+// as its download would, so `restore jobs clean` removes it, and says so.
+// Any other refusal, one a flag lifts, a context canceled or a destination
+// it couldn't create, leaves the job pending, and adds nothing.
+func TestFailUnliftable(t *testing.T) {
+	const failed = "; no flag lifts that, so the job is marked failed, as its download would be, and " +
+		"'cargoship restore jobs clean' removes it"
+	collided := fmt.Errorf("%w: 1 output path collision(s), so a file would be silently lost", manifest.ErrOutputCollision)
+	twoCopies := fmt.Errorf("%w: … re-run with --keep-copy", manifest.ErrTwoCopies)
+	for _, tc := range []struct {
+		name    string
+		refusal error
+		fails   bool
+	}{
+		{"a refusal a flag lifts", fmt.Errorf("%w: …", manifest.ErrExistingFiles), false},
+		{"a context canceled", context.Canceled, false},
+		{"a destination it couldn't create", fmt.Errorf("create destination directory: %w", os.ErrPermission), false},
+		{"a selection that names no file", &jobSelectionError{err: errors.New(`no file with content hash "h-x" in manifest`)}, true},
+		{"two files at one path", collided, true},
+		{"two files at one path, beside copies of one", errors.Join(twoCopies, collided), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
+			store := checkStore2128(t, job)
+			refused := &downloadRefusedError{job: job.ID, frozen: 1, refusal: tc.refusal}
+			said := failUnliftable(store, job, refused)
+			got, err := store.Load(job.ID)
+			require.NoError(t, err)
+			if !tc.fails {
+				assert.Empty(t, said)
+				assert.Equal(t, restore.JobStatusPendingGlacier, got.Status, "the job stays pending")
+				assert.Empty(t, got.Error)
+				return
+			}
+			assert.Equal(t, failed, said)
+			assert.Equal(t, restore.JobStatusFailed, got.Status)
+			assert.Equal(t, tc.refusal.Error(), got.Error, "the download's error")
+			assert.NotContains(t, refused.Error(), "restore jobs check", "no flag of the check's lifts it")
+		})
+	}
 }

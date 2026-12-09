@@ -84,6 +84,7 @@ func TestOutputCollisions_FoldsOnlyBetweenFiles(t *testing.T) {
 
 				_, _, err = run([]FileEntry{other, a0, a}, order, fold)
 				assert.ErrorIs(t, err, ErrTwoCopies, "no --keep-copy chooses")
+				assert.ErrorIs(t, err, ErrOutputCollision, "#2128 review: and the collision, which no flag lifts")
 				assert.ErrorContains(t, err, "refusing to restore: 1 output path collision(s)")
 			}
 			_, _, err := run([]FileEntry{other, a0, a}, order, false)

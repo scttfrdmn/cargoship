@@ -608,10 +608,11 @@ and no longer records the restore's flag.
 `restore jobs check` requests a job's retrieval again when a chunk's restored
 copy has expired, which is billed again. Since v0.52.0 it first makes these
 checks, with the settings saved with the job, as its download would. When the
-download would be refused, it requests nothing, says why, exits `1`, and
-leaves the job pending. Check it again once the destination allows it, or give
-the check the flag the refusal names: `--overwrite`, `--skip-existing`,
-`--newest-name-wins` or `--keep-copy`, as in
+download would be refused, it requests nothing, says why, and exits `1`.
+
+A refusal a flag lifts leaves the job pending. Check it again once the
+destination allows it, or give the check the flag the refusal names:
+`--overwrite`, `--skip-existing`, `--newest-name-wins` or `--keep-copy`, as in
 `cargoship restore jobs check <job-id> --overwrite`. The check records the
 flag with the job, as the restore records its own, makes the checks with it,
 and requests the retrieval again, and the job's download then applies it.
@@ -619,10 +620,12 @@ These flags need the ID of a pending job. A job a v0.51.1 restore saved into a
 directory that already held some of its files, whose restored copies expired,
 is finished this way.
 
-A job whose selection names no file of its manifest (a content hash, DVC stage
-or commit it doesn't hold) can't be downloaded with any flag. The check
-requests nothing for it, and marks it failed, as its download would, so
-`restore jobs clean` removes it.
+No flag lifts two of the job's files restoring to one path at its destination,
+or a selection that names no file of its manifest (a content hash, DVC stage
+or commit it doesn't hold). The check requests nothing for such a job, and
+marks it failed, as its download would, so `restore jobs clean` removes it.
+For two files at one path, run the restore again, to separate directories or
+without `--flatten`.
 
 ## Deferred restore jobs
 
