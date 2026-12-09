@@ -782,8 +782,12 @@ taken for the compaction, even when S3 gives the copy a new ETag, as under
 SSE-KMS or for a multipart write
 ([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
 backup again, as prune's error says to when a version was rewritten meanwhile,
-leaves that. The copy builds on the versions the prune removed, so once one of
-them is gone the cycle gets this warning and a full version. Once the chain is
+leaves that. So does prune's own undo of a compaction when a version it merges
+was rewritten meanwhile: the undo stores the backup's bytes, not the manifest
+re-encoded, which can be another size, as for a manifest a later release stored
+([#2062](https://github.com/scttfrdmn/cargoship/issues/2062)). The copy builds
+on the versions the prune removed, so once one of them is gone the cycle gets
+this warning and a full version. Once the chain is
 recorded as the prune left it, a copy stored over the compaction, any other
 manifest written over it, or one stored beside it where a restore reads it
 first, as at an encrypted name, gets a full version on the next cycle, and the
@@ -792,6 +796,11 @@ the compaction ([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)).
 Before, the cycles built on a dataset that didn't restore, with no warning. The
 next expiry refreshed the entry when the copy was of the manifest the writer
 had stored, so it never healed.
+
+A manifest of another size stored over a compaction this writer hasn't recorded
+yet, not a copy of the backup, still passes for the compaction: a listing can't
+tell the two apart. Once a cycle has recorded the compaction, the manifest there
+is held to that record.
 
 On a store whose listings give no ETags, the writer records the ETag a HEAD
 gives of the compaction, where its role may HEAD its manifests. When the
