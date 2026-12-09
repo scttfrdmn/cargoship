@@ -3114,6 +3114,10 @@ func retargetWarning(root manifest.SourceRoot, viaGiven, prev *manifest.Manifest
 // previousManifestReadError is the error sync fails with when the previous state
 // exists but can't be read (#992).
 func previousManifestReadError(bucket, prefix string, err error) error {
+	if re := (*rootedChainError)(nil); errors.As(err, &re) { // #2139 review H1
+		return fmt.Errorf("sync refused: %w. To back up this source, rerun with --force to upload every file as a "+
+			"full version that doesn't build on it", err)
+	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) { // #1629
 		return fmt.Errorf("sync refused: %w; %s, or rerun with --force to upload every file as a full version "+
 			"that doesn't build on it", err, trustPlaintextHint)

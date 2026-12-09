@@ -220,6 +220,12 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
+			// #2139 review M1, L1: a manifest that records the prefix "/p"
+			// can have objects under /p/uploads/<id>/, which this delete
+			// doesn't list (#2141).
+			if err := refuseRootedDelete(m, bucket, prefix); err != nil {
+				return err
+			}
 			// #1616: a run that stopped while storing a chunk left its
 			// multipart upload open under uploads/<id>/, and S3 bills its
 			// parts until it is aborted. listOrphanState listed them already.

@@ -4158,6 +4158,11 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 			return previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset, legacy: true}
 		}
 		return previousManifestResolution{source: deltaSourceNone}
+	case errors.As(err, new(*rootedChainError)):
+		// #2139 review H1: nor does it on a chain with a rooted version.
+		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
+			"refusing to back up on top of the previous version under s3://%s/%s: %w. To back up this source, %s",
+			p.bucket, p.prefix, err, fleetForceSync(p, "to start a new full version that doesn't build on it"))}
 	case errors.Is(err, manifest.ErrManifestDowngrade):
 		// #1629: a manifest of the chain is refused as a read refuses it, so
 		// a version built on it wouldn't restore. The cache doesn't stand in:
@@ -4442,6 +4447,11 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 		default:
 			return nil, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
+	}
+	// #2139 review H1: a version built on a chain with a rooted version
+	// wouldn't restore that version's files (#2141).
+	if err := refuseRootedChain(chain, latest, role); err != nil {
+		return nil, err
 	}
 	src, err := s.locateManifest(ctx, latest, role)
 	if err != nil {

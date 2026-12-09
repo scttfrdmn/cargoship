@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"path"
 	"strings"
 	"time"
 
@@ -830,10 +829,13 @@ func rootedNote(uploadID string, src manifest.ManifestSource) string {
 	if !src.Rooted {
 		return ""
 	}
-	root := path.Dir(src.Key)
+	// #2139 review L2: cut as stored. path.Dir cleans "//", so a /x//y
+	// upload was said to be under /x/y/.
+	root := src.Key[:max(strings.LastIndex(src.Key, "/"), 0)]
+	prefix := strings.TrimSuffix(root, "/uploads/"+uploadID)
 	return fmt.Sprintf("ℹ️  Upload %s is stored under s3://%s/%s/, where a release before v0.44.0 stored an upload to "+
 		"s3://%s/%s: it kept the slash after the bucket (#2132). It is read there.\n", uploadID, src.Bucket, root,
-		src.Bucket, path.Dir(path.Dir(root)))
+		src.Bucket, prefix)
 }
 
 // addAllowRelocatedFlag adds --allow-relocated, for a command that reads an

@@ -77,6 +77,9 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	}
 	if plan, err = trustChainPlan(ctx, warn, plan, root, fetch, func(cctx context.Context, p *incrementalPlan) error {
 		if _, err := store.guardedChain(cctx, p.prev, way.chain()); err != nil {
+			if errors.As(err, new(*rootedChainError)) { // #2139 review H1
+				return fmt.Errorf("%w. To back up this source, %s", err, way.full())
+			}
 			return err
 		}
 		return chainSkipsStored(cctx, client, state.Bucket, state.Prefix, p)

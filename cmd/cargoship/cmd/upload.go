@@ -994,6 +994,9 @@ Examples:
 				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
 					func(cctx context.Context, p *incrementalPlan) error {
 						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
+							if errors.As(err, new(*rootedChainError)) { // #2139 review H1
+								return fmt.Errorf("upload refused: %w. To back up this source, %s", err, way.full())
+							}
 							return err
 						}
 						return chainSkipsStored(cctx, s3Client, bucket, prefix, p)
@@ -3585,6 +3588,9 @@ func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *
 	chain, err := store.guardedChain(ctx, prev, way.chain())
 	if err == nil {
 		return chain, nil
+	}
+	if errors.As(err, new(*rootedChainError)) { // #2139 review H1
+		return nil, fmt.Errorf("upload refused: %w. To back up this source, %s", err, way.full())
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
 		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())

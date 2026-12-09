@@ -195,7 +195,7 @@ func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 			require.Error(t, err, "a version built on a chain with a rooted version wouldn't restore its files:\n%s", out)
 			t.Log(err)
 			assert.Equal(t, ExitError, ExitCode(err))
-			assert.Contains(t, err.Error(), "upload "+v1+" ", "it names the rooted version")
+			assert.Contains(t, err.Error(), "upload "+v1+",", "it names the rooted version")
 			assert.Contains(t, err.Error(), `records the prefix "/x"`)
 			assert.Contains(t, err.Error(), "/x/uploads/"+v1+"/")
 			assert.Contains(t, err.Error(), "#2141")
@@ -205,8 +205,52 @@ func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 				assert.Contains(t, err.Error(), "without --incremental", "it names the full version")
 			}
 			assert.Equal(t, before, e.bucketState(t, prefix), "nothing was written")
+
+			// The full version it names doesn't build on the chain, and
+			// restores every file.
+			known := uploadIDs(e.keys(t, prefix), prefix)
+			if tc.sync {
+				require.NoError(t, runSyncCmd(t, e, src, prefix, "--force"))
+			} else {
+				_, err = e.upload(t, src, prefix)
+				require.NoError(t, err)
+			}
+			full := e.newUploadID(t, prefix, known...)
+			dest := t.TempDir()
+			out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+full, dest, "--region", testRegion, "--all")
+			require.NoError(t, err, "restore of the full version:\n%s", out)
+			_, err = os.Stat(findRestored(t, dest, "old.txt"))
+			assert.NoError(t, err)
 		})
 	}
+}
+
+// TestRunOneSync_AChainWithARootedVersionIsRefused is
+// TestBuildOn_AChainWithARootedVersionIsRefused for a ghostship cycle, which
+// reads the version it builds on from S3 as sync does (#2139 review H1). It
+// is refused the same way, and names the agent's own full version, which
+// keeps the source's excludes and encryption.
+func TestRunOneSync_AChainWithARootedVersionIsRefused(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2132 old\n"})
+	p := fleetCycleParams(t, e, src, e.s3)
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	v1 := res.Result.UploadID
+	e.rootUpload(t, p.prefix, v1)
+	touchFile(t, src, "new.txt", "cargoship-test 2132 new\n", time.Now().Add(-time.Hour))
+	before := e.bucketState(t, p.prefix)
+
+	_, err = runOneSync(ctx, p)
+	require.Error(t, err, "a cycle must not build on a chain with a rooted version")
+	t.Log(err)
+	assert.Contains(t, err.Error(), "refusing to back up on top of the previous version")
+	assert.Contains(t, err.Error(), "upload "+v1+",")
+	assert.Contains(t, err.Error(), `records the prefix "/writers/w1"`)
+	assert.Contains(t, err.Error(), "#2141")
+	assert.Contains(t, err.Error(), composeExec, "it names the agent's full version")
+	assert.Equal(t, before, e.bucketState(t, p.prefix), "nothing was written")
 }
 
 // TestDelete_AManifestThatRecordsARootedPrefixIsRefused pins M1 and L1 of the

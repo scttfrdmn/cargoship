@@ -557,8 +557,8 @@ func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
 //     one with it (rootedTwin).
 type ObjectKeys struct {
 	recordedPrefix, readPrefix, bucket string
-	// rooted is the recorded prefix when it is rooted (IsRootedPrefix) and
-	// the manifest is read from it, without its leading slash; "" otherwise.
+	// rooted is the recorded prefix, "/p", when it is rooted (IsRootedPrefix)
+	// and the manifest is read from p; "" otherwise.
 	rooted string
 	// allFull is whether every file key is a full key (fullKeys), and full
 	// holds those keys of a merged chain's files that are.
