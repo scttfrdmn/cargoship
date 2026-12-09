@@ -81,8 +81,10 @@ version that stores none, the version before it's. One stored without the key
 may have replaced an encrypted manifest, so --deep fails. A manifest written
 before v0.44.0 can't be checked this way and gets a warning.
 --trust-plaintext-manifest accepts one you know is genuine. Without --deep,
-verify reads no data, so it can't refuse the manifest; it reads how one data
-object is stored, and warns when --deep would refuse the manifest read.
+verify reads no data, so it can't refuse the manifest. It reads how the data
+is stored, with HEADs of up to three of each version's data objects, from the
+version read down its chain until one is under a KMS key, and warns when
+--deep would refuse the manifest read.
 
 Give several upload URLs and verify checks each of them in turn, all of them
 whatever any one finds, and fails if any does. An upload given twice is

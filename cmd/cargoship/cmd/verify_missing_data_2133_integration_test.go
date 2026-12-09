@@ -92,7 +92,8 @@ func TestVerify_ADataObjectItFindsMissingFails(t *testing.T) {
 				assert.Contains(t, out, "S3 has no object at 1 of the keys it names", mode)
 				assert.NotContains(t, out, "✅ Validation: PASS", mode)
 				if !tc.direct {
-					assert.Contains(t, out, "Manifest storage: not checked: none of the data objects it looked for is there", mode)
+					assert.Contains(t, out, "Manifest storage: not checked: no data object it looked for was found (HEAD s3://"+e.bucket+"/"+key+
+						": the data object isn't there)", mode)
 				}
 			}
 		})

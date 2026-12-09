@@ -310,11 +310,12 @@ still can't. A version linked to one that records another dataset is refused as
 well, whatever its manifest's form.
 
 Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
-They read how one data object of the version read is stored (one HEAD request,
-or, when S3 has no object there, a HEAD of each of up to three of its objects,
-and a second for the manifest object only when that data is under a KMS key) and
-warn when `--deep` would refuse it. For a version that stores no data of its
-own, that object is the version before it's. The exit code reports the
+They read how the data is stored, with HEAD requests, and warn when `--deep`
+would refuse the manifest. From the version read down its chain, they HEAD
+each version's first data object, or, when S3 has no object there, each of up
+to three of its objects, until one is there. They stop at the first one stored
+under a KMS key, and only then HEAD the manifest object too. A version that
+stores no data of its own takes no HEAD. The exit code reports the
 manifest's consistency, and, since v0.52.0, each data object those HEADs found
 missing: S3 answered not found at its key and at every other key a read looks
 for it at, so `verify` prints `❌ Data object missing: s3://…` and fails

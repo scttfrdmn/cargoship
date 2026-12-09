@@ -111,8 +111,10 @@ version that stores none, the version before it's. One stored without the key
 may have replaced an encrypted manifest, so --deep fails. A manifest written
 before v0.44.0 can't be checked this way and gets a warning.
 --trust-plaintext-manifest accepts one you know is genuine. Without --deep,
-verify reads no data, so it can't refuse the manifest; it reads how one data
-object is stored, and warns when --deep would refuse the manifest read.
+verify reads no data, so it can't refuse the manifest. It reads how the data
+is stored, with HEADs of up to three of each version's data objects, from the
+version read down its chain until one is under a KMS key, and warns when
+--deep would refuse the manifest read.
 
 Give several upload URLs and verify checks each of them in turn, all of them
 whatever any one finds, and fails if any does. An upload given twice is
@@ -682,13 +684,13 @@ func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, resto
 
 // warnManifestStorage is what verify says about how the manifest it read is
 // stored, without --deep (#1581). It reads no data, so it refuses nothing, but
-// one HEAD of a data object shows whether --deep would refuse the manifest:
-// the first the manifest names of its own, or when it names none (#1615), the
-// nearest older version's. Only when that object is under a KMS key does a
-// second HEAD read how a plaintext manifest object is stored; an encrypted one
-// takes none (see CheckHead). It names each data object in bucket its HEADs
-// found missing, and returns their keys (#2133): a read of one fails, so
-// verify does. A HEAD S3 refused is "not checked", as before.
+// HEADs of data objects show whether --deep would refuse the manifest: up to
+// three of each version's own, from the version read down its chain (#1615),
+// until one is under a KMS key. Only then does a further HEAD read how a
+// plaintext manifest object is stored; an encrypted one takes none (see
+// CheckHead). It names each data object in bucket its HEADs found missing,
+// and returns their keys (#2133): a read of one fails, so verify does. A HEAD
+// S3 refused is "not checked", as before.
 func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storage *manifest.ManifestStorageGuard) []string {
 	err := storage.CheckHead(ctx)
 	for _, n := range storage.Notes() {
@@ -704,7 +706,9 @@ func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storag
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
 			"   💡 %s\n", err, trustPlaintextHint)
 	case errors.Is(err, manifest.ErrDataObjectMissing):
-		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: none of the data objects it looked for is there\n")
+		// #2140 review: an older version's HEAD may have been refused, so
+		// only the first object looked for is known to be missing.
+		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: no data object it looked for was found (%v)\n", err)
 	case err != nil:
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
 	}
