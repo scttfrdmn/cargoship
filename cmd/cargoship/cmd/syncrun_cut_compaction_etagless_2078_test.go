@@ -81,12 +81,12 @@ func TestExpiredListing_HeadSinceListing(t *testing.T) {
 		{"modified since", 10, listed.Add(2 * time.Second), "last modified at"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := &expiredListing{objects: map[string]manifest.ObjectStamp{k: {Key: k, Size: 10}},
-				modified: map[string]time.Time{k: listed}, sinceListing: true}
+			l := newChainListing()
+			l.objects[k] = manifest.ObjectStamp{Key: k, Size: 10}
+			l.modified = map[string]time.Time{k: listed}
 			requireHeadSinceListing(t, l, id, k, tc.size, tc.modified, tc.refused)
 		})
 	}
-	assert.True(t, newChainListing().sinceListing, "the chain check's listing refuses a HEAD of a rewrite")
 }
 
 // TestListExpired_RefusesAHEADOfAManifestRewrittenSinceIt pins the expiry's

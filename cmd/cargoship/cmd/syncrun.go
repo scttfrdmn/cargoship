@@ -2351,10 +2351,10 @@ func unchainedVersions(ctx context.Context, client s3ListHeadAPI, bucket, prefix
 
 // newChainListing returns an empty listing for listVersionManifests to fill.
 // A HEAD of one of its manifests that shows it rewritten since the listing
-// is refused (sinceListing, #2083 review L1).
+// is refused (headSinceListing, #2083 review L1).
 func newChainListing() *expiredListing {
 	return &expiredListing{manifests: make(map[string]bool), compacted: make(map[string]bool),
-		objects: make(map[string]manifest.ObjectStamp), finals: make(map[string][]string), sinceListing: true}
+		objects: make(map[string]manifest.ObjectStamp), finals: make(map[string][]string)}
 }
 
 // readChain is the chain of a cache entry's version as readEntryChain read
@@ -3164,16 +3164,15 @@ type expiredListing struct {
 	// and headless says, by key, why one of those has none (headRecorded,
 	// #2070).
 	heads, headless map[string]string
-	// sinceListing is set on the chain check's listing (newChainListing),
-	// whose HEAD of a compacted manifest is the ETag of the stamp a cut
-	// records (#2078), and on an expiry's (listExpired), whose HEAD of a
-	// version's manifest judges the compaction and is the ETag the refresh
-	// records (headStamped, #2075): a HEAD that shows the manifest rewritten
-	// since the listing, by modified, the time each final manifest was
-	// listed last modified, or by size, is refused (headSinceListing, #2083
-	// review L1).
-	sinceListing bool
-	modified     map[string]time.Time
+	// modified is the time the listing gave each final manifest as last
+	// modified, by key. A HEAD after the listing that shows the manifest
+	// rewritten since, by that time or by size, is refused
+	// (headSinceListing, #2083 review L1): of the chain check's listing
+	// (newChainListing), the HEAD of a compacted manifest is the ETag of the
+	// stamp a cut records (#2078), and of an expiry's (listExpired), the
+	// HEAD of a version's manifest judges the compaction and is the ETag the
+	// refresh records (headStamped, #2075).
+	modified map[string]time.Time
 }
 
 // listExpired lists every object under the writer's uploads/ roots, with no
@@ -3209,8 +3208,7 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		inChain[id] = true
 	}
 	l := &expiredListing{named: len(keys), manifests: make(map[string]bool, len(chain)), compacted: make(map[string]bool),
-		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain)),
-		sinceListing: true}
+		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain))}
 	stored := make(map[string]bool, len(want))
 	for _, lp := range lps {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
@@ -3417,20 +3415,15 @@ func (l *expiredListing) headStamped(ctx context.Context, client objectHeader, b
 }
 
 // head reads, with a HEAD, the ETag of k, a final manifest of version id
-// listed with none, into heads, or why it has none into headless (headETag,
-// #2070). A key listed with one, or read already, isn't read again. Any
-// other failure is returned. #2083 review L1: of the chain check's listing,
-// or an expiry's, one that shows k rewritten since the listing is too
-// (headSinceListing).
+// listed with none, into heads, or why it has none into headless
+// (headManifest, #2070). A key listed with one, or read already, isn't read
+// again. Any other failure is returned, and so is a HEAD that shows k
+// rewritten since the listing (headSinceListing, #2083 review L1).
 func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, id, k string) error {
 	if _, done := l.headless[k]; done || l.etag(k) != "" {
 		return nil
 	}
-	read := headETag
-	if l.sinceListing {
-		read = l.headSinceListing
-	}
-	etag, why, err := read(ctx, client, bucket, k, id)
+	etag, why, err := l.headSinceListing(ctx, client, bucket, k, id)
 	switch {
 	case err != nil:
 		return err
@@ -3448,11 +3441,12 @@ func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, 
 	return nil
 }
 
-// headSinceListing is headETag of key, a final manifest of upload id the
-// chain check's listing, or an expiry's, gave no ETag for, that refuses a
-// HEAD showing it rewritten since the listing, by size or by the time it was
-// last modified (rewrittenSince), as syncParent.headManifests refuses one of
-// the cycle's parent (#2079 review L1). The ETag of the HEAD the chain check
+// headSinceListing reads, with a HEAD, the ETag of key, a final manifest of
+// upload id the chain check's listing, or an expiry's, gave no ETag for, or
+// why it has none (headManifest, #2070). It refuses a HEAD showing it
+// rewritten since the listing, by size or by the time it was last modified
+// (rewrittenSince), as syncParent.headManifests refuses one of the cycle's
+// parent (#2079 review L1). The ETag of the HEAD the chain check
 // makes of a compacted manifest is that of the stamp a cut records (#2078),
 // and the stamp's size is the listing's: a rewrite between the two, as of the
 // backup stored over the compaction, was recorded as the compaction, and the

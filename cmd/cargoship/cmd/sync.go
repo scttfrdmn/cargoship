@@ -1662,8 +1662,8 @@ func (p *syncParent) rewrittenSinceListing(k string, head *s3.HeadObjectOutput) 
 // rewrittenSince is rewrittenSinceListing's rule for head, a HEAD of k, a
 // final manifest in bucket a listing gave no ETag for, which listed it of
 // size, when sized, and last modified at listed, when that isn't zero. The
-// chain check's listing holds it to the same rule (expiredListing.sinceListing,
-// #2083 review L1).
+// chain check's listing and an expiry's hold their HEADs to the same rule
+// (expiredListing.headSinceListing, #2083 review L1).
 func rewrittenSince(bucket, k string, size int64, sized bool, listed time.Time, head *s3.HeadObjectOutput) string {
 	if sized && head.ContentLength != nil && *head.ContentLength != size {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found %d bytes, "+
@@ -1675,16 +1675,6 @@ func rewrittenSince(bucket, k string, size int64, sized bool, listed time.Time, 
 			listed.UTC().Format(time.RFC3339))
 	}
 	return ""
-}
-
-// headETag reads, with a HEAD, the ETag of key, a final manifest of upload
-// id a listing gave none for (#2070), as headManifest does.
-func headETag(ctx context.Context, client objectHeader, bucket, key, id string) (etag, why string, err error) {
-	head, why, err := headManifest(ctx, client, bucket, key, id)
-	if err != nil || why != "" {
-		return "", why, err
-	}
-	return aws.ToString(head.ETag), "", nil
 }
 
 // headManifest reads, with a HEAD, key, a final manifest of upload id a
