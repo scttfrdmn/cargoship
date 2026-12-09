@@ -26,7 +26,8 @@ func rawDeletion() AccrualDeletion {
 // reconcile that listed what S3 stores of them, 200 B in the 2 objects,
 // booked 100 B deleted, with early deletion, though nothing was. A close in
 // raw bytes leaves the entry on its raw size now: the reconcile measures it,
-// nothing deleted.
+// nothing deleted, and nothing written since its Start, whether S3 stores
+// less of what is left than its raw size or more.
 func TestPlanDeletion_ARawCloseLeavesItsEntryRaw(t *testing.T) {
 	e := locatedEntry("r", "p", config.StorageClassGlacierIR, 4396, 0, 3)
 	l, rep := deletionOf(t, rawDeletion(), deletionAt, e)
@@ -40,17 +41,34 @@ func TestPlanDeletion_ARawCloseLeavesItsEntryRaw(t *testing.T) {
 	assert.Equal(t, []int64{300, 2}, []int64{bytes, objects}, "what is left, raw")
 	assert.True(t, open)
 
-	out, rrep := planOf(t, ReconcileRequest{Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{
-		"up-r": {Data: dataIn("GLACIER_IR", 200, 2), Manifest: true}})}}, l.Entries...)
-	require.Len(t, rrep.Changes, 1, "%+v", rrep)
-	c := rrep.Changes[0]
-	assert.Equal(t, ReconcileResized, c.Code)
-	assert.Contains(t, c.Detail, "measured: it was priced on its raw size")
-	assert.Zero(t, c.DeletedBytes, "nothing deleted")
-	assert.Zero(t, c.DeletedObjects)
-	assert.Zero(t, c.EarlyDeletion)
-	measured := entryByID(t, out, "r")
-	assert.True(t, measured.measured(), "the listing measures it")
+	// What S3 stores of the 2 objects left: less than their raw 300 B, or,
+	// for data that doesn't compress, a little more. written() compares
+	// bytes only once the entry is measured, so a listing that measures it
+	// at more than its raw remainder writes nothing new: with the raw close
+	// read as measuring it, it dated the entry's data to the reconcile
+	// (#2115 review, round 2).
+	for _, tc := range []struct {
+		name   string
+		stored int64
+	}{
+		{name: "it compressed", stored: 200},
+		{name: "it didn't compress", stored: 310},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, rrep := planOf(t, ReconcileRequest{Listings: []ReconcileListing{listingAt(testLocation, map[string]ListedUpload{
+				"up-r": {Data: dataIn("GLACIER_IR", tc.stored, 2), Manifest: true}})}}, l.Entries...)
+			require.Len(t, rrep.Changes, 1, "%+v", rrep)
+			c := rrep.Changes[0]
+			assert.Equal(t, ReconcileResized, c.Code)
+			assert.Contains(t, c.Detail, "measured: it was priced on its raw size")
+			assert.Zero(t, c.DeletedBytes, "nothing deleted")
+			assert.Zero(t, c.DeletedObjects)
+			assert.Zero(t, c.EarlyDeletion)
+			measured := entryByID(t, out, "r")
+			assert.True(t, measured.measured(), "the listing measures it")
+			assert.Equal(t, e.Start.UTC(), measured.written(), "nothing new was written")
+		})
+	}
 }
 
 // TestPlanDeletion_ARawCloseClosesItsShareOfAMeasuredEntry: a close in raw
