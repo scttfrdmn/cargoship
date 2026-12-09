@@ -612,6 +612,26 @@ resumes check it the same way
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
   ETag) beside its local state, and the resume compares the version with it.
+  Some S3-compatible stores, and proxies in front of S3, give no ETags in
+  their listings. On such a store the snapshot holds the ETag a HEAD of the
+  version's manifest gave, and the resume HEADs the manifest again: another
+  ETag is a rewrite, and so is a HEAD that fails. Where the role may not read
+  the manifest, the snapshot holds its size and the time the listing gave as
+  its last modified, and the resume compares both: a manifest written over it
+  is listed as modified later, even at the same size, and an older one made
+  current again, as deleting the current version in a versioned bucket does,
+  is listed as modified earlier. Either is refused. Only where the store's
+  listings give no times either can one of the same size not be told from
+  it, and the resume warns that it can't. A store that lists every object at
+  one time, such as the Unix epoch, gives no time either. On a store that
+  lists times to the second, a manifest written in the same second as the
+  one it replaces can't be told either. A store that lists ETags by the time
+  of the resume isn't taken for a rewrite. For a manifest the snapshot holds
+  an ETag of, the resume compares that ETag with the one listed. The
+  version's other objects, which the snapshot holds no ETag of, are compared
+  as on a store that lists none. Before, the resume compared the two listings' empty ETags, and
+  saw no rewrite at all
+  ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
   ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A
