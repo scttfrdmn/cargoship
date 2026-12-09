@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,18 +29,26 @@ import (
 // fakeBuckets is an S3 ListObjectsV2 of buckets of objects, a page of
 // pageSize objects at a time.
 type fakeBuckets struct {
-	objects  map[string][]s3types.Object
-	missing  map[string]bool
-	fail     error
-	denied   map[string]bool // buckets S3 denies listing (AccessDenied)
-	pageSize int
-	listed   []string // "bucket/prefix" of each request
+	objects map[string][]s3types.Object
+	missing map[string]bool
+	fail    error
+	denied  map[string]bool // buckets S3 denies listing (AccessDenied)
+	// deniedPrefixes are the prefixes, "bucket/prefix", that S3 denies a
+	// listing of (AccessDenied), as a policy whose s3:ListBucket has an
+	// s3:prefix condition does.
+	deniedPrefixes map[string]bool
+	pageSize       int
+	listed         []string // "bucket/prefix" of each request
 	// pages is how a truncated page ends: "" with the next token,
 	// "no-token" with none, "same-token" with the token it was asked for,
 	// "cycle" going back to the first token it gave (A, B, A), and
 	// "unflagged" with the next token but not marked truncated.
 	pages string
 	first *string // the first token given, for "cycle"
+	// bodies holds what a GET of an object answers, by bucket and key; a
+	// GET of any other answers NoSuchKey, and got is each key asked for.
+	bodies map[string]map[string][]byte
+	got    []string
 }
 
 // maxFakeRequests is how many requests a fakeBuckets answers: a listing
@@ -54,7 +63,7 @@ func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 		return nil, fmt.Errorf("fakeBuckets: more than %d requests, a listing that doesn't end", maxFakeRequests)
 	case f.fail != nil:
 		return nil, f.fail
-	case f.denied[bucket]:
+	case f.denied[bucket], f.deniedPrefixes[bucket+"/"+prefix]:
 		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 	case f.missing[bucket]:
 		return nil, &s3types.NoSuchBucket{Message: aws.String("The specified bucket does not exist")}
@@ -92,6 +101,16 @@ func (f *fakeBuckets) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input
 	return out, nil
 }
 
+func (f *fakeBuckets) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	bucket, key := aws.ToString(in.Bucket), aws.ToString(in.Key)
+	f.got = append(f.got, key)
+	body, ok := f.bodies[bucket][key]
+	if !ok {
+		return nil, &s3types.NoSuchKey{Message: aws.String("The specified key does not exist.")}
+	}
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(body)), ContentLength: aws.Int64(int64(len(body)))}, nil
+}
+
 // put stores key in bucket, size bytes in class, modified at at.
 func (f *fakeBuckets) put(bucket, key string, size int64, class s3types.ObjectStorageClass, at time.Time) {
 	if f.objects == nil {
@@ -102,7 +121,7 @@ func (f *fakeBuckets) put(bucket, key string, size int64, class s3types.ObjectSt
 
 // lister is f as a reconcileLister, in us-east-1.
 func (f *fakeBuckets) lister() reconcileLister {
-	return func(context.Context, string) (s3.ListObjectsV2APIClient, func() string, error) {
+	return func(context.Context, string) (reconcileClient, func() string, error) {
 		return f, func() string { return "us-east-1" }, nil
 	}
 }
@@ -568,12 +587,12 @@ func TestListReconcileLocation_RefusesABrokenPagination(t *testing.T) {
 			f := &fakeBuckets{pageSize: 1}
 			storeUpload(f, "up-1", 1000, s3types.ObjectStorageClassStandard)
 			storeUpload(f, "up-2", 1000, s3types.ObjectStorageClassStandard)
-			_, _, err := listReconcileLocation(context.Background(), f, "b", "p")
+			_, _, err := listReconcileLocation(context.Background(), f, "b", "p", nil)
 			require.NoError(t, err, "paginated as S3 does, it lists everything")
 
 			before := fileBytes(t, sibling)
 			f.pages = pages
-			_, _, err = listReconcileLocation(context.Background(), f, "b", "p")
+			_, _, err = listReconcileLocation(context.Background(), f, "b", "p", nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "S3 answered "+says)
 			out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/p"}, apply: true})
@@ -630,7 +649,7 @@ func TestListReconcileLocation(t *testing.T) {
 	f.put("b", "p/uploads/u4/manifest.json.gz.pre-compact.bak", 1, s3types.ObjectStorageClassStandard, at)
 	f.put("b", "p/uploads/u4/manifest.partial.encrypted.json.gz", 1, s3types.ObjectStorageClassStandard, at)
 
-	got, missing, err := listReconcileLocation(context.Background(), f, "b", "p")
+	got, missing, err := listReconcileLocation(context.Background(), f, "b", "p", nil)
 	require.NoError(t, err)
 	assert.False(t, missing)
 	assert.Equal(t, map[string]cost.ListedUpload{
@@ -644,7 +663,7 @@ func TestListReconcileLocation(t *testing.T) {
 	}, got, "each class dated by its own data; a control object is one only at the upload's root, and dates only Newest")
 
 	f.missing = map[string]bool{"b": true}
-	got, missing, err = listReconcileLocation(context.Background(), f, "b", "p")
+	got, missing, err = listReconcileLocation(context.Background(), f, "b", "p", nil)
 	require.NoError(t, err)
 	assert.True(t, missing)
 	assert.Empty(t, got)
