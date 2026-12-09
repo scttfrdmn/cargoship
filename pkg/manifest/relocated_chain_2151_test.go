@@ -119,3 +119,52 @@ func TestBuiltOnMisreads(t *testing.T) {
 	}
 	assert.Nil(t, BuiltOnMisreads(nil, "y"))
 }
+
+// sharedKey2151 is a chain, newest first, of V1, written under p1, whose
+// /src/b.txt is at key, and V2, built on it under p2, whose /src/a.txt is
+// at key too. No writer records one key for two versions' files: the merged
+// view reads the key by the prefix of the first entry of it recorded under
+// another (ObjectKeys), so it reads a.txt by V1's prefix, a wrong one, and
+// V2 read on its own doesn't.
+func sharedKey2151(p1, p2, key string) []*Manifest {
+	v1 := &Manifest{Version: ManifestVersion, UploadID: "20261209-0000000000000001", Bucket: "b", Prefix: p1,
+		SourcePath: "/src", Files: []FileEntry{{Path: "/src/b.txt", S3Key: key, Size: 1}}}
+	v2 := &Manifest{Version: ManifestVersion, UploadID: "20261209-0000000000000002", Bucket: "b", Prefix: p2,
+		SourcePath: "/src", PreviousManifestID: v1.UploadID, SyncType: SyncTypeIncremental,
+		Files: []FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1}}}
+	return []*Manifest{v2, v1}
+}
+
+// TestBuiltOnMisreads_ReturnsWhatTheMergedViewMisreads pins that the check
+// finds what it is for (#2151 review, L2): an object of the chain that the
+// merged view of a version built on it reads by a wrong prefix. V2's a.txt
+// shares its key with V1's b.txt, recorded under x, so the merged view
+// reads it by x, and V2 read on its own from y by y.
+func TestBuiltOnMisreads_ReturnsWhatTheMergedViewMisreads(t *testing.T) {
+	const v1, v2 = "20261209-0000000000000001", "20261209-0000000000000002"
+	key := UploadKey("x", v1, "files/b.txt")
+	chain := sharedKey2151("x", "y", key)
+	require.NotEqual(t, NewObjectKeys(chain[0], "y").Key(key), NewObjectKeys(chain[1], "y").Key(key),
+		"V2 and V1 read the key apart, each on its own")
+	assert.Equal(t, []BuiltOnMisread{{UploadID: v2, Path: "/src/a.txt", Key: "y/x/uploads/" + v1 + "/files/b.txt",
+		ReadAt: "y/uploads/" + v1 + "/files/b.txt"}}, BuiltOnMisreads(chain, "y"))
+}
+
+// TestBuiltOnMisreads_SkipsAChainAtThePrefix pins #2151 review, M1: a chain
+// every version of which records the prefix the new version is written
+// under, but for slashes, isn't merged and read twice. Nothing of it can be
+// read by another version's prefix, so the check, which cost 2 s and 1.7 GB
+// on two versions of a million files, has nothing to find. Its entry is
+// given a wrong prefix here, as the merged view of a relocated chain may
+// read one (TestBuiltOnMisreads_ReturnsWhatTheMergedViewMisreads), so the
+// check, run, would return it.
+func TestBuiltOnMisreads_SkipsAChainAtThePrefix(t *testing.T) {
+	const v1 = "20261209-0000000000000001"
+	for _, p := range []string{"y", "y/", "/y"} {
+		t.Run(p, func(t *testing.T) {
+			chain := sharedKey2151(p, "y", UploadKey("y", v1, "files/b.txt"))
+			chain[1].Files[0].recordedIn = entryPrefix{prefix: "x", set: true}
+			assert.Empty(t, BuiltOnMisreads(chain, "y"))
+		})
+	}
+}

@@ -36,10 +36,35 @@ func TestRefuseMisreadChain(t *testing.T) {
 		`"/src/a.txt" of upload ` + v1 + ", stored at s3://b/y/uploads/" + v1 + "/files/a.txt, would be read at s3://b/y/x/uploads/" + v1 + "/files/a.txt",
 		"a chunk of upload " + v1,
 		", and 1 more",
-		"Nothing was written (#2151)",
+		"No new version was written (#2151)",
 		"upload without --incremental",
 	} {
 		assert.Contains(t, msg, want)
 	}
 	assert.NotContains(t, msg, "/src/d.txt", "it names three")
+}
+
+// TestRefuseMisreadChain_RefusesWhatTheCheckFinds pins the refusal from what
+// manifest.BuiltOnMisreads returns (#2151 review, L2), on a chain whose
+// merged view reads an object by a wrong prefix: V2, at y, records its
+// a.txt at the key V1, written under x, records its b.txt at, which no
+// writer does, and the merged view reads the key by x. A chain a writer
+// stores isn't read so with the fix in, so sync's, `upload --incremental`'s
+// and resume's calls are reached only from such a chain.
+func TestRefuseMisreadChain_RefusesWhatTheCheckFinds(t *testing.T) {
+	const v1, v2 = "20261209-0000000000000001", "20261209-0000000000000002"
+	key := manifest.UploadKey("x", v1, "files/b.txt")
+	chain := []*manifest.Manifest{
+		{Version: manifest.ManifestVersion, UploadID: v2, Bucket: "b", Prefix: "y", SourcePath: "/src", PreviousManifestID: v1,
+			SyncType: manifest.SyncTypeIncremental, Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: key, Size: 1}}},
+		{Version: manifest.ManifestVersion, UploadID: v1, Bucket: "b", Prefix: "x", SourcePath: "/src",
+			Files: []manifest.FileEntry{{Path: "/src/b.txt", S3Key: key, Size: 1}}},
+	}
+	err := refuseMisreadChain("b", "y", chain, "run `cargoship sync --force`")
+	var mis *misreadChainError
+	require.True(t, errors.As(err, &mis), "refused: %v", err)
+	assert.Equal(t, "a version written under s3://b/y on this chain would read 1 of the objects its versions store at "+
+		`other keys than they do, so it wouldn't restore them: "/src/a.txt" of upload `+v2+", stored at s3://b/y/x/uploads/"+
+		v1+"/files/b.txt, would be read at s3://b/y/uploads/"+v1+"/files/b.txt. No new version was written (#2151). "+
+		"This is a bug in this build; report it, and run `cargoship sync --force`", err.Error())
 }

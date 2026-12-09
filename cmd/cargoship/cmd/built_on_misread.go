@@ -35,7 +35,7 @@ func (e *misreadChainError) Error() string {
 		more = fmt.Sprintf(", and %d more", n)
 	}
 	return fmt.Sprintf("a version written under s3://%s/%s on this chain would read %d of the objects its versions store "+
-		"at other keys than they do, so it wouldn't restore them: %s%s. Nothing was written (#2151). This is a bug in "+
+		"at other keys than they do, so it wouldn't restore them: %s%s. No new version was written (#2151). This is a bug in "+
 		"this build; report it, and %s", e.bucket, e.prefix, len(e.misreads), strings.Join(named, "; "), more, e.full)
 }
 

@@ -1,6 +1,9 @@
 package manifest
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // BuiltOnMisread is an object of a version that the readers of a version
 // built on it would look for at another key than a read of that version on
@@ -26,8 +29,13 @@ type BuiltOnMisread struct {
 // own (#1638); this judges the chain as the new version's readers will.
 // MergeChain carries each entry's own prefix (entryPrefix), so a copy of
 // the chain at prefix reads alike both ways, and nothing is returned.
+//
+// A chain every version of which records prefix, but for slashes, which
+// key resolution trims, is read by one prefix both ways, so it isn't
+// merged and read twice: on two versions of a million files that cost
+// 2 s and 1.7 GB, for nothing to find (#2151 review, M1).
 func BuiltOnMisreads(chain []*Manifest, prefix string) []BuiltOnMisread {
-	if len(chain) == 0 || chain[0] == nil {
+	if len(chain) == 0 || chain[0] == nil || !recordsAnother(chain, prefix) {
 		return nil
 	}
 	head := chain[0]
@@ -72,4 +80,17 @@ func BuiltOnMisreads(chain []*Manifest, prefix string) []BuiltOnMisread {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
 	return out
+}
+
+// recordsAnother reports whether a version of chain records another prefix
+// than prefix, slashes trimmed: only then can its merged view read an entry
+// by another version's prefix than the newest's (entryPrefix).
+func recordsAnother(chain []*Manifest, prefix string) bool {
+	at := strings.Trim(prefix, "/")
+	for _, m := range chain {
+		if m != nil && strings.Trim(m.Prefix, "/") != at {
+			return true
+		}
+	}
+	return false
 }
