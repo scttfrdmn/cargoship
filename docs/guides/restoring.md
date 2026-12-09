@@ -215,6 +215,15 @@ extension only. It may refuse a pair the volume would keep apart, such as
 character beyond ASCII in the long name matches whatever follows it, for the
 same reason.
 
+The restore's own temporary files count as names too. Each file is written as
+`.cargoship-restore-<hex>.tmp` beside where it goes, and a file with no
+checksum of its own waits as one until its chunk is proven. Such a file's alias
+is `CARGOS~1.TMP` to `CARGOS~4.TMP`, or of the hashed form past four, such as
+`CA1A2B~1.TMP`. A stored file of that name would replace the waiting file
+through its alias. So a stored name that may be such an alias is refused the
+same way, in a directory that a file is restored to and at the top of the
+destination.
+
 A stored name in 8.3 form can also be the alias of something already at the
 destination under another name. When `--overwrite` would write such a file
 name over that file, that one file fails and the file there is kept. A

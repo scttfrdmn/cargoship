@@ -150,21 +150,37 @@ func mayAlias(long, short string) bool {
 }
 
 // storedName is a name an output path holds, at one level, and the stored
-// path of a file restored under it.
+// path of a file restored under it, or "" for restoreTempName.
 type storedName struct{ name, stored string }
+
+// restoreTempName stands for the restore's own temporary files, as one of
+// their names (createAtomic): a file is written as one beside where it goes,
+// and a member with copies is spooled to one at the top (spoolMember). One
+// waits there, finished, while files are committed beside it: a file with no
+// checksum of its own is held until its chunk is proven (#978). Each gets an
+// alias too, CARGOS~N.TMP, or CA????~N.TMP past four, whatever its hex, and a
+// stored file of that name committed meanwhile replaced the waiting one
+// through its alias (#2093 review, L1).
+const restoreTempName = restoreTempPrefix + "000000000000000000000000.tmp"
 
 // shortAliasPairs finds, among outputs, each output's path relative to the
 // destination, in slash form, by the stored path of its file, the names in
 // one directory NTFS may open as one, by the alias it gives the longer
 // (mayAlias). Each pair is the alias-form name's and the other's, with a
 // stored path under each. Names are compared without case, as NTFS compares
-// them.
+// them. The top, and each directory an output is restored into, also holds
+// the restore's temporary files (restoreTempName), paired with no stored
+// path.
 func shortAliasPairs(outputs map[string]string) [][2]storedName {
 	children := map[string]map[string]storedName{} // a directory's names, by their lower case
+	temps := map[string]bool{"": true}             // the directories a temporary file is written in
 	for _, stored := range slices.Sorted(maps.Keys(outputs)) {
-		rel := outputs[stored]
+		parts := strings.Split(outputs[stored], "/")
 		dir := ""
-		for _, name := range strings.Split(rel, "/") {
+		for i, name := range parts {
+			if i == len(parts)-1 {
+				temps[dir] = true
+			}
 			names := children[dir]
 			if names == nil {
 				names = map[string]storedName{}
@@ -189,6 +205,9 @@ func shortAliasPairs(outputs map[string]string) [][2]storedName {
 				if long := names[l]; mayAlias(long.name, short.name) {
 					pairs = append(pairs, [2]storedName{short, long})
 				}
+			}
+			if temps[dir] && mayAlias(restoreTempName, short.name) {
+				pairs = append(pairs, [2]storedName{short, {name: restoreTempName}})
 			}
 		}
 	}

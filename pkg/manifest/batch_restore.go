@@ -1539,7 +1539,13 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 			byShort = true
 			for _, p := range pairs {
 				n++
-				if len(collisions) < maxListedCollisions {
+				switch {
+				case len(collisions) >= maxListedCollisions:
+				case p[1].stored == "": // restoreTempName
+					collisions = append(collisions, fmt.Sprintf("%s restores under a name of the restore's own "+
+						"temporary files there, as Windows opens %q as the 8.3 short name of one (%s<hex>.tmp)",
+						p[0].stored, p[0].name, restoreTempPrefix))
+				default:
 					collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
 						"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
 				}

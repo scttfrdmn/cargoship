@@ -106,6 +106,65 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 	assert.Zero(t, asked, "no pair, no probe")
 }
 
+// TestOutputCollisions_TheRestoresOwnTemporaryFiles pins the #2093 review's
+// L1, on every platform: a stored name of the alias form the restore's own
+// temporary files get, CARGOS~N.TMP, or CA????~N.TMP past four, is refused
+// before anything is written, in each directory a file is restored to and at
+// the top, where a member with copies waits. A file with no checksum of its
+// own waits as one until its chunk is proven (#978), and a file of that name
+// committed meanwhile replaced it through its alias.
+func TestOutputCollisions_TheRestoresOwnTemporaryFiles(t *testing.T) {
+	const temps = "restores under a name of the restore's own temporary files there, as Windows opens %q as the 8.3 " +
+		"short name of one (.cargoship-restore-<hex>.tmp)"
+	for _, c := range []struct {
+		name  string
+		paths []string
+		short string // the name refused, or "" when none is
+	}{
+		{"~1, at the top", []string{"/src/CARGOS~1.TMP"}, "CARGOS~1.TMP"},
+		{"~4, in lower case, beside another file", []string{"/src/d/cargos~4.tmp", "/src/d/x.txt"}, "cargos~4.tmp"},
+		{"a longer number", []string{"/src/d/CARGO~12.TMP"}, "CARGO~12.TMP"},
+		{"the hashed form", []string{"/src/d/CA1A2B~1.TMP"}, "CA1A2B~1.TMP"},
+		{"a directory of that name at the top, where a member with copies waits", []string{"/src/CARGOS~1.TMP/x.txt"},
+			"CARGOS~1.TMP"},
+		{"a directory of that name where a file is restored", []string{"/src/d/CARGOS~1.TMP/x.txt", "/src/d/y.txt"},
+			"CARGOS~1.TMP"},
+		{"another extension", []string{"/src/d/CARGOS~1.TXT"}, ""},
+		{"another base", []string{"/src/d/CARGOX~1.TMP"}, ""},
+		{"a directory that holds only directories", []string{"/src/d/CARGOS~1.TMP/x.txt"}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := &Manifest{SourcePath: "/src"}
+			for _, p := range c.paths {
+				m.Files = append(m.Files, FileEntry{Path: p})
+			}
+			var entries []*FileEntry
+			for i := range m.Files {
+				entries = append(entries, &m.Files[i])
+			}
+			asked := 0
+			probe := func(makes bool) func() bool {
+				return func() bool { asked++; return makes }
+			}
+			se := NewSelectiveExtractor(m, nil, 0)
+			_, _, err := se.outputCollisions(t.TempDir(), entries, true, false, probe(true))
+			if c.short == "" {
+				assert.NoError(t, err)
+				assert.Zero(t, asked, "no pair, no probe")
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "1 output path collision(s)")
+			assert.Contains(t, err.Error(), c.paths[0]+" "+fmt.Sprintf(temps, c.short))
+			assert.Contains(t, err.Error(), "the destination volume makes 8.3 short names (Windows)")
+			assert.Equal(t, 1, asked)
+
+			_, _, err = se.outputCollisions(t.TempDir(), entries, true, false, probe(false))
+			assert.NoError(t, err, "a volume that makes no short names gives the temporary files none")
+		})
+	}
+}
+
 // TestAliasedTarget_TheFileOfThatName pins that step 3 refuses nothing a
 // name opens as itself, on any platform: a file or directory of that name
 // is replaced, or written into, as any is, and a name that opens nothing is
