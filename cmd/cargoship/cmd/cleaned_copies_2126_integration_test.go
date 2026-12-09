@@ -7,6 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -126,6 +132,8 @@ func TestDelete_RemovesTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.
 				for _, k := range copies {
 					assert.Contains(t, out, "s3://"+e.bucket+"/"+k, "the dry run names the copy")
 				}
+				// #2147 review, nit: as what is to go, not what went.
+				assert.Contains(t, out, "to be deleted with it\n", "the dry run says the copies are to go")
 			}
 			assert.Contains(t, out, "s3://"+e.bucket+"/"+kept[0], "and the copy it keeps")
 			assert.NotContains(t, out, kept[1], "and nothing that is no copy")
@@ -181,6 +189,7 @@ func TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles(t *testin
 	out, err = runOut(t, NewDatasetCmd(), append(args, "--dry-run")...)
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "s3://"+e.bucket+"/"+copies[0], "the dry run names the copy")
+	assert.Contains(t, out, "to be deleted with them\n", "as what is to go (#2147 review, nit)")
 	assert.NotContains(t, out, copies[1], "of a file the kept version reads, it keeps the copy")
 	require.True(t, e.stored2126(t, copies[0]), "a dry run deletes nothing")
 
@@ -205,8 +214,8 @@ func TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles(t *testin
 // delete pin's for `lifecycle tag-existing`: it tags the copies as it tags
 // the files they copy, under the same binding, so a lifecycle rule that
 // covers them tiers them as it tiers the files. It left them untagged, in the
-// class they were stored in. --json counts them among the objects it judged
-// and tagged, and names those it keeps.
+// class they were stored in. --json counts them apart from the files, in
+// fields of their own (#2147 review, L2), and names those it keeps.
 func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 	for i, tc := range []struct {
 		name     string
@@ -250,8 +259,11 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 			}
 			named, _ := report["kept_cleaned_copies"].([]any)
 			assert.ElementsMatch(t, keptCopies, named, "and names those kept: %s", out)
-			assert.Equal(t, 3+want, report["objects"], "the copies tagged are objects it judged: %s", out)
-			assert.Equal(t, 3+want, report["tagged"], "and tagged: %s", out)
+			// #2147 review, L2: the fields of v0.51.1 count what they
+			// counted then, the files; the copies are counted apart.
+			assert.Equal(t, float64(3), report["objects"], "objects counts the files: %s", out)
+			assert.Equal(t, float64(3), report["tagged"], "and tagged: %s", out)
+			assert.Equal(t, want, report["cleaned_copies_tagged"], "the copies tagged are counted apart: %s", out)
 		})
 	}
 }
@@ -287,4 +299,167 @@ func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	assert.Equal(t, []int64{int64(len(files2126["wp/uploads/2024/c.txt"])), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
 		"what is left is the nested copy")
 	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
+}
+
+// listings2126 counts the LISTs the commands make through listingProxy2126.
+type listings2126 struct {
+	mu   sync.Mutex
+	full map[string]int // by prefix, each LIST that asks for more than one key
+}
+
+// take returns how many LISTs of prefix that ask for more than one key were
+// made since the last take of it.
+func (l *listings2126) take(prefix string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.full[prefix]
+	delete(l.full, prefix)
+	return n
+}
+
+// listingProxy2126 points the commands (useEndpoint) at a proxy in front of
+// the emulator that counts each ListObjectsV2 by its prefix and refuses, with
+// 403 AccessDenied, each of a prefix that starts with deny, as S3 refuses a
+// role whose s3:ListBucket has an s3:prefix condition on the prefix as typed
+// a listing under the prefix cleaned. An empty deny refuses none.
+func listingProxy2126(t *testing.T, deny string) *listings2126 {
+	t.Helper()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	l := &listings2126{full: map[string]int{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); r.Method == http.MethodGet && q.Get("list-type") == "2" {
+			p := q.Get("prefix")
+			if deny != "" && strings.HasPrefix(p, deny) {
+				w.Header().Set("Content-Type", "application/xml")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`)
+				return
+			}
+			if q.Get("max-keys") != "1" {
+				l.mu.Lock()
+				l.full[p]++
+				l.mu.Unlock()
+			}
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	useEndpoint(t, srv.URL)
+	return l
+}
+
+// TestDelete_LeavesTheCopiesInARootS3DeniesListing pins #2147 review M1 and
+// L1 for `cargoship delete`. A role whose s3:ListBucket has an s3:prefix
+// condition on x//j is denied a listing of x/j/uploads/<id>/files/, where
+// the copies are. The delete goes on: it deletes the upload, leaves the
+// copies, and says so. The budget store's record didn't list that root for
+// the copies it left, found nothing of the upload left, and closed its entry
+// whole while they stay stored and billed, which errs low. The record now
+// lists it, and leaves the upload out when S3 denies that too, saying the
+// budget store doesn't record the deletion, as #2131 does for a root it
+// can't list. Without the copies left out of what is deleted, the delete
+// failed, listing their root, and deleted nothing.
+func TestDelete_LeavesTheCopiesInARootS3DeniesListing(t *testing.T) {
+	e := newUploadEmulator(t)
+	e.versioned2126(t)
+	deletionStore(t)
+	parent := fmt.Sprintf("delete-denied-2126-%d", time.Now().UnixNano())
+	prefix := parent + "//j"
+	src := writeSourceTree(t, files2126)
+	id := e.uploadedIDWith(t, src, prefix, "--force-direct-upload", "--project", "p")
+	require.Len(t, openEntriesOf(t, id), 1)
+	copies, kept := e.cleanedCopies2126(t, parent, id)
+	listingProxy2126(t, parent+"/j/")
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	t.Log(out)
+	for rel := range files2126 {
+		assert.False(t, e.stored2126(t, prefix+"/uploads/"+id+"/files/"+rel), "%s is deleted", rel)
+	}
+	for _, k := range append(copies, kept...) {
+		assert.True(t, e.stored2126(t, k), "%s is left", k)
+	}
+	assert.Contains(t, out, "S3 denied listing s3://"+e.bucket+"/"+parent+"/j/uploads/"+id+"/files/", "the delete says it left them")
+	assert.Contains(t, out, fmt.Sprintf("The budget store doesn't record this deletion of upload %q", id),
+		"and that the budget store doesn't record it")
+	entries := accrualEntryOf(t, id)
+	require.Len(t, entries, 1)
+	assert.Empty(t, entries[0].Closes, "the copies are stored: the entry isn't closed")
+	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
+}
+
+// TestPrune_LeavesTheCopiesInARootS3DeniesListing is the delete pin's for
+// dataset prune: pruning v1 deletes its a.txt, leaves the copies in the root
+// S3 denies listing, says so, and leaves v1 out of the budget store's record.
+func TestPrune_LeavesTheCopiesInARootS3DeniesListing(t *testing.T) {
+	e := newUploadEmulator(t)
+	e.versioned2126(t)
+	deletionStore(t)
+	ctx := context.Background()
+	parent := fmt.Sprintf("prune-denied-2126-%d", time.Now().UnixNano())
+	prefix := parent + "//j"
+	src := writeSourceTree(t, files2126)
+	v1 := e.uploadedIDWith(t, src, prefix, "--force-direct-upload", "--project", "p")
+	copies, kept := e.cleanedCopies2126(t, parent, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 2126 a, v2\n", time.Now().Add(time.Minute))
+	out, err := e.upload(t, src, prefix, "--force-direct-upload", "--project", "p", "--incremental", "--prev-manifest",
+		e.prevManifestFile(t, prefix, v1))
+	require.NoError(t, err, out)
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	ds, err := manifest.DatasetIDOf(ctx, m1, nil)
+	require.NoError(t, err)
+	require.Len(t, openEntriesOf(t, v1), 1)
+	listingProxy2126(t, parent+"/j/")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", ds, "--keep-last", "1",
+		"--region", testRegion, "--force")
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.False(t, e.stored2126(t, prefix+"/uploads/"+v1+"/files/a.txt"), "v1's a.txt is pruned")
+	for _, k := range append(copies, kept...) {
+		assert.True(t, e.stored2126(t, k), "%s is left", k)
+	}
+	assert.Contains(t, out, "S3 denied listing s3://"+e.bucket+"/"+parent+"/j/uploads/"+v1+"/files/", "the prune says it left them")
+	assert.Contains(t, out, fmt.Sprintf("The budget store doesn't record this deletion of upload %q", v1),
+		"and that the budget store doesn't record it")
+	entries := accrualEntryOf(t, v1)
+	require.Len(t, entries, 1)
+	assert.Empty(t, entries[0].Closes, "the copies are stored: the entry isn't closed")
+}
+
+// TestPrune_ListsTheCopiesRootOnceBeforeThePrompt pins #2147 review's first
+// nit: a prune listed the root of the pruned versions' copies under the
+// prefix cleaned twice before its prompt, once to say which it deletes and
+// once with the rest of what it deletes. It lists it once; the one-key LIST
+// that asks whether the root holds anything isn't counted.
+func TestPrune_ListsTheCopiesRootOnceBeforeThePrompt(t *testing.T) {
+	e := newUploadEmulator(t)
+	e.versioned2126(t)
+	ctx := context.Background()
+	parent := fmt.Sprintf("prune-listing-2126-%d", time.Now().UnixNano())
+	prefix := parent + "//j"
+	src := writeSourceTree(t, files2126)
+	v1 := e.uploadedIDWith(t, src, prefix, "--force-direct-upload")
+	copies, _ := e.cleanedCopies2126(t, parent, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 2126 a, v2\n", time.Now().Add(time.Minute))
+	out, err := e.upload(t, src, prefix, "--force-direct-upload", "--incremental", "--prev-manifest",
+		e.prevManifestFile(t, prefix, v1))
+	require.NoError(t, err, out)
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	ds, err := manifest.DatasetIDOf(ctx, m1, nil)
+	require.NoError(t, err)
+	l := listingProxy2126(t, "")
+	root := parent + "/j/uploads/" + v1 + "/files/"
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", ds, "--keep-last", "1",
+		"--region", testRegion, "--force")
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.False(t, e.stored2126(t, copies[0]), "the copy of a.txt is pruned")
+	assert.Equal(t, 1, l.take(root), "%s is listed once", root)
 }
