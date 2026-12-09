@@ -964,18 +964,26 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 }
 
 // aliasedThere is aliasedTargets of entries under destDir, by index, for a
-// restore's pre-flight (UnwritableTargets, #2112), with the restore's probe
-// of its volume. It is of the destination as it is when asked. A destDir
-// that isn't there holds nothing to alias, and the pre-flight, a dry run's
-// too, doesn't make it, so it is opened, not made (destRoot). One that
-// can't be opened is BatchRestore's to refuse.
+// restore's pre-flight (UnwritableTargets, #2112). It is of the destination
+// as it is when asked, and writes nothing there, a dry run's included: a
+// destDir that isn't there holds nothing to alias, so it is opened, not made
+// (destRoot), and one that can't be opened is BatchRestore's to refuse.
+//
+// It doesn't probe the volume (makesShortNames), which writes a file: on
+// Windows it asks as of a volume that makes short names (#2112 review). That
+// costs only the work the probe would spare, an Lstat and a directory
+// listing for each name of the 8.3 form. A name that opens something not
+// listed under it is an alias whether or not the volume still makes them.
 func (se *SelectiveExtractor) aliasedThere(destDir string, entries []*FileEntry) map[int]error {
+	if runtime.GOOS != "windows" {
+		return nil // as shortNamesProbe: no restore elsewhere asks
+	}
 	root, err := os.OpenRoot(destDir)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = root.Close() }()
-	return se.aliasedTargets(root, destDir, entries, nil, shortNamesProbe(root, destDir))
+	return se.aliasedTargets(root, destDir, entries, nil, func() bool { return true })
 }
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.

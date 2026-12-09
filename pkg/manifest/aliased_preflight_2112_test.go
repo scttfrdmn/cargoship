@@ -19,7 +19,7 @@ import (
 // it, with step 3's refusal. Elsewhere, or on a volume that makes no short
 // names, no name opens another file, and nothing is refused. A destination
 // that isn't there yet holds nothing to alias, and the pre-flight doesn't
-// make it.
+// make it, nor write anything in one that is (no probe, #2112 review).
 func TestUnwritableTargets_AShortNameOfAFileThere(t *testing.T) {
 	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{{Path: "/src/ok.txt"},
 		{Path: "/src/LONGFI~1.TXT"}}}
@@ -45,6 +45,6 @@ func TestUnwritableTargets_AShortNameOfAFileThere(t *testing.T) {
 		`name of "LongFileName.txt" in its directory, which the restore would replace`)
 	entries, err := os.ReadDir(dest)
 	require.NoError(t, err)
-	require.Len(t, entries, 1, "the probe leaves nothing behind")
+	require.Len(t, entries, 1, "nothing is written there")
 	assert.Equal(t, "LongFileName.txt", entries[0].Name())
 }
