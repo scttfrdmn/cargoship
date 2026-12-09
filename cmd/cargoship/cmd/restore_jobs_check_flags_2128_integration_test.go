@@ -23,8 +23,15 @@ import (
 // until thaw.
 func pendingJob2128(t *testing.T, prefix, archived, other, dest string, policy ...string) (*restore.Job, *glacierProxy, func()) {
 	t.Helper()
+	return pendingJobOf2128(t, prefix, map[string]string{"a.txt": archived, "b.txt": other}, dest, policy...)
+}
+
+// pendingJobOf2128 is pendingJob2128 for an upload of files, each path's
+// content.
+func pendingJobOf2128(t *testing.T, prefix string, files map[string]string, dest string, policy ...string) (*restore.Job, *glacierProxy, func()) {
+	t.Helper()
 	e := newUploadEmulator(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": archived, "b.txt": other})
+	src := writeSourceTree(t, files)
 	out, err := e.upload(t, src, prefix)
 	require.NoError(t, err, out)
 	id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
@@ -124,4 +131,40 @@ func TestRestoreJobsCheck_RefusesASelectionNoFlagLifts(t *testing.T) {
 	_, job = onlyJob(t)
 	assert.Equal(t, restore.JobStatusFailed, job.Status, "the job is failed, as its download would fail it")
 	assert.Contains(t, job.Error, `no file with content hash "`+hash+`" in manifest`)
+}
+
+// TestRestoreJobsCheck_FailsACollisionNoFlagLifts pins #2128's review, the
+// Low of 31c7fe79's delta. A job v0.51.1 saved with --flatten, whose files
+// x/config.txt and y/config.txt restore to one path (#908), is refused by its
+// download whatever flags it is given, and marked failed: --flatten is the
+// job's own setting, and the check takes no --output. v0.52.0's restore
+// refuses it before saving a job, so only an older job gets here. The check
+// refused it, requested nothing, and left it pending: every check exited 1 for
+// it, and `restore jobs clean` removes no pending job, so nothing could finish
+// or remove it. The check marks it failed now, as its download would, and the
+// clean removes it.
+func TestRestoreJobsCheck_FailsACollisionNoFlagLifts(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir()) // the job store, this test's alone
+	_, proxy, _ := pendingJobOf2128(t, "check-collision-2128", map[string]string{
+		"x/config.txt": "cargoship-test 2128 x's config\n", "y/config.txt": "cargoship-test 2128 y's config\n"}, t.TempDir())
+	store, job := onlyJob(t)
+	job.Flatten = true // as v0.51.1 saved a `restore --flatten`, with no pre-flight
+	require.NoError(t, store.Save(job))
+	asSavedBefore052(t, job)
+	requested := proxy.restores.Load()
+
+	out, err := runOut(t, newRestoreJobsCheckCmd(), job.ID)
+	t.Log(out)
+	require.Error(t, err, out)
+	assert.Equal(t, 1, ExitCode(err), "%v\n%s", err, out)
+	assert.Contains(t, out, "1 output path collision(s)")
+	assert.NotContains(t, out, "pass the flag it names", "no flag of the check's lifts it")
+	assert.Equal(t, requested, proxy.restores.Load(), "RestoreObject requests sent again (each one is a billed retrieval)")
+	_, job = onlyJob(t)
+	assert.Equal(t, restore.JobStatusFailed, job.Status, "the job is failed, as its download would fail it")
+	assert.Contains(t, job.Error, "1 output path collision(s)")
+
+	out, err = runOut(t, newRestoreJobsCleanCmd(), "--older-than", "0s")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "Removed 1 job(s).")
 }
