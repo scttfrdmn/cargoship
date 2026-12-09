@@ -36,3 +36,38 @@ func rootName(destDir, out string) string {
 	}
 	return filepath.Join(destDir, name)
 }
+
+// unwritableName is why Windows can't create out, the path under destDir a
+// restore writes entryPath at, or nil (#2072). Such a file failed partway,
+// with an error that didn't say why. A directory whose name ends in a space
+// was made without it, and the open of the file's temporary name under it,
+// which kept it, wasn't found; a device name (CON, and on Windows before 11
+// aux.c) or a colon failed with os.Root's "path escapes from parent". Each
+// is refused now before anything is written for it, with the rule it breaks
+// and a way to restore it.
+func unwritableName(destDir, out, entryPath string) error {
+	rel, err := filepath.Rel(destDir, out)
+	if err != nil {
+		return nil
+	}
+	names := strings.Split(rel, `\`)
+	for i, name := range names {
+		dir := i < len(names)-1
+		if rule := windowsCharRule(name); rule != "" {
+			return windowsUnwritable(entryPath, name, rule, dir)
+		}
+		if !filepath.IsLocal(name) { // a device name, as os.Root and this Windows read one
+			return windowsUnwritable(entryPath, name, windowsDeviceRule, dir)
+		}
+	}
+	// A directory os.Root names one way when it makes it, at the end of a
+	// path, and another when it opens a path under it (rootName).
+	whole := rootName(destDir, out)
+	for i := 1; i < len(names); i++ {
+		made := rootName(destDir, filepath.Join(append([]string{destDir}, names[:i]...)...))
+		if !strings.HasPrefix(whole, made+`\`) {
+			return windowsUnwritable(entryPath, names[i-1], windowsSpaceRule, true)
+		}
+	}
+	return nil
+}

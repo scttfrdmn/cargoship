@@ -14,3 +14,10 @@ const SupersededDifference = "case or Unicode normalization"
 func rootName(_, out string) string {
 	return out
 }
+
+// unwritableName is why the destination can't create out, the path under
+// destDir a restore writes entryPath at, or nil: always nil, as only Windows
+// refuses names a Linux or macOS source can hold (#2072).
+func unwritableName(_, _, _ string) error {
+	return nil
+}
