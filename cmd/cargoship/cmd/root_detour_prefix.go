@@ -3,10 +3,12 @@ package cmd
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // rootDetourPrefix refuses prefix, the destination prefix of a command that
@@ -49,16 +51,26 @@ func rootDetourPrefix(what, given, prefix, root string) error {
 	return nil
 }
 
-// writerBasePrefix refuses prefix, upload's destination prefix, when a
-// writer id is to be folded into it and it has a "." or ".." segment
-// (#2107 review). pipeline.WriterPrefix path.Join-s the writer's segment to
-// it, which resolves those segments, so s3://b/x/../y stored under
-// y/writers/<id>/, another prefix than the one typed. sync --writer-id
-// refuses such a URL as a fleet base (#1611), and upload now does too, for
-// the same reason.
-func writerBasePrefix(destination, prefix string) error {
-	if _, err := fleet.CleanBase(prefix); err != nil {
-		return fmt.Errorf("%w: DESTINATION %q, with a writer id: %w", ErrUsage, destination, err)
+// writerBasePrefix refuses prefix, the prefix of upload's DESTINATION
+// destination in bucket, when writer id writerID is to be folded into it and
+// it has a "." or ".." segment (#2107 review). pipeline.WriterPrefix
+// path.Join-s the writer's segment to it, which resolves those segments, so
+// s3://b/x/../y stored under y/writers/<id>/, another prefix than the one
+// typed. sync --writer-id refuses such a URL, as a fleet base
+// (fleet.CleanBase, #1611), and upload now does too, by the same rule. The
+// error names where the upload would have gone, and the destination that
+// names it. A prefix that cleans to the bucket root, or above it, is
+// rootDetourPrefix's.
+func writerBasePrefix(destination, bucket, prefix, writerID string) error {
+	if _, err := fleet.CleanBase(prefix); err == nil {
+		return nil
 	}
-	return nil
+	seg := "."
+	if slices.Contains(strings.Split(prefix, "/"), "..") {
+		seg = ".."
+	}
+	return fmt.Errorf("%w: DESTINATION %q has a %q segment, which a writer id's prefix can't take: the upload's prefix "+
+		"joins writers/<id>/ to it with path.Join, which resolves the segment, so the upload would be stored under %s/, "+
+		"not under the prefix as typed (#2095). Give the destination without it: s3://%s/%s",
+		ErrUsage, destination, seg, pipeline.WriterPrefix(prefix, writerID), bucket, path.Clean(prefix))
 }

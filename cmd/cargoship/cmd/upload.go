@@ -204,7 +204,7 @@ Examples:
 			if resolvedWriterID != "" {
 				// #2107 review: WriterPrefix path.Join-s, which made
 				// s3://b/x/../y y/writers/<id>/.
-				if err := writerBasePrefix(destination, prefix); err != nil {
+				if err := writerBasePrefix(destination, bucket, prefix, resolvedWriterID); err != nil {
 					return err
 				}
 			}

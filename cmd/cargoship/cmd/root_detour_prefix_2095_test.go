@@ -112,24 +112,36 @@ func TestDestination_APrefixThatCleansAboveTheBucketRoot(t *testing.T) {
 // nit. With a writer id, upload path.Join-ed the writer's segment to the
 // destination prefix, which resolved its "." and ".." segments: s3://b/x/../y
 // stored under y/writers/<id>/, another prefix than the one typed, while sync
-// --writer-id refuses that URL (#1611). upload refuses it too now, exit 2,
-// with the same reason. Without a writer id, the prefix is keyed as typed,
-// and isn't refused.
+// --writer-id refuses that URL, as a fleet base (#1611). upload refuses it
+// too now, exit 2, by the same rule. Its error names the destination as the
+// upload's, not as a fleet base (#2107 re-review nit), where the upload would
+// have gone, and the destination that names it. Without a writer id, the
+// prefix is keyed as typed, and isn't refused.
 func TestUpload_AWriterIDOnADestinationWithADotSegment(t *testing.T) {
 	t.Setenv("CARGOSHIP_WRITER_ID", "")
 	src := t.TempDir()
-	for _, prefix := range []string{"x/../y", "x/./y", "./y", "x/y/.", "x/y/../z"} {
-		t.Run(prefix, func(t *testing.T) {
-			for _, args := range [][]string{
-				{"upload", src, "s3://b/" + prefix, "--writer-id", "w1"},
-				{"sync", src, "s3://b/" + prefix, "--writer-id", "w1"}, // #1611, as before
-			} {
-				out, err := runPrefixCommand(t, args)
-				require.Error(t, err, out)
-				assert.Equal(t, ExitUsage, ExitCode(err), "%s: %v", args[0], err)
-				assert.ErrorContains(t, err, `fleet base "`+prefix+`" has a "`, args[0])
-				assert.ErrorContains(t, err, "(#1611)", args[0])
-			}
+	for _, tc := range []struct{ prefix, seg, cleaned string }{
+		{"x/../y", "..", "y"},
+		{"x/./y", ".", "x/y"},
+		{"./y", ".", "y"},
+		{"x/y/.", ".", "x/y"},
+		{"x/y/../z", "..", "x/z"},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			url := "s3://b/" + tc.prefix
+			out, err := runPrefixCommand(t, []string{"upload", src, url, "--writer-id", "w1"})
+			require.Error(t, err, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
+			assert.ErrorContains(t, err, `DESTINATION "`+url+`" has a "`+tc.seg+`" segment, which a writer id's prefix can't take`)
+			assert.ErrorContains(t, err, "would be stored under "+tc.cleaned+"/writers/w1/, not under the prefix as typed (#2095)")
+			assert.ErrorContains(t, err, "Give the destination without it: s3://b/"+tc.cleaned)
+			assert.NotContains(t, err.Error(), "fleet base", "an upload's destination is no fleet base")
+
+			out, err = runPrefixCommand(t, []string{"sync", src, url, "--writer-id", "w1"}) // #1611, as before
+			require.Error(t, err, out)
+			assert.Equal(t, ExitUsage, ExitCode(err), "sync: %v", err)
+			assert.ErrorContains(t, err, `fleet base "`+tc.prefix+`" has a "`, "sync")
+			assert.ErrorContains(t, err, "(#1611)", "sync")
 		})
 	}
 	t.Run("an env writer id", func(t *testing.T) {
@@ -137,7 +149,8 @@ func TestUpload_AWriterIDOnADestinationWithADotSegment(t *testing.T) {
 		out, err := runPrefixCommand(t, []string{"upload", src, "s3://b/x/../y"})
 		require.Error(t, err, out)
 		assert.Equal(t, ExitUsage, ExitCode(err), "%v", err)
-		assert.ErrorContains(t, err, `fleet base "x/../y" has a ".." segment`)
+		assert.ErrorContains(t, err, `DESTINATION "s3://b/x/../y" has a ".." segment`)
+		assert.ErrorContains(t, err, "would be stored under y/writers/w1/")
 	})
 }
 
