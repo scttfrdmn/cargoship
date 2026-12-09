@@ -110,6 +110,22 @@ func HeldRooted(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPr
 	return false, nil
 }
 
+// markMoved runs HeldRooted on m, read from readPrefix in bucket with c, for
+// its mark. #2139 review of 374d890b, H1: the mark is on the object
+// HeldRooted is given, so a manifest read afresh after a refusal judged
+// another copy wasn't marked. Its keys resolved under /p/uploads/<id>/, and a
+// check that looks only under the version's own root, as #1746's of the
+// version an incremental builds on, skipped them all. Every read of a
+// manifest from S3 in this package calls it, so none returns a moved
+// manifest unmarked. A listing that fails leaves m held rooted, which a
+// refusal then names, and the readers read its keys under /p/uploads/<id>/
+// with the other spelling as the alternate. A nil c reads nothing.
+func markMoved(ctx context.Context, c *s3.Client, bucket, readPrefix string, m *Manifest) {
+	if c != nil {
+		_, _ = HeldRooted(ctx, c, bucket, readPrefix, m)
+	}
+}
+
 // uploadKeyCandidates returns the keys object name of upload uploadID may have,
 // the current one first.
 func uploadKeyCandidates(prefix, uploadID, name string) []string {

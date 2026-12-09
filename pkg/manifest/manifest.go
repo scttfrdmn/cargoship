@@ -1561,6 +1561,7 @@ func DownloadFromS3(ctx context.Context, s3Client *s3.Client, bucket, prefix, up
 	if err := checkUploadID(m, uploadID, "s3://"+bucket+"/"+key); err != nil {
 		return nil, err
 	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
 	return m, nil
 }
 
@@ -1662,6 +1663,7 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 		src.RelocatedFrom = m.UploadID
 		RelocateUploadID(m, uploadID)
 	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 
@@ -1788,7 +1790,12 @@ func DownloadPartialManifestFromS3(ctx context.Context, s3Client *s3.Client, buc
 		return nil, fmt.Errorf("failed to download partial manifest from S3: %w", err)
 	}
 
-	return FromJSONCompressed(data)
+	m, err := FromJSONCompressed(data)
+	if err != nil {
+		return nil, err
+	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
+	return m, nil
 }
 
 // downloadUploadObject reads object name of upload uploadID, trying each of its

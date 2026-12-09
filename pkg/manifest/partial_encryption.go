@@ -112,7 +112,12 @@ func DecryptPartialManifest(ctx context.Context, kmsClient encryption.KMSClient,
 func DownloadPartialManifestFromS3WithDecryption(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, error) {
 	data, err := downloadUploadObject(ctx, s3Client, bucket, prefix, uploadID, PartialEncryptedManifestFileNameGZ)
 	if err == nil {
-		return DecryptPartialManifest(ctx, kmsClient, data, uploadID)
+		m, err := DecryptPartialManifest(ctx, kmsClient, data, uploadID)
+		if err != nil {
+			return nil, err
+		}
+		markMoved(ctx, s3Client, bucket, prefix, m)
+		return m, nil
 	}
 	if !isNotFound(err) {
 		return nil, fmt.Errorf("download encrypted partial manifest: %w", err)

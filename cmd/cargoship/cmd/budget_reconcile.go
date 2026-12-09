@@ -784,6 +784,9 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			refuse(err.Error(), id)
 			continue
 		}
+		// #2139 review of 374d890b, H1: one moved from a rooted prefix reads
+		// its keys where they are, as the manifest package's reads mark it.
+		_, _ = manifest.HeldRooted(ctx, c, bucket, prefix, m)
 		root := manifest.UploadKey(cleaned, id, "")
 		deniedRoot := func(err error) string {
 			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)

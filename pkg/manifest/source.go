@@ -1214,6 +1214,7 @@ func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, buck
 	if opts.ETag {
 		src.ETag = etag
 	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 
