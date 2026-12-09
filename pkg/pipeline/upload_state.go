@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -19,6 +20,11 @@ import (
 // DefaultFrameSize is the upload command's --frame-size default (16 MiB). A
 // resume from a state that predates recorded settings uses it (#1011).
 const DefaultFrameSize int64 = 16 << 20
+
+// MinFrameSize is the smallest frame size but 0 (#1627): 64 KiB. upload's
+// --frame-size is 0 (no frame index) or at least MinFrameSize, and a resume
+// of a state that records a smaller size frames at DefaultFrameSize (#2100).
+const MinFrameSize int64 = 64 << 10
 
 // NewUploadState returns the local resume state (#119) for an upload run with
 // config, including the settings `cargoship resume` needs to rebuild the same
@@ -95,8 +101,13 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 // ApplyUploadSettings sets the resumable settings of config from s (#1011). A
 // nil s comes from a state saved before settings were recorded; it applies the
 // upload command's defaults instead of Go zero values: per-file checksums on
-// and DefaultFrameSize frames.
-func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
+// and DefaultFrameSize frames. A recorded frame size below MinFrameSize but 0,
+// which only a release before v0.50.0 (#1627) saved, frames at
+// DefaultFrameSize instead, and warn gets one warning that names both sizes
+// (#2100): `--frame-size 16`, meant as MiB, framed every 16 bytes, and its
+// resume did too. Every resume of a saved state calls it, so none frames at a
+// size --frame-size refuses.
+func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn io.Writer) {
 	if s == nil {
 		config.FileChecksums = true
 		config.FrameSize = DefaultFrameSize
@@ -104,6 +115,13 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings) {
 	}
 	config.FileChecksums = s.FileChecksums
 	config.FrameSize = s.FrameSize
+	if s.FrameSize > 0 && s.FrameSize < MinFrameSize {
+		config.FrameSize = DefaultFrameSize
+		_, _ = fmt.Fprintf(warn, "⚠️  Warning: upload %s's state records a frame size of %d bytes, below the %d KiB "+
+			"minimum (#1627), so this resume frames the chunks it stores at %d MiB (%d bytes), the default; the "+
+			"chunks already stored keep their frames\n",
+			config.ResumeUploadID, s.FrameSize, MinFrameSize>>10, DefaultFrameSize>>20, DefaultFrameSize)
+	}
 	config.CompressionLevel = s.CompressionLevel
 	config.ShardStrategy = s.ShardStrategy
 	config.ExcludePatterns = slices.Clone(s.ExcludePatterns)

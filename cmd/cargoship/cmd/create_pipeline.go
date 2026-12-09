@@ -713,7 +713,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			case err != nil:
 				return err
 			default:
-				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings, cmd.ErrOrStderr())
 				// #1957 review round 3: the project the resume kept, the state's
 				// or, for a state that records none, --project's. It gates and
 				// records the upload, and ApplyUploadSettings put the state's,

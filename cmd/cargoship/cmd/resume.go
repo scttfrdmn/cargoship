@@ -108,7 +108,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				var objects int64
 				var classes []cargoconfig.StorageClass
 				if costMgr != nil {
-					cfg := newResumePipelineConfig(state, nil, nil)
+					cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
 					objects = gateObjects(ctx, cfg, state.SourceDir, int(max(state.TotalFiles-state.CompletedFiles, 0)))
 					// #1607: the state restores --auto-tier, so the rest can land in
 					// any class it reaches, priced at the dearest as upload's is (#1443).
@@ -178,7 +178,7 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #1959 review round 1 (F1): what the source holds now, not the
 			// interrupted run's plan, so a file renamed since is stored under
 			// its new name.
-			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient)
+			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, cmd.ErrOrStderr())
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}); err != nil {
 				return err
@@ -1267,8 +1267,10 @@ func takenVersion(ctx context.Context, warn io.Writer, all []*manifest.Manifest,
 // frame size, compression and shard settings, exclusions, change set, dataset
 // chain, writer, project, dedup, auto-tier) are restored with
 // pipeline.ApplyUploadSettings; a state saved before they were recorded gets the
-// upload command's defaults.
-func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kmsClient *kms.Client) *pipeline.PipelineConfig {
+// upload command's defaults. warn gets its warning that a recorded frame size
+// below the minimum resumes at the default (#2100): the run's stderr, or
+// io.Discard for a config built only to plan, so the resume warns once.
+func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kmsClient *kms.Client, warn io.Writer) *pipeline.PipelineConfig {
 	shardCount := state.ShardCount
 	if shardCount <= 0 {
 		shardCount = 8
@@ -1320,7 +1322,7 @@ func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kms
 	if kmsClient != nil {
 		cfg.KMSClient = kmsClient // a nil *kms.Client in the interface would look configured
 	}
-	pipeline.ApplyUploadSettings(cfg, state.Settings)
+	pipeline.ApplyUploadSettings(cfg, state.Settings, warn)
 	// #1825: the access times the first run tiered its files by.
 	pipeline.KeepRecordedAccesses(cfg.TierSelector, state)
 	return cfg
