@@ -1135,7 +1135,8 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // anything, was refused only when BatchRestore ran: for a chunk in Glacier,
 // after its retrieval was requested, and paid for, and waited on, or saved
 // as a job. Such a restore is refused here now, with the same error
-// (RestoreRefusal), when a chunk it needs isn't readable yet, and not in a
+// (RestoreRefusal) and the same "restore failed: " restore and browse give
+// it, when a chunk it needs isn't readable yet, and not in a
 // dry run. Those checks probe the destination with files, and a dry run
 // writes nothing. A restore whose chunks are all readable runs BatchRestore
 // at once, which refuses it the same way.
@@ -1165,7 +1166,9 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 	}
 	if !run.dryRun && !report.AllAccessible() {
 		if err := run.se.RestoreRefusal(ctx, run.targets, run.destDir); err != nil {
-			return nil, err
+			// As BatchRestore's refusal is given, and saying, as the cost
+			// cap does, that nothing was requested (#2128 review).
+			return nil, fmt.Errorf("restore failed: %w (no retrieval was requested)", err)
 		}
 	}
 	if run.dryRun || !report.AllAccessible() && !run.wait || len(refused) > outcomeReasons {

@@ -78,6 +78,14 @@ func makeDestDirs(dir string) ([]madeDir, error) {
 		if err != nil {
 			return made, fmt.Errorf("create destination directory: %w", err)
 		}
+		// On Windows, Lstat records only the path, and SameFile reads the
+		// file's ID by that path the first time it is called, so at removal
+		// both sides would be what is there then (#2128 review). This reads
+		// it now. One whose ID can't be read can't be told apart later, so
+		// it isn't recorded, and stays.
+		if !os.SameFile(info, info) {
+			continue
+		}
 		made = append(made, madeDir{missing[i], info})
 	}
 	return made, nil

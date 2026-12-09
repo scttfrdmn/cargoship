@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -67,7 +68,10 @@ func TestGlacierPreflight_RefusesBeforeAnyRetrieval(t *testing.T) {
 				return
 			}
 			require.Error(t, err)
-			assert.ErrorContains(t, err, collided)
+			// #2128 review: as BatchRestore's refusal is given, and saying
+			// what the cost cap's refusal says.
+			assert.True(t, strings.HasPrefix(err.Error(), "restore failed: "+collided), err.Error())
+			assert.True(t, strings.HasSuffix(err.Error(), " (no retrieval was requested)"), err.Error())
 			assert.Empty(t, client.requested, "no retrieval is requested")
 		})
 	}

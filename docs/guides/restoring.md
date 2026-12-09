@@ -572,16 +572,20 @@ A restore is refused as a whole, before anything is written, when:
 - files are already at the destination, without `--overwrite` or
   `--skip-existing`.
 
-Since v0.52.0 a restore or `browse` from Glacier or Deep Archive makes these
-checks before it requests any retrieval, waits on one, or saves a job, and is
-refused with the same error
+Since v0.52.0 a restore or `browse` from Glacier, Deep Archive or
+INTELLIGENT_TIERING's archive tiers makes these checks before it requests any
+retrieval, waits on one, or saves a job. It is refused with the same error,
+which adds that no retrieval was requested
 ([#2128](https://github.com/scttfrdmn/cargoship/issues/2128)). Before, it
-requested and paid for the retrieval, and was refused only when the files were
-downloaded, hours later. The checks look at the destination the way the restore
-does: they create the directory if it isn't there, and write and remove a
-probe file or two to find out whether it ignores case or normalization. They
-remove a directory they created if it is still empty. A restore whose chunks
-can all be read now makes the same checks when it starts.
+requested the retrieval, and paid for it (INTELLIGENT_TIERING bills none), and
+was refused only when the files were downloaded, hours later. The checks look
+at the destination the way the restore does: they create the directory if it
+isn't there, and write and remove a probe file or two. The probes find out
+whether it ignores case or normalization and, on Windows, when two of the files
+could share an 8.3 short name, whether it makes short names (see
+[Windows 8.3 short names](#windows-8-3-short-names)). They remove a directory
+they created only while it is still that directory, and empty. A restore whose
+chunks can all be read now makes the same checks when it starts.
 
 `--dry-run` writes nothing at the destination, so it doesn't make these checks.
 Its summary says so, under `Not checked`. The restore itself still makes them
