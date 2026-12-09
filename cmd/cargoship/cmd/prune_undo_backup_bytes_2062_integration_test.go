@@ -162,8 +162,8 @@ func TestPrune_AnUndoWhoseBackupCantBeReadIsTheManifestRead(t *testing.T) {
 	require.NoError(t, hookErr, "the rewrite of the version it builds on during the compaction")
 	require.Error(t, err, out)
 	assert.Contains(t, err.Error(), "so the compaction is undone")
-	assert.Contains(t, out, "Warning: the undo of the compaction of "+kept+" stores the manifest prune read as this "+
-		"release encodes it, not the bytes of its backup")
+	assert.Contains(t, out, "Warning: the undo of the compaction of "+kept+" falls back to storing the re-encoding "+
+		"of the manifest prune read, as this release encodes it, not the bytes of its backup")
 	m, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, kept)
 	require.NoError(t, err)
 	assert.Equal(t, pruned, m.PreviousManifestID, "the undo: the kept version builds on the first as before")

@@ -102,4 +102,24 @@ func TestUploadObjectToS3(t *testing.T) {
 			assert.True(t, bytes.Equal(before, after), "the manifest is as it was")
 		})
 	}
+
+	// #2087 review (a0056): the write goes to the bucket the manifest
+	// records, the read to bucket. A manifest of an upload copied from
+	// another bucket records that one: storing the copy there, by a write
+	// whose condition (IfUnchanged) was on bucket's manifest, wrote another
+	// bucket's object with none. It is refused, and nothing is sent.
+	t.Run("refuses a manifest that records another bucket, and sends nothing", func(t *testing.T) {
+		copied := *m
+		copied.Bucket = "cargoship-test-2087-recorded-elsewhere"
+		j, err := copied.ToJSON()
+		require.NoError(t, err)
+		put(t, backup, gz(t, j))
+
+		var sent SentObject
+		err = copied.UploadObjectToS3(ctx, client, bucket, backup, RecordSent(&sent))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), `records bucket "cargoship-test-2087-recorded-elsewhere", where it would be `+
+			"stored, not "+bucket)
+		assert.Empty(t, sent.Key, "nothing is sent")
+	})
 }
