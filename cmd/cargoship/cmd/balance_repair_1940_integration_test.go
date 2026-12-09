@@ -419,7 +419,10 @@ type repairFaults struct {
 	id           string // the upload repaired
 	refuseDelete string // the key whose delete S3 refuses (403)
 	failReadBack bool   // fail each read of the manifest once the repair is stored
-	wrote        atomic.Bool
+	// refuseRestore has S3 refuse (403) each write of the manifest once the
+	// repair is stored: the restore, once a pre-#1012 copy is removed.
+	refuseRestore bool
+	wrote         atomic.Bool
 }
 
 func (f *repairFaults) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -429,6 +432,8 @@ func (f *repairFaults) RoundTrip(r *http.Request) (*http.Response, error) {
 	case f.failReadBack && f.wrote.Load() && r.Method == http.MethodGet &&
 		strings.Contains(r.URL.Path, "/uploads/"+f.id+"/manifest"):
 		return nil, errInjected
+	case f.refuseRestore && f.wrote.Load() && isManifestWrite(f.id)(r):
+		return s3Reply(r, http.StatusForbidden, s3Codes[http.StatusForbidden]), nil
 	}
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	if err == nil && isManifestWrite(f.id)(r) && resp.StatusCode == http.StatusOK {
