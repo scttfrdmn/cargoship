@@ -111,11 +111,11 @@ func (p *Pipeline) refuseNoStoredFiles() error {
 }
 
 // refuseOtherTarget is the resume check NewPipeline makes on the partial
-// manifest it loaded (#1435).
+// manifest it loaded (#1435), and of the prefix it records (#2132).
 func refuseOtherTarget(m *manifest.Manifest, cfg *PipelineConfig) error {
 	if err := ResumeTargetMismatch(m, cfg.SourcePath, cfg.S3Bucket, cfg.S3Prefix); err != nil {
 		return fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
 			"Resume it with the source and destination it was started with, or start a new upload", err)
 	}
-	return nil
+	return RefuseStrayPrefix(m, cfg.S3Bucket, "its partial manifest")
 }

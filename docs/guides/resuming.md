@@ -133,17 +133,41 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
-- A resume state saved before v0.44.0 for a destination typed with a slash
-  after the bucket (`s3://b//x`) records the prefix `/x`, and that run stored
-  its objects under the key prefix `/x/uploads/<upload-id>/`.
-  `cargoship resume` refuses it, exit `1`, before writing anything: a resume
-  would store the rest of the chunks there but the manifest under
-  `x/uploads/<upload-id>/`, so the upload couldn't be restored, and before
-  v0.52.0 it reported the upload complete
-  ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)). Start the
-  upload again with `cargoship upload <source> s3://b/x`, then remove the
-  state with `cargoship resume clean <upload-id>`. The stopped run's objects
-  under `/x/uploads/<upload-id>/` stay billed until you remove them.
+- An upload whose resume state or partial manifest records a prefix that
+  starts with `/` or ends in `//` keys its objects where no reader looks for
+  them. Releases before v0.44.0 saved such a prefix for an upload to
+  `s3://b//x` (`/x`) or `s3://b/x///` (`x//`, as they trimmed one trailing
+  slash), and `create upload` before v0.45.0 saved its `--prefix` as typed
+  (`--prefix /x`, `--prefix x//`). The stopped run stored its chunks under the
+  prefix as saved, such as `/x/uploads/<upload-id>/` or
+  `x///uploads/<upload-id>/`, and, if v0.44.0 or later saved its progress,
+  its partial manifest at `x/uploads/<upload-id>/manifest.partial.json.gz`.
+  Since v0.52.0 `cargoship resume` and `create upload --resume`, with or
+  without `--upload-id`, refuse such an upload, exit `1`, before writing
+  anything ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
+  Before, `cargoship resume` stored its chunks under the prefix as saved, and
+  `create upload --resume` stored the ones the partial manifest doesn't record
+  under `x/uploads/<upload-id>/`. Either stored the manifest under
+  `x/uploads/<upload-id>/` and reported the upload complete, though it
+  couldn't be restored. `create upload --resume --upload-id` of a
+  state v0.43.1 saved stored the whole upload again under
+  `x/uploads/<upload-id>/` instead, and removed the state, the last record of
+  the stopped run's objects. (`upload --resume` never matches such a state:
+  it starts a new upload.) Start the upload again with
+  `cargoship upload <source> s3://b/x`, then remove the state with
+  `cargoship resume clean <upload-id>`. The stopped run's objects stay billed
+  until you remove them. `cargoship delete` doesn't look for them there; the
+  AWS CLI keeps each key as given, so for `/x`:
+
+  ```bash
+  aws s3 rm 's3://b//x/uploads/<upload-id>/' --recursive
+  aws s3 rm 's3://b/x/uploads/<upload-id>/manifest.partial.json.gz'
+  # then abort each multipart upload this lists:
+  aws s3api list-multipart-uploads --bucket b --prefix '/x/uploads/<upload-id>/'
+  aws s3api abort-multipart-upload --bucket b --key '<Key>' --upload-id '<UploadId>'
+  ```
+
+  The refusal prints these commands for the upload's own keys.
 - Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
   (`s3://b/x/..`), which the commands that write an upload refuse since
   v0.52.0, stored its files at the bucket root's
