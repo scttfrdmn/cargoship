@@ -151,8 +151,9 @@ whole upload:
   Before, `cargoship resume` stored its chunks under the prefix as saved, and
   `create upload --resume` stored the ones the partial manifest doesn't record
   under `x/uploads/<upload-id>/`. Either stored the manifest under
-  `x/uploads/<upload-id>/` and reported the upload complete, though a chunked
-  one couldn't be restored. `create upload --resume --upload-id` of a
+  `x/uploads/<upload-id>/` and reported the upload complete, though it
+  couldn't be restored if it was chunked or its prefix started with `/`.
+  `create upload --resume --upload-id` of a
   state v0.43.1 saved stored the whole upload again under
   `x/uploads/<upload-id>/` instead, and removed the state, the last record of
   the stopped run's objects. (`upload --resume` never matches such a state:
@@ -1090,26 +1091,44 @@ stopped run's objects can be, in bucket `b`:
 refusal names, copied from the message as printed:
 
 ```bash
-# 1. List the root.
-aws s3api list-objects-v2 --bucket b --prefix '/x/uploads/<upload-id>/' --query 'Contents[].Key'
-# 2. Delete exactly the keys it listed, each as printed.
+# 1. List the root, one key per line.
+aws s3api list-objects-v2 --bucket b --prefix '/x/uploads/<upload-id>/' --query 'Contents[].[Key]' --output text
+# 2. If that lists manifest.json.gz or manifest.encrypted.json.gz, STOP:
+#    that root holds a stored upload. Delete nothing under it.
+# 3. Delete exactly the keys it listed, each as printed.
 aws s3api delete-object --bucket b --key '/x/uploads/<upload-id>/shard-0/chunk-0.tar.zst'
-# 3. Abort each multipart upload the stopped run left under the root.
-aws s3api list-multipart-uploads --bucket b --prefix '/x/uploads/<upload-id>/' --query 'Uploads[].[Key,UploadId]'
+# 4. Abort each multipart upload the stopped run left under the root.
+aws s3api list-multipart-uploads --bucket b --prefix '/x/uploads/<upload-id>/' --query 'Uploads[].[Key,UploadId]' --output text
 aws s3api abort-multipart-upload --bucket b --key '<Key>' --upload-id '<UploadId>'
 ```
 
 Delete a partial manifest the refusal names by its own key, the same way.
 
-- **Stop if the listing shows a final manifest** (`manifest.json.gz` or
-  `manifest.encrypted.json.gz`). A completed upload owns that root, and a
-  direct upload's collapsed root can be `x/uploads/<upload-id>/`, where an
-  upload under `x` keeps everything. Delete nothing there.
+- **A final manifest means stop.** A root that holds `manifest.json.gz` or
+  `manifest.encrypted.json.gz` belongs to a completed upload. A direct
+  upload's collapsed root can be `x/uploads/<upload-id>/`, where an upload
+  under `x` keeps everything. For example, after a v0.43.1 direct run to
+  `s3://b/x///` stopped, a `create upload --resume --upload-id` of it by a
+  release before v0.52.0 stored the whole upload again there, with a final
+  manifest.
+- `--output text` prints each key as stored, one per line, and `None` when
+  there is none. The default JSON output escapes a key that holds `"`, `\` or
+  a control character. A delete of the escaped key matches nothing, though S3
+  still answers it with success, so the object stays billed. `--output text`
+  also overrides an `output` of `table` or `yaml` in your AWS CLI config.
+- Write each key inside single quotes, as above. Write each `'` in a key as
+  `'\''`.
 - On a bucket with S3 Versioning, `delete-object` without `--version-id`
   only writes a delete marker, and the object's versions stay billed until
-  you delete each by its version ID:
-  `aws s3api list-object-versions --bucket b --prefix '<root>'`, then
-  `aws s3api delete-object --bucket b --key '<Key>' --version-id '<VersionId>'`.
+  you delete each by its version ID, after the same check:
+
+  ```bash
+  aws s3api list-object-versions --bucket b --prefix '<root>' --query 'Versions[].[Key,VersionId]' --output text
+  # If that lists manifest.json.gz or manifest.encrypted.json.gz, STOP:
+  # that root holds a stored upload. Delete nothing under it.
+  aws s3api delete-object --bucket b --key '<Key>' --version-id '<VersionId>'
+  ```
+
 - Under Git Bash or MSYS on Windows, set `MSYS_NO_PATHCONV=1` for each
   command. MSYS rewrites an argument that starts with `/`, such as
   `--prefix '/x/uploads/<upload-id>/'`, into a Windows path.
