@@ -300,7 +300,10 @@ Examples:
 				_, ok := copies[k]
 				return c && !ok
 			})
-			warnUnlistedCopies(cmd.ErrOrStderr(), found.deniedRoots, "this upload's")
+			// #2147 review, R1: naming each it would delete, a nested one
+			// being kept anyway.
+			warnUnlistedCopies(cmd.ErrOrStderr(), bucket, prefix, found.deniedRoots, unnested(found.denied), "this upload's",
+				"delete", "manifest")
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
@@ -1241,9 +1244,22 @@ type cleanedCopies struct {
 	// or prune looks for.
 	listable map[string]bool
 	// denied is those in a root S3 denied listing, which it leaves, and
-	// deniedRoots each such root, with why.
+	// deniedRoots maps each such root to why.
 	denied      map[string]bool
-	deniedRoots []string
+	deniedRoots map[string]string
+}
+
+// unnested returns the keys of copies that aren't nested, sorted: those a
+// delete or prune takes when it may list them (uploadCleanedCopies).
+func unnested(copies map[string]bool) []string {
+	var keys []string
+	for k, nested := range copies {
+		if !nested {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
 }
 
 // listableCopies returns what it finds of copies, keys of the copies of an
@@ -1272,7 +1288,10 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 			switch {
 			case isAccessDenied(err):
 				deniedRoot[root] = true
-				found.deniedRoots = append(found.deniedRoots, fmt.Sprintf("s3://%s/%s (%v)", bucket, root, err))
+				if found.deniedRoots == nil {
+					found.deniedRoots = map[string]string{}
+				}
+				found.deniedRoots[root] = err.Error()
 			case err != nil:
 				return cleanedCopies{}, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			default:
@@ -1362,13 +1381,51 @@ func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, found c
 	return out
 }
 
-// warnUnlistedCopies says on w that the copies in denied, the roots
-// listableCopies couldn't list, of whose files are left, billed (#2126).
-func warnUnlistedCopies(w io.Writer, denied []string, whose string) {
-	for _, d := range denied {
-		_, _ = fmt.Fprintf(w, "⚠️  S3 denied listing %s, where a direct upload before v0.52.0 stored %s files under the "+
-			"prefix with its // or . or .. collapsed, so any copies of them a resume kept there are left, billed. Allow "+
-			"s3:ListBucket on that prefix to delete them with %s files\n", d, whose, whose)
+// maxNamedCopies is how many copies warnUnlistedCopies names in a root.
+const maxNamedCopies = 10
+
+// warnUnlistedCopies says on w that the copies of whose files in roots, the
+// roots under prefix listableCopies found S3 denies listing, each with why,
+// are left, billed (#2126). #2147 review, R1: it names named, those of them
+// the deletion would have deleted (what, "delete" or "prune"). Once it
+// removes the manifests (manifests, of whose) that record their files,
+// nothing names them, and `cargoship budget reconcile --apply`, which judges
+// an upload gone by its location, closes its entries while they stay billed.
+// So it says what to do before the deletion goes on, and how to remove them
+// after: the warning is said before the prompt, and --yes or --force
+// doesn't stop there.
+func warnUnlistedCopies(w io.Writer, bucket, prefix string, roots map[string]string, named []string, whose, what, manifests string) {
+	byRoot := map[string][]string{}
+	for _, k := range named {
+		if root, ok := cleanedFilesRootOf(prefix, k); ok {
+			byRoot[root] = append(byRoot[root], k)
+		}
+	}
+	for _, root := range slices.Sorted(maps.Keys(roots)) {
+		_, _ = fmt.Fprintf(w, "⚠️  S3 denied listing s3://%s/%s (%s), where a direct upload before v0.52.0 stored %s files under "+
+			"the prefix with its // or . or .. collapsed, so any copies of them a resume kept there are left, billed.",
+			bucket, root, roots[root], whose)
+		keys := byRoot[root]
+		if len(keys) == 0 {
+			_, _ = fmt.Fprintf(w, " Allow s3:ListBucket on that prefix to delete them with %s files\n", whose)
+			continue
+		}
+		slices.Sort(keys)
+		_, _ = fmt.Fprintf(w, " Once this %s removes %s %s, nothing names them. It would delete these, where stored:\n",
+			what, whose, manifests)
+		for i, k := range keys {
+			if i == maxNamedCopies {
+				_, _ = fmt.Fprintf(w, "     ... and %d more, each at its file's path under s3://%s/%s\n", len(keys)-i, bucket, root)
+				break
+			}
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+		}
+		_, _ = fmt.Fprintf(w, "   To delete them with %s files, answer no, allow s3:ListBucket on that prefix, and run the %s again. "+
+			"If it goes on, check that `aws s3 ls s3://%s/%s` lists no manifest… object, which would make them another "+
+			"upload's, then remove each that is stored with `aws s3api delete-object --bucket %s --key <key>`, and on a "+
+			"versioned bucket each of its versions (see Resuming, \"Copies at the bucket root from before v0.52.0\"). "+
+			"Remove them before `cargoship budget reconcile --apply`, which closes %s budget entries while they stay "+
+			"billed\n", whose, what, bucket, strings.TrimSuffix(root, "files/"), bucket, whose)
 	}
 }
 

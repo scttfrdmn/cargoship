@@ -954,7 +954,11 @@ stops accruing there:
   `uploads/<id>/`. That root needs `s3:ListBucket` on the prefix cleaned
   (see [Reconcile permissions](#reconcile-permissions)). When S3 refuses the
   listing, only that upload goes unrecorded: the command names it, and its
-  entries accrue until `budget reconcile --apply` finds the data gone.
+  entries stay open. `budget reconcile --apply` judges an upload gone by its
+  location, and reads the prefix cleaned only through the upload's manifest,
+  which the deletion removed. So it closes the entries once nothing of the
+  upload is stored under its location, while what is left of it under the
+  prefix cleaned stays billed, which errs low: remove that first.
   They count with those files the copies a resume by v0.52.0 kept there of
   the files it stored again, which the resume booked
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
@@ -965,8 +969,13 @@ stops accruing there:
   that too, the upload goes unrecorded, named, as above. A role whose
   `s3:ListBucket` has an `s3:prefix` condition on the prefix as typed is
   refused both, so each direct upload under such a prefix goes unrecorded,
-  one stored since v0.52.0, which has no copies, too: its entries accrue
-  until `budget reconcile --apply`, which errs high.
+  one stored since v0.52.0, which has no copies, too, and its entries stay
+  open, which errs high. The warning names the copies the deletion would
+  have removed: once it removes the manifest, nothing else does. Answer no
+  at the prompt, allow `s3:ListBucket` on the prefix cleaned, and run it
+  again. After a `--yes` or `--force`, remove them by hand, as the warning
+  says, before `budget reconcile --apply`, which closes the entries while
+  they stay billed.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload

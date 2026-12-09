@@ -245,9 +245,16 @@ whole upload:
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). Where S3
   denies listing `x/y/uploads/<upload-id>/files/`, as it does a role whose
   `s3:ListBucket` has an `s3:prefix` condition on `x//y`, it leaves the
-  copies, with a warning on stderr, and deletes the rest. With a budget
-  store, it then doesn't record that upload's deletion, and says so (see
-  [Budgets](/guides/cost/budgets)). A lifecycle
+  copies, with a warning on stderr, and deletes the rest. The warning names
+  each copy it would have removed, since once the manifest is gone nothing
+  names them: answer no at the prompt, allow `s3:ListBucket` on `x/y/`, and
+  run it again. After a `--yes` or `--force`, check that
+  `x/y/uploads/<upload-id>/` holds no `manifest…` object, then remove them
+  by hand, as for [the copies at the bucket
+  root](#copies-at-the-bucket-root-from-before-v0-52-0). With a budget
+  store, it doesn't record that upload's deletion, and says so: remove the
+  copies before `budget reconcile --apply`, which closes its entries while
+  they stay billed (see [Budgets](/guides/cost/budgets)). A lifecycle
   rule on `x//y` doesn't reach them (see [Lifecycle
   policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
   If the root can't be listed,

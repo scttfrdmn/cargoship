@@ -368,7 +368,17 @@ records neither, so it only warns.`,
 			// #2126: and the copies of the pruned files that a resume kept
 			// under the prefix cleaned, those stored, named in a dry run too.
 			// Each it keeps is said once, here.
-			warnUnlistedCopies(cmd.ErrOrStderr(), found.deniedRoots, "the pruned versions'")
+			// #2147 review, R1: naming each it would delete: not the copy of
+			// a file a kept version reads (allCopies) or another manifest
+			// names (keysNotNamedBy), nor a nested one, which it keeps.
+			deniedTaken := map[string]bool{}
+			for c, nested := range found.denied {
+				if _, taken := allCopies[c]; taken {
+					deniedTaken[c] = nested
+				}
+			}
+			warnUnlistedCopies(cmd.ErrOrStderr(), bucket, prefix, found.deniedRoots,
+				keysNotNamedBy(unnested(deniedTaken), all, plan.Prune, prefix), "the pruned versions'", "prune", "manifests")
 			said, copiesStored, err := pruneCleanedCopies(ctx, out, s3Client, bucket, prefix, copies, priors, ownObjects)
 			if err != nil {
 				return err

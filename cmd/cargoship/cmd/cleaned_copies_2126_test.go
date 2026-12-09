@@ -249,7 +249,7 @@ func TestListableCopies(t *testing.T) {
 			assert.Equal(t, tc.wantDenied, got.denied)
 			require.Len(t, got.deniedRoots, min(len(tc.wantDenied), 1))
 			if len(tc.wantDenied) > 0 {
-				assert.Contains(t, got.deniedRoots[0], "s3://b/"+ru)
+				assert.Contains(t, got.deniedRoots[ru], "AccessDenied", "the root, with why")
 			}
 			assert.ElementsMatch(t, []string{ru, rv}, f.prefixes, "one LIST a root")
 		})
