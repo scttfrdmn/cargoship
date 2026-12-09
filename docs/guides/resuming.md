@@ -133,6 +133,20 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+- Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
+  (`s3://b/x/..`), which the commands that write an upload refuse since
+  v0.52.0, stored its files at the bucket root's
+  `uploads/<upload-id>/files/…`, apart from its manifest under
+  `x/../uploads/<upload-id>/`. Nothing tells such a file from a bucket-root
+  upload's, so restore and `verify` don't read it there. `cargoship resume
+  <upload-id>`, on the host that started the upload, still finishes it from
+  its local state, and stores each file that run stored again, under
+  `x/../uploads/<upload-id>/files/…`, so the upload restores whole. The first
+  run's copies stay at the bucket root, billed: neither the sweep nor
+  `cargoship delete` removes them. `aws s3 ls s3://b/uploads/<upload-id>/
+  --recursive` lists them, and `aws s3 rm s3://b/uploads/<upload-id>/files/
+  --recursive` removes them
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)).
 - Before v0.52.0 a direct upload to a prefix with an interior `//`, or a `.`
   or `..` segment (`s3://b/x//y`), stored its files under the prefix cleaned,
   `x/y/uploads/<upload-id>/files/…`, apart from its manifest under

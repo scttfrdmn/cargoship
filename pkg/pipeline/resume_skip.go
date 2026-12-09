@@ -39,6 +39,9 @@ type resumeIndex struct {
 	// nextChunkID is above every chunk ID the stored state uses, so a new chunk's
 	// key (derived from its ID) can never overwrite a stored chunk object.
 	nextChunkID int
+	// prefix is the upload's prefix, as its manifest records it, which the
+	// readers resolve its keys under (storedAtKey).
+	prefix string
 }
 
 func chunkFileKey(path string, part int) string { return path + "#" + strconv.Itoa(part) }
@@ -52,6 +55,7 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 
 		perChunkBytes: make(map[string]int64),
 		chunks:        make(map[string]manifest.ChunkEntry, len(m.Chunks)),
+		prefix:        m.Prefix,
 	}
 	maxID := -1
 	for _, c := range m.Chunks {
@@ -175,24 +179,46 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // prefix cleaned (x/y/uploads/<id>/files/… under x//y), which is the file's
 // too: it is where the interrupted run stored it, and its entry records it.
 // Sent again, it would be stored at key, and the object at the recorded key
-// left, under no root anything lists.
+// left, under no root anything lists. #2107 review: but not under a prefix
+// that cleans to the bucket root (storedAtKey).
 func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.FileEntry, bool) {
 	if ix == nil {
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	if !ok || !storedAtKey(e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
+	if !ok || !storedAtKey(ix.prefix, e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
 		return manifest.FileEntry{}, false
 	}
 	return e, true
 }
 
 // storedAtKey reports whether recorded, the key a partial manifest records
-// for a direct file, is key, the one this run gives it, or the key a release
-// before #2052 gave it: key path.Join-ed, which cleans the prefix, with the
-// leading slash of a prefix a resume state before #1012 can carry.
-func storedAtKey(recorded, key string) bool {
-	return recorded == key || recorded != "" && strings.TrimLeft(recorded, "/") == path.Clean(key)
+// for a direct file of an upload under prefix, is key, the one this run gives
+// it, or the key a release before #2052 gave it: key path.Join-ed, which
+// cleans the prefix, with the leading slash of a prefix a resume state before
+// #1012 can carry.
+//
+// #2107 review, Medium: not when the prefix cleans to the bucket root, as
+// "x/.." and "." do (cleansToRoot). There the key before #2052 is a
+// bucket-root upload's, uploads/<id>/files/…, which nothing tells from such
+// an upload's own, so the readers resolve it under the prefix as typed
+// (manifest cleanedPrefix), where nothing was written. Taken for the file's,
+// it left a resumed upload that couldn't restore, or verify, any file the
+// interrupted run stored. Such a file is sent again, to key, and the
+// interrupted run's copy stays at the bucket root.
+func storedAtKey(prefix, recorded, key string) bool {
+	if recorded == key {
+		return true
+	}
+	return recorded != "" && !cleansToRoot(prefix) && strings.TrimLeft(recorded, "/") == path.Clean(key)
+}
+
+// cleansToRoot reports whether prefix names the bucket root by a detour: it
+// isn't the root, but path.Join cleans it to the root, as it does "." and
+// "x/..".
+func cleansToRoot(prefix string) bool {
+	p := manifest.NormalizePrefix(prefix)
+	return p != "" && path.Clean(p) == "."
 }
 
 // directFileStored reports whether a resumed direct upload may skip sending
