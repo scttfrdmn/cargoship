@@ -23,12 +23,15 @@ func TestManifestStorageGuard_Missing(t *testing.T) {
 	at := func(e ObjectEncryption) storedObject { return storedObject{e, recent} }
 	obj := func(e ObjectEncryption) *storedObject { o := at(e); return &o }
 	forbidden := &smithy.GenericAPIError{Code: "Forbidden", Message: "Forbidden"}
+	internal := &smithy.GenericAPIError{Code: "InternalError", Message: "We encountered an internal error. Please try again."}
 	for _, tc := range []struct {
 		name        string
 		chain       []sampledVersion
 		denied      []string // keys S3 refuses a HEAD of
+		failing     []string // keys whose HEAD fails otherwise: S3's 500
 		wantMissing []string
 		wantErr     bool // CheckHead's error wraps ErrDataObjectMissing
+		wantFailure bool // CheckHead's error is the 500 (#2140 review)
 	}{
 		{name: "the one object sampled",
 			chain:       []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil}}},
@@ -60,15 +63,29 @@ func TestManifestStorageGuard_Missing(t *testing.T) {
 			wantMissing: []string{chunkN("v1", 0)}},
 		{name: "none of an encrypted manifest's, which takes no HEAD",
 			chain: []sampledVersion{{id: "v1", encrypted: true, manifest: at(k1), chunks: []*storedObject{nil}}}},
+		// A HEAD that fails otherwise doesn't show the object gone: S3 may
+		// have it. The guard stops there, and CheckHead returns the failure.
+		{name: "none when the HEAD fails otherwise",
+			chain:   []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil, nil}}},
+			failing: []string{chunkN("v1", 0)}, wantFailure: true},
+		{name: "none when the HEAD at the legacy key fails otherwise, where it may be",
+			chain:   []sampledVersion{{id: "v1", manifest: at(sses3), chunks: []*storedObject{nil, nil}}},
+			failing: []string{legacyChunkN("v1", 0)}, wantFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, chain := sampledChain(tc.chain)
 			for _, k := range tc.denied {
 				f.headErr[k] = forbidden
 			}
+			for _, k := range tc.failing {
+				f.headErr[k] = internal
+			}
 			g := NewManifestStorageGuard(f, "b", "p", tc.chain[0].id).Chain(chain)
 			err := g.CheckHead(context.Background())
 			assert.Equal(t, tc.wantMissing, g.Missing())
+			if tc.wantFailure {
+				assert.ErrorIs(t, err, internal)
+			}
 			if tc.wantErr {
 				assert.ErrorIs(t, err, ErrDataObjectMissing)
 				assert.ErrorContains(t, err, "HEAD s3://b/"+tc.wantMissing[0]+": the data object isn't there")
