@@ -332,13 +332,22 @@ func (p *PrunePlan) PrunableObjectKeys() []string {
 // #1637 may have stored the object there, where restore also reads it, so a
 // prune deletes it there too, but only when the object is at none of its
 // other keys: then the object at the prior key is another one, such as the
-// same upload's copy at the bucket root.
+// same upload's copy at the bucket root. Each direct file's key in the prefix
+// as path.Join cleaned it (ObjectKeys.InCleanedPrefix) maps to no other key.
 func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
 	out := map[string][]string{}
 	for _, m := range p.Prune {
 		keys := NewObjectKeys(m, m.Prefix)
 		for _, key := range objectKeysOf(m) {
 			if key == "" || p.KeepObjectKeys[key] {
+				continue
+			}
+			// #2088 review, H1: a direct file's key in the prefix as path.Join
+			// cleaned it is in another dataset's uploads/ tree, and has no
+			// other key. Its object is deleted only when no upload is stored
+			// in its root, as one at a prior key.
+			if keys.InCleanedPrefix(key) {
+				out[key] = nil
 				continue
 			}
 			prior, ok := keys.PriorObjectKey(key)

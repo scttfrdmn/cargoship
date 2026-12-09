@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"net/url"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -267,11 +266,15 @@ func FuzzResolveObjectKey(f *testing.F) {
 	f.Add("data", "data", "https://s3.amazonaws.com/data/data/uploads/x/shard-0/chunk-0.tar.zst")
 	f.Add("", "data", "http://h/data/data/x")
 	f.Add("data", "data", "http://data.h/data/uploads/x/c")
-	// #2052: a direct file stored before #2052, under the prefix path.Join
-	// cleaned.
+	// #2052: a key under the prefix as path.Join cleaned it, as the direct
+	// uploader before #2052 stored a file. Resolved without its entry, it is
+	// scoped under the prefix as typed like any other key: that tree holds
+	// every upload of the dataset at the cleaned prefix, not this one's
+	// (#2088 review, H1). Only ObjectKeys, which sees the entry, reads it there.
 	f.Add("x//y", "b", "x/y/uploads/u/files/a.txt")
 	f.Add("x/./y", "x", "x/y/uploads/u/files/a.txt")
 	f.Add("x/..", "b", "uploads/u/files/a.txt")
+	f.Add("a/b/..", "b", "a/uploads/v/shard-0/chunk-0.tar.zst")
 
 	f.Fuzz(func(t *testing.T, prefix, bucket, s3Key string) {
 		// A manifest Prefix is an S3 key prefix, never a URL — only the stored
@@ -305,14 +308,9 @@ func FuzzResolveObjectKey(f *testing.F) {
 		// object is addressed outside the upload's namespace. Scoping is checked
 		// against the slash-trimmed prefix, since surrounding slashes are not
 		// part of an S3 prefix ("archives/" and "archives" name the same
-		// namespace, and "archives//key" would be a distinct object). #2052:
-		// the uploads/ tree of the prefix as path.Join cleaned it ("x//y" is
-		// "x/y") is the upload's too: a direct upload before #2052 stored its
-		// files there.
+		// namespace, and "archives//key" would be a distinct object).
 		if trimmed := strings.Trim(prefix, "/"); trimmed != "" && got != "" {
-			cleaned := path.Clean(trimmed)
-			inCleaned := cleaned != trimmed && cleaned != "." && strings.HasPrefix(got, cleaned+"/uploads/")
-			if got != trimmed && !strings.HasPrefix(got, trimmed+"/") && !inCleaned {
+			if got != trimmed && !strings.HasPrefix(got, trimmed+"/") {
 				t.Fatalf("resolved key is not prefix-scoped: prefix=%q bucket=%q s3Key=%q -> %q",
 					prefix, bucket, s3Key, got)
 			}

@@ -930,6 +930,14 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 		return false, fmt.Errorf("compaction of %s: %d file(s) a direct upload before v0.31.0 stored, such as %s, "+
 			"are at keys a compacted manifest can't name, so it isn't compacted", uploadID, len(paths), paths[0])
 	}
+	// #2052: nor can it name a file an older version stored, before v0.52.0,
+	// under the prefix with its "//" or "." or ".." collapsed: that key is read
+	// only for the version whose upload ID it holds (#2088 review, H1).
+	if paths := manifest.UnrecordableCleanedKeys(merged); len(paths) > 0 {
+		return false, fmt.Errorf("compaction of %s: %d file(s) an older version stored before v0.52.0 under the "+
+			"prefix with its // or . or .. collapsed, such as %s, are at keys a compacted manifest can't name, so it "+
+			"isn't compacted", uploadID, len(paths), paths[0])
+	}
 	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
 	}

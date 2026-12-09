@@ -650,11 +650,14 @@ Examples:
 
 // dataObject is a data object the manifests reference: the key it resolves
 // to, and the other keys it may be stored at (manifest.ObjectKeys), of which
-// twin is its pre-#1012 one (manifest.LegacySlashedKey).
+// twin is its pre-#1012 one (manifest.LegacySlashedKey). cleaned is whether
+// key is a direct file's in the prefix as path.Join cleaned it, where a
+// release before #2052 stored it (manifest.ObjectKeys.InCleanedPrefix).
 type dataObject struct {
-	key  string
-	alts []string
-	twin string
+	key     string
+	alts    []string
+	twin    string
+	cleaned bool
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -674,7 +677,7 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 			return
 		}
 		seen[k] = true
-		o := dataObject{key: k}
+		o := dataObject{key: k, cleaned: at.InCleanedPrefix(k)}
 		for _, alt := range at.Alternates(k) {
 			if !isManifestObjectKey(alt) {
 				o.alts = append(o.alts, alt)
@@ -763,6 +766,10 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 // the bucket root stores its objects at exactly those keys, and tagging the
 // copy's would put it under this upload's lifecycle rule. stored says which
 // roots hold an upload; the workers share it.
+//
+// #2088 review, H1: so is a direct file stored before #2052 in the prefix as
+// path.Join cleaned it (o.cleaned), at its key: that root is in another
+// dataset's uploads/ tree, and a manifest can claim another upload's ID.
 func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string, o dataObject, dryRun bool) (bool, error) {
 	cur, at, err := manifest.ReadAtAlternates(o.key, o.alts, func(k string) (*s3.GetObjectTaggingOutput, error) {
 		return api.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: aws.String(bucket), Key: aws.String(k)})
@@ -770,13 +777,17 @@ func tagDataObject(ctx context.Context, api objectTaggingAPI, stored *manifest.S
 	if err != nil {
 		return false, fmt.Errorf("read tags: %w", err)
 	}
-	if at != o.key && at != o.twin {
+	if at != o.key && at != o.twin || o.cleaned {
+		where := "not at its key, and "
+		if at == o.key {
+			where = "stored by a release before v0.52.0 under the prefix with its // or . or .. collapsed, and "
+		}
 		root, err := stored.Holding(ctx, at)
 		if err != nil {
-			return false, fmt.Errorf("not at its key, and can't check whether another upload stores %s: %w", at, err)
+			return false, fmt.Errorf("%scan't check whether another upload stores %s: %w", where, at, err)
 		}
 		if root != "" {
-			return false, fmt.Errorf("not at its key, and not tagged at %s: the object there may be another upload's (one is stored at %s)", at, root)
+			return false, fmt.Errorf("%snot tagged at %s: the object there may be another upload's (one is stored at %s)", where, at, root)
 		}
 	}
 	return putChunkTag(ctx, api, bucket, at, cur.TagSet, dryRun)

@@ -892,12 +892,21 @@ func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
 
 // uploadPriorKeys maps the PriorObjectKey in each of m's uploadObjectKeyGroups
 // to the group's other keys, where the object is when it is not there (#1637).
+//
+// #2088 review, H1: and each key in the prefix as path.Join cleaned it, where
+// a direct upload before #2052 stored its files (ObjectKeys.InCleanedPrefix),
+// to the group's other keys, which a direct file has none of. Its root is in
+// another dataset's uploads/ tree, so its object, as one at a prior key, is
+// deleted only when no upload is stored in that root (deletablePriors).
 func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]string {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	priors := map[string][]string{}
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		if prior, ok := at.PriorObjectKey(g[0]); ok && slices.Contains(g, prior) {
 			priors[prior] = slices.DeleteFunc(slices.Clone(g), func(k string) bool { return k == prior })
+		}
+		if at.InCleanedPrefix(g[0]) {
+			priors[g[0]] = slices.Clone(g[1:])
 		}
 	}
 	return priors
@@ -915,6 +924,9 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 //     (manifest.StoredUploads). A delete that failed partway has removed the
 //     objects at their keys, so the first check alone would let its re-run
 //     delete the copy's objects.
+//
+// A direct file's key in the prefix as path.Join cleaned it (#2088 review,
+// H1; uploadPriorKeys) has no other key, so the second check alone keeps it.
 //
 // A root that can't be listed is an error: nothing is deleted.
 func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys []string, priors map[string][]string,
@@ -943,13 +955,13 @@ func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys [
 	return deletable, kept, nil
 }
 
-// printKeptPriors says which objects at an earlier release's keys (#1637)
-// delete or prune keeps, because they may be another upload's.
+// printKeptPriors says which objects at an earlier release's keys (#1637,
+// #2088 review H1) delete or prune keeps, because they may be another upload's.
 func printKeptPriors(w io.Writer, kept []string) {
 	if len(kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read these objects at; "+
+	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
 		"not deleted, they may be another upload's (one stored at those keys, such as a copy at the bucket root)\n", len(kept))
 	for i, k := range kept {
 		if i == 10 {

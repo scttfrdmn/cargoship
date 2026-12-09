@@ -426,6 +426,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 			decided[k], won[k], taken[part] = true, true, true
 			f.chainDepth = depth // #1043
 			f.fullKey = f.fullKey || full
+			f.cleanedKey = f.cleanedKey || cleanedFileKey(mm, &mm.Files[i]) // #2052
 			fileByPath[k] = append(fileByPath[k], f)
 		}
 	}
