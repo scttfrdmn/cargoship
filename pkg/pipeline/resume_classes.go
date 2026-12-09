@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,11 +45,19 @@ type resumedClasses struct {
 // each stored chunk it skipped, the tier its scan gave a stored file, and
 // each chunk it couldn't delete took the class this run picks, not the one S3
 // holds it in. Its direct files are under the first root, as buildS3Key keys
-// them as the manifests are keyed (#2052). A file a run before #2052 stored
-// under a prefix with an interior "//", or a "." or ".." segment, is under
-// the prefix cleaned (x/y/uploads/<id>/files/… under x//y), which neither
-// root is, and takes rule. A root whose listing fails is warned of, and the
-// pages it read and the other roots' listings still count.
+// them as the manifests are keyed (#2052). A root whose listing fails is
+// warned of, and the pages it read and the other roots' listings still count.
+//
+// #2095 item 2: a run before #2052 stored a direct file under a prefix with
+// an interior "//", or a "." or ".." segment, under the prefix cleaned
+// (x/y/uploads/<id>/files/… under x//y), which neither root is, and a resume
+// skips it there (storedAtKey). It took rule, and so did such a file the
+// resume couldn't delete. The upload's own files/ root under the prefix
+// cleaned (manifest.CleanedFilesRoot) is listed too, and a key not listed is
+// looked up as that uploader keyed it: cleaned, as storedAtKey takes it. The
+// listing is read only, for the class, and only of the upload's files: the
+// cleaned prefix's other uploads, and their chunks, aren't listed (#2088
+// review H1), so a key cleaned matches only a file there.
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if p == nil || p.config == nil || p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
 		return rule
@@ -56,9 +66,14 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 	if !ok {
 		return rule
 	}
+	cleaned := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
 	p.resumed.once.Do(func() {
 		p.resumed.byKey = map[string]types.StorageClass{}
-		for _, root := range p.sweepRoots() {
+		roots := p.sweepRoots()
+		if cleaned != "" {
+			roots = append(roots, cleaned)
+		}
+		for _, root := range roots {
 			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
 			if err != nil {
 				fmt.Printf("Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
@@ -69,6 +84,11 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 	})
 	if class, ok := p.resumed.byKey[key]; ok {
 		return class
+	}
+	if cleaned != "" {
+		if class, ok := p.resumed.byKey[strings.TrimLeft(path.Clean(key), "/")]; ok {
+			return class
+		}
 	}
 	return rule
 }
