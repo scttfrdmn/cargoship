@@ -903,6 +903,7 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 // fetches anything for it, with the refusal it fails with.
 type RefusedTarget struct {
 	Target string // as the restore was given it
+	Path   string // the path the manifest records for it
 	Err    error  // the refusal, which names the file and why
 }
 
@@ -922,7 +923,7 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 		}
 		var unwritable *unwritableError
 		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
-			refused = append(refused, RefusedTarget{Target: target, Err: err})
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
 		}
 	}
 	return refused

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -19,12 +20,20 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// retrievalsS3 reports every key as a 1 GiB GLACIER object with no restore,
-// and records the key of each RestoreObject call.
-type retrievalsS3 struct{ requested []string }
+// retrievalsS3 reports every key as a 1 GiB object, GLACIER with no restore
+// or, when accessible, STANDARD, and records the key of each RestoreObject
+// call.
+type retrievalsS3 struct {
+	accessible bool
+	requested  []string
+}
 
 func (f *retrievalsS3) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
-	return &s3.HeadObjectOutput{StorageClass: s3types.StorageClassGlacier, ContentLength: aws.Int64(1 << 30)}, nil
+	class := s3types.StorageClassGlacier
+	if f.accessible {
+		class = s3types.StorageClassStandard
+	}
+	return &s3.HeadObjectOutput{StorageClass: class, ContentLength: aws.Int64(1 << 30)}, nil
 }
 
 func (f *retrievalsS3) RestoreObject(_ context.Context, in *s3.RestoreObjectInput,
@@ -33,9 +42,9 @@ func (f *retrievalsS3) RestoreObject(_ context.Context, in *s3.RestoreObjectInpu
 	return &s3.RestoreObjectOutput{}, nil
 }
 
-// unwritable2104 is an upload from a Linux source in three Glacier chunks:
-// c0 holds only CON, c1 holds ok.txt and "d /f.txt", and c2 holds only
-// x?y.txt and a\b.txt. Windows can create none of them but ok.txt.
+// unwritable2104 is an upload from a Linux source in three chunks: c0 holds
+// only CON, c1 holds ok.txt and "d /f.txt", and c2 holds only x?y.txt and
+// a\b.txt. Windows can create none of them but ok.txt.
 func unwritable2104() (*manifest.SelectiveExtractor, []string) {
 	m := &manifest.Manifest{Version: manifest.ManifestVersion, Bucket: "b", SourcePath: "/src",
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "c0.tar.zst"}, {ID: 1, S3Key: "c1.tar.zst"}, {ID: 2, S3Key: "c2.tar.zst"}},
@@ -50,73 +59,112 @@ func unwritable2104() (*manifest.SelectiveExtractor, []string) {
 	return se, []string{"/src/CON", "/src/ok.txt", "/src/d /f.txt", "/src/x?y.txt", `/src/a\b.txt`}
 }
 
-// retrievalsFor runs a restore's Glacier pre-flight of keys, and its
-// requests, and returns the keys a retrieval was requested for.
-func retrievalsFor(t *testing.T, keys []string) []string {
+// refusing is an extractor that refuses refused, as Windows' rules refuse
+// such names, and resolves chunk keys as its SelectiveExtractor does.
+type refusing struct {
+	*manifest.SelectiveExtractor
+	refused []manifest.RefusedTarget
+}
+
+func (r refusing) UnwritableTargets([]string, string) []manifest.RefusedTarget { return r.refused }
+
+// refusal is the refusal of target, a path the manifest records, that
+// refusing gives.
+func refusal(target string) manifest.RefusedTarget {
+	return manifest.RefusedTarget{Target: target, Path: target, Err: errors.New("refusing to restore " + target + ": the reason")}
+}
+
+// preflightOf runs a restore's pre-flight of run against client and, but in
+// a dry run, its requests, as restore does. It returns the plan, the keys a
+// retrieval was requested for, and what the pre-flight said.
+func preflightOf(t *testing.T, client *retrievalsS3, run restoreRun) (*preflight, []string, string) {
 	t.Helper()
 	ctx := context.Background()
-	client := &retrievalsS3{}
 	gr := s3pkg.NewGlacierRestorer(client, 0)
-	report, err := glacierPreflight(ctx, gr, "b", keys, s3pkg.RestoreTierStandard, 0)
+	var out bytes.Buffer
+	plan, err := glacierPreflight(ctx, &out, gr, "b", run, s3pkg.RestoreTierStandard, 0)
 	require.NoError(t, err)
-	require.NoError(t, requestGlacierRestores(ctx, gr, "b", report, s3pkg.RestoreTierStandard))
-	return client.requested
+	if !run.dryRun {
+		require.NoError(t, requestGlacierRestores(ctx, gr, "b", plan.report, s3pkg.RestoreTierStandard))
+	}
+	return plan, client.requested, out.String()
 }
 
 // TestGlacierPreflight_NoRetrievalForAFileThatWillFail pins #2104 on every
 // platform. A restore fails a file whose name the destination can't create
 // before it fetches anything for it (#2072), but a restore from Glacier had
-// already requested, and paid for, the retrieval of its chunk. Now the
-// pre-flight says which files will fail, and why, and requests no retrieval
-// of a chunk that only they need. A chunk that another file needs is still
-// requested. The refusals here stand for what Windows' rules give.
+// already requested, and paid for, the retrieval of its chunk. The pre-flight
+// restore and browse take now requests no retrieval of a chunk only such
+// files need, and one another file needs still. It names them, once each,
+// where the restore won't: a dry run, and a restore left waiting on its
+// retrievals. A restore that runs now, or waits, fails each with its reason
+// itself (#2108 review). The refusals stand for what Windows' rules give.
 func TestGlacierPreflight_NoRetrievalForAFileThatWillFail(t *testing.T) {
 	se, targets := unwritable2104()
-	refusal := func(target string) manifest.RefusedTarget {
-		return manifest.RefusedTarget{Target: target, Err: errors.New("refusing to restore " + target + ": the reason")}
-	}
 	refused := []manifest.RefusedTarget{refusal("/src/CON"), refusal("/src/d /f.txt"), refusal("/src/x?y.txt"),
 		refusal(`/src/a\b.txt`)}
+	const named = "file(s) %s: the destination can't create their names, so nothing is requested or fetched for them:\n"
 
-	for _, dryRun := range []bool{false, true} {
-		var out bytes.Buffer
-		keys := keysPastUnwritable(&out, se, targets, refused, dryRun)
-		assert.Equal(t, []string{"c1.tar.zst"}, retrievalsFor(t, keys), "only the chunk ok.txt needs is retrieved")
-		will := "will fail"
-		if dryRun {
-			will = "would fail"
-		}
-		assert.Contains(t, out.String(), "4 file(s) "+will+": the destination can't create their names, so nothing is "+
-			"fetched for them, and no Glacier retrieval is requested for a chunk only they need:\n")
-		for _, r := range refused {
-			assert.Contains(t, out.String(), "     "+r.Err.Error()+"\n")
-		}
+	for _, tc := range []struct {
+		name               string
+		dryRun, wait       bool
+		accessible         bool
+		requested, sayWill string
+	}{
+		{"left waiting on its retrievals", false, false, false, "c1.tar.zst", "will fail"},
+		{"a dry run", true, false, false, "", "would fail"},
+		{"one that waits", false, true, false, "c1.tar.zst", ""},
+		{"one that runs now", false, false, true, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &retrievalsS3{accessible: tc.accessible}
+			plan, requested, out := preflightOf(t, client, restoreRun{se: refusing{se, refused}, targets: targets,
+				destDir: t.TempDir(), dryRun: tc.dryRun, wait: tc.wait})
+			assert.Equal(t, []string{"c1.tar.zst"}, plan.keys, "only the chunk ok.txt needs")
+			assert.Equal(t, refused, plan.refused)
+			if tc.requested == "" {
+				assert.Empty(t, requested)
+			} else {
+				assert.Equal(t, []string{tc.requested}, requested, "only the chunk ok.txt needs is retrieved")
+			}
+			if tc.sayWill == "" {
+				assert.NotContains(t, out, "refusing", "the restore names them itself")
+				return
+			}
+			assert.Contains(t, out, "4 "+fmt.Sprintf(named, tc.sayWill))
+			for _, r := range refused {
+				assert.Equal(t, 1, strings.Count(out, r.Err.Error()), "each reason once: %s", out)
+			}
+		})
 	}
 
-	var out bytes.Buffer
-	keys := keysPastUnwritable(&out, se, []string{"CON", "/src/x?y.txt"}, []manifest.RefusedTarget{refusal("CON"),
-		refusal("/src/x?y.txt")}, false)
-	assert.Empty(t, retrievalsFor(t, keys), "with every file refused, nothing is retrieved")
-
-	out.Reset()
-	keys = keysPastUnwritable(&out, se, targets, nil, false)
-	assert.Equal(t, []string{"c0.tar.zst", "c1.tar.zst", "c2.tar.zst"}, retrievalsFor(t, keys))
-	assert.Empty(t, out.String(), "nothing refused, nothing said")
+	t.Run("every file refused", func(t *testing.T) {
+		plan, requested, out := preflightOf(t, &retrievalsS3{}, restoreRun{se: refusing{se, refused[:1]},
+			targets: []string{"/src/CON"}, destDir: t.TempDir()})
+		assert.Empty(t, plan.keys)
+		assert.Empty(t, requested, "nothing is retrieved")
+		assert.Empty(t, out, "nothing waits, so the restore runs now and names it")
+	})
+	t.Run("nothing refused", func(t *testing.T) {
+		plan, requested, out := preflightOf(t, &retrievalsS3{}, restoreRun{se: se, targets: targets,
+			destDir: t.TempDir()})
+		assert.Equal(t, []string{"c0.tar.zst", "c1.tar.zst", "c2.tar.zst"}, requested)
+		assert.Empty(t, plan.refused)
+		assert.Empty(t, out)
+	})
 }
 
-// TestKeysPastUnwritable_ListsTwentyAndCountsTheRest pins the note's list:
-// as a dry run lists copies (maxListedCopies), it names the first 20 refused
-// files and counts the rest, so a tree of many such names doesn't flood the
+// TestPrintRefused_ListsTwentyAndCountsTheRest pins the note's list: as a
+// dry run lists copies (maxListedCopies), it names the first 20 refused files
+// and counts the rest, so a tree of many such names doesn't flood the
 // terminal. The count line still gives them all.
-func TestKeysPastUnwritable_ListsTwentyAndCountsTheRest(t *testing.T) {
-	se, targets := unwritable2104()
+func TestPrintRefused_ListsTwentyAndCountsTheRest(t *testing.T) {
 	var refused []manifest.RefusedTarget
 	for i := range maxListedCopies + 2 {
-		refused = append(refused, manifest.RefusedTarget{Target: fmt.Sprintf("/src/n%02d", i),
-			Err: fmt.Errorf("refusing to restore /src/n%02d: the reason", i)})
+		refused = append(refused, refusal(fmt.Sprintf("/src/n%02d", i)))
 	}
 	var out bytes.Buffer
-	keysPastUnwritable(&out, se, targets, refused, false)
+	printRefused(&out, refused, false)
 	assert.Contains(t, out.String(), fmt.Sprintf("%d file(s) will fail", maxListedCopies+2))
 	assert.Equal(t, maxListedCopies, strings.Count(out.String(), "     refusing to restore "), "%s", out.String())
 	assert.Contains(t, out.String(), fmt.Sprintf("refusing to restore /src/n%02d: the reason\n", maxListedCopies-1))
@@ -124,28 +172,46 @@ func TestKeysPastUnwritable_ListsTwentyAndCountsTheRest(t *testing.T) {
 	assert.True(t, strings.HasSuffix(out.String(), "     and 2 more\n"), "%s", out.String())
 }
 
+// TestPreflight_AddTo pins a --json dry run's would_fail (#2108 review, Low
+// 3): each file it would fail before fetching anything for it, by the path
+// the manifest records, with the reason, and [] when there is none, so a
+// script reads why the dry run's chunks and bytes leave them out.
+func TestPreflight_AddTo(t *testing.T) {
+	out := map[string]any{}
+	(&preflight{refused: []manifest.RefusedTarget{{Target: "CON", Path: "/src/CON",
+		Err: errors.New(`refusing to restore "/src/CON": the reason`)}}}).addTo(out)
+	got, err := json.Marshal(out)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"would_fail":[{"path":"/src/CON","reason":"refusing to restore \"/src/CON\": the reason"}]}`,
+		string(got))
+
+	out = map[string]any{}
+	(&preflight{}).addTo(out)
+	got, err = json.Marshal(out)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"would_fail":[]}`, string(got))
+}
+
 // TestGlacierPreflight_WhatThisDestinationCantCreate pins #2104 end to end
 // on Windows, through the rules a restore applies there
 // (SelectiveExtractor.UnwritableTargets): CON's chunk, and the one x?y.txt
-// and a\b.txt need, aren't retrieved. Elsewhere every name can be created,
-// so every chunk is.
+// and a\b.txt need, aren't retrieved, and a restore left waiting on its
+// retrievals names each with its reason. Elsewhere every name can be
+// created, so every chunk is retrieved.
 func TestGlacierPreflight_WhatThisDestinationCantCreate(t *testing.T) {
 	se, targets := unwritable2104()
-	var out bytes.Buffer
-	refused := se.UnwritableTargets(targets, t.TempDir())
-	keys := keysPastUnwritable(&out, se, targets, refused, false)
-	got := retrievalsFor(t, keys)
+	plan, requested, out := preflightOf(t, &retrievalsS3{}, restoreRun{se: se, targets: targets, destDir: t.TempDir()})
 	if runtime.GOOS != "windows" {
-		assert.Empty(t, refused)
-		assert.Equal(t, []string{"c0.tar.zst", "c1.tar.zst", "c2.tar.zst"}, got)
+		assert.Empty(t, plan.refused)
+		assert.Equal(t, []string{"c0.tar.zst", "c1.tar.zst", "c2.tar.zst"}, requested)
 		return
 	}
-	assert.Equal(t, []string{"c1.tar.zst"}, got, "%s", out.String())
-	assert.Contains(t, out.String(), "4 file(s) will fail")
+	assert.Equal(t, []string{"c1.tar.zst"}, requested, "%s", out)
+	assert.Contains(t, out, "4 file(s) will fail")
 	for _, want := range []string{`refusing to restore "/src/CON": Windows can't create it: the file name "CON"`,
 		`refusing to restore "/src/d /f.txt": Windows can't create it: the directory name "d "`,
 		`refusing to restore "/src/x?y.txt": Windows can't create it: the file name "x?y.txt"`,
 		`refusing to restore "/src/a\\b.txt": Windows can't create it: the file name "a\\b.txt"`} {
-		assert.Contains(t, out.String(), want)
+		assert.Contains(t, out, want)
 	}
 }

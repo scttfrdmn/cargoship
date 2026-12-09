@@ -274,19 +274,17 @@ Examples:
 			if copies.refusal != nil && !dryRun {
 				return copies.refusal
 			}
-			// #2104: a file whose name the destination can't create fails
-			// before anything is fetched for it (#2072), so no retrieval is
-			// requested for a chunk only such files need.
-			chunkKeys := keysPastUnwritable(progress, se, targetPaths, se.UnwritableTargets(targetPaths, outputDir), dryRun)
-
 			// Glacier pre-flight check when a tier is requested or as a safety check.
 			// #973: check and cost-cap first, request retrieval only after the
-			// dry-run return below.
+			// dry-run return below. #2104: its chunks leave out those only
+			// files the destination can't create need (#2072).
 			gr := chunkRestorer(s3Client, restoreDays, se)
-			report, err := glacierPreflight(ctx, gr, bucket, chunkKeys, restoreTier, maxRestoreCost)
+			plan, err := glacierPreflight(ctx, progress, gr, bucket, restoreRun{se: se, targets: targetPaths,
+				destDir: outputDir, dryRun: dryRun, wait: wait}, restoreTier, maxRestoreCost)
 			if err != nil {
 				return err
 			}
+			report, chunkKeys := plan.report, plan.keys
 			if !dryRun {
 				if err := requestGlacierRestores(ctx, gr, bucket, report, restoreTier); err != nil {
 					return err
@@ -328,6 +326,7 @@ Examples:
 						out["retrieval_no_fee"] = free // #1535
 					}
 					copies.addTo(out)
+					plan.addTo(out) // #2108 review, Low 3
 					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
@@ -1010,33 +1009,63 @@ func deprecateCacheGB(cmd *cobra.Command) {
 	_ = cmd.Flags().MarkDeprecated("cache-gb", cacheGBDeprecated)
 }
 
-// keysPastUnwritable returns the chunk keys a restore of targets through se
-// needs, but for the chunks only refused targets need: those whose names the
-// destination can't create (SelectiveExtractor.UnwritableTargets), which the
-// restore fails before it fetches anything for them (#2072). A restore from
-// Glacier requested, and paid for, the retrieval of such a file's chunk, to
-// fail the file only once it was downloaded (#2104). It says on w which files
-// will fail, or with dryRun would, and why. They still fail, and count, when
-// the restore runs. Shared by restore and browse.
-func keysPastUnwritable(w io.Writer, se *manifest.SelectiveExtractor, targets []string, refused []manifest.RefusedTarget,
-	dryRun bool) []string {
+// restoreTargets is what a restore's pre-flight asks of its extractor, a
+// *manifest.SelectiveExtractor: the targets the restore fails before it
+// fetches anything for them, and the chunk keys the rest need.
+type restoreTargets interface {
+	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
+	ChunkKeysForPaths(paths []string) []string
+}
+
+// restoreRun is a restore as its pre-flight checks it: its targets, as se
+// resolves them, written under destDir; whether it is a dry run; and whether
+// it waits for its retrievals (--wait).
+type restoreRun struct {
+	se      restoreTargets
+	targets []string
+	destDir string
+	dryRun  bool
+	wait    bool
+}
+
+// preflight is what a restore's pre-flight found (glacierPreflight): keys,
+// the chunks the restore needs, with report, their accessibility and the
+// retrieval estimate, and refused, the targets it fails before it fetches
+// anything for them.
+type preflight struct {
+	report  *s3pkg.AccessibilityReport
+	keys    []string
+	refused []manifest.RefusedTarget
+}
+
+// wouldFail is an entry of a --json dry run's would_fail (#2108 review, Low
+// 3): a file the restore would fail before it fetches anything for it, by the
+// path the manifest records, and why.
+type wouldFail struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// addTo sets a --json dry run's would_fail in out: each file the restore
+// would fail before it fetches anything for it, with the reason, or [] when
+// none would. Its chunks are left out of the dry run's chunks and bytes.
+func (p *preflight) addTo(out map[string]any) {
+	list := make([]wouldFail, 0, len(p.refused))
+	for _, r := range p.refused {
+		list = append(list, wouldFail{Path: r.Path, Reason: r.Err.Error()})
+	}
+	out["would_fail"] = list
+}
+
+// keysPast is the chunk keys targets need, through se, but for those only
+// refused targets need.
+func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget) []string {
 	if len(refused) == 0 {
 		return se.ChunkKeysForPaths(targets)
 	}
-	will := "will fail"
-	if dryRun {
-		will = "would fail"
-	}
-	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s: the destination can't create their names, so nothing is fetched for them, "+
-		"and no Glacier retrieval is requested for a chunk only they need:\n", len(refused), will)
 	gone := make(map[string]bool, len(refused))
-	for i, r := range refused {
+	for _, r := range refused {
 		gone[r.Target] = true
-		if i < maxListedCopies {
-			_, _ = fmt.Fprintf(w, "     %s\n", r.Err)
-		} else if i == maxListedCopies {
-			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
-		}
 	}
 	var rest []string
 	for _, t := range targets {
@@ -1047,13 +1076,48 @@ func keysPastUnwritable(w io.Writer, se *manifest.SelectiveExtractor, targets []
 	return se.ChunkKeysForPaths(rest)
 }
 
-// glacierPreflight checks the chunks a restore needs and applies the
+// printRefused says on w which files a restore will fail, or with dryRun
+// would, before it fetches anything for them, and why: the first
+// maxListedCopies of them, as a dry run lists copies, and how many more.
+func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
+	if len(refused) == 0 {
+		return
+	}
+	will := "will fail"
+	if dryRun {
+		will = "would fail"
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s: the destination can't create their names, so nothing is requested or "+
+		"fetched for them:\n", len(refused), will)
+	for i, r := range refused {
+		if i == maxListedCopies {
+			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
+			break
+		}
+		_, _ = fmt.Fprintf(w, "     %s\n", r.Err)
+	}
+}
+
+// glacierPreflight checks the chunks a restore, run, needs and applies the
 // --max-restore-cost cap (0, its default, is no cap). It sends no RestoreObject: retrieval is
 // billed, so it is a separate step (requestGlacierRestores) that a caller takes
 // only once the cap and any --dry-run have had their say. Requesting while
 // estimating is how both checks came to run after the money was spent (#973).
 // Shared by restore and browse.
-func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, keys []string, tier s3pkg.RestoreTier, maxCost float64) (*s3pkg.AccessibilityReport, error) {
+//
+// #2104: the chunks are those run's targets need, but for those only the
+// targets it refuses need. A file whose name the destination can't create
+// fails before anything is fetched for it (#2072), but a restore from
+// Glacier had requested, and paid for, its chunk's retrieval. They are found
+// here, in the one pre-flight restore and browse take, so that neither can
+// request such a chunk (#2108 review, Low 1). They are named on w only where
+// the restore won't name them itself: in a dry run, and in one left waiting
+// on a retrieval. A restore that runs now fails each with its reason, so
+// the reason is said once (#2108 review, nit).
+func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
+	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
+	refused := run.se.UnwritableTargets(run.targets, run.destDir)
+	keys := keysPast(run.se, run.targets, refused)
 	report, err := gr.Check(ctx, bucket, keys, tier)
 	if err != nil {
 		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)
@@ -1074,7 +1138,10 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)%s",
 			report.EstimatedCostUSD, maxCost, free)
 	}
-	return report, nil
+	if run.dryRun || !report.AllAccessible() && !run.wait {
+		printRefused(w, refused, run.dryRun)
+	}
+	return &preflight{report: report, keys: keys, refused: refused}, nil
 }
 
 // warnRetrievalPricing says on stderr that report's retrieval estimate is

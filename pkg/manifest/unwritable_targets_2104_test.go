@@ -35,6 +35,7 @@ func TestUnwritableTargets(t *testing.T) {
 		for _, r := range got {
 			path, ok := want[r.Target]
 			require.True(t, ok, "%q isn't refused", r.Target)
+			assert.Equal(t, path, r.Path, "the path the manifest records")
 			_, err := se.restorePath(dest, path)
 			require.Error(t, err)
 			assert.Equal(t, err.Error(), r.Err.Error(), "the refusal BatchRestore gives %s", path)

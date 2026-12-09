@@ -188,16 +188,15 @@ Examples:
 
 			// Glacier pre-flight check on the chunks needed for selected files,
 			// but for those only files the destination can't create need
-			// (#2104).
-			chunkKeys := keysPastUnwritable(os.Stdout, se, result.SelectedPaths,
-				se.UnwritableTargets(result.SelectedPaths, destDir), false)
-
-			// #973: the cost cap is applied before any retrieval is requested.
+			// (#2104). #973: the cost cap is applied before any retrieval is
+			// requested.
 			gr := chunkRestorer(s3Client, restoreDays, se)
-			report, err := glacierPreflight(ctx, gr, bucket, chunkKeys, restoreTier, maxRestoreCost)
+			plan, err := glacierPreflight(ctx, os.Stdout, gr, bucket, restoreRun{se: se, targets: result.SelectedPaths,
+				destDir: destDir, wait: wait}, restoreTier, maxRestoreCost)
 			if err != nil {
 				return err
 			}
+			report, chunkKeys := plan.report, plan.keys
 			if err := requestGlacierRestores(ctx, gr, bucket, report, restoreTier); err != nil {
 				return err
 			}
