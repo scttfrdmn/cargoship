@@ -141,6 +141,23 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+- Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
+  (`s3://b/x/..`), which the commands that write an upload refuse since
+  v0.52.0, stored its files at the bucket root's
+  `uploads/<upload-id>/files/…`, apart from its manifest under
+  `x/../uploads/<upload-id>/`. Nothing tells such a file from a bucket-root
+  upload's, so restore and `verify` don't read it there. `cargoship resume
+  <upload-id>`, on the host that started the upload, still finishes it from
+  its local state, and stores each file that run stored again, under
+  `x/../uploads/<upload-id>/files/…`, so the upload restores whole. The first
+  run's copies stay at the bucket root, billed. The resume deletes only the
+  copy of a file the source no longer has, as it deletes any stored object
+  its manifest leaves out
+  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). The sweep
+  and `cargoship delete` leave the rest. They may be your only copy of those
+  files: see [Copies at the bucket root from before
+  v0.52.0](#copies-at-the-bucket-root-from-before-v0-52-0) before you remove
+  them ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)).
 - Before v0.52.0 a direct upload to a prefix with an interior `//`, or a `.`
   or `..` segment (`s3://b/x//y`), stored its files under the prefix cleaned,
   `x/y/uploads/<upload-id>/files/…`, apart from its manifest under
@@ -205,6 +222,25 @@ version, though the interrupted run stored it
   the budget didn't count the object. A resume of a `cargoship ghostship run`
   cycle doesn't try: it names such objects in its one line about what it
   leaves (above), and the budget counts them the same way.
+- The resume reads each object's key from the partial manifest, and deletes
+  only the upload's own objects: a chunk under its
+  `uploads/<id>/shard-<n>/`, or a file under its `uploads/<id>/files/`
+  ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)). Any other
+  object an entry names is kept. That covers another upload's file or chunk,
+  an object outside every upload, and a key with a `.`, `..` or empty
+  segment below the root: `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk
+  or file in upload <id>'s own root, …`. It also covers an object in the
+  upload's root that isn't one of its chunks or files there, such as its
+  manifest: `⚠️  Kept s3://<bucket>/<key>, …: it is in upload <id>'s root,
+  …, but isn't one of its chunks or files there`. The budget counts neither.
+  A file that a run before v0.52.0 stored under the prefix as `path.Join`
+  cleaned it (above) is deleted there unless an upload's manifest is stored
+  in its root, the rule `cargoship delete` follows there. So is one stored at
+  the bucket root for a prefix that cleans to it, such as `x/..` (below),
+  which `cargoship delete` leaves. If that root can't be listed, the file is
+  kept, and the budget counts it. A ghostship cycle's line leaves out the
+  objects that aren't the upload's own too, so it never asks for another
+  upload's object to be deleted.
 - Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
   are not in <source> now, so the resume leaves them out of the upload:`,
   then the first ten paths, relative to the source, and `and <k> more`. A
@@ -958,6 +994,56 @@ may still be storing it. It aborts them before it deletes any object, so if S3
 refuses an abort (a role without `s3:AbortMultipartUpload`), `delete` stops
 with nothing deleted, says which ones it couldn't abort, and exits `1`. Before
 v0.52.0 it left them open and reported success.
+
+### Copies at the bucket root from before v0.52.0
+
+Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
+(`s3://b/x/..`, `s3://b/.`) stored each file at the bucket root's
+`uploads/<upload-id>/files/…`, the key `path.Join` gave it, apart from its
+manifests under `x/../uploads/<upload-id>/`. Nothing tells such a key from a
+bucket-root upload's, so `restore` and `verify` look for the file under the
+prefix as typed, and don't find it
+([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). These copies
+are left by:
+
+- an interrupted direct upload. `cargoship resume <upload-id>` stores each
+  file again under the prefix as typed, so the upload restores whole, and
+  deletes the copy of each file the source no longer has
+  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). It doesn't
+  delete that copy if a `manifest…` object is in `uploads/<upload-id>/`, a
+  bucket-root upload with the same ID, which it names as kept
+  ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)). It keeps the
+  others;
+- a direct upload that completed there, which can't be restored;
+- each direct version of a dataset synced there, each under its own upload ID.
+
+`cargoship delete` of any of them removes what is under
+`x/../uploads/<upload-id>/`, and leaves the copies at the bucket root, still
+billed.
+
+The copies are the files themselves, stored as they were. If the source is
+gone, they may be your only copy.
+`aws s3 cp s3://b/uploads/<upload-id>/files/ <dir> --recursive` downloads
+them, each at its path in the source.
+
+To remove them, for each upload ID:
+
+1. Make sure the files are stored elsewhere first. `cargoship verify --deep`
+   must pass on the resumed upload, or on a new upload of the files to the
+   prefix you meant (from the source, or from the copies you downloaded).
+2. List what is there: `aws s3 ls s3://b/uploads/<upload-id>/ --recursive`.
+   Every key must be under `uploads/<upload-id>/files/`. A bucket-root upload
+   with the same ID is unlikely, but possible. If the listing shows a
+   `manifest…` object, or anything else outside `files/`, that upload is
+   stored there too: remove nothing.
+3. Remove them: `aws s3 rm s3://b/uploads/<upload-id>/files/ --recursive`.
+4. On a versioned bucket, `rm` adds a delete marker, and each object stays as
+   a noncurrent version, still billed.
+   `aws s3api list-object-versions --bucket b --prefix uploads/<upload-id>/files/`
+   lists the versions, and
+   `aws s3api delete-object --bucket b --key <key> --version-id <version-id>`
+   deletes one. A lifecycle rule with `NoncurrentVersionExpiration` expires
+   them instead.
 
 ## Starting fresh
 

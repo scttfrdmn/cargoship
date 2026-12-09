@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -85,9 +86,26 @@ func TestRestoreOutcomeError_IncludesReasons(t *testing.T) {
 	assert.Contains(t, msg, "reason-0")
 	assert.Contains(t, msg, "reason-4")
 	assert.NotContains(t, msg, "reason-5", "only the first few reasons are listed")
-	assert.Contains(t, msg, "and 2 more reason(s)")
+	assert.Contains(t, msg, "and 2 more failed file(s)")
 
 	assert.NoError(t, restoreOutcomeError(&manifest.RestoreStats{Restored: 3}))
+}
+
+// TestRestoreOutcomeError_CountsEveryFileItDoesntName pins the #2108
+// review's probe: 30 refused files and 1 restored. The error lists 5 reasons
+// of the 20 the restore keeps, and said "... and 15 more reason(s)", so 10
+// failed files went uncounted. It counts all 25 now
+// (RestoreStats.FailedUnnamed, which TestRestoreStats_FailedUnnamed pins
+// from a restore's own stats).
+func TestRestoreOutcomeError_CountsEveryFileItDoesntName(t *testing.T) {
+	stats := &manifest.RestoreStats{Restored: 1, Failed: 30}
+	for i := range 20 { // maxRecordedErrors
+		stats.Errors = append(stats.Errors, fmt.Sprintf(`refusing to restore "/src/q?%02d.txt": the reason`, i))
+	}
+	msg := restoreOutcomeError(stats).Error()
+	assert.True(t, strings.HasPrefix(msg, "restore incomplete: 30 of 31 file(s) failed:\n"), msg)
+	assert.Equal(t, outcomeReasons, strings.Count(msg, "refusing to restore"), msg)
+	assert.True(t, strings.HasSuffix(msg, "\n  ... and 25 more failed file(s)"), msg)
 }
 
 // TestDownloadOutcomeError pins #2047: download's error said "restore

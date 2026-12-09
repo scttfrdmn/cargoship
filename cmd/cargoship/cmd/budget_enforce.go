@@ -11,6 +11,7 @@ import (
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/config"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
@@ -87,7 +88,8 @@ func refuseFileBudgets(s *config.FileSettings, action string) error {
 // functions fall through to the global cap, then to "allow"). The volume quota is
 // enforced exactly, on the records. A cost budget is enforced on its window's projected
 // total (#1475, cost.Manager.CheckWindowBudgets): what the window accrued, the data
-// stored now kept to the window's end, and the upload, priced on its raw bytes (#1970).
+// stored now kept to the window's end, and the upload, priced on its raw bytes with,
+// for a chunked upload, an allowance for the archive's own overhead (#1970, pricedBytes).
 // If a load's cost estimate fails in a class (e.g. a pricing lookup is unavailable),
 // it isn't priced there, rather than blocking a backup: the window is still checked
 // with every load and class that was priced, warn is told what wasn't when a cost
@@ -140,10 +142,12 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 	var unpriced []string
 	for _, l := range loads {
 		// #1443: in each class the load's objects can land in; the gate
-		// prices it at the dearest in the window.
+		// prices it at the dearest in the window. #1970: on its raw bytes
+		// and the archive's allowance.
+		bytes := l.pricedBytes()
 		var alts []cost.NewUpload
 		for _, class := range l.storageClasses(sc) {
-			est, err := mgr.EstimateOperationCost(ctx, "upload", l.sizeGB, l.objects, class, region)
+			est, err := mgr.EstimateOperationCost(ctx, "upload", float64(bytes)/(1<<30), l.objects, class, region)
 			if lerr := mgr.CheckLivePricing(projectID, est, err); lerr != nil {
 				return fmt.Errorf("%w; allow pricing:GetProducts for these credentials, or pass --ignore-budget to skip the budget check", lerr)
 			}
@@ -152,7 +156,7 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 			}
 			var u cost.NewUpload
 			if err == nil {
-				u, err = cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+				u, err = cost.NewUploadOf(class, bytes, est)
 			}
 			if err != nil {
 				unpriced = append(unpriced, fmt.Sprintf("%.2f GiB in %s (%v)", l.sizeGB, class, err))
@@ -203,6 +207,38 @@ type budgetLoad struct {
 	sizeGB  float64
 	objects int64
 	classes []cargoconfig.StorageClass
+	// members are the files a chunked upload archives (#1970), whose tar
+	// headers and padding, and the archive's own end blocks and zstd's
+	// headers, S3 stores beside their bytes, which the gate prices too
+	// (pricedBytes). Zero for a direct upload, which stores each file as
+	// it is.
+	members pipeline.ArchiveMembers
+}
+
+// pricedBytes is the size the gate prices l's storage on: its raw bytes,
+// sizeGB, and the allowance for its archive's own overhead
+// (ArchiveMembers.Allowance, #1970), so the gate errs high. It gives no
+// credit for compression, which isn't known until the upload runs. The
+// volume quota counts sizeGB.
+func (l budgetLoad) pricedBytes() int64 {
+	raw := int64(math.Round(l.sizeGB * (1 << 30)))
+	return raw + l.members.Allowance(raw)
+}
+
+// gateMembers is the ArchiveMembers the gate prices an upload of files, a
+// scan of root, with: none when the upload stores each file as its own
+// object (objects, gateObjects's count, is set for a direct upload), else
+// ArchiveMembersOf, at the frame size cfg, the upload's pipeline config,
+// cuts its chunks into (#2097 review, L2).
+func gateMembers(objects int64, cfg *pipeline.PipelineConfig, root string, files []manifest.FileInfo) pipeline.ArchiveMembers {
+	if objects > 0 {
+		return pipeline.ArchiveMembers{}
+	}
+	m := pipeline.ArchiveMembersOf(root, files)
+	if cfg != nil && m.Files > 0 {
+		m.FrameSize = cfg.FrameSize
+	}
+	return m
 }
 
 // storageClasses is the classes l is priced at: l.classes, else sc.

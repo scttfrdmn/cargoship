@@ -13,7 +13,13 @@ cargoship sync SOURCE_DIR s3://BUCKET/PREFIX/
 ```
 
 `s3://BUCKET/PREFIX/` and `s3://BUCKET/PREFIX` name the same location, and
-`s3://BUCKET` syncs to the bucket root. Before v0.44.0 the trailing slash and the
+`s3://BUCKET` syncs to the bucket root. A prefix that names the bucket root by
+a detour (`s3://BUCKET/.`, `s3://BUCKET/a/..`) exits `2`
+([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)): sync to
+`s3://BUCKET`, or to the prefix you meant. So does one that climbs above the
+bucket root (`s3://BUCKET/..`, `s3://BUCKET/a/../..`), whose keys AWS
+[documents](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html)
+as invalid. Before v0.44.0 the trailing slash and the
 bucket root put the manifest at `PREFIX//uploads/…` and `/uploads/…`, where the
 next sync never looked, so every run was a full upload. Sync still reads those
 older manifests. One exception: a chunked sync written under a trailing-slash

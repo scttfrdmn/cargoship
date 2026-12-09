@@ -121,7 +121,7 @@ The chunk key is:
 
 | Component | Format | Example | Notes |
 |-----------|--------|---------|-------|
-| `{prefix}` | optional, user-set | `production` | S3 key prefix, normalized: leading and trailing `/` are dropped, so `s3://b/p/` and `s3://b/p` are the same location. At the bucket root there is no leading segment (the key starts `uploads/`). |
+| `{prefix}` | optional, user-set | `production` | S3 key prefix, normalized: leading and trailing `/` are dropped, so `s3://b/p/` and `s3://b/p` are the same location. At the bucket root there is no leading segment (the key starts `uploads/`). Every other character is kept as typed, `//`, `.` and `..` segments included. Since v0.52.0 the commands that write an upload refuse a prefix that cleans to the bucket root (`.`, `a/..`), exit 2 ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)): a direct upload before v0.52.0 stored such a prefix's files at the bucket root's keys. They refuse one that cleans above the bucket root (`..`, `a/../..`) too: AWS [documents](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html) a key whose `..` segments outnumber the segments before them as invalid. |
 | `writers/{writer-id}` | optional | `writers/lab-nas-1` | Present only for a writer-isolated upload (`--writer-id`, or a fleet agent). See [Writer segment](#writer-segment). |
 | `uploads` | fixed literal | `uploads` | Constant segment for all CargoShip uploads. |
 | `{upload-id}` | `YYYYMMDD-{16 hex}` | `20261203-9f3a6c2e1b0d4f57` | The UTC date the upload started and 8 random bytes in hex. An upload made before v0.51.0 has 4 random bytes (`YYYYMMDD-{8 hex}`, such as `20260721-a1b2c3d4`). Both forms are valid, and a reader must not assume either length: the ID is the key segment after `uploads/`. A writer must not store under an upload ID that is in use: CargoShip lists `uploads/{upload-id}/` before the first write, and writes the final manifest with `If-None-Match: *` (#1436). On a 412 it reads the object back, and one that is byte for byte the manifest it sent is its own: a retried PUT whose first response was lost stored it (#1515). |
@@ -186,6 +186,12 @@ Where the segment sits depends on how the writer ran:
 A fleet's signed configs live separately, under `s3://BUCKET/BASE/fleet/ID/`. A
 fleet agent's heartbeat is `writers/ID/status.json`, beside its uploads.
 
+The segment is joined to `BASE` with `path.Join`, which resolves a `.` or `..`
+segment, so `s3://BUCKET/a/../b` would name `b/writers/ID/`. Since v0.52.0
+`sync --writer-id` and `upload --writer-id` refuse such a `BASE`, exit 2, as
+`ghostship` does ([#1611](https://github.com/scttfrdmn/cargoship/issues/1611),
+[#2095](https://github.com/scttfrdmn/cargoship/issues/2095)).
+
 ### Keys written by earlier releases
 
 Readers resolve each recorded key, so these archives restore with a current
@@ -198,6 +204,7 @@ release. Tools that scan a bucket by pattern should know them:
 | `balance --execute`, v0.42.0 – v0.51.x, under the prefix `uploads` or in a bucket named `uploads` | Each `chunk-rebalance-{m}` it wrote is where those releases resolved its key: at the recorded key itself under the prefix `uploads` (`uploads/{upload-id}/shard-{n}/…`), and without the `uploads/` segment in a bucket named `uploads` (`{prefix}/{upload-id}/shard-{n}/…`). Readers look there when the chunk is not at its key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
 | a direct upload before v0.31.0 (format 2.1 and before) | Each file at the full key it records, `{prefix}/{path}`, never joined with the prefix again. Under the prefix `uploads`, the key of a path such as `d/shard-0/chunk-7.bin` has the shape of a relative chunk key; readers resolve it by the manifest's format version, so it names the recorded key ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
 | an upload before v0.16.0 at the root of a bucket named `uploads` | Chunk keys recorded as the `Location` S3 returned. AWS returns a URL, which every release reads alike; a server that returned `uploads/{key}`, the bucket and key without a scheme, left a key that resolves to itself, so readers look at `{key}` too. The format version can't tell these releases from v0.16.0 – v0.24.x, so this holds for any chunk of format 2.0 and before at the root of such a bucket ([#1637](https://github.com/scttfrdmn/cargoship/issues/1637)). |
+| a direct upload before v0.52.0 to a prefix that cleans to the bucket root (`x/..`) | Each file at the bucket root's `uploads/{upload-id}/files/{path}`, the key `path.Join` gave it, apart from its manifest under `x/../uploads/{upload-id}/`. Nothing tells such a key from a bucket-root upload's, so readers look for the file under the prefix as typed, and don't find it. `cargoship resume` stores each such file of an interrupted upload again, there ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The bucket-root copies may be the only copy of those files: see [Resuming](/guides/resuming#copies-at-the-bucket-root-from-before-v0-52-0) before removing them. |
 | before v0.24.3 | Chunk IDs could repeat across shards ([#494](https://github.com/scttfrdmn/cargoship/issues/494)), so identify a chunk by its `s3_key`, never by `id` alone. |
 
 ### Direct-upload layout

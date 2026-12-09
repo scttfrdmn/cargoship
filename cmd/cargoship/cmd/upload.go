@@ -185,6 +185,11 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("%w: invalid destination: %w", ErrUsage, err) // #1309
 			}
+			// #2095 item 4: before the writer id folds into it, which
+			// path.Join-ed x/.. into the bucket root's writers/<id>/.
+			if err := rootDetourPrefix("DESTINATION", destination, prefix, "s3://"+bucket); err != nil {
+				return err
+			}
 
 			// #520 writer isolation: resolve the writer id (flag > CARGOSHIP_WRITER_ID
 			// env; "auto" derives an opaque per-host id) and, when set, fold a
@@ -195,6 +200,13 @@ Examples:
 			resolvedWriterID, err := pipeline.ResolveWriterID(writerID)
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
+			}
+			if resolvedWriterID != "" {
+				// #2107 review: WriterPrefix path.Join-s, which made
+				// s3://b/x/../y y/writers/<id>/.
+				if err := writerBasePrefix(destination, bucket, prefix, resolvedWriterID); err != nil {
+					return err
+				}
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 
@@ -1394,6 +1406,7 @@ Examples:
 					// #1443: --auto-tier at its dearest class, not STANDARD.
 					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf)), classes: autoTierClasses(tierSelector)}
+					load.members = gateMembers(load.objects, pipelineConfig, absPath, sf) // #1970
 					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}

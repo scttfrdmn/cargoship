@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -57,7 +58,7 @@ func TestGlacierPreflight_CapCountsEveryRetrievalFee(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			gr := s3pkg.NewGlacierRestorer(tt.client, 0)
-			_, err := glacierPreflight(ctx, gr, "b", tt.keys, tt.tier, 1.0)
+			_, err := glacierPreflight(ctx, io.Discard, gr, "b", keysRun(tt.keys), tt.tier, 1.0)
 			require.ErrorContains(t, err, "exceeds --max-restore-cost")
 			assert.Zero(t, tt.client.restores, "an aborted restore must not have requested a retrieval")
 		})

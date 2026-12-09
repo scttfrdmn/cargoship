@@ -228,6 +228,8 @@ version instead.
 				if _, prefix, err = parseFleetBase(s3URL); err != nil {
 					return fleetURLUsage("S3 URL", err)
 				}
+			} else if err := rootDetourPrefix("S3_URL", s3URL, prefix, "s3://"+bucket); err != nil {
+				return err // #2095 item 4: without one, a plain prefix
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 			// #1012: one form of the prefix for every key. As typed, "s3://b" and
@@ -709,6 +711,7 @@ version instead.
 				if costMgr != nil {
 					load := budgetLoad{sizeGB: float64(totalSize) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
+					load.members = gateMembers(load.objects, pipelineConfig, absPath, changedFiles) // #1970
 					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
 						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
 						return err

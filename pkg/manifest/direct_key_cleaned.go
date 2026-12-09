@@ -39,7 +39,7 @@ func cleanedPrefix(prefix string) string {
 // the uploads stored there, which no manifest under the prefix as typed owns.
 func CleanedFilesRoot(prefix, uploadID string) string {
 	c := cleanedPrefix(prefix)
-	if c == "" || !isUploadIDSegment(uploadID) {
+	if c == "" || !IsUploadIDSegment(uploadID) {
 		return ""
 	}
 	return c + "/" + uploadsDir + uploadID + "/" + directFilesDir
@@ -66,7 +66,7 @@ func CleanedFilesRoot(prefix, uploadID string) string {
 func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 	// Before v0.31.0 (format 2.1) the key was "<cleaned>/<path>" (fullKeys).
 	c := cleanedPrefix(m.Prefix)
-	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !isUploadIDSegment(m.UploadID) {
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(m.UploadID) {
 		return false
 	}
 	rel, ok := uploaderPath(m.SourcePath, f.Path)
@@ -100,9 +100,9 @@ func ownObjectShaped(c, key string) bool {
 	return strings.HasPrefix(rel, "shard-") || !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestNamePrefix)
 }
 
-// isUploadIDSegment reports whether id is one key segment path.Join keeps as
+// IsUploadIDSegment reports whether id is one key segment path.Join keeps as
 // it is.
-func isUploadIDSegment(id string) bool {
+func IsUploadIDSegment(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 }
 
