@@ -197,6 +197,21 @@ version, though the interrupted run stored it
   the budget didn't count the object. A resume of a `cargoship ghostship run`
   cycle doesn't try: it names such objects in its one line about what it
   leaves (above), and the budget counts them the same way.
+- The resume reads each object's key from the partial manifest, and deletes
+  only the upload's own objects: a chunk under its
+  `uploads/<id>/shard-<n>/`, or a file under its `uploads/<id>/files/`
+  ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)). Any other
+  object an entry names is kept. That covers another upload's file or chunk,
+  an object outside every upload, the upload's own manifest, and a key with
+  a `.`, `..` or empty segment below the root. The resume names each one on
+  stderr, `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in
+  upload <id>'s own root, …`, and the budget doesn't count it. A file that a
+  run before v0.52.0 stored under the prefix as `path.Join` cleaned it
+  (above) is deleted there unless an upload's manifest is stored in its
+  root, the rule `cargoship delete` follows. If that root can't be listed,
+  the file is kept, and the budget counts it. A ghostship cycle's line
+  leaves out the objects that aren't the upload's own too, so it never asks
+  for another upload's object to be deleted.
 - Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
   are not in <source> now, so the resume leaves them out of the upload:`,
   then the first ten paths, relative to the source, and `and <k> more`. A

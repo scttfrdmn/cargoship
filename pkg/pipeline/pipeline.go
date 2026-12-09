@@ -1482,6 +1482,11 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // without --auto-tier (replacedClasses, review M1 and round 2). One S3
 // doesn't hold is still sent the delete, and is booked as neither deleted
 // nor left.
+//
+// #2113: it deletes only the upload's own objects (ownReplaced). It deleted
+// each at the key the partial manifest gave it, so an entry naming another
+// upload's file, or the upload's own manifest, had that deleted. Any other is
+// kept and said, and counted as neither.
 func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if len(p.replacedChunks)+len(p.replacedFiles) == 0 || !p.config.UseRealS3 {
 		return
@@ -1493,9 +1498,11 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	if !ok || client == nil {
 		return
 	}
-	left := p.replacedObjects()
+	all := p.replacedObjects()
+	left, unchecked := p.ownReplaced(ctx, client, all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, gone := p.replacedClasses(ctx, client, keys)
+	classes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]
