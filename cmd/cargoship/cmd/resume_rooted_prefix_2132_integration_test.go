@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,9 +138,8 @@ type strayRefusal struct {
 }
 
 // assertRefused checks that err refuses the resume r describes, before any
-// write: it names the prefix, where the stopped run stored its chunks and its
-// partial manifest, and the ways on, and the bucket and the local state are
-// as they were.
+// write: it names the prefix, each place the stopped run's objects can be,
+// and the ways on, and the bucket and the local state are as they were.
 func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string, err error) {
 	t.Helper()
 	if err == nil {
@@ -148,18 +149,29 @@ func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string,
 	t.Log(err)
 	assert.Equal(t, ExitError, ExitCode(err))
 	root := r.prefix + "/uploads/" + r.id + "/"
+	// #2132 review round 2, M1: releases before v0.52.0 path.Join-ed a direct
+	// file's key, which collapses "//".
+	direct := path.Join(r.prefix, "uploads", r.id) + "/"
 	dest := "s3://" + e.bucket
 	if p := manifest.NormalizePrefix(r.prefix); p != "" {
 		dest += "/" + p
 	}
 	assert.ErrorContains(t, err, "refusing to resume upload "+r.id+": ")
 	assert.ErrorContains(t, err, fmt.Sprintf("records the prefix %q", r.prefix))
-	assert.ErrorContains(t, err, "under the key prefix "+root+" in bucket "+e.bucket)
-	assert.ErrorContains(t, err, "its partial manifest at "+manifest.UploadKey(r.prefix, r.id, manifest.PartialManifestFileNameGZ))
+	assert.ErrorContains(t, err, "The stopped run's objects are in bucket "+e.bucket+", under the key prefix "+root)
+	if direct != root {
+		assert.ErrorContains(t, err, "or, for a direct upload, under "+direct+",")
+	} else {
+		assert.NotContains(t, err.Error(), "for a direct upload")
+	}
+	assert.ErrorContains(t, err, "its partial manifest is at "+manifest.UploadKey(r.prefix, r.id, manifest.PartialManifestFileNameGZ)+
+		", or "+manifest.UploadKey(r.prefix, r.id, manifest.PartialEncryptedManifestFileNameGZ)+" with --encrypt-manifest")
+	assert.ErrorContains(t, err, "so a chunked upload couldn't be restored")
 	assert.ErrorContains(t, err, "Nothing was written")
 	assert.ErrorContains(t, err, fmt.Sprintf("`cargoship upload %s %s`", shellWord(r.src), dest))
 	assert.ErrorContains(t, err, "`cargoship resume clean "+r.id+"`")
-	assert.ErrorContains(t, err, "`aws s3 rm "+shellWord("s3://"+e.bucket+"/"+root)+" --recursive`")
+	assert.ErrorContains(t, err, "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix")
+	assert.NotContains(t, err.Error(), "aws s3 rm", "the guide gives the commands")
 	assert.NotContains(t, out, "Resuming upload")
 	assert.NotContains(t, out, "resumed and completed")
 	assert.Empty(t, diffObjects(r.before, e.bucketObjects(t)), "nothing is stored, and nothing replaced")
@@ -212,29 +224,45 @@ func readState(t *testing.T, path string) string {
 // complete, though `restore` couldn't read it back. It is refused, exit 1,
 // before any write, naming the upload, where its objects are, and how to
 // start it again and remove them.
+//
+// The #2132 review's second round (M1): those releases keyed a direct
+// upload's files with path.Join, which collapses "//", so under x// a direct
+// run's files are under x/uploads/<id>/, not the chunks' x///uploads/<id>/.
+// The refusal named only the chunks' root, where nothing is, and gave
+// commands that didn't reach the files.
 func TestResume_AStateAStrayPrefixRecordsIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name, prefix string
-		v044         bool // stopped by v0.44.x's create upload, not v0.43.1's upload
+		v044         bool   // stopped by v0.44.x's create upload, not v0.43.1's upload
+		file         string // the key of the file a direct run stored, under its path.Join root; "" for a chunked run
 	}{
 		{name: "/x, from s3://b//x", prefix: "/x"},
-		{name: "/, from s3://b//", prefix: "/"},
+		{name: "/, from s3://b/// or --prefix /", prefix: "/"},
 		{name: "x//, from s3://b/x///", prefix: "x//"},
 		{name: "x/y//, from s3://b/x/y///", prefix: "x/y//"},
 		{name: "/x, from v0.44.x's create upload --prefix /x", prefix: "/x", v044: true},
+		{name: "x//, a direct upload", prefix: "x//", file: "x/uploads/%s/a.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			src, err := filepath.Abs(interruptedSource(t))
 			require.NoError(t, err)
 			id := fmt.Sprintf("20261209-%016x", time.Now().UnixNano())
-			var path string
+			var state string
 			if tc.v044 {
-				path = e.stoppedV044(t, src, id)
+				state = e.stoppedV044(t, src, id)
 			} else {
-				path = e.stoppedV0431(t, src, tc.prefix, id)
+				state = e.stoppedV0431(t, src, tc.prefix, id)
 			}
-			r := strayRefusal{id: id, prefix: tc.prefix, src: src, before: e.bucketObjects(t), state: path, saved: readState(t, path)}
+			if tc.file != "" {
+				key := fmt.Sprintf(tc.file, id)
+				_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+					Key: aws.String(key), Body: strings.NewReader("cargoship-test 2132 direct\n")})
+				require.NoError(t, err)
+				require.True(t, strings.HasPrefix(key, path.Join(tc.prefix, "uploads", id)+"/"),
+					"the file is where a direct run before v0.52.0 stored it")
+			}
+			r := strayRefusal{id: id, prefix: tc.prefix, src: src, before: e.bucketObjects(t), state: state, saved: readState(t, state)}
 
 			out, err := runResumeCmd(t, id)
 			r.assertRefused(t, e, out, err)
