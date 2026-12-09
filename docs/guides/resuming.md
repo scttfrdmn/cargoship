@@ -235,14 +235,19 @@ whole upload:
   delete` removes them with the upload, and `cargoship dataset prune` with
   each version it prunes. Their dry runs list them. Each removes a copy only
   when no upload's manifest is stored in an upload root its key is in, as for
-  any object at an earlier release's key. It never removes the copy of a file
-  another upload's manifest names, or that a version prune keeps reads, since
-  the two may be one object. It keeps a copy in an upload root below
+  any object at an earlier release's key. A file and its copy may be one
+  object, so they go or stay together. `delete` refuses an upload another
+  upload's manifest depends on, as it always has; with `--allow-dependents`
+  it removes each copy with its file. `dataset prune` never removes the copy
+  of a file another upload's manifest names, or that a version it keeps
+  reads. Each keeps a copy in an upload root below
   `x/y/uploads/<upload-id>/`, as the sweep does, and names what it keeps
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). Where S3
   denies listing `x/y/uploads/<upload-id>/files/`, as it does a role whose
   `s3:ListBucket` has an `s3:prefix` condition on `x//y`, it leaves the
-  copies, with a warning on stderr, and deletes the rest. A lifecycle
+  copies, with a warning on stderr, and deletes the rest. With a budget
+  store, it then doesn't record that upload's deletion, and says so (see
+  [Budgets](/guides/cost/budgets)). A lifecycle
   rule on `x//y` doesn't reach them (see [Lifecycle
   policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
   If the root can't be listed,

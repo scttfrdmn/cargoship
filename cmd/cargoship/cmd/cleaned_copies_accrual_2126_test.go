@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,9 +28,13 @@ import (
 // the copies the deletion looks for with those files (withCleanedCopies):
 // all or none (cleanedFileKeys), and none in a root that holds a manifest
 // (#2088 review H1), where the delete keeps them and the resume booked none.
-// None it doesn't look for, in a root S3 denies listing or that holds
-// nothing (listableCopies). A stub lister, since the emulator stores x//j/k
-// and x/j/k at one path.
+// None in a root that holds nothing, where the deletion looks for none
+// (listableCopies). #2147 review, M1: those in a root S3 denies listing,
+// which the deletion leaves, are counted too, so the record lists their
+// upload's root there, and leaves the upload out when S3 denies that, saying
+// so. Left out of the count, the deletion closed the entry whole while they
+// stay stored. A stub lister, since the emulator stores x//j/k and x/j/k at
+// one path.
 func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testing.T) {
 	const (
 		a, b, c    = "x//j/uploads/U/files/a.txt", "x//j/uploads/U/files/b.txt", "x//j/uploads/U/files/wp/uploads/2024/c.txt"
@@ -43,11 +48,14 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 		reason cost.CloseReason
 		// besides is what x/j holds beside the copies, and records a key the
 		// manifest also records, which x/j holds, 5 bytes.
-		besides          map[string]int64
-		records          string
-		unlisted         bool // the deletion looks for no copy (listableCopies)
+		besides map[string]int64
+		records string
+		// copies is where the copies are: "" stored, "none" not, and
+		// "denied" in a root S3 denies listing, and their upload's root
+		// under x/j with it.
+		copies           string
 		deletes, deleted []string
-		want             *cost.AccrualClose // U's close
+		want             *cost.AccrualClose // U's close, or nil for none: U is left out
 	}{
 		{name: "a delete keeps the nested copy", reason: cost.CloseDelete,
 			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own},
@@ -64,8 +72,10 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 			deletes: []string{a, b, c, own}, deleted: []string{a, b, c, own}, want: &cost.AccrualClose{Whole: true}},
 		{name: "a manifest that records a key it can't count", reason: cost.CloseDelete, records: "x/j/uploads/U/shard-0/chunk-0.tar.zst",
 			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own}, want: &cost.AccrualClose{Whole: true}},
-		{name: "a root it doesn't look in", reason: cost.CloseDelete, unlisted: true,
+		{name: "a root that holds none of them", reason: cost.CloseDelete, copies: "none",
 			deletes: []string{a, b, c, own}, deleted: []string{a, b, c, own}, want: &cost.AccrualClose{Whole: true}},
+		{name: "a root S3 denies listing", reason: cost.CloseDelete, copies: "denied",
+			deletes: []string{a, b, c, own}, deleted: []string{a, b, c, own}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -74,6 +84,9 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 					{Path: "/src/wp/uploads/2024/c.txt", S3Key: c, Size: 5}}}
 			f := &fakeBuckets{pageSize: 1}
 			for k, n := range sizes {
+				if strings.HasPrefix(k, "x/j/") && tc.copies == "none" {
+					continue
+				}
 				f.put("b", k, n, s3types.ObjectStorageClassStandard, at)
 			}
 			if tc.records != "" {
@@ -91,13 +104,14 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 70, StoredBytes: 70, Objects: 6,
 				Location: "s3://b/x//j"}}, "us-east-1", "U", "p", nil))
 
-			copies := map[string]bool{ca: false, cb: false, cc: true}
-			if tc.unlisted {
-				copies = nil
+			if tc.copies == "denied" {
+				f.deniedPrefixes = map[string]bool{"b/x/j/uploads/U/files/": true, "b/x/j/uploads/U/": true}
 			}
+			found, err := listableCopies(context.Background(), f, "b", "x//j", uploadCleanedCopies(m, "x//j"))
+			require.NoError(t, err)
 			var out, errW bytes.Buffer
 			rec := listBeforeDeletion(context.Background(), &errW, f, "b", tc.reason, []uploadAt{{prefix: "x//j", id: "U"}}, tc.deletes,
-				withCleanedCopies(cleanedFilesOf("x//j", m), "x//j", copies, m))
+				withCleanedCopies(cleanedFilesOf("x//j", m), "x//j", found, m))
 			require.NotNil(t, rec, errW.String())
 			removeObjects(f, "b", tc.deleted)
 			rec.record(context.Background(), &out, &errW, tc.deleted)
@@ -105,6 +119,11 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 
 			es := accrualEntryOf(t, "U")
 			require.Len(t, es, 1)
+			if tc.want == nil {
+				assert.Empty(t, es[0].Closes, "U is left out of the record: what is left of it can't be listed")
+				assert.Contains(t, errW.String(), `The budget store doesn't record this deletion of upload "U"`, "and it says so")
+				return
+			}
 			require.Len(t, es[0].Closes, 1, "%+v", es[0].Closes)
 			got := es[0].Closes[0]
 			assert.Equal(t, tc.want.Whole, got.Whole, "whole")

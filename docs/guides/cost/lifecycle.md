@@ -130,8 +130,12 @@ A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 with those collapsed, `x/y/uploads/<id>/files/`. A resume by v0.52.0 stores
 each file again under `x//y/`, and keeps the stopped run's copy (see
 [Resuming](/guides/resuming)). Since v0.52.0 `tag-existing` tags those copies
-too (#2126). The report counts them on a `cleaned copies:` line, and in
-`tagged` with the files; `--json` adds `cleaned_copies`. It leaves untagged a
+too (#2126). The report counts them on a `cleaned copies:` line, apart from
+the files: `objects`, `tagged`, `already_tagged`, `failed` and `failures` in
+`--json` count the files, as before, and `cleaned_copies`,
+`cleaned_copies_tagged`, `cleaned_copies_already_tagged`,
+`cleaned_copies_failed` and `cleaned_copy_failures` the copies. A copy it
+can't tag fails the run, as a file does. It leaves untagged a
 copy in an upload root that holds an upload's manifest, or in one below its
 upload's own, since it may be another upload's, and lists each under `kept
 copies:` (`kept_cleaned_copies`). A root it can't list is reported under

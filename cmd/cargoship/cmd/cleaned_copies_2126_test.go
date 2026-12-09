@@ -149,7 +149,8 @@ func TestPrune_TakesTheCleanedCopiesOfThePrunedFilesAlone(t *testing.T) {
 // the same binding, so a rule that covers the copy tiers it with the file.
 // One it keeps, nested or in a root that holds a manifest, isn't tagged and
 // isn't a failure, and one that isn't stored is no object. --json counts the
-// copies it tagged among the objects and names those it kept.
+// copies it tagged apart from the objects the manifests name, and names
+// those it kept.
 func TestTagExisting_TagsTheCleanedCopiesOfTheUploadsFiles(t *testing.T) {
 	for _, tc := range copyRoots2126 {
 		t.Run(tc.name, func(t *testing.T) {
@@ -175,9 +176,14 @@ func TestTagExisting_TagsTheCleanedCopiesOfTheUploadsFiles(t *testing.T) {
 			assert.Equal(t, float64(len(wantTagged)-len(files)), got["cleaned_copies"], "%s", b)
 			named, _ := got["kept_cleaned_copies"].([]any)
 			assert.ElementsMatch(t, wantKept, named, "%s", b)
-			assert.Equal(t, float64(len(wantTagged)), got["objects"], "%s", b)
-			assert.Equal(t, float64(len(wantTagged)), got["tagged"], "%s", b)
+			// #2147 review, L2: objects, tagged, already_tagged and failed
+			// count the files, as in v0.51.1, and the copies only their own.
+			assert.Equal(t, float64(len(files)), got["objects"], "%s", b)
+			assert.Equal(t, float64(len(files)), got["tagged"], "%s", b)
+			assert.Equal(t, float64(len(wantTagged)-len(files)), got["cleaned_copies_tagged"], "%s", b)
+			assert.Equal(t, float64(0), got["cleaned_copies_already_tagged"], "%s", b)
 			assert.Equal(t, float64(0), got["failed"], "d.txt has no copy, which is no failure: %s", b)
+			assert.Equal(t, float64(0), got["cleaned_copies_failed"], "%s", b)
 		})
 	}
 }
@@ -202,7 +208,8 @@ func (f *refusingLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2
 // asked once a root, with a one-key LIST. Neither listed there for an
 // upload stored since v0.52.0, which a role whose s3:ListBucket has an
 // s3:prefix condition on the prefix as typed may not, so a root S3 denies
-// leaves its copies out, named, and fails nothing. Another error fails.
+// leaves its copies out, named, and fails nothing; they are returned apart,
+// for the budget store's record (#2147 review, M1). Another error fails.
 func TestListableCopies(t *testing.T) {
 	const (
 		ua, ub = "x/j/uploads/U/files/a.txt", "x/j/uploads/U/files/wp/uploads/2024/c.txt"
@@ -216,13 +223,13 @@ func TestListableCopies(t *testing.T) {
 		stored     []string
 		refuse     map[string]error
 		want       map[string]bool
-		wantDenied int
+		wantDenied map[string]bool
 		wantErr    bool
 	}{
 		{name: "roots that hold objects", stored: []string{ua, va}, want: copies},
 		{name: "a root that holds none", stored: []string{ua}, want: map[string]bool{ua: false, ub: true}},
 		{name: "a root S3 denies", stored: []string{ua, va}, refuse: map[string]error{ru: denied},
-			want: map[string]bool{va: false}, wantDenied: 1},
+			want: map[string]bool{va: false}, wantDenied: map[string]bool{ua: false, ub: true}},
 		{name: "a root it can't list otherwise", stored: []string{ua, va}, refuse: map[string]error{rv: errors.New("SlowDown")},
 			wantErr: true},
 	} {
@@ -231,17 +238,18 @@ func TestListableCopies(t *testing.T) {
 			for _, k := range tc.stored {
 				f.objects[k] = 1
 			}
-			got, gotDenied, err := listableCopies(context.Background(), f, "b", "x//j", copies)
+			got, err := listableCopies(context.Background(), f, "b", "x//j", copies)
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), rv)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-			require.Len(t, gotDenied, tc.wantDenied)
-			if tc.wantDenied > 0 {
-				assert.Contains(t, gotDenied[0], "s3://b/"+ru)
+			assert.Equal(t, tc.want, got.listable)
+			assert.Equal(t, tc.wantDenied, got.denied)
+			require.Len(t, got.deniedRoots, min(len(tc.wantDenied), 1))
+			if len(tc.wantDenied) > 0 {
+				assert.Contains(t, got.deniedRoots[0], "s3://b/"+ru)
 			}
 			assert.ElementsMatch(t, []string{ru, rv}, f.prefixes, "one LIST a root")
 		})
@@ -300,4 +308,49 @@ func TestTagExisting_ARootOfTheCopiesItCantList(t *testing.T) {
 			assert.Contains(t, err.Error(), "could not be listed")
 		})
 	}
+}
+
+// TestTagExisting_CountsTheCopiesApart pins #2147 review L2 and its nit for
+// lifecycle tag-existing. A copy it fails to tag is counted in
+// cleaned_copies_failed, not in failed, which counts the objects the
+// manifests name, as in v0.51.1, and fails the run as before. Of two roots
+// of the copies, one S3 denies listing and one it can't list for another
+// reason, the failure counts the one: it said "2 root(s) ... could not be
+// listed".
+func TestTagExisting_CountsTheCopiesApart(t *testing.T) {
+	m, files, copies, _, _ := resumedUploadU()
+	v := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//j", SourcePath: "/src",
+		Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: "x//j/uploads/V/files/a.txt", Size: 1}}}
+	tags := map[string]map[string]string{"x//j/uploads/V/files/a.txt": {}, "x/j/uploads/V/files/a.txt": {}}
+	for k := range storedU2126("") {
+		tags[k] = map[string]string{}
+	}
+	t.Run("a copy it fails to tag", func(t *testing.T) {
+		f := &fakeTagging{tags: tags, putErrs: map[string]error{copies[0]: errors.New("SlowDown")}}
+		report := &tagExistingReport{Bucket: "b", Prefix: m.Prefix}
+		tagExistingObjects(context.Background(), f, "b", dataObjectKeys([]*manifest.Manifest{m}, m.Prefix), false, report)
+		assert.Equal(t, []int{len(files), len(files), 0}, []int{report.Objects, report.Tagged, report.Failed}, "the files")
+		assert.Equal(t, []int{2, 1, 1}, []int{report.CleanedCopies, report.CleanedCopiesTagged, report.CleanedCopiesFailed},
+			"the copies")
+		require.Len(t, report.CleanedCopyFailures, 1)
+		assert.Contains(t, report.CleanedCopyFailures[0], copies[0])
+		assert.Empty(t, report.Failures)
+		err := tagExistingError(report, nil)
+		require.Error(t, err, "a copy it can't tag fails the run, as before")
+		assert.Contains(t, err.Error(), "1 of 2 copies")
+	})
+	t.Run("a root S3 denies, and one it can't list", func(t *testing.T) {
+		f := &refusingTagging{fakeTagging: &fakeTagging{tags: tags}, refuse: map[string]error{
+			"x/j/uploads/U/files/": &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"},
+			"x/j/uploads/V/files/": errors.New("SlowDown"),
+		}}
+		report := &tagExistingReport{Bucket: "b", Prefix: m.Prefix}
+		tagExistingObjects(context.Background(), f, "b", dataObjectKeys([]*manifest.Manifest{m, v}, m.Prefix), false, report)
+		require.Len(t, report.CleanedCopyErrors, 2, "both are reported")
+		err := tagExistingError(report, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "1 root(s)", "the failure counts the one it couldn't list")
+		assert.Contains(t, err.Error(), "x/j/uploads/V/files/")
+		assert.NotContains(t, err.Error(), "x/j/uploads/U/files/", "and names only it")
+	})
 }

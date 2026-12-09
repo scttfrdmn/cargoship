@@ -290,16 +290,17 @@ Examples:
 			if interrupted == nil && orphan == nil {
 				allCopies = uploadCleanedCopies(m, prefix)
 			}
-			copies, deniedCopies, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
+			found, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
+			copies := found.listable
 			keysToDelete = slices.DeleteFunc(keysToDelete, func(k string) bool {
 				_, c := allCopies[k]
 				_, ok := copies[k]
 				return c && !ok
 			})
-			warnUnlistedCopies(cmd.ErrOrStderr(), deniedCopies, "this upload's")
+			warnUnlistedCopies(cmd.ErrOrStderr(), found.deniedRoots, "this upload's")
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
@@ -621,9 +622,10 @@ Examples:
 			// one names its former ancestors' (#1941 review, F2).
 			// #2110: and of the files a direct upload before #2052 stored
 			// under the prefix cleaned, which it deletes there (#2088). #2126:
-			// and the copies of its files a resume kept there.
+			// and the copies of its files a resume kept there, those it
+			// leaves in a root S3 denies it listing too (#2147 review, M1).
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, copies, m))
+				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m))
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
@@ -944,8 +946,8 @@ func printKeptPriors(w io.Writer, kept []string) {
 	}
 }
 
-// printCleanedCopies says which of deleting, what delete or prune deletes,
-// are copies (#2126) of the files it deletes, copies maps each to whether it
+// printCleanedCopies says which of deleting, what delete or prune is to
+// delete, are copies (#2126) of the files it deletes, copies maps each to whether it
 // is nested (uploadCleanedCopies, manifest.PrunePlan.PrunableCleanedCopies),
 // and which of kept, the objects at an earlier release's keys it keeps, are,
 // and why it keeps them; then the rest of kept, as printKeptPriors does. with
@@ -977,9 +979,11 @@ func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, dele
 			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
 		}
 	}
+	// #2147 review, nit: deleting is said before the deletes, and in a dry
+	// run, so as what is to go.
 	if n := len(deleted); n > 0 {
 		_, _ = fmt.Fprintf(w, "   Copies:           %d %s of the files where a direct upload before v0.52.0 stored them, under the prefix "+
-			"with its // or . or .. collapsed, which a resume kept; deleted with %s\n", n, plural(n, "copy", "copies"), with)
+			"with its // or . or .. collapsed, which a resume kept; to be deleted with %s\n", n, plural(n, "copy", "copies"), with)
 		list(deleted)
 	}
 	if n := len(nested); n > 0 {
@@ -1228,19 +1232,34 @@ func cleanedFilesRootOf(prefix, key string) (string, bool) {
 	return root, root != ""
 }
 
-// listableCopies returns those of copies, keys of the copies of an upload's
-// files a resume may have kept under prefix as path.Join cleaned it (#2126),
-// that may be stored: those in a files/ root there (cleanedFilesRootOf) that
-// holds an object, asked once each with a one-key LIST. A delete or prune of
-// an upload stored since v0.52.0 never listed there, and a role whose
-// s3:ListBucket has an s3:prefix condition on the prefix as typed may not.
-// So a root S3 denies listing is returned in denied, with why, and its
-// copies left out, for the caller to say they are left, rather than refuse
-// what it did before. Any other error is returned.
+// cleanedCopies is what listableCopies finds of the copies of an upload's
+// files that a resume may have kept under the prefix as path.Join cleaned it
+// (#2126). Each map takes a copy's key to whether it is nested
+// (uploadCleanedCopies).
+type cleanedCopies struct {
+	// listable is those in a root that holds an object: the copies a delete
+	// or prune looks for.
+	listable map[string]bool
+	// denied is those in a root S3 denied listing, which it leaves, and
+	// deniedRoots each such root, with why.
+	denied      map[string]bool
+	deniedRoots []string
+}
+
+// listableCopies returns what it finds of copies, keys of the copies of an
+// upload's files a resume may have kept under prefix as path.Join cleaned it
+// (#2126): those in a files/ root there (cleanedFilesRootOf) that holds an
+// object may be stored, asked once each with a one-key LIST. A delete or
+// prune of an upload stored since v0.52.0 never listed there, and a role
+// whose s3:ListBucket has an s3:prefix condition on the prefix as typed may
+// not. So the copies in a root S3 denies listing are returned apart, with
+// the root and why, for the caller to leave them and say so, rather than
+// refuse what it did before, and for the budget store's record to count
+// (withCleanedCopies). Any other error is returned.
 func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string,
-	copies map[string]bool) (listable map[string]bool, denied []string, err error) {
-	stored := map[string]bool{}
-	listable = map[string]bool{}
+	copies map[string]bool) (cleanedCopies, error) {
+	found := cleanedCopies{listable: map[string]bool{}}
+	stored, deniedRoot := map[string]bool{}, map[string]bool{}
 	for _, c := range slices.Sorted(maps.Keys(copies)) {
 		root, ok := cleanedFilesRootOf(prefix, c)
 		if !ok {
@@ -1252,25 +1271,32 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 				MaxKeys: aws.Int32(1)})
 			switch {
 			case isAccessDenied(err):
-				denied = append(denied, fmt.Sprintf("s3://%s/%s (%v)", bucket, root, err))
+				deniedRoot[root] = true
+				found.deniedRoots = append(found.deniedRoots, fmt.Sprintf("s3://%s/%s (%v)", bucket, root, err))
 			case err != nil:
-				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+				return cleanedCopies{}, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 			default:
 				holds = len(out.Contents) > 0
 			}
 			stored[root] = holds
 		}
-		if holds {
-			listable[c] = copies[c]
+		switch {
+		case holds:
+			found.listable[c] = copies[c]
+		case deniedRoot[root]:
+			if found.denied == nil {
+				found.denied = map[string]bool{}
+			}
+			found.denied[c] = copies[c]
 		}
 	}
-	return listable, denied, nil
+	return found, nil
 }
 
 // withCleanedCopies is cleaned, the files of ms, the manifests of uploads
 // read from prefix, that a deletion counts under prefix as path.Join cleaned
 // it (cleanedFilesOf, #2131), with the copies of their files a resume kept
-// there, among copies (listableCopies), counted with them (#2126). The
+// there, among found's (listableCopies), counted with them (#2126). The
 // resume booked them (#2125), and a delete or prune takes them now, but for
 // a nested one and, prune, the copy of a file a kept version reads, which it
 // keeps. Counted without them, a deletion that kept one found nothing of the
@@ -1278,12 +1304,27 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 // as cleanedFilesOf counts the files: none of an upload with a key it can't
 // count (cleanedFileKeys), and none in a root a listing finds a manifest in
 // (uploadOwners.withCleaned), where the deletion keeps them (#2088 review
-// H1) and the resume booked none. A copy in a root S3 denied listing, or in
-// one that holds nothing, isn't among copies, so the deletion doesn't list
-// a root it didn't before for an upload with no copy.
-func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, copies map[string]bool,
+// H1) and the resume booked none. A copy in a root that holds nothing isn't
+// among found's, so the deletion doesn't list a root it didn't before for
+// an upload with no copy.
+//
+// #2147 review, M1: a copy in a root S3 denied listing is counted too, and
+// left: the record lists its upload's root there, and leaves the upload out
+// when S3 denies that (deletionRecord.listCleaned), saying the budget store
+// doesn't record the deletion, as for a root of its files it can't list.
+// Left out of the count, the deletion found nothing of the upload left, and
+// closed its entry whole while the copies stay stored and billed. So a role
+// denied there leaves out every direct upload under such a prefix, those
+// stored since v0.52.0 too, which have no copy: their entries accrue until
+// `cargoship budget reconcile --apply`, which errs high.
+func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, found cleanedCopies,
 	ms ...*manifest.Manifest) map[uploadAt]cleanedFiles {
 	at := manifest.CleanedPrefix(prefix)
+	copies := maps.Clone(found.listable)
+	if copies == nil {
+		copies = map[string]bool{}
+	}
+	maps.Copy(copies, found.denied)
 	if at == "" || len(copies) == 0 {
 		return cleaned
 	}
@@ -1309,7 +1350,7 @@ func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, copies 
 			files = map[string]bool{}
 		}
 		for k := range uploadCleanedCopies(m, prefix) {
-			if _, listable := copies[k]; listable {
+			if _, counted := copies[k]; counted {
 				files[k] = true
 			}
 		}

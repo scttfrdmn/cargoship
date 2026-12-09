@@ -960,8 +960,13 @@ stops accruing there:
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
   that keeps one, in an upload root below the upload's own, leaves the
   entry open on it. They count none of an upload whose files they count
-  none of, and none in a root S3 denies them listing, where they leave the
-  copies.
+  none of. In a root S3 denies them listing, they leave the copies, and the
+  deletion lists the upload's root there to count them; when S3 refuses
+  that too, the upload goes unrecorded, named, as above. A role whose
+  `s3:ListBucket` has an `s3:prefix` condition on the prefix as typed is
+  refused both, so each direct upload under such a prefix goes unrecorded,
+  one stored since v0.52.0, which has no copies, too: its entries accrue
+  until `budget reconcile --apply`, which errs high.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload

@@ -576,17 +576,26 @@ type tagExistingReport struct {
 	Failed            int      `json:"failed"`
 	Failures          []string `json:"failures,omitempty"`
 	UnreadableUploads []string `json:"unreadable_uploads,omitempty"`
-	// CleanedCopies is how many of Objects are copies of the uploads' direct
-	// files that a resume kept where a direct upload before v0.52.0 stored
-	// them, under the prefix with its // or . or .. collapsed (#2126).
-	// KeptCleanedCopies are the keys of those it left untagged, as another
-	// upload's they may be, and CleanedCopyErrors the roots of them it
-	// couldn't list, with why. copyListFailures is how many of those S3
+	// CleanedCopies is how many copies of the uploads' direct files that a
+	// resume kept where a direct upload before v0.52.0 stored them, under
+	// the prefix with its // or . or .. collapsed, it judged (#2126), and
+	// CleanedCopiesTagged, CleanedCopiesAlreadyTagged, CleanedCopiesFailed
+	// and CleanedCopyFailures what came of them, as Tagged, AlreadyTagged,
+	// Failed and Failures say of Objects. #2147 review, L2: those fields
+	// count what they counted before, the objects the manifests name, so a
+	// script that compares Objects with the manifests' files reads them as
+	// it did. KeptCleanedCopies are the keys of the copies it left untagged,
+	// as another upload's they may be, and CleanedCopyErrors the roots of
+	// them it couldn't list, with why. copyListFailures are those of them S3
 	// didn't deny: only they fail the run.
-	CleanedCopies     int      `json:"cleaned_copies"`
-	KeptCleanedCopies []string `json:"kept_cleaned_copies,omitempty"`
-	CleanedCopyErrors []string `json:"cleaned_copy_errors,omitempty"`
-	copyListFailures  int
+	CleanedCopies              int      `json:"cleaned_copies"`
+	CleanedCopiesTagged        int      `json:"cleaned_copies_tagged"`
+	CleanedCopiesAlreadyTagged int      `json:"cleaned_copies_already_tagged"`
+	CleanedCopiesFailed        int      `json:"cleaned_copies_failed"`
+	CleanedCopyFailures        []string `json:"cleaned_copy_failures,omitempty"`
+	KeptCleanedCopies          []string `json:"kept_cleaned_copies,omitempty"`
+	CleanedCopyErrors          []string `json:"cleaned_copy_errors,omitempty"`
+	copyListFailures           []string
 }
 
 func newLifecycleTagExistingCmd() *cobra.Command {
@@ -792,14 +801,26 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 	close(work)
 	wg.Wait()
 
-	report.Objects = len(objects)
 	for i, r := range results {
+		// #2147 review, L2: a copy is counted apart from the objects the
+		// manifests name (storedCopies counted it in CleanedCopies).
+		copied := objects[i].copyRoot != ""
+		if !copied {
+			report.Objects++
+		}
 		switch {
+		case r.err != nil && copied:
+			report.CleanedCopiesFailed++
+			report.CleanedCopyFailures = append(report.CleanedCopyFailures, fmt.Sprintf("%s: %v", objects[i].key, r.err))
 		case r.err != nil:
 			report.Failed++
 			report.Failures = append(report.Failures, fmt.Sprintf("%s: %v", objects[i].key, r.err))
+		case r.already && copied:
+			report.CleanedCopiesAlreadyTagged++
 		case r.already:
 			report.AlreadyTagged++
+		case r.tagged && copied:
+			report.CleanedCopiesTagged++
 		case r.tagged:
 			report.Tagged++
 		}
@@ -835,9 +856,10 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 			for pages.HasMorePages() {
 				page, err := pages.NextPage(ctx)
 				if err != nil {
-					report.CleanedCopyErrors = append(report.CleanedCopyErrors, fmt.Sprintf("s3://%s/%s: %v", bucket, o.copyRoot, err))
+					e := fmt.Sprintf("s3://%s/%s: %v", bucket, o.copyRoot, err)
+					report.CleanedCopyErrors = append(report.CleanedCopyErrors, e)
 					if !isAccessDenied(err) {
-						report.copyListFailures++
+						report.copyListFailures = append(report.copyListFailures, e)
 					}
 					keys = nil
 					break
@@ -959,18 +981,22 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 	if r.DryRun {
 		verb = "would tag"
 	}
-	_, _ = fmt.Fprintf(w, "%s: %d upload(s), %d data object(s) referenced\n", where, r.Uploads, r.Objects-r.CleanedCopies)
-	if r.CleanedCopies > 0 {
-		// #2126: counted below with the files.
-		_, _ = fmt.Fprintf(w, "  %-16s %d, of the files, where a direct upload before v0.52.0 stored them under the prefix "+
-			"with its // or . or .. collapsed, which a resume kept; a lifecycle rule on the prefix as typed doesn't reach them\n",
-			"cleaned copies:", r.CleanedCopies)
-	}
+	_, _ = fmt.Fprintf(w, "%s: %d upload(s), %d data object(s) referenced\n", where, r.Uploads, r.Objects)
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", verb+":", r.Tagged)
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "already tagged:", r.AlreadyTagged)
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "failed:", r.Failed)
 	for _, f := range r.Failures {
 		_, _ = fmt.Fprintf(w, "    %s\n", f)
+	}
+	if r.CleanedCopies > 0 {
+		// #2126; #2147 review, L2: counted apart from the files.
+		_, _ = fmt.Fprintf(w, "  %-16s %d, of the files, where a direct upload before v0.52.0 stored them under the prefix "+
+			"with its // or . or .. collapsed, which a resume kept; a lifecycle rule on the prefix as typed doesn't reach them. "+
+			"%s %d, already tagged: %d, failed: %d\n", "cleaned copies:", r.CleanedCopies, verb+":", r.CleanedCopiesTagged,
+			r.CleanedCopiesAlreadyTagged, r.CleanedCopiesFailed)
+		for _, f := range r.CleanedCopyFailures {
+			_, _ = fmt.Fprintf(w, "    %s\n", f)
+		}
 	}
 	if len(r.UnreadableUploads) > 0 {
 		_, _ = fmt.Fprintf(w, "  unreadable manifests: %d (their objects were not tagged)\n", len(r.UnreadableUploads))
@@ -1005,14 +1031,19 @@ func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) err
 	if r.Failed > 0 {
 		parts = append(parts, fmt.Sprintf("%d of %d data object(s) could not be tagged", r.Failed, r.Objects))
 	}
+	if r.CleanedCopiesFailed > 0 { // #2147 review, L2: counted apart, and failing as before
+		parts = append(parts, fmt.Sprintf("%d of %d copies of the uploads' files under the prefix with its // or . or .. "+
+			"collapsed could not be tagged", r.CleanedCopiesFailed, r.CleanedCopies))
+	}
 	if len(unreadable) > 0 {
 		parts = append(parts, fmt.Sprintf("%d manifest(s) could not be read, so their objects were not tagged: %s",
 			len(unreadable), unreadableSummary(unreadable)))
 	}
-	if r.copyListFailures > 0 { // #2126: one S3 denied is said, and fails nothing
+	// #2126: a root S3 denied is said, and fails nothing. #2147 review: nor
+	// is it counted among those that couldn't be listed.
+	if n := len(r.copyListFailures); n > 0 {
 		parts = append(parts, fmt.Sprintf("%d root(s) under the prefix with its // or . or .. collapsed could not be listed, "+
-			"so the copies there of the uploads' files were not tagged: %s", len(r.CleanedCopyErrors),
-			strings.Join(r.CleanedCopyErrors, "; ")))
+			"so the copies there of the uploads' files were not tagged: %s", n, strings.Join(r.copyListFailures, "; ")))
 	}
 	if len(parts) == 0 {
 		return nil

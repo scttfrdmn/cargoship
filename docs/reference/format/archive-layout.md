@@ -168,9 +168,11 @@ stored at the cleaned prefix that hasn't stored its first manifest yet. A
 resume by v0.52.0 stores each such file again under the prefix as typed, and
 keeps the stopped run's copy, which no manifest names. `delete`, `dataset
 prune` and `lifecycle tag-existing` find it at the file's path under the
-cleaned prefix, and treat it the same way, except that none removes the copy
-of a file another upload names, or prune that of a file a kept version reads
-(#2126). The
+cleaned prefix, and treat it the same way. A file and its copy may be one
+object, so they go or stay together: `delete` refuses an upload another
+upload's manifest depends on, and with `--allow-dependents` removes each copy
+with its file; `dataset prune` keeps the copy of a file another upload names
+or a kept version reads (#2126). The
 scheme here is for understanding and for tools that scan a bucket without a
 manifest.
 :::
