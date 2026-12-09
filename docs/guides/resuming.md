@@ -499,8 +499,8 @@ may have stored`.
   --resume` of a direct upload whose state records no mode, with a flag that
   shapes chunks, such as `--shard-count`, exits `2` too, whether its partial
   manifest or only its objects show the mode. Before, that resume said it
-  packed every file into chunks, and resumed direct. The resume
-  lists the upload's objects once, and keeps the mode that listing shows. If
+  packed every file into chunks, and resumed direct. When only its objects
+  show it, the resume lists them once, and keeps the mode that listing shows. If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,
   naming the error, and stores nothing: resume without the flags, or fix the
