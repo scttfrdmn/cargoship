@@ -1172,6 +1172,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			}
 			return cachedParentCheck{}, cerr
 		}
+		// #2075 (#2073 review, I5): on a store whose listings give no ETags,
+		// the check at the write (syncParent.verify) HEADs the version's
+		// manifest again, against the ETag a HEAD gives now, or compares
+		// its size where no HEAD gives one. One request, on such a store
+		// only; checkRewrites uses the same.
+		if herr := parent.headManifests(ctx); herr != nil {
+			return cachedParentCheck{}, fmt.Errorf("check upload %s, the version this cycle builds on: %w",
+				cached.UploadID, herr)
+		}
 		// #1643: a version built on one whose objects it reads that was
 		// deleted, as `delete --allow-dependents` deletes one, is gone as far
 		// as the dataset goes. This is checked before the version's own data,
@@ -2561,7 +2570,9 @@ type expiredCheck struct {
 	// balance's rewrite, because their manifest is gone too, sorted (#1830).
 	unjudged []string
 	// untold are the versions found rewritten whose manifest can't be told
-	// from the one their record lists, for want of an ETag, sorted (#2070).
+	// from the one their record lists, for want of an ETag, sorted (#2070),
+	// and those whose manifest can't be told from the one the entry stamps
+	// of it (#2075).
 	untold []string
 }
 
@@ -2596,7 +2607,11 @@ type expiredCheck struct {
 //     manifest that isn't the one recorded beside every data object the
 //     entry names is replaced, whatever balance chunks are beside it. An
 //     entry that records no chain can't be judged, nor can one with no
-//     record of a manifest it can't read, and gets a full version.
+//     record of a manifest it can't read, and gets a full version. On a
+//     store whose listings give no ETags, the ETag of each manifest is a
+//     HEAD's, where the role may make one (headStamped, #2075), and one that
+//     can't be told from the one recorded, of its size with no ETag, gets a
+//     full version that says so.
 //
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
@@ -2643,6 +2658,9 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		return prev, chk, nil
 	default:
 		if err := listed.headRecorded(ctx, p.s3Client, p.bucket, records); err != nil { // #2070
+			return fail(err)
+		}
+		if err := listed.headStamped(ctx, p.s3Client, p.bucket, prev.expiredChain, prev.expiredStamps); err != nil { // #2075
 			return fail(err)
 		}
 		chain, compacted, judged = listed.throughCompaction(prev.expiredChain, prev.expiredStamps, records)
@@ -2733,8 +2751,10 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		// them apart. The full version is then a cost, not a loss (#1997
 		// tracks a mark a listing would tell them apart by). #1843 review
 		// round 2 took them all for a balance.
-		chk.replaced, chk.unstamped = listed.unrecorded(chain, prev.expiredStamps, rewrote)
+		var untold []string
+		chk.replaced, chk.unstamped, untold = listed.unrecorded(chain, prev.expiredStamps, rewrote)
 		chk.replaced = append(chk.replaced, since...)
+		chk.untold = append(chk.untold, untold...) // #2075
 		sort.Strings(chk.replaced)
 		sort.Strings(chk.untold)
 	}
@@ -3114,25 +3134,63 @@ func (l *expiredListing) headRecorded(ctx context.Context, client objectHeader, 
 			continue
 		}
 		for _, k := range l.finals[id] {
-			if _, done := l.headless[k]; done || l.etag(k) != "" {
-				continue
-			}
-			etag, why, err := headETag(ctx, client, bucket, k, id)
-			switch {
-			case err != nil:
+			if err := l.head(ctx, client, bucket, id, k); err != nil {
 				return err
-			case etag != "":
-				if l.heads == nil {
-					l.heads = make(map[string]string)
-				}
-				l.heads[k] = etag
-			default:
-				if l.headless == nil {
-					l.headless = make(map[string]string)
-				}
-				l.headless[k] = why
 			}
 		}
+	}
+	return nil
+}
+
+// headStamped reads, with a HEAD, the ETag of the manifest of each version
+// of chain the listing gave none for, as headRecorded does (#2075): the one
+// at the key stamps records of it, or else its first final manifest, which
+// the entry's stamp is compared with (matchStamp), and a refresh records
+// (stamps). A stamp holds the ETag S3 reported at the manifest's write, or a
+// HEAD's at the refresh before, so the listing's "" was taken for another
+// object, and every expiry uploaded a full version; and a stamp a refresh
+// took from such a listing held "", which matched any manifest of its size
+// (#2073 review, I4). It makes no request on a store whose listings give
+// ETags.
+func (l *expiredListing) headStamped(ctx context.Context, client objectHeader, bucket string, chain []string,
+	stamps map[string]manifest.ObjectStamp) error {
+	for _, id := range chain {
+		k := stamps[id].Key
+		if _, listed := l.objects[k]; !listed || k == "" {
+			if len(l.finals[id]) == 0 {
+				continue
+			}
+			k = l.finals[id][0]
+		}
+		if err := l.head(ctx, client, bucket, id, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// head reads, with a HEAD, the ETag of k, a final manifest of version id
+// listed with none, into heads, or why it has none into headless (headETag,
+// #2070). A key listed with one, or read already, isn't read again. Any
+// other failure is returned.
+func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, id, k string) error {
+	if _, done := l.headless[k]; done || l.etag(k) != "" {
+		return nil
+	}
+	etag, why, err := headETag(ctx, client, bucket, k, id)
+	switch {
+	case err != nil:
+		return err
+	case etag != "":
+		if l.heads == nil {
+			l.heads = make(map[string]string)
+		}
+		l.heads[k] = etag
+	default:
+		if l.headless == nil {
+			l.headless = make(map[string]string)
+		}
+		l.headless[k] = why
 	}
 	return nil
 }
@@ -3161,6 +3219,10 @@ func (l *expiredListing) headRecorded(ctx context.Context, client objectHeader, 
 // the compacted one gone, and uploads a full version. That fails closed.
 // Judging the manifest a read finds first, not the key stamped, is a reader
 // change left to a follow-up.
+//
+// #2075: the object is another when it is told from the one stamped
+// (matchStamp): one that can't be, as one listed with no ETag of the size
+// stamped, isn't taken for a compaction.
 func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]manifest.ObjectStamp) bool {
 	st, ok := stamps[id]
 	if !ok {
@@ -3168,7 +3230,29 @@ func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]mani
 	}
 	cur, listed := l.objects[st.Key]
 	bak, backed := l.objects[st.Key+preCompactBackupSuffix]
-	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size && cur.Size != bak.Size
+	return listed && backed && l.matchStamp(st) == otherManifest && bak.Size == st.Size && cur.Size != bak.Size
+}
+
+// matchStamp compares the manifest listed at the key of st, a stamp the
+// entry records, with st (matchManifest, #2075): by the ETag the listing
+// gave, or a HEAD after it (etag), and by size. One not listed is another.
+// A "" ETag is no ETag: a stamp a refresh took from a listing that gave
+// none held "", and ObjectStamp.SameObject matched it with any manifest of
+// its size listed with "".
+func (l *expiredListing) matchStamp(st manifest.ObjectStamp) manifestMatch {
+	cur, listed := l.objects[st.Key]
+	if !listed {
+		return otherManifest
+	}
+	return matchManifest(l.etag(st.Key), cur.Size, true, st.ETag, st.Size, true)
+}
+
+// stamp returns k, a final manifest listed, as a stamp records it: with the
+// ETag the listing gave, or a HEAD after it (etag, #2075).
+func (l *expiredListing) stamp(k string) manifest.ObjectStamp {
+	st := l.objects[k]
+	st.ETag = l.etag(k)
+	return st
 }
 
 // heldToRecord compares each final manifest listed of version id with the
@@ -3210,42 +3294,49 @@ func (l *expiredListing) untoldKey(id string, r manifestcache.Rewrite) (key, why
 // unrecorded returns, sorted, the versions of chain, but those in rewrote,
 // whose manifest is listed but isn't the object stamps records of it,
 // replaced, and those it records none of, unstamped (#1830). A version with
-// no manifest listed is goneManifests'.
+// no manifest listed is goneManifests'. #2075: and those whose manifest
+// can't be told from the one stamped (matchStamp), untold.
 func (l *expiredListing) unrecorded(chain []string, stamps map[string]manifest.ObjectStamp,
-	rewrote map[string]bool) (replaced, unstamped []string) {
+	rewrote map[string]bool) (replaced, unstamped, untold []string) {
 	for _, id := range chain {
 		if rewrote[id] || !l.manifests[id] {
 			continue
 		}
 		st, ok := stamps[id]
-		switch cur, listed := l.objects[st.Key]; {
-		case !ok:
+		if !ok {
 			unstamped = append(unstamped, id)
-		case !listed || !cur.SameObject(st):
+			continue
+		}
+		switch l.matchStamp(st) {
+		case otherManifest:
 			replaced = append(replaced, id)
+		case untoldManifest:
+			untold = append(untold, id)
 		}
 	}
 	sort.Strings(replaced)
 	sort.Strings(unstamped)
-	return replaced, unstamped
+	sort.Strings(untold)
+	return replaced, unstamped, untold
 }
 
 // stamps returns the manifest object of each version of chain as listed, for
 // a refresh to record (#1830): the one at the key recorded, which a version
 // judged against the record matches, or else its first final manifest
 // listed, as of a version the walk read, or a compaction or a balance
-// rewrote.
+// rewrote. #2075: with the ETag a HEAD gave where the listing gave none
+// (stamp), so the next expiry has one to compare a HEAD with.
 func (l *expiredListing) stamps(chain []string, recorded map[string]manifest.ObjectStamp) map[string]manifest.ObjectStamp {
 	out := make(map[string]manifest.ObjectStamp, len(chain))
 	for _, id := range chain {
 		if st, ok := recorded[id]; ok {
-			if cur, listed := l.objects[st.Key]; listed {
-				out[id] = cur
+			if _, listed := l.objects[st.Key]; listed {
+				out[id] = l.stamp(st.Key)
 				continue
 			}
 		}
 		if keys := l.finals[id]; len(keys) > 0 {
-			out[id] = l.objects[keys[0]]
+			out[id] = l.stamp(keys[0])
 		}
 	}
 	return out
