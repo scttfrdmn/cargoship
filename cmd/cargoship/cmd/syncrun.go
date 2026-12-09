@@ -2591,11 +2591,12 @@ type expiredCheck struct {
 //     listed as the object the entry records of it, by key, size and ETag
 //     (#1830), unless a compaction rewrote it, or a balance whose chunks
 //     stand in for data the entry names did, and no manifest was written
-//     over the one recorded of it since (#1859). A manifest that isn't the
-//     one recorded beside every data object the entry names is replaced,
-//     whatever balance chunks are beside it. An entry that records no chain
-//     can't be judged, nor can one with no record of a manifest it can't
-//     read, and gets a full version.
+//     over the one recorded of it since (#1859). The manifests of a version a
+//     record marks compacted are held to that record (#2077 review M1). A
+//     manifest that isn't the one recorded beside every data object the
+//     entry names is replaced, whatever balance chunks are beside it. An
+//     entry that records no chain can't be judged, nor can one with no
+//     record of a manifest it can't read, and gets a full version.
 //
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
@@ -2704,6 +2705,25 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 				}
 			}
 		}
+		// #2077 review M1: a version a record marks compacted cuts the chain
+		// (throughCompaction) only while each final manifest listed of it is
+		// one the record lists (heldToRecord), as the chain check holds it
+		// (unchainedVersions, #2054 review). compacted is in rewrote, so
+		// unrecorded doesn't judge it, and the loop above only when found
+		// lists it: a manifest stored over the compaction, its backup kept,
+		// which builds on the versions the prune removed, passed. The chain
+		// check judged it only from the expired entry's chain, which the
+		// cycle's record no longer is (#2074). #2070: one that can't be told
+		// from the record, for want of an ETag, is untold, as the loop above
+		// has a version found rewritten.
+		if compacted != "" && !judged && !slices.Contains(since, compacted) && !slices.Contains(chk.untold, compacted) {
+			switch listed.heldToRecord(compacted, records[compacted]) {
+			case otherManifest:
+				since = append(since, compacted)
+			case untoldManifest:
+				chk.untold = append(chk.untold, compacted)
+			}
+		}
 		// #1859: a manifest that isn't the one recorded, beside every data
 		// object the entry names, is replaced, whatever chunk-rebalance-*
 		// chunks are beside it. A balance that moves files out of chunks it
@@ -2735,6 +2755,19 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 			"compacts: a restore reads none of the versions before it", walk.denied, compacted, preCompactBackupSuffix)
 	}
 	stamps := listed.stamps(chain, prev.expiredStamps)
+	// #2074: the cycle's chain check (checkCachedParent) judges the chain
+	// this re-validation judged, with the stamps the refresh records, not
+	// the expired entry's. Given those, the first expiry after a `dataset
+	// prune` compacted a version and removed one below it found that one
+	// gone, cut the chain at the compaction, and recorded the cut
+	// (RecordChain) with the compacted version's stamp from before the
+	// prune, over the compaction's, which the refresh had just recorded. The
+	// next expiry then judged the compaction again from its backup alone
+	// (rewrittenByCompaction), and took any manifest written over it since,
+	// of any size but the backup's, for it. A dry run's check judges what a
+	// cycle that isn't one would.
+	recorded := prev.recorded
+	recorded.Chain, recorded.Stamps, recorded.ChainUnread = slices.Clone(chain), stamps, ""
 	if !p.dryRun {
 		// #2005 review F3: a version found rewritten is recorded before the
 		// refresh, as listed now, so a writer stopped between the refresh
@@ -2749,7 +2782,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		}
 	}
 	return previousManifestResolution{manifest: entry, source: deltaSourceCache, note: note, refreshed: true,
-		rewritten: found, recorded: prev.recorded}, expiredCheck{}, nil
+		rewritten: found, recorded: recorded}, expiredCheck{}, nil
 }
 
 // recordFirstSight saves a record of each of found, the versions an expiry
@@ -3701,7 +3734,8 @@ type previousManifestResolution struct {
 	expiredStamps map[string]manifest.ObjectStamp
 	// recorded is what the entry of a manifest read from the cache, or of
 	// expired, records besides it: its S3 time and the versions it judged
-	// emptied by a balance are checkCachedParent's (#1861).
+	// emptied by a balance are checkCachedParent's (#1861). Of expired
+	// refreshed, its chain and stamps are those the refresh records (#2074).
 	recorded manifestcache.Recorded
 	// refreshed is set when expired was listed as stored and is the manifest
 	// diffed against (#1757).
