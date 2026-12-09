@@ -133,6 +133,13 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+- Before v0.52.0 a direct upload to a prefix with an interior `//`, or a `.`
+  or `..` segment (`s3://b/x//y`), stored its files under the prefix cleaned,
+  `x/y/uploads/<upload-id>/files/…`, apart from its manifest under
+  `x//y/uploads/<upload-id>/`, so the sweep never saw a stopped run's files.
+  They are stored beside the manifest now. A resume of a run from before the
+  upgrade skips each file that run stored, where it stored it
+  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -493,9 +500,14 @@ may have stored`.
   it does so also when only the objects the upload stored show the mode: it
   was interrupted before its first partial-manifest save, and its local resume
   state isn't on this host
-  ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)). Before, that
-  resume said it packed every file into chunks, and resumed direct. The resume
-  lists the upload's objects once, and keeps the mode that listing shows. If
+  ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)), or records no
+  mode, as every state v0.46.0 and earlier saved
+  ([#2022](https://github.com/scttfrdmn/cargoship/issues/2022)). An `upload
+  --resume` of a direct upload whose state records no mode, with a flag that
+  shapes chunks, such as `--shard-count`, exits `2` too, whether its partial
+  manifest or only its objects show the mode. Before, that resume said it
+  packed every file into chunks, and resumed direct. When only its objects
+  show it, the resume lists them once, and keeps the mode that listing shows. If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,
   naming the error, and stores nothing: resume without the flags, or fix the

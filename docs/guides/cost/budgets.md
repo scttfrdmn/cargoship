@@ -1002,7 +1002,11 @@ each upload's data objects by storage class. Every object under
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
 wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
-and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
+and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. A direct upload before
+v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, stored
+its files under the prefix cleaned (`x/y/uploads/<id>/` for `s3://b/x//y`),
+outside the location's `uploads/`, so reconcile finds its manifest alone and
+leaves its entry as it is (`manifest_only`) (#2052). What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,
 the store's time when the listing began. Nothing already in the ledger is
 rewritten.

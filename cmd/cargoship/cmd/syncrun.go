@@ -1172,6 +1172,15 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 			}
 			return cachedParentCheck{}, cerr
 		}
+		// #2075 (#2073 review, I5): on a store whose listings give no ETags,
+		// the check at the write (syncParent.verify) HEADs the version's
+		// manifest again, against the ETag a HEAD gives now, or compares
+		// its size where no HEAD gives one. One request, on such a store
+		// only; checkRewrites uses the same.
+		if herr := parent.headManifests(ctx); herr != nil {
+			return cachedParentCheck{}, fmt.Errorf("check upload %s, the version this cycle builds on: %w",
+				cached.UploadID, herr)
+		}
 		// #1643: a version built on one whose objects it reads that was
 		// deleted, as `delete --allow-dependents` deletes one, is gone as far
 		// as the dataset goes. This is checked before the version's own data,
@@ -1409,11 +1418,22 @@ func checkRewrites(ctx context.Context, p syncRunParams, cached *manifest.Manife
 	}
 	named := recordedNamed(cached, p.prefix, recorded)
 	for _, id := range slices.Sorted(maps.Keys(listed)) {
+		v := listed[id]
+		// #2070: of a manifest the listing gave no ETag for, a HEAD's is
+		// recorded, and compared with the one recorded.
+		if err := v.headManifests(ctx); err != nil {
+			return cachedParentCheck{}, fmt.Errorf("check upload %s, which this writer found rewritten: %w", id, err)
+		}
 		before, ok := recorded[id]
-		r := newRewrite(listed[id])
-		if replaced := recordManifests(&r, listed[id], before, ok, vouched[id], named); replaced != "" {
+		r := newRewrite(v)
+		if replaced := recordManifests(&r, v, before, ok, vouched[id], named); replaced != "" {
 			cause := replacedRewriteCause(before, replaced)
-			return cachedParentCheck{gone: true, cause: cause, warning: replacedRewriteWarning(cause)}, nil
+			warning := replacedRewriteWarning(cause)
+			if v.matchRecorded(replaced, before) == untoldManifest {
+				cause = untoldRewriteCause(v, before, replaced)
+				warning = untoldRewriteWarning(cause)
+			}
+			return cachedParentCheck{gone: true, cause: cause, warning: warning}, nil
 		}
 		// #1801: the dataset as of the parent reads every file the parent
 		// stores, so each of its objects holds one. A version under it keeps
@@ -1481,6 +1501,14 @@ func newRewrite(v *syncParent) manifestcache.Rewrite {
 // backup isn't of the size of the one that is. r.Compacted says the
 // manifests are a compaction's, for an expiry, which the backup no longer
 // tells (expiredListing.throughCompaction); kept manifests keep it.
+//
+// #2070: a manifest is the one recorded only by ETag, the listing's or a
+// HEAD's (syncParent.matchRecorded): on a store whose listings give none,
+// one written over it, of another size, was taken for it, as "" is "". One
+// of the size recorded, that a HEAD can't give the ETag of, can't be told
+// from it, and is taken for written over: a full version, a cost, on the
+// first cycle that checks the record, the one that made it at an expiry
+// (recordFirstSight) or the one after.
 func recordManifests(r *manifestcache.Rewrite, v *syncParent, before manifestcache.Rewrite, recorded, vouched bool,
 	named map[string]bool) (replaced string) {
 	r.Manifests, r.ManifestSizes, r.Compacted = before.Manifests, before.ManifestSizes, before.Compacted
@@ -1492,11 +1520,11 @@ func recordManifests(r *manifestcache.Rewrite, v *syncParent, before manifestcac
 		r.Manifests, r.ManifestSizes, r.Compacted = nil, nil, false
 		return ""
 	}
-	switch k := v.unrecordedManifest(before.Manifests); {
+	switch k := v.unrecordedManifest(before); {
 	case k == "":
 	case v.compactionOf(before):
 		r.Manifests, r.ManifestSizes, r.Compacted = v.finalManifests(), v.finalManifestSizes(), true
-	case v.manifestReplacedSince(before.Listed, before.Manifests, named):
+	case v.manifestReplacedSince(before, named):
 		r.Manifests, r.ManifestSizes, r.Compacted = nil, nil, false
 		return k
 	}
@@ -1533,6 +1561,50 @@ func replacedRewriteWarning(cause string) string {
 		"full version of the dataset instead of chaining to it. A second `cargoship balance --execute` of the " +
 		"version that kept every chunk this writer recorded leaves that too, on the cycle after the balance, and " +
 		"then the full version is a cost, not a loss"
+}
+
+// untoldRewriteCause says that the manifest at key of v, the version r
+// records, which this writer found rewritten and built on, can't be told
+// from the one r lists (#2070): one of them has no ETag, and their sizes
+// don't tell them apart. For cachedParentCheck.cause.
+func untoldRewriteCause(v *syncParent, r manifestcache.Rewrite, key string) string {
+	size := "it is of the size recorded"
+	if _, sized := r.ManifestSizes[key]; !sized {
+		size = "the record holds no size of it"
+	}
+	return fmt.Sprintf("upload %s, a version this writer found rewritten since it cached it, and built on, at %s, has a "+
+		"manifest at %s that this writer can't tell from the one it recorded of it then: %s, and %s, so a manifest "+
+		"written over it, or a copy of another version's, of that size wouldn't show", r.UploadID,
+		r.At.UTC().Format(time.RFC3339), key, untoldWhy(v.headless[key], r.Manifests[key]), size)
+}
+
+// untoldWhy says why a manifest can't be told from the one a record lists
+// by ETag (#2070): the store's listing gave none of it, and head says why a
+// HEAD after it gave none either (syncParent.headless,
+// expiredListing.headless), or the record holds none, rec, as one made from
+// such a listing, by this writer with no HEAD or by a build before #2070,
+// does.
+func untoldWhy(head, rec string) string {
+	if head != "" {
+		return "the store's listing gives no ETag of it, and " + head
+	}
+	if strings.Trim(rec, `"`) == "" {
+		return "this writer's record of it holds no ETag: the store's listing gave none when it was recorded"
+	}
+	return "the store's listing gives no ETag of it"
+}
+
+// etaglessAdvice is what a warning of a manifest a store's listing gave no
+// ETag of says to do (#2070).
+const etaglessAdvice = "S3 lists an ETag for every object: an endpoint in front of it that drops them, as a proxy " +
+	"or an S3-compatible store may, has to pass them on, or this writer's role has to be let HEAD its manifest " +
+	"objects, as the policy `cargoship ghostship iam-policy --write-only` prints lets it"
+
+// untoldRewriteWarning is the heartbeat warning of a cycle that uploads a
+// full version because of cause, untoldRewriteCause's (#2070).
+func untoldRewriteWarning(cause string) string {
+	return cause + ". This writer can't read its manifests to check, so this cycle uploads every file again as a " +
+		"full version of the dataset instead of chaining to it. " + etaglessAdvice
 }
 
 // readUploads returns the uploads under prefix whose roots, current and
@@ -2089,7 +2161,7 @@ func manifestListed(ctx context.Context, client s3ListObjectsAPI, bucket, key st
 // chain takes is links.err, so a denial of it leaves gone standing (#2016
 // review, item 5). records are what the writer recorded of the versions it
 // found rewritten (rewriteRecords), for the chain's (#2051).
-func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
+func goneUploads(ctx context.Context, client s3ListHeadAPI, bucket, prefix string, cached *manifest.Manifest,
 	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite) (gone []string, links chainLinks, err error) {
 	lps := manifest.UploadsPrefixes(prefix)
 	present := make(map[string]bool)
@@ -2116,6 +2188,13 @@ func goneUploads(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 	return gone, unchainedVersions(ctx, client, bucket, prefix, cached, rec, records, present, reads), nil
 }
 
+// s3ListHeadAPI is what the chain check calls: it lists the roots of the
+// chain's versions, and HEADs a manifest a listing gave no ETag of (#2070).
+type s3ListHeadAPI interface {
+	s3ListObjectsAPI
+	objectHeader
+}
+
 // chainLinks is what unchainedVersions found of the chain a cache entry
 // records (#2012).
 type chainLinks struct {
@@ -2128,6 +2207,11 @@ type chainLinks struct {
 	cut []string
 	// err is the failure of a listing of a version's roots.
 	err error
+	// untold is the version a record marks compacted (Rewrite.Compacted)
+	// that would have explained unchained, but whose manifest at
+	// untoldKey can't be told from the one recorded (#2070), and untoldWhy
+	// says why; "" when there is none.
+	untold, untoldKey, untoldWhy string
 }
 
 // unchainedVersions returns, sorted, the versions of rec.Chain, the chain the
@@ -2170,7 +2254,16 @@ type chainLinks struct {
 // vouch for a manifest stored over the compaction since, its backup kept,
 // as prune's failed undo or a put-back of the backup leaves it, which builds
 // on the versions the prune removed. The check fails closed on it.
-func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string, cached *manifest.Manifest,
+//
+// #2070: by ETag, the listing's or a HEAD's (expiredListing.headRecorded).
+// On a store whose listings give no ETags, the manifests listed were each
+// "", which matched a record made of such a listing, and a record made
+// while the listings gave ETags held none of them: the compaction was found
+// gone, and a full version uploaded. Of a manifest a HEAD can't give the
+// ETag of either, the size tells another from the one recorded, and one of
+// the size recorded can't be told from it, so the check fails closed, and
+// says why (chainLinks.untold).
+func unchainedVersions(ctx context.Context, client s3ListHeadAPI, bucket, prefix string, cached *manifest.Manifest,
 	rec manifestcache.Recorded, records map[string]manifestcache.Rewrite, present, reads map[string]bool) chainLinks {
 	chain := rec.Chain
 	if len(chain) < 2 || chain[0] != cached.UploadID {
@@ -2192,17 +2285,28 @@ func unchainedVersions(ctx context.Context, client s3ListObjectsAPI, bucket, pre
 		}
 		unchained = append(unchained, chain[i])
 	}
+	if err := l.headRecorded(ctx, client, bucket, records); err != nil {
+		return chainLinks{err: err}
+	}
 	// judged is set when the version's manifest is the compaction, of the
 	// manifest stamped or recorded. A version a record marks compacted is
 	// returned unjudged, whatever its manifest is: the expiry check holds it
 	// to the record, and so does this, before the mark explains the versions
 	// before it (#2054 review).
 	through, compacted, judged := l.throughCompaction(chain, rec.Stamps, records)
-	if compacted != "" && (judged || l.heldToRecord(compacted, records[compacted])) {
-		return chainLinks{cut: through}
+	var links chainLinks
+	if compacted != "" {
+		switch held := l.heldToRecord(compacted, records[compacted]); {
+		case judged, held == sameManifest:
+			return chainLinks{cut: through}
+		case held == untoldManifest:
+			links.untold = compacted
+			links.untoldKey, links.untoldWhy = l.untoldKey(compacted, records[compacted])
+		}
 	}
 	sort.Strings(unchained)
-	return chainLinks{unchained: unchained}
+	links.unchained = unchained
+	return links
 }
 
 // newChainListing returns an empty listing for listVersionManifests to fill.
@@ -2339,12 +2443,20 @@ func checkEntryChain(ctx context.Context, p syncRunParams, cached *manifest.Mani
 	case len(links.unchained) > 0:
 		// #2016 review, item 4: a `cargoship balance --execute` this
 		// writer didn't record, then a prune, leaves the same listing.
-		return fullVersionInstead(fmt.Sprintf("upload %s, the version this source's manifest cache builds on, chains "+
-			"through %s, which %s no longer in s3://%s/%s, and no compaction this writer can tell from a listing "+
-			"explains it (a `cargoship delete --allow-dependents` of a version others build on leaves this, as does a "+
-			"`dataset prune` after a `cargoship balance --execute` this writer didn't record), so the dataset as cached "+
-			"may not restore", cached.UploadID, uploadList(links.unchained), isAre(len(links.unchained)), p.bucket,
-			p.prefix)), "", "", nil
+		cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, chains through %s, "+
+			"which %s no longer in s3://%s/%s, and no compaction this writer can tell from a listing explains it (a "+
+			"`cargoship delete --allow-dependents` of a version others build on leaves this, as does a `dataset "+
+			"prune` after a `cargoship balance --execute` this writer didn't record), so the dataset as cached may "+
+			"not restore", cached.UploadID, uploadList(links.unchained), isAre(len(links.unchained)), p.bucket, p.prefix)
+		if links.untold == "" {
+			return fullVersionInstead(cause), "", "", nil
+		}
+		// #2070
+		full := fullVersionInstead(cause + fmt.Sprintf(". Upload %s, which this writer recorded as compacted by a "+
+			"`dataset prune`, would explain it, but this writer can't tell its manifest at %s from one written over "+
+			"the compaction: %s, and its size doesn't tell them apart", links.untold, links.untoldKey, links.untoldWhy))
+		full.warning += ". " + etaglessAdvice
+		return full, "", "", nil
 	case len(rec.Chain) == 0 && rec.ChainUnread != "":
 		// The entry's version, whose chain a read was refused: not again.
 		return nil, "", chainlessNote(p, cached, rec.ChainUnread), nil
@@ -2457,6 +2569,11 @@ type expiredCheck struct {
 	// unjudged are the versions whose missing data objects can't be judged a
 	// balance's rewrite, because their manifest is gone too, sorted (#1830).
 	unjudged []string
+	// untold are the versions found rewritten whose manifest can't be told
+	// from the one their record lists, for want of an ETag, sorted (#2070),
+	// and those whose manifest can't be told from the one the entry stamps
+	// of it (#2075).
+	untold []string
 }
 
 // revalidateExpired checks prev.expired, the manifest cache entry Load
@@ -2485,11 +2602,16 @@ type expiredCheck struct {
 //     listed as the object the entry records of it, by key, size and ETag
 //     (#1830), unless a compaction rewrote it, or a balance whose chunks
 //     stand in for data the entry names did, and no manifest was written
-//     over the one recorded of it since (#1859). A manifest that isn't the
-//     one recorded beside every data object the entry names is replaced,
-//     whatever balance chunks are beside it. An entry that records no chain
-//     can't be judged, nor can one with no record of a manifest it can't
-//     read, and gets a full version.
+//     over the one recorded of it since (#1859). The manifests of a version a
+//     record marks compacted are held to that record (#2077 review M1). A
+//     manifest that isn't the one recorded beside every data object the
+//     entry names is replaced, whatever balance chunks are beside it. An
+//     entry that records no chain can't be judged, nor can one with no
+//     record of a manifest it can't read, and gets a full version. On a
+//     store whose listings give no ETags, the ETag of each manifest is a
+//     HEAD's, where the role may make one (headStamped, #2075), and one that
+//     can't be told from the one recorded, of its size with no ETag, gets a
+//     full version that says so.
 //
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
@@ -2535,6 +2657,12 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		chk.unread = walk.denied
 		return prev, chk, nil
 	default:
+		if err := listed.headRecorded(ctx, p.s3Client, p.bucket, records); err != nil { // #2070
+			return fail(err)
+		}
+		if err := listed.headStamped(ctx, p.s3Client, p.bucket, prev.expiredChain, prev.expiredStamps); err != nil { // #2075
+			return fail(err)
+		}
 		chain, compacted, judged = listed.throughCompaction(prev.expiredChain, prev.expiredStamps, records)
 	}
 	chk.named = listed.named
@@ -2585,9 +2713,33 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 				// record says is compacted is held to it (judged isn't set).
 				rewrote[v.uploadID] = true
 				if (v.uploadID != compacted || !judged) && slices.Contains(chain, v.uploadID) &&
-					v.manifestReplacedSince(r.Listed, r.Manifests, named) {
-					since = append(since, v.uploadID)
+					v.manifestReplacedSince(r, named) {
+					// #2070: or can't be told from the one recorded.
+					if v.matchRecorded(v.unrecordedManifest(r), r) == untoldManifest {
+						chk.untold = append(chk.untold, v.uploadID)
+					} else {
+						since = append(since, v.uploadID)
+					}
 				}
+			}
+		}
+		// #2077 review M1: a version a record marks compacted cuts the chain
+		// (throughCompaction) only while each final manifest listed of it is
+		// one the record lists (heldToRecord), as the chain check holds it
+		// (unchainedVersions, #2054 review). compacted is in rewrote, so
+		// unrecorded doesn't judge it, and the loop above only when found
+		// lists it: a manifest stored over the compaction, its backup kept,
+		// which builds on the versions the prune removed, passed. The chain
+		// check judged it only from the expired entry's chain, which the
+		// cycle's record no longer is (#2074). #2070: one that can't be told
+		// from the record, for want of an ETag, is untold, as the loop above
+		// has a version found rewritten.
+		if compacted != "" && !judged && !slices.Contains(since, compacted) && !slices.Contains(chk.untold, compacted) {
+			switch listed.heldToRecord(compacted, records[compacted]) {
+			case otherManifest:
+				since = append(since, compacted)
+			case untoldManifest:
+				chk.untold = append(chk.untold, compacted)
 			}
 		}
 		// #1859: a manifest that isn't the one recorded, beside every data
@@ -2599,11 +2751,15 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		// them apart. The full version is then a cost, not a loss (#1997
 		// tracks a mark a listing would tell them apart by). #1843 review
 		// round 2 took them all for a balance.
-		chk.replaced, chk.unstamped = listed.unrecorded(chain, prev.expiredStamps, rewrote)
+		var untold []string
+		chk.replaced, chk.unstamped, untold = listed.unrecorded(chain, prev.expiredStamps, rewrote)
 		chk.replaced = append(chk.replaced, since...)
+		chk.untold = append(chk.untold, untold...) // #2075
 		sort.Strings(chk.replaced)
+		sort.Strings(chk.untold)
 	}
-	if len(chk.missing) > 0 || len(chk.gone) > 0 || len(chk.replaced) > 0 || len(chk.unstamped) > 0 {
+	if len(chk.missing) > 0 || len(chk.gone) > 0 || len(chk.replaced) > 0 || len(chk.unstamped) > 0 ||
+		len(chk.untold) > 0 {
 		return prev, chk, nil
 	}
 	note := fmt.Sprintf("the manifest cache entry for upload %s had expired; every data object it names, and the "+
@@ -2619,6 +2775,19 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 			"compacts: a restore reads none of the versions before it", walk.denied, compacted, preCompactBackupSuffix)
 	}
 	stamps := listed.stamps(chain, prev.expiredStamps)
+	// #2074: the cycle's chain check (checkCachedParent) judges the chain
+	// this re-validation judged, with the stamps the refresh records, not
+	// the expired entry's. Given those, the first expiry after a `dataset
+	// prune` compacted a version and removed one below it found that one
+	// gone, cut the chain at the compaction, and recorded the cut
+	// (RecordChain) with the compacted version's stamp from before the
+	// prune, over the compaction's, which the refresh had just recorded. The
+	// next expiry then judged the compaction again from its backup alone
+	// (rewrittenByCompaction), and took any manifest written over it since,
+	// of any size but the backup's, for it. A dry run's check judges what a
+	// cycle that isn't one would.
+	recorded := prev.recorded
+	recorded.Chain, recorded.Stamps, recorded.ChainUnread = slices.Clone(chain), stamps, ""
 	if !p.dryRun {
 		// #2005 review F3: a version found rewritten is recorded before the
 		// refresh, as listed now, so a writer stopped between the refresh
@@ -2633,7 +2802,7 @@ func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestS
 		}
 	}
 	return previousManifestResolution{manifest: entry, source: deltaSourceCache, note: note, refreshed: true,
-		rewritten: found, recorded: prev.recorded}, expiredCheck{}, nil
+		rewritten: found, recorded: recorded}, expiredCheck{}, nil
 }
 
 // recordFirstSight saves a record of each of found, the versions an expiry
@@ -2669,7 +2838,7 @@ func recordFirstSight(p syncRunParams, entry *manifest.Manifest, found []*syncPa
 				r.Files = files[v.uploadID] // #1801, as checkRewrites records it
 			}
 			rewrites, changed = append(rewrites, r), true
-		case v.uploadID == compacted && len(rewrites[i].Manifests) > 0 && v.unrecordedManifest(rewrites[i].Manifests) != "":
+		case v.uploadID == compacted && len(rewrites[i].Manifests) > 0 && v.unrecordedManifest(rewrites[i]) != "":
 			rewrites[i].Manifests, rewrites[i].ManifestSizes = v.finalManifests(), v.finalManifestSizes()
 			rewrites[i].Compacted, changed = true, true
 		}
@@ -2745,6 +2914,11 @@ type expiredListing struct {
 	// each version's final manifests, sorted.
 	objects map[string]manifest.ObjectStamp
 	finals  map[string][]string
+	// heads are the ETags a HEAD after the listing gave of the final
+	// manifests of the versions records list that it gave none for, by key,
+	// and headless says, by key, why one of those has none (headRecorded,
+	// #2070).
+	heads, headless map[string]string
 }
 
 // listExpired lists every object under the writer's uploads/ roots, with no
@@ -2895,22 +3069,130 @@ func (l *expiredListing) throughCompaction(chain []string, stamps map[string]man
 // lists no size), as rewrittenByCompaction judges one against a stamp. An
 // object listed at the backup's size is no compaction, as
 // rewrittenByCompaction judges it (#2057).
+//
+// #2070: another by ETag, the listing's or a HEAD's (headRecorded), or,
+// where either has none, by size (match). A "" ETag is no ETag: an object
+// listed with "" was taken for the one a record made of such a listing
+// lists, so no compaction of it was ever seen. One that can't be told from
+// the one recorded isn't taken for another, and a backup with no ETag isn't
+// of the one recorded.
 func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) bool {
 	for _, k := range l.finals[id] {
 		rec, ok := r.Manifests[k]
 		cur := l.objects[k]
 		bak, backed := l.objects[k+preCompactBackupSuffix]
-		if !ok || !backed || strings.Trim(cur.ETag, `"`) == strings.Trim(rec, `"`) || cur.Size == bak.Size {
+		if !ok || !backed || l.match(k, r) != otherManifest || cur.Size == bak.Size {
 			continue
 		}
 		if size, sized := r.ManifestSizes[k]; sized && bak.Size == size {
 			return true
 		}
-		if _, sized := r.ManifestSizes[k]; !sized && strings.Trim(bak.ETag, `"`) == strings.Trim(rec, `"`) {
-			return true
+		if _, sized := r.ManifestSizes[k]; !sized {
+			if b := strings.Trim(bak.ETag, `"`); b != "" && b == strings.Trim(rec, `"`) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// etag returns the ETag of k, a final manifest listed: the one the listing
+// gave, or, when it gave none, the one a HEAD after it gave (headRecorded,
+// #2070), and "" when neither did.
+func (l *expiredListing) etag(k string) string {
+	if etag := l.objects[k].ETag; etag != "" {
+		return etag
+	}
+	return l.heads[k]
+}
+
+// match compares k, a final manifest listed of a version, with the one r,
+// the record of the version, lists at k (matchManifest, #2070): by ETag
+// (etag), and by size.
+func (l *expiredListing) match(k string, r manifestcache.Rewrite) manifestMatch {
+	rec, ok := r.Manifests[k]
+	if !ok {
+		return otherManifest
+	}
+	cur, listed := l.objects[k]
+	recSize, recSized := r.ManifestSizes[k]
+	return matchManifest(l.etag(k), cur.Size, listed, rec, recSize, recSized)
+}
+
+// headRecorded reads, with a HEAD, the ETag of each final manifest listed
+// that the listing gave none for, of a version records list whose root holds
+// a compaction's backup (#2070), as syncParent.headManifests reads a
+// snapshot's: compactedRecorded and heldToRecord judge only those, against
+// the ETag recorded, which a HEAD gave where the listing gave none. It makes
+// no request on a store whose listings give ETags. A HEAD S3 denies, of a key
+// gone since the listing, or that gives no ETag either, leaves the key with
+// none, and says why (headless). Any other failure is returned.
+func (l *expiredListing) headRecorded(ctx context.Context, client objectHeader, bucket string,
+	records map[string]manifestcache.Rewrite) error {
+	for _, id := range slices.Sorted(maps.Keys(records)) {
+		if !l.compacted[id] {
+			continue
+		}
+		for _, k := range l.finals[id] {
+			if err := l.head(ctx, client, bucket, id, k); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// headStamped reads, with a HEAD, the ETag of the manifest of each version
+// of chain the listing gave none for, as headRecorded does (#2075): the one
+// at the key stamps records of it, or else its first final manifest, which
+// the entry's stamp is compared with (matchStamp), and a refresh records
+// (stamps). A stamp holds the ETag S3 reported at the manifest's write, or a
+// HEAD's at the refresh before, so the listing's "" was taken for another
+// object, and every expiry uploaded a full version; and a stamp a refresh
+// took from such a listing held "", which matched any manifest of its size
+// (#2073 review, I4). It makes no request on a store whose listings give
+// ETags.
+func (l *expiredListing) headStamped(ctx context.Context, client objectHeader, bucket string, chain []string,
+	stamps map[string]manifest.ObjectStamp) error {
+	for _, id := range chain {
+		k := stamps[id].Key
+		if _, listed := l.objects[k]; !listed || k == "" {
+			if len(l.finals[id]) == 0 {
+				continue
+			}
+			k = l.finals[id][0]
+		}
+		if err := l.head(ctx, client, bucket, id, k); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// head reads, with a HEAD, the ETag of k, a final manifest of version id
+// listed with none, into heads, or why it has none into headless (headETag,
+// #2070). A key listed with one, or read already, isn't read again. Any
+// other failure is returned.
+func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, id, k string) error {
+	if _, done := l.headless[k]; done || l.etag(k) != "" {
+		return nil
+	}
+	etag, why, err := headETag(ctx, client, bucket, k, id)
+	switch {
+	case err != nil:
+		return err
+	case etag != "":
+		if l.heads == nil {
+			l.heads = make(map[string]string)
+		}
+		l.heads[k] = etag
+	default:
+		if l.headless == nil {
+			l.headless = make(map[string]string)
+		}
+		l.headless[k] = why
+	}
+	return nil
 }
 
 // rewrittenByCompaction reports whether version id's manifest was rewritten
@@ -2937,6 +3219,10 @@ func (l *expiredListing) compactedRecorded(id string, r manifestcache.Rewrite) b
 // the compacted one gone, and uploads a full version. That fails closed.
 // Judging the manifest a read finds first, not the key stamped, is a reader
 // change left to a follow-up.
+//
+// #2075: the object is another when it is told from the one stamped
+// (matchStamp): one that can't be, as one listed with no ETag of the size
+// stamped, isn't taken for a compaction.
 func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]manifest.ObjectStamp) bool {
 	st, ok := stamps[id]
 	if !ok {
@@ -2944,62 +3230,113 @@ func (l *expiredListing) rewrittenByCompaction(id string, stamps map[string]mani
 	}
 	cur, listed := l.objects[st.Key]
 	bak, backed := l.objects[st.Key+preCompactBackupSuffix]
-	return listed && backed && !cur.SameObject(st) && bak.Size == st.Size && cur.Size != bak.Size
+	return listed && backed && l.matchStamp(st) == otherManifest && bak.Size == st.Size && cur.Size != bak.Size
 }
 
-// heldToRecord reports whether each final manifest listed of version id is
-// the one r, the record of the version, lists, by ETag, and one is listed
-// (#2054 review): a version r marks compacted (Rewrite.Compacted) still has
-// the manifest a cycle recorded as its compaction.
-func (l *expiredListing) heldToRecord(id string, r manifestcache.Rewrite) bool {
+// matchStamp compares the manifest listed at the key of st, a stamp the
+// entry records, with st (matchManifest, #2075): by the ETag the listing
+// gave, or a HEAD after it (etag), and by size. One not listed is another.
+// A "" ETag is no ETag: a stamp a refresh took from a listing that gave
+// none held "", and ObjectStamp.SameObject matched it with any manifest of
+// its size listed with "".
+func (l *expiredListing) matchStamp(st manifest.ObjectStamp) manifestMatch {
+	cur, listed := l.objects[st.Key]
+	if !listed {
+		return otherManifest
+	}
+	return matchManifest(l.etag(st.Key), cur.Size, true, st.ETag, st.Size, true)
+}
+
+// stamp returns k, a final manifest listed, as a stamp records it: with the
+// ETag the listing gave, or a HEAD after it (etag, #2075).
+func (l *expiredListing) stamp(k string) manifest.ObjectStamp {
+	st := l.objects[k]
+	st.ETag = l.etag(k)
+	return st
+}
+
+// heldToRecord compares each final manifest listed of version id with the
+// one r, the record of the version, lists (#2054 review): sameManifest when
+// each is the one recorded, by ETag, and one is listed, so a version r marks
+// compacted (Rewrite.Compacted) still has the manifest a cycle recorded as
+// its compaction. #2070: by the listing's ETag, or a HEAD's (match), and
+// otherManifest when one is another, or none is listed. Otherwise one can't
+// be told from the one recorded, as a store's listing that gives no ETags
+// lists it, where a HEAD gives none either, and it is untoldManifest.
+func (l *expiredListing) heldToRecord(id string, r manifestcache.Rewrite) manifestMatch {
+	if len(l.finals[id]) == 0 {
+		return otherManifest
+	}
+	held := sameManifest
 	for _, k := range l.finals[id] {
-		rec, ok := r.Manifests[k]
-		if !ok || strings.Trim(l.objects[k].ETag, `"`) != strings.Trim(rec, `"`) {
-			return false
+		switch l.match(k, r) {
+		case otherManifest:
+			return otherManifest
+		case untoldManifest:
+			held = untoldManifest
 		}
 	}
-	return len(l.finals[id]) > 0
+	return held
+}
+
+// untoldKey returns the first final manifest listed of version id that
+// can't be told from the one r, the record of the version, lists
+// (heldToRecord), and why (untoldWhy, #2070); "" when there is none.
+func (l *expiredListing) untoldKey(id string, r manifestcache.Rewrite) (key, why string) {
+	for _, k := range l.finals[id] {
+		if l.match(k, r) == untoldManifest {
+			return k, untoldWhy(l.headless[k], r.Manifests[k])
+		}
+	}
+	return "", ""
 }
 
 // unrecorded returns, sorted, the versions of chain, but those in rewrote,
 // whose manifest is listed but isn't the object stamps records of it,
 // replaced, and those it records none of, unstamped (#1830). A version with
-// no manifest listed is goneManifests'.
+// no manifest listed is goneManifests'. #2075: and those whose manifest
+// can't be told from the one stamped (matchStamp), untold.
 func (l *expiredListing) unrecorded(chain []string, stamps map[string]manifest.ObjectStamp,
-	rewrote map[string]bool) (replaced, unstamped []string) {
+	rewrote map[string]bool) (replaced, unstamped, untold []string) {
 	for _, id := range chain {
 		if rewrote[id] || !l.manifests[id] {
 			continue
 		}
 		st, ok := stamps[id]
-		switch cur, listed := l.objects[st.Key]; {
-		case !ok:
+		if !ok {
 			unstamped = append(unstamped, id)
-		case !listed || !cur.SameObject(st):
+			continue
+		}
+		switch l.matchStamp(st) {
+		case otherManifest:
 			replaced = append(replaced, id)
+		case untoldManifest:
+			untold = append(untold, id)
 		}
 	}
 	sort.Strings(replaced)
 	sort.Strings(unstamped)
-	return replaced, unstamped
+	sort.Strings(untold)
+	return replaced, unstamped, untold
 }
 
 // stamps returns the manifest object of each version of chain as listed, for
 // a refresh to record (#1830): the one at the key recorded, which a version
 // judged against the record matches, or else its first final manifest
 // listed, as of a version the walk read, or a compaction or a balance
-// rewrote.
+// rewrote. #2075: with the ETag a HEAD gave where the listing gave none
+// (stamp), so the next expiry has one to compare a HEAD with.
 func (l *expiredListing) stamps(chain []string, recorded map[string]manifest.ObjectStamp) map[string]manifest.ObjectStamp {
 	out := make(map[string]manifest.ObjectStamp, len(chain))
 	for _, id := range chain {
 		if st, ok := recorded[id]; ok {
-			if cur, listed := l.objects[st.Key]; listed {
-				out[id] = cur
+			if _, listed := l.objects[st.Key]; listed {
+				out[id] = l.stamp(st.Key)
 				continue
 			}
 		}
 		if keys := l.finals[id]; len(keys) > 0 {
-			out[id] = l.objects[keys[0]]
+			out[id] = l.stamp(keys[0])
 		}
 	}
 	return out
@@ -3056,6 +3393,11 @@ func rewrittenOrLost(ctx context.Context, p syncRunParams, entry *manifest.Manif
 		case !errors.As(v.checkData(entry), &dl):
 			// stored since the listing
 		case v.balanced(entry, dl.lost, v.unnamedData(entry), ownChunks(v, entry, recorded)):
+			// #2070: a record of it holds the ETag a HEAD gives of a
+			// manifest the listing gave none for (recordFirstSight).
+			if err := v.headManifests(ctx); err != nil {
+				return nil, nil, nil, err
+			}
 			found = append(found, v)
 		default:
 			lost = append(lost, byUpload[id]...)
@@ -3174,6 +3516,12 @@ func (c expiredCheck) why(p syncRunParams) (why, next string) {
 			"entry names leaves that too, and this writer can't tell its chunk-rebalance-* chunks from those of a "+
 			"balance stopped before its manifest write, so after such a balance the full version is a cost, not a "+
 			"loss", uploadList(c.replaced), hasHave(len(c.replaced))))
+	}
+	if len(c.untold) > 0 {
+		lost = append(lost, fmt.Sprintf("the store's listing gives no ETag of the manifest of %s, which a restore of "+
+			"it reads, and a HEAD of it gave none, or this writer's record of it holds none, and its size doesn't "+
+			"tell it from the one this writer recorded, so a manifest written over that one, or a copy of another "+
+			"version's, of its size wouldn't show (%s)", uploadList(c.untold), etaglessAdvice))
 	}
 	if len(c.unstamped) > 0 {
 		lost = append(lost, fmt.Sprintf("the entry records no size and ETag of the manifest of %s, which a "+
@@ -3477,7 +3825,8 @@ type previousManifestResolution struct {
 	expiredStamps map[string]manifest.ObjectStamp
 	// recorded is what the entry of a manifest read from the cache, or of
 	// expired, records besides it: its S3 time and the versions it judged
-	// emptied by a balance are checkCachedParent's (#1861).
+	// emptied by a balance are checkCachedParent's (#1861). Of expired
+	// refreshed, its chain and stamps are those the refresh records (#2074).
 	recorded manifestcache.Recorded
 	// refreshed is set when expired was listed as stored and is the manifest
 	// diffed against (#1757).

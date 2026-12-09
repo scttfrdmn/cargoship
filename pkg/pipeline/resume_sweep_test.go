@@ -18,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -27,7 +28,10 @@ import (
 
 // fakeSweep is the S3 the sweep sees (sweepAPI): one page of objects and one
 // of multipart uploads, each upload's parts, and the deletes and aborts asked
-// for, which it records.
+// for, which it records. A DeleteObjects lists each key it deleted unless the
+// request is quiet, as S3 does; with empty, it answers with nothing and
+// deletes nothing (#2015's shape). A HEAD finds a key of objects it didn't
+// delete stored, and any other key not found.
 type fakeSweep struct {
 	objects    []types.Object
 	listErr    error
@@ -38,9 +42,20 @@ type fakeSweep struct {
 	deleteErr  error
 	refuse     map[string]string // key → the code DeleteObjects lists it under Errors with
 	abortErr   map[string]error  // by upload ID
+	empty      bool
 
 	deleted, aborted []string
 	calls            []string // each call's name, in order
+}
+
+func (f *fakeSweep) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	f.calls = append(f.calls, "HeadObject")
+	k := aws.ToString(in.Key)
+	stored := slices.ContainsFunc(f.objects, func(o types.Object) bool { return aws.ToString(o.Key) == k })
+	if !stored || slices.Contains(f.deleted, k) {
+		return nil, &smithy.GenericAPIError{Code: "NotFound", Message: "Not Found"}
+	}
+	return &s3.HeadObjectOutput{}, nil
 }
 
 func (f *fakeSweep) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
@@ -76,6 +91,9 @@ func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, 
 		return nil, f.deleteErr
 	}
 	out := &s3.DeleteObjectsOutput{}
+	if f.empty {
+		return out, nil
+	}
 	for _, o := range in.Delete.Objects {
 		k := aws.ToString(o.Key)
 		if code, ok := f.refuse[k]; ok {
@@ -83,6 +101,9 @@ func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, 
 			continue
 		}
 		f.deleted = append(f.deleted, k)
+		if !aws.ToBool(in.Delete.Quiet) {
+			out.Deleted = append(out.Deleted, types.DeletedObject{Key: o.Key})
+		}
 	}
 	return out, nil
 }
@@ -177,8 +198,8 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 		p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
 		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
 		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-1/chunk-998.tar.zst, which a stopped "+
-			"run stored and no manifest names: AccessDenied: refused. It stays billed until you delete it; the budget "+
-			"counts it")
+			"run stored and no manifest names: AccessDenied: refused. It may still be stored and billed until you delete "+
+			"it; the budget counts it")
 		assert.NotContains(t, stderr, "chunk-999")
 		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10, ByClass: map[types.StorageClass]ClassTotal{
 			types.StorageClassStandard: {Objects: 1, Bytes: 10}}}, p.swept, "only what it deleted")

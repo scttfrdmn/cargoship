@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -745,6 +744,15 @@ func (s *sentBytesHasher) contentHash() string {
 // manifest.encrypted.json[.gz] made readers try to decrypt the user's file.
 // Uploads written before this keep their keys and still restore (readers use
 // the recorded S3Key).
+//
+// #2052: the prefix is joined as the upload's manifests and chunks join it
+// (manifest.UploadKey, objectKeyFor), not path.Join-ed. A prefix keeps an
+// interior "//", or a "." or ".." segment, as typed (s3://b/x//y gives x//y),
+// and path.Join collapsed it, so the files landed under x/y/uploads/<id>/,
+// apart from the manifest at x//y/uploads/<id>/: a resume's sweep, `budget
+// reconcile` and the transfer-mode listing never saw them. A file stored
+// before this keeps its key; the readers find it there (manifest
+// ResolveObjectKey), and a resume skips it (storedDirectFile).
 func (s *DirectUploaderStage) buildS3Key(filePath string) string {
 	relPath := filepath.Base(filePath)
 	if s.config.SourcePath != "" {
@@ -756,15 +764,10 @@ func (s *DirectUploaderStage) buildS3Key(filePath string) string {
 	// S3 keys are always slash-separated, regardless of host OS.
 	relPath = filepath.ToSlash(relPath)
 
-	segments := make([]string, 0, 5)
-	if s.config.Prefix != "" {
-		segments = append(segments, s.config.Prefix)
+	if s.config.UploadID == "" {
+		return objectKeyFor(manifest.NormalizePrefix(s.config.Prefix), relPath)
 	}
-	if s.config.UploadID != "" {
-		segments = append(segments, "uploads", s.config.UploadID, DirectFilesSegment)
-	}
-	segments = append(segments, relPath)
-	return path.Join(segments...)
+	return manifest.UploadKey(s.config.Prefix, s.config.UploadID, DirectFilesSegment+"/"+relPath)
 }
 
 // relEscapesRoot reports whether rel, a path filepath.Rel returned, leaves the

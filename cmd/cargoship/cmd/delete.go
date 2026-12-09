@@ -15,11 +15,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
-	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -283,12 +281,13 @@ Examples:
 			// #1637: an object at an earlier release's key is deleted only
 			// when it can't be another upload's.
 			priors := uploadPriorKeys(m, prefix)
+			ownObjects := uploadOwnObjectKeys(m, prefix) // #2088 review, R2
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
-			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
@@ -543,7 +542,7 @@ Examples:
 			}
 			// #1637: an object at an earlier release's key that another upload
 			// stored meanwhile is kept.
-			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
 			}
@@ -616,7 +615,7 @@ Examples:
 			// #2035 review round 3, Low 2: a refusal whose key XML misread
 			// is no key sent; once every key sent is deleted, it is no
 			// failure.
-			left := unconfirmedCount(first, confirmed, failed)
+			left := manifest.UnconfirmedCount(first, confirmed, failed)
 			if left == 0 {
 				mconfirmed, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, len(confirmed), progress)
 				confirmed = append(confirmed, mconfirmed...)
@@ -624,7 +623,7 @@ Examples:
 					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", len(confirmed), len(objectKeys), err)
 				}
 				failed = append(failed, mfailed...)
-				left = unconfirmedCount(objectKeys, confirmed, failed)
+				left = manifest.UnconfirmedCount(objectKeys, confirmed, failed)
 			}
 
 			duration := time.Since(startTime)
@@ -688,140 +687,24 @@ Examples:
 	return cmd
 }
 
-// deleteKeyBatches deletes keys with DeleteObjects, 1,000 per request, and
-// returns the keys it confirmed deleted, in order, and the per-key errors S3
-// reported. A request that fails outright stops it with err. progress, when
-// set, is called after each batch with offset plus the count deleted so far.
-//
-// #2015: each key's result is asked for, and a key counts as deleted only
-// when the answer lists it so. In Quiet mode the answer listed only the keys
-// S3 couldn't delete, so a key in neither list read as deleted: an endpoint
-// that answered 200 with nothing, and deleted nothing, had delete and prune
-// say every key was.
-//
-// #2035 review, M1: and the answer's keys aren't always the keys sent. XML
-// reads a raw CR as an LF, so a direct upload's "Icon\r" came back as
-// "Icon\n", and an answer with a character XML can't carry, such as U+0001,
-// can't be read at all; each such delete failed every run, of keys S3 had
-// deleted. So a key the answer lists neither as deleted nor as refused is
-// HEADed (keyGone), and one S3 no longer stores is deleted; a 2xx answer
-// that can't be read HEADs each key of its batch. A key still stored, or
-// whose HEAD fails, is a per-key error (errNotConfirmed), as a refused one
-// is. A key may then have two errors in failed (unconfirmedCount).
-//
-// #2035 review round 3: the keys confirmed are returned as each is, not
-// inferred from the count after: a refusal XML misread can name a key of
-// another batch, and that key read as refused, and another as confirmed.
+// deleteKeyBatches deletes keys with manifest.DeleteConfirmed, and returns
+// the keys it confirmed deleted, in order, and the per-key errors: those the
+// answers listed, and a manifest.NotConfirmed one for each key it couldn't
+// confirm. A request that fails outright stops it with err. progress, when
+// set, is called after each batch with offset plus the count confirmed so far.
 func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int,
 	progress func(int)) (confirmed []string, failed []types.Error, err error) {
-	const batchSize = 1000 // the DeleteObjects limit
-	for i := 0; i < len(keys); i += batchSize {
-		end := min(i+batchSize, len(keys))
-		objects := make([]types.ObjectIdentifier, 0, end-i)
-		for _, key := range keys[i:end] {
-			objects = append(objects, types.ObjectIdentifier{Key: aws.String(key)})
-		}
-		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(bucket),
-			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(false)}, // each key's result comes back
-		})
-		// The SDK gives a DeserializationError for an answer it can't read,
-		// of a 2xx status or an error one alike: one of a 500 cut short is
-		// one too. Only a 2xx one's keys are HEADed (#2035 review round 2,
-		// L1); an error answer, read or not, stops the batch, as a failed
-		// request does, so a throttled batch isn't HEADed key by key. A 2xx
-		// answer cut short inside its root element is a DeserializationError,
-		// so its keys are HEADed; one cut short before its root element is
-		// read is a failed request to the SDK (unexpected EOF), so it stops
-		// the batch (#2035 review round 3).
-		unread := ""
-		var undecoded *smithy.DeserializationError
-		switch {
-		case errors.As(err, &undecoded) && answered2xx(err):
-			unread = fmt.Sprintf("the answer to its DeleteObjects couldn't be read (%v)", undecoded.Err)
-			out = &s3.DeleteObjectsOutput{}
-		case err != nil:
-			return confirmed, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
-		}
-		gone := make(map[string]bool, len(out.Deleted))
-		for _, d := range out.Deleted {
-			gone[aws.ToString(d.Key)] = true
-		}
-		refused := make(map[string]types.Error, len(out.Errors))
-		for _, e := range out.Errors {
-			refused[aws.ToString(e.Key)] = e
-		}
-		for _, key := range keys[i:end] {
-			if e, ok := refused[key]; ok {
-				failed = append(failed, e)
-				delete(refused, key)
-				continue
-			}
-			if gone[key] {
-				confirmed = append(confirmed, key)
-				continue
-			}
-			why := unread
-			if why == "" {
-				why = "the answer to its DeleteObjects doesn't list it as deleted"
-			}
-			ok, err := keyGone(ctx, client, bucket, key)
-			switch {
-			case ok:
-				confirmed = append(confirmed, key)
-				continue
-			case err != nil:
-				why += fmt.Sprintf(", and a HEAD of it failed (%v), so its delete isn't confirmed", err)
-			default:
-				why += ", and it is still stored, so its delete isn't confirmed"
-			}
-			failed = append(failed, types.Error{Key: aws.String(key), Code: aws.String(errNotConfirmed), Message: aws.String(why)})
-		}
-		// An error whose key isn't one sent, as XML read it, is the error of
-		// a key the loop above HEADed: reported as it came, it is named too.
-		for _, e := range out.Errors {
-			if _, left := refused[aws.ToString(e.Key)]; left {
-				failed = append(failed, e)
-			}
-		}
-		if progress != nil {
-			progress(offset + len(confirmed))
-		}
+	var report func(int)
+	if progress != nil {
+		report = func(n int) { progress(offset + n) }
 	}
-	return confirmed, failed, nil
+	return manifest.DeleteConfirmed(ctx, client, bucket, keys, report)
 }
-
-// answered2xx reports whether err, a request's error, came with an answer of
-// a 2xx status.
-func answered2xx(err error) bool {
-	var re *awshttp.ResponseError
-	return errors.As(err, &re) && re.HTTPStatusCode() >= 200 && re.HTTPStatusCode() < 300
-}
-
-// keyGone reports, with a HEAD, whether S3 no longer stores key in bucket.
-func keyGone(ctx context.Context, client s3DeleteObjectsAPI, bucket, key string) (bool, error) {
-	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
-	switch {
-	case err == nil:
-		return false, nil
-	case manifest.IsNotFound(err):
-		return true, nil
-	}
-	return false, err
-}
-
-// errNotConfirmed is the code of a per-key error deleteKeyBatches reports for
-// a key the DeleteObjects answer lists neither as deleted nor as refused, and
-// that S3 still stores, or whose HEAD failed (#2015).
-const errNotConfirmed = "NotConfirmed"
 
 // s3DeleteObjectsAPI is the DeleteObjects call, and the HEAD by which
 // deleteKeyBatches checks a key its answer doesn't confirm; *s3.Client
 // satisfies it.
-type s3DeleteObjectsAPI interface {
-	DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
-	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
-}
+type s3DeleteObjectsAPI = manifest.DeleteAPI
 
 // uploadObjectKeys returns the S3 keys of the data objects an upload stored: the
 // chunk objects for a chunked upload, or one object per file for a DIRECT upload
@@ -892,6 +775,12 @@ func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
 
 // uploadPriorKeys maps the PriorObjectKey in each of m's uploadObjectKeyGroups
 // to the group's other keys, where the object is when it is not there (#1637).
+//
+// #2088 review, H1: and each key in the prefix as path.Join cleaned it, where
+// a direct upload before #2052 stored its files (ObjectKeys.InCleanedPrefix),
+// to the group's other keys, which a direct file has none of. Its root is in
+// another dataset's uploads/ tree, so its object, as one at a prior key, is
+// deleted only when no upload is stored in that root (deletablePriors).
 func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]string {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	priors := map[string][]string{}
@@ -899,8 +788,27 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 		if prior, ok := at.PriorObjectKey(g[0]); ok && slices.Contains(g, prior) {
 			priors[prior] = slices.DeleteFunc(slices.Clone(g), func(k string) bool { return k == prior })
 		}
+		if at.InCleanedPrefix(g[0]) {
+			priors[g[0]] = slices.Clone(g[1:])
+		}
 	}
 	return priors
+}
+
+// uploadOwnObjectKeys returns each key of m's uploadObjectKeyGroups in the
+// prefix as path.Join cleaned it that is shaped like an upload's own object, a
+// chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix, #2088 review
+// R2). deletablePriors keeps them, whatever their root holds: one may be the
+// object of an upload stored there that has no manifest yet (#1691).
+func uploadOwnObjectKeys(m *manifest.Manifest, readPrefix string) map[string]bool {
+	at := manifest.NewObjectKeys(m, readPrefix)
+	own := map[string]bool{}
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		if at.OwnObjectInCleanedPrefix(g[0]) {
+			own[g[0]] = true
+		}
+	}
+	return own
 }
 
 // deletablePriors splits keys into those delete or prune may remove and the
@@ -916,11 +824,20 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 //     objects at their keys, so the first check alone would let its re-run
 //     delete the copy's objects.
 //
+// A direct file's key in the prefix as path.Join cleaned it (#2088 review,
+// H1; uploadPriorKeys) has no other key, so the second check alone keeps it.
+// One of own, such a key shaped like an upload's chunk or manifest (#2088
+// review, R2; uploadOwnObjectKeys), is kept whatever its root holds.
+//
 // A root that can't be listed is an error: nothing is deleted.
 func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys []string, priors map[string][]string,
-	present existingSet) (deletable, kept []string, err error) {
+	own map[string]bool, present existingSet) (deletable, kept []string, err error) {
 	deletable = make([]string, 0, len(keys))
 	for _, k := range keys {
+		if own[k] {
+			kept = append(kept, k)
+			continue
+		}
 		others, ok := priors[k]
 		if !ok {
 			deletable = append(deletable, k)
@@ -943,13 +860,13 @@ func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys [
 	return deletable, kept, nil
 }
 
-// printKeptPriors says which objects at an earlier release's keys (#1637)
-// delete or prune keeps, because they may be another upload's.
+// printKeptPriors says which objects at an earlier release's keys (#1637,
+// #2088 review H1) delete or prune keeps, because they may be another upload's.
 func printKeptPriors(w io.Writer, kept []string) {
 	if len(kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read these objects at; "+
+	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
 		"not deleted, they may be another upload's (one stored at those keys, such as a copy at the bucket root)\n", len(kept))
 	for i, k := range kept {
 		if i == 10 {
@@ -1000,44 +917,6 @@ func (s existingSet) total(keys []string) int64 {
 	var n int64
 	for _, k := range keys {
 		n += s[k]
-	}
-	return n
-}
-
-// failedKeys returns the keys of the per-key errors S3 reported, each once.
-func failedKeys(failed []types.Error) []string {
-	keys := make([]string, 0, len(failed))
-	seen := make(map[string]bool, len(failed))
-	for _, e := range failed {
-		if k := aws.ToString(e.Key); !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
-
-// unconfirmedCount is how many of keys, the keys sent to deleteKeyBatches,
-// it didn't confirm deleted (confirmed) and failed holds an error of, each
-// counted once. failed may hold two errors of one key: a refusal whose key
-// XML misread, "Icon\n" for "Icon\r", is no key sent, and the key sent has
-// its own (#2035 review round 2, L2). That refusal may name a key sent in
-// another batch, a real "Icon\n", deleted, which is confirmed; and one whose
-// key sent is gone names no key left, so a delete with no key left isn't a
-// failure (round 3, Low 2).
-func unconfirmedCount(keys, confirmed []string, failed []types.Error) int {
-	left := make(map[string]bool, len(keys))
-	for _, k := range keys {
-		left[k] = true
-	}
-	for _, k := range confirmed {
-		delete(left, k)
-	}
-	n := 0
-	for _, k := range failedKeys(failed) {
-		if left[k] {
-			n++
-		}
 	}
 	return n
 }
@@ -1424,7 +1303,7 @@ func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket s
 	if err != nil {
 		return len(confirmed), confirmed, err
 	}
-	if n := unconfirmedCount(keys, confirmed, failed); n > 0 {
+	if n := manifest.UnconfirmedCount(keys, confirmed, failed); n > 0 {
 		errs := make([]string, 0, len(failed))
 		for _, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
