@@ -93,7 +93,8 @@ func (e *uploadEmulator) storedChunks(t *testing.T, prefix, id string) (objects,
 // measured. Its files compress, so that is far above what S3 lists, and
 // reconcile booked the difference deleted, with GLACIER_IR's early-deletion
 // charge for data nobody deleted. The entry is recorded raw instead, which
-// reconcile measures, booking nothing deleted.
+// reconcile measures. A raw entry's correction books deleted only the
+// objects the listing doesn't find (#2110), and here none is gone.
 func TestResume_AChunkOfUnprovenSizeIsRecordedRaw(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)

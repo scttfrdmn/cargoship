@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -732,6 +733,11 @@ func noteBudgetsFromMirror(w io.Writer, m *cost.Manager) {
 	}
 }
 
+// costManagerClock, when set, is the accrual clock of each cost manager the
+// commands load (cost.Manager.SetAccrualClock), in place of the wall clock.
+// A test pins it (#2122).
+var costManagerClock func() time.Time
+
 // loadCostManager loads the cost manager from the budget store the
 // budget-checked commands enforce from (see gateBudgetStore).
 func loadCostManager(ctx context.Context) (*cost.Manager, error) {
@@ -761,6 +767,9 @@ func loadCostManagerAt(ctx context.Context, store string) (*cost.Manager, error)
 	manager, err := cost.NewManagerWithStoreSpec(ctx, &cargoConfig.CostControl, awsCfg, nil, spec)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cost manager: %w", err)
+	}
+	if costManagerClock != nil {
+		manager.SetAccrualClock(costManagerClock)
 	}
 
 	return manager, nil

@@ -63,7 +63,8 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		// A lifetime window (#1475): its projection a moment from now is the
 		// gate's, within the small part a moment adds.
 		now := cost.Projection{Window: cost.Window{Type: cost.WindowLifetime}, At: time.Now()}
-		load := budgetLoad{sizeGB: gb}
+		// #1970: with the archive's allowance for the files left.
+		load := budgetLoad{sizeGB: gb, members: resumeGateMembers(t, state)}
 		standard := gatedCost(t, mgr, cargoconfig.StorageClassStandard, now, project, load)
 		worst := dearestGated(t, mgr, autoTierClasses(selector), now, project, load)
 		require.Less(t, standard, worst)

@@ -249,6 +249,12 @@ type SelectiveExtractor struct {
 	// wholeChunks once the call's groups are done.
 	sawWholeChunks func(*wholeChunks)
 
+	// atWrite, when set (by a test), stands in for aliasedAtWrite, the
+	// check of a name as its file is written and of a file already there
+	// (#2105), so a refusal can be pinned where no name opens another file.
+	// It returns an *aliasedWriteError, or nil.
+	atWrite func(root *os.Root, rel string) error
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -681,6 +687,8 @@ type atomicFile struct {
 	tmp  string      // temporary file, relative to root
 	mode os.FileMode // permission bits the file gets at commit (#974)
 	f    *os.File
+	// check is the extractor's atWrite, for a test; nil is aliasedAtWrite.
+	check func(root *os.Root, rel string) error
 }
 
 // defaultRestoreMode is the mode of a restored file when nothing records one and
@@ -787,8 +795,31 @@ func (a *atomicFile) finish() error {
 // publish does commit's second half: it renames the finished temporary file
 // over the destination. On failure the temporary file is removed. A name
 // that opens another file, as that file's 8.3 short name, is refused before
-// anything is written for it (aliasedTargets, #2071).
+// anything is written for it (aliasedTargets, #2071), and again here, for a
+// file another process made meanwhile (aliasedAtWrite, #2105 item 4).
 func (a *atomicFile) publish() error {
+	if err := a.tryPublish(); err != nil {
+		if isWriteRefusal(err) {
+			_ = a.root.Remove(a.tmp)
+		}
+		return err
+	}
+	return nil
+}
+
+// tryPublish is publish, but for a file the write-time check refuses
+// (refusalAt): that one is left finished, unpublished, for the caller to read
+// another file's bytes from and then abort (#2105 review, L1).
+func (a *atomicFile) tryPublish() error {
+	if err := a.refusalAt(a.rel); err != nil {
+		return err
+	}
+	return a.rename()
+}
+
+// rename renames the finished temporary file over the destination. On
+// failure the temporary file is removed.
+func (a *atomicFile) rename() error {
 	if err := a.root.Rename(a.tmp, a.rel); err != nil {
 		_ = a.root.Remove(a.tmp)
 		return fmt.Errorf("write %s: %w", a.rel, err)
@@ -796,16 +827,40 @@ func (a *atomicFile) publish() error {
 	return nil
 }
 
+// refusalAt is the write-time check of rel, inside a's root (aliasedAtWrite,
+// #2105 item 4, or a test's check): an *aliasedWriteError, or nil.
+func (a *atomicFile) refusalAt(rel string) error {
+	if a.check != nil {
+		return a.check(a.root, rel)
+	}
+	return aliasedAtWrite(a.root, rel)
+}
+
+// isWriteRefusal is whether err is the write-time check's refusal of one
+// file (aliasedWriteError), which fails that file alone.
+func isWriteRefusal(err error) bool {
+	var aliased *aliasedWriteError
+	return errors.As(err, &aliased)
+}
+
 // commitAs commits the file to rel, inside the same root, instead of the
 // destination it was created for, with mode's permission bits. Like
-// createAtomic it refuses a symlink at rel.
+// createAtomic it refuses a symlink at rel. A rel the write-time check
+// refuses (refusalAt) is refused before anything else, and a is left as it
+// was, to be committed as another name or aborted (#2105 review, L1).
 func (a *atomicFile) commitAs(rel string, mode os.FileMode) error {
 	if fi, err := a.root.Lstat(rel); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		a.abort()
 		return fmt.Errorf("refusing to restore %s: destination path is a symlink", rel)
 	}
+	if err := a.refusalAt(rel); err != nil {
+		return err
+	}
 	a.rel, a.mode = rel, mode&os.ModePerm
-	return a.commit()
+	if err := a.finish(); err != nil {
+		return err
+	}
+	return a.rename()
 }
 
 // abort discards the temporary file. The destination is never touched.
@@ -977,7 +1032,7 @@ func (se *SelectiveExtractor) aliasedThere(destDir string, entries []*FileEntry)
 		return nil
 	}
 	defer func() { _ = root.Close() }()
-	return se.aliasedTargets(root, destDir, entries, nil, assumedShortNames())
+	return se.aliasedTargets(root, destDir, entries, assumedShortNames())
 }
 
 // assumedShortNames is the pre-flight's answer to whether the destination's
@@ -1224,14 +1279,18 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 			}
 		}
 	}
+	// #2071 step 3: a name that opens what is already there, through its
+	// 8.3 alias, fails before anything is written for it. #2105 items 2 and
+	// 3: it is decided first, so the existing-file policy doesn't take the
+	// alias for a file of that name: --skip-existing kept it, and the
+	// default refused the restore, naming it.
+	aliased := se.aliasedTargets(root, destDir, active, shortNames)
 	// #915: decide about files already at the destination before writing any.
-	skip, err := se.checkExisting(root, destDir, active)
+	// It adds the aliases step 3 didn't ask (#2105 review, L2).
+	skip, aliased, err := se.checkExisting(root, destDir, active, aliased)
 	if err != nil {
 		return nil, err
 	}
-	// #2071 step 3: a name that opens what is already there, through its
-	// 8.3 alias, fails before anything is written for it.
-	aliased := se.aliasedTargets(root, destDir, active, skip, shortNames)
 
 	for i, target := range targets {
 		entry := entries[i]
@@ -1354,17 +1413,28 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 
 // checkExisting applies the existing-file policy (#915). It returns the indexes
 // of entries to skip, or, under ExistingRefuse, an error naming the files that
-// already exist.
-func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entries []*FileEntry) (map[int]bool, error) {
+// already exist. aliased are the entries #2071 step 3 refuses
+// (aliasedTargets): what their path opens is another file's, through its 8.3
+// short name, so no file of their name is there (#2105 items 2 and 3). It
+// returns them too, with the ones it refuses the same way.
+//
+// #2105 review, L2: step 3 asks only a volume the probe finds makes short
+// names, but one that stopped making them keeps those it made, and a name of
+// the 8.3 form can open one. So a path that opens something is asked, by the
+// write-time check (writeCheck), whether it opens it through an alias: then
+// it fails with that refusal, rather than being kept, or refused as a file of
+// its name.
+func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entries []*FileEntry,
+	aliased map[int]error) (map[int]bool, map[int]error, error) {
 	if se.existing == ExistingOverwrite {
-		return nil, nil
+		return nil, aliased, nil // each file is checked as it is written
 	}
 	skip := map[int]bool{}
 	var conflicts []string
 	n := 0
 	seen := map[string]bool{}
 	for i, e := range entries {
-		if e == nil {
+		if e == nil || aliased[i] != nil {
 			continue
 		}
 		out, err := se.restorePath(destDir, e.Path)
@@ -1376,6 +1446,13 @@ func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entri
 			continue
 		}
 		if _, err := root.Lstat(rel); err != nil {
+			continue
+		}
+		if err := se.writeCheck(root, rel); err != nil {
+			if aliased == nil {
+				aliased = map[int]error{}
+			}
+			aliased[i] = err
 			continue
 		}
 		if se.existing == ExistingSkip {
@@ -1392,10 +1469,19 @@ func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entri
 		}
 	}
 	if n > 0 {
-		return nil, fmt.Errorf("%w: %d file(s) already exist at the destination and would be replaced "+
+		return nil, nil, fmt.Errorf("%w: %d file(s) already exist at the destination and would be replaced "+
 			"(%s); re-run with --overwrite to replace them or --skip-existing to keep them", ErrExistingFiles, n, strings.Join(conflicts, ", "))
 	}
-	return skip, nil
+	return skip, aliased, nil
+}
+
+// writeCheck is the write-time check of rel, inside root (aliasedAtWrite,
+// #2105 item 4), or a test's atWrite.
+func (se *SelectiveExtractor) writeCheck(root *os.Root, rel string) error {
+	if se.atWrite != nil {
+		return se.atWrite(root, rel)
+	}
+	return aliasedAtWrite(root, rel)
 }
 
 // ErrExistingFiles is returned (wrapped) when a restore is refused because
@@ -1510,16 +1596,17 @@ func shortNamesProbe(root *os.Root, destDir string) func() bool {
 // (shortAliasPairs), covers an alias one of its own files gets. Only a
 // restore on Windows, to a volume that makes short names (shortNames), asks,
 // and only of an entry with a name of that form (#2093 review, L2). Each
-// directory it looks in is read once. skip are the entries the restore
-// leaves alone (checkExisting).
-func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entries []*FileEntry, skip map[int]bool,
+// directory it looks in is read once. It runs before the existing-file
+// policy (checkExisting), which leaves the entries it refuses to it (#2105
+// items 2 and 3).
+func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entries []*FileEntry,
 	shortNames func() bool) map[int]error {
 	if shortNames == nil {
 		return nil
 	}
 	rels := map[int]string{}
 	for i, e := range entries {
-		if e == nil || skip[i] {
+		if e == nil {
 			continue
 		}
 		out, err := se.restorePath(destDir, e.Path)
@@ -1803,16 +1890,37 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 	var restored int
 	var written int64
 	if grp.direct {
-		// One S3 object == one file; write the raw bytes.
-		restored, written, err = se.writeDirectFiles(r, grp.files, root, destDir)
+		// One S3 object == one file; write the raw bytes. #2105 review, L1:
+		// a file refused as it is written fails alone, as in a chunk.
+		var refused []error
+		restored, written, err = se.writeDirectFiles(r, grp.files, root, destDir, &refused)
+		if len(refused) > 0 {
+			err = &writeRefusals{refused: refused, rest: err}
+		}
 	} else {
 		restored, written, err = se.extractFromChunk(r, grp.s3Key, grp.files, root, destDir)
 	}
 	atomic.AddInt64(&stats.Restored, int64(restored))
 	atomic.AddInt64(&stats.Bytes, written)
 	if err != nil {
-		se.noteFailure(stats, int64(len(grp.files))-int64(restored), err)
+		se.noteGroupFailure(stats, int64(len(grp.files))-int64(restored), err)
 	}
+}
+
+// noteGroupFailure counts n files of a group, those it didn't restore, as
+// failed with err. The files it refused one by one as they were written
+// (writeRefusals, #2105 item 4) are counted one by one, each with its own
+// reason, and the rest with what failed them.
+func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error) {
+	var refusals *writeRefusals
+	if !errors.As(err, &refusals) {
+		se.noteFailure(stats, n, err)
+		return
+	}
+	for _, r := range refusals.refused {
+		se.noteFailure(stats, 1, r)
+	}
+	se.noteFailure(stats, n-int64(len(refusals.refused)), refusals.rest)
 }
 
 // maxBufferedObject is the largest object restore reads into memory, and so
@@ -2200,10 +2308,22 @@ func ambiguousTarget(target string, es []*FileEntry) error {
 // way, and is checked before that file is committed; any further entry for the
 // same object is copied from the committed file. Nothing holds the object in
 // memory.
-func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
+//
+// #2105 review, L1: a file the write-time check refuses (aliasedWriteError)
+// fails alone, added to refused, and the others are written. The first
+// file's bytes, refused so, stay in its temporary file, which the others are
+// copied from, until the call ends.
+func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, root *os.Root, destDir string,
+	refused *[]error) (int, int64, error) {
 	var restored int
 	var totalBytes int64
-	var firstRel string // the committed copy later entries are written from
+	var firstRel string  // a verified copy later entries are written from
+	var kept *atomicFile // the first file, refused as it was written, when firstRel is its temporary file
+	defer func() {
+		if kept != nil {
+			kept.abort()
+		}
+	}()
 	for _, entry := range files {
 		// #282: preserve directory structure under destDir, escape-safe. #341:
 		// resolve through the root so a symlinked parent or leaf inside destDir
@@ -2220,9 +2340,16 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 			}
 			src = srcFile
 		}
-		n, err := se.writeDirectObject(src, entry, root, rel)
+		n, f, err := se.writeDirectObject(src, entry, root, rel, firstRel == "")
 		if srcFile != nil {
 			_ = srcFile.Close()
+		}
+		if isWriteRefusal(err) {
+			*refused = append(*refused, err)
+			if f != nil {
+				kept, firstRel = f, f.tmp
+			}
+			continue
 		}
 		if err != nil {
 			return restored, totalBytes, err
@@ -2238,27 +2365,31 @@ func (se *SelectiveExtractor) writeDirectFiles(r io.Reader, files []*FileEntry, 
 }
 
 // writeDirectObject streams a direct object from r to rel, committing it only
-// if it passes verification.
-func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, root *os.Root, rel string) (int64, error) {
+// if it passes verification. With keep, a file the write-time check refuses
+// is returned with the refusal, finished, for the caller to read and abort
+// (tryPublish).
+func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, root *os.Root, rel string,
+	keep bool) (int64, *atomicFile, error) {
 	// #1241: the recorded mode, under the tar-header rules (no setuid, setgid
 	// or sticky); none on an older upload.
 	mode, recorded := entry.RecordedMode()
 	a, err := createAtomic(root, rel, restoreMode(root, rel, int64(mode), recorded))
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
+	a.check = se.atWrite
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(a, h), r)
 	if err != nil {
 		a.abort()
-		return 0, fmt.Errorf("read %s: %w", entry.Path, err)
+		return 0, nil, fmt.Errorf("read %s: %w", entry.Path, err)
 	}
 	// #270: never write corrupt bytes. If the downloaded object doesn't match
 	// the recorded checksum, discard it and let the caller count it as failed
 	// rather than restoring a bad file.
 	if se.digestMismatch(entry, h.Sum(nil)) {
 		a.abort()
-		return 0, fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
+		return 0, nil, fmt.Errorf("checksum mismatch for %s: stored object does not match manifest", entry.Path)
 	}
 	// #905: a direct object is the file's raw bytes, so its length must match
 	// the recorded size. Without this, a file with no recorded checksum and an
@@ -2266,12 +2397,21 @@ func (se *SelectiveExtractor) writeDirectObject(r io.Reader, entry *FileEntry, r
 	// verification: --no-verify restores the stored bytes as they are.
 	if se.verify && n != entry.Size {
 		a.abort()
-		return 0, fmt.Errorf("%s: stored object is %d bytes but the manifest records %d", entry.Path, n, entry.Size)
+		return 0, nil, fmt.Errorf("%s: stored object is %d bytes but the manifest records %d", entry.Path, n, entry.Size)
 	}
-	if err := a.commit(); err != nil {
-		return 0, err
+	if err := a.finish(); err != nil {
+		return 0, nil, err
 	}
-	return n, nil
+	if err := a.tryPublish(); err != nil {
+		if isWriteRefusal(err) {
+			if keep {
+				return 0, a, err
+			}
+			a.abort()
+		}
+		return 0, nil, err
+	}
+	return n, nil, nil
 }
 
 // BatchRestoreByDVCStage restores all files tagged with the given DVC pipeline
@@ -3111,7 +3251,23 @@ func duplicateHash(f *FileEntry) string {
 // duplicate is matched by content: every member of the duplicate's size is
 // hashed, and one whose SHA-256 equals the duplicate's hash is written to the
 // duplicate's path. Matching on the duplicate's own path never found it (#970).
+//
+// #2105 item 4: a file refused as it is published (aliasedWriteError) fails
+// alone, and the chunk's other files are written; the error is then
+// writeRefusals, which noteGroupFailure counts file by file.
 func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
+	var refused []error
+	restored, written, err := se.extractChunk(r, s3Key, files, root, destDir, &refused)
+	if len(refused) > 0 {
+		err = &writeRefusals{refused: refused, rest: err}
+	}
+	return restored, written, err
+}
+
+// extractChunk is extractFromChunk, adding to refused each file refused as
+// it is published.
+func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string,
+	refused *[]error) (int, int64, error) {
 	want := make(map[string]*FileEntry, len(files))
 	dups := make(map[string][]*FileEntry) // content hash -> duplicates to write from it
 	dupSizes := make(map[int64]bool)
@@ -3184,7 +3340,7 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		}
 		if dupCandidate {
 			hold := proof != nil && entry != nil && entry.Checksum == ""
-			n, w, h, err := se.writeMemberAndDuplicates(tarReader, hdr, entry, dups, root, destDir, hold)
+			n, w, h, err := se.writeMemberAndDuplicates(tarReader, hdr, entry, dups, root, destDir, hold, refused)
 			restored += n
 			totalBytes += w
 			if h != nil {
@@ -3206,6 +3362,12 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		}
 		hold := proof != nil && entry.Checksum == ""
 		written, _, f, err := se.streamMember(tarReader, hdr, entry, root, rel, hold)
+		if isWriteRefusal(err) {
+			// #2105 item 4: the member is read in full, so the stream goes on.
+			*refused = append(*refused, err)
+			delete(want, hdr.Name)
+			continue
+		}
 		if err != nil {
 			return restored, totalBytes, err
 		}
@@ -3234,6 +3396,10 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 			h := held[0]
 			held = held[1:]
 			if err := h.f.publish(); err != nil {
+				if isWriteRefusal(err) {
+					*refused = append(*refused, err) // #2105 item 4
+					continue
+				}
 				return restored, totalBytes, err
 			}
 			restoreModTime(root, h.f.rel, h.entry.ModTime)
@@ -3341,6 +3507,7 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry 
 	if err != nil {
 		return 0, nil, nil, err
 	}
+	f.check = se.atWrite
 	h := sha256.New()
 	// #337: CopyN, not Copy. A tar entry cut short mid-stream is
 	// indistinguishable from EOF to io.Copy, which returns nil having written a
@@ -3395,7 +3562,14 @@ func (se *SelectiveExtractor) streamMember(tr io.Reader, hdr *tar.Header, entry 
 // With hold, entry's own file is finished but not published, and returned for
 // the caller to publish or abort (#978); duplicates are checked by their
 // content hash, so their copies are published at once.
-func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.Header, entry *FileEntry, dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool) (int, int64, *heldFile, error) {
+//
+// #2105 review, L1: a file the write-time check refuses (aliasedWriteError),
+// entry's own or a duplicate's, fails alone, added to refused, and the
+// others are written. Its bytes stay where the others are copied from: a
+// refused entry's temporary file until the call ends, or the scratch file,
+// which becomes the next duplicate instead.
+func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.Header, entry *FileEntry,
+	dups map[string][]*FileEntry, root *os.Root, destDir string, hold bool, refused *[]error) (int, int64, *heldFile, error) {
 	var restored int
 	var written int64
 	var src string // a written copy of the member, once one exists
@@ -3407,15 +3581,21 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		if err != nil {
 			return 0, 0, nil, err
 		}
-		n, s, f, err := se.streamMember(tr, hdr, entry, root, rel, hold)
+		// Finished, not yet published, so that its bytes outlast a refusal.
+		n, s, f, err := se.streamMember(tr, hdr, entry, root, rel, true)
 		if err != nil {
 			return 0, 0, nil, err
 		}
-		src, sum = rel, s
-		if f != nil {
+		src, sum = f.tmp, s
+		if hold {
 			kept = &heldFile{f: f, entry: entry, n: n}
-			src = f.tmp
+		} else if err := f.tryPublish(); isWriteRefusal(err) {
+			*refused = append(*refused, err)
+			defer f.abort() // once the duplicates are copied from it
+		} else if err != nil {
+			return 0, 0, nil, err
 		} else {
+			src = rel
 			restoreModTime(root, rel, entry.ModTime)
 			restored++
 			written += n
@@ -3425,6 +3605,7 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		if scratch, sum, err = spoolMember(tr, hdr, root); err != nil {
 			return 0, 0, nil, err
 		}
+		scratch.check = se.atWrite
 		// Whatever happens below, the scratch file does not outlive this call.
 		defer func() {
 			if scratch != nil {
@@ -3453,10 +3634,15 @@ func (se *SelectiveExtractor) writeMemberAndDuplicates(tr io.Reader, hdr *tar.He
 		}
 		mode := restoreMode(root, rel, dupMode, true)
 		if scratch != nil {
-			err = scratch.commitAs(rel, mode)
-			scratch = nil
+			if err = scratch.commitAs(rel, mode); !isWriteRefusal(err) {
+				scratch = nil // committed, or removed
+			}
 		} else {
-			err = copyContained(root, src, rel, mode)
+			err = copyContained(root, src, rel, mode, se.atWrite)
+		}
+		if isWriteRefusal(err) {
+			*refused = append(*refused, err)
+			continue
 		}
 		if err != nil {
 			return restored, written, kept, err
@@ -3488,8 +3674,9 @@ func spoolMember(tr io.Reader, hdr *tar.Header, root *os.Root) (*atomicFile, []b
 }
 
 // copyContained writes a copy of the file at src to rel with mode's permission
-// bits, atomically, both inside root.
-func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
+// bits, atomically, both inside root. check is the write-time check
+// (atomicFile.check).
+func copyContained(root *os.Root, src, rel string, mode os.FileMode, check func(*os.Root, string) error) error {
 	in, err := openRestored(root, src)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", src, err)
@@ -3499,6 +3686,7 @@ func copyContained(root *os.Root, src, rel string, mode os.FileMode) error {
 	if err != nil {
 		return err
 	}
+	a.check = check
 	if _, err := io.Copy(a, in); err != nil {
 		a.abort()
 		return fmt.Errorf("write %s: %w", rel, err)

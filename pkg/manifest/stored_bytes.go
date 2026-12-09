@@ -7,7 +7,10 @@ package manifest
 // manifest edited to record a framed chunk at a byte priced it at one, on a
 // resume, which without --skip-existing doesn't look at the object. A forgery
 // consistent with its frames prices what it says; reconcile is the check for
-// that, as it measures what S3 lists (`budget reconcile --apply`).
+// that, as it measures what S3 lists (`budget reconcile --apply`). So is it
+// for a chunk with a checksum and no frame index, as one stored uncompressed
+// or with --frame-size 0 is: nothing in its entry checks its recorded size,
+// which is trusted as it is (#2094 review, a residual).
 func StoredChunkSize(c *ChunkEntry, manifestVersion string) int64 {
 	n := recordedChunkSize(c, manifestVersion)
 	if n == 0 || len(c.Frames) == 0 {

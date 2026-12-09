@@ -711,9 +711,10 @@ type Result struct {
 	Swept SweepTotal
 	// ReplacedDeleted is what a resume left out of its final manifest and
 	// deleted (#2049), by the class each object was in, counted as
-	// Undeleted counts what it couldn't. S3 bills an object deleted from a
-	// class with a minimum storage duration for the rest of it, so the
-	// budget books that early deletion, as it does the sweep's (ByClass).
+	// Undeleted counts what it couldn't, with what S3 stores of it (#2110
+	// item 3). S3 bills an object deleted from a class with a minimum
+	// storage duration for the rest of it, so the budget books that early
+	// deletion, as it does the sweep's (ByClass).
 	ReplacedDeleted map[types.StorageClass]ClassTotal
 }
 

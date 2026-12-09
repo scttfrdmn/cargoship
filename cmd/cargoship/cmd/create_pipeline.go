@@ -768,8 +768,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			}
 			dirConfig := *pipelineConfig
 			dirConfig.SourcePath = dir
-			loads = append(loads, budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
-				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)})
+			load := budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
+				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)}
+			load.members = gateMembers(load.objects, &dirConfig, dir, files) // #1970
+			loads = append(loads, load)
 		}
 		if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
 			return err

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +27,8 @@ import (
 
 // replacedStore is an S3 endpoint for deleteReplaced, holding held, each
 // object in its class. A HEAD of a key it holds answers its class, with no
-// header for STANDARD, as S3 does; of any other key, 404; and headStatus
+// header for STANDARD, as S3 does, and its size where sizes gives one; of any
+// other key, 404; and headStatus
 // instead when that is set. A listing lists what it holds under its Prefix.
 // A HEAD or a listing waits slow first, or until the request goes. A
 // DeleteObjects refuses the keys of refused and deletes the rest, and lists
@@ -35,6 +37,7 @@ import (
 // counts the HEADs, listings and DeleteObjects sent.
 type replacedStore struct {
 	held       map[string]types.ObjectStorageClass
+	sizes      map[string]int64 // the Content-Length a HEAD of a key answers; none is sent for one not here
 	headStatus int
 	slow       time.Duration
 	refused    []string
@@ -120,6 +123,9 @@ func (s *replacedStore) client(t *testing.T) *s3.Client {
 				if class != types.ObjectStorageClassStandard {
 					w.Header().Set("x-amz-storage-class", string(class))
 				}
+				if n, ok := s.sizes[strings.TrimPrefix(r.URL.Path, "/b/")]; ok {
+					w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
+				}
 				w.WriteHeader(http.StatusOK)
 			}
 			return
@@ -200,7 +206,7 @@ func TestDeleteReplaced_BooksTheClassS3Holds(t *testing.T) {
 				p.config.TierSelector = &StorageTierSelector{Enabled: true}
 			}
 			stderr := captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
-			assert.Equal(t, map[types.StorageClass]ClassTotal{tc.want: {Bytes: 4096, Objects: 1}}, p.replacedDeleted)
+			assert.Equal(t, map[types.StorageClass]ClassTotal{tc.want: {Bytes: 4096, Stored: 4096, Objects: 1, Estimated: true}}, p.replacedDeleted)
 			assert.Equal(t, []int{1, 0, 1}, []int{store.heads, store.lists, store.deletes},
 				"one HEAD per replaced key, no listing, and the delete")
 			assert.NotContains(t, stderr, "Could not")
@@ -231,7 +237,7 @@ func TestDeleteReplaced_WhatAHeadCantRead(t *testing.T) {
 		p := replacedPipeline(t, store, "p", "GLACIER_IR", chunks)
 		stderr := captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
 		t.Log(stderr)
-		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Objects: 2}},
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}},
 			p.replacedDeleted)
 		assert.Equal(t, 1, strings.Count(stderr, "Could not read the storage class"), "one warning")
 		assert.Contains(t, stderr, "⚠️  Could not read the storage class of 2 stored objects this resume deletes (")
@@ -260,7 +266,7 @@ func TestDeleteReplaced_ASlowClassReadStillDeletes(t *testing.T) {
 	assert.Equal(t, 1, store.deletes, "the delete is sent")
 	assert.NotContains(t, stderr, "Could not delete")
 	assert.Empty(t, p.undeleted)
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Objects: 2}},
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Stored: 4608, Objects: 2, Estimated: true}},
 		p.replacedDeleted)
 	assert.Contains(t, stderr, "⚠️  Could not read the storage class of 2 stored objects this resume deletes (")
 	assert.Contains(t, stderr, "context deadline exceeded")

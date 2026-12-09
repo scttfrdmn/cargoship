@@ -47,7 +47,8 @@ type SweepTotal struct {
 }
 
 // noteDeleted adds a data object of bytes in class, which the sweep deleted,
-// to ByClass.
+// to ByClass. bytes is the size S3 listed it at, which is what S3 stores of
+// it (ClassTotal.Stored, #2110 item 3).
 func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	if class == "" {
 		class = types.StorageClassStandard
@@ -57,6 +58,7 @@ func (s *SweepTotal) noteDeleted(class types.StorageClass, bytes int64) {
 	}
 	t := s.ByClass[class]
 	t.Bytes += bytes
+	t.Stored += bytes
 	t.Objects++
 	s.ByClass[class] = t
 }
@@ -383,8 +385,12 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket, failed, err)
 	}
 	// What this resume left out of its manifest, which keep holds, so left
-	// doesn't.
-	replaced := p.replacedObjects()
+	// doesn't. #2113: only the upload's own objects are named and counted;
+	// ownReplaced says each other one is kept, as it may be another upload's,
+	// which the line would have an operator delete.
+	all := p.replacedObjects()
+	replaced, unchecked := p.ownReplaced(ctx, client, all)
+	p.noteUnchecked(all, unchecked, nil, func(_ string, o replacedObject) { p.noteUndeleted(ctx, o) })
 	if len(left) == 0 && len(partials) == 0 && len(replaced) == 0 {
 		return
 	}

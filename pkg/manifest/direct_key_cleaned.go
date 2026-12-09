@@ -26,6 +26,16 @@ func cleanedPrefix(prefix string) string {
 	return ""
 }
 
+// CleanedPrefix returns prefix as path.Join cleaned it into a direct upload's
+// file keys before #2052, "x/y" for "x//y", when that is another prefix than
+// prefix as typed, and "" otherwise (cleanedPrefix). A manifest can record a
+// key ObjectKeys.InCleanedPrefix reports only under a prefix it returns one
+// for, so a reader that lists the prefix as typed can tell from it alone
+// whether such files may be outside that listing (#2095).
+func CleanedPrefix(prefix string) string {
+	return cleanedPrefix(prefix)
+}
+
 // CleanedFilesRoot returns the root a direct upload before #2052 stored the
 // files of upload uploadID in under prefix, as path.Join cleaned it
 // (cleanedPrefix): "<cleaned>/uploads/<id>/files/", x/y/uploads/<id>/files/
@@ -39,7 +49,7 @@ func cleanedPrefix(prefix string) string {
 // the uploads stored there, which no manifest under the prefix as typed owns.
 func CleanedFilesRoot(prefix, uploadID string) string {
 	c := cleanedPrefix(prefix)
-	if c == "" || !isUploadIDSegment(uploadID) {
+	if c == "" || !IsUploadIDSegment(uploadID) {
 		return ""
 	}
 	return c + "/" + uploadsDir + uploadID + "/" + directFilesDir
@@ -66,7 +76,7 @@ func CleanedFilesRoot(prefix, uploadID string) string {
 func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 	// Before v0.31.0 (format 2.1) the key was "<cleaned>/<path>" (fullKeys).
 	c := cleanedPrefix(m.Prefix)
-	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !isUploadIDSegment(m.UploadID) {
+	if c == "" || f.S3Key == "" || !m.IsDirectUpload() || fullKeys(m) || !IsUploadIDSegment(m.UploadID) {
 		return false
 	}
 	rel, ok := uploaderPath(m.SourcePath, f.Path)
@@ -100,9 +110,9 @@ func ownObjectShaped(c, key string) bool {
 	return strings.HasPrefix(rel, "shard-") || !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestNamePrefix)
 }
 
-// isUploadIDSegment reports whether id is one key segment path.Join keeps as
+// IsUploadIDSegment reports whether id is one key segment path.Join keeps as
 // it is.
-func isUploadIDSegment(id string) bool {
+func IsUploadIDSegment(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.Contains(id, "/")
 }
 

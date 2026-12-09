@@ -139,7 +139,7 @@ func TestManager_RecordDeletionRefuses(t *testing.T) {
 // `budget status` gives it (#1941 review, Q1). One booked nothing, or with no
 // cost limit, isn't judged.
 func TestManager_BudgetOverruns(t *testing.T) {
-	start := time.Now().UTC().AddDate(0, 0, -10).Truncate(time.Second)
+	start := overrunsAt.AddDate(0, 0, -10)
 	entry := func(id, project string) AccrualEntry {
 		e := locatedEntry(id, project, config.StorageClassGlacierIR, gib, gib, 1)
 		e.Start, e.AccrueFrom = start, start
@@ -153,12 +153,14 @@ func TestManager_BudgetOverruns(t *testing.T) {
 	}
 	require.NoError(t, m.SetProjectBudget("r", 0, 1, 0, 0)) // a volume quota, no cost limit
 	require.NoError(t, m.SetGlobalBudget(1000, 0, 0, 0))
+	tick := pinAccrualClock(t, m, overrunsAt)
 	was := windowAccrued(t, m, "p").NetCost
 	require.Positive(t, was, "ten days of GLACIER_IR")
 
 	var bookings []Booking
 	booked := map[string]pricelist.Amount{}
 	for _, up := range []string{"up-a", "up-c"} {
+		tick()
 		rep, err := m.RecordDeletion(context.Background(), wholeDeletion(up))
 		require.NoError(t, err)
 		require.Len(t, rep.Closed, 1)
@@ -167,6 +169,7 @@ func TestManager_BudgetOverruns(t *testing.T) {
 		bookings = append(bookings, Booking{Project: c.Project, At: rep.At, Amount: c.EarlyDeletion})
 		booked[c.Project] = c.EarlyDeletion
 	}
+	tick()
 	early := booked["p"]
 	assert.Empty(t, m.BudgetOverruns(bookings), "within every limit")
 
@@ -202,12 +205,40 @@ func windowAccrued(t *testing.T, m *Manager, project string) pricelist.Amount {
 	return *st.WindowAccrued
 }
 
+// overrunsAt is when the overrun tests pin the accrual clock (#2117): the
+// middle of a month, so a deletion and the read after it are in one monthly
+// window (a new budget's), and the entries' ten days are in it too. On the
+// wall clock a deletion just before a UTC month ends, read just after,
+// booked its early deletion in the window that ended, and the read's
+// window, the new month's, held none of it.
+var overrunsAt = time.Date(2027, 1, 20, 12, 0, 0, 0, time.UTC)
+
+// pinAccrualClock pins the clock of m's accrual book, and of its local
+// store, at at, and returns tick, which moves it on a second (#2117). The
+// book dates a deletion by it and totals a budget window to it, over [its
+// start, now): a window totalled at the instant of a deletion doesn't hold
+// the early deletion the deletion booked then. On the wall clock, which
+// .UTC() reads without its monotonic part, a read just after a deletion
+// can get the deletion's instant, as Windows' clock moves in steps, and the
+// read then missed the booking. A test ticks between a deletion and the
+// read after it, as time passes between them on a finer clock.
+func pinAccrualClock(t *testing.T, m *Manager, at time.Time) (tick func()) {
+	t.Helper()
+	var now atomic.Int64
+	now.Store(at.UnixNano())
+	require.IsType(t, &localAccrualStore{}, m.accrualBook().store, "a local accrual store")
+	// One clock for both, so no skew: the load as m was made measured the
+	// wall clock's, which would put every time off by it (SetAccrualClock).
+	m.SetAccrualClock(func() time.Time { return time.Unix(0, now.Load()).UTC() })
+	return func() { now.Add(int64(time.Second)) }
+}
+
 // TestManager_BudgetOverrunsInTheWindowOnly: an amount booked outside a
 // budget's window isn't in its window's total, so a fixed window that has
 // ended, or hasn't started, isn't judged by it (#1941 review r3, F2). The
 // window that ended had accrued over the limit, which the booking didn't do.
 func TestManager_BudgetOverrunsInTheWindowOnly(t *testing.T) {
-	now := time.Now().UTC()
+	now := overrunsAt
 	day := func(d int) time.Time { return utcDay(now).AddDate(0, 0, d) }
 	for _, tc := range []struct {
 		name string
@@ -227,17 +258,20 @@ func TestManager_BudgetOverrunsInTheWindowOnly(t *testing.T) {
 			require.NoError(t, err)
 			_, err = m.UpdateGlobalBudget(BudgetLimitsUpdate{MaxBudget: &big, Window: &tc.w})
 			require.NoError(t, err)
+			tick := pinAccrualClock(t, m, now)
 			limit := max(windowAccrued(t, m, "p").NetCost/2, 0.000001)
 			_, err = m.UpdateProjectBudget("p", BudgetLimitsUpdate{MaxBudget: &limit})
 			require.NoError(t, err)
 			_, err = m.UpdateGlobalBudget(BudgetLimitsUpdate{MaxBudget: &limit})
 			require.NoError(t, err)
 
+			tick()
 			rep, err := m.RecordDeletion(context.Background(), wholeDeletion("up-a"))
 			require.NoError(t, err)
 			require.Len(t, rep.Closed, 1)
 			b := []Booking{{Project: "p", At: rep.At, Amount: rep.Closed[0].EarlyDeletion}}
 			require.Positive(t, b[0].Amount.NetCost)
+			tick()
 			assert.Empty(t, m.BudgetOverruns(b), "booked at %s, outside the window", rep.At)
 
 			// The same booking in a window that holds it is judged.
@@ -327,19 +361,22 @@ func TestBudgetWindowStatus_Holds(t *testing.T) {
 // booking that takes the net total over a limit the list total was already
 // over has crossed it.
 func TestManager_BudgetOverrunsOnNet(t *testing.T) {
-	start := time.Now().UTC().AddDate(0, 0, -10).Truncate(time.Second)
+	start := overrunsAt.AddDate(0, 0, -10)
 	e := locatedEntry("a", "p", config.StorageClassGlacierIR, gib, gib, 1)
 	e.Start, e.AccrueFrom = start, start
 	require.Less(t, e.Rate.Net, e.Rate.List, "contract savings")
 	store, _ := localTestStore(t)
 	seedAccrual(t, store, e)
 	m := testManager(t, store, nil)
+	tick := pinAccrualClock(t, m, overrunsAt)
 	require.NoError(t, m.SetProjectBudget("p", 1000, 0, 0, 0))
 	before := windowAccrued(t, m, "p")
+	tick()
 	rep, err := m.RecordDeletion(context.Background(), wholeDeletion("up-a"))
 	require.NoError(t, err)
 	require.Len(t, rep.Closed, 1)
 	b := []Booking{{Project: "p", At: rep.At, Amount: rep.Closed[0].EarlyDeletion}}
+	tick()
 	after := windowAccrued(t, m, "p")
 	require.Less(t, after.NetCost, after.ListCost)
 

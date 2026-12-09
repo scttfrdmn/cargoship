@@ -59,7 +59,7 @@ func TestReplacedClasses_NoHeadOnceTheBoundRunsOut(t *testing.T) {
 	defer cancel()
 	var classes map[string]types.StorageClass
 	var gone map[string]bool
-	stderr := captureStderr(t, func() { classes, gone = p.replacedClasses(ctx, heads, keys) })
+	stderr := captureStderr(t, func() { classes, _, gone = p.replacedClasses(ctx, heads, keys) })
 	t.Log(stderr)
 	assert.Equal(t, int64(replacedHeads), heads.calls.Load(), "only the HEADs in flight when the bound ran out")
 	assert.Empty(t, gone)
