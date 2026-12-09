@@ -170,6 +170,19 @@ or macOS. Before, such a file failed partway, with an error that named a
 temporary file or said `path escapes from parent`. Any file stored after it in
 the same chunk failed too.
 
+A restore or `browse` from Glacier or Deep Archive checks these names before it
+requests a retrieval, which is billed. It requests no retrieval of a chunk
+that only such files need, so this restore is billed none for them
+([#2104](https://github.com/scttfrdmn/cargoship/issues/2104)). A chunk that
+another file of the restore needs is still retrieved. A job saved before
+v0.52.0 still holds such chunks, and `restore jobs check` requests one again
+when its restored copy has expired. A restore that exits without `--wait`
+before its retrievals finish lists each file that will fail and why. So does a
+restore that refuses more of them than the five reasons its error lists.
+`--dry-run` lists them as files that would fail, and its estimate leaves their
+chunks out. With `--json` it gives each one's `path` and `reason` under
+`would_fail`.
+
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
 chain whose root changed case

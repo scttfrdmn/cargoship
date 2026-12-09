@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"io"
 	"strings"
 	"testing"
 
@@ -67,10 +68,11 @@ func TestGlacierPreflight_IntelligentTieringArchiveIsNoFee(t *testing.T) {
 	keys := tieringObjects(objs, "aa/", 10, tieredObject{class: s3types.StorageClassIntelligentTiering,
 		archive: s3types.ArchiveStatusArchiveAccess, size: 1 << 30})
 	client := &tieringS3{objects: objs}
-	report, err := glacierPreflight(ctx, s3pkg.NewGlacierRestorer(client, 0), "b", keys, s3pkg.RestoreTierExpedited, 0.01)
+	plan, err := glacierPreflight(ctx, io.Discard, s3pkg.NewGlacierRestorer(client, 0), "b", keysRun(keys),
+		s3pkg.RestoreTierExpedited, 0.01)
 	require.NoError(t, err, "a free retrieval is under any cap")
-	assert.Len(t, report.Frozen, 10)
-	assert.Zero(t, report.EstimatedCostUSD)
+	assert.Len(t, plan.report.Frozen, 10)
+	assert.Zero(t, plan.report.EstimatedCostUSD)
 	assert.Contains(t, stderr.String(), noFeeNote)
 	assert.NotContains(t, stderr.String(), "INTELLIGENT_TIERING retrieval priced from CargoShip's built-in table")
 }
@@ -88,7 +90,8 @@ func TestGlacierPreflight_CapNamesTheFreeRetrieval(t *testing.T) {
 		tieringObjects(objs, "aa/", 10, tieredObject{class: s3types.StorageClassIntelligentTiering,
 			archive: s3types.ArchiveStatusArchiveAccess, size: 1 << 30})...)
 	client := &tieringS3{objects: objs}
-	_, err := glacierPreflight(ctx, s3pkg.NewGlacierRestorer(client, 0), "b", keys, s3pkg.RestoreTierExpedited, 1.0)
+	_, err := glacierPreflight(ctx, io.Discard, s3pkg.NewGlacierRestorer(client, 0), "b", keysRun(keys),
+		s3pkg.RestoreTierExpedited, 1.0)
 	require.ErrorContains(t, err, "exceeds --max-restore-cost")
 	assert.True(t, strings.Contains(err.Error(), "counted at $0: "+noFeeNote), err.Error())
 	assert.Zero(t, client.restores, "an aborted restore must not have requested a retrieval")
