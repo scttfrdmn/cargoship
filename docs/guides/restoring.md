@@ -170,6 +170,13 @@ or macOS. Before, such a file failed partway, with an error that named a
 temporary file or said `path escapes from parent`. Any file stored after it in
 the same chunk failed too.
 
+A restore or `browse` from Glacier or Deep Archive checks these names before it
+requests a retrieval, which is billed. It lists each file that will fail and
+why, and requests no retrieval for a chunk that only such files need
+([#2104](https://github.com/scttfrdmn/cargoship/issues/2104)). A chunk that
+another file of the restore needs is still retrieved. `--dry-run` lists them
+too, as files that would fail, and its estimate leaves their chunks out.
+
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
 chain whose root changed case

@@ -186,8 +186,11 @@ Examples:
 				return copies.refusal
 			}
 
-			// Glacier pre-flight check on the chunks needed for selected files.
-			chunkKeys := se.ChunkKeysForPaths(result.SelectedPaths)
+			// Glacier pre-flight check on the chunks needed for selected files,
+			// but for those only files the destination can't create need
+			// (#2104).
+			chunkKeys := keysPastUnwritable(os.Stdout, se, result.SelectedPaths,
+				se.UnwritableTargets(result.SelectedPaths, destDir), false)
 
 			// #973: the cost cap is applied before any retrieval is requested.
 			gr := chunkRestorer(s3Client, restoreDays, se)

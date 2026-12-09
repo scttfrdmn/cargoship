@@ -220,9 +220,8 @@ Examples:
 				SetNewestNameWins(existing.newestNameWins). // #1433
 				SetKeepCopies(existing.keepCopies)          // #1972
 
-			// Resolve target paths/keys.
+			// Resolve target paths; their chunk keys are resolved below.
 			var targetPaths []string
-			var chunkKeys []string
 
 			switch {
 			case all:
@@ -230,7 +229,6 @@ Examples:
 				if len(targetPaths) == 0 {
 					return fmt.Errorf("manifest records no files to restore")
 				}
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 				// Treat --all as "every recorded path" downstream (Glacier job-save
 				// and the actual BatchRestore both read filePaths).
 				filePaths = targetPaths
@@ -243,25 +241,21 @@ Examples:
 					return fmt.Errorf("no file with content hash %q in manifest", hash)
 				}
 				targetPaths = []string{entry.Path}
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
 			case dvcStage != "":
 				targetPaths = se.DVCStagePaths(dvcStage)
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
-				if len(chunkKeys) == 0 {
+				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
 				targetPaths = se.CommitPaths(gitCommit)
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
-				if len(chunkKeys) == 0 {
+				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
 
 			case len(filePaths) > 0:
 				targetPaths = filePaths
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
 			default: // oneRestoreMode refused this before any AWS call
 				return errNoRestoreMode
@@ -280,6 +274,10 @@ Examples:
 			if copies.refusal != nil && !dryRun {
 				return copies.refusal
 			}
+			// #2104: a file whose name the destination can't create fails
+			// before anything is fetched for it (#2072), so no retrieval is
+			// requested for a chunk only such files need.
+			chunkKeys := keysPastUnwritable(progress, se, targetPaths, se.UnwritableTargets(targetPaths, outputDir), dryRun)
 
 			// Glacier pre-flight check when a tier is requested or as a safety check.
 			// #973: check and cost-cap first, request retrieval only after the
@@ -1010,6 +1008,43 @@ func oneCallExtractor(m *manifest.Manifest, storage manifest.S3Downloader) *mani
 // script that passes it runs, with a warning on stderr.
 func deprecateCacheGB(cmd *cobra.Command) {
 	_ = cmd.Flags().MarkDeprecated("cache-gb", cacheGBDeprecated)
+}
+
+// keysPastUnwritable returns the chunk keys a restore of targets through se
+// needs, but for the chunks only refused targets need: those whose names the
+// destination can't create (SelectiveExtractor.UnwritableTargets), which the
+// restore fails before it fetches anything for them (#2072). A restore from
+// Glacier requested, and paid for, the retrieval of such a file's chunk, to
+// fail the file only once it was downloaded (#2104). It says on w which files
+// will fail, or with dryRun would, and why. They still fail, and count, when
+// the restore runs. Shared by restore and browse.
+func keysPastUnwritable(w io.Writer, se *manifest.SelectiveExtractor, targets []string, refused []manifest.RefusedTarget,
+	dryRun bool) []string {
+	if len(refused) == 0 {
+		return se.ChunkKeysForPaths(targets)
+	}
+	will := "will fail"
+	if dryRun {
+		will = "would fail"
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s: the destination can't create their names, so nothing is fetched for them, "+
+		"and no Glacier retrieval is requested for a chunk only they need:\n", len(refused), will)
+	gone := make(map[string]bool, len(refused))
+	for i, r := range refused {
+		gone[r.Target] = true
+		if i < maxListedCopies {
+			_, _ = fmt.Fprintf(w, "     %s\n", r.Err)
+		} else if i == maxListedCopies {
+			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
+		}
+	}
+	var rest []string
+	for _, t := range targets {
+		if !gone[t] {
+			rest = append(rest, t)
+		}
+	}
+	return se.ChunkKeysForPaths(rest)
 }
 
 // glacierPreflight checks the chunks a restore needs and applies the

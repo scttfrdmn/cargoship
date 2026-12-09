@@ -896,6 +896,35 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 	return keys
 }
 
+// RefusedTarget is a target of a restore that the restore fails before it
+// fetches anything for it, with the refusal it fails with.
+type RefusedTarget struct {
+	Target string // as the restore was given it
+	Err    error  // the refusal, which names the file and why
+}
+
+// UnwritableTargets returns each of targets, resolved as BatchRestore resolves
+// them, whose path under destDir the destination can't create, with the
+// refusal BatchRestore fails it with before it fetches anything for it
+// (#2072). Only Windows refuses such names. A restore asks it before it
+// requests a Glacier retrieval, which is paid, so that it requests none of a
+// chunk that only such files need (#2104). A target that names no file is
+// BatchRestore's to report.
+func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
+	var refused []RefusedTarget
+	for _, target := range targets {
+		e := se.resolveEntry(target)
+		if e == nil {
+			continue
+		}
+		var unwritable *unwritableError
+		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
+			refused = append(refused, RefusedTarget{Target: target, Err: err})
+		}
+	}
+	return refused
+}
+
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
 func (se *SelectiveExtractor) ChunkKeysForDVCStage(stage string) []string {
 	return se.ChunkKeysForPaths(se.DVCStagePaths(stage))
