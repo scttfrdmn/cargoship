@@ -58,9 +58,8 @@ func TestCrossVersionRootedUploadsAreRead(t *testing.T) {
 							}
 						}
 					}
-					if fm.Layout == "chunked" {
-						runCargoship(t, "verify", url, "--deep", "--region", "us-east-1")
-					}
+					// #2139 review L3: every layout, rooted-direct's files too.
+					runCargoship(t, "verify", url, "--deep", "--region", "us-east-1")
 
 					restoreDir := t.TempDir()
 					args := []string{"restore", url, restoreDir, "--region", "us-east-1"}
