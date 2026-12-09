@@ -49,6 +49,29 @@ func TestJobExisting(t *testing.T) {
 	})
 }
 
+// TestRestoreJobsDownload_BothPoliciesRecorded pins that the download of a
+// job whose file records both policies, with no flag of its own, is a usage
+// error before the job is touched: it stays ready, and nothing is read.
+func TestRestoreJobsDownload_BothPoliciesRecorded(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir()) // the job store, this test's alone
+	store, err := restore.NewDefaultStore()
+	require.NoError(t, err)
+	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusReady, S3URL: "s3://b/p/uploads/u1",
+		OutputDir: t.TempDir(), Overwrite: true, SkipExisting: true}
+	require.NoError(t, store.Save(job))
+
+	c := newRestoreJobsDownloadCmd()
+	c.SetArgs([]string{job.ID})
+	c.SilenceUsage, c.SilenceErrors = true, true
+	err = c.Execute()
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrUsage)
+	assert.Equal(t, ExitUsage, ExitCode(err))
+	got, err := store.Load(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, restore.JobStatusReady, got.Status, "the job isn't touched")
+}
+
 // TestJobTargets pins the files a job's download restores, which `restore
 // jobs check` asks about before it requests a retrieval again (#2128
 // review): those its restore selected, by hash, DVC stage, commit or path.

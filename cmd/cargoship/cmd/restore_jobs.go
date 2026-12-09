@@ -5,12 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/kms"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -158,31 +157,25 @@ or its download would be refused.`,
 				s3Client := newS3Client(cfg)
 				gr := s3pkg.NewGlacierRestorer(s3Client, j.RestoreDays)
 
-				// The job's retrieval was approved when it was saved, so a chunk
-				// found frozen again (its restored copy expired) is re-requested.
 				jobTier, tierErr := s3pkg.ParseRestoreTier(j.Tier) // #998: jobs saved before may hold "bulk"
 				if tierErr != nil {
 					jobTier = s3pkg.DefaultRestoreTier
 				}
-				report, err := gr.Check(context.Background(), j.Bucket, j.ChunkKeys, jobTier)
-				if err == nil && len(report.Frozen) > 0 {
-					// #2128 review: that is a retrieval paid for again, so a
-					// download that would be refused as a whole is refused
-					// first, as the restore that saved the job was. The job
-					// stays pending, for a check once the destination allows it.
-					refusal, cerr := jobRefusal(context.Background(), j, s3Client, newKMSClient(cfg, s3Client, j.Bucket))
-					if refusal != nil {
-						fmt.Printf("  [%s] ⚠️  %d chunk(s) archived again, not requested again: its download would be "+
-							"refused (no retrieval was requested): %v\n", j.ID, len(report.Frozen), refusal)
-						failed++
-						continue
-					}
-					if cerr != nil {
-						fmt.Printf("  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, cerr)
-					}
+				kmsClient := newKMSClient(cfg, s3Client, j.Bucket)
+				load := func(ctx context.Context, bucket, prefix, uploadID string, allowRelocated bool) (*manifest.Manifest, error) {
+					m, _, err := loadEffectiveManifestTo(ctx, io.Discard, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+					return m, err
 				}
-				if err == nil {
-					err = gr.RequestRestore(context.Background(), j.Bucket, report, jobTier)
+				report, err := requestAgain(context.Background(), os.Stdout, gr, j, jobTier, func() (error, error) {
+					return jobRefusal(context.Background(), j, load)
+				})
+				var refused *downloadRefusedError
+				if errors.As(err, &refused) {
+					// The job stays pending, for a check once the destination
+					// allows it.
+					fmt.Printf("  [%s] ⚠️  %v\n", j.ID, err)
+					failed++
+					continue
 				}
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
@@ -301,7 +294,9 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 // v0.43.0, whose download names it with --output). Then the retrieval is
 // requested again as before, and the download reads the manifest again, and
 // says why it can't, or makes the checks.
-func jobRefusal(ctx context.Context, job *restore.Job, s3Client *s3.Client, kmsClient *kms.Client) (refusal, unchecked error) {
+//
+// load reads the manifest, as the download reads it (loadEffectiveManifest).
+func jobRefusal(ctx context.Context, job *restore.Job, load manifestLoader) (refusal, unchecked error) {
 	dest, err := jobOutputDir(job, "")
 	if err != nil {
 		return nil, err
@@ -314,7 +309,7 @@ func jobRefusal(ctx context.Context, job *restore.Job, s3Client *s3.Client, kmsC
 	if err != nil {
 		return nil, err
 	}
-	m, _, err := loadEffectiveManifestTo(ctx, io.Discard, s3Client, kmsClient, bucket, prefix, uploadID, job.AllowRelocated)
+	m, err := load(ctx, bucket, prefix, uploadID, job.AllowRelocated)
 	if err != nil {
 		return nil, fmt.Errorf("load manifest: %w", err)
 	}
@@ -329,6 +324,54 @@ func jobRefusal(ctx context.Context, job *restore.Job, s3Client *s3.Client, kmsC
 		return nil, err
 	}
 	return se.RestoreRefusal(ctx, targets, dest), nil
+}
+
+// manifestLoader reads the effective manifest of upload uploadID under
+// bucket and prefix.
+type manifestLoader func(ctx context.Context, bucket, prefix, uploadID string, allowRelocated bool) (*manifest.Manifest, error)
+
+// downloadRefusedError is requestAgain's refusal (#2128 review): frozen
+// chunks of a job were archived again, and not requested again, since its
+// download would be refused with refusal.
+type downloadRefusedError struct {
+	frozen  int
+	refusal error
+}
+
+func (e *downloadRefusedError) Error() string {
+	return fmt.Sprintf("%d chunk(s) archived again, not requested again: its download would be refused "+
+		"(no retrieval was requested): %v", e.frozen, e.refusal)
+}
+
+func (e *downloadRefusedError) Unwrap() error { return e.refusal }
+
+// requestAgain is `restore jobs check`'s look at job j's chunks. The job's
+// retrieval was approved when it was saved, so the retrieval of a chunk
+// found archived again, its restored copy expired, is requested again,
+// which is billed again. #2128 review: it asks first whether the job's
+// download would be refused as a whole (ask, jobRefusal), as the restore
+// that saved the job was asked. When it would, nothing is requested, and
+// the error is a *downloadRefusedError. When ask couldn't tell, it says so
+// on w and requests again, as before.
+func requestAgain(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, j *restore.Job, tier s3pkg.RestoreTier,
+	ask func() (refusal, unchecked error)) (*s3pkg.AccessibilityReport, error) {
+	report, err := gr.Check(ctx, j.Bucket, j.ChunkKeys, tier)
+	if err != nil {
+		return nil, err
+	}
+	if len(report.Frozen) > 0 {
+		refusal, unchecked := ask()
+		if refusal != nil {
+			return nil, &downloadRefusedError{frozen: len(report.Frozen), refusal: refusal}
+		}
+		if unchecked != nil {
+			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, unchecked)
+		}
+	}
+	if err := gr.RequestRestore(ctx, j.Bucket, report, tier); err != nil {
+		return nil, err
+	}
+	return report, nil
 }
 
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
