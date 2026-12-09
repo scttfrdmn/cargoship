@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -100,6 +102,26 @@ func TestGlacierPreflight_NoRetrievalForAFileThatWillFail(t *testing.T) {
 	keys = keysPastUnwritable(&out, se, targets, nil, false)
 	assert.Equal(t, []string{"c0.tar.zst", "c1.tar.zst", "c2.tar.zst"}, retrievalsFor(t, keys))
 	assert.Empty(t, out.String(), "nothing refused, nothing said")
+}
+
+// TestKeysPastUnwritable_ListsTwentyAndCountsTheRest pins the note's list:
+// as a dry run lists copies (maxListedCopies), it names the first 20 refused
+// files and counts the rest, so a tree of many such names doesn't flood the
+// terminal. The count line still gives them all.
+func TestKeysPastUnwritable_ListsTwentyAndCountsTheRest(t *testing.T) {
+	se, targets := unwritable2104()
+	var refused []manifest.RefusedTarget
+	for i := range maxListedCopies + 2 {
+		refused = append(refused, manifest.RefusedTarget{Target: fmt.Sprintf("/src/n%02d", i),
+			Err: fmt.Errorf("refusing to restore /src/n%02d: the reason", i)})
+	}
+	var out bytes.Buffer
+	keysPastUnwritable(&out, se, targets, refused, false)
+	assert.Contains(t, out.String(), fmt.Sprintf("%d file(s) will fail", maxListedCopies+2))
+	assert.Equal(t, maxListedCopies, strings.Count(out.String(), "     refusing to restore "), "%s", out.String())
+	assert.Contains(t, out.String(), fmt.Sprintf("refusing to restore /src/n%02d: the reason\n", maxListedCopies-1))
+	assert.NotContains(t, out.String(), fmt.Sprintf("/src/n%02d", maxListedCopies))
+	assert.True(t, strings.HasSuffix(out.String(), "     and 2 more\n"), "%s", out.String())
 }
 
 // TestGlacierPreflight_WhatThisDestinationCantCreate pins #2104 end to end
