@@ -598,6 +598,13 @@ download makes the checks again, against the destination as it is then. A
 job saved before v0.52.0 records neither, so its download refuses files
 already there unless you pass one, as before.
 
+`restore jobs check` requests a job's retrieval again when a chunk's restored
+copy has expired, which is billed again. Since v0.52.0 it first makes these
+checks, with the settings saved with the job, as its download would. When the
+download would be refused, it requests nothing, says why, exits `1`, and
+leaves the job pending, so you can check it again once the destination allows
+it.
+
 ## Deferred restore jobs
 
 Without `--wait`, a Glacier restore doesn't block for hours. Instead it requests
@@ -624,7 +631,9 @@ cargoship restore jobs clean --older-than 72h
 
 `restore jobs check` accepts an optional job ID to poll just one job. It exits 0
 when every job it checked is ready (or none is pending), 75 while a job still
-waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked.
+waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked,
+or its download would be refused (see
+[Refused before any retrieval](#refused-before-any-retrieval)).
 Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--output` to restore somewhere other than the
 directory saved with the job (needed when the job was saved with a relative path

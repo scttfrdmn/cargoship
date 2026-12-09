@@ -49,6 +49,44 @@ func TestJobExisting(t *testing.T) {
 	})
 }
 
+// TestJobTargets pins the files a job's download restores, which `restore
+// jobs check` asks about before it requests a retrieval again (#2128
+// review): those its restore selected, by hash, DVC stage, commit or path.
+func TestJobTargets(t *testing.T) {
+	m := &manifest.Manifest{Version: manifest.ManifestVersion, SourcePath: "/src",
+		GitMetadata: &manifest.GitMetadata{Commit: "c0ffee"},
+		Files: []manifest.FileEntry{
+			{Path: "/src/a.txt", ContentHash: "h-a", DVCMetadata: &manifest.DVCMetadata{Stage: "train"}},
+			{Path: "/src/b.txt", ContentHash: "h-b"},
+		}}
+	for _, tc := range []struct {
+		name string
+		sel  restore.SelectionCriteria
+		want []string
+		err  string
+	}{
+		{"by hash", restore.SelectionCriteria{Hash: "h-b"}, []string{"/src/b.txt"}, ""},
+		{"by DVC stage", restore.SelectionCriteria{DVCStage: "train"}, []string{"/src/a.txt"}, ""},
+		{"by commit", restore.SelectionCriteria{GitCommit: "c0ffee"}, []string{"/src/a.txt", "/src/b.txt"}, ""},
+		{"by path", restore.SelectionCriteria{FilePaths: []string{"/src/a.txt"}}, []string{"/src/a.txt"}, ""},
+		{"a hash it doesn't hold", restore.SelectionCriteria{Hash: "h-x"}, nil, `no file with content hash "h-x" in manifest`},
+		{"a stage it doesn't hold", restore.SelectionCriteria{DVCStage: "eval"}, nil, `no files found for DVC stage "eval"`},
+		{"a commit it doesn't hold", restore.SelectionCriteria{GitCommit: "beef"}, nil, `no files found for git commit "beef"`},
+		{"no selection", restore.SelectionCriteria{}, nil, "no selection criteria in job j1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			se := manifest.NewSelectiveExtractor(m, nil, 0)
+			got, err := jobTargets(se, m, &restore.Job{ID: "j1", Selection: tc.sel})
+			if tc.err != "" {
+				require.EqualError(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // TestJob_ExistingPolicyJSON pins how a job records the restore's policy
 // (#2128): under its own keys, and only when it was given, so a job saved
 // with neither reads as one saved before v0.52.0.

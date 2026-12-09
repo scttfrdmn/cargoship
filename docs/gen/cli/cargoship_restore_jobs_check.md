@@ -7,8 +7,17 @@ Check Glacier restore status for pending jobs
 Poll S3 for each pending job and mark jobs as 'ready' when all their chunks
 are accessible. If a job ID is given, only that job is checked.
 
+A chunk whose restored copy has expired is requested again, which is billed
+again. Before that, the check makes the checks the job's download would make
+first, with the job's settings: when that download would be refused as a
+whole (two files at one path at the destination, an older version's name for a
+newer version's file, or a file already there without the restore's
+--overwrite or --skip-existing), nothing is requested, and the job stays
+pending.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
-one is still waiting on its Glacier retrieval, and 1 when a job's check failed.
+one is still waiting on its Glacier retrieval, and 1 when a job's check failed
+or its download would be refused.
 
 ```
 cargoship restore jobs check [job-id] [flags]

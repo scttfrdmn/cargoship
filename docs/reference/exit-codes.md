@@ -68,7 +68,8 @@ esac
 
 `restore jobs download` on a job that is still pending also exits `75`, and so,
 since v0.51.0, does `restore jobs check` while any job it checked still waits; a
-check that fails exits `1`. If the
+check that fails exits `1`, and since v0.52.0 so does one that doesn't request
+an expired retrieval again because the job's download would be refused. If the
 job can't be saved, the restore exits `1` instead: nothing records it, so run the
 restore again later. See
 [Deferred restore jobs](/guides/restoring#deferred-restore-jobs).

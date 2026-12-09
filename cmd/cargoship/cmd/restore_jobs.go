@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/kms"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -95,8 +98,17 @@ func newRestoreJobsCheckCmd() *cobra.Command {
 		Long: `Poll S3 for each pending job and mark jobs as 'ready' when all their chunks
 are accessible. If a job ID is given, only that job is checked.
 
+A chunk whose restored copy has expired is requested again, which is billed
+again. Before that, the check makes the checks the job's download would make
+first, with the job's settings: when that download would be refused as a
+whole (two files at one path at the destination, an older version's name for a
+newer version's file, or a file already there without the restore's
+--overwrite or --skip-existing), nothing is requested, and the job stays
+pending.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
-one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`,
+one is still waiting on its Glacier retrieval, and 1 when a job's check failed
+or its download would be refused.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				jobID = args[0]
@@ -152,7 +164,26 @@ one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`
 				if tierErr != nil {
 					jobTier = s3pkg.DefaultRestoreTier
 				}
-				report, err := gr.CheckAndRestore(context.Background(), j.Bucket, j.ChunkKeys, jobTier)
+				report, err := gr.Check(context.Background(), j.Bucket, j.ChunkKeys, jobTier)
+				if err == nil && len(report.Frozen) > 0 {
+					// #2128 review: that is a retrieval paid for again, so a
+					// download that would be refused as a whole is refused
+					// first, as the restore that saved the job was. The job
+					// stays pending, for a check once the destination allows it.
+					refusal, cerr := jobRefusal(context.Background(), j, s3Client, newKMSClient(cfg, s3Client, j.Bucket))
+					if refusal != nil {
+						fmt.Printf("  [%s] ⚠️  %d chunk(s) archived again, not requested again: its download would be "+
+							"refused (no retrieval was requested): %v\n", j.ID, len(report.Frozen), refusal)
+						failed++
+						continue
+					}
+					if cerr != nil {
+						fmt.Printf("  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, cerr)
+					}
+				}
+				if err == nil {
+					err = gr.RequestRestore(context.Background(), j.Bucket, report, jobTier)
+				}
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
 					failed++
@@ -228,6 +259,76 @@ func jobExisting(job *restore.Job, run existingFileFlags) (manifest.ExistingFile
 	}
 	saved := existingFileFlags{overwrite: job.Overwrite, skip: job.SkipExisting}
 	return saved.policy(), nil
+}
+
+// jobTargets is the paths in m that job's download restores: those its
+// restore selected. `restore jobs check` asks for them too (#2128 review),
+// so both target the same files.
+func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *restore.Job) ([]string, error) {
+	sel := job.Selection
+	switch {
+	case sel.Hash != "":
+		entry, ok := manifest.NewManifestQuery(m).FindFileByHash(sel.Hash)
+		if !ok {
+			return nil, fmt.Errorf("no file with content hash %q in manifest", sel.Hash)
+		}
+		return []string{entry.Path}, nil
+	case sel.DVCStage != "":
+		if paths := se.DVCStagePaths(sel.DVCStage); len(paths) > 0 {
+			return paths, nil
+		}
+		return nil, fmt.Errorf("no files found for DVC stage %q", sel.DVCStage)
+	case sel.GitCommit != "":
+		if paths := se.CommitPaths(sel.GitCommit); len(paths) > 0 {
+			return paths, nil
+		}
+		return nil, fmt.Errorf("no files found for git commit %q", sel.GitCommit)
+	case len(sel.FilePaths) > 0:
+		return sel.FilePaths, nil
+	}
+	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
+}
+
+// jobRefusal is how `restore jobs check` asks, before it requests a job's
+// retrieval again, whether the job's download would be refused as a whole
+// (#2128 review): refusal is that download's error, with the settings saved
+// with the job, against its destination as it is now. As the restore's
+// pre-flight does, it makes the destination if it isn't there, writes and
+// removes probe files, and removes what it made.
+//
+// unchecked is why it couldn't ask: the job's manifest, or its selection,
+// can't be read now, or its destination is unknown (a job saved before
+// v0.43.0, whose download names it with --output). Then the retrieval is
+// requested again as before, and the download reads the manifest again, and
+// says why it can't, or makes the checks.
+func jobRefusal(ctx context.Context, job *restore.Job, s3Client *s3.Client, kmsClient *kms.Client) (refusal, unchecked error) {
+	dest, err := jobOutputDir(job, "")
+	if err != nil {
+		return nil, err
+	}
+	policy, err := jobExisting(job, existingFileFlags{})
+	if err != nil {
+		return nil, err
+	}
+	bucket, prefix, uploadID, err := jobUploadLocation(job)
+	if err != nil {
+		return nil, err
+	}
+	m, _, err := loadEffectiveManifestTo(ctx, io.Discard, s3Client, kmsClient, bucket, prefix, uploadID, job.AllowRelocated)
+	if err != nil {
+		return nil, fmt.Errorf("load manifest: %w", err)
+	}
+	// It reads no object: the storage is never asked.
+	se := oneCallExtractor(m, nil).SetBucket(bucket).SetPrefix(prefix).
+		SetFlatten(job.Flatten).
+		SetExisting(policy).
+		SetNewestNameWins(job.NewestNameWins).
+		SetKeepCopies(job.KeepCopies)
+	targets, err := jobTargets(se, m, job)
+	if err != nil {
+		return nil, err
+	}
+	return se.RestoreRefusal(ctx, targets, dest), nil
 }
 
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
@@ -365,19 +466,9 @@ with --allow-mixed-roots.`,
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
 			var stats *manifest.RestoreStats
-			sel := job.Selection
-
-			switch {
-			case sel.Hash != "":
-				stats, err = se.ExtractFileByHash(ctx, sel.Hash, job.OutputDir)
-			case sel.DVCStage != "":
-				stats, err = se.BatchRestoreByDVCStage(ctx, sel.DVCStage, job.OutputDir)
-			case sel.GitCommit != "":
-				stats, err = se.BatchRestoreByCommit(ctx, sel.GitCommit, job.OutputDir)
-			case len(sel.FilePaths) > 0:
-				stats, err = se.BatchRestore(ctx, sel.FilePaths, job.OutputDir)
-			default:
-				err = fmt.Errorf("no selection criteria in job %s", jobID)
+			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
+			if err == nil {
+				stats, err = se.BatchRestore(ctx, targets, job.OutputDir)
 			}
 
 			if err != nil {
