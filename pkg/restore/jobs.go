@@ -76,6 +76,13 @@ type Job struct {
 	// A job saved before v0.52.0 doesn't record it, so its download of such a
 	// version is refused unless that download passes the flag.
 	AllowMixedRoots bool `json:"allow_mixed_roots,omitempty"`
+	// Overwrite and SkipExisting repeat the restore's --overwrite and
+	// --skip-existing (#2128): what its download does with a file already
+	// at the destination. A download that passes either flag replaces them.
+	// A job saved before v0.52.0 records neither, so its download does as
+	// before: it applies its own flag, or else refuses such a file.
+	Overwrite    bool `json:"overwrite,omitempty"`
+	SkipExisting bool `json:"skip_existing,omitempty"`
 	// Region is the AWS region of the bucket.
 	Region string `json:"region"`
 	// Selection records what was targeted in the manifest.

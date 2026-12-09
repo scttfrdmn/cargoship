@@ -380,6 +380,8 @@ Examples:
 							job.KeepCopies = existing.keepCopies         // #1972
 							job.AllowRelocated = allowRelocated          // #1619
 							job.AllowMixedRoots = allowMixed             // #1713 review
+							// #2128: the policy the pre-flight passed this restore under.
+							job.Overwrite, job.SkipExisting = existing.overwrite, existing.skip
 							jobErr = jobStore.Save(job)
 						}
 						if jobErr == nil {

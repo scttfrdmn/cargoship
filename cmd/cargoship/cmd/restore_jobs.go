@@ -210,6 +210,26 @@ func jobKeepCopies(job *restore.Job, run []string) []string {
 	return job.KeepCopies
 }
 
+// jobExisting is the existing-file policy a job's download applies (#2128):
+// this run's --overwrite or --skip-existing, when it passes one, else the
+// restore's, saved with the job. The restore refuses a file already at the
+// destination before it pays for a retrieval, so a job is saved only once
+// it was told what to do with one. A job saved before v0.52.0 records
+// neither, so its download refuses such a file unless it passes a flag, as
+// before. Only an edit of a job's file can record both: its download needs
+// a flag of its own.
+func jobExisting(job *restore.Job, run existingFileFlags) (manifest.ExistingFilePolicy, error) {
+	if run.overwrite || run.skip {
+		return run.policy(), nil
+	}
+	if job.Overwrite && job.SkipExisting {
+		return manifest.ExistingRefuse, fmt.Errorf("%w: job %s records both --overwrite and --skip-existing; "+
+			"pass the one to apply to its download", ErrUsage, job.ID)
+	}
+	saved := existingFileFlags{overwrite: job.Overwrite, skip: job.SkipExisting}
+	return saved.policy(), nil
+}
+
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
 func newRestoreJobsDownloadCmd() *cobra.Command {
 	var cacheGB int64
@@ -224,6 +244,11 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 		Short: "Download files from a ready restore job",
 		Long: `Download the files for a restore job whose Glacier restore has completed.
 The job must be in 'ready' status (run 'restore jobs check' first if unsure).
+
+A job saved by 'restore --overwrite' or 'restore --skip-existing' does the same
+with files already at the destination, unless the download passes either flag,
+which replaces it. A job saved before v0.52.0 doesn't record them: its download
+refuses such files unless it passes one, and the job stays ready.
 
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the
@@ -263,6 +288,11 @@ with --allow-mixed-roots.`,
 				return fmt.Errorf("job %s previously failed: %s", jobID, job.Error)
 			case restore.JobStatusDownloading:
 				return fmt.Errorf("job %s appears to be downloading already (or was interrupted — delete and re-run if stuck)", jobID)
+			}
+			// #2128: this run's policy, or the restore's, before the job is touched.
+			policy, err := jobExisting(job, existing)
+			if err != nil {
+				return err
 			}
 
 			if job.OutputDir, err = jobOutputDir(job, outputOverride); err != nil {
@@ -328,7 +358,7 @@ with --allow-mixed-roots.`,
 			se := oneCallExtractor(m, storage).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
-				SetExisting(existing.policy()).
+				SetExisting(policy).
 				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins). // #1433: the restore's, or this run's
 				SetKeepCopies(jobKeepCopies(job, existing.keepCopies))            // #1972
 

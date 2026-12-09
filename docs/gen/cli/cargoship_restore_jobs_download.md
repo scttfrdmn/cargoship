@@ -7,6 +7,11 @@ Download files from a ready restore job
 Download the files for a restore job whose Glacier restore has completed.
 The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 
+A job saved by 'restore --overwrite' or 'restore --skip-existing' does the same
+with files already at the destination, unless the download passes either flag,
+which replaces it. A job saved before v0.52.0 doesn't record them: its download
+refuses such files unless it passes one, and the job stays ready.
+
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the
 flag: its download is refused, and the job stays ready for a run with

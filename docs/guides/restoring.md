@@ -587,9 +587,12 @@ can all be read now makes the same checks when it starts.
 Its summary says so, under `Not checked`. The restore itself still makes them
 before it requests anything.
 
-A job a restore saves (without `--wait`) doesn't record `--overwrite` or
-`--skip-existing`. Pass the flag to `restore jobs download` as well. The
-download makes the checks again, against the destination as it is then.
+A job a restore saves (without `--wait`) records its `--overwrite` or
+`--skip-existing`, and `restore jobs download` applies it, so you don't pass
+the flag again. A download that passes either flag replaces the job's. The
+download makes the checks again, against the destination as it is then. A
+job saved before v0.52.0 records neither, so its download refuses files
+already there unless you pass one, as before.
 
 ## Deferred restore jobs
 
@@ -621,7 +624,8 @@ waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked
 Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--output` to restore somewhere other than the
 directory saved with the job (needed when the job was saved with a relative path
-and you run it from another directory), and `--overwrite` / `--skip-existing`.
+and you run it from another directory), and `--overwrite` / `--skip-existing`,
+which replace the restore's, saved with the job since v0.52.0.
 Its `--cache-gb`, like `restore`'s, is deprecated and has no effect: a restore
 keeps no chunk in memory once its files are written, where before v0.52.0 it kept
 every chunk it read, up to 10 GB by default. A download refused because files exist leaves

@@ -1,0 +1,73 @@
+package cmd
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/restore"
+)
+
+// TestJobExisting pins the existing-file policy a job's download applies
+// (#2128): its own --overwrite or --skip-existing when it passes one, else
+// the restore's, saved with the job, else the default, which refuses. A job
+// that records both, which only an edit of its file can, needs a flag of
+// the download's own, and is a usage error without one.
+func TestJobExisting(t *testing.T) {
+	overwrite := &restore.Job{ID: "j1", Overwrite: true}
+	skip := &restore.Job{ID: "j1", SkipExisting: true}
+	both := &restore.Job{ID: "j1", Overwrite: true, SkipExisting: true}
+	for _, tc := range []struct {
+		name string
+		job  *restore.Job
+		run  existingFileFlags
+		want manifest.ExistingFilePolicy
+	}{
+		{"a job saved before v0.52.0, or by a restore with neither", &restore.Job{ID: "j1"}, existingFileFlags{}, manifest.ExistingRefuse},
+		{"the restore's --overwrite", overwrite, existingFileFlags{}, manifest.ExistingOverwrite},
+		{"the restore's --skip-existing", skip, existingFileFlags{}, manifest.ExistingSkip},
+		{"the download's --overwrite, for a job with neither", &restore.Job{ID: "j1"}, existingFileFlags{overwrite: true}, manifest.ExistingOverwrite},
+		{"the download's --skip-existing, for a job with neither", &restore.Job{ID: "j1"}, existingFileFlags{skip: true}, manifest.ExistingSkip},
+		{"the download's --skip-existing replaces the restore's --overwrite", overwrite, existingFileFlags{skip: true}, manifest.ExistingSkip},
+		{"the download's --overwrite replaces the restore's --skip-existing", skip, existingFileFlags{overwrite: true}, manifest.ExistingOverwrite},
+		{"the download's flag decides for a job that records both", both, existingFileFlags{skip: true}, manifest.ExistingSkip},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := jobExisting(tc.job, tc.run)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	t.Run("a job that records both, with no flag", func(t *testing.T) {
+		_, err := jobExisting(both, existingFileFlags{})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrUsage)
+		assert.ErrorContains(t, err, "job j1 records both --overwrite and --skip-existing")
+	})
+}
+
+// TestJob_ExistingPolicyJSON pins how a job records the restore's policy
+// (#2128): under its own keys, and only when it was given, so a job saved
+// with neither reads as one saved before v0.52.0.
+func TestJob_ExistingPolicyJSON(t *testing.T) {
+	for _, tc := range []struct {
+		job  restore.Job
+		key  string
+		none string
+	}{
+		{restore.Job{Overwrite: true}, `"overwrite":true`, `"skip_existing"`},
+		{restore.Job{SkipExisting: true}, `"skip_existing":true`, `"overwrite"`},
+	} {
+		data, err := json.Marshal(tc.job)
+		require.NoError(t, err)
+		assert.Contains(t, string(data), tc.key)
+		assert.NotContains(t, string(data), tc.none)
+	}
+	data, err := json.Marshal(restore.Job{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), `"overwrite"`)
+	assert.NotContains(t, string(data), `"skip_existing"`)
+}
