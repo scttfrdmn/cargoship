@@ -84,6 +84,16 @@ func TestS3Uploaders_RecordWhatS3Stores(t *testing.T) {
 			require.True(t, job.Skipped)
 			assertStored(t, job, ClassTotal{Bytes: 3, Stored: 100, Objects: 1})
 		})
+		t.Run(u.name+", skipped by a resume, its size unproven", func(t *testing.T) {
+			unproven := storedState() // a state before 2.1: its sizes were estimates (#445)
+			p := &Pipeline{config: &PipelineConfig{UseRealS3: true, S3Client: client, S3Bucket: "bkt", S3Prefix: "pfx", UploadID: "u",
+				ResumeMode: true, Quiet: true}, resumeIdx: newResumeIndex(unproven)}
+			job := &Job{ID: 4, S3Key: "uploads/u/shard-0/chunk-4.tar.zst", Chunk: chunking.Chunk{Files: files(a, b), TotalSize: 3},
+				Archive: io.NopCloser(bytes.NewReader(body))}
+			require.NoError(t, u.process(t, p, job))
+			require.True(t, job.Skipped)
+			assertStored(t, job, ClassTotal{Bytes: 3, Stored: 3, Objects: 1, Estimated: true})
+		})
 	}
 }
 

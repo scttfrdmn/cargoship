@@ -57,17 +57,23 @@ func TestJob_StoredByClass(t *testing.T) {
 // its upload read (#1702), and as its archived size when none were counted.
 func TestJob_StoredChunkBytes(t *testing.T) {
 	j := &Job{Archive: io.NopCloser(strings.NewReader("0123456789")), ArchiveSize: 40}
-	assert.Equal(t, int64(40), j.storedChunkBytes(), "no bytes read: the archived size")
+	stored, estimated := j.storedChunkBytes()
+	assert.Equal(t, int64(40), stored, "no bytes read: the archived size")
+	assert.True(t, estimated, "which isn't what S3 stores (#2094 review)")
 
 	j.trackArchiveReads()
 	_, err := io.Copy(io.Discard, j.Archive)
 	require.NoError(t, err)
-	assert.Equal(t, int64(10), j.storedChunkBytes(), "the bytes the upload read, which are the object")
+	stored, estimated = j.storedChunkBytes()
+	assert.Equal(t, int64(10), stored, "the bytes the upload read, which are the object")
+	assert.False(t, estimated)
 }
 
 // TestPipeline_ResumedChunkBytes: a chunk a resume finds stored is priced at
 // its object's size where its manifest entry records the bytes written
-// (manifest.StoredChunkSize), else at its files' bytes (#1702).
+// (manifest.StoredChunkSize), else at its files' bytes (#1702), which are an
+// estimate (#2094 review). Under --auto-tier its size is the listing's, which
+// the resume makes for its class.
 func TestPipeline_ResumedChunkBytes(t *testing.T) {
 	a := chunking.File{Path: "a", Size: 1, ModTime: t0}
 	b := chunking.File{Path: "b", Size: 2, ModTime: t0}
@@ -78,18 +84,44 @@ func TestPipeline_ResumedChunkBytes(t *testing.T) {
 		m.Chunks[0].Checksum = "sha256:00" // chunk 3 proves its size; chunk 7 doesn't
 		return m
 	}
+	// forged is a 2.1 state whose chunk 3 records frames that don't sum to
+	// its size, as a partial manifest edited to price it low (#2094 review).
+	forged := func() *manifest.Manifest {
+		m := state("2.1")
+		m.Chunks[0].Checksum = ""
+		m.Chunks[0].CompressedSize = 1
+		m.Chunks[0].Frames = []manifest.FrameEntry{{CompressedSize: 60}, {CompressedOffset: 60, CompressedSize: 40}}
+		return m
+	}
+	framed := func() *manifest.Manifest {
+		m := forged()
+		m.Chunks[0].CompressedSize = 100
+		return m
+	}
+	listed := func(m *manifest.Manifest, objects ...types.Object) *Pipeline {
+		return &Pipeline{config: &PipelineConfig{S3Client: &fakeClassLister{pages: [][]types.Object{objects}}, S3Bucket: "b",
+			S3Prefix: "p", UploadID: "u", TierSelector: NewStorageTierSelector(true, types.StorageClassStandard), Quiet: true},
+			resumeIdx: newResumeIndex(m)}
+	}
+	chunk3 := types.Object{Key: aws.String("p/uploads/u/shard-0/chunk-3.tar.zst"), Size: aws.Int64(77),
+		StorageClass: types.ObjectStorageClassStandardIa}
 	tests := []struct {
-		name  string
-		p     *Pipeline
-		files []chunking.File
-		want  int64
+		name      string
+		p         *Pipeline
+		files     []chunking.File
+		want      int64
+		estimated bool
 	}{
-		{"2.1, its size proven", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a, b), 100},
-		{"2.1, no checksum or frames", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(c), 3},
-		{"before 2.1", &Pipeline{resumeIdx: newResumeIndex(state("2.0"))}, files(a, b), 3},
-		{"no stored chunk holds them", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a), 1},
-		{"not a resume", &Pipeline{}, files(a, b), 3},
-		{"no pipeline", nil, files(a, b), 3},
+		{"2.1, its size proven", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a, b), 100, false},
+		{"2.1, its frames sum to its size", &Pipeline{resumeIdx: newResumeIndex(framed())}, files(a, b), 100, false},
+		{"2.1, its frames don't sum to its size", &Pipeline{resumeIdx: newResumeIndex(forged())}, files(a, b), 3, true},
+		{"2.1, no checksum or frames", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(c), 3, true},
+		{"before 2.1", &Pipeline{resumeIdx: newResumeIndex(state("2.0"))}, files(a, b), 3, true},
+		{"--auto-tier: the listing's size", listed(forged(), chunk3), files(a, b), 77, false},
+		{"--auto-tier, the listing doesn't show it", listed(state("2.1")), files(a, b), 100, false},
+		{"no stored chunk holds them", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a), 1, true},
+		{"not a resume", &Pipeline{}, files(a, b), 3, true},
+		{"no pipeline", nil, files(a, b), 3, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,9 +130,65 @@ func TestPipeline_ResumedChunkBytes(t *testing.T) {
 				size += f.Size
 			}
 			job := &Job{Chunk: chunking.Chunk{Files: tc.files, TotalSize: size}}
-			assert.Equal(t, tc.want, tc.p.resumedChunkBytes(job))
+			stored, estimated := tc.p.resumedChunkBytes(context.Background(), job, &S3UploaderConfig{Prefix: "p"})
+			assert.Equal(t, tc.want, stored)
+			assert.Equal(t, tc.estimated, estimated, "an estimate")
 		})
 	}
+}
+
+// TestReplacedObjects_StoredBytes pins #2094's review: a stored chunk a
+// resume left out of its manifest, and couldn't delete, is counted at its
+// object's size where its entry proves it, else at its files' bytes, an
+// estimate; a direct file's copy at its size. Under --auto-tier the listing
+// the resume makes for the classes gives the size. Result.Undeleted carries
+// both, and any estimate.
+func TestReplacedObjects_StoredBytes(t *testing.T) {
+	m := storedState() // chunk 3 holds a and b, 3 B; chunk 7 holds c, 3 B
+	m.Version = "2.1"
+	m.Chunks[0].Checksum = "sha256:00" // chunk 3 proves its 100 B
+	p := &Pipeline{config: &PipelineConfig{S3Prefix: "p"}, resumeIdx: newResumeIndex(m), replacedChunks: m.Chunks,
+		replacedFiles: []manifest.FileEntry{{Path: "/src/gone", Size: 9, S3Key: "p/uploads/u/files/gone"}}}
+	const chunk7 = "p/uploads/u/shard-1/chunk-7.tar.zst"
+	got := map[string]ClassTotal{}
+	for key, o := range p.replacedObjects() {
+		got[key] = o.total()
+	}
+	assert.Equal(t, map[string]ClassTotal{
+		"p/uploads/u/shard-0/chunk-3.tar.zst": {Bytes: 3, Stored: 100, Objects: 1},
+		chunk7:                                {Bytes: 3, Stored: 3, Objects: 1, Estimated: true},
+		"p/uploads/u/files/gone":              {Bytes: 9, Stored: 9, Objects: 1},
+	}, got)
+
+	p.config = &PipelineConfig{S3Client: &fakeClassLister{pages: [][]types.Object{{{Key: aws.String(chunk7), Size: aws.Int64(2),
+		StorageClass: types.ObjectStorageClassGlacierIr}}}}, S3Bucket: "b", S3Prefix: "p", UploadID: "u",
+		TierSelector: NewStorageTierSelector(true, types.StorageClassStandard), Quiet: true}
+	p.noteUndeleted(context.Background(), p.replacedObjects()[chunk7])
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 3, Stored: 2, Objects: 1}}, p.undeleted,
+		"--auto-tier: the listing's size")
+
+	p.undeleted = map[types.StorageClass]ClassTotal{
+		types.StorageClassStandard:  {Bytes: 3, Stored: 100, Objects: 1},
+		types.StorageClassGlacierIr: {Bytes: 5, Stored: 5, Estimated: true}, // an open upload's parts
+	}
+	var r Result
+	p.addUndeleted(&r)
+	assert.Equal(t, ClassTotal{Bytes: 8, Stored: 105, Objects: 1, Estimated: true}, r.Undeleted)
+	assert.Equal(t, p.undeleted, r.StoredByClass)
+}
+
+// TestResult_StoredBytesIsZeroWithAnEstimate pins #2094's review: a class
+// whose Stored includes an estimate gives the run no stored size, so the
+// budget records it on its raw bytes, which reconcile then measures, rather
+// than as measured, whose excess over the listing reconcile books deleted.
+func TestResult_StoredBytesIsZeroWithAnEstimate(t *testing.T) {
+	r := Result{StoredByClass: map[types.StorageClass]ClassTotal{
+		types.StorageClassStandard:  {Bytes: 10, Stored: 4, Objects: 1},
+		types.StorageClassGlacierIr: {Bytes: 20, Stored: 20, Objects: 1, Estimated: true},
+	}}
+	assert.Zero(t, r.StoredBytes())
+	delete(r.StoredByClass, types.StorageClassGlacierIr)
+	assert.Equal(t, int64(4), r.StoredBytes())
 }
 
 // TestJob_ChunkClassIsChosenOnce: the class a chunk is sent in is chosen once,

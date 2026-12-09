@@ -47,34 +47,55 @@ type replacedObject struct {
 	key   string
 	what  string
 	bytes int64
+	// stored is what S3 stores of it, estimated when that isn't known
+	// (ClassTotal.Estimated).
+	stored    int64
+	estimated bool
 }
 
 // replacedObjects returns the objects of p.replacedChunks and
 // p.replacedFiles, by key. A chunk counts the bytes of the files the
-// interrupted run stored in it, as one a resume skips does; a direct file,
-// its size.
+// interrupted run stored in it, as one a resume skips does, and is stored as
+// its object's size where its entry records that (manifest.StoredChunkSize),
+// else as those bytes, an estimate (#2094 review); a direct file, its size.
 func (p *Pipeline) replacedObjects() map[string]replacedObject {
 	out := make(map[string]replacedObject, len(p.replacedChunks)+len(p.replacedFiles))
 	for _, c := range p.replacedChunks {
 		key := objectKeyFor(p.config.S3Prefix, c.S3Key)
 		var bytes int64
+		var version string
 		if p.resumeIdx != nil {
-			bytes = p.resumeIdx.perChunkBytes[c.S3Key]
+			bytes, version = p.resumeIdx.perChunkBytes[c.S3Key], p.resumeIdx.version
 		}
-		out[key] = replacedObject{key: key, what: "a stored chunk this resume left out of the manifest", bytes: bytes}
+		o := replacedObject{key: key, what: "a stored chunk this resume left out of the manifest", bytes: bytes,
+			stored: manifest.StoredChunkSize(&c, version)}
+		if o.stored <= 0 {
+			o.stored, o.estimated = bytes, true
+		}
+		out[key] = o
 	}
 	for _, f := range p.replacedFiles {
-		out[f.S3Key] = replacedObject{key: f.S3Key, bytes: f.Size,
+		out[f.S3Key] = replacedObject{key: f.S3Key, bytes: f.Size, stored: f.Size,
 			what: fmt.Sprintf("the stored copy of %s, a file the source no longer has", f.Path)}
 	}
 	return out
 }
 
+// total is o as Result.Undeleted counts it: one object.
+func (o replacedObject) total() ClassTotal {
+	return ClassTotal{Bytes: o.bytes, Stored: o.stored, Objects: 1, Estimated: o.estimated}
+}
+
 // noteUndeleted counts o, an object deleteReplaced couldn't delete, in its
 // storage class (#1959): the class S3 lists it in under --auto-tier, as a
 // resume finds a stored chunk's (resumedClass), and the upload's otherwise.
+// The listing's size is what S3 stores of it (resumedSize, #2094 review).
 func (p *Pipeline) noteUndeleted(ctx context.Context, o replacedObject) {
-	p.noteUndeletedIn(p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass)), o.bytes, 1)
+	t := o.total()
+	if n, ok := p.resumedSize(ctx, o.key); ok {
+		t.Stored, t.Estimated = n, false
+	}
+	p.noteUndeletedIn(p.resumedClass(ctx, o.key, types.StorageClass(p.config.S3StorageClass)), t)
 }
 
 // noteUndeletedIn counts objects, of bytes in class, that a resume left
@@ -83,7 +104,7 @@ func (p *Pipeline) noteUndeleted(ctx context.Context, o replacedObject) {
 // of a stopped run that the sweep couldn't delete or abort (#2004). An open
 // multipart upload's parts count their bytes and no object. A class of "" is
 // STANDARD.
-func (p *Pipeline) noteUndeletedIn(class types.StorageClass, bytes, objects int64) {
+func (p *Pipeline) noteUndeletedIn(class types.StorageClass, o ClassTotal) {
 	if class == "" {
 		class = types.StorageClassStandard
 	}
@@ -91,8 +112,7 @@ func (p *Pipeline) noteUndeletedIn(class types.StorageClass, bytes, objects int6
 		p.undeleted = make(map[types.StorageClass]ClassTotal, 1)
 	}
 	t := p.undeleted[class]
-	t.Bytes += bytes
-	t.Objects += objects
+	t.add(o)
 	p.undeleted[class] = t
 }
 
@@ -112,18 +132,16 @@ func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, bytes int64) {
 }
 
 // addUndeleted adds what deleteReplaced couldn't delete to r (#1959): to
-// Undeleted, and to StoredByClass, under the class each is in.
+// Undeleted, and to StoredByClass, under the class each is in, with what S3
+// stores of it and whether that is an estimate (#1702, #2094 review).
 func (p *Pipeline) addUndeleted(r *Result) {
 	for class, t := range p.undeleted {
-		r.Undeleted.Bytes += t.Bytes
-		r.Undeleted.Objects += t.Objects
+		r.Undeleted.add(t)
 		if r.StoredByClass == nil {
 			r.StoredByClass = make(map[types.StorageClass]ClassTotal, 1)
 		}
 		sum := r.StoredByClass[class]
-		sum.Bytes += t.Bytes
-		sum.Stored += t.Bytes // #1702: as the budget counts it
-		sum.Objects += t.Objects
+		sum.add(t)
 		r.StoredByClass[class] = sum
 	}
 }

@@ -182,7 +182,7 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 		assert.NotContains(t, stderr, "chunk-999")
 		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10, ByClass: map[types.StorageClass]ClassTotal{
 			types.StorageClassStandard: {Objects: 1, Bytes: 10}}}, p.swept, "only what it deleted")
-		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted)
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Objects: 1, Bytes: 20, Stored: 20}}, p.undeleted)
 	})
 	t.Run("the whole request", func(t *testing.T) {
 		f := &fakeSweep{objects: objects, deleteErr: errors.New("AccessDenied: denied")}
@@ -192,8 +192,8 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-0/chunk-999.tar.zst")
 		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-1/chunk-998.tar.zst")
 		assert.Zero(t, p.swept)
-		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10},
-			types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted)
+		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10},
+			types.StorageClassGlacierIr: {Objects: 1, Bytes: 20, Stored: 20}}, p.undeleted)
 	})
 	t.Run("the listing", func(t *testing.T) {
 		f := &fakeSweep{listErr: errors.New("AccessDenied: no list"), uploadsErr: errors.New("AccessDenied: no list")}
@@ -250,8 +250,8 @@ func TestSweepUploads(t *testing.T) {
 	for _, k := range []string{"chunk-995", "chunk-993", "chunk-992", "other", "chunk-997"} {
 		assert.NotContains(t, stderr, k)
 	}
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 20}}, p.undeleted,
-		"the active upload's parts and the refused one's, and no object")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 20, Stored: 20, Estimated: true}},
+		p.undeleted, "the active upload's parts and the refused one's, and no object: an estimate, which no listing shows")
 }
 
 // TestSweepWith_SaysWhatItRemoved: the sweep says what it removed, by count
@@ -324,8 +324,8 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 		"them: "+strings.Join(named, ", ")+", and 2 more\n", stderr)
 	assert.Empty(t, stdout, "nothing was removed")
 	assert.Zero(t, p.swept)
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 22, Bytes: 2200}},
-		p.undeleted, "the ledger counts the stopped cycle's objects, not the partial manifest")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 22, Bytes: 2200, Stored: 2200}},
+		p.undeleted, "the ledger counts the stopped cycle's objects, at the sizes S3 lists them at, not the partial manifest")
 
 	// Only the partial manifest, as after a resume whose stopped cycle left
 	// nothing else.
@@ -354,8 +354,9 @@ func TestSweepWith_AGhostshipCycleSaysWhatItLeft(t *testing.T) {
 		"which the budget counts. They stay billed; a role with s3:DeleteObject can delete them: "+
 		"s3://b/p/uploads/u/"+manifest.PartialManifestFileNameGZ+", s3://b/p/uploads/u/files/gone.txt, "+
 		"s3://b/p/uploads/u/shard-1/chunk-3.tar.zst, s3://b/p/uploads/u/shard-0/chunk-900.tar.zst\n", stderr)
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 3, Bytes: 145}},
-		p.undeleted, "the replaced objects, by what the partial manifest recorded of them, and the stopped cycle's")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 3, Bytes: 145, Stored: 145,
+		Estimated: true}}, p.undeleted, "the replaced objects, by what the partial manifest recorded of them, and the "+
+		"stopped cycle's: the chunk's size isn't proven")
 
 	f = &fakeSweep{listErr: errors.New("AccessDenied: no list")}
 	p = cycle()
@@ -609,7 +610,7 @@ func TestSweepWith_APrefixWithAnInnerDoubleSlash(t *testing.T) {
 			for _, k := range []string{"chunk-0", "a.txt", "chunk-1."} {
 				assert.NotContains(t, stderr, k)
 			}
-			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 12, Objects: 1}},
+			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 12, Stored: 12, Objects: 1}},
 				p.undeleted, "only the stopped cycle's object is counted")
 		})
 	}
@@ -681,7 +682,8 @@ func TestDeleteReplaced_CountsWhatItDeletedByClass(t *testing.T) {
 	r.ReplacedDeleted = p.replacedDeleted
 	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4096, Objects: 1}},
 		r.ReplacedDeleted)
-	assert.Equal(t, ClassTotal{Bytes: 512, Objects: 1}, r.Undeleted)
+	assert.Equal(t, ClassTotal{Bytes: 512, Stored: 512, Objects: 1, Estimated: true}, r.Undeleted,
+		"its files' bytes: the chunk entry proves no size")
 }
 
 func TestSweptBytes(t *testing.T) {

@@ -1444,16 +1444,24 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 
 // resumeRecordedStored is what S3 stores of the upload a resume completed,
 // which its storage is priced on (#1702): what its final manifest m names
-// (manifest.UploadStoredBytes), with what the resume left out of m and
-// couldn't delete (Result.Undeleted), as resumeRecordedBytes counts it.
-// fallback is for no manifest.
+// (manifest.UploadStoredBytes), with what S3 stores of what the resume left
+// out of m and couldn't delete (Result.Undeleted). It is 0, not known, when
+// either isn't known, an estimate (#2094 review), so the budget prices the
+// upload on its raw bytes, which reconcile measures. fallback is for no
+// manifest.
 func resumeRecordedStored(m *manifest.Manifest, result *pipeline.Result, fallback int64) int64 {
 	if m == nil {
 		return fallback
 	}
 	n := manifest.UploadStoredBytes(m)
+	if n <= 0 {
+		return 0
+	}
 	if result != nil {
-		n += result.Undeleted.Bytes
+		if result.Undeleted.Estimated {
+			return 0
+		}
+		n += result.Undeleted.Stored
 	}
 	return n
 }

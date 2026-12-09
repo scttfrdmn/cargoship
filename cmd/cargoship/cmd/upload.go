@@ -3608,7 +3608,9 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 // --auto-tier the chunks, or the direct files, are in the classes the tier
 // selector chose, and the ledger used to price all of them as storageClass.
 // Each class's storage is priced on what S3 stores in it (#1702): stored,
-// for the one entry, or else the class's ClassTotal.Stored.
+// for the one entry, or else the class's ClassTotal.Stored, and on its raw
+// bytes where that includes an estimate (ClassTotal.Estimated, #2094 review),
+// which reconcile measures.
 func uploadClassUsage(storageClass string, result *pipeline.Result, bytes, stored int64) []cost.ClassUsage {
 	requested := cargoconfig.StorageClass(storageClass)
 	if requested == "" {
@@ -3616,8 +3618,11 @@ func uploadClassUsage(storageClass string, result *pipeline.Result, bytes, store
 	}
 	usage := make([]cost.ClassUsage, 0, len(result.StoredByClass))
 	for class, t := range result.StoredByClass {
-		usage = append(usage, cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, StoredBytes: t.Stored,
-			Objects: t.Objects})
+		u := cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, StoredBytes: t.Stored, Objects: t.Objects}
+		if t.Estimated {
+			u.StoredBytes = 0
+		}
+		usage = append(usage, u)
 	}
 	if len(usage) == 0 || len(usage) == 1 && usage[0].StorageClass == requested {
 		return []cost.ClassUsage{{StorageClass: requested, SizeBytes: bytes, StoredBytes: stored, Objects: result.StoredObjects()}}

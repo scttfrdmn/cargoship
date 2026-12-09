@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"sync/atomic"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -17,13 +18,30 @@ type ClassTotal struct {
 	// Stored is what S3 stores of them, which their storage is billed on
 	// (#1702): an uploaded chunk's object, the archive bytes it was sent
 	// (storedChunkBytes); a direct file's object, its size; a chunk a resume
-	// found stored, its object's size as its manifest entry records it
-	// (manifest.StoredChunkSize), or its files' bytes where that isn't known;
-	// and an object a resume left billed (Result.Undeleted), its Bytes. Set
-	// in Result.StoredByClass only.
+	// found stored, the size the --auto-tier listing gives it, or else its
+	// object's size as its manifest entry records it
+	// (manifest.StoredChunkSize) (resumedChunkBytes); and an object a resume
+	// left billed (Result.Undeleted), the same, or a listed object's size.
+	// Where none of those is known it counts the bytes, and sets Estimated.
 	Stored int64
 	// Objects is the data objects stored: chunks, or direct files.
 	Objects int64
+	// Estimated is set when Stored includes bytes the budget can't take as
+	// what S3 stores (#2094 review): an estimate, a chunk's files' bytes for
+	// its object's, or the parts of an open multipart upload, which S3 bills
+	// and no listing shows. Result.StoredBytes is then 0, not known, and the
+	// budget records the class's entry on its raw bytes, which reconcile
+	// measures, rather than as measured, whose excess over the listing
+	// reconcile books deleted, with an early-deletion charge.
+	Estimated bool
+}
+
+// add adds o to t.
+func (t *ClassTotal) add(o ClassTotal) {
+	t.Bytes += o.Bytes
+	t.Stored += o.Stored
+	t.Objects += o.Objects
+	t.Estimated = t.Estimated || o.Estimated
 }
 
 // chunkClass returns the storage class of job's chunk object
@@ -39,6 +57,11 @@ func (j *Job) chunkClass(cfg *S3UploaderConfig) types.StorageClass {
 // files finish on several workers. An unset class is STANDARD, the class S3
 // stores an object in when the request names none.
 func (j *Job) addStored(class types.StorageClass, bytes, stored, objects int64) {
+	j.addTotal(class, ClassTotal{Bytes: bytes, Stored: stored, Objects: objects})
+}
+
+// addTotal is addStored of o.
+func (j *Job) addTotal(class types.StorageClass, o ClassTotal) {
 	if class == "" {
 		class = types.StorageClassStandard
 	}
@@ -48,37 +71,56 @@ func (j *Job) addStored(class types.StorageClass, bytes, stored, objects int64) 
 		j.storedByClass = make(map[types.StorageClass]ClassTotal, 1)
 	}
 	t := j.storedByClass[class]
-	t.Bytes += bytes
-	t.Stored += stored
-	t.Objects += objects
+	t.add(o)
 	j.storedByClass[class] = t
+}
+
+// addSent counts j's chunk, which its upload stored in class (#1497, #1702):
+// the bytes archived, and what S3 stores of them (storedChunkBytes).
+func (j *Job) addSent(class types.StorageClass) {
+	stored, estimated := j.storedChunkBytes()
+	j.addTotal(class, ClassTotal{Bytes: atomic.LoadInt64(&j.ArchiveSize), Stored: stored, Objects: 1, Estimated: estimated})
+}
+
+// addResumed counts the stored chunk a resume skips for job, in the class
+// the interrupted run stored it in (resumedChunkClass, #1497): its files'
+// bytes, which the interrupted run archived (#1820), and what S3 stores of
+// it (resumedChunkBytes, #1702).
+func (p *Pipeline) addResumed(ctx context.Context, job *Job, cfg *S3UploaderConfig) {
+	class := p.resumedChunkClass(ctx, job, cfg)
+	stored, estimated := p.resumedChunkBytes(ctx, job, cfg)
+	job.addTotal(class, ClassTotal{Bytes: job.Chunk.TotalSize, Stored: stored, Objects: 1, Estimated: estimated})
 }
 
 // storedChunkBytes is what S3 stores of j's uploaded chunk (#1702): the bytes
 // of its archive stream the upload sent, which are the object, since a
 // failed attempt is retried only before it read any (retryableAfter). Where
-// none were counted, the bytes archived, which errs high for compressible
-// data.
-func (j *Job) storedChunkBytes() int64 {
+// none were counted, the bytes archived, an estimate (ClassTotal.Estimated).
+func (j *Job) storedChunkBytes() (stored int64, estimated bool) {
 	if n := j.ArchiveBytesConsumed(); n > 0 {
-		return n
+		return n, false
 	}
-	return atomic.LoadInt64(&j.ArchiveSize)
+	return atomic.LoadInt64(&j.ArchiveSize), true
 }
 
 // resumedChunkBytes is what S3 stores of the chunk a resume skips for job
-// (#1702): its object's size, as the interrupted run's manifest records it,
-// where that is the bytes it wrote (manifest.StoredChunkSize), else the bytes
-// of its files, job.Chunk.TotalSize, which errs high.
-func (p *Pipeline) resumedChunkBytes(job *Job) int64 {
+// (#1702): under --auto-tier, the size S3 lists it at, in the listing the
+// resume makes for its class (resumedSize); else its object's size, as the
+// interrupted run's manifest records it, where that is the bytes it wrote
+// (manifest.StoredChunkSize); else the bytes of its files,
+// job.Chunk.TotalSize, an estimate (ClassTotal.Estimated, #2094 review).
+func (p *Pipeline) resumedChunkBytes(ctx context.Context, job *Job, cfg *S3UploaderConfig) (stored int64, estimated bool) {
 	if p != nil && p.resumeIdx != nil {
 		if chunk, ok := p.resumeIdx.storedChunkFor(job.Chunk.Files); ok {
+			if n, ok := p.resumedSize(ctx, objectKeyFor(cfg.Prefix, chunk.S3Key)); ok {
+				return n, false
+			}
 			if n := manifest.StoredChunkSize(&chunk, p.resumeIdx.version); n > 0 {
-				return n
+				return n, false
 			}
 		}
 	}
-	return job.Chunk.TotalSize
+	return job.Chunk.TotalSize, true
 }
 
 // addStoredByClass adds what j stored in each class to r.StoredByClass.
@@ -90,18 +132,20 @@ func (r *Result) addStoredByClass(j *Job) {
 			r.StoredByClass = make(map[types.StorageClass]ClassTotal, len(j.storedByClass))
 		}
 		sum := r.StoredByClass[class]
-		sum.Bytes += t.Bytes
-		sum.Stored += t.Stored
-		sum.Objects += t.Objects
+		sum.add(t)
 		r.StoredByClass[class] = sum
 	}
 }
 
 // StoredBytes returns what S3 stores of the run's upload in every class
-// (ClassTotal.Stored), which the budget prices its storage on (#1702).
+// (ClassTotal.Stored), which the budget prices its storage on (#1702), or 0,
+// not known, when a class's includes an estimate (ClassTotal.Estimated).
 func (r *Result) StoredBytes() int64 {
 	var n int64
 	for _, t := range r.StoredByClass {
+		if t.Estimated {
+			return 0
+		}
 		n += t.Stored
 	}
 	return n

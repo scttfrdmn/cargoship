@@ -3,9 +3,14 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -13,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // assertPricedOnWhatS3Stores checks that the accrual entries of each upload
@@ -77,4 +84,84 @@ func (e *uploadEmulator) storedChunks(t *testing.T, prefix, id string) (objects,
 		}
 	}
 	return objects, stored
+}
+
+// TestResume_AChunkOfUnprovenSizeIsRecordedRaw pins #2094's review, item 2:
+// a resume that skips a stored chunk whose partial-manifest entry doesn't
+// prove its size, as a writer that fell back to the estimate left it (#971),
+// counted the chunk at its files' bytes as what S3 stores, so the entry was
+// measured. Its files compress, so that is far above what S3 lists, and
+// reconcile booked the difference deleted, with GLACIER_IR's early-deletion
+// charge for data nobody deleted. The entry is recorded raw instead, which
+// reconcile measures, booking nothing deleted.
+func TestResume_AChunkOfUnprovenSizeIsRecordedRaw(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the table's prices
+	src := compressibleInterruptedSource(t)
+	prefix := fmt.Sprintf("resume-2094-%d", time.Now().UnixNano())
+	id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) {
+		cfg.ProjectID, cfg.S3StorageClass = "p", "GLACIER_IR"
+	})
+	e.stripChunkProofs(t, prefix, id)
+	runBudgetCmd(t, "set", "p", "--volume", "1")
+	out, err := runResumeCmd(t, id)
+	require.NoError(t, err, out)
+
+	entries := openEntriesOf(t, id)
+	require.Len(t, entries, 1, "one class")
+	en := entries[cargoconfig.StorageClassGlacierIR]
+	require.Positive(t, en.RawBytes)
+	assert.Zero(t, en.StoredBytes, "what S3 stores of the skipped chunk isn't known, so the entry is raw")
+
+	out, err = reconcileCLI(t, "p", "--location", "s3://"+e.bucket+"/"+prefix, "--apply")
+	require.NoError(t, err, out)
+	assert.NotContains(t, out, "early deletion", "nothing was deleted")
+	en = openEntriesOf(t, id)[cargoconfig.StorageClassGlacierIR]
+	require.NotEmpty(t, en.Closes, "reconcile measures the entry\n%s", out)
+	for _, c := range en.Closes {
+		assert.Equal(t, cost.CloseReconcile, c.Reason)
+		assert.Zero(t, c.StoredBytes, "no bytes booked deleted\n%s", out)
+		assert.Zero(t, c.Objects, "no objects booked deleted\n%s", out)
+	}
+	objects, stored := e.storedChunks(t, prefix, id)
+	last := en.Closes[len(en.Closes)-1]
+	assert.Equal(t, []int64{stored, objects}, []int64{last.RemainingBytes, last.RemainingObjects},
+		"measured: what S3 lists of the upload")
+	assert.Less(t, stored, en.RawBytes, "the chunks compress, so S3 stores less than the raw size")
+}
+
+// compressibleInterruptedSource is interruptedSource's tree of 3,000 4 KiB
+// files, each of which compresses.
+func compressibleInterruptedSource(t *testing.T) string {
+	t.Helper()
+	src := t.TempDir()
+	for i := 0; i < interruptedFiles; i++ {
+		body := fmt.Sprintf("cargoship-test resume-2094 %04d\n", i)
+		body += strings.Repeat("z", 4<<10-len(body))
+		require.NoError(t, os.WriteFile(filepath.Join(src, fmt.Sprintf("f%04d.dat", i)), []byte(body), 0o600))
+	}
+	return src
+}
+
+// stripChunkProofs rewrites upload id's partial manifest under prefix with
+// no chunk entry proving its size, no checksum and no frames, as a writer
+// that fell back to the estimate recorded it (#971).
+func (e *uploadEmulator) stripChunkProofs(t *testing.T, prefix, id string) {
+	t.Helper()
+	ctx := context.Background()
+	m, err := manifest.DownloadPartialManifestFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.NotEmpty(t, m.Chunks, "the interrupted run stored a chunk")
+	for i := range m.Chunks {
+		c := &m.Chunks[i]
+		require.Positive(t, manifest.StoredChunkSize(c, m.Version), "chunk %s's entry proves its size to begin with", c.S3Key)
+		c.Checksum, c.Frames = "", nil
+	}
+	data, err := m.ToJSONCompressed()
+	require.NoError(t, err)
+	_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(manifest.UploadKey(prefix, id, manifest.PartialManifestFileNameGZ)), Body: bytes.NewReader(data)})
+	require.NoError(t, err)
 }

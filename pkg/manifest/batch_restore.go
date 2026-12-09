@@ -2108,7 +2108,7 @@ func (se *SelectiveExtractor) expectedObjectBytes(s3Key string) int64 {
 
 // trustedChunkSize returns the chunk object's recorded CompressedSize when it is
 // known to be the true size of the uploaded bytes, else 0 (unknown), as
-// StoredChunkSize judges it. It is a lower bound for the stored object only
+// recordedChunkSize judges it. It is a lower bound for the stored object only
 // when:
 //   - the manifest is format 2.1 or later: before #445 (first released with 2.1,
 //     in v0.24.0) CompressedSize held the UNCOMPRESSED estimate, so a v0.16-v0.18
@@ -2126,7 +2126,7 @@ func (se *SelectiveExtractor) expectedObjectBytes(s3Key string) int64 {
 func (se *SelectiveExtractor) trustedChunkSize(s3Key string) int64 {
 	for i := range se.manifest.Chunks {
 		if c := &se.manifest.Chunks[i]; c.S3Key == s3Key {
-			return StoredChunkSize(c, se.manifest.Version)
+			return recordedChunkSize(c, se.manifest.Version)
 		}
 	}
 	return 0

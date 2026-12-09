@@ -14,12 +14,16 @@ A cost budget is checked against CargoShip's own **estimate** of what its
 now kept to the window's end, and the upload kept to it, with its requests (see
 [The budget gate](#the-budget-gate)). Before v0.52.0 it was checked against the
 spend recorded when each upload, sync or fleet cycle completed: one month's
-storage of the bytes S3 stores of it, plus its requests, which is still what
-the records hold. Since v0.52.0 both price storage on what S3 stores, a
-chunked upload's compressed archives; before, they priced the files' size
-before compression
-([#1702](https://github.com/scttfrdmn/cargoship/issues/1702)), and the
-records and entries written then keep that size. Both are at AWS list prices, or net of your
+storage of what it stored, plus its requests (what the records still hold).
+Since v0.52.0 both price storage on what S3 stores, a chunked upload's
+compressed archives, where CargoShip knows it; before, they priced the files'
+size before compression
+([#1702](https://github.com/scttfrdmn/cargoship/issues/1702)). Where it
+doesn't know it, for a chunk an older run stored without recording its size,
+or a multipart upload a resume left open, the upload is still priced on the
+files' size until `cargoship budget reconcile --apply` measures it. Records
+written by v0.51.1 or earlier keep their raw size, and so do the accrual
+entries built from them, until reconcile measures them. Both are at AWS list prices, or net of your
 [contract pricing](/guides/cost/pricing#contract-pricing) when
 `cost_control.pricing` is set; budgets are enforced on the net figure. Neither is
 your AWS bill: retrieval, data transfer out, requests made by other tools, and

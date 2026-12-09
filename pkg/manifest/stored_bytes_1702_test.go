@@ -9,10 +9,10 @@ import (
 // TestUploadStoredBytes (#1702): what S3 stores of an upload, which the budget
 // prices its storage on, is each chunk's object, at the size its manifest
 // entry records where its writer recorded the bytes it wrote: format 2.1 or
-// later, with a whole-object checksum or frames. Elsewhere the size is an
-// estimate (#971), so the chunk counts the bytes of the files stored in it,
-// each part once and no duplicate, which errs high for compressible data. A
-// direct upload's objects are its files, at their sizes.
+// later, with a whole-object checksum or frames that sum to it. Elsewhere the
+// size is an estimate (#971), and #2094's review: so is the upload's, 0, not
+// known, so the budget records it on its raw bytes, which reconcile measures.
+// A direct upload's objects are its files, at their sizes.
 func TestUploadStoredBytes(t *testing.T) {
 	files := []FileEntry{
 		{Path: "a", Size: 1000, S3Key: "c0"},
@@ -35,13 +35,15 @@ func TestUploadStoredBytes(t *testing.T) {
 			m:    &Manifest{Version: ManifestVersion, Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 100, Checksum: "sum0"})},
 			want: 100 + 30 + 10,
 		},
-		"a chunk with no checksum or frames counts its files": {
-			m:    &Manifest{Version: ManifestVersion, Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 100})},
-			want: 1000 + 500 + 30 + 10,
+		"a chunk with no checksum or frames: not known": {
+			m: &Manifest{Version: ManifestVersion, Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 100})},
 		},
-		"before format 2.1, every chunk counts its files": {
-			m:    &Manifest{Version: "2.0", Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 100, Checksum: "sum0"})},
-			want: 1000 + 500 + 3000 + 1000,
+		"a chunk whose frames don't sum to its size: not known": {
+			m: &Manifest{Version: ManifestVersion, Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 1,
+				Frames: []FrameEntry{{CompressedSize: 60}, {CompressedOffset: 60, CompressedSize: 40}}})},
+		},
+		"before format 2.1: not known": {
+			m: &Manifest{Version: "2.0", Files: files, Chunks: chunks(ChunkEntry{CompressedSize: 100, Checksum: "sum0"})},
 		},
 		"a direct upload's objects are its files": {
 			m: &Manifest{Version: ManifestVersion, Files: []FileEntry{
@@ -58,10 +60,19 @@ func TestUploadStoredBytes(t *testing.T) {
 }
 
 // TestStoredChunkSize (#1702): a chunk's recorded size is the object's when
-// its writer recorded the bytes it wrote, and 0, not known, otherwise.
+// its writer recorded the bytes it wrote, and 0, not known, otherwise. #2094's
+// review: a framed chunk's only when its frames, which tile the object, sum to
+// it. A partial manifest edited to set one framed chunk's size to 1 priced a
+// 1.5 MB chunk at a byte, on a resume, which without --skip-existing doesn't
+// check it against S3. A restore judges a chunk's size by trustedChunkSize,
+// which this doesn't change.
 func TestStoredChunkSize(t *testing.T) {
+	frames := []FrameEntry{{CompressedSize: 60}, {CompressedOffset: 60, CompressedSize: 40}}
 	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Checksum: "sum"}, ManifestVersion))
-	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Frames: []FrameEntry{{}}}, "2.1"))
+	assert.Equal(t, int64(100), StoredChunkSize(&ChunkEntry{CompressedSize: 100, Frames: frames}, "2.1"))
+	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 1, Frames: frames}, "2.1"), "frames that don't sum to it")
+	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 1, Frames: frames, Checksum: "sum"}, "2.1"),
+		"frames that don't sum to it, with a checksum")
 	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 100}, ManifestVersion), "no checksum, no frames")
 	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 100, Checksum: "sum"}, "2.0"), "before format 2.1")
 	assert.Zero(t, StoredChunkSize(&ChunkEntry{CompressedSize: 0, Checksum: "sum"}, ManifestVersion), "no size")

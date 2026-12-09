@@ -265,8 +265,8 @@ func TestSweepWith_ALeftoverOfOneNameUnderEachRoot(t *testing.T) {
 			for _, k := range []string{"chunk-0", "chunk-1."} {
 				assert.NotContains(t, stderr, k)
 			}
-			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 25, Objects: 2}},
-				p.undeleted, "both leftovers are counted")
+			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 25, Stored: 25, Objects: 2}},
+				p.undeleted, "both leftovers are counted, at the sizes S3 lists them at")
 		})
 	}
 }
