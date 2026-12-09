@@ -252,7 +252,7 @@ func (r *rebalanceRecord) othersVacated(l cost.AccrualLedger, after map[string]l
 		if !tracked[u.id] {
 			continue
 		}
-		if d, ok := accrualDeletionOf(r.bucket, u, cost.CloseRebalance, before[u], left[u], done); ok {
+		if d, ok := accrualDeletionOf(r.bucket, u, cost.CloseRebalance, before[u], left[u], done, nil); ok {
 			ds = append(ds, d)
 		}
 	}
@@ -269,7 +269,7 @@ func (r *rebalanceRecord) rebalanceOf(after map[string]listedObject, confirmed [
 		for _, k := range confirmed {
 			done[k] = true
 		}
-		if d, ok := accrualDeletionOf(r.bucket, r.upload, cost.CloseRebalance, r.before, after, done); ok {
+		if d, ok := accrualDeletionOf(r.bucket, r.upload, cost.CloseRebalance, r.before, after, done, nil); ok {
 			rb.Vacated = &d
 		}
 	}

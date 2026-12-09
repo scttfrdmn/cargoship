@@ -619,7 +619,10 @@ Examples:
 			// the deletion, on every way out once it has begun; and those of
 			// the uploads whose objects its manifest names, as a compacted
 			// one names its former ancestors' (#1941 review, F2).
-			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys)
+			// #2110: and of the files a direct upload before #2052 stored
+			// under the prefix cleaned, which it deletes there (#2088).
+			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
+				cleanedFilesOf(prefix, m))
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
