@@ -962,10 +962,15 @@ stops accruing there:
   entry stays open on those files, counted as `delete` counts them
   ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). When its
   manifest can't be read, records a key it can't count, or that root can't
-  be listed, the upload goes unrecorded, and scuttle names it. A scuttle of
-  the root records its deletion under the prefix cleaned, where the entry
-  isn't (below), so it closes the entry only with a `budget reconcile
-  --location s3://b/x//y --apply` after it, as scuttle's line says.
+  be listed, the upload goes unrecorded, and scuttle names it. Either way
+  the entry stays open only until a `budget reconcile --apply`. Scuttle
+  deletes the upload's manifest, which is what names those files, so the
+  reconcile finds nothing of the upload at its location and closes the
+  entry while they stay billed, which errs low. So scuttle the root first,
+  as scuttle's line says: the scuttle of the prefix then closes the entry
+  itself. After it, scuttle the root, then run `budget reconcile --location
+  s3://b/x//y --apply`. A scuttle of the root records its deletion under the
+  prefix cleaned, where the entry isn't (below), so it doesn't close it.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload
@@ -979,6 +984,18 @@ It is recorded only when a budget store exists, and it needs the store's
 use. It never stops a deletion. If a listing or the store fails, the objects
 are deleted anyway, the command warns, and the data accrues in the ledger
 until `budget reconcile --apply` finds it gone.
+
+Since v0.52.0, `scuttle` of a prefix that holds a direct upload from before
+v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, also
+lists that upload's root under the prefix cleaned, which is outside the
+prefix it scuttles. It does in a dry run too, and with no budget store, so
+it needs `s3:ListBucket` on that prefix. With a budget store it also reads
+the upload's manifest, which needs `s3:GetObject` on
+`<prefix>/uploads/*/manifest.json*`. Neither stops the scuttle. A root S3
+refuses listing is named as one that can't be listed, with no command to
+delete it, and an upload whose manifest it can't read goes unrecorded, with
+a warning. A policy that limits `s3:ListBucket` with an `s3:prefix`
+condition on the prefix as typed gets that line for each such upload.
 
 ### Balancing data opens a cohort
 

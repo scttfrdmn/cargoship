@@ -186,11 +186,17 @@ func hasKey(listing map[string]listedObject, key string) bool {
 }
 
 // printKeptCleaned says on w what a scuttle of a prefix leaves stored of
-// kept, its uploads' roots under the prefix cleaned, and the command that
-// deletes each: a scuttle of the root, then, with a budget store, a
-// reconcile at the upload's location, which closes its entry. A deletion
-// under the cleaned prefix is recorded there, and closes no entry recorded
-// at the upload's own location (cost.AccrualDeletion.Location).
+// kept, its uploads' roots under the prefix cleaned, and the scuttle of each
+// root that deletes it, to run first. #2150 review, M1: the upload's
+// manifest under the prefix is what names its files there. Once the scuttle
+// deletes it, nothing does, and `budget reconcile --apply`, which finds an
+// upload by its location, closes its entry while they stay billed. A scuttle
+// of the root first leaves the manifest, and the scuttle of the prefix then
+// closes the entry itself. One after it records its deletion under the
+// prefix cleaned, which closes no entry recorded at the upload's location
+// (cost.AccrualDeletion.Location), so, with a budget store, it names the
+// reconcile at that location that closes the entry then. #2150 review, N2:
+// each argument is quoted as a shell takes it (shellArg).
 func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
 	if len(kept) == 0 {
 		return
@@ -198,6 +204,7 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 	p("⚠️  Stored outside the prefix, so scuttle doesn't delete them: a direct upload before v0.52.0 to a prefix with an\n")
 	p("   interior // or a . or .. segment stored its files under the prefix with those collapsed. Each is billed still:\n")
+	named := false
 	for _, k := range kept {
 		location := cost.UploadLocation(bucket, k.upload.prefix)
 		if k.err != nil {
@@ -206,11 +213,18 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 		}
 		p("   - upload %q (%s): %s (%s) under s3://%s/%s\n", k.upload.id, location,
 			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), bucket, k.root)
-		p("     To delete them: cargoship scuttle --bucket %s --prefix %s", bucket, k.root)
+		p("     To delete them, before this scuttle: cargoship scuttle --bucket %s --prefix %s\n", shellArg(bucket), shellArg(k.root))
 		if budget {
-			p(", then cargoship budget reconcile --location %s --apply, which closes its budget entry", location)
+			p("     After it: that scuttle, then cargoship budget reconcile --location %s --apply\n", shellArg(location))
 		}
-		p("\n")
+		named = true
+	}
+	if named {
+		p("   Scuttle each root first: once this scuttle deletes an upload's manifest, nothing names its files there.\n")
+		if budget {
+			p("   This scuttle then closes each upload's budget entry. Once it deletes a manifest, `cargoship budget reconcile --apply`\n")
+			p("   closes that upload's entry while its files there stay billed: delete them before it.\n")
+		}
 	}
 	p("\n")
 }

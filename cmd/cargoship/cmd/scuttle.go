@@ -65,7 +65,8 @@ segment (s3://b/x//y) stored its files under the prefix with those collapsed
 Scuttle doesn't delete them, since that prefix holds the uploads stored there
 too. Before it asks to confirm, and in its summary ("Left stored"), it names
 each such upload's root there, what it holds, and the scuttle of that root
-that deletes it.
+that deletes it. Run that first: the upload's manifest under the prefix is
+what names those files, and once scuttle deletes it, nothing does.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
@@ -74,11 +75,15 @@ entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
 doesn't refuse. An upload's files it leaves under the collapsed prefix keep
-its entry open on them. A scuttle of their root there records its deletion
-under that prefix, not the upload's location, so it is closed by a
-"budget reconcile --location" of the upload's location after it. An upload
-whose files there it can't tell are its own (its manifest can't be read, or
-their root can't be listed) is left out of the record, with a warning.
+its entry open on them, but only until a "budget reconcile --apply": with the
+upload's manifest deleted, the reconcile finds nothing of it at its location,
+and closes the entry while those files stay billed. Scuttle their root first,
+and this scuttle closes the entry itself. A scuttle of the root after this
+one records its deletion under the collapsed prefix, not the upload's
+location, so a "budget reconcile --location" of the upload's location after
+it closes the entry. An upload whose files there it can't tell are its own
+(its manifest can't be read or records a key it can't count, or their root
+can't be listed) is left out of the record, with a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

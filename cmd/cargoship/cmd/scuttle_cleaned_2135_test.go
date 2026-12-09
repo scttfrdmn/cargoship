@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,15 +114,19 @@ func TestCleanedRootsKept_FindsTheFilesAScuttleLeavesUnderTheCleanedPrefix(t *te
 
 // TestPrintKeptCleaned_SaysWhatAScuttleLeavesAndHowToDeleteIt pins #2135's
 // notice: each upload's root under the prefix cleaned that a scuttle leaves,
-// what it holds, and the command that deletes it; and, with a budget store,
-// the reconcile that closes the upload's entry then, since a deletion under
-// the cleaned prefix is recorded there, not where the entry is
-// (TestScuttleAdvice_ScuttlingTheRootThenAReconcileClosesTheEntry).
+// what it holds, and the scuttle that deletes it, to run before this one
+// (#2150 review, M1). With a budget store, it warns that once this scuttle
+// deletes the manifest, a reconcile closes the entry while the files stay
+// billed, and names the reconcile that closes it after the root's scuttle
+// (TestScuttleAdvice_TheRootFirstClosesTheEntry). #2150 review, N2: each
+// argument is quoted, so a prefix with a space pastes as one.
 func TestPrintKeptCleaned_SaysWhatAScuttleLeavesAndHowToDeleteIt(t *testing.T) {
 	kept := []keptCleaned{
 		{upload: uploadAt{prefix: "x//y", id: "V"}, root: "x/y/uploads/V/", objects: map[string]listedObject{
 			"x/y/uploads/V/files/a.txt": {size: 10}, "x/y/uploads/V/files/b.txt": {size: 20}}},
 		{upload: uploadAt{prefix: "x//y", id: "W"}, root: "x/y/uploads/W/", err: errors.New("api error AccessDenied")},
+		{upload: uploadAt{prefix: "my data//y", id: "S"}, root: "my data/y/uploads/S/", objects: map[string]listedObject{
+			"my data/y/uploads/S/files/c.txt": {size: 5}}},
 	}
 	for _, budget := range []bool{false, true} {
 		t.Run(fmt.Sprintf("budget store %t", budget), func(t *testing.T) {
@@ -131,18 +136,29 @@ func TestPrintKeptCleaned_SaysWhatAScuttleLeavesAndHowToDeleteIt(t *testing.T) {
 			t.Log(got)
 			assert.Contains(t, got, "scuttle doesn't delete them")
 			assert.Contains(t, got, `upload "V" (s3://b/x//y): 2 objects (30 B) under s3://b/x/y/uploads/V/`)
-			assert.Contains(t, got, "cargoship scuttle --bucket b --prefix x/y/uploads/V/")
+			first := "To delete them, before this scuttle: cargoship scuttle --bucket b --prefix x/y/uploads/V/\n"
+			assert.Contains(t, got, first, "the root's scuttle comes first")
+			assert.Contains(t, got, "Scuttle each root first: once this scuttle deletes an upload's manifest, nothing names its files there.")
+			assert.Contains(t, got, "To delete them, before this scuttle: cargoship scuttle --bucket b --prefix 'my data/y/uploads/S/'\n")
 			assert.Contains(t, got, `upload "W" (s3://b/x//y): its root s3://b/x/y/uploads/W/ can't be listed: api error AccessDenied`)
 			assert.NotContains(t, got, "--prefix x/y/uploads/W/", "no command deletes what can't be listed")
-			reconcile := "cargoship budget reconcile --location s3://b/x//y --apply"
-			if budget {
-				assert.Contains(t, got, reconcile)
-			} else {
+			after := "After it: that scuttle, then cargoship budget reconcile --location s3://b/x//y --apply\n"
+			if !budget {
 				assert.NotContains(t, got, "budget reconcile")
+				assert.NotContains(t, got, "budget entry")
+				return
 			}
+			assert.Contains(t, got, after)
+			assert.Less(t, strings.Index(got, first), strings.Index(got, after), "the root first, the reconcile after")
+			assert.Contains(t, got, "After it: that scuttle, then cargoship budget reconcile --location 's3://b/my data//y' --apply\n")
+			assert.Contains(t, got, "This scuttle then closes each upload's budget entry. Once it deletes a manifest, "+
+				"`cargoship budget reconcile --apply`\n   closes that upload's entry while its files there stay billed: delete them before it.")
 		})
 	}
-	assert.Equal(t, "2 objects (30 B) of 1 upload, under the prefix with its // or . or .. collapsed (see above); "+
+	var out bytes.Buffer
+	printKeptCleaned(&out, "b", kept[1:2], true)
+	assert.NotContains(t, out.String(), "Scuttle each root first", "no root is named to scuttle")
+	assert.Equal(t, "3 objects (35 B) of 2 uploads, under the prefix with its // or . or .. collapsed (see above); "+
 		"1 more upload's root there can't be listed", leftStoredLine(kept))
 	assert.Empty(t, leftStoredLine(nil))
 }
@@ -286,40 +302,79 @@ func TestScuttleRecord_KeepsADirectUploadsEntryOpenOnItsFilesUnderTheCleanedPref
 			assert.Contains(t, errOut, `The budget store doesn't record this deletion of upload "V"`)
 			assert.Contains(t, errOut, `"s3://b/x/y/uploads/V/"`, "it names the root under the prefix cleaned")
 			assert.Contains(t, errOut, tc.warns)
+			if !tc.denied { // listCleaned's warning (#2147 words it)
+				// #2150 review, M1: with V's manifest deleted, a reconcile
+				// finds nothing of V at s3://b/x//y.
+				assert.Contains(t, errOut, "`cargoship budget reconcile --apply` closes it once nothing of the upload is stored under "+
+					"its location, while what is left of it under the prefix cleaned, which no manifest names once the upload's is "+
+					"deleted, stays billed: scuttle that root first.")
+			}
 		})
 	}
 }
 
-// TestScuttleAdvice_ScuttlingTheRootThenAReconcileClosesTheEntry pins the
-// advice #2135's notice gives. A scuttle of V's root under the prefix
-// cleaned, x/y/uploads/V/, deletes V's files there, but records the deletion
-// at s3://b/x/y, and V's entry is at s3://b/x//y, which a deletion recorded
-// elsewhere doesn't close (cost.AccrualDeletion.Location). A reconcile at
-// s3://b/x//y, which then finds none of V stored, closes it.
-func TestScuttleAdvice_ScuttlingTheRootThenAReconcileClosesTheEntry(t *testing.T) {
+// TestScuttleAdvice_TheRootFirstClosesTheEntry pins the advice #2135's
+// notice gives, and the order it gives it in (#2150 review, M1). V's
+// manifest under x//y is all that names its files under the prefix cleaned,
+// x/y/uploads/V/.
+//   - A scuttle of that root first leaves the manifest, and records its
+//     deletion at s3://b/x/y, which closes no entry recorded at s3://b/x//y
+//     (cost.AccrualDeletion.Location). The scuttle of x//y then finds the
+//     root empty, and closes V's entry whole.
+//   - A scuttle of x//y first deletes the manifest. The root's scuttle after
+//     it closes nothing, as above, and a reconcile at s3://b/x//y then, which
+//     finds none of V stored, closes it.
+//   - A reconcile before the root's scuttle finds nothing of V at
+//     s3://b/x//y either, and closes V's entry as gone while its files are
+//     stored, billed: what the notice warns of. #2136 changes that, as it
+//     does after a prune.
+func TestScuttleAdvice_TheRootFirstClosesTheEntry(t *testing.T) {
 	const (
-		own = "x//y/uploads/V/manifest.json.gz"
-		a   = "x/y/uploads/V/files/a.txt"
-		b   = "x/y/uploads/V/files/b.txt"
+		own  = "x//y/uploads/V/manifest.json.gz"
+		a    = "x/y/uploads/V/files/a.txt"
+		b    = "x/y/uploads/V/files/b.txt"
+		root = "x/y/uploads/V/"
 	)
+	reconcile := func(t *testing.T, f *fakeBuckets) {
+		t.Helper()
+		rep, err := reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/x//y"}, apply: true})
+		require.NoError(t, err, rep)
+	}
 	at := time.Now().Add(-time.Hour)
-	reconcileStore(t)
-	f := &fakeBuckets{pageSize: 1}
-	f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
-	f.put("b", b, 20, s3types.ObjectStorageClassStandard, at)
-	storeManifest2095(t, f, own, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y",
-		SourcePath: "/src", Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: a, Size: 10}, {Path: "/src/b.txt", S3Key: b, Size: 20}}})
-	record2135(t, "V", 30, 2)
+	for _, tc := range []struct {
+		name string
+		// steps are the scuttles, by prefix, and reconciles ("") in order.
+		steps []string
+		// stored is how many of V's files are stored after them.
+		stored int
+	}{
+		{name: "the root, then x//y, as the notice says", steps: []string{root, "x//y/"}},
+		{name: "x//y, then the root, then a reconcile, as the notice says after it", steps: []string{"x//y/", root, ""}},
+		{name: "x//y, then a reconcile: it closes the entry while V's files are stored", steps: []string{"x//y/", ""}, stored: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			f := &fakeBuckets{pageSize: 1}
+			f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+			f.put("b", b, 20, s3types.ObjectStorageClassStandard, at)
+			storeManifest2095(t, f, own, &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b",
+				Prefix: "x//y", SourcePath: "/src",
+				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: a, Size: 10}, {Path: "/src/b.txt", S3Key: b, Size: 20}}})
+			record2135(t, "V", 30, 2)
 
-	scuttle2135(t, f, "x//y/")
-	require.Len(t, openEntries2135(t, "V"), 1, "V's files under x/y are stored still")
-
-	out, errOut := scuttle2135(t, f, "x/y/uploads/V/")
-	t.Log(out, errOut)
-	assert.Empty(t, f.objects["b"], "the scuttle of the root deletes V's files")
-	assert.Len(t, openEntries2135(t, "V"), 1, "a deletion recorded at s3://b/x/y doesn't close V's entry at s3://b/x//y")
-
-	rep, err := reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/x//y"}, apply: true})
-	require.NoError(t, err, rep)
-	assert.Empty(t, openEntries2135(t, "V"), "the reconcile closes it: none of V is stored")
+			for i, step := range tc.steps {
+				if step == "" {
+					reconcile(t, f)
+					continue
+				}
+				out, errOut := scuttle2135(t, f, step)
+				t.Log(step, out, errOut)
+				if i < len(tc.steps)-1 {
+					require.Len(t, openEntries2135(t, "V"), 1, "V's entry stays open after the scuttle of %s: V is stored still", step)
+				}
+			}
+			assert.Len(t, f.objects["b"], tc.stored)
+			assert.Empty(t, openEntries2135(t, "V"), "V's entry is closed")
+		})
+	}
 }

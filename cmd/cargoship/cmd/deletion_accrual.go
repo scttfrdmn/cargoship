@@ -614,8 +614,12 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 			continue
 		}
 		if why, ok := r.excluded[u]; ok {
-			_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: %s. Its entry stays open as it is, "+
-				"and what this deletes of the upload accrues there until `cargoship budget reconcile --apply` finds it gone.\n", u.id, why)
+			// #2150 review, M1: reconcile finds an upload by its location,
+			// and the prefix cleaned only through its manifest, deleted here.
+			_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: %s. Its entry stays open as it is. "+
+				"`cargoship budget reconcile --apply` closes it once nothing of the upload is stored under its location, while what "+
+				"is left of it under the prefix cleaned, which no manifest names once the upload's is deleted, stays billed: scuttle "+
+				"that root first.\n", u.id, why)
 			continue
 		}
 		if d, ok := accrualDeletionOf(r.bucket, u, r.reason, before[u], left[u], done, owners.files[u]); ok {

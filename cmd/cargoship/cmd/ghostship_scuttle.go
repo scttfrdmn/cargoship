@@ -138,9 +138,11 @@ Examples:
 					// #1473: what S3 confirms deleted closes the accrual
 					// entries of the writer's uploads, from listings of its
 					// data prefix made just before and after the deletion.
-					// fleet.CleanBase collapses a writer prefix's empty
-					// segments, so none of its uploads has files under
-					// another prefix path.Join cleaned (#2135).
+					// #2135: an upload stored under the data prefix at a
+					// prefix path.Join changes has its root under that prefix
+					// as path.Join cleans it under the data prefix too, which
+					// the purge sweeps. Only a .. that climbs out of the data
+					// prefix escapes it, which is contrived (#2150 review, N4).
 					errW := cmd.ErrOrStderr()
 					rec := listBeforeSweep(cmd.Context(), errW, s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", cost.CloseScuttle, nil,
 						sweptCleaned{})

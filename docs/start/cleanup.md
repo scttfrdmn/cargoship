@@ -102,7 +102,9 @@ with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its file
 under the prefix with those collapsed (`x/y/uploads/<id>/files/`). Scuttle leaves
 them, and says so before it asks, naming each upload's root there and the scuttle
 of that root that deletes it
-([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)).
+([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). Run that scuttle
+first: the upload's manifest under the prefix is what names those files, and once
+scuttle deletes it, nothing does.
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and
