@@ -992,14 +992,18 @@ its files under the prefix cleaned (`x/y/uploads/<id>/` for `s3://b/x//y`),
 outside the location's `uploads/` (#2052). Under such a prefix reconcile
 reads the manifest of each upload whose root holds no chunk, and counts each
 file the manifest records there (#2095). It counts no object there that the
-manifest doesn't record. It counts all of an upload's files there or none,
-since a file it passed over would be booked as deleted: none when the
-manifest records a key shaped like a chunk or a manifest, or a key in
-neither of the upload's roots, nor when the upload's root there holds a
-manifest, since that root belongs to another upload stored at the cleaned
-prefix. Each such upload, and each whose manifest it can't read or records
-another upload ID, is warned of and left as listed. Under a prefix whose
-cleaned form is the bucket root (`x/..`), such files still aren't counted.
+manifest doesn't record. It counts all of an upload's files or none, under
+either root, since a file it passed over would be booked as deleted. It
+counts none when the manifest records a key shaped like a chunk or a
+manifest, or a key in neither of the upload's roots, or when the upload's
+root there holds a manifest, since that root belongs to another upload
+stored at the cleaned prefix. It counts none either when it can't read the
+manifest, the manifest records another upload ID, or S3 denies listing the
+upload's root there. Each such upload is warned of and left unmeasured
+(`manifest_only`), even its files under the location's own `uploads/`. An
+upload resumed by v0.52.0 can have files under both roots. Under a prefix
+whose cleaned form is the bucket root (`x/..`), such files still aren't
+counted.
 What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,
 the store's time when the listing began. Nothing already in the ledger is
@@ -1056,7 +1060,9 @@ with its code and the reason:
 - `manifest_only`: its manifest is stored, but nothing else is under
   `uploads/<id>/`. A direct upload before v0.31.0 stored its files at
   `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
-  still there.
+  still there. Or, under a prefix with an interior `//`, or a `.` or `..`
+  segment, reconcile can't count all of a direct upload's files, so it
+  counts none of them. A warning says why, and so does the reason.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
@@ -1735,8 +1741,11 @@ Reconcile needs `s3:ListBucket` on each bucket it lists. With `--apply` it
 also needs the store's `accrual/*` permissions above. Under a prefix with an
 interior `//`, or a `.` or `..` segment, it also reads each upload's
 manifest, which needs `s3:GetObject` on `<prefix>/uploads/*/manifest.json*`.
-Without it, each such upload is warned of and left as listed (#2095). Which
-buckets it must list depends on the run:
+It also lists the upload's root under the prefix cleaned (`x/y/uploads/<id>/`
+for `s3://b/x//y`), so a policy that limits `s3:ListBucket` with an
+`s3:prefix` condition must allow that prefix too. Without either permission,
+each such upload is warned of and left unmeasured (`manifest_only`), and the
+run carries on (#2095). Which buckets it must list depends on the run:
 
 - **A run of every project** lists every bucket an open entry is recorded
   in, and each `--location`'s. A listing that fails stops it before it

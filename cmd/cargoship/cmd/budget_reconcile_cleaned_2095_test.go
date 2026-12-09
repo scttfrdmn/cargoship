@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +21,17 @@ import (
 
 // cleanedAt is when the #2095 pins' objects are stored.
 var cleanedAt = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+// refusedV is how reconcile's warning of upload V, under x//y, that it can't
+// count whole ends (#2106 review round 2, Low 1).
+const refusedV = `, so upload "V" is left unmeasured (manifest_only): a direct upload before v0.52.0 may have stored ` +
+	`files of it under "x/y", and a count without them would book them as deleted` + "\n"
+
+// unmeasuredXY is why the listing counts none of an upload's data under
+// x//y that it can't count whole (cost.ListedUpload.Unmeasured), which the
+// report gives as its entry's reason.
+const unmeasuredXY = `a direct upload before v0.52.0 may have stored files of it under "x/y", which reconcile can't count ` +
+	`(a warning says why), so it counts none of its data: a count without them would book them as deleted`
 
 // storeManifest2095 stores m in f at key, as its body, gzipped.
 func storeManifest2095(t *testing.T, f *fakeBuckets, key string, m *manifest.Manifest) {
@@ -68,21 +81,17 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		{name: "the upload's own, stored before the fix", want: own},
 		{name: "another upload's, whose manifest is in that root",
 			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1},
-			warns: `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are, ` +
-				`so no file of upload "V" that a direct upload before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
+			warns:   `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are` + refusedV},
 		{name: "a partial upload's, whose partial manifest is in that root",
 			besides: map[string]int64{"x/y/uploads/V/manifest.partial.json.gz": 1},
-			warns: `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are, ` +
-				`so no file of upload "V" that a direct upload before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
+			warns:   `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are` + refusedV},
 		{name: "an entry recorded in neither of the upload's roots", recorded: "x//y/elsewhere/b.txt",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x//y/elsewhere/b.txt", ` +
-				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/", so no file of upload "V" that a direct ` +
-				`upload before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
+				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"` + refusedV},
 		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40}, want: own},
 		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
-				`which is shaped like an upload's own object, a chunk's or a manifest's, so no file of upload "V" that a direct upload ` +
-				`before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
+				`which is shaped like an upload's own object, a chunk's or a manifest's` + refusedV},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, files := claimsUploadV()
@@ -108,23 +117,27 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 			require.NoError(t, err)
 			assert.False(t, missing)
 			assert.Equal(t, tc.warns, warned.String())
-			newest := cleanedAt
+			newest, unmeasured := cleanedAt, ""
 			if tc.want != nil {
 				newest = cleanedAt.Add(time.Hour)
 			}
-			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: newest}}, got)
+			if tc.warns != "" {
+				unmeasured = unmeasuredXY
+			}
+			assert.Equal(t, map[string]cost.ListedUpload{"V": {Manifest: true, Data: tc.want, Newest: newest, Unmeasured: unmeasured}}, got)
 		})
 	}
 }
 
-// TestListReconcileLocation_AManifestItCantReadLeavesItsUploadAsListed pins
+// TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured pins
 // #2095's reading of a manifest under a prefix path.Join changes: one S3
 // doesn't serve, one that doesn't decode, and one that records another
-// upload ID are warned of, each, and the upload left as it is listed, its
-// entry unmeasured as before. None stops the run, which reads nothing else
-// than it did before (#2095); and a manifest of the upload's own that does
-// read is counted beside them.
-func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadAsListed(t *testing.T) {
+// upload ID are warned of, each, and the upload left with no data counted,
+// its entry unmeasured (manifest_only), even where its root under the
+// prefix as typed holds some (#2106 review round 2, Low 1). None stops the
+// run; and a manifest of the upload's own that does read is counted beside
+// them.
+func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured(t *testing.T) {
 	m, files := claimsUploadV()
 	f := &fakeBuckets{pageSize: 1000}
 	for _, k := range files {
@@ -132,6 +145,7 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadAsListed(t *tes
 	}
 	storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
 	f.put("b", "x//y/uploads/A/manifest.json.gz", 9, s3types.ObjectStorageClassStandard, cleanedAt) // no body: NoSuchKey
+	f.put("b", "x//y/uploads/A/files/t.txt", 5, s3types.ObjectStorageClassStandard, cleanedAt)
 	storeBody2095(f, "x//y/uploads/B/manifest.json", []byte("{not a manifest"))
 	other, _ := claimsUploadV()
 	storeManifest2095(t, f, "x//y/uploads/C/manifest.json.gz", other) // records V
@@ -141,9 +155,9 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadAsListed(t *tes
 	require.NoError(t, err)
 	t.Log(warned.String())
 	assert.Equal(t, map[string]cost.ListedUpload{
-		"A": {Manifest: true, Newest: cleanedAt},
-		"B": {Manifest: true, Newest: cleanedAt},
-		"C": {Manifest: true, Newest: cleanedAt},
+		"A": {Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
+		"B": {Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
+		"C": {Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
 		"V": {Manifest: true, Newest: cleanedAt, Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 2, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt}}},
 	}, got)
 	for _, want := range []string{
@@ -153,9 +167,9 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadAsListed(t *tes
 	} {
 		assert.Contains(t, warned.String(), want)
 	}
-	assert.Equal(t, 3, bytes.Count(warned.Bytes(), []byte(`, so no file of upload `)), "each is said once")
-	assert.Contains(t, warned.String(), `so no file of upload "A" that a direct upload before v0.52.0 stored under "x/y" is counted, `+
-		"and it stays as listed\n")
+	assert.Equal(t, 3, bytes.Count(warned.Bytes(), []byte(` is left unmeasured (manifest_only): `)), "each is said once")
+	assert.Contains(t, warned.String(), `, so upload "A" is left unmeasured (manifest_only): a direct upload before v0.52.0 may have stored `+
+		`files of it under "x/y", and a count without them would book them as deleted`+"\n")
 }
 
 // TestListReconcileLocation_ReadsWhatItReadsAtOnePrefix pins what #2095 reads:
@@ -198,7 +212,7 @@ func TestListReconcileLocation_ReadsWhatItReadsAtOnePrefix(t *testing.T) {
 // stored files at uploads/<id>/<path>, of a source with a top-level shard-…
 // directory, which is shaped like a chunk. Holding is asked of the upload's
 // own root now, once; and an upload that records a key it can't count has
-// none of them counted, and stays as listed.
+// none of them counted, and is left unmeasured.
 func TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
@@ -235,7 +249,7 @@ func TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone(t *testing.T) {
 			out, err := reconcileRun(t, f, reconcileOptions{project: "p"})
 			require.NoError(t, err, out)
 			t.Log(out)
-			assert.NotContains(t, out, "deleted", "nothing was deleted")
+			assert.NotContains(t, out, "objects deleted", "nothing was deleted")
 			assert.NotContains(t, out, "resized")
 			assert.Contains(t, out, tc.want)
 		})
@@ -260,4 +274,104 @@ func TestListReconcileLocation_ReadsNoChunkedUploadsManifest(t *testing.T) {
 	_, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"x//y/uploads/V/manifest.json.gz"}, f.got, "the direct upload's alone")
+}
+
+// TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured pins #2106's
+// review round 2, Lows 1 and 2. An upload can have files under both of its
+// roots: a resume of a direct upload before #2052 keeps the files the
+// interrupted run stored under the prefix cleaned, and stores the rest under
+// the prefix as typed (#2103). When reconcile refused to count its files
+// under the cleaned prefix, it still counted those under the prefix as
+// typed, and the resize booked the rest deleted, early deletion with them.
+// An upload whose only keys there can't be counted wasn't warned of, and
+// was resized the same way. And S3 denying a LIST there, as a policy whose
+// s3:ListBucket has an s3:prefix condition does, stopped the run at the
+// project's own location, where a denied GET of the manifest only warned.
+// Each is warned of now, and the upload left unmeasured (manifest_only),
+// none of its data counted.
+func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) {
+	tail := strings.TrimSuffix(refusedV, "\n")
+	const manifestAt = `the manifest "s3://b/x//y/uploads/V/manifest.json.gz"`
+	const deniedRoot = `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`
+	both := map[string]int64{"files/a.txt": 1000, "files/b.txt": 1}
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name string
+		// cleaned is what the manifest records under x/y/uploads/V/, by name
+		// there, which x/y holds. It records t.txt, 5 B stored under
+		// x//y/uploads/V/files/, too.
+		cleaned  map[string]int64
+		recorded string           // a key the manifest records too, of 50 B, which isn't stored
+		besides  map[string]int64 // what x/y holds beside them
+		unread   bool             // the manifest has no body: a GET of it answers NoSuchKey
+		denied   string           // a prefix of b that S3 denies listing
+		warns    string           // the warning's start, before tail
+	}{
+		{name: "both roots, and a key shaped like a chunk there",
+			cleaned: map[string]int64{"files/a.txt": 1000, "files/b.txt": 1, "shard-0/chunk-0.tar.zst": 50},
+			warns: manifestAt + ` records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
+				`which is shaped like an upload's own object, a chunk's or a manifest's`},
+		{name: "both roots, and a key in neither", cleaned: both, recorded: "x//y/elsewhere/c.txt",
+			warns: manifestAt + ` records a file at "x//y/elsewhere/c.txt", ` +
+				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"`},
+		{name: "both roots, and a manifest in its root there", cleaned: both,
+			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1},
+			warns:   `the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are`},
+		{name: "both roots, and a manifest S3 doesn't serve", cleaned: both, unread: true,
+			warns: `read the manifest "s3://b/x//y/uploads/V/manifest.json.gz": NoSuchKey: The specified key does not exist.`},
+		{name: "only a key it can't count there", cleaned: map[string]int64{"shard-0/chunk-0.tar.zst": 50},
+			warns: manifestAt + ` records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
+				`which is shaped like an upload's own object, a chunk's or a manifest's`},
+		{name: "both roots, and S3 denies listing its root there", cleaned: both, denied: "x/y/uploads/V/", warns: deniedRoot},
+		{name: "both roots, and S3 denies listing its root there for a manifest", cleaned: both,
+			denied: "x/y/uploads/V/manifest.", warns: deniedRoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
+				Files: []manifest.FileEntry{{Path: "/src/t.txt", S3Key: "x//y/uploads/V/files/t.txt", Size: 5}}}
+			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
+			if tc.denied != "" {
+				f.deniedPrefixes["b/"+tc.denied] = true
+			}
+			f.put("b", "x//y/uploads/V/files/t.txt", 5, s3types.ObjectStorageClassStandard, at)
+			total, objects := int64(5), int64(1)
+			for _, name := range slices.Sorted(maps.Keys(tc.cleaned)) {
+				key := "x/y/uploads/V/" + name
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + strings.TrimPrefix(name, "files/"), S3Key: key, Size: tc.cleaned[name]})
+				f.put("b", key, tc.cleaned[name], s3types.ObjectStorageClassStandard, at)
+				total, objects = total+tc.cleaned[name], objects+1
+			}
+			if tc.recorded != "" {
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/elsewhere/c.txt", S3Key: tc.recorded, Size: 50})
+				total, objects = total+50, objects+1
+			}
+			for k, n := range tc.besides {
+				f.put("b", k, n, s3types.ObjectStorageClassStandard, at)
+			}
+			if tc.unread {
+				f.put("b", "x//y/uploads/V/manifest.json.gz", 9, s3types.ObjectStorageClassStandard, cleanedAt)
+			} else {
+				storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
+			}
+			mgr, err := loadCostManager(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "V", []cost.ClassUsage{{
+				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: total, StoredBytes: total, Objects: objects,
+				Location: "s3://b/x//y"}}, "us-east-1", "V", "p", nil))
+
+			var stderr bytes.Buffer
+			out, err := reconcileRun(t, f, reconcileOptions{project: "p", stderr: &stderr})
+			require.NoError(t, err, out)
+			t.Log(out, stderr.String())
+			assert.NotContains(t, out, "resized", "none of its data is counted")
+			assert.NotContains(t, out, "objects deleted", "nothing was deleted")
+			assert.Regexp(t, `manifest_only "V" \(project "p", "STANDARD", entry \w+\): `+regexp.QuoteMeta(unmeasuredXY)+"\n", out)
+			assert.NotContains(t, out, "before v0.31.0", "its reason is its own")
+			warned := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+			require.Len(t, warned, 1, "one warning, of the upload")
+			assert.True(t, strings.HasPrefix(warned[0], "warning: "+tc.warns), warned[0])
+			assert.True(t, strings.HasSuffix(warned[0], tail), warned[0])
+		})
+	}
 }

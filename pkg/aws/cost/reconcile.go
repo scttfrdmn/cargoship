@@ -98,6 +98,11 @@ type ListedUpload struct {
 	// the open entry whose range holds it, and the rest in its upload's own
 	// entry (cohort.go).
 	Rebalance []ListedChunk `json:"rebalance,omitempty"`
+	// Unmeasured, when it isn't "", is why the listing counts none of its
+	// data, as the lister says: it found some, but can't count it whole, so
+	// a count would book the rest deleted. Its entries are skipped as
+	// ReconcileManifestOnly, with it as the reason (#2106 review round 2).
+	Unmeasured string `json:"unmeasured,omitempty"`
 }
 
 // ReconcileListing is what a listing of one location found.
@@ -1268,9 +1273,12 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	switch {
 	case !listed || len(u.Data) == 0:
 		if listed && (u.Manifest || u.Other > 0) {
+			why := u.Unmeasured
+			if why == "" {
+				why = fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/")
+			}
 			for _, i := range scoped {
-				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly,
-					fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/"))
+				p.skip(&p.out.Entries[i], key, ReconcileManifestOnly, why)
 			}
 			return nil
 		}

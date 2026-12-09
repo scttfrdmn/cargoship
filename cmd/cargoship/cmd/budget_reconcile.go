@@ -183,7 +183,9 @@ It leaves an entry as it is, and says why, when it can't tell:
   manifest_only  its manifest is stored with nothing else under
                  uploads/<id>/. A direct upload before v0.31.0 stored its
                  files at <prefix>/<path>, outside it, so its data may be
-                 there still.
+                 there still. Or, under a prefix with an interior //, or a
+                 . or .. segment, reconcile can't count all of a direct
+                 upload's files, so it counts none; a warning says why.
   not_found      it has no location, and its upload isn't under any location
                  listed, or is matched only by where its other entries are
                  recorded, which the reason names: --location with it checks
@@ -604,8 +606,9 @@ func setOf(ss []string) map[string]bool {
 // #1020), and a direct upload's files from v0.31.0 to v0.43.x, which sat at
 // uploads/<id>/<path>. Under a prefix path.Join changes, it counts too the
 // files a direct upload before #2052 stored under the prefix cleaned
-// (addCleanedFiles), and says on warn, when it isn't nil, of each manifest
-// it couldn't read for them. missing is S3 answering that the bucket doesn't
+// (addCleanedFiles), and says on warn, when it isn't nil, of each upload it
+// can't count whole, which it leaves unmeasured, with no data counted.
+// missing is S3 answering that the bucket doesn't
 // exist; any other failure is an error, and so is a listing cut short
 // (listEveryObject).
 func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
@@ -731,51 +734,76 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // #2106 review, Medium: it counts all of an upload's files there or none.
 // Reconcile books what an entry's listing lost as deleted, early deletion
 // with it (resize), so a count of some of them booked the rest deleted,
-// which never were. None is counted, and the upload is said on warn and
-// left as listed, when the manifest records a key it can't count: one
-// shaped like an upload's own object, a chunk's or a manifest's
+// which never were. The upload is refused, said on warn and none of it
+// counted (round 2, below), when the manifest records a key it can't count:
+// one shaped like an upload's own object, a chunk's or a manifest's
 // (OwnObjectInCleanedPrefix), which another upload may own, or one in
 // neither of the upload's roots, its root under prefix (UploadsPrefixes)
-// and its root under cleaned. Nor when that root holds a manifest
+// and its root under cleaned. And when that root holds a manifest
 // (StoredUploads.Holding, asked once, of that root, not of one in the
 // upload's own tree below it): it is another upload's, the one stored at
 // cleaned, whose ID and paths a manifest under prefix can claim (#2088
-// review, H1). A manifest that can't be read, or that records another
-// upload ID, is said on warn too; a listing that fails is an error.
+// review, H1). So is one whose manifest can't be read, or records another
+// upload ID. A listing that fails, other than one S3 denies, is an error.
+//
+// #2106 review round 2, Low 1: none counted wasn't none. An upload can have
+// files under both roots, as a resume of a direct upload before #2052 stores
+// them (#2103), and its files under prefix were still counted, so the resize
+// booked those under cleaned deleted. An upload whose only keys there can't
+// be counted wasn't said on warn: no file was found to count before the key
+// was checked. Each upload refused is left with no data at all now, its
+// manifest alone, so its entry is unmeasured (manifest_only), as one whose
+// files are all under cleaned is, and is said on warn.
+//
+// Low 2: S3 denying a listing of the root under cleaned, which a policy
+// whose s3:ListBucket has an s3:prefix condition does, stopped the run at
+// the project's own location, where a denied read of the manifest didn't.
+// The upload is refused instead.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
 	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
-	uncounted := func(why, id string) {
+	refuse := func(why, id string) {
+		u := uploads[id]
+		u.Data, u.Rebalance = nil, nil
+		u.Unmeasured = fmt.Sprintf("a direct upload before v0.52.0 may have stored files of it under %q, which reconcile can't count "+
+			"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
+		uploads[id] = u
 		if warn != nil {
-			_, _ = fmt.Fprintf(warn, "warning: %s, so no file of upload %q that a direct upload before v0.52.0 stored under %q "+
-				"is counted, and it stays as listed\n", why, id, cleaned)
+			_, _ = fmt.Fprintf(warn, "warning: %s, so upload %q is left unmeasured (manifest_only): a direct upload before v0.52.0 "+
+				"may have stored files of it under %q, and a count without them would book them as deleted\n", why, id, cleaned)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(manifests)) {
 		where := "s3://" + bucket + "/" + manifests[id].key
 		m, err := readListedManifest(ctx, c, bucket, manifests[id].key, id)
 		if err != nil {
-			uncounted(err.Error(), id)
+			refuse(err.Error(), id)
 			continue
 		}
 		root := manifest.UploadKey(cleaned, id, "")
+		deniedRoot := func(err error) string {
+			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)
+		}
 		files, bad := cleanedFileKeys(m, prefix, id, root)
 		switch {
+		case bad != "":
+			refuse(fmt.Sprintf("the manifest %q records a file at %q, which %s", where, bad, whyUncountable(prefix, id, root, bad, m)), id)
+			continue
 		case len(files) == 0:
 			continue // none stored under cleaned: the listing has them all
-		case bad != "":
-			uncounted(fmt.Sprintf("the manifest %q records a file at %q, which %s", where, bad, whyUncountable(prefix, id, root, bad, m)), id)
-			continue
 		}
 		// The roots the upload's manifest would be in there: Holding finds a
 		// root in each uploads/ segment of the key, and this one has none
 		// below the root, as a file's key may (files/d/uploads/B/…).
 		held, err := stored.Holding(ctx, root+manifest.ManifestFileNameGZ)
-		if err != nil {
+		switch {
+		case isAccessDenied(err):
+			refuse(deniedRoot(err), id)
+			continue
+		case err != nil:
 			return false, fmt.Errorf("list %q, to tell whether another upload's manifest is stored there: %w", "s3://"+bucket+"/"+root, err)
-		}
-		if held != "" {
-			uncounted(fmt.Sprintf("the root %q holds a manifest, another upload's, whose files these are", "s3://"+bucket+"/"+held), id)
+		case held != "":
+			refuse(fmt.Sprintf("the root %q holds a manifest, another upload's, whose files these are", "s3://"+bucket+"/"+held), id)
 			continue
 		}
 		u := uploads[id]
@@ -785,7 +813,11 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 				noteListed(&u, o)
 			}
 		})
-		if missing || err != nil {
+		switch {
+		case isAccessDenied(err):
+			refuse(deniedRoot(err), id)
+			continue
+		case missing || err != nil:
 			return missing, err
 		}
 		uploads[id] = u
