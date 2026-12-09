@@ -2,8 +2,10 @@ package manifest
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -105,19 +107,71 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 }
 
 // TestAliasedTarget_TheFileOfThatName pins that step 3 refuses nothing a
-// name opens as itself, on any platform: a file of that name is replaced
-// as any is, and a name that opens nothing is written.
+// name opens as itself, on any platform: a file or directory of that name
+// is replaced, or written into, as any is, and a name that opens nothing is
+// written. Each directory it looks in is read once (#2093 review, L2).
 func TestAliasedTarget_TheFileOfThatName(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
 	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
-	assert.NoError(t, aliasedTarget(root, "LONGFI~1.TXT"), "nothing there")
+	// Each dirNames reads the destination as a restore finds it, before it
+	// writes anything (aliasedTargets).
+	names := newDirNames(root)
+	assert.NoError(t, names.aliasedTarget("LONGFI~1.TXT"), "nothing there")
+	assert.NoError(t, names.aliasedTarget("LONGDI~1/a.txt"), "nothing there, nor under it")
+	assert.Zero(t, names.reads, "a name that opens nothing isn't looked for")
+
 	require.NoError(t, root.WriteFile("LONGFI~1.TXT", []byte("x"), 0o600))
-	assert.NoError(t, aliasedTarget(root, "LONGFI~1.TXT"), "the file of that name")
-	assert.NoError(t, aliasedTarget(root, "longfi~1.txt"), "in another case")
 	require.NoError(t, root.Mkdir("d", 0o700))
 	require.NoError(t, root.WriteFile("d/LONGFI~1.TXT", []byte("x"), 0o600))
-	assert.NoError(t, aliasedTarget(root, "d/LONGFI~1.TXT"), "in a directory")
+	require.NoError(t, root.Mkdir("LONGDI~1", 0o700))
+	require.NoError(t, root.WriteFile("LONGDI~1/a.txt", []byte("x"), 0o600))
+	names = newDirNames(root)
+	assert.NoError(t, names.aliasedTarget("LONGFI~1.TXT"), "the file of that name")
+	assert.NoError(t, names.aliasedTarget("longfi~1.txt"), "in another case")
+	assert.NoError(t, names.aliasedTarget("d/LONGFI~1.TXT"), "in a directory")
+	assert.NoError(t, names.aliasedTarget("LONGDI~1/a.txt"), "under the directory of that name")
+	assert.NoError(t, names.aliasedTarget("LONGDI~1/LONGFI~2.TXT"), "a new file under it")
+	assert.Equal(t, 2, names.reads, "the destination and d, each once")
+
+	// A tree copied off a FAT volume: many names of the form in a
+	// directory, which is read once, not once a name.
+	require.NoError(t, root.Mkdir("fat", 0o700))
+	for i := range 50 {
+		require.NoError(t, root.WriteFile(fmt.Sprintf("fat/FILE~%d.TXT", i+1), []byte("x"), 0o600))
+	}
+	names = newDirNames(root)
+	for i := range 50 {
+		assert.NoError(t, names.aliasedTarget(fmt.Sprintf("fat/FILE~%d.TXT", i+1)))
+	}
+	assert.Equal(t, 1, names.reads, "the directory is read once")
+}
+
+// TestAliasedTargets_OnlyWhereShortNamesAre pins #2093 review's L2: step 3
+// asks nothing off Windows (no probe), nor of a volume the probe finds makes
+// no short names, nor probes for a restore with no name of the alias form.
+func TestAliasedTargets_OnlyWhereShortNamesAre(t *testing.T) {
+	dest := t.TempDir()
+	root, err := os.OpenRoot(dest)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{{Path: "/src/LONGFI~1.TXT"},
+		{Path: "/src/plain.txt"}}}
+	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
+	entries := []*FileEntry{&m.Files[0], &m.Files[1]}
+	asked := 0
+	probe := func(makes bool) func() bool { return func() bool { asked++; return makes } }
+
+	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil, nil), "off Windows")
+	assert.Nil(t, se.aliasedTargets(root, dest, entries[1:], nil, probe(true)), "no name of the form")
+	assert.Zero(t, asked, "and no probe")
+	assert.Nil(t, se.aliasedTargets(root, dest, entries, map[int]bool{0: true}, probe(true)), "one skipped")
+	assert.Zero(t, asked)
+	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil, probe(false)), "a volume that makes none")
+	assert.Equal(t, 1, asked)
+	if runtime.GOOS != "windows" {
+		assert.Nil(t, shortNamesProbe(root, dest), "only Windows probes")
+	}
 }
 
 // TestBatchRestore_AGenuineShortNameIsOverwritten pins the other direction

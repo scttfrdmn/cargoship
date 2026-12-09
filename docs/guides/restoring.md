@@ -215,9 +215,15 @@ extension only. It may refuse a pair the volume would keep apart, such as
 character beyond ASCII in the long name matches whatever follows it, for the
 same reason.
 
-When `--overwrite` would write an 8.3-form name over a file already there that
-has another name, because the name is that file's alias, that one file fails
-and the file there is kept.
+A stored name in 8.3 form can also be the alias of something already at the
+destination under another name. When `--overwrite` would write such a file
+name over that file, that one file fails and the file there is kept. A
+directory name works the same way. A stored `LONGDI~1/a.txt` would otherwise be
+written into an existing, unrelated `LongDirName`, and with `--overwrite` would
+replace `LongDirName\a.txt`. That file fails too, and the directory there is
+left as it was. The error names what the alias opens. This check runs only on
+Windows, and only when the probe finds that the volume makes short names. It
+reads each destination directory once per restore.
 
 ## Integrity: verified as it restores
 

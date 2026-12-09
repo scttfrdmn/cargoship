@@ -195,38 +195,121 @@ func shortAliasPairs(outputs map[string]string) [][2]storedName {
 	return pairs
 }
 
-// aliasedTarget is the refusal of a write of rel, inside root, whose name
-// has the 8.3 alias form, when the name opens another file, one under
-// another name in its directory: the alias the volume gave that file, which
-// the write would replace (#2071). It covers a file that was at the
-// destination before the restore, and an alias the names alone don't tell
-// (mayAlias). The directory's names are read for it, so only a name of that
-// form that opens a file is checked; one whose directory can't be read is
-// refused. A file written under the name since this check is replaced, as a
-// rename replaces.
-func aliasedTarget(root *os.Root, rel string) error {
-	dir, name := path.Split(rel)
-	if _, _, _, ok := aliasForm(name); !ok {
-		return nil
+// hasAliasForm reports whether a name of rel, a slash path, has the 8.3
+// alias form (aliasForm).
+func hasAliasForm(rel string) bool {
+	return slices.ContainsFunc(strings.Split(rel, "/"), func(name string) bool {
+		_, _, _, ok := aliasForm(name)
+		return ok
+	})
+}
+
+// dirNames are the names in the directories of a restore's destination,
+// inside root, as the restore finds them before it writes anything, each
+// directory read once a restore (#2093 review, L2). Step 3 read a directory
+// for each name it checked, so a directory of many names of the alias form,
+// as a tree copied off a FAT volume holds, was read once for each of them.
+type dirNames struct {
+	root  *os.Root
+	dirs  map[string]*dirListing // by the directory's path, inside root
+	reads int                    // directories read, which a test counts
+}
+
+// dirListing is a directory's names, by their upper case, as NTFS compares
+// them, or the error that cut its reading short. infos, read only to name
+// the file an alias opens, is each name's Lstat.
+type dirListing struct {
+	names map[string]string
+	err   error
+	infos map[string]os.FileInfo
+}
+
+func newDirNames(root *os.Root) *dirNames {
+	return &dirNames{root: root, dirs: map[string]*dirListing{}}
+}
+
+// of is the listing of dir, a path inside the root, read the first time it
+// is asked for.
+func (d *dirNames) of(dir string) *dirListing {
+	if l, ok := d.dirs[dir]; ok {
+		return l
 	}
-	if _, err := root.Lstat(rel); err != nil {
-		return nil // nothing is there to replace
-	}
-	other := "another file"
-	if d, err := root.Open(path.Clean("./" + dir)); err == nil {
-		entries, err := d.ReadDir(-1)
-		_ = d.Close()
+	d.reads++
+	l := &dirListing{names: map[string]string{}}
+	f, err := d.root.Open(dir)
+	if err == nil {
+		var entries []os.DirEntry
+		entries, err = f.ReadDir(-1)
+		_ = f.Close()
 		for _, e := range entries {
-			switch {
-			case err != nil:
-			case strings.EqualFold(e.Name(), name):
-				return nil // the file of that name, replaced as any is
-			case other == "another file" && mayAlias(e.Name(), name):
-				other = fmt.Sprintf("%q", e.Name())
+			l.names[strings.ToUpper(e.Name())] = e.Name()
+		}
+	}
+	l.err = err
+	d.dirs[dir] = l
+	return l
+}
+
+// opened is the name in dir, as listed, of the file or directory fi is, as
+// os.SameFile tells (#2093 review, nit), or "".
+func (d *dirNames) opened(dir string, l *dirListing, fi os.FileInfo) string {
+	if l.infos == nil {
+		l.infos = make(map[string]os.FileInfo, len(l.names))
+		for _, name := range l.names {
+			if info, err := d.root.Lstat(path.Join(dir, name)); err == nil {
+				l.infos[name] = info
 			}
 		}
 	}
-	return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its directory, "+
-		"which the restore would replace; restore it on Linux or macOS, or to a volume that makes no short names",
-		rel, other)
+	for _, name := range slices.Sorted(maps.Keys(l.infos)) {
+		if os.SameFile(fi, l.infos[name]) {
+			return name
+		}
+	}
+	return ""
+}
+
+// aliasedTarget is the refusal of a write of rel, inside the root, when a
+// name of its path that has the 8.3 alias form opens another file or
+// directory, one under another name in its directory: the alias the volume
+// gave it (#2071). The write would replace that file, or, through a
+// directory's alias, which prepareParents reuses as a directory there, go
+// into that directory (#2093 review, L1). It covers what was at the
+// destination before the restore, and an alias the names alone don't tell
+// (mayAlias). A name of that form that opens something is looked for in its
+// directory's names (of), and one whose directory can't be read is refused.
+func (d *dirNames) aliasedTarget(rel string) error {
+	names := strings.Split(rel, "/")
+	for i, name := range names {
+		if _, _, _, ok := aliasForm(name); !ok {
+			continue
+		}
+		at := path.Join(names[:i+1]...)
+		fi, err := d.root.Lstat(at)
+		if err != nil {
+			return nil // nothing is there, nor under it, to replace
+		}
+		dir := path.Dir(at)
+		l := d.of(dir)
+		if _, ok := l.names[strings.ToUpper(name)]; ok && l.err == nil {
+			continue // the file or directory of that name, as any is
+		}
+		isDir := i < len(names)-1
+		other := "another file"
+		if isDir {
+			other = "another directory"
+		}
+		if n := d.opened(dir, l, fi); n != "" {
+			other = fmt.Sprintf("%q", n)
+		}
+		if isDir {
+			return fmt.Errorf("refusing to restore %s: Windows opens the directory name %q as the 8.3 short name of "+
+				"%s in its directory, which the restore would write into; restore it on Linux or macOS, or to a volume "+
+				"that makes no short names", rel, name, other)
+		}
+		return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its "+
+			"directory, which the restore would replace; restore it on Linux or macOS, or to a volume that makes no "+
+			"short names", rel, other)
+	}
+	return nil
 }
