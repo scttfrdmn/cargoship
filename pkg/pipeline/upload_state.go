@@ -101,12 +101,14 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 // ApplyUploadSettings sets the resumable settings of config from s (#1011). A
 // nil s comes from a state saved before settings were recorded; it applies the
 // upload command's defaults instead of Go zero values: per-file checksums on
-// and DefaultFrameSize frames. A recorded frame size below MinFrameSize but 0,
-// which only a release before v0.50.0 (#1627) saved, frames at
-// DefaultFrameSize instead, and warn gets one warning that names both sizes
-// (#2100): `--frame-size 16`, meant as MiB, framed every 16 bytes, and its
-// resume did too. Every resume of a saved state calls it, so none frames at a
-// size --frame-size refuses.
+// and DefaultFrameSize frames. A recorded frame size below MinFrameSize but 0
+// frames at DefaultFrameSize instead, and warn, which may be nil, gets one
+// warning that names both sizes (#2100). A state saved by v0.51.1 or earlier
+// can record one, as --frame-size took any size until #1627: `--frame-size
+// 16`, meant as MiB, framed every 16 bytes, and its resume did too.
+// `cargoship resume` and `create upload --resume` call it, and
+// `upload --resume` frames at its validated --frame-size, so no resume frames
+// at a size --frame-size refuses.
 func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn io.Writer) {
 	if s == nil {
 		config.FileChecksums = true
@@ -117,6 +119,9 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn 
 	config.FrameSize = s.FrameSize
 	if s.FrameSize > 0 && s.FrameSize < MinFrameSize {
 		config.FrameSize = DefaultFrameSize
+		if warn == nil {
+			warn = io.Discard // #2100 review
+		}
 		_, _ = fmt.Fprintf(warn, "⚠️  Warning: upload %s's state records a frame size of %d bytes, below the %d KiB "+
 			"minimum (#1627), so this resume frames the chunks it stores at %d MiB (%d bytes), the default; the "+
 			"chunks already stored keep their frames\n",

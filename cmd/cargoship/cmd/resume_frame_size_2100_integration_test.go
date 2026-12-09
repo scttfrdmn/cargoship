@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -41,15 +42,41 @@ func tinySource2100(t *testing.T) (string, map[string]string) {
 	return writeSourceTree(t, files), files
 }
 
+// interruptedAt16Bytes2100 is an upload of src under prefix, id, interrupted
+// with chunks left to store, whose first run framed at 16 bytes, as v0.51.1
+// or earlier did with --frame-size 16, and whose state records that. first
+// is the keys the first run stored.
+func interruptedAt16Bytes2100(t *testing.T, e *uploadEmulator, src string) (prefix, id string, first map[string]bool) {
+	t.Helper()
+	prefix = fmt.Sprintf("resume-2100-%d", time.Now().UnixNano())
+	id = fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
+	e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.FrameSize = 16 })
+	st, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.NotNil(t, st.Settings)
+	require.Equal(t, int64(16), st.Settings.FrameSize)
+	first = map[string]bool{}
+	for _, k := range e.keys(t, prefix) {
+		first[k] = true
+	}
+	return prefix, id, first
+}
+
+// frameWarning2100 is the warning a resume of interruptedAt16Bytes2100's
+// state gives, but for the upload it names.
+const frameWarning2100 = "records a frame size of 16 bytes, below the 64 KiB minimum (#1627), so this resume " +
+	"frames the chunks it stores at 16 MiB (16777216 bytes), the default"
+
 // TestResumes_FrameARecordedSizeBelowTheMinimumAtTheDefault pins #2100.
-// Since v0.50.0 (#1627) --frame-size is 0 or at least 64 KiB, but a resume
-// doesn't read the flag: `cargoship resume` and `create upload --resume`
-// restored the frame size the upload's state records with no check, so a
-// state a release before v0.50.0 saved with --frame-size 16 resumed at
-// 16-byte frames, which S3 stores at about twice the bytes. Now such a size
-// resumes at DefaultFrameSize, with one warning that names both sizes, and
-// the upload holds chunks of both frame sizes, which every reader reads:
-// restore, verify --deep and the ranged GET of a single file's frame.
+// Since #1627 (v0.52.0) --frame-size is 0 or at least 64 KiB, but a resume
+// doesn't read the flag: `cargoship resume`, and since #1740
+// `create upload --resume`, restored the frame size the upload's state
+// records with no check, so a state v0.51.1 or earlier saved with
+// --frame-size 16 resumed at 16-byte frames, which S3 stores at about twice
+// the bytes. Now such a size resumes at DefaultFrameSize, with one warning
+// that names the upload and both sizes, and the upload holds chunks of both
+// frame sizes, which every reader reads: restore, verify --deep and the
+// ranged GET of a single file's frame.
 // `upload --resume` takes --frame-size, never the recorded size, so it framed
 // at the default before #2100 too, and doesn't warn.
 func TestResumes_FrameARecordedSizeBelowTheMinimumAtTheDefault(t *testing.T) {
@@ -71,28 +98,15 @@ func TestResumes_FrameARecordedSizeBelowTheMinimumAtTheDefault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			src, want := tinySource2100(t)
-			prefix := fmt.Sprintf("resume-2100-%d", time.Now().UnixNano())
-			id := fmt.Sprintf("20261208-%016x", time.Now().UnixNano())
-			// The interrupted run framed at 16 bytes, as a release before
-			// v0.50.0 did with --frame-size 16, and its state records that.
-			e.interruptedUploadWith(t, src, prefix, id, func(cfg *pipeline.PipelineConfig) { cfg.FrameSize = 16 })
-			st, err := resume.LoadState(id)
-			require.NoError(t, err)
-			require.NotNil(t, st.Settings)
-			require.Equal(t, int64(16), st.Settings.FrameSize)
-			first := map[string]bool{}
-			for _, k := range e.keys(t, prefix) {
-				first[k] = true
-			}
+			prefix, id, first := interruptedAt16Bytes2100(t, e, src)
 
 			out, err := tc.resume(t, e, src, prefix, id)
 			require.NoError(t, err, out)
-			warning := "records a frame size of 16 bytes, below the 64 KiB minimum (#1627), so this resume frames the " +
-				"chunks it stores at 16 MiB (16777216 bytes), the default"
 			if tc.warns {
-				assert.Equal(t, 1, strings.Count(out, warning), "one warning names both sizes:\n%s", out)
+				assert.Equal(t, 1, strings.Count(out, "upload "+id+"'s state "+frameWarning2100),
+					"one warning names the upload and both sizes:\n%s", out)
 			} else {
-				assert.NotContains(t, out, warning)
+				assert.NotContains(t, out, frameWarning2100)
 			}
 
 			ms := e.manifestsUnder(t, prefix)
@@ -127,6 +141,42 @@ func TestResumes_FrameARecordedSizeBelowTheMinimumAtTheDefault(t *testing.T) {
 				assert.True(t, ranged.of(manifest.ResolveObjectKey(m.Prefix, m.Bucket, f.S3Key)),
 					"%s is read with a ranged GET of its frame", f.Path)
 			}
+		})
+	}
+}
+
+// TestResumes_RefusedBeforeItsPipelineIsSetUpSaysNothingOfTheFrameSize pins
+// the #2100 review's third nit: the warning that a resume frames the chunks
+// it stores at 16 MiB was said as the resume restored the state's settings,
+// before replanResume, create upload's budget gate or NewPipeline could
+// refuse it, so a resume that stored nothing said it. It is said once the
+// resume's pipeline is set up.
+func TestResumes_RefusedBeforeItsPipelineIsSetUpSaysNothingOfTheFrameSize(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		seam   *func(*pipeline.PipelineConfig) (*pipeline.Pipeline, error)
+		resume func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error)
+	}{
+		{"cargoship resume", &newResumePipeline, func(t *testing.T, _ *uploadEmulator, _, _, id string) (string, error) {
+			return runResumeCmd(t, id)
+		}},
+		{"create upload --resume", &newDirPipeline, func(t *testing.T, e *uploadEmulator, src, prefix, id string) (string, error) {
+			return runCreateUploadDirs(t, e, src, "--prefix", prefix, "--resume", "--upload-id", id)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src, _ := tinySource2100(t)
+			prefix, id, _ := interruptedAt16Bytes2100(t, e, src)
+			prev := *tc.seam
+			t.Cleanup(func() { *tc.seam = prev })
+			*tc.seam = func(*pipeline.PipelineConfig) (*pipeline.Pipeline, error) {
+				return nil, errors.New("cargoship-test 2100: the resume's pipeline is refused")
+			}
+
+			out, err := tc.resume(t, e, src, prefix, id)
+			require.ErrorContains(t, err, "cargoship-test 2100: the resume's pipeline is refused", out)
+			assert.NotContains(t, out, frameWarning2100)
 		})
 	}
 }

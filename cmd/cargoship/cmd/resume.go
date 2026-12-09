@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -178,19 +179,24 @@ Each state file contains upload progress, configuration, and file hashes.
 			// #1959 review round 1 (F1): what the source holds now, not the
 			// interrupted run's plan, so a file renamed since is stored under
 			// its new name.
-			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, cmd.ErrOrStderr())
+			// #2100 review: a warning that the state's frame size is below the
+			// minimum is said once the resume's pipeline is set up, so a resume
+			// refused before it stores anything doesn't say how it frames.
+			var frameWarn bytes.Buffer
+			cfg := newResumePipelineConfig(state, incrementalGuard(parent, s3Client, role, numbered), kmsClient, &frameWarn)
 			if err := replanResume(ctx, cmd.ErrOrStderr(), s3Client, readKMS, state, cfg, state.SourceDir,
 				incrementalWay{resumed: state.UploadID, by: resumeByCommand}); err != nil {
 				return err
 			}
 			fmt.Printf("\n🔄 Resuming — already-uploaded chunks will be skipped.\n\n")
-			pipe, err := pipeline.NewPipeline(cfg)
+			pipe, err := newResumePipeline(cfg)
 			if err != nil {
 				if completedResume(cmd.OutOrStdout(), cmd.ErrOrStderr(), err) != nil {
 					return nil // completed since the check above
 				}
 				return fmt.Errorf("failed to create pipeline: %w", err)
 			}
+			_, _ = frameWarn.WriteTo(cmd.ErrOrStderr())
 			// #1628: SIGINT or SIGTERM stops the run as it stops upload's (#1244):
 			// it keeps what it stored and saves the partial manifest. It ran on a
 			// context nothing cancelled, so a signal killed it mid-run.
@@ -1257,6 +1263,10 @@ func takenVersion(ctx context.Context, warn io.Writer, all []*manifest.Manifest,
 	return taken
 }
 
+// newResumePipeline is how `cargoship resume` sets up the resume's pipeline:
+// pipeline.NewPipeline, which a test swaps to refuse it (#2100 review).
+var newResumePipeline = pipeline.NewPipeline
+
 // displayUploadInfo displays formatted information about an upload state
 // newResumePipelineConfig rebuilds a pipeline config from a saved UploadState in
 // resume mode (#119). It reuses the prior run's UploadID as both UploadID and
@@ -1268,8 +1278,8 @@ func takenVersion(ctx context.Context, warn io.Writer, all []*manifest.Manifest,
 // chain, writer, project, dedup, auto-tier) are restored with
 // pipeline.ApplyUploadSettings; a state saved before they were recorded gets the
 // upload command's defaults. warn gets its warning that a recorded frame size
-// below the minimum resumes at the default (#2100): the run's stderr, or
-// io.Discard for a config built only to plan, so the resume warns once.
+// below the minimum resumes at the default (#2100): the run's, or io.Discard
+// for a config built only to plan, so the resume warns once.
 func newResumePipelineConfig(state *resume.UploadState, s3Client *s3.Client, kmsClient *kms.Client, warn io.Writer) *pipeline.PipelineConfig {
 	shardCount := state.ShardCount
 	if shardCount <= 0 {

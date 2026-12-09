@@ -546,18 +546,21 @@ may have stored`.
   stored ones, and stored every file again.
 - **Frame size** (since v0.52.0). `cargoship resume` and `create upload
   --resume` frame the chunks they store at the size the upload's state
-  records, unless it is below the 64 KiB minimum `--frame-size` has had since
-  v0.50.0. Only a release before v0.50.0 saved such a size (`--frame-size 16`,
-  meant as MiB, framed every 16 bytes). The resume frames the rest at the
-  16 MiB default instead and says so on stderr: `⚠️  Warning: upload
-  <upload-id>'s state records a frame size of 16 bytes, below the 64 KiB
-  minimum (#1627), so this resume frames the chunks it stores at 16 MiB
-  (16777216 bytes), the default; …`
-  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). The chunks
-  the first run stored keep their frames: restore and `verify --deep` read
-  each chunk by its own frame index. `upload --resume` frames at its own
-  `--frame-size`. Before v0.52.0 the other two resumed at the recorded size,
-  however small.
+  records, unless it is below the 64 KiB minimum `--frame-size` has since
+  v0.52.0 ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)). A
+  state saved by v0.51.1 or earlier can record such a size: those releases
+  took `--frame-size 16`, meant as MiB, and framed every 16 bytes. The
+  resume frames the rest at the 16 MiB default instead and says so on
+  stderr: `⚠️  Warning: upload <upload-id>'s state records a frame size of
+  16 bytes, below the 64 KiB minimum (#1627), so this resume frames the
+  chunks it stores at 16 MiB (16777216 bytes), the default; …`
+  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). The state
+  keeps the size it records, so each resume of the upload says so. The
+  chunks the first run stored keep their frames: restore and `verify --deep`
+  read each chunk by its own frame index. `upload --resume` frames at its
+  own `--frame-size`. Before v0.52.0 `cargoship resume` framed at the
+  recorded size, however small, and `create upload --resume` at 16 MiB, as it
+  took none of the state's settings.
 - **The version it builds on** (since v0.52.0). An upload started with
   `--incremental` resumes as a version of the upload its `--prev-manifest`
   named, and a full upload resumes as a full one. An `upload --resume` whose
