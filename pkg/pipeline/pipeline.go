@@ -871,7 +871,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 			directConfig.Stored = func(ctx context.Context, f chunking.File, key string) (bool, error) {
 				return p.directFileStored(ctx, f, key, head, p.config.S3Bucket)
 			}
-			directConfig.StoredClass = p.resumedClass // #1497
+			directConfig.StoredClass = p.storedFileClass // #1497
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)

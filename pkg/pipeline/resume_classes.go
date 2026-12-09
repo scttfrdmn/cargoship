@@ -7,8 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"path"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -53,11 +52,11 @@ type resumedClasses struct {
 // (x/y/uploads/<id>/files/… under x//y), which neither root is, and a resume
 // skips it there (storedAtKey). It took rule, and so did such a file the
 // resume couldn't delete. The upload's own files/ root under the prefix
-// cleaned (manifest.CleanedFilesRoot) is listed too, and a key not listed is
-// looked up as that uploader keyed it: cleaned, as storedAtKey takes it. The
-// listing is read only, for the class, and only of the upload's files: the
-// cleaned prefix's other uploads, and their chunks, aren't listed (#2088
-// review H1), so a key cleaned matches only a file there.
+// cleaned (manifest.CleanedFilesRoot) is listed too. Each key is looked up
+// exactly: the one the file's entry records (storedFileClass, noteUndeleted).
+// The listing is read only, for the class, and only of the upload's files:
+// the cleaned prefix's other uploads, and their chunks, aren't listed (#2088
+// review H1).
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if p == nil || p.config == nil || p.config.TierSelector == nil || !p.config.TierSelector.Enabled {
 		return rule
@@ -85,12 +84,29 @@ func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.Stor
 	if class, ok := p.resumed.byKey[key]; ok {
 		return class
 	}
-	if cleaned != "" {
-		if class, ok := p.resumed.byKey[strings.TrimLeft(path.Clean(key), "/")]; ok {
-			return class
+	return rule
+}
+
+// storedFileClass is resumedClass for the direct file f a resume skips,
+// which this run keys at key (DirectUploaderConfig.StoredClass): the class of
+// the object at the key f's entry records, the object the skip keeps the
+// entry naming (storedDirectFile), as noteUndeleted looks up a replaced
+// one's.
+//
+// #2103 review, Lows 1 and 2: it looked up this run's key, then its form
+// cleaned, whichever the entry records. So the file took the class of an
+// object the entry doesn't name, one an upload at the cleaned prefix under
+// the same ID stored there, or one at this run's key beside the one the
+// entry records under the prefix cleaned. A prefix with a leading slash, as
+// a state before #1012 carries, has no cleaned root, so its file, stored
+// at /x/uploads/<id>/files/…, took rule.
+func (p *Pipeline) storedFileClass(ctx context.Context, f chunking.File, key string, rule types.StorageClass) types.StorageClass {
+	if p != nil {
+		if e, ok := p.resumeIdx.storedDirectFile(f, key); ok {
+			key = e.S3Key
 		}
 	}
-	return rule
+	return p.resumedClass(ctx, key, rule)
 }
 
 // replacedClassTimeout bounds replacedClasses' reads, which get at most half

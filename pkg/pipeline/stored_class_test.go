@@ -244,7 +244,8 @@ func TestDirectStoreFile_SkippedFileReportsItsStoredClass(t *testing.T) {
 	stage := &DirectUploaderStage{config: &DirectUploaderConfig{
 		Prefix: "p", UploadID: "u", SourcePath: "/src",
 		Stored: func(context.Context, chunking.File, string) (bool, error) { return true, nil },
-		StoredClass: func(_ context.Context, key string, rule types.StorageClass) types.StorageClass {
+		StoredClass: func(_ context.Context, f chunking.File, key string, rule types.StorageClass) types.StorageClass {
+			require.Equal(t, "/src/a", f.Path, "the file skipped")
 			require.Equal(t, "p/uploads/u/files/a", key)
 			require.Equal(t, types.StorageClassStandard, rule)
 			return types.StorageClassDeepArchive

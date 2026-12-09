@@ -234,10 +234,11 @@ type DirectUploaderConfig struct {
 	// stored file, unchanged, at key, so it is not sent again (#1318). Nil
 	// sends every file.
 	Stored func(ctx context.Context, file chunking.File, key string) (bool, error)
-	// StoredClass, on a resumed upload, returns the class of the object at key
-	// that Stored reported stored, given rule, the class this run picks for it
-	// (#1497: the budget records each class the upload is in). Nil is rule.
-	StoredClass func(ctx context.Context, key string, rule types.StorageClass) types.StorageClass
+	// StoredClass, on a resumed upload, returns the class of the object that
+	// Stored reported the interrupted run stored file in, this run keying it
+	// at key, given rule, the class this run picks for it (#1497: the budget
+	// records each class the upload is in). Nil is rule.
+	StoredClass func(ctx context.Context, file chunking.File, key string, rule types.StorageClass) types.StorageClass
 	// OnFileStored, when set, is called after each file is stored, so the
 	// first resume-state save happens once the first file lands (#1244, #1318).
 	OnFileStored func()
@@ -435,13 +436,15 @@ func (s *DirectUploaderStage) fileStorageClass(preAssigned types.StorageClass, f
 	return selectStorageClass(s.config.StorageClass, s.config.TierSelector, preAssigned, []chunking.File{file})
 }
 
-// storedClass is the class of the object at key that a resumed upload skips,
-// given rule, the class this run picks for it (#1497; see StoredClass).
-func (s *DirectUploaderStage) storedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
+// storedClass is the class of the object a resumed upload skips for file,
+// which this run keys at key, given rule, the class this run picks for it
+// (#1497; see StoredClass).
+func (s *DirectUploaderStage) storedClass(ctx context.Context, file chunking.File, key string,
+	rule types.StorageClass) types.StorageClass {
 	if s.config.StoredClass == nil {
 		return rule
 	}
-	return s.config.StoredClass(ctx, key, rule)
+	return s.config.StoredClass(ctx, file, key, rule)
 }
 
 // submitFileUpload submits a single file upload, stored in class, to the worker
@@ -505,7 +508,7 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		}
 		if stored {
 			atomic.AddInt64(&s.filesSkipped, 1)
-			return s.storedClass(ctx, s3Key, class), file.Size, nil // #1497
+			return s.storedClass(ctx, file, s3Key, class), file.Size, nil // #1497
 		}
 	}
 
