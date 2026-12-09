@@ -71,8 +71,11 @@ func TestCleanupPartialUpload_CountsWhatS3Held(t *testing.T) {
 			for _, part := range strings.Split(string(body), "<Key>")[1:] {
 				k := part[:strings.Index(part, "</Key>")]
 				deleteAsked = append(deleteAsked, k)
-				if refuse[k] {
+				switch {
+				case refuse[k]:
 					fmt.Fprintf(&b, "<Error><Key>%s</Key><Code>AccessDenied</Code><Message>refused</Message></Error>", k)
+				case !strings.Contains(string(body), "<Quiet>true</Quiet>"): // each deleted key is listed, as S3 does
+					fmt.Fprintf(&b, "<Deleted><Key>%s</Key></Deleted>", k)
 				}
 			}
 			mu.Unlock()
