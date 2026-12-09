@@ -951,7 +951,10 @@ stops accruing there:
   includes counting all of an upload's files there or none, and none in a
   root that holds another upload's manifest. With none counted, the deletion
   counts only the upload's objects under the location's own
-  `uploads/<id>/`.
+  `uploads/<id>/`. That root needs `s3:ListBucket` on the prefix cleaned
+  (see [Reconcile permissions](#reconcile-permissions)). When S3 refuses the
+  listing, only that upload goes unrecorded: the command names it, and its
+  entries accrue until `budget reconcile --apply` finds the data gone.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload

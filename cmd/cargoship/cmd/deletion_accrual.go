@@ -390,14 +390,17 @@ type deletionRecord struct {
 	bucket  string
 	reason  cost.CloseReason
 	uploads []uploadAt
-	// roots is what the listings list: every root of uploads, or a prefix
-	// they are all under.
+	// roots is what the listings list together: every root of uploads, or a
+	// prefix they are all under, but those of cleaned.
 	roots  []string
 	before map[string]listedObject
 	// cleaned is the files of uploads a direct upload before #2052 stored
 	// under the prefix as path.Join cleaned it (cleanedFilesOf), whose roots
-	// there roots holds.
-	cleaned map[uploadAt]cleanedFiles
+	// there are listed each on its own (listCleaned), and unlisted those of
+	// them a listing failed of, before the deletion or after it: the uploads
+	// whose root one is are left out of the record.
+	cleaned  map[uploadAt]cleanedFiles
+	unlisted map[string]bool
 }
 
 // listBeforeDeletion lists the roots of uploads in bucket, and of every other
@@ -416,26 +419,82 @@ type deletionRecord struct {
 // and closed the upload's entry whole, which errs low. A root is listed even
 // when none of its files is deleted: a prune keeps those another manifest
 // there names (keysNotNamedBy).
+//
+// #2131 review, gap 3: each such root is listed on its own (listCleaned).
+// Listed with the others, a role S3 refuses a listing of one, which main
+// never listed, lost the record of every upload the deletion deleted of.
 func listBeforeDeletion(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, bucket string, reason cost.CloseReason,
 	uploads []uploadAt, keys []string, cleaned map[uploadAt]cleanedFiles) *deletionRecord {
 	if len(uploads) == 0 || !budgetStoreExists() {
 		return nil
 	}
 	uploads = withUploadsOf(uploads, keys)
-	roots := rootsOf(uploads)
-	for _, u := range slices.SortedFunc(maps.Keys(cleaned), func(a, b uploadAt) int {
-		return cmp.Or(strings.Compare(a.prefix, b.prefix), strings.Compare(a.id, b.id))
-	}) {
-		if r := cleaned[u].root; !slices.Contains(roots, r) {
-			roots = append(roots, r)
-		}
-	}
+	own := cleanedRoots(cleaned)
+	roots := slices.DeleteFunc(rootsOf(uploads), func(r string) bool { return slices.Contains(own, r) })
 	before, err := listObjectsUnder(ctx, client, bucket, roots)
 	if err != nil {
 		warnUnrecordedDeletion(errW, err)
 		return nil
 	}
-	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: roots, before: before, cleaned: cleaned}
+	r := &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: roots, before: before, cleaned: cleaned}
+	r.listCleaned(ctx, errW, r.before)
+	return r
+}
+
+// cleanedRoots is the roots of cleaned's files, sorted, each once.
+func cleanedRoots(cleaned map[uploadAt]cleanedFiles) []string {
+	var roots []string
+	for _, c := range cleaned {
+		if !slices.Contains(roots, c.root) {
+			roots = append(roots, c.root)
+		}
+	}
+	slices.Sort(roots)
+	return roots
+}
+
+// listCleaned lists each root of r.cleaned on its own into objects, but those
+// a listing failed of already. One whose listing fails is unlisted, and each
+// upload whose files are in it is left out of the record, as `budget
+// reconcile` leaves one it can't list there unmeasured (addCleanedFiles),
+// said on errW: what is left of it there can't be told.
+func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, objects map[string]listedObject) {
+	for _, root := range cleanedRoots(r.cleaned) {
+		if r.unlisted[root] {
+			continue
+		}
+		got, err := listObjectsUnder(ctx, r.client, r.bucket, []string{root})
+		if err != nil {
+			if r.unlisted == nil {
+				r.unlisted = map[string]bool{}
+			}
+			r.unlisted[root] = true
+			for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
+				if r.cleaned[u].root == root {
+					_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing its root under the prefix cleaned, "+
+						"where a direct upload before v0.52.0 stored its files, failed: %v. What it deletes of the upload accrues there until "+
+						"`cargoship budget reconcile --apply` finds it gone.\n", u.id, err)
+				}
+			}
+			continue
+		}
+		maps.Copy(objects, got)
+	}
+}
+
+// leftOut reports whether u is left out of r's record: its root under the
+// prefix cleaned couldn't be listed, or one of its own roots is one that
+// couldn't (an upload stored at the cleaned prefix).
+func (r *deletionRecord) leftOut(u uploadAt) bool {
+	if c, ok := r.cleaned[u]; ok && r.unlisted[c.root] {
+		return true
+	}
+	return slices.ContainsFunc(uploadRoots(u.prefix, u.id), func(root string) bool { return r.unlisted[root] })
+}
+
+// compareUploadAt orders uploads by prefix, then ID.
+func compareUploadAt(a, b uploadAt) int {
+	return cmp.Or(strings.Compare(a.prefix, b.prefix), strings.Compare(a.id, b.id))
 }
 
 // cleanedFiles is the files of an upload that a direct upload before #2052
@@ -520,6 +579,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		warnUnrecordedDeletion(errW, fmt.Errorf("listing what is left after it: %w", err))
 		return
 	}
+	r.listCleaned(ctx, errW, after)
 	mgr, err := loadCostManager(ctx)
 	if err != nil {
 		warnUnrecordedDeletion(errW, err)
@@ -534,7 +594,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
-		if !tracked[u.id] {
+		if !tracked[u.id] || r.leftOut(u) {
 			continue
 		}
 		if d, ok := accrualDeletionOf(r.bucket, u, r.reason, before[u], left[u], done, owners.files[u]); ok {

@@ -23,6 +23,79 @@ func removeObjects(f *fakeBuckets, bucket string, keys []string) {
 	f.objects[bucket] = slices.DeleteFunc(f.objects[bucket], func(o s3types.Object) bool { return slices.Contains(keys, aws.ToString(o.Key)) })
 }
 
+// TestDeletionRecord_ARootUnderTheCleanedPrefixItCantListLeavesThatUploadOut
+// pins #2131 review, gap 3, with aff52d6's probe: a prune of V, a direct
+// upload before #2052 whose files under x/y it keeps, and W, stored since,
+// whose one file it deletes, by a role S3 refuses a listing of V's root under
+// the prefix cleaned. That root was listed with the others, in one listing,
+// so its refusal dropped the whole record, W's too, which main never listed.
+// It is listed on its own now, and leaves V alone out of the record, warned
+// of, before the deletion or after it.
+func TestDeletionRecord_ARootUnderTheCleanedPrefixItCantListLeavesThatUploadOut(t *testing.T) {
+	const (
+		a, b = "x/y/uploads/V/files/a.txt", "x/y/uploads/V/files/b.txt"
+		v, w = "x//y/uploads/V/manifest.json.gz", "x//y/uploads/W/manifest.json.gz"
+		wf   = "x//y/uploads/W/files/w.txt"
+	)
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		before bool // S3 refuses the listing before the deletion; else only the one after
+	}{
+		{name: "refused before the deletion", before: true},
+		{name: "refused after it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			mv := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
+				Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: a, Size: 10}, {Path: "/src/b.txt", S3Key: b, Size: 20}}}
+			mw := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "W", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
+				Files: []manifest.FileEntry{{Path: "/src/w.txt", S3Key: wf, Size: 7}}}
+			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
+			f.put("b", a, 10, s3types.ObjectStorageClassStandard, at)
+			f.put("b", b, 20, s3types.ObjectStorageClassStandard, at)
+			f.put("b", wf, 7, s3types.ObjectStorageClassStandard, at)
+			storeManifest2095(t, f, v, mv)
+			storeManifest2095(t, f, w, mw)
+			mgr, err := loadCostManager(context.Background())
+			require.NoError(t, err)
+			for id, n := range map[string]int64{"V": 30, "W": 7} {
+				objects := int64(2)
+				if id == "W" {
+					objects = 1
+				}
+				require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), id, []cost.ClassUsage{{
+					StorageClass: cargoconfig.StorageClassStandard, SizeBytes: n, StoredBytes: n, Objects: objects,
+					Location: "s3://b/x//y"}}, "us-east-1", id, "p", nil))
+			}
+
+			if tc.before {
+				f.deniedPrefixes["b/x/y/uploads/V/"] = true
+			}
+			deleted := []string{v, w, wf}
+			var out, errW bytes.Buffer
+			rec := listBeforeDeletion(context.Background(), &errW, f, "b", cost.ClosePrune,
+				[]uploadAt{{prefix: "x//y", id: "V"}, {prefix: "x//y", id: "W"}}, deleted, cleanedFilesOf("x//y", mv, mw))
+			require.NotNil(t, rec, errW.String())
+			removeObjects(f, "b", deleted)
+			f.deniedPrefixes["b/x/y/uploads/V/"] = true
+			rec.record(context.Background(), &out, &errW, deleted)
+			t.Log(out.String(), errW.String())
+
+			ws := accrualEntryOf(t, "W")
+			require.Len(t, ws, 1)
+			require.Len(t, ws[0].Closes, 1, "W's deletion is recorded")
+			assert.True(t, ws[0].Closes[0].Whole)
+			vs := accrualEntryOf(t, "V")
+			require.Len(t, vs, 1)
+			assert.Empty(t, vs[0].Closes, "V is left out: what is left of it can't be listed")
+			assert.Contains(t, errW.String(), `upload "V"`, "it is named")
+			assert.Contains(t, errW.String(), `"s3://b/x/y/uploads/V/"`, "with the root it can't list")
+			assert.NotContains(t, errW.String(), `upload "W"`)
+		})
+	}
+}
+
 // TestDeletionRecord_CountsADirectUploadsFilesUnderTheCleanedPrefix pins
 // #2110, item 1. A direct upload before #2052 to x//y stored its manifest at
 // x//y/uploads/V/ and its files at x/y/uploads/V/files/…, under the prefix
