@@ -136,7 +136,7 @@ jobs:
         run: go test -tags e2e ./tests/e2e/ -timeout 10m
 
   integration:
-    name: Integration (emulator)
+    name: Integration (emulator, all but cmd)
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -163,8 +163,95 @@ jobs:
       # they still run, while the sleep-heavy multiregion failover/perf tests
       # (~85s, pure timing, no S3) skip — cutting this job's multiregion cost from
       # ~104s to ~19s. Those perf tests run in their own lane, not here.
-      - name: Run integration tests
-        run: go test -tags integration -short ./... -timeout 15m
+      #
+      # #2098: every package but cmd/cargoship/cmd, which integration-cmd runs
+      # in shards. The list is go list's of ./..., with the same tags, so a new
+      # package runs here without being listed. It refuses when cmd isn't in
+      # the list, as when it moves: integration-cmd's shards would then test
+      # nothing.
+      - name: Run integration tests (every package but cmd/cargoship/cmd)
+        run: |
+          set -euo pipefail
+          cmd=github.com/scttfrdmn/cargoship/cmd/cargoship/cmd
+          mapfile -t all < <(go list -tags integration ./...)
+          mapfile -t rest < <(printf '%s\n' "${all[@]}" | grep -vxF "$cmd")
+          if [ "${#rest[@]}" -ne "$((${#all[@]} - 1))" ]; then
+            echo "::error::$cmd is not one of ./...'s packages: update this job and integration-cmd"
+            exit 1
+          fi
+          echo "Testing ${#rest[@]} of ./...'s ${#all[@]} packages: integration-cmd runs $cmd"
+          go test -tags integration -short -timeout 15m "${rest[@]}"
+
+  # #2098: cmd/cargoship/cmd's integration tests took 860 s of go test's 15m
+  # in the integration job, at 37955e6a, and a run went past it on #2094. It
+  # runs here in shards, one runner each, split by scripts/ci/race-shards.sh
+  # as integration-race-cmd splits it under -race (#1862), with the same
+  # checks: each entry is labelled the shard it runs, and the shards' -run
+  # patterns select every test of the package exactly once. A test's shard is
+  # a hash of its name, so a new test lands in one without being listed. Each
+  # shard's package time is kept to half its -timeout: when one grows past
+  # about 7 minutes, add an entry.
+  integration-cmd:
+    name: Integration (emulator, cmd ${{ matrix.shard }} of ${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false # a failure in one shard doesn't hide the others' results
+      matrix:
+        shard: [1, 2, 3]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check that the shards run every test
+        env:
+          LABEL: ${{ matrix.shard }}
+          INDEX: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          bash scripts/ci/race-shards.sh entry "$LABEL" "$INDEX" "$SHARDS"
+          bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration
+
+      - name: Run cmd/cargoship/cmd's integration tests (one shard)
+        env:
+          INDEX: ${{ strategy.job-index }}
+          SHARDS: ${{ strategy.job-total }}
+        run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -timeout 15m
+
+  # #2098: main's ruleset requires a check named "Integration (emulator)",
+  # which was the one job that ran every package. This job has that name, and
+  # passes only when the job for every other package and each of cmd's shards
+  # passed, so the ruleset still gates all of them without naming each shard.
+  # It runs when one of them fails too (always()), so a failure fails it
+  # rather than skipping it.
+  integration-all:
+    name: Integration (emulator)
+    needs: [integration, integration-cmd]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every integration job to pass
+        env:
+          REST: ${{ needs.integration.result }}
+          CMD: ${{ needs.integration-cmd.result }}
+        run: |
+          echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD"
+          if [ "$REST" != success ] || [ "$CMD" != success ]; then
+            echo "::error::an integration job didn't pass: every package but cmd $REST, cmd's shards $CMD"
+            exit 1
+          fi
 
   test-race:
     name: Test with Race Detector
@@ -270,10 +357,7 @@ jobs:
           INDEX: ${{ strategy.job-index }}
           SHARDS: ${{ strategy.job-total }}
         run: |
-          if [ "$LABEL" != "$((INDEX + 1))" ]; then
-            echo "::error::matrix entry $((INDEX + 1)) is labelled shard $LABEL: list the shards as 1 to $SHARDS, in order"
-            exit 1
-          fi
+          bash scripts/ci/race-shards.sh entry "$LABEL" "$INDEX" "$SHARDS"
           bash scripts/ci/race-shards.sh check "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -race
 
       - name: Run cmd/cargoship/cmd's integration tests with race detector (one shard)
