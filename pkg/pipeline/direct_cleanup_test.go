@@ -135,8 +135,9 @@ func TestCleanupIncompleteError(t *testing.T) {
 
 // deleteObjectsServer is a minimal S3 endpoint for cleanup: it answers
 // DeleteObjects with an <Error> for each key ending in one of refuse's suffixes
-// (the value is the code), or the whole request with status and code when
-// status isn't 200.
+// (the value is the code), and lists each other key as deleted unless the
+// request is quiet, as S3 does; or the whole request with status and code
+// when status isn't 200.
 func deleteObjectsServer(t *testing.T, status int, code string, refuse map[string]string) *s3.Client {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +152,7 @@ func deleteObjectsServer(t *testing.T, status int, code string, refuse map[strin
 			return
 		}
 		var req struct {
+			Quiet   bool `xml:"Quiet"`
 			Objects []struct {
 				Key string `xml:"Key"`
 			} `xml:"Object"`
@@ -162,10 +164,15 @@ func deleteObjectsServer(t *testing.T, status int, code string, refuse map[strin
 		var b strings.Builder
 		b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
 		for _, o := range req.Objects {
+			refused := false
 			for suffix, c := range refuse {
 				if strings.HasSuffix(o.Key, suffix) {
 					fmt.Fprintf(&b, "<Error><Key>%s</Key><Code>%s</Code><Message>refused</Message></Error>", o.Key, c)
+					refused = true
 				}
+			}
+			if !refused && !req.Quiet {
+				fmt.Fprintf(&b, "<Deleted><Key>%s</Key></Deleted>", o.Key)
 			}
 		}
 		b.WriteString("</DeleteResult>")

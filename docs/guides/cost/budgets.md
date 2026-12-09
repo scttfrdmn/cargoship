@@ -418,8 +418,9 @@ Where the projection errs:
   that need one), its padding to 512 bytes and a chunk's end blocks: 2.6 to
   3.1 KiB a file with a source path of up to 256 bytes, more for a longer
   one; and zstd's headers, at most 0.04% of the size at the smallest
-  `--frame-size`, 64 KiB, and more for the smaller frames a resume of an
-  upload interrupted before v0.50.0 can still cut. That errs high: for data
+  `--frame-size`, 64 KiB, which a resume cuts too: a state that records a
+  smaller one frames at the default
+  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). That errs high: for data
   that compresses, and for many tiny files, whose headers zstd mostly
   compresses away. A resume counts each file left, by its state or, if its
   source has grown since, by a scan of what the resumed run uploads, with the
@@ -1003,7 +1004,11 @@ each upload's data objects by storage class. Every object under
 (`manifest.partial*`) and compaction backups (`*.pre-compact.bak`). That
 covers a chunked upload's `shard-N/` chunks and a direct upload's files,
 wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
-and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. What it
+and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. A direct upload before
+v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, stored
+its files under the prefix cleaned (`x/y/uploads/<id>/` for `s3://b/x//y`),
+outside the location's `uploads/`, so reconcile finds its manifest alone and
+leaves its entry as it is (`manifest_only`) (#2052). What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,
 the store's time when the listing began. Nothing already in the ledger is
 rewritten.

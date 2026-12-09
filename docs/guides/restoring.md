@@ -143,9 +143,32 @@ refused before anything is written, as two names for one file are, and two from
 different versions are handled as a rename, as above
 ([#1621](https://github.com/scttfrdmn/cargoship/issues/1621)). Before, the second
 file replaced the first, and both were counted restored. Restore them on Linux
-or macOS to keep both. Windows can't write a file under a directory whose name
-ends in a space (`d /f.txt`) at all: the directory is made as `d`, and the
-restore counts that file as failed.
+or macOS to keep both.
+
+A Linux or macOS source can also hold a name Windows can't create at all:
+- a name with `<`, `>`, `:`, `"`, `|`, `?`, `*` or a control character;
+- a name with a backslash (`a\b.txt`), which Windows reads as a separator
+  between names. Before v0.52.0 it restored as `a/b.txt`, and could merge with
+  a real `a/b.txt`;
+- a device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `COM¹` to
+  `COM³`, `LPT1` to `LPT9`, `LPT¹` to `LPT³`, `CONIN$` or `CONOUT$`, also with
+  spaces or dots after it (`CON `). Before Windows 11, this includes a device
+  name with an extension, such as `aux.c`;
+- a directory whose name ends in a space, in two or more dots, or in a space and
+  a dot (`d /f.txt`, `d../f.txt`, `d ./f.txt`). Windows makes the directory
+  without them, but looks for a file under it with them. It drops a single
+  final dot both ways, so a name that ends in one dot (`d./f.txt`) is one name
+  both ways, `d`, as above.
+
+Since v0.52.0 a restore on Windows counts each such file as failed before it
+requests or writes anything for it, and names the rule the name breaks
+([#2072](https://github.com/scttfrdmn/cargoship/issues/2072)). The other files
+restore. For a name that only a directory breaks, `restore --flatten` and
+`download --flatten` restore the file without its directories. Otherwise, or in
+`cargoship shell` and `browse`, which have no `--flatten`, restore it on Linux
+or macOS. Before, such a file failed partway, with an error that named a
+temporary file or said `path escapes from parent`. Any file stored after it in
+the same chunk failed too.
 
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
@@ -181,6 +204,58 @@ or which copies it would leave out. A restore that waits on Glacier saves
 `download` and `browse` take the flag as well. `list` and `verify` name each
 such file on stderr and say what a restore does with it, and `list --json`
 reports them as `root_spelling_copies`.
+
+### Windows 8.3 short names
+
+On an NTFS volume that makes 8.3 short names, a file whose name isn't a valid
+8.3 name gets a second name, its alias. For example, `LongFileName.txt` is also
+`LONGFI~1.TXT`. Windows makes them on the system drive by default.
+
+A Linux or macOS source can hold `LongFileName.txt` and a file literally named
+`LONGFI~1.TXT` as two files. Restored to such a volume, they were one: the
+second was written over the first through its alias, and both were counted
+restored.
+
+Since v0.52.0 a restore on Windows refuses such a pair before anything is
+written, and names both stored files
+([#2071](https://github.com/scttfrdmn/cargoship/issues/2071)). This applies to
+two file names in one directory and to two directory names. It asks the
+destination whether its volume makes short names, once and only when the
+restore holds such a pair. A probe that fails counts as a volume that does.
+Restore such files on Linux or macOS, or to a volume that makes no short names.
+To check a volume, run `fsutil 8dot3name query D:`. Restoring each file to a
+separate directory with `--file` also works, but `--flatten` doesn't help,
+since the two names are in one directory already.
+
+The pair is found from the names alone. NTFS makes an alias from the long
+name's first six characters (with spaces and all dots but the last dropped),
+`~1` to `~4`, and the first three characters of its extension. Past four such
+names in a directory, it uses two characters, four hex digits of a hash, and a
+number (`LO1A2B~1.TXT`). The hash can't be predicted from the names, so a
+stored name of that hashed form is matched by its first two characters and its
+extension only. It may refuse a pair the volume would keep apart, such as
+`LO1A2B~1.TXT` beside `LogFile-2026.txt`, but it never lets one merge. A
+character beyond ASCII in the long name matches whatever follows it, for the
+same reason.
+
+The restore's own temporary files count as names too. Each file is written as
+`.cargoship-restore-<hex>.tmp` beside where it goes, and a file with no
+checksum of its own waits as one until its chunk is proven. Such a file's alias
+is `CARGOS~1.TMP` to `CARGOS~4.TMP`, or of the hashed form past four, such as
+`CA1A2B~1.TMP`. A stored file of that name would replace the waiting file
+through its alias. So a stored name that may be such an alias is refused the
+same way, in a directory that a file is restored to and at the top of the
+destination.
+
+A stored name in 8.3 form can also be the alias of something already at the
+destination under another name. When `--overwrite` would write such a file
+name over that file, that one file fails and the file there is kept. A
+directory name works the same way. A stored `LONGDI~1/a.txt` would otherwise be
+written into an existing, unrelated `LongDirName`, and with `--overwrite` would
+replace `LongDirName\a.txt`. That file fails too, and the directory there is
+left as it was. The error names what the alias opens. This check runs only on
+Windows, and only when the probe finds that the volume makes short names. It
+reads each destination directory once per restore.
 
 ## Integrity: verified as it restores
 

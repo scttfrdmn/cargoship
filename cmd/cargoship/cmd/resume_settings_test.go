@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"io"
 	"reflect"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func loadStateJSON(t *testing.T, body string) *resume.UploadState {
 // command's defaults.
 func TestNewResumePipelineConfig_OldStateKeepsUploadDefaults(t *testing.T) {
 	st := loadStateJSON(t, `{"upload_id":"20260101-old","source_dir":"/data","bucket":"b","prefix":"p","shard_count":8}`)
-	cfg := newResumePipelineConfig(st, &s3.Client{}, nil)
+	cfg := newResumePipelineConfig(st, &s3.Client{}, nil, io.Discard)
 	assert.True(t, cfg.FileChecksums, "per-file checksums are on by default for upload; a resume must keep them")
 
 	def, err := humanize.ParseBytes(NewUploadCmd().Flags().Lookup("frame-size").DefValue)
@@ -69,7 +70,7 @@ func TestNewResumePipelineConfig_RestoresSavedSettings(t *testing.T) {
     "tier": {"hot_days": 10, "cold_days": 60, "archive_days": 200, "max_tier": "GLACIER", "default_class": "STANDARD", "fallback_to_mtime": true}
   }
 }`)
-	cfg := newResumePipelineConfig(st, &s3.Client{}, nil)
+	cfg := newResumePipelineConfig(st, &s3.Client{}, nil, io.Discard)
 
 	assert.False(t, cfg.FileChecksums, "an explicit --no-file-checksums must survive resume")
 	assert.Equal(t, int64(4<<20), cfg.FrameSize)
@@ -152,7 +153,7 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 	require.NoError(t, resume.SaveState(pipeline.NewUploadState(orig)))
 	st, err := resume.LoadState(orig.UploadID)
 	require.NoError(t, err)
-	got := newResumePipelineConfig(st, &s3.Client{}, nil)
+	got := newResumePipelineConfig(st, &s3.Client{}, nil, io.Discard)
 	// #1835 review: the rebuilt selector applies the access times the first
 	// run recorded only to a file not modified since that run started, which
 	// the first run's own selector has no need of.

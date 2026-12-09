@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -614,6 +615,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				return fmt.Errorf("%w: upload %s was started with --encrypt-manifest, which create upload doesn't take; "+
 					"resume it with `cargoship resume %s`%s", ErrUsage, started.UploadID, started.UploadID, where)
 			}
+			// #2022: nothing records the mode, as when the upload's local
+			// state, saved by v0.46.0 or earlier, records none and it was
+			// interrupted before its first partial-manifest save. The objects
+			// say, as with no local state (below).
+			if found.transferMode() == "" {
+				if err := keepListedResumeMode(ctx, s3Client, bucket, prefix, found.id, chunkFlags, pipelineConfig); err != nil {
+					return err
+				}
+			}
 			// #1459, #1624 review round 3: against the key the resume takes,
 			// first, since only a new upload can take a key the upload started
 			// without. It said to pass --kms-key-id or set storage.kms_key_id,
@@ -659,15 +669,8 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// found (KeepListedTransferMode). A listing that fails refuses the
 			// flags, since nothing then says how the upload stores its files.
 			// Without the flags, the pipeline lists it, as it always has.
-			if len(chunkFlags) > 0 {
-				mode, lerr := pipeline.ListedTransferMode(ctx, s3Client, bucket, prefix, found.id)
-				if lerr != nil {
-					return listedModeUnknownError(found.id, chunkFlags, lerr)
-				}
-				if mode == resume.TransferModeDirect {
-					return directChunkFlagsError(found.id, chunkFlags)
-				}
-				pipeline.KeepListedTransferMode(pipelineConfig, found.id, mode)
+			if err := keepListedResumeMode(ctx, s3Client, bucket, prefix, found.id, chunkFlags, pipelineConfig); err != nil {
+				return err
 			}
 			// #1459: nothing to resume was found, so it runs as a new upload,
 			// with its own key.
@@ -685,6 +688,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// change set. The checks run again just before the manifest is written.
 	var resumed *resume.UploadState
 	role := parentRole{}
+	// #2100 review: the resume's warning that its state's frame size is below
+	// the minimum, said once its pipeline is set up, so a resume refused
+	// before then (replanResume, the budget gate) doesn't say how it frames.
+	var frameWarn bytes.Buffer
 	if resumeMode {
 		id := pipelineConfig.ResumeUploadID
 		if resumed, err = found.state(); err != nil {
@@ -711,7 +718,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			case err != nil:
 				return err
 			default:
-				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings)
+				pipeline.ApplyUploadSettings(pipelineConfig, resumed.Settings, &frameWarn)
 				// #1957 review round 3: the project the resume kept, the state's
 				// or, for a state that records none, --project's. It gates and
 				// records the upload, and ApplyUploadSettings put the state's,
@@ -830,6 +837,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		if err != nil {
 			return fmt.Errorf("failed to create pipeline for %s: %w", sourceDir, err)
 		}
+		_, _ = frameWarn.WriteTo(cmd.ErrOrStderr()) // --resume takes one directory
 		if progressCallback != nil {
 			pipe.SetProgressCallback(progressCallback)
 		}
@@ -1379,15 +1387,8 @@ func (f *createResumeFound) state() (*resume.UploadState, error) {
 // chunked beside a partial manifest of direct files took --shards, said it
 // packed every file into chunks, and resumed direct.
 func (f *createResumeFound) transferMode() string {
-	if m := f.partial; m != nil {
-		if len(m.Chunks) > 0 {
-			return resume.TransferModeChunked
-		}
-		for _, e := range m.Files {
-			if e.S3Key != "" {
-				return resume.TransferModeDirect
-			}
-		}
+	if mode := partialTransferMode(f.partial); mode != "" {
+		return mode
 	}
 	if f.local != nil && f.local.Settings != nil {
 		return f.local.Settings.TransferMode
@@ -1639,9 +1640,32 @@ func joinAnd(items []string) string {
 // the upload started in (#1282), so they can't apply. Upload refuses them so
 // (#1461).
 func directChunkFlagsError(id string, chunkFlags []string) error {
+	return directChunkFlagsErrorOr(id, chunkFlags, createRestart)
+}
+
+// createRestart is how `create upload` starts a new upload instead of a
+// resume it refuses: it has no --force-restart.
+const createRestart = "or run without --resume to start a new upload"
+
+// directChunkFlagsErrorOr is directChunkFlagsError for a command whose
+// refusals name restart as the way to start a new upload instead: upload's
+// --force-restart (keptOnResume, #1461), or create upload's run without
+// --resume.
+func directChunkFlagsErrorOr(id string, chunkFlags []string, restart string) error {
 	return fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-		"resume it without them, or run without --resume to start a new upload",
-		ErrUsage, id, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags))
+		"resume it without them, %s",
+		ErrUsage, id, strings.Join(chunkFlags, ", "), shapesVerb(chunkFlags), restart)
+}
+
+// keepListedResumeMode is listedResumeMode for `create upload --resume` of
+// upload id: config keeps the mode the listing found.
+func keepListedResumeMode(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string,
+	chunkFlags []string, config *pipeline.PipelineConfig) error {
+	mode, listed, err := listedResumeMode(ctx, client, bucket, prefix, id, chunkFlags, createRestart)
+	if listed {
+		pipeline.KeepListedTransferMode(config, id, mode)
+	}
+	return err
 }
 
 // listedModeUnknownError is the refusal of chunkFlags for upload id when

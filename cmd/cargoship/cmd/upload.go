@@ -463,6 +463,8 @@ Examples:
 			// #1439: before the shard count is chosen, which a resume keeps.
 			var resumeUploadID string
 			var resumeMode string           // #1282: the interrupted upload's transfer mode
+			var listedMode string           // #2022: the mode its objects show, when listedResumeMode listed them
+			var modeListed bool             // #2022: whether it did
 			var parentMode string           // #1798 review round 2: --incremental's dataset's transfer mode
 			var resumed *resume.UploadState // #1625: the state of the upload this run resumes
 			var resumeChunkSizeMB int       // #1968: the fixed chunk size it was started with, 0 for adaptive
@@ -597,6 +599,19 @@ Examples:
 						kept, aerr := settleResume(settings, detectedState, asked, !resumeFlag)
 						if aerr != nil {
 							return aerr
+						}
+						// #2022: a state that records no mode, as every one
+						// v0.46.0 and earlier saved, says nothing of how the
+						// upload stores its files, and #1461's refusal of chunk
+						// flags on a direct upload was skipped. Its partial
+						// manifest says, or else its objects, as for `create
+						// upload --resume` (#1856).
+						if kept.mode == "" && !kept.encryptManifest {
+							listedMode, modeListed, aerr = modelessResumeMode(ctx, s3Client, bucket, prefix,
+								detectedState.UploadID, chunkFlags, asked.restart(), !resumeFlag)
+							if aerr != nil {
+								return aerr
+							}
 						}
 						kmsKeyID, encryptManifest, storageClass = kept.kmsKeyID, kept.encryptManifest, kept.storageClass
 						hotDays, coldDays, archiveDays = kept.tiers.hotDays, kept.tiers.coldDays, kept.tiers.archiveDays
@@ -1272,6 +1287,11 @@ Examples:
 				_, _ = fmt.Fprint(warn, line)
 			}
 			pipeline.KeepTransferMode(pipelineConfig, resumeMode) // #1282
+			if modeListed {
+				// #2022: what the listing that judged the chunk flags found,
+				// so the pipeline doesn't list again and find another mode.
+				pipeline.KeepListedTransferMode(pipelineConfig, resumeUploadID, listedMode)
+			}
 
 			// Issue #183: DVC budget integration
 			pipelineConfig.ProjectID = dvcProject
@@ -1984,9 +2004,7 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 		return resumeKept{}, err
 	}
 	if k.mode == resume.TransferModeDirect && len(asked.chunkFlags) > 0 { // #1461
-		return resumeKept{}, fmt.Errorf("%w: upload %s stores each file as its own object, in no chunk, and %s %s chunks; "+
-			"resume it without them, %s",
-			ErrUsage, state.UploadID, strings.Join(asked.chunkFlags, ", "), shapesVerb(asked.chunkFlags), restart)
+		return resumeKept{}, directChunkFlagsErrorOr(state.UploadID, asked.chunkFlags, restart)
 	}
 	if k.shardCount, err = resumeShardCount(state, asked.shardCount, asked.shardFlag(), restart); err != nil {
 		return resumeKept{}, err
@@ -2732,9 +2750,12 @@ func (r parentRole) unlisted(id string, err error) string {
 // an `upload --incremental` builds on, so it can be checked again just before
 // the new version's manifest is written (#1562; syncParent, #1506). A role
 // that can't list the destination (write-only) gets a warning and no check.
+// #2081: with the size listed of each object, which a resume compares a
+// manifest the store's listing gives no ETag of by, where no HEAD gives one,
+// and, #2101 review, the time it listed each as last modified.
 func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, uploadID string,
 	role parentRole) (*syncParent, error) {
-	objects, err := uploadRootObjects(ctx, client, bucket, prefix, uploadID)
+	objects, modified, sizes, err := uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
 	switch {
 	case isAccessDenied(err):
 		_, _ = fmt.Fprint(warn, role.unlisted(uploadID, err))
@@ -2744,7 +2765,8 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 	case !hasFinalManifest(objects):
 		return nil, incrementalParentError(role, &parentChangedError{uploadID: uploadID, what: "was deleted"})
 	}
-	return &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID, objects: objects}, nil
+	return &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID, objects: objects,
+		modified: modified, sizes: sizes}, nil
 }
 
 // saveParentSnapshot saves p, the version upload uploadID builds on as it is
@@ -2759,7 +2781,7 @@ func saveParentSnapshot(warn io.Writer, uploadID string, p *syncParent, cycle st
 	if p == nil {
 		return func() {}
 	}
-	if err := resume.SaveParentSnapshot(uploadID, &resume.ParentSnapshot{UploadID: p.uploadID, Objects: p.objects}); err != nil {
+	if err := resume.SaveParentSnapshot(uploadID, p.parentSnapshot()); err != nil {
 		version, run := parentRole{}.version(p.uploadID), "this upload"
 		switch cycle {
 		case resume.CycleSync:
@@ -3035,7 +3057,7 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		// may have left m naming chunks written after the listing. Each
 		// object m names was written before m was read, so a listing after
 		// that holds them all unless some were deleted.
-		now, err := p.list(ctx)
+		now, modified, sizes, err := uploadRootListingSized(ctx, p.client, p.bucket, p.prefix, p.uploadID)
 		if err != nil {
 			return fmt.Errorf("list %s again, to check that its data objects are stored: %w", role.version(p.uploadID), err)
 		}
@@ -3049,7 +3071,8 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
 				}
 				first := p.objects
-				p.objects = now
+				// #2081, #2101 review: the sizes and times this listing gave.
+				p.objects, p.modified, p.sizes = now, modified, sizes
 				if listed, ok := now[src.Key]; ok && listed == "" {
 					// #2026: a listing that gives no ETag, as an
 					// S3-compatible store's may, is read again by a HEAD,

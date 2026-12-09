@@ -1464,10 +1464,10 @@ func (ix *resumeIndex) storedChunkKeys() map[string]bool {
 // only files the source no longer has, and the objects of such direct files
 // (#1959). It runs once the final manifest is stored, when nothing can still
 // point at them: before that, a partial manifest saved earlier in the run
-// still did. Each object it can't delete is said on stderr, since no manifest
-// lists it and it stays billed, and counted in the run's result (Undeleted),
-// so the budget ledger records it. #1959: it was said on stdout, and not
-// counted.
+// still did. Each object it can't delete, or whose delete S3's answer doesn't
+// confirm (#2061), is said on stderr, since no manifest lists it and it may
+// still be billed, and counted in the run's result (Undeleted), so the budget
+// ledger records it. #1959: it was said on stdout, and not counted.
 //
 // #2004: a ghostship cycle's resume deletes none of them, as its sweep
 // deletes nothing: the writer's role can't, by design, so each resume warned
@@ -1495,10 +1495,6 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	}
 	left := p.replacedObjects()
 	keys := slices.Sorted(maps.Keys(left))
-	objects := make([]types.ObjectIdentifier, 0, len(keys))
-	for _, key := range keys {
-		objects = append(objects, types.ObjectIdentifier{Key: aws.String(key)})
-	}
 	classes, gone := p.replacedClasses(ctx, client, keys)
 	deleted := 0
 	warn := func(key, why string) {
@@ -1507,40 +1503,38 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		if ok {
 			what = o.what
 		}
-		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it stays billed "+
-			"until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
+		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it may still be "+
+			"stored and billed until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
 		if ok {
 			p.noteUndeletedIn(classes[key], o.bytes, 1)
 		}
 	}
-	for i := 0; i < len(objects); i += 1000 {
-		batch := objects[i:min(i+1000, len(objects))]
-		refused := map[string]string{}
-		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(p.config.S3Bucket),
-			Delete: &types.Delete{Objects: batch, Quiet: aws.Bool(true)},
-		})
-		if err != nil {
-			for _, o := range batch {
-				refused[aws.ToString(o.Key)] = err.Error()
-			}
-		} else {
-			for _, e := range out.Errors {
-				refused[aws.ToString(e.Key)] = aws.ToString(e.Code) + ": " + aws.ToString(e.Message)
-			}
+	// #2061: a key is booked deleted only when the answer lists it so, or a
+	// HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet delete's
+	// answer lists only the keys S3 couldn't delete, so an empty 200 from a
+	// store that deleted nothing booked the early deletion of each object it
+	// still held, and said it deleted them. A batch whose request fails
+	// doesn't stop the others.
+	for i := 0; i < len(keys); i += manifest.DeleteBatch {
+		batch := keys[i:min(i+manifest.DeleteBatch, len(keys))]
+		done, failed, err := manifest.DeleteConfirmed(ctx, client, p.config.S3Bucket, batch, nil)
+		confirmed := make(map[string]bool, len(done))
+		for _, k := range done {
+			confirmed[k] = true
 		}
-		for _, id := range batch {
-			key := aws.ToString(id.Key)
-			why, refusedKey := refused[key]
+		why := manifest.FailedOf(failed)
+		for _, key := range batch {
 			switch {
 			case gone[key]:
 				// #2056 review round 2 (N1): S3 doesn't hold it, so it was
 				// billed for nothing, and is booked as neither.
-			case refusedKey:
-				warn(key, why)
-			default:
+			case confirmed[key]:
 				p.noteReplacedDeleted(classes[key], left[key].bytes)
 				deleted++
+			case err != nil:
+				warn(key, manifest.DeleteCause(err).Error())
+			default:
+				warn(key, why[key])
 			}
 		}
 	}
@@ -2717,33 +2711,20 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		return n
 	}
 
-	// DeleteObjects supports up to 1000 keys per request
 	incomplete := &CleanupIncompleteError{Bucket: p.config.S3Bucket, Total: heldIn(keys)}
-	for i := 0; i < len(keys); i += 1000 {
-		end := i + 1000
-		if end > len(keys) {
-			end = len(keys)
-		}
-		batch := keys[i:end]
-
-		// Build delete request
-		objects := make([]types.ObjectIdentifier, len(batch))
-		for j, key := range batch {
-			objects[j] = types.ObjectIdentifier{
-				Key: aws.String(key),
-			}
-		}
-
-		out, err := s3Client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(p.config.S3Bucket),
-			Delete: &types.Delete{
-				Objects: objects,
-				Quiet:   aws.Bool(true), // Don't return successfully deleted objects
-			},
-		})
+	for i := 0; i < len(keys); i += manifest.DeleteBatch {
+		batch := keys[i:min(i+manifest.DeleteBatch, len(keys))]
+		// #2037: a key counts as deleted only when the answer lists it so, or
+		// a HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet
+		// delete's answer lists only the keys S3 couldn't delete, so an empty
+		// 200 from a store that deleted nothing read as every object deleted,
+		// and cleanup said it was complete, of objects still stored.
+		done, failed, err := manifest.DeleteConfirmed(ctx, s3Client, p.config.S3Bucket, batch, nil)
 		if err != nil {
 			// Best effort: the other batches are still tried.
-			fmt.Printf("⚠️  Could not delete %d objects: %v\n", len(batch), err)
+			err = manifest.DeleteCause(err)
+			fmt.Printf("⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
+				"manifest to find them by\n", len(batch), err)
 			code := "RequestFailed"
 			var apiErr smithy.APIError
 			if errors.As(err, &apiErr) {
@@ -2760,18 +2741,21 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		// #1359: DeleteObjects answers 200 even when it deleted none of the keys,
 		// and lists each one it couldn't delete under Errors. They used to be
 		// counted as deleted, so cleanup reported every key and "complete".
-		refused := 0
-		for _, e := range out.Errors {
+		// #2089 review: each key sent that isn't confirmed is a failure, once
+		// (manifest.Unconfirmed), as delete, prune and scuttle count them. A
+		// refusal whose key XML misread ("Icon\n" for "Icon\r") names no key
+		// sent, and was a failure too, unlisted, even when the key sent was
+		// gone.
+		for _, e := range manifest.Unconfirmed(batch, done, failed) {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
-			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
+			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
+				"to find it by\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)
-			if held(f.Key) {
-				refused++
-			} else {
+			if !held(f.Key) {
 				incomplete.Unlisted++
 			}
 		}
-		incomplete.Deleted += heldIn(batch) - refused
+		incomplete.Deleted += heldIn(done)
 	}
 
 	if len(incomplete.Failed) == 0 {

@@ -230,9 +230,3 @@ func TestMissingDataObjects(t *testing.T) {
 	assert.Equal(t, 1, missingDataObjects(direct, "p", existingSet{"p/uploads/u/files/a": 1}))
 	assert.Zero(t, missingDataObjects(direct, "p", existingSet{"p/uploads/u/files/a": 1, "p/uploads/u/files/b": 1}))
 }
-
-// TestFailedKeys names the keys S3 refused.
-func TestFailedKeys(t *testing.T) {
-	assert.Equal(t, []string{"k1", "k2"}, failedKeys([]types.Error{{Key: aws.String("k1")}, {Key: aws.String("k2")}}))
-	assert.Empty(t, failedKeys(nil))
-}

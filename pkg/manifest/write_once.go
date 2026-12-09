@@ -27,6 +27,15 @@ var ErrManifestExists = errors.New("an object already exists at the manifest's k
 // (#1791). Nothing this write sent is stored.
 var ErrManifestChanged = errors.New("the manifest changed since it was read")
 
+// ErrConditionNotApplicable is the error UploadToS3 and
+// UploadToS3WithEncryption return, wrapped, when an IfUnchanged write can't be
+// on condition that the manifest read is unchanged: the read was of another
+// bucket than the one the write stores, or of a key that a read of the
+// manifest doesn't try after the one the write stores (#2090). Nothing is
+// sent. Such a write was a plain one, and stored the manifest over whatever
+// was there, in a bucket the caller hadn't read.
+var ErrConditionNotApplicable = errors.New("the write can't be on condition that the manifest read is unchanged")
+
 // WriteOption changes how UploadToS3 and UploadToS3WithEncryption store a
 // manifest.
 type WriteOption func(*writeOptions)
@@ -44,10 +53,15 @@ type writeOptions struct {
 // last one's left the other's new chunks named by nothing.
 //
 //   - When src read the key the write stores, it sends If-Match: src.ETag.
+//     When the store gave no ETag, there's nothing to match, and the write
+//     is a plain one (#1852): GuardsWriteOf says so, for the caller to warn.
 //   - When the read tried that key first and found nothing there (a manifest
 //     an earlier release stored at another key), it sends If-None-Match: *.
-//   - Otherwise there's nothing to match, and the write is a plain one: src
-//     read another bucket, or has no ETag.
+//   - Otherwise the condition can't apply, and the write fails with
+//     ErrConditionNotApplicable before anything is sent: src read another
+//     bucket than the one the manifest records, where the write goes, or a
+//     key that a read of the manifest doesn't try after the one the write
+//     stores (#2090). Such a write was a plain one.
 //
 // A write that finds the object changed, or gone, fails with
 // ErrManifestChanged, unless the object there is byte for byte the one this
@@ -166,42 +180,51 @@ func (s *SentObject) Source(ctx context.Context, client ObjectGetter) (src Manif
 	return ManifestSource{Bucket: s.Bucket, Key: s.Key, ETag: etag}, true, nil
 }
 
-// GuardsWriteOf reports whether IfUnchanged(src) makes a write of m's
-// compressed manifest, encrypted or not, conditional: false when src read
-// the key the write stores and the store gave no ETag, or src read another
-// bucket (#1852). Such a write is a plain one, and replaces a manifest
-// another writer stored since the read, so a caller says so.
+// GuardsWriteOf reports whether IfUnchanged(src) guards a write of m's
+// compressed manifest, encrypted or not: false only when src read the key
+// the write stores and the store gave no ETag (#1852). Such a write is a
+// plain one, and replaces a manifest another writer stored since the read,
+// so a caller says so. A write whose condition can't apply isn't sent at all
+// (ErrConditionNotApplicable, #2090), so it is true of that one.
 func (src ManifestSource) GuardsWriteOf(m *Manifest, encrypted bool) bool {
 	name := ManifestFileNameGZ
 	if encrypted {
 		name = EncryptedManifestFileNameGZ
 	}
 	cond := &s3.PutObjectInput{Bucket: aws.String(m.Bucket), Key: aws.String(UploadKey(m.Prefix, m.UploadID, name))}
-	return unchangedCondition(cond, src, manifestReadOrder(m.Prefix, m.UploadID))
+	conditional, err := unchangedCondition(cond, src, manifestReadOrder(m.Prefix, m.UploadID))
+	return conditional || err != nil
 }
 
 // unchangedCondition sets cond's precondition for an IfUnchanged(src) write
 // (see IfUnchanged). order is the keys a read of the manifest tries, in turn
-// (manifestReadOrder). It reports false when there's no condition to set. An
-// order that differs from the reader's can only make it send If-None-Match to
-// a key that holds an object, which fails the write: nothing is lost.
-func unchangedCondition(cond *s3.PutObjectInput, src ManifestSource, order []string) bool {
-	key := aws.ToString(cond.Key)
-	if src.Bucket != aws.ToString(cond.Bucket) {
-		return false
+// (manifestReadOrder). It reports false when the write is a plain one: src
+// read the key cond stores, and has no ETag. It fails with
+// ErrConditionNotApplicable when the condition can't apply (#2090). An order
+// that differs from the reader's can only make the write fail, as it sends
+// If-None-Match to a key that holds an object, or isn't sent: nothing is
+// lost.
+func unchangedCondition(cond *s3.PutObjectInput, src ManifestSource, order []string) (bool, error) {
+	bucket, key := aws.ToString(cond.Bucket), aws.ToString(cond.Key)
+	if src.Bucket != bucket {
+		return false, fmt.Errorf("%w: the write stores s3://%s/%s, the bucket the manifest records, but the manifest "+
+			"was read from s3://%s/%s, in another bucket, so nothing is sent", ErrConditionNotApplicable, bucket, key,
+			src.Bucket, src.Key)
 	}
 	if src.Key == key {
 		if src.ETag == "" {
-			return false
+			return false, nil
 		}
 		cond.IfMatch = aws.String(src.ETag)
-		return true
+		return true, nil
 	}
 	if i, j := slices.Index(order, key), slices.Index(order, src.Key); i >= 0 && j > i {
 		cond.IfNoneMatch = aws.String("*")
-		return true
+		return true, nil
 	}
-	return false
+	return false, fmt.Errorf("%w: the write stores s3://%s/%s, and the manifest was read from s3://%s/%s, which a "+
+		"read of it doesn't try after that key, so nothing is sent", ErrConditionNotApplicable, bucket, key, src.Bucket,
+		src.Key)
 }
 
 // putManifestObject stores a manifest object, body, as opts say. in.Body reads
@@ -213,33 +236,42 @@ func putManifestObject(ctx context.Context, client *s3.Client, in *s3.PutObjectI
 	for _, opt := range opts {
 		opt(&o)
 	}
+	// #2090: a condition that can't apply fails the write before anything
+	// is sent, so RecordSent records nothing.
+	cond := *in
+	conditional := o.createOnly
+	switch {
+	case o.createOnly:
+		cond.IfNoneMatch = aws.String("*")
+	case o.unchanged != nil:
+		var err error
+		if conditional, err = unchangedCondition(&cond, *o.unchanged, order); err != nil {
+			return err
+		}
+	}
 	if o.sent != nil {
 		*o.sent = SentObject{Bucket: aws.ToString(in.Bucket), Key: aws.ToString(in.Key), Body: body}
 	}
-	etag, err := putManifestBody(ctx, client, in, body, order, o)
+	etag, err := putManifestBody(ctx, client, in, &cond, conditional, body, o)
 	if err == nil && o.sent != nil {
 		o.sent.ETag = etag
 	}
 	return err
 }
 
-// putManifestBody is putManifestObject's write. It returns the ETag of the
-// object stored.
-func putManifestBody(ctx context.Context, client *s3.Client, in *s3.PutObjectInput, body []byte, order []string,
+// putManifestBody is putManifestObject's write: of in, or, when conditional,
+// of cond, in with the precondition o sets. It returns the ETag of the object
+// stored.
+func putManifestBody(ctx context.Context, client *s3.Client, in, cond *s3.PutObjectInput, conditional bool, body []byte,
 	o writeOptions) (string, error) {
-	cond := *in
-	switch {
-	case o.createOnly:
-		cond.IfNoneMatch = aws.String("*")
-	case o.unchanged != nil && unchangedCondition(&cond, *o.unchanged, order):
-	default:
+	if !conditional {
 		out, err := client.PutObject(ctx, in)
 		if err != nil {
 			return "", err
 		}
 		return aws.ToString(out.ETag), nil
 	}
-	out, err := client.PutObject(ctx, &cond)
+	out, err := client.PutObject(ctx, cond)
 	if err == nil {
 		return aws.ToString(out.ETag), nil
 	}

@@ -73,9 +73,10 @@ type ArchiveMembers struct {
 	// FrameSize is the size of the zstd frames the upload cuts its chunks
 	// into, PipelineConfig.FrameSize: the smaller, the more frames, each with
 	// its own header (#2097 review, L2). A resume runs at the size its state
-	// recorded, which before v0.50.0 could be as small as a byte (#1627). 0
-	// or less is no frames, or a size not given, either of which is bounded
-	// as frames of zstdSmallestFrame.
+	// recorded, or at DefaultFrameSize for one below MinFrameSize, which a
+	// state from before v0.50.0 can record (#1627, #2100). 0 or less is no
+	// frames, or a size not given, either of which is bounded as frames of
+	// zstdSmallestFrame.
 	FrameSize int64
 }
 

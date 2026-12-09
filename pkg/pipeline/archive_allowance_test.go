@@ -103,8 +103,8 @@ func TestArchiveMembers_Allowance(t *testing.T) {
 		"summed: a 10 KiB file, its padding exact": {m: tenKiB, bytes: 10 << 10, want: 2624 + 3},
 		"summed: each file's records for its own name": {m: twoNames, bytes: 1536,
 			want: 2*(512+512+1024+64) + 512 + 1024 + 3},
-		// 65,731 frames and 65,748 blocks: frames of 16 bytes, as a resumed
-		// state from before v0.50.0 can record (#1627).
+		// 65,731 frames and 65,748 blocks: frames of 16 bytes, as a resume
+		// of a state from before v0.50.0 cut them until #2100 (#1627).
 		"frames of 16 bytes": {m: ArchiveMembers{Files: 1, LongestName: 20, FrameSize: 16}, bytes: 1 << 20,
 			want: perFile + 65731*22 + 65748*3},
 		// 64 frames of 16 MiB, 16,449 blocks of 64 KiB (#2097 re-review, Low).

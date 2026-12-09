@@ -23,7 +23,9 @@ Two positional arguments:
 - **`./my-data`** — the source directory to archive (walked recursively).
 - **`s3://my-bucket/archives/`** — the destination bucket and key prefix.
   `s3://my-bucket/archives/` and `s3://my-bucket/archives` are the same location,
-  and `s3://my-bucket` uploads to the bucket root.
+  and `s3://my-bucket` uploads to the bucket root. Inside the prefix every
+  character counts, as it does to S3: `s3://my-bucket/a//b` is the prefix `a//b`,
+  not `a/b`, and every object of an upload there is under `a//b/uploads/<id>/`.
 
 ## What CargoShip does
 

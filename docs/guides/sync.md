@@ -685,9 +685,14 @@ listing comes before that read, and one at the write. Before it stores
 anything, it refuses a read of the manifest that gives no ETag, and a HEAD
 that gives none. So does a resume of one that lists the version afresh,
 because the upload saved no snapshot of it. A resume that compares the
-version with the snapshot its upload saved still compares listings, so on such
-a store it doesn't see a rewrite of the manifest since the upload started
-([a known gap](https://github.com/scttfrdmn/cargoship/issues/2026#issuecomment-7513103220)).
+version with the snapshot its upload saved HEADs the manifest again, against
+the ETag the snapshot holds, so it sees a rewrite of the manifest since the
+upload started. Where the role may not read the manifest, it compares the
+manifest's size and the time the listing gives as its last modified, so it
+sees one of the same size written over it too, or an older one made current
+again in a versioned bucket. Only on a store whose listings
+give no times either does it warn that such a manifest can't be told from it
+([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
 The next run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
@@ -769,8 +774,20 @@ taken for the compaction, even when S3 gives the copy a new ETag, as under
 SSE-KMS or for a multipart write
 ([#2057](https://github.com/scttfrdmn/cargoship/issues/2057)). Storing the
 backup again, as prune's error says to when a version was rewritten meanwhile,
-leaves that. The copy builds on the versions the prune removed, so once one of
-them is gone the cycle gets this warning and a full version.
+leaves that. So does prune's own undo of a compaction when a version it merges
+was rewritten meanwhile: the undo stores the backup's bytes, not the manifest
+re-encoded, which can be another size, as for a manifest a later release stored
+([#2062](https://github.com/scttfrdmn/cargoship/issues/2062)). So it does for a
+dataset copied or replicated from another bucket, whose manifests and backups
+record that bucket: the undo stores the backup's bytes in the bucket prune runs
+against ([#2090](https://github.com/scttfrdmn/cargoship/issues/2090)). The copy builds
+on the versions the prune removed, so once one of them is gone the cycle gets
+this warning and a full version.
+
+A manifest of another size stored over a compaction this writer hasn't recorded
+yet, not a copy of the backup, still passes for the compaction: a listing can't
+tell the two apart. Once a cycle has recorded the compaction, the manifest there
+is held to that record.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a

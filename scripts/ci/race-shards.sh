@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Split a package's tests into shards for the integration race job, and prove
-# that the shards run every test.
+# Split a package's tests into shards for the integration jobs, and prove that
+# the shards run every test.
 #
 # Why this exists (#1862): under -race, cmd/cargoship/cmd's integration suite
 # ran past go test's 25m timeout (1501 s at 82408a7a). It wasn't hung: the
 # package had just grown longer than the limit, so the job stopped giving race
 # coverage for cmd. Raising the limit again would only defer the next timeout,
-# so the job runs the package in shards, one runner each.
+# so the job runs the package in shards, one runner each. #2098: without
+# -race the package reached 860 s of the integration job's 15m, so that job
+# shards it too. The script takes no flag of its own: each job passes its own,
+# -race or not, to go test.
 #
 # A test's shard is a hash of its name. So a new test lands in a shard without
 # anyone listing it, and adding one doesn't move the others. Each shard runs
@@ -20,6 +23,10 @@
 #   scripts/ci/race-shards.sh check <shards> <pkg> [go test flags...]
 #       Exit 1 unless the shards' patterns select every test, fuzz test and
 #       example of <pkg> exactly once, and no shard is empty.
+#   scripts/ci/race-shards.sh entry <label> <index> <shards>
+#       Exit 1 unless a matrix entry at <index> (strategy.job-index, from 0)
+#       of <shards> (strategy.job-total) is labelled shard <index> + 1, so a
+#       matrix that lists its shards as 1 to <shards>, in order, runs each.
 #
 # Listing and running take the same flags, so -tags gives both the same test
 # list, and with -race the run reuses the listing's build.
@@ -149,8 +156,26 @@ cmd_check() {
   return "$failed"
 }
 
+# cmd_entry is the matrix's own check: each job runs shard job-index + 1, so
+# a label that differs means the matrix doesn't list the shards as 1 to N,
+# and its labels name shards other than the ones its jobs run.
+cmd_entry() {
+  [[ $# -eq 3 ]] || usage
+  local label=$1 index=$2 shards=$3
+  check_shards "$shards"
+  if ! [[ "$index" =~ ^[0-9]+$ ]]; then
+    echo "race-shards: the matrix index must be a non-negative integer, not \"$index\"" >&2
+    exit 2
+  fi
+  if [[ "$label" != "$((index + 1))" ]]; then
+    echo "::error::matrix entry $((index + 1)) is labelled shard $label: list the shards as 1 to $shards, in order"
+    exit 1
+  fi
+}
+
 case "${1:-}" in
   run) shift && cmd_run "$@" ;;
   check) shift && cmd_check "$@" ;;
+  entry) shift && cmd_entry "$@" ;;
   *) usage ;;
 esac

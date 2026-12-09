@@ -266,6 +266,15 @@ func FuzzResolveObjectKey(f *testing.F) {
 	f.Add("data", "data", "https://s3.amazonaws.com/data/data/uploads/x/shard-0/chunk-0.tar.zst")
 	f.Add("", "data", "http://h/data/data/x")
 	f.Add("data", "data", "http://data.h/data/uploads/x/c")
+	// #2052: a key under the prefix as path.Join cleaned it, as the direct
+	// uploader before #2052 stored a file. Resolved without its entry, it is
+	// scoped under the prefix as typed like any other key: that tree holds
+	// every upload of the dataset at the cleaned prefix, not this one's
+	// (#2088 review, H1). Only ObjectKeys, which sees the entry, reads it there.
+	f.Add("x//y", "b", "x/y/uploads/u/files/a.txt")
+	f.Add("x/./y", "x", "x/y/uploads/u/files/a.txt")
+	f.Add("x/..", "b", "uploads/u/files/a.txt")
+	f.Add("a/b/..", "b", "a/uploads/v/shard-0/chunk-0.tar.zst")
 
 	f.Fuzz(func(t *testing.T, prefix, bucket, s3Key string) {
 		// A manifest Prefix is an S3 key prefix, never a URL — only the stored
