@@ -238,7 +238,7 @@ with --allow-mixed-roots.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
 			ctx := context.Background()
-			if err := checkCacheGB(cacheGB); err != nil { // #1651: before the job is looked up
+			if err := checkCacheGB(cmd, cacheGB); err != nil { // #1651: before the job is looked up
 				return err
 			}
 

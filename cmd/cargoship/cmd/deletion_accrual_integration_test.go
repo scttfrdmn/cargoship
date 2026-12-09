@@ -52,7 +52,7 @@ func assertReconciled(t *testing.T) {
 	t.Helper()
 	out, err := reconcileCLI(t, "p")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Nothing to change.", "the ledger holds what is stored")
+	assert.Regexp(t, `Nothing to change( in the accrual ledger)?\.`, out, "the ledger holds what is stored (it names the ledger where a listing is recorded beside it)")
 }
 
 func TestDelete_ClosesTheUploadsAccrual(t *testing.T) {

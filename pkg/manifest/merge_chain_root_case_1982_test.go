@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path"
 	"path/filepath"
@@ -44,7 +43,7 @@ func restored1982(t *testing.T, m *Manifest, chain ...*Manifest) string {
 		}
 	}
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), paths(m.Files), dest)
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), paths(m.Files), dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	return dest
@@ -167,7 +166,7 @@ func TestMergeChain_TwoCopiesOfOneFileInOneVersionAreNeverTheOlderSilently(t *te
 				merged := MergeChain(chain)
 				client := &mockS3Client{chunks: map[string][]byte{
 					"uploads/c1/chunk": buildZstdTar(t, c1.Files), "uploads/u5/chunk": buildZstdTar(t, u5.Files)}}
-				_, err := NewSelectiveExtractor(merged, client, 0).BatchRestore(context.Background(), paths(merged.Files), t.TempDir())
+				_, err := NewSelectiveExtractor(merged, client, 0).BatchRestore(restoreCtx(t), paths(merged.Files), t.TempDir())
 				assert.ErrorContains(t, err, "x.txt", "the restore refuses rather than write A0")
 
 				for _, size := range []int64{4, 5} {

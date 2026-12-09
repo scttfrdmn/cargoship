@@ -24,10 +24,15 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// chunkMembers reads the tar members of the chunk object at key, decoded by
-// its extension.
+// chunkMembers reads the tar members of the chunk object at key, or at its
+// pre-#1012 twin, "<p>//uploads/…", where a release before v0.44.0 stored
+// it (#1012), decoded by its extension.
 func (e *uploadEmulator) chunkMembers(t *testing.T, key string) (hdrs []*tar.Header, data map[string][]byte) {
 	t.Helper()
+	if _, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String(key)}); err != nil && manifest.IsNotFound(err) {
+		key = strings.Replace(key, "/uploads/", "//uploads/", 1)
+	}
 	raw := e.object(t, key)
 	var in io.Reader = bytes.NewReader(raw)
 	if strings.HasSuffix(key, ".zst") {
@@ -65,25 +70,31 @@ func (e *uploadEmulator) fileChunk(t *testing.T, m *manifest.Manifest, name stri
 
 // oldBalance stores, in the stored manifest of upload id at prefix, what a
 // balance of a release from v0.31.0 to v0.51.1 left when it moved f000.dat
-// (#1930): a chunk-rebalance chunk under id's root holding f000.dat as body,
-// and f000.dat's entry naming it, with no origin recorded, as no release
-// before v0.52.0 records one. Such a balance of a compacted version read the
-// file from the first chunk with the ID of its own, so body is another
-// version's bytes. With vacate, f000.dat's chunk is vacated too: each of its
-// files moves, and it is deleted, as that balance deleted the chunks it
-// vacated. It returns the rebalance chunk's key, as recorded.
+// (#1930): a chunk-rebalance chunk beside f000.dat's chunk holding f000.dat
+// as body, and f000.dat's entry naming it, with no origin recorded, as no
+// release before v0.52.0 records one. Such a balance of a compacted version
+// read the file from the first chunk with the ID of its own, so body is
+// another version's bytes. With vacate, f000.dat's chunk is vacated too:
+// each of its files moves, and it is deleted, as that balance deleted the
+// chunks it vacated. It returns the rebalance chunk's key, as recorded.
 func (e *uploadEmulator) oldBalance(t *testing.T, prefix, id string, body []byte, vacate bool) string {
+	t.Helper()
+	return e.oldBalanceOf(t, prefix, id, "f000.dat", body, vacate)
+}
+
+// oldBalanceOf is oldBalance of the file name.
+func (e *uploadEmulator) oldBalanceOf(t *testing.T, prefix, id, name string, body []byte, vacate bool) string {
 	t.Helper()
 	ctx := context.Background()
 	m := e.manifestOf(t, prefix, id)
-	srcKey, f000, fi := e.fileChunk(t, m, "f000.dat")
+	srcKey, f000, fi := e.fileChunk(t, m, name)
 	ci := -1
 	for i := range m.Chunks {
 		if manifest.ResolveObjectKey(m.Prefix, m.Bucket, m.Chunks[i].S3Key) == srcKey {
 			ci = i
 		}
 	}
-	require.GreaterOrEqual(t, ci, 0, "the manifest lists f000.dat's chunk")
+	require.GreaterOrEqual(t, ci, 0, "the manifest lists %s's chunk", name)
 	hdrs, data := e.chunkMembers(t, srcKey)
 
 	var buf bytes.Buffer
@@ -96,7 +107,7 @@ func (e *uploadEmulator) oldBalance(t *testing.T, prefix, id string, body []byte
 		}
 		b := data[h.Name]
 		if h.Name == f000 {
-			require.Len(t, body, len(b), "the other version's f000.dat is the same size")
+			require.Len(t, body, len(b), "the other version's %s is the same size", name)
 			b = body
 		}
 		hdr := *h
@@ -173,8 +184,8 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 		{
 			name: "compacted, then balanced, with another version's bytes: misbalanced", compact: true, fails: true,
 			want: []string{"f000.dat MISBALANCED: its bytes differ from those of its original chunk",
-				"❌ Balanced files FAIL", "If the source still holds these files, `cargoship sync --force`",
-				"Don't prune, delete or balance this version"},
+				"❌ Balanced files FAIL", "For a file it can't repair, if the source still holds it, `cargoship sync --force`",
+				"don't prune, delete or otherwise balance the version"},
 		},
 		{
 			name: "compacted, then balanced, with its own bytes: vouched by its original chunk", compact: true, right: true,
@@ -184,8 +195,8 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 		{
 			name: "compacted, then balanced, its original chunk vacated: unresolved", compact: true, vacate: true, fails: true,
 			want: []string{"f000.dat UNRESOLVED: no per-file checksum, and no stored chunk of the manifest holds it",
-				"❌ Balanced files FAIL", "If the source still holds these files, `cargoship sync --force`",
-				"Don't prune, delete or balance this version"},
+				"❌ Balanced files FAIL", "For a file it can't repair, if the source still holds it, `cargoship sync --force`",
+				"don't prune, delete or otherwise balance the version"},
 		},
 		{
 			name: "compacted, the backup gone, its original chunk vacated: order unknown, a warning", compact: true,
@@ -244,12 +255,17 @@ func TestVerifyDeep_ChecksTheFilesAnOldBalanceMoved(t *testing.T) {
 			}
 			e.oldBalance(t, prefix, kept, body, tc.vacate)
 
-			out, err := runOut(t, NewVerifyCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+kept, "--deep",
-				"--region", testRegion)
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + kept
+			out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
 			if tc.fails {
 				require.Error(t, err, out)
+				assert.Contains(t, out, "\n   cargoship balance "+url+" --repair\n", "the repair is named")
 			} else {
 				require.NoError(t, err, out)
+				assert.NotContains(t, out, "--repair\n")
+			}
+			if tc.dropBackup {
+				assert.Contains(t, out, "\n   cargoship balance "+url+" --repair --execute --accept-unresolved\n")
 			}
 			for _, w := range tc.want {
 				assert.Contains(t, out, w)

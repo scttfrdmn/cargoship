@@ -141,7 +141,7 @@ Examples:
 			if err := checkGlacierFlags(cmd, restoreDays, maxRestoreCost); err != nil { // #1651
 				return err
 			}
-			if err := checkCacheGB(cacheGB); err != nil {
+			if err := checkCacheGB(cmd, cacheGB); err != nil {
 				return err
 			}
 
@@ -582,13 +582,15 @@ func printCopies(w io.Writer, stats *manifest.RestoreStats) {
 
 // printSuperseded reports files a restore didn't write because a newer
 // version's file took their path (#1043). Since #1433 that happens only with
-// --newest-name-wins; without it the restore is refused.
+// --newest-name-wins; without it the restore is refused. #2069 review (a44ff):
+// it gives the refusal's reason, manifest.SupersededDifference, which on
+// Windows includes trailing dots and spaces (#1621 item 1).
 func printSuperseded(stats *manifest.RestoreStats) {
 	if stats.Superseded == 0 {
 		return
 	}
-	fmt.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in case or "+
-		"Unicode normalization, which this destination can't tell apart; a rename, or two files)\n", stats.Superseded)
+	fmt.Printf("   Older names kept out: %d (--newest-name-wins: each differs from a newer version's name only in %s, "+
+		"which this destination can't tell apart; a rename, or two files)\n", stats.Superseded, manifest.SupersededDifference)
 	for _, p := range stats.SupersededPaths {
 		fmt.Printf("     %s\n", p)
 	}
@@ -961,15 +963,26 @@ const maxCacheGB = math.MaxInt64 >> 30
 
 // checkCacheGB refuses a --cache-gb the chunk cache can't use (#1651): one
 // below 0, or so large its bytes overflow (past maxCacheGB), became the
-// default 10 GB (manifest.NewChunkCache). 0 is the default.
-func checkCacheGB(gb int64) error {
-	switch {
-	case gb < 0:
-		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
-	case gb > maxCacheGB:
-		return fmt.Errorf("%w: --cache-gb must be %d or less (the most GB whose bytes fit in 64 bits), got %d", ErrUsage, int64(maxCacheGB), gb)
+// default 10 GB (manifest.NewChunkCache). 0 is the default. Where cmd's flag
+// is deprecated, because its restore keeps no cache (#2008), a bad value is
+// still refused, as v0.51.1 refused it, but the refusal says the flag has no
+// effect there rather than what size the cache must be (#2024).
+func checkCacheGB(cmd *cobra.Command, gb int64) error {
+	if gb >= 0 && gb <= maxCacheGB {
+		return nil
 	}
-	return nil
+	if f := cmd.Flags().Lookup("cache-gb"); f != nil && f.Deprecated != "" {
+		bound := "0 or more"
+		if gb > maxCacheGB {
+			bound = fmt.Sprintf("%d or less", int64(maxCacheGB))
+		}
+		return fmt.Errorf("%w: --cache-gb has no effect on %s, which keeps no chunk cache (#2008); omit the flag (got %d, and a value given must still be %s)",
+			ErrUsage, cmd.CommandPath(), gb, bound)
+	}
+	if gb < 0 {
+		return fmt.Errorf("%w: --cache-gb must be 0 (the default, 10 GB) or more, got %d", ErrUsage, gb)
+	}
+	return fmt.Errorf("%w: --cache-gb must be %d or less (the most GB whose bytes fit in 64 bits), got %d", ErrUsage, int64(maxCacheGB), gb)
 }
 
 // Help texts of the flags checkGlacierFlags and checkCacheGB check.
@@ -1111,15 +1124,28 @@ func restoreBanner(stats *manifest.RestoreStats) string {
 // per-file failures and continues rather than returning an error, so without
 // this a restore that produced nothing exits 0. (#336)
 func restoreOutcomeError(stats *manifest.RestoreStats) error {
+	return readOutcomeError(stats, "restore", "restored")
+}
+
+// downloadOutcomeError is restoreOutcomeError for download, whose error said
+// "restore failed" (#2047).
+func downloadOutcomeError(stats *manifest.RestoreStats) error {
+	return readOutcomeError(stats, "download", "downloaded")
+}
+
+// readOutcomeError is the outcome error of a command that reads files out of
+// an upload: what is the command's verb ("restore"), and done says what a
+// file it read is ("restored").
+func readOutcomeError(stats *manifest.RestoreStats, what, done string) error {
 	if stats.Failed == 0 {
 		return nil
 	}
 	var err error
 	if stats.Restored == 0 {
-		err = fmt.Errorf("restore failed: 0 of %d file(s) restored", stats.Failed)
+		err = fmt.Errorf("%s failed: 0 of %d file(s) %s", what, stats.Failed, done)
 	} else {
-		err = fmt.Errorf("restore incomplete: %d of %d file(s) failed",
-			stats.Failed, stats.Restored+stats.Failed)
+		err = fmt.Errorf("%s incomplete: %d of %d file(s) failed",
+			what, stats.Failed, stats.Restored+stats.Failed)
 	}
 	// #905: say why. The counts alone left a failed restore undiagnosable.
 	if len(stats.Errors) > 0 {

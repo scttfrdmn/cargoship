@@ -12,7 +12,10 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began, but a move's, which are dated when the move was made.
+listing began, but a move's, which are dated when the move was made. With
+--apply it also records, beside the accrual ledger, each location it listed
+in full, at the snapshot, with the uploads storing data there (the listing
+record), which bounds a later move there made by S3 Replication (replica).
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -79,6 +82,17 @@ For each upload it finds one of these, each with a code that --json gives:
                  minimum storage duration still counts from its start, and
                  an early deletion is charged once, at the rate in force
                  when the data is deleted.
+  attributed     with --adopt and --attribute UPLOAD:CLASS=TIME, data
+                 counted by no project's budget (replica, below) is opened
+                 by hand in the project named from TIME, at that location's
+                 region, recording --note. TIME is when the copy there was
+                 made, no earlier than the latest close, or record, of the
+                 entries it may be a copy of, to which their storage is
+                 booked, and no later than when a run first listed it so,
+                 which the report gives (first_listed): a run with --apply
+                 records that first sighting, so the wait before attributing
+                 it isn't left out. --attribute is read from the right, so an
+                 upload ID holding ':' or '=' is read as given.
 
 An entry is re-priced only to the AWS Price List's price or an override's,
 never to the dated fallback table's. Where the Price List doesn't answer for
@@ -142,13 +156,21 @@ It leaves an entry as it is, and says why, when it can't tell:
                  was written (when they were recorded, or a later correction
                  found more of it): S3 Replication keeps the LastModified of
                  what it copies, so the listing can't date the move. Nothing
-                 is booked, on this run or any later one: its entries stay
-                 open at their recorded rate, and the data there isn't
-                 adopted, until a run with --adopt and --moved-at
-                 UPLOAD=TIME dates it. TIME is when the copy there was made,
-                 between when the latest of the entries was recorded and the
-                 snapshot: the data there is opened from TIME, and the
-                 entries are closed then, or where a later snapshot saw them.
+                 is booked: its entries stay open at their recorded rate,
+                 and the data there isn't adopted, until a run with --adopt
+                 can bound it. Where a listing of where it is now that a run
+                 with --apply recorded found none of the upload there, the
+                 copy was made after the latest such listing, however many
+                 found it there since: the data there is opened from the
+                 later of that listing and its earliest LastModified there
+                 (from the listing, for a class any of whose data there was
+                 last modified after the entries' data was written), and the
+                 entries are closed at the snapshot, which errs high. Or
+                 --moved-at UPLOAD=TIME dates it. TIME is when the copy
+                 there was made, between when the latest of the entries was
+                 recorded, or that listing, and the snapshot: the data there
+                 is opened from TIME, and the entries are closed then, or
+                 where a later snapshot saw them.
                  If the old copy was deleted well after TIME, its cost from
                  then to its deletion, past the last snapshot that saw it,
                  isn't booked. A run that doesn't list where it is now closes
@@ -167,8 +189,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  one were in it, or none was, or it is more than they stood
                  for, whose it is can't be told: no run books it, and every run
                  reports it, and warns on stderr, as counted by no project's
-                 budget, with its rate and a month of it. That errs low, and
-                 the budget gate doesn't see it.
+                 budget, with its rate, a month of it, and when it was first
+                 listed so. That errs low, and the budget gate doesn't see it,
+                 until a run of the project whose it is attributes it by hand
+                 (attributed). --moved-at is refused for it.
   unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
@@ -182,9 +206,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  is no one project's, is reported mixed_projects, naming them,
                  and isn't adopted; an entry there none, or less, of whose
                  data is in its class now stays open while that data may be
-                 its own. No run books such data, and no command closes an
-                 accrual entry, so the entry stays open for as long as that
-                 data is listed there so.
+                 its own. No run books such data, so the entry stays open for
+                 as long as that data is listed there so, unless it is
+                 re-attributed by hand to the project whose data it is now
+                 (budget entry reattribute), whose next run books the data.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location
@@ -196,7 +221,9 @@ it lists &lt;prefix&gt;/uploads/ (and &lt;prefix&gt;//uploads/, where a release 
 #1012 put some), paginated, which needs only s3:ListBucket on each bucket.
 Every object under uploads/&lt;id&gt;/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
-accrual ledger (accrual/*), and only with --apply. With a project it lists
+accrual ledger and its listing record (accrual/* on an S3 store; on a local
+store, budgets.accrual.json and budgets.accrual-listings.json beside its
+file), and only with --apply. With a project it lists
 every project's locations too, so it judges that project's entries as a run
 of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops
@@ -230,6 +257,10 @@ Examples:
   # Book an upload moved with S3 Replication, copied on 31 January
   cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
 
+  # Attribute by hand a copy whose it is no run can tell, made on 31 January
+  cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2027-01-31 \
+    --note "replicated for project1, by the bucket's tags" --apply
+
   # The plan as JSON, with a code for each change
   cargoship budget reconcile --json
 
@@ -243,12 +274,14 @@ cargoship budget reconcile [project-id] [flags]
 ```
       --adopt                     Open entries in the project named for data no open entry stands for
       --apply                     Write the changes to the accrual ledger (default: a dry run that writes nothing)
+      --attribute stringArray     UPLOAD:CLASS=TIME: open data counted by no project's budget, upload UPLOAD's in CLASS, in the project named by hand, from TIME, when the copy was made (RFC 3339, or a date in UTC); with --adopt and --note (repeatable)
       --bucket-gone stringArray   A bucket you confirm is gone: close its entries though S3's NoSuchBucket alone doesn't (repeatable)
   -h, --help                      help for reconcile
       --json                      Output as JSON
       --location stringArray      An s3://bucket/prefix to list, besides the entries' own; an entry with no location is matched to one by its upload ID (repeatable)
       --min-age duration          Leave uploads recorded, or closed, this recently before the snapshot for a later run (default 15m0s)
       --moved-at stringArray      UPLOAD=TIME: when the copy where upload UPLOAD is now was made, for a move made with S3 Replication, which its listing can't date (RFC 3339, or a date in UTC); with --adopt (repeatable)
+      --note string               Why --attribute is given, recorded with each entry it opens (at most 500 printable characters)
       --region string             AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
   -v, --verbose                   List each entry not re-priced (fallback_price), not just how many there are for each reason
 ```

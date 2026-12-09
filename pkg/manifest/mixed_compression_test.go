@@ -99,7 +99,7 @@ func TestRestoreDecodesPlainTarChunkInMixedUpload(t *testing.T) {
 	se := NewSelectiveExtractor(m, dl, 0).SetBucket("test-bucket")
 
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"data/x.bin"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/x.bin"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored, "plain .tar chunk must restore even when manifest.compression_type is zstd")
 	require.Zero(t, stats.Failed)

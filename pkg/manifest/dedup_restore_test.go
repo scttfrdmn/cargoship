@@ -102,7 +102,7 @@ func TestBatchRestore_ChunkedDuplicateRestoresOriginalBytes(t *testing.T) {
 					dl := &rangeDownloader{object: fx.object, honorRange: true}
 					dest := t.TempDir()
 					se := NewSelectiveExtractor(fx.m, dl, 0).SetVerify(verify)
-					stats, err := se.BatchRestore(context.Background(), targets, dest)
+					stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
 					require.NoError(t, err)
 					assert.Zero(t, stats.Failed, "reasons: %v", stats.Errors)
 					assert.Equal(t, int64(len(targets)), stats.Restored, "reasons: %v", stats.Errors)
@@ -129,7 +129,7 @@ func TestBatchRestore_ChunkedDuplicateWithoutItsContentFails(t *testing.T) {
 		dup.Checksum = dup.DuplicateOfHash
 		dl := &rangeDownloader{object: fx.object, honorRange: true}
 		dest := t.TempDir()
-		stats, err := NewSelectiveExtractor(fx.m, dl, 0).SetVerify(verify).BatchRestore(context.Background(), []string{dedupDup}, dest)
+		stats, err := NewSelectiveExtractor(fx.m, dl, 0).SetVerify(verify).BatchRestore(restoreCtx(t), []string{dedupDup}, dest)
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Failed, "verify=%v", verify)
 		assert.Zero(t, stats.Restored)

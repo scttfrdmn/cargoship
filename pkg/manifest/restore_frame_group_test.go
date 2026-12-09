@@ -75,7 +75,7 @@ func TestBatchRestore_FetchesEachFrameOnce(t *testing.T) {
 	store := &tallyRanges{object: obj}
 	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket")
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), targets, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, int64(n), stats.Restored)
@@ -110,7 +110,7 @@ func TestBatchRestore_FrameGroupFailsEveryFile(t *testing.T) {
 	store := &tallyRanges{object: tampered}
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").
-		BatchRestore(context.Background(), []string{"g/a", "g/b", "g/c"}, dest)
+		BatchRestore(restoreCtx(t), []string{"g/a", "g/b", "g/c"}, dest)
 	require.NoError(t, err)
 	assert.Zero(t, stats.Restored)
 	assert.Equal(t, int64(3), stats.Failed)

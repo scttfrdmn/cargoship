@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -105,7 +104,7 @@ func TestBatchRestore_RestoresArchivedModes(t *testing.T) {
 			client := &mockS3Client{chunks: map[string][]byte{"p/chunk-0.tar.zst": modedTarZst(t, files)}}
 			dest := t.TempDir()
 			se := NewSelectiveExtractor(modedManifest(files, checksummed), client, 0)
-			stats, err := se.BatchRestore(context.Background(), []string{"/src/secret.key", "/src/run.sh", "/src/suid-bin"}, dest)
+			stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/secret.key", "/src/run.sh", "/src/suid-bin"}, dest)
 			require.NoError(t, err)
 			require.Equal(t, int64(3), stats.Restored, "reasons: %v", stats.Errors)
 			for base, perm := range want {
@@ -130,7 +129,7 @@ func TestBatchRestore_OverwriteKeepsPrivateMode(t *testing.T) {
 	require.NoError(t, os.WriteFile(target, []byte("old"), 0o600))
 
 	se := NewSelectiveExtractor(modedManifest(files, true), client, 0).SetExisting(ExistingOverwrite)
-	stats, err := se.BatchRestore(context.Background(), []string{"/src/id_ed25519"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/id_ed25519"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored, "reasons: %v", stats.Errors)
 	assert.Equal(t, os.FileMode(0o600), fileMode(t, target).Perm())
@@ -160,7 +159,7 @@ func TestBatchRestore_DirectObjectModes(t *testing.T) {
 	require.NoError(t, os.WriteFile(kept, []byte("old"), 0o600))
 
 	se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite)
-	stats, err := se.BatchRestore(context.Background(), []string{"/src/kept.pem", "/src/new.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/kept.pem", "/src/new.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
 	assert.Equal(t, os.FileMode(0o600), fileMode(t, kept).Perm(), "an overwritten direct object keeps the existing mode")
@@ -184,7 +183,7 @@ func TestBatchRestore_FrameRestoreAppliesMode(t *testing.T) {
 
 	dest := t.TempDir()
 	se := NewSelectiveExtractor(m, dl, 0)
-	stats, err := se.BatchRestore(context.Background(), []string{"data/tool", "data/a.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/tool", "data/a.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(2), stats.Restored, "reasons: %v", stats.Errors)
 	assert.Equal(t, os.FileMode(0o700), fileMode(t, filepath.Join(dest, "data", "tool")).Perm())
@@ -203,7 +202,7 @@ func TestBatchRestore_MaxLengthBasename(t *testing.T) {
 
 	for _, checksummed := range []bool{false, true} {
 		se := NewSelectiveExtractor(modedManifest(files, checksummed), client, 0).SetExisting(ExistingOverwrite)
-		stats, err := se.BatchRestore(context.Background(), []string{"/src/" + base}, dest)
+		stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/" + base}, dest)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), stats.Restored, "checksummed=%v reasons: %v", checksummed, stats.Errors)
 		got, err := os.ReadFile(filepath.Join(dest, base))

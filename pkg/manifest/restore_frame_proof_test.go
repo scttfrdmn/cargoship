@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -77,7 +76,7 @@ func TestBatchRestore_FramedChunkFileWithNoChecksum(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, &sizedObject{key: key, data: bad}, 0).
-		BatchRestore(context.Background(), []string{name}, dest)
+		BatchRestore(restoreCtx(t), []string{name}, dest)
 	require.NoError(t, err)
 	assert.Zero(t, stats.Restored, "a file in a chunk whose frames fail their checksums may not be restored")
 	assert.Equal(t, int64(1), stats.Failed)
@@ -88,7 +87,7 @@ func TestBatchRestore_FramedChunkFileWithNoChecksum(t *testing.T) {
 
 	dest = t.TempDir()
 	stats, err = NewSelectiveExtractor(m, &sizedObject{key: key, data: good}, 0).
-		BatchRestore(context.Background(), []string{name}, dest)
+		BatchRestore(restoreCtx(t), []string{name}, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	got, err := os.ReadFile(filepath.Join(dest, "big.bin"))
@@ -97,7 +96,7 @@ func TestBatchRestore_FramedChunkFileWithNoChecksum(t *testing.T) {
 
 	dest = t.TempDir()
 	stats, err = NewSelectiveExtractor(m, &sizedObject{key: key, data: bad}, 0).SetVerify(false).
-		BatchRestore(context.Background(), []string{name}, dest)
+		BatchRestore(restoreCtx(t), []string{name}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "--no-verify restores what is stored")
 
@@ -109,7 +108,7 @@ func TestBatchRestore_FramedChunkFileWithNoChecksum(t *testing.T) {
 	}
 	dest = t.TempDir()
 	stats, err = NewSelectiveExtractor(m, &sizedObject{key: key, data: bad}, 0).
-		BatchRestore(context.Background(), []string{name}, dest)
+		BatchRestore(restoreCtx(t), []string{name}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
 }

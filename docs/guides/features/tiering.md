@@ -203,6 +203,12 @@ rate. A resumed upload records the objects the interrupted run stored in the
 class S3 lists them in, so a file read since, which the tiers would now place in
 a warmer class, still counts where it is. Before v0.51.0 the whole upload was
 recorded as STANDARD ([#1497](https://github.com/scttfrdmn/cargoship/issues/1497)).
+Since v0.52.0 that holds for a resume state saved before v0.44.0 with a prefix
+typed with a trailing slash (`p/`), whose chunks are stored under
+`p//uploads/<upload-id>/`. That root is listed too, so their class is the one
+S3 holds them in, and so is the tier a resumed `tier-aware` scan gives their
+files. Before, they took the class the tiers place them in now
+([#2064](https://github.com/scttfrdmn/cargoship/issues/2064)).
 
 ## See also
 

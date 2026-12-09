@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
 // TestSyncParent_ManifestReplacedSince pins #1859's rule on the record of a
@@ -52,6 +54,14 @@ func TestSyncParent_ManifestReplacedSince(t *testing.T) {
 			modified: map[string]time.Time{legacy: at(5)}, manifests: map[string]string{mf: `"m1"`, legacy: `"l"`}},
 		{name: "a record that lists no manifest", objects: map[string]string{mf: `"m2"`},
 			modified: map[string]time.Time{mf: at(20)}, manifests: map[string]string{}},
+		// #2070: "" is no ETag, so a manifest listed with none can't be told
+		// from one recorded with none, and is taken for written over.
+		{name: "no ETag listed or recorded, and no balance since", objects: map[string]string{mf: ""},
+			modified: map[string]time.Time{mf: at(10)}, manifests: map[string]string{mf: ""}, want: true},
+		{name: "no ETag listed or recorded, and a balance since", objects: map[string]string{mf: "", newChunk: ""},
+			modified: map[string]time.Time{mf: at(20), newChunk: at(19)}, manifests: map[string]string{mf: ""}},
+		{name: "no ETag listed, and no balance since", objects: map[string]string{mf: ""},
+			modified: map[string]time.Time{mf: at(10)}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -60,7 +70,8 @@ func TestSyncParent_ManifestReplacedSince(t *testing.T) {
 				manifests = recorded
 			}
 			v := &syncParent{bucket: "b", prefix: "p", uploadID: id, objects: tt.objects, modified: tt.modified}
-			assert.Equal(t, tt.want, v.manifestReplacedSince(at(10), manifests, named))
+			assert.Equal(t, tt.want, v.manifestReplacedSince(manifestcache.Rewrite{Listed: at(10), Manifests: manifests},
+				named))
 		})
 	}
 	v := &syncParent{bucket: "b", prefix: "p", uploadID: id, objects: map[string]string{mf: `"m1"`, legacy: `"l"`,

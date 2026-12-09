@@ -24,7 +24,8 @@ func (f *existingFileFlags) add(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&f.skip, "skip-existing", false, "Keep files that already exist at the destination and restore the rest")
 	cmd.MarkFlagsMutuallyExclusive("overwrite", "skip-existing")
 	cmd.Flags().BoolVar(&f.newestNameWins, "newest-name-wins", false,
-		"When names from different versions differ only in case or Unicode normalization and the destination can't tell them apart, "+
+		"When names from different versions differ only in case, Unicode normalization or (on Windows) trailing dots and spaces, "+
+			"and the destination can't tell them apart, "+
 			"restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)")
 	cmd.Flags().StringArrayVar(&f.keepCopies, "keep-copy", nil,
 		"Of a file one version records under two spellings of its Windows source root, as a v0.51.1 dataset prune could "+
