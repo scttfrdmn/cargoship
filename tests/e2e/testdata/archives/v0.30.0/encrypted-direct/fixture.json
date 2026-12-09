@@ -1,0 +1,26 @@
+{
+  "version": "v0.30.0",
+  "layout": "direct",
+  "set": "encrypted-direct",
+  "upload_id": "20261208-e1084773",
+  "prefix": "archives",
+  "manifest_key": "archives/uploads/20261208-e1084773/manifest.encrypted.json.gz",
+  "upload_ids": [
+    "20261208-e1084773"
+  ],
+  "bucket": "gen-v0-30-0-encrypted-direct",
+  "files": [
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.30.0encrypted-direct1837412901/003/data.bin",
+      "base": "data.bin",
+      "sha256": "5ab775379b00e0ca28b6ee8c0b71b2e54307875de77c156356740d946a181be6",
+      "size": 4096
+    },
+    {
+      "manifest_path": "/Volumes/External HD/tmp/TestGenerateArchiveFixturesv0.30.0encrypted-direct1837412901/003/notes.txt",
+      "base": "notes.txt",
+      "sha256": "66c47963ad4a0786773e952b84a4915068ac3e86616336318e5f981a860bea96",
+      "size": 34
+    }
+  ]
+}

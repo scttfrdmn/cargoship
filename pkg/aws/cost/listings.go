@@ -1,0 +1,409 @@
+package cost
+
+// The listing record (#2029): the latest listing of each location a
+// reconcile with --apply listed in full, with each upload storing data there
+// then, and for each, when a listing first found it there and the listing
+// before, which found none of it. A move made by S3 Replication keeps the
+// LastModified of what it copies, so its listing can't date it; but where a
+// listing of where the upload is now found none of it there, every object
+// of it there since was copied after that listing. It is its own document
+// beside the accrual ledger, which only reconcile reads and writes, so a
+// budget gate's ledger load reads none of it.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+// listingsFormat is the listing record's document format, its own, so a
+// change of the accrual ledger's format leaves the record readable
+// (#2066 review, N3). Format 1 is each location's latest listing, with each
+// upload stored there then and its ListingUpload times.
+const listingsFormat = 1
+
+// ListingRecord is the latest listing of one location by a reconcile with
+// --apply: its snapshot, and each upload that stored data there, sorted.
+// The listing began after the snapshot, so an object it didn't find was
+// either not there then, or deleted before the listing reached it: one
+// there when a later listing finds it was copied, or written, after the
+// snapshot.
+type ListingRecord struct {
+	// Location is the location listed, in s3://bucket[/prefix] form.
+	Location string `json:"location"`
+	// At is the run's snapshot.
+	At time.Time `json:"at"`
+	// Uploads is each upload that stored data there, sorted by upload, each
+	// once. A manifest, partial manifest or backup alone isn't the upload
+	// stored.
+	Uploads []ListingUpload `json:"uploads,omitempty"`
+}
+
+// ListingUpload is an upload the recorded listings of a location have found
+// storing data there, each one since FirstListedAt (#2066 review, H1). Both
+// times are written when a listing first finds it there, and carried
+// unchanged by each later listing that finds it too; one that finds none of
+// it drops them, and a listing that finds it there again records new ones.
+type ListingUpload struct {
+	// Upload is the upload's id.
+	Upload string `json:"upload"`
+	// FirstListedAt is the snapshot of the first of those listings.
+	FirstListedAt time.Time `json:"first_listed_at"`
+	// LastAbsentAt is the snapshot of the recorded listing just before it,
+	// which found none of the upload there: every object of it there since
+	// was copied, or written, after then. It is zero where the first listing
+	// of the location recorded found the upload there already, which bounds
+	// nothing.
+	LastAbsentAt time.Time `json:"last_absent_at,omitzero"`
+}
+
+// upload is the listing's record of upload, and whether it found its data
+// there.
+func (r ListingRecord) upload(upload string) (ListingUpload, bool) {
+	i, found := slices.BinarySearchFunc(r.Uploads, upload, func(u ListingUpload, id string) int { return strings.Compare(u.Upload, id) })
+	if !found {
+		return ListingUpload{}, false
+	}
+	return r.Uploads[i], true
+}
+
+// absentSince is the latest recorded listing of the location that found
+// none of upload there, and whether there is one: the listing itself, where
+// it found none, or, where it found some, the one before the first of those
+// that did (LastAbsentAt). Every object of upload there now was copied, or
+// written, after it.
+func (r ListingRecord) absentSince(upload string) (time.Time, bool) {
+	u, found := r.upload(upload)
+	if !found {
+		return r.At, true
+	}
+	return u.LastAbsentAt, !u.LastAbsentAt.IsZero()
+}
+
+// validate reports why r isn't a listing record.
+func (r ListingRecord) validate() error {
+	key, err := canonicalLocation(r.Location)
+	switch {
+	case err != nil:
+		return fmt.Errorf("listing of %q: %w", r.Location, err)
+	case key != r.Location:
+		return fmt.Errorf("listing of %q: the location isn't in s3://bucket[/prefix] form (%s)", r.Location, key)
+	case r.At.IsZero():
+		return fmt.Errorf("listing of %q records no time", r.Location)
+	}
+	for i, u := range r.Uploads {
+		switch {
+		case u.Upload == "":
+			return fmt.Errorf("listing of %q names an empty upload", r.Location)
+		case i > 0 && r.Uploads[i-1].Upload >= u.Upload:
+			return fmt.Errorf("listing of %q: its uploads aren't sorted, each once (%q, then %q)", r.Location, r.Uploads[i-1].Upload, u.Upload)
+		case u.FirstListedAt.IsZero():
+			return fmt.Errorf("listing of %q: upload %q records no first listing", r.Location, u.Upload)
+		case u.FirstListedAt.After(r.At):
+			return fmt.Errorf("listing of %q: upload %q was first listed at %s, after the listing, at %s", r.Location, u.Upload,
+				u.FirstListedAt.UTC().Format(time.RFC3339), r.At.UTC().Format(time.RFC3339))
+		case !u.LastAbsentAt.IsZero() && !u.LastAbsentAt.Before(u.FirstListedAt):
+			return fmt.Errorf("listing of %q: upload %q was last listed absent at %s, not before it was first listed, at %s", r.Location, u.Upload,
+				u.LastAbsentAt.UTC().Format(time.RFC3339), u.FirstListedAt.UTC().Format(time.RFC3339))
+		}
+	}
+	return nil
+}
+
+// listingSeen is one location a run listed in full, at its snapshot, with
+// each upload storing data there, sorted (listingsOf): what it records.
+type listingSeen struct {
+	location string
+	at       time.Time
+	uploads  []string
+}
+
+// listingsDoc is the listing record's document.
+type listingsDoc struct {
+	Format   int             `json:"format"`
+	Listings []ListingRecord `json:"listings,omitempty"`
+}
+
+// decodeListings reads a listing record's document: by location, each
+// record in form, sorted by location, each location once. A document of a
+// newer format is errAccrualNewerFormat; any other that isn't one is an
+// error, which the caller reports as corrupt.
+func decodeListings(data []byte) (map[string]ListingRecord, error) {
+	var probe struct {
+		Format *int `json:"format"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, err
+	}
+	switch {
+	case probe.Format == nil || *probe.Format < 1:
+		return nil, errors.New(`it has no "format"`)
+	case *probe.Format > listingsFormat:
+		return nil, fmt.Errorf("%w: format %d, and this cargoship reads format %d", errAccrualNewerFormat, *probe.Format, listingsFormat)
+	}
+	var d listingsDoc
+	if err := json.Unmarshal(data, &d); err != nil {
+		return nil, err
+	}
+	out := make(map[string]ListingRecord, len(d.Listings))
+	for i, r := range d.Listings {
+		if err := r.validate(); err != nil {
+			return nil, err
+		}
+		if i > 0 && d.Listings[i-1].Location >= r.Location {
+			return nil, fmt.Errorf("its listings aren't sorted by location, each once (%q, then %q)", d.Listings[i-1].Location, r.Location)
+		}
+		r.At = r.At.UTC()
+		for j := range r.Uploads {
+			u := &r.Uploads[j]
+			u.FirstListedAt, u.LastAbsentAt = u.FirstListedAt.UTC(), u.LastAbsentAt.UTC()
+		}
+		out[r.Location] = r
+	}
+	return out, nil
+}
+
+// encodeListings renders records as their document, sorted by location, so
+// the same records are the same bytes.
+func encodeListings(records map[string]ListingRecord) ([]byte, error) {
+	d := listingsDoc{Format: listingsFormat}
+	for _, key := range slices.Sorted(maps.Keys(records)) {
+		d.Listings = append(d.Listings, records[key])
+	}
+	return json.MarshalIndent(d, "", "  ")
+}
+
+// listingsError is the error for a listing record, where, that can't be
+// read: a newer format's, or else one matching ErrBudgetStoreCorrupt.
+func listingsError(where string, err error) error {
+	if errors.Is(err, errAccrualNewerFormat) {
+		return fmt.Errorf("listing record %s: %w", where, err)
+	}
+	return fmt.Errorf("%w: listing record %s: %v (cargoship will not overwrite it; moving it aside is safe: without it, no listing "+
+		"bounds a move made by S3 Replication until a run with --apply records another)", ErrBudgetStoreCorrupt, where, err)
+}
+
+// unreadListings is err, why the listing record can't be read, with what
+// to do for its cause (#2066 review, round 2): upgrade, for a record a newer
+// cargoship wrote, which moving aside would lose; grant the access S3
+// denied; and retry a read that failed. A corrupt record's error says to
+// move it aside already (listingsError).
+func unreadListings(err error) error {
+	switch {
+	case errors.Is(err, ErrBudgetStoreCorrupt):
+		return err
+	case errors.Is(err, errAccrualNewerFormat):
+		return fmt.Errorf("%w; upgrade cargoship to a release that reads it: moving it aside would lose the newer release's record", err)
+	case errors.Is(err, errAccrualAccessDenied):
+		return fmt.Errorf("%w; grant that access, or run as an identity that has it", err)
+	}
+	return fmt.Errorf("%w; retry once the store can be read", err)
+}
+
+// mergeListings is have with seen recorded, against have as the write read
+// it (#2066 review, round 1): each location's later listing, have's where
+// the two are of the same time, and how many of seen it recorded: not one
+// whose location's record is of the same listing or a later one (round 2). An upload the earlier record found there
+// too keeps its times; one it didn't is first listed now, and last absent
+// at the earlier record; and where there is no earlier record, it is first
+// listed now with no time it was absent, which bounds nothing. An upload
+// the later listing didn't find is dropped.
+func mergeListings(have map[string]ListingRecord, seen []listingSeen) (map[string]ListingRecord, int) {
+	out := maps.Clone(have)
+	if out == nil {
+		out = map[string]ListingRecord{}
+	}
+	n := 0
+	for _, s := range seen {
+		cur, ok := out[s.location]
+		if ok && !s.at.After(cur.At) {
+			continue
+		}
+		r := ListingRecord{Location: s.location, At: s.at}
+		for _, id := range s.uploads {
+			u := ListingUpload{Upload: id, FirstListedAt: s.at}
+			if was, found := cur.upload(id); found {
+				u = was
+			} else if ok {
+				u.LastAbsentAt = cur.At
+			}
+			r.Uploads = append(r.Uploads, u)
+		}
+		out[s.location] = r
+		n++
+	}
+	return out, n
+}
+
+// listingStore keeps the listing record beside an accrual ledger.
+type listingStore interface {
+	// loadListings is the record, by location; none where there is none.
+	loadListings() (map[string]ListingRecord, error)
+	// recordListings records seen, each location's later listing kept
+	// (mergeListings), against the record as it is when it writes, and
+	// reports how many of seen it recorded.
+	recordListings(seen []listingSeen) (int, error)
+}
+
+// listingsSibling is the listing record's file beside a local store's file:
+// budgets.json's is budgets.accrual-listings.json, and a file not named
+// .json gets .accrual-listings.json added.
+func listingsSibling(path string) string {
+	return strings.TrimSuffix(accrualSibling(path), ".accrual.json") + ".accrual-listings.json"
+}
+
+// listingsFile is the listing record's file.
+func (s *localAccrualStore) listingsFile() (string, error) {
+	path, err := s.budget.file()
+	if err != nil {
+		return "", err
+	}
+	return listingsSibling(path), nil
+}
+
+// readListingsFile reads the record at path: none when there is no file.
+func readListingsFile(path string) (map[string]ListingRecord, error) {
+	data, err := readStoreFile(path)
+	if os.IsNotExist(err) {
+		return map[string]ListingRecord{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read listing record %q: %w", path, err)
+	}
+	out, err := decodeListings(data)
+	if err != nil {
+		return nil, listingsError(fmt.Sprintf("%q", path), err)
+	}
+	return out, nil
+}
+
+func (s *localAccrualStore) loadListings() (map[string]ListingRecord, error) {
+	path, err := s.listingsFile()
+	if err != nil {
+		return nil, err
+	}
+	return readListingsFile(path)
+}
+
+// recordListings merges seen into the file under its own lock, as the file
+// is then, never writing over a file it can't read.
+func (s *localAccrualStore) recordListings(seen []listingSeen) (int, error) {
+	path, err := s.listingsFile()
+	if err != nil {
+		return 0, err
+	}
+	unlock, err := lockStoreFile(path)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	have, err := readListingsFile(path)
+	if err != nil {
+		return 0, err
+	}
+	merged, n := mergeListings(have, seen)
+	if n == 0 {
+		return 0, nil
+	}
+	data, err := encodeListings(merged)
+	if err != nil {
+		return 0, fmt.Errorf("encode listing record: %w", err)
+	}
+	if err := atomicWriteFile(path, data); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// listingsKey is the listing record's object, beside the ledger's.
+func (s *s3AccrualStore) listingsKey() string { return s.prefix + accrualDir + "listings.json" }
+
+// readListings reads the record and its ETag ("" when absent).
+func (s *s3AccrualStore) readListings() (map[string]ListingRecord, string, error) {
+	key := s.listingsKey()
+	o := s.getObject(key)
+	switch {
+	case o.err != nil && isAccessDenied(o.err):
+		return nil, "", s.accessError(key, "s3:GetObject", o.err)
+	case o.err != nil:
+		return nil, "", fmt.Errorf("read listing record s3://%s/%s: %w", s.bucket, key, o.err)
+	case o.body == nil:
+		return map[string]ListingRecord{}, "", nil
+	}
+	out, err := decodeListings(o.body)
+	if err != nil {
+		return nil, "", listingsError(fmt.Sprintf("s3://%s/%s", s.bucket, key), err)
+	}
+	return out, o.etag, nil
+}
+
+func (s *s3AccrualStore) loadListings() (map[string]ListingRecord, error) {
+	out, _, err := s.readListings()
+	return out, err
+}
+
+// listingAttempts is how many times recordListings reads, merges and writes
+// the record before giving up to writers that keep changing it.
+const listingAttempts = 5
+
+// recordListings merges seen into the record with a conditional PUT,
+// If-Match its ETag as read, or If-None-Match where it was absent; on a 412
+// it reads the record again and merges into that, each upload's times
+// worked out against the record as that attempt read it.
+func (s *s3AccrualStore) recordListings(seen []listingSeen) (int, error) {
+	var err error
+	for range listingAttempts {
+		var have map[string]ListingRecord
+		var etag string
+		if have, etag, err = s.readListings(); err != nil {
+			return 0, err
+		}
+		merged, n := mergeListings(have, seen)
+		if n == 0 {
+			return 0, nil
+		}
+		data, encErr := encodeListings(merged)
+		if encErr != nil {
+			return 0, fmt.Errorf("encode listing record: %w", encErr)
+		}
+		switch err = s.put(s.listingsKey(), data, etag); {
+		case err == nil:
+			return n, nil
+		case !errors.Is(err, ErrBudgetStoreConflict):
+			return 0, err
+		}
+	}
+	return 0, fmt.Errorf("record the listings: other writers kept changing the record: %w", err)
+}
+
+// listingsOf is what a run of req records: each location it listed in
+// full, at its snapshot, with each upload storing data there. One S3 says
+// is missing isn't recorded, since a wrong endpoint can say that of a
+// bucket that exists; its older record stands. One S3 denied listing isn't
+// in req.Listings.
+func listingsOf(req ReconcileRequest) []listingSeen {
+	var out []listingSeen
+	for _, ls := range req.Listings {
+		if ls.BucketMissing {
+			continue
+		}
+		key, err := canonicalLocation(ls.Location)
+		if err != nil {
+			continue
+		}
+		r := listingSeen{location: key, at: req.At.UTC()}
+		for id, u := range ls.Uploads {
+			if len(u.Data) > 0 {
+				r.uploads = append(r.uploads, id)
+			}
+		}
+		slices.Sort(r.uploads)
+		out = append(out, r)
+	}
+	return out
+}

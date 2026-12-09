@@ -263,7 +263,8 @@ func TestBudgetReconcile_ClassTransition(t *testing.T) {
 	out, err = reconcileRun(t, f, reconcileOptions{project: "p"})
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Unchanged: 1 entries agree with the listing")
-	assert.Contains(t, out, "Nothing to change.")
+	assert.Contains(t, out, "Nothing to change in the accrual ledger.")
+	assert.Contains(t, out, "--apply records the listing of 1 locations beside the accrual ledger", "#2029")
 }
 
 // TestBudgetReconcile_ClassTransitionSaysItsPriceIsTheTables: the text
@@ -542,7 +543,8 @@ func TestBudgetReconcile_RepricesToAnOverrideNeverTheTable(t *testing.T) {
 
 	out, err = reconcileRun(t, f, reconcileOptions{project: "p", apply: true})
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "Nothing to change, so nothing was written.")
+	assert.Contains(t, out, "Nothing to change in the accrual ledger, so nothing was written to it.")
+	assert.Contains(t, out, "Recorded the listing of 1 locations beside the accrual ledger", "#2029")
 	assert.Len(t, accrualEntryOf(t, "up-1")[0].Repricings, 1)
 }
 

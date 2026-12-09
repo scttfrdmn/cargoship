@@ -59,6 +59,12 @@ exposed in two places.
 
 <!-- @include: ../../gen/cli/cargoship_budget_reconcile.md -->
 
+<!-- @include: ../../gen/cli/cargoship_budget_entry.md -->
+
+<!-- @include: ../../gen/cli/cargoship_budget_entry_close.md -->
+
+<!-- @include: ../../gen/cli/cargoship_budget_entry_reattribute.md -->
+
 <!-- @include: ../../gen/cli/cargoship_alerts.md -->
 
 <!-- @include: ../../gen/cli/cargoship_alerts_config.md -->

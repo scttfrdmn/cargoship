@@ -53,6 +53,24 @@ type UploadState struct {
 	// upload is one `cargoship resume` must finish.
 	Completed bool `json:"completed,omitempty"`
 
+	// RefusedParent is set on the state of an upload whose run's check of the
+	// version it builds on, this upload, refused the version the run stored,
+	// and left what it stored (#2055): a ghostship cycle's, or a resume of
+	// one's, and a resume whose delete of what it stored failed (#2060
+	// review round 1). The budget counts what the run left, and a resume
+	// refuses the state before it writes anything, with a snapshot of that
+	// version or without one: completed, the upload was counted twice. A
+	// build before v0.52.0 ignores it.
+	RefusedParent string `json:"refused_parent,omitempty"`
+	// RefusedWhat is what the check found of RefusedParent, as it said it:
+	// "was rewritten (as a dataset prune compacts a version)", "was
+	// deleted", or "couldn't be checked", with RefusedErr (#2060 review
+	// round 1), so a resume's refusal gives the reason the run was refused.
+	RefusedWhat string `json:"refused_what,omitempty"`
+	// RefusedErr is why the check couldn't run, a 503 SlowDown or a timeout,
+	// when it couldn't. Nothing then showed that RefusedParent changed.
+	RefusedErr string `json:"refused_err,omitempty"`
+
 	// Shard-level state
 	Shards []ShardState `json:"shards,omitempty"`
 

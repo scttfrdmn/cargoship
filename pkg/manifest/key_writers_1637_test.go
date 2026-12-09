@@ -37,7 +37,7 @@ func TestDirectBefore031_FullKeys(t *testing.T) {
 	store := &s3Store{objects: map[string][]byte{keyA: a, keyB: b}}
 
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(),
+	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t),
 		[]string{m.Files[0].Path, m.Files[1].Path}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
@@ -75,7 +75,7 @@ func TestRestoreVerify_PriorKeyOnlyForBalanceChunks(t *testing.T) {
 			chunks, err := NewDeepVerifier(m, store).VerifyChunks(context.Background())
 			require.NoError(t, err)
 			assert.False(t, chunks.Passed(), "a chunk gone from its key is missing, not read at %s", prior)
-			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt"}, t.TempDir())
+			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), []string{"data/a.txt"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), stats.Failed)
 			assert.NotContains(t, store.askedFor(), prior)

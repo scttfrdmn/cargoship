@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,7 +34,7 @@ func TestBatchRestore_DuplicateGetsItsOwnMode(t *testing.T) {
 					}
 					dest := t.TempDir()
 					se := NewSelectiveExtractor(fx.m, &rangeDownloader{object: fx.object, honorRange: true}, 0)
-					stats, err := se.BatchRestore(context.Background(), targets, dest)
+					stats, err := se.BatchRestore(restoreCtx(t), targets, dest)
 					require.NoError(t, err)
 					require.Equal(t, int64(len(targets)), stats.Restored, "reasons: %v", stats.Errors)
 

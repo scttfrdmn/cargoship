@@ -54,7 +54,7 @@ func TestResolveEntry_AmbiguousSuffixIsAnError(t *testing.T) {
 		t.Errorf("a missing target is not an error here: %v %v", e, err)
 	}
 
-	stats, err := se.BatchRestore(t.Context(), []string{"a/b.txt"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"a/b.txt"}, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

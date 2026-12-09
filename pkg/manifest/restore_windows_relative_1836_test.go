@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,14 +70,14 @@ func TestBatchRestore_AWindowsWritersRelativeRootRestoresItsTree(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m, client := windowsWriterArchive(t, tc.root, tc.files)
 			dest := t.TempDir()
-			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), tc.files, dest)
+			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), tc.files, dest)
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)
 			assert.Equal(t, []string{"sub/y.txt", "top.txt"}, restoredTree(t, dest))
 
 			for _, target := range []string{"sub/y.txt", `sub\y.txt`, "y.txt"} {
 				dest := t.TempDir()
-				stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), []string{target}, dest)
+				stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{target}, dest)
 				require.NoError(t, err, target)
 				require.Zero(t, stats.Failed, "%s: %v", target, stats.Errors)
 				assert.Equal(t, []string{"sub/y.txt"}, restoredTree(t, dest), "restore --file %s", target)

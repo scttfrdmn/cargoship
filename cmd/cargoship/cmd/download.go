@@ -322,7 +322,7 @@ Examples:
 				}
 			}
 
-			return restoreOutcomeError(stats)
+			return downloadOutcomeError(stats)
 		},
 	}
 

@@ -70,7 +70,7 @@ func TestSetConcurrency_BoundsThePool(t *testing.T) {
 		t.Run(fmt.Sprintf("workers=%d", tc.workers), func(t *testing.T) {
 			dl := &inflightDownloader{objects: objects}
 			stats, err := NewSelectiveExtractor(directManifest(files), dl, 0).SetConcurrency(tc.workers).
-				BatchRestore(context.Background(), paths, t.TempDir())
+				BatchRestore(restoreCtx(t), paths, t.TempDir())
 			require.NoError(t, err)
 			require.Equal(t, int64(len(files)), stats.Restored, "reasons: %v", stats.Errors)
 			assert.LessOrEqual(t, dl.max, tc.atMost, "more objects in flight than the pool allows")

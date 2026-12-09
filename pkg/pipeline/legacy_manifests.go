@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -21,6 +22,36 @@ type LegacyManifestAPI interface {
 	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 	GetObject(ctx context.Context, in *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
 	DeleteObject(ctx context.Context, in *s3.DeleteObjectInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
+}
+
+// KeptLegacyManifest is a legacy copy of a manifest that RemoveLegacyManifests
+// left in place under KeepLegacyCopiesStoredAfter.
+type KeptLegacyManifest struct {
+	// Key is the copy's key.
+	Key string
+	// Stored and CurrentStored are when S3 last stored the copy and the
+	// current manifest, by their LastModified: zero when S3 gave none.
+	Stored, CurrentStored time.Time
+}
+
+// LegacyRemoveOption changes which legacy copies RemoveLegacyManifests
+// removes.
+type LegacyRemoveOption func(*legacyRemoval)
+
+type legacyRemoval struct {
+	kept *[]KeptLegacyManifest
+}
+
+// KeepLegacyCopiesStoredAfter makes RemoveLegacyManifests leave in place
+// each legacy copy that S3 stored after the current manifest, by both
+// objects' LastModified (S3's clock), or that it can't tell of, as S3 gave
+// no LastModified, and record it in kept (#2063 review round 2, R4). S3
+// gives the time to the second, so one stored in the same second as the
+// manifest is removed. A release before v0.44.0 reads and writes only the legacy key, so
+// such a copy can be the manifest it stored since, the only one that names
+// its chunks.
+func KeepLegacyCopiesStoredAfter(kept *[]KeptLegacyManifest) LegacyRemoveOption {
+	return func(o *legacyRemoval) { o.kept = kept }
 }
 
 // RemoveLegacyManifests deletes the copies of an upload's manifest that a
@@ -39,9 +70,14 @@ type LegacyManifestAPI interface {
 // emulator does): after deleting, current is read back, and if it no longer
 // holds what was written, restore stores it again.
 //
+// With KeepLegacyCopiesStoredAfter, a copy S3 stored after current is kept.
 // It returns the keys it deleted.
 func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, prefix, uploadID, current string,
-	restore func(context.Context) error) ([]string, error) {
+	restore func(context.Context) error, opts ...LegacyRemoveOption) ([]string, error) {
+	var o legacyRemoval
+	for _, opt := range opts {
+		opt(&o)
+	}
 	head, err := c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(current)})
 	if err != nil {
 		return nil, fmt.Errorf("check the stored manifest %s before removing its legacy copies: %w", current, err)
@@ -63,6 +99,13 @@ func RemoveLegacyManifests(ctx context.Context, c LegacyManifestAPI, bucket, pre
 		}
 		if aws.ToString(h.ETag) == etag {
 			continue // the store keeps both keys as one object: it is current
+		}
+		if o.kept != nil {
+			at, cur := aws.ToTime(h.LastModified), aws.ToTime(head.LastModified)
+			if at.IsZero() || cur.IsZero() || at.After(cur) {
+				*o.kept = append(*o.kept, KeptLegacyManifest{Key: key, Stored: at, CurrentStored: cur})
+				continue
+			}
 		}
 		if _, err := c.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
 			return removed, fmt.Errorf("delete legacy manifest %s: %w", key, err)

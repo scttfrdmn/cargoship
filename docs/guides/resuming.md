@@ -130,7 +130,9 @@ whole upload:
   trailing slash (`p/`). The resume keeps each chunk its manifest names
   however the store lists it, so on a store that maps keys onto a
   filesystem, which lists `p//uploads/…` as `p/uploads/…`, it doesn't take
-  them for a stopped run's.
+  them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
+  apart from `p/uploads/<upload-id>/`, it sweeps both
+  ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -153,7 +155,20 @@ version, though the interrupted run stored it
   in new chunks. Once the final manifest is stored, the old chunk is deleted;
   in direct mode, the file's own object is. Before v0.52.0 the version listed
   the deleted file and kept the chunk, so its other files were stored, and
-  billed, twice.
+  billed, twice. A chunk replaced because its files changed is deleted the
+  same way. One deleted from a class with a minimum storage duration is
+  booked as the sweep's deletions are (above), in the same `💰 Budget store:
+  closed …` line ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+  Its class is the one S3 lists it in, with or without `--auto-tier`, so a
+  chunk a lifecycle rule moved since it was stored, to `GLACIER` after 90 days
+  for one, is booked there. The resume reads it with one `HeadObject` of each
+  object it deletes, before the delete, on a bound of its own. If a read
+  fails, is denied or runs out of time, it warns once and books the class
+  configured, and the delete still goes out; if a lifecycle rule moved the
+  object, S3 may then bill more than is booked. The warning names the first
+  error S3 denied, if it denied any, so a policy to fix isn't hidden, and
+  once the bound runs out no more reads are sent. An object S3 doesn't hold
+  (a 404) is booked as nothing.
 - A version built on another (`upload --incremental`, or a sync resumed with
   `cargoship resume`) leaves it out too. If the sync tracks deletes
   (`--track-deletes`), the version records the file deleted, as a sync of the
@@ -635,7 +650,30 @@ resumes check it the same way
   `upload --resume` refused a deleted version sooner, as a `--prev-manifest`
   missing from the destination, and exited `2`.
 - **Changed while the resume runs.** The new version isn't recorded. What the
-  upload stored is deleted, and so is its local state.
+  upload stored is deleted, and so is its local state. A resume of a
+  `cargoship ghostship run` agent's cycle deletes nothing, since the writer's
+  role can't, and keeps the local state: it names what the upload stored, and
+  the budget counts it
+  ([#2039](https://github.com/scttfrdmn/cargoship/issues/2039), see
+  [Ghost Ship](/enterprise/ghost-ship#lifecycle-hygiene-the-agent-never-cleans-up)).
+- **Refused before.** An agent's cycle whose version was refused, or a resume
+  of one, marks the upload's local state refused, and so does a cycle whose
+  check couldn't run. So does a resume of a `cargoship sync` or an
+  `upload --incremental` whose version is refused, when its delete of what
+  the upload stored fails, as under a policy without `s3:DeleteObject`: the
+  state is kept, and the budget counts what is left. Since v0.52.0 a resume
+  of it exits `1` before it writes anything, whether or not the state has a
+  snapshot, and keeps the local state. It says why the version was refused,
+  or that the check couldn't run and nothing showed a change, and what to run
+  instead: let the agent run its next cycle, or run the sync or upload again.
+  An `upload` of the source doesn't offer to resume a marked state: it starts
+  a new upload, and leaves the state for `cargoship resume clean`.
+  Before, a resume of one with no snapshot couldn't see the version change,
+  and completed the upload on that version as it is now. It would also count
+  what the first run stored in the budget a second time
+  ([#2055](https://github.com/scttfrdmn/cargoship/issues/2055),
+  [#2060](https://github.com/scttfrdmn/cargoship/pull/2060)). A build before
+  v0.52.0 ignores the mark.
 - **Couldn't be checked.** If listing the version fails just before the
   manifest is written (a `503 SlowDown`, a timeout), nothing shows it changed.
   The version isn't recorded, but nothing is deleted and the local state is

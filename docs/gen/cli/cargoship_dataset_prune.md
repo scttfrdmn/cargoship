@@ -49,6 +49,18 @@ self-contained kept version's manifest may have, and its GET only when it
 records no check. A version another prune compacted meanwhile
 isn't compacted again.
 
+The compaction also checks, in each version it merges, as stored, the files a
+balance of a release from v0.31.0 to v0.51.1 moved (#1940), by when each was
+balanced against its version's compaction and by its chunk's mark, reading no
+chunk's data. When each such file the rewrite keeps is cleared, or is in a
+version already marked checked, the rewrite is marked checked
+(rebalance_check), so verify --deep doesn't check those files again. For a
+version with such files, this costs two HEADs, and a GET of each one stored,
+of the backup beside each upload their chunks are under (none for an
+incremental version that names only its own chunks), and a HEAD of each such
+chunk the order doesn't clear. A check that can't run warns on stderr, and the
+rewrite isn't marked.
+
 Before it deletes anything, prune lists the versions again, and deletes
 nothing and exits 1 when a kept version builds on one it removes, through its
 manifest as stored then or through such a backup. It also checks that every

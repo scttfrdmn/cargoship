@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -75,7 +74,7 @@ func TestBatchRestore_RangeIgnoredStillChecksTheFrame(t *testing.T) {
 	for _, honor := range []bool{true, false} {
 		dest := t.TempDir()
 		stats, err := NewSelectiveExtractor(m, &rangeDownloader{object: tampered, honorRange: honor}, 0).
-			BatchRestore(context.Background(), []string{want.name}, dest)
+			BatchRestore(restoreCtx(t), []string{want.name}, dest)
 		require.NoError(t, err)
 		assert.Zero(t, stats.Restored, "honorRange=%v: a tampered frame was restored", honor)
 		assert.True(t, hasReason(stats, "frame checksum mismatch"), "honorRange=%v: reasons %v", honor, stats.Errors)
@@ -91,7 +90,7 @@ func TestBatchRestore_RangeIgnoredStillChecksTheFrame(t *testing.T) {
 	for _, honor := range []bool{true, false} {
 		dest := t.TempDir()
 		stats, err := NewSelectiveExtractor(m, &rangeDownloader{object: broken, honorRange: honor}, 0).
-			BatchRestore(context.Background(), []string{want.name}, dest)
+			BatchRestore(restoreCtx(t), []string{want.name}, dest)
 		require.NoError(t, err)
 		require.Equal(t, int64(1), stats.Restored, "honorRange=%v: %v", honor, stats.Errors)
 		got, err := os.ReadFile(filepath.Join(dest, "data", "b.bin"))

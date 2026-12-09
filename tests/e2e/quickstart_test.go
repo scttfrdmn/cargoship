@@ -31,9 +31,19 @@ import (
 var (
 	substrateURL string
 	cargoshipBin string
+	// substrateState is the emulator's state, for the cross-version fixtures
+	// whose replay needs more than S3 objects: an encrypted manifest's KMS key
+	// (#2007).
+	substrateState substrate.StateManager
 )
 
 func TestMain(m *testing.M) {
+	// The fixture generator's proxy self-test re-runs this binary as a helper
+	// (crossversion_gen_test.go), with a released binary's environment: it
+	// needs neither the emulator nor a build, and its PATH has no go.
+	if os.Getenv(proxyHelperEnv) != "" {
+		os.Exit(m.Run())
+	}
 	url, cancel, err := launchSubstrate()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: start emulator: %v\n", err)
@@ -226,6 +236,7 @@ func launchSubstrate() (string, context.CancelFunc, error) {
 	cfg.Log.Level = "error"
 
 	state := substrate.NewMemoryStateManager()
+	substrateState = state
 	tc := substrate.NewTimeController(time.Now())
 	registry := substrate.NewPluginRegistry()
 	logger := substrate.NewDefaultLogger(slog.LevelError, false)

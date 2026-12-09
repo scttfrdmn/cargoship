@@ -15,9 +15,11 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
 
@@ -118,8 +120,11 @@ Delete names them, in a dry run too. When every other
 version records that its sync doesn't track deletes, the dataset promises
 that a file deleted from the source stays in the backup, so the delete is
 refused, as dataset prune refuses the same loss, and checked again after the
-prompt; --allow-dropping-files deletes it anyway. A version written before
-v0.52.0 records neither, so it only warns.
+prompt; --allow-dropping-files deletes it anyway. --allow-dependents doesn't
+override this refusal: with it, a delete also needs --allow-dropping-files when
+the dataset's syncs don't track deletes, since the dependents it leaves
+unrestorable keep none of the files. A version written before v0.52.0 records
+neither, so it only warns.
 
 An upload under a fleet writer's prefix, [BASE/]writers/<id>/, may be the
 version that writer builds on. When the writer's heartbeat there checked in
@@ -270,17 +275,6 @@ Examples:
 			if w := liveWriterWarning(ctx, s3Client, bucket, prefix, uploadID, time.Now()); w != "" {
 				fmt.Print(w)
 			}
-			// #1891: and the files it takes out of its dataset. Nothing
-			// depends on a version that a later full version replaced, so the
-			// guard let its delete drop the files that full version left out,
-			// which dataset prune refuses to drop. An interrupted upload, or
-			// one with no manifest, is no version of a dataset.
-			var drops *deleteDrops
-			if interrupted == nil && orphan == nil {
-				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, keysToDelete, allowDropping); err != nil {
-					return err
-				}
-			}
 
 			// #1310: count, list and delete the objects that exist. Most of the
 			// keys above are names the upload may have used (the manifest's
@@ -313,6 +307,23 @@ Examples:
 			}
 			objectKeys := append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
 			storedSize := present.total(objectKeys)
+
+			// #1891: and the files it takes out of its dataset. Nothing
+			// depends on a version that a later full version replaced, so the
+			// guard let its delete drop the files that full version left out,
+			// which dataset prune refuses to drop. An interrupted upload, or
+			// one with no manifest, is no version of a dataset.
+			// #1742 (the #1988 review): planned from the objects the delete
+			// removes. Planned from every key the upload may have, before the
+			// listing, a kept version that reads its file at an earlier
+			// release's key kept as another upload's lost it, and the delete
+			// was refused for a file that stays.
+			var drops *deleteDrops
+			if interrupted == nil && orphan == nil {
+				if drops, err = dropsBeforeThePrompt(ctx, os.Stdout, m, uploadID, guard, prefix, objectKeys, allowDropping); err != nil {
+					return err
+				}
+			}
 
 			if relocated {
 				fmt.Printf("\n⚠️  Upload %s's manifest records prefix %q, but it was read from %q: it was copied or moved here.\n"+
@@ -476,6 +487,67 @@ Examples:
 			// or a cron sync can chain a new version through this upload
 			// meanwhile. Re-list and re-check immediately before deleting, as
 			// prune re-checks before it rewrites or deletes anything.
+			//
+			// #2047: what is re-checked last is what most likely changed. For an
+			// upload with a final manifest that is a version chained onto it, as
+			// a sync builds on the newest version, so its dependents go last;
+			// checked first, they missed a version written during the re-checks
+			// that followed, and the delete broke its chain. An interrupted
+			// upload, or one with no manifest, is what a resume finishes, and no
+			// version builds on one, so its own state goes last (#1534, #1563).
+			// After the last come the aborts, made only when a run left a
+			// multipart upload stale, and the accrual record's listing, made only
+			// with a budget store. Closing the window needs a lock across
+			// objects, which S3 doesn't offer (#1621). The aborts come after
+			// every re-check, so a refusal changes nothing.
+			recheckOwn := func() error {
+				// #1534: an interrupted upload may have been resumed meanwhile.
+				if interrupted != nil {
+					now, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
+					if err != nil {
+						return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+					}
+					if err := now.refusal(uploadID); err != nil {
+						return fmt.Errorf("%w (found re-checking just before the delete)", err)
+					}
+				}
+				// #1563: a run with no manifest may have resumed writing, or saved one.
+				var orphanNow *orphanState
+				if orphan != nil {
+					now, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
+					if err != nil {
+						return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+					}
+					if err := now.refusal(uploadID); err != nil {
+						return fmt.Errorf("%w (found re-checking just before the delete)", err)
+					}
+					orphanNow = &now
+				}
+				// #1616: a run may have started storing a chunk there meanwhile;
+				// what is aborted is what is stale now.
+				now, err := uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow)
+				if err != nil {
+					return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
+				}
+				if err := now.refusal(uploadID); err != nil {
+					return fmt.Errorf("%w (found re-checking just before the delete)", err)
+				}
+				open = now
+				return nil
+			}
+			ownLast := interrupted != nil || orphan != nil
+			if !ownLast {
+				if err := recheckOwn(); err != nil {
+					return err
+				}
+			}
+			// #1637: an object at an earlier release's key that another upload
+			// stored meanwhile is kept.
+			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			if err != nil {
+				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
+			}
+			keptPriors = append(keptPriors, keptPriorsNow...)
 			again, err := checkDeleteGuard(ctx, s3Client, kmsClient, bucket, prefix, uploadID, keysToDelete)
 			if err != nil {
 				return err
@@ -484,57 +556,25 @@ Examples:
 				again.report(uploadID, overrides)
 				return fmt.Errorf("%w (found re-checking just before the delete: the uploads here changed while it waited for confirmation)", err)
 			}
-			// #1891: a version written meanwhile may leave out what this one
-			// holds, as a sync --force does.
-			if interrupted == nil && orphan == nil {
-				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, keysToDelete, drops,
-					prefixURL(bucket, prefix), allowDropping); err != nil {
-					return err
-				}
-			}
-			// #1534: an interrupted upload may have been resumed meanwhile.
-			if interrupted != nil {
-				now, err := listUploadManifestState(ctx, s3Client, bucket, prefix, uploadID)
-				if err != nil {
-					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
-				}
-				if err := now.refusal(uploadID); err != nil {
-					return fmt.Errorf("%w (found re-checking just before the delete)", err)
-				}
-			}
-			// #1563: a run with no manifest may have resumed writing, or saved one.
-			var orphanNow *orphanState
-			if orphan != nil {
-				now, err := listOrphanState(ctx, s3Client, bucket, prefix, uploadID)
-				if err != nil {
-					return fmt.Errorf("unable to re-check upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
-				}
-				if err := now.refusal(uploadID); err != nil {
-					return fmt.Errorf("%w (found re-checking just before the delete)", err)
-				}
-				orphanNow = &now
-			}
-			// #1616: a run may have started storing a chunk there meanwhile;
-			// what is aborted is what is stale now.
-			open, err = uploadOpenUploads(ctx, s3Client, bucket, prefix, uploadID, orphanNow)
-			if err != nil {
-				return fmt.Errorf("unable to re-check the multipart uploads of upload %s just before the delete, so nothing was deleted: %w", uploadID, err)
-			}
-			if err := open.refusal(uploadID); err != nil {
-				return fmt.Errorf("%w (found re-checking just before the delete)", err)
-			}
 			// #1432: an upload written while it waited may name one of the
 			// objects the manifest doesn't; that one is kept too.
 			unlisted, keptNow, keptByNow := splitNamedByOthers(unlisted, again.all, prefix, uploadID)
 			kept, keptBy = append(kept, keptNow...), unionIDs(keptBy, keptByNow)
-			// #1637: so is an object at an earlier release's key that another
-			// upload stored meanwhile.
-			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
-			if err != nil {
-				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
-			}
-			keptPriors = append(keptPriors, keptPriorsNow...)
 			objectKeys = append(append(append([]string(nil), dataKeys...), unlisted...), manifestKeys...)
+			// #1891: a version written meanwhile may leave out what this one
+			// holds, as a sync --force does. #1742: planned from the objects
+			// the delete removes, as re-checked.
+			if !ownLast {
+				if err := dropsAfterThePrompt(ctx, os.Stdout, m, uploadID, again, prefix, objectKeys, drops,
+					prefixURL(bucket, prefix), allowDropping); err != nil {
+					return err
+				}
+			}
+			if ownLast {
+				if err := recheckOwn(); err != nil {
+					return err
+				}
+			}
 
 			// #1616: first the multipart uploads a run left open. One S3
 			// refuses to abort (a role without s3:AbortMultipartUpload)
@@ -568,28 +608,29 @@ Examples:
 
 			progress := func(done int) { fmt.Printf("   Deleted %d/%d objects...\n", done, len(objectKeys)) }
 			first := append(append([]string(nil), dataKeys...), unlisted...)
-			deletedCount, failed, err := deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
-			confirmed = confirmedKeys(first, deletedCount, failed)
+			var failed []types.Error
+			confirmed, failed, err = deleteKeyBatches(ctx, s3Client, bucket, first, 0, progress)
 			if err != nil {
-				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", deletedCount, len(objectKeys), err)
+				return fmt.Errorf("deletion incomplete: %d of %d objects deleted, the manifest was kept: %w", len(confirmed), len(objectKeys), err)
 			}
-			attempted := first
-			manifestKept := len(failed) > 0
-			if !manifestKept {
-				n, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, deletedCount, progress)
-				deletedCount += n
-				confirmed = append(confirmed, confirmedKeys(manifestKeys, n, mfailed)...)
+			// #2035 review round 3, Low 2: a refusal whose key XML misread
+			// is no key sent; once every key sent is deleted, it is no
+			// failure.
+			left := unconfirmedCount(first, confirmed, failed)
+			if left == 0 {
+				mconfirmed, mfailed, err := deleteKeyBatches(ctx, s3Client, bucket, manifestKeys, len(confirmed), progress)
+				confirmed = append(confirmed, mconfirmed...)
 				if err != nil {
-					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", deletedCount, len(objectKeys), err)
+					return fmt.Errorf("deletion incomplete: %d of %d objects deleted: %w", len(confirmed), len(objectKeys), err)
 				}
 				failed = append(failed, mfailed...)
-				attempted = objectKeys
+				left = unconfirmedCount(objectKeys, confirmed, failed)
 			}
 
 			duration := time.Since(startTime)
 
-			if len(failed) > 0 {
-				fmt.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", len(failed))
+			if left > 0 {
+				fmt.Printf("\n⚠️  Deletion incomplete: %d object(s) could not be deleted:\n", left)
 				for i, e := range failed {
 					if i == 10 {
 						fmt.Printf("   ... and %d more\n", len(failed)-10)
@@ -598,22 +639,22 @@ Examples:
 					fmt.Printf("   - %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 				}
 			}
-			if len(failed) == 0 {
+			if left == 0 {
 				fmt.Printf("\n✅ Deletion complete!\n")
 			}
-			fmt.Printf("   Objects deleted:  %d objects\n", deletedCount)
+			fmt.Printf("   Objects deleted:  %d objects\n", len(confirmed))
 			if aborted > 0 {
 				fmt.Printf("   Aborted:          %d multipart upload(s), and their parts\n", aborted)
 			}
-			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(attempted)-present.total(failedKeys(failed)))))
+			fmt.Printf("   Space freed:      %s\n", humanize.Bytes(uint64(present.total(confirmed))))
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 			printKept(uploadID, kept, keptBy)
 			printKeptPriors(os.Stdout, keptPriors)
 
-			if len(failed) > 0 {
+			if left > 0 {
 				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
-				return incompleteDeleteError(uploadID, len(failed), len(objectKeys))
+				return incompleteDeleteError(uploadID, left, len(objectKeys))
 			}
 			return nil
 		},
@@ -627,7 +668,9 @@ Examples:
 	cmd.Flags().BoolVar(&force, "force", false, "Deprecated alias for --yes")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be deleted without actually deleting")
 	cmd.Flags().BoolVar(&allowDependents, "allow-dependents", false,
-		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable)")
+		"Delete even though newer versions chain through this upload or other uploads name its objects (they become unrestorable, "+
+			"and keep none of its files: when the dataset's syncs don't track deletes, a delete that drops files no other version "+
+			"holds also needs --allow-dropping-files)")
 	cmd.Flags().BoolVar(&allowUnreadable, "allow-unreadable", false,
 		"Delete even though some upload manifests under the prefix can't be read (any of them that depends on this upload becomes unrestorable); "+
 			"for an interrupted upload whose own partial manifest can't be read, delete every object under its uploads/<id>/")
@@ -646,13 +689,32 @@ Examples:
 }
 
 // deleteKeyBatches deletes keys with DeleteObjects, 1,000 per request, and
-// returns how many were deleted and the per-key errors S3 reported. A request
-// that fails outright stops it with err. progress, when set, is called after
-// each batch with offset plus the count deleted so far.
-func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int, progress func(int)) (int, []types.Error, error) {
+// returns the keys it confirmed deleted, in order, and the per-key errors S3
+// reported. A request that fails outright stops it with err. progress, when
+// set, is called after each batch with offset plus the count deleted so far.
+//
+// #2015: each key's result is asked for, and a key counts as deleted only
+// when the answer lists it so. In Quiet mode the answer listed only the keys
+// S3 couldn't delete, so a key in neither list read as deleted: an endpoint
+// that answered 200 with nothing, and deleted nothing, had delete and prune
+// say every key was.
+//
+// #2035 review, M1: and the answer's keys aren't always the keys sent. XML
+// reads a raw CR as an LF, so a direct upload's "Icon\r" came back as
+// "Icon\n", and an answer with a character XML can't carry, such as U+0001,
+// can't be read at all; each such delete failed every run, of keys S3 had
+// deleted. So a key the answer lists neither as deleted nor as refused is
+// HEADed (keyGone), and one S3 no longer stores is deleted; a 2xx answer
+// that can't be read HEADs each key of its batch. A key still stored, or
+// whose HEAD fails, is a per-key error (errNotConfirmed), as a refused one
+// is. A key may then have two errors in failed (unconfirmedCount).
+//
+// #2035 review round 3: the keys confirmed are returned as each is, not
+// inferred from the count after: a refusal XML misread can name a key of
+// another batch, and that key read as refused, and another as confirmed.
+func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int,
+	progress func(int)) (confirmed []string, failed []types.Error, err error) {
 	const batchSize = 1000 // the DeleteObjects limit
-	deleted := 0
-	var failed []types.Error
 	for i := 0; i < len(keys); i += batchSize {
 		end := min(i+batchSize, len(keys))
 		objects := make([]types.ObjectIdentifier, 0, end-i)
@@ -661,23 +723,104 @@ func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket str
 		}
 		out, err := client.DeleteObjects(ctx, &s3.DeleteObjectsInput{
 			Bucket: aws.String(bucket),
-			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)}, // only errors come back
+			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(false)}, // each key's result comes back
 		})
-		if err != nil {
-			return deleted, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
+		// The SDK gives a DeserializationError for an answer it can't read,
+		// of a 2xx status or an error one alike: one of a 500 cut short is
+		// one too. Only a 2xx one's keys are HEADed (#2035 review round 2,
+		// L1); an error answer, read or not, stops the batch, as a failed
+		// request does, so a throttled batch isn't HEADed key by key. A 2xx
+		// answer cut short inside its root element is a DeserializationError,
+		// so its keys are HEADed; one cut short before its root element is
+		// read is a failed request to the SDK (unexpected EOF), so it stops
+		// the batch (#2035 review round 3).
+		unread := ""
+		var undecoded *smithy.DeserializationError
+		switch {
+		case errors.As(err, &undecoded) && answered2xx(err):
+			unread = fmt.Sprintf("the answer to its DeleteObjects couldn't be read (%v)", undecoded.Err)
+			out = &s3.DeleteObjectsOutput{}
+		case err != nil:
+			return confirmed, failed, fmt.Errorf("delete batch %d-%d: %w", i, end, err)
 		}
-		deleted += len(objects) - len(out.Errors)
-		failed = append(failed, out.Errors...)
+		gone := make(map[string]bool, len(out.Deleted))
+		for _, d := range out.Deleted {
+			gone[aws.ToString(d.Key)] = true
+		}
+		refused := make(map[string]types.Error, len(out.Errors))
+		for _, e := range out.Errors {
+			refused[aws.ToString(e.Key)] = e
+		}
+		for _, key := range keys[i:end] {
+			if e, ok := refused[key]; ok {
+				failed = append(failed, e)
+				delete(refused, key)
+				continue
+			}
+			if gone[key] {
+				confirmed = append(confirmed, key)
+				continue
+			}
+			why := unread
+			if why == "" {
+				why = "the answer to its DeleteObjects doesn't list it as deleted"
+			}
+			ok, err := keyGone(ctx, client, bucket, key)
+			switch {
+			case ok:
+				confirmed = append(confirmed, key)
+				continue
+			case err != nil:
+				why += fmt.Sprintf(", and a HEAD of it failed (%v), so its delete isn't confirmed", err)
+			default:
+				why += ", and it is still stored, so its delete isn't confirmed"
+			}
+			failed = append(failed, types.Error{Key: aws.String(key), Code: aws.String(errNotConfirmed), Message: aws.String(why)})
+		}
+		// An error whose key isn't one sent, as XML read it, is the error of
+		// a key the loop above HEADed: reported as it came, it is named too.
+		for _, e := range out.Errors {
+			if _, left := refused[aws.ToString(e.Key)]; left {
+				failed = append(failed, e)
+			}
+		}
 		if progress != nil {
-			progress(offset + deleted)
+			progress(offset + len(confirmed))
 		}
 	}
-	return deleted, failed, nil
+	return confirmed, failed, nil
 }
 
-// s3DeleteObjectsAPI is the DeleteObjects call; *s3.Client satisfies it.
+// answered2xx reports whether err, a request's error, came with an answer of
+// a 2xx status.
+func answered2xx(err error) bool {
+	var re *awshttp.ResponseError
+	return errors.As(err, &re) && re.HTTPStatusCode() >= 200 && re.HTTPStatusCode() < 300
+}
+
+// keyGone reports, with a HEAD, whether S3 no longer stores key in bucket.
+func keyGone(ctx context.Context, client s3DeleteObjectsAPI, bucket, key string) (bool, error) {
+	_, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	switch {
+	case err == nil:
+		return false, nil
+	case manifest.IsNotFound(err):
+		return true, nil
+	}
+	return false, err
+}
+
+// errNotConfirmed is the code of a per-key error deleteKeyBatches reports for
+// a key the DeleteObjects answer lists neither as deleted nor as refused, and
+// that S3 still stores, or whose HEAD failed (#2015).
+const errNotConfirmed = "NotConfirmed"
+
+// s3DeleteObjectsAPI is the DeleteObjects call, and the HEAD by which
+// deleteKeyBatches checks a key its answer doesn't confirm; *s3.Client
+// satisfies it.
 type s3DeleteObjectsAPI interface {
 	DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput, optFns ...func(*s3.Options)) (*s3.DeleteObjectsOutput, error)
+	HeadObject(ctx context.Context, in *s3.HeadObjectInput, optFns ...func(*s3.Options)) (*s3.HeadObjectOutput, error)
 }
 
 // uploadObjectKeys returns the S3 keys of the data objects an upload stored: the
@@ -861,13 +1004,42 @@ func (s existingSet) total(keys []string) int64 {
 	return n
 }
 
-// failedKeys returns the keys of the per-key errors S3 reported.
+// failedKeys returns the keys of the per-key errors S3 reported, each once.
 func failedKeys(failed []types.Error) []string {
 	keys := make([]string, 0, len(failed))
+	seen := make(map[string]bool, len(failed))
 	for _, e := range failed {
-		keys = append(keys, aws.ToString(e.Key))
+		if k := aws.ToString(e.Key); !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
 	}
 	return keys
+}
+
+// unconfirmedCount is how many of keys, the keys sent to deleteKeyBatches,
+// it didn't confirm deleted (confirmed) and failed holds an error of, each
+// counted once. failed may hold two errors of one key: a refusal whose key
+// XML misread, "Icon\n" for "Icon\r", is no key sent, and the key sent has
+// its own (#2035 review round 2, L2). That refusal may name a key sent in
+// another batch, a real "Icon\n", deleted, which is confirmed; and one whose
+// key sent is gone names no key left, so a delete with no key left isn't a
+// failure (round 3, Low 2).
+func unconfirmedCount(keys, confirmed []string, failed []types.Error) int {
+	left := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		left[k] = true
+	}
+	for _, k := range confirmed {
+		delete(left, k)
+	}
+	n := 0
+	for _, k := range failedKeys(failed) {
+		if left[k] {
+			n++
+		}
+	}
+	return n
 }
 
 // s3ListObjectsAPI is the ListObjectsV2 call; *s3.Client satisfies it.
@@ -1245,22 +1417,21 @@ func deleteS3Objects(ctx context.Context, s3Client *s3.Client, bucket string, ke
 }
 
 // deleteS3ObjectsConfirmed is deleteS3Objects, with the keys S3 confirmed
-// deleted (confirmedKeys), for the budget store's record of the deletion
+// deleted (deleteKeyBatches), for the budget store's record of the deletion
 // (#1473).
 func deleteS3ObjectsConfirmed(ctx context.Context, s3Client *s3.Client, bucket string, keys []string) (int, []string, error) {
-	deleted, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
-	confirmed := confirmedKeys(keys, deleted, failed)
+	confirmed, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 	if err != nil {
-		return deleted, confirmed, err
+		return len(confirmed), confirmed, err
 	}
-	if len(failed) > 0 {
+	if n := unconfirmedCount(keys, confirmed, failed); n > 0 {
 		errs := make([]string, 0, len(failed))
 		for _, e := range failed {
 			errs = append(errs, fmt.Sprintf("%s: %s", aws.ToString(e.Key), aws.ToString(e.Message)))
 		}
-		return deleted, confirmed, fmt.Errorf("%d object(s) failed to delete: %s", len(errs), strings.Join(errs, "; "))
+		return len(confirmed), confirmed, fmt.Errorf("%d object(s) failed to delete: %s", n, strings.Join(errs, "; "))
 	}
-	return deleted, confirmed, nil
+	return len(confirmed), confirmed, nil
 }
 
 // unreadableManifest is an upload whose manifest exists but couldn't be read.
