@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,7 +27,7 @@ func TestNewResumePipelineConfig_ChunkSize(t *testing.T) {
 		{"adaptive", resume.UploadState{}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.wantMB, newResumePipelineConfig(&tc.state, nil, nil).ForceChunkSizeMB)
+			assert.Equal(t, tc.wantMB, newResumePipelineConfig(&tc.state, nil, nil, io.Discard).ForceChunkSizeMB)
 		})
 	}
 }
