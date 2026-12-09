@@ -51,6 +51,15 @@ func treeGB(t *testing.T, src string) float64 {
 	return float64(n) / (1 << 30)
 }
 
+// treeMembers is the pipeline.ArchiveMembers the budget gate prices an
+// upload of all of src with (#1970).
+func treeMembers(t *testing.T, src string) pipeline.ArchiveMembers {
+	t.Helper()
+	files, err := manifest.ScanLocalFiles(src)
+	require.NoError(t, err)
+	return pipeline.ArchiveMembersOf(src, files)
+}
+
 // gateRefusal runs a `create upload --resume` of src under prefix in project,
 // whose cost budget nothing fits, and returns the refusal.
 func (e *uploadEmulator) gateRefusal(t *testing.T, src, prefix, project string) *cost.BudgetExceededError {
@@ -135,7 +144,7 @@ func TestCreateUploadResume_KeepsTheStorageClass(t *testing.T) {
 		over := e.gateRefusal(t, src, prefix, project)
 		mgr, err := loadCostManager(context.Background())
 		require.NoError(t, err)
-		load := budgetLoad{sizeGB: treeGB(t, src)}
+		load := budgetLoad{sizeGB: treeGB(t, src), members: treeMembers(t, src)} // #1970
 		want := gatedCost(t, mgr, cargoconfig.StorageClassGlacier, *over.Projection, project, load)
 		require.NotEqual(t, gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project, load), want)
 		assert.InDelta(t, want, over.AdditionalCost, 1e-12, "priced at GLACIER, not at --storage-class's STANDARD")
@@ -251,7 +260,7 @@ func TestCreateUploadResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		over := e.gateRefusal(t, src, prefix, project)
 		mgr, err := loadCostManager(ctx)
 		require.NoError(t, err)
-		load := budgetLoad{sizeGB: treeGB(t, src)}
+		load := budgetLoad{sizeGB: treeGB(t, src), members: treeMembers(t, src)} // #1970
 		worst := dearestGated(t, mgr, autoTierClasses(selector), *over.Projection, project, load)
 		require.Less(t, gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project, load), worst)
 		assert.InDelta(t, worst, over.AdditionalCost, 1e-12, "priced at the dearest class --auto-tier reaches, in the window")

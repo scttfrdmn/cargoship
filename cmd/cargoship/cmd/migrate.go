@@ -15,6 +15,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/migration"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // NewMigrateCmd creates the migrate command
@@ -165,8 +166,8 @@ Examples:
 					return err
 				}
 				if costMgr != nil {
-					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64) error {
-						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects}
+					migratorConfig.BeforeUpload = func(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error {
+						load := budgetLoad{sizeGB: float64(extractedBytes) / (1024 * 1024 * 1024), objects: objects, members: members}
 						return enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), cfg.Region, load)
 					}
 				}

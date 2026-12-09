@@ -29,10 +29,10 @@ import (
 // EstimateOperationCost's estimate of it there, prices it: what the entry
 // its record makes accrues at (recordedEntry), so what the gate projects
 // for it is what the ledger then accrues. bytes is the size its storage is
-// priced on (NewUpload.Bytes): the raw bytes, since what S3 will store isn't
-// known before the upload. Raw errs high for data that compresses, and low
-// for many tiny files stored in archives, by their tar headers and padding
-// (#1970). It refuses what ProjectWindow would.
+// priced on (NewUpload.Bytes): the raw bytes, with the caller's allowance for
+// the archive's own overhead (#1970), since what S3 will store isn't known
+// before the upload. That errs high for data that compresses. It refuses
+// what ProjectWindow would.
 func NewUploadOf(class config.StorageClass, bytes int64, est *CostEstimate) (NewUpload, error) {
 	if est == nil {
 		return NewUpload{}, errors.New("no estimate to price the upload from")

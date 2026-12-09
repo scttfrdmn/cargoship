@@ -107,14 +107,19 @@ Each state file contains upload progress, configuration, and file hashes.
 				// them directly. The plan needs no clients.
 				var objects int64
 				var classes []cargoconfig.StorageClass
+				var members pipeline.ArchiveMembers
 				if costMgr != nil {
 					cfg := newResumePipelineConfig(state, nil, nil)
-					objects = gateObjects(ctx, cfg, state.SourceDir, int(max(state.TotalFiles-state.CompletedFiles, 0)))
+					left := max(state.TotalFiles-state.CompletedFiles, 0)
+					objects = gateObjects(ctx, cfg, state.SourceDir, int(left))
 					// #1607: the state restores --auto-tier, so the rest can land in
 					// any class it reaches, priced at the dearest as upload's is (#1443).
 					classes = autoTierClasses(cfg.TierSelector)
+					if objects == 0 {
+						members = resumeMembers(state.SourceDir, left) // #1970
+					}
 				}
-				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects, classes: classes}
+				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects, classes: classes, members: members}
 				if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
 					return err
 				}
@@ -1438,6 +1443,20 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 		n += result.Undeleted.Bytes
 	}
 	return n
+}
+
+// resumeMembers is the ArchiveMembers the budget gate prices a resume's
+// files left, left of them under root, its source, with (#1970): the state
+// names none of them, so each is counted with the longest name a scan of
+// root finds, or, when root can't be scanned, the longest a path can be
+// (pipeline.UnknownMemberName). A scan that fails doesn't refuse: the run
+// says what it can't read, as it did.
+func resumeMembers(root string, left int64) pipeline.ArchiveMembers {
+	m := pipeline.ArchiveMembers{Files: left, LongestName: pipeline.UnknownMemberName}
+	if files, err := manifest.ScanLocalFiles(root); err == nil {
+		m.LongestName = pipeline.ArchiveMembersOf(root, files).LongestName
+	}
+	return m
 }
 
 // makeProgressBar creates a text-based progress bar

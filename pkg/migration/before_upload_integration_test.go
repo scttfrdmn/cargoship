@@ -15,11 +15,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // TestMigrate_BeforeUploadGatesTheUpload pins the hook the CLI's budget gate
-// uses (#1249): it gets the extracted bytes, and an error stops the migration
-// before anything reaches the destination.
+// uses (#1249): it gets the extracted bytes, and the files the chunks
+// archive (#1970), and an error stops the migration before anything reaches
+// the destination.
 func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion("us-east-1"))
@@ -41,10 +44,11 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix := fmt.Sprintf("migrated-gate-%s-%d", tc.name, time.Now().UnixNano())
 			var got, gotObjects int64 = -1, -1
+			var gotMembers pipeline.ArchiveMembers
 			res, err := NewMigrator(&MigratorConfig{
 				S3Client: client,
-				BeforeUpload: func(_ context.Context, n, objects int64) error {
-					got, gotObjects = n, objects
+				BeforeUpload: func(_ context.Context, n, objects int64, members pipeline.ArchiveMembers) error {
+					got, gotObjects, gotMembers = n, objects, members
 					return tc.gateErr
 				},
 			}).Migrate(ctx, &MigrateRequest{
@@ -57,6 +61,11 @@ func TestMigrate_BeforeUploadGatesTheUpload(t *testing.T) {
 			// #1294 counted the objects a direct upload stores, one a file.
 			// #1811: migrate always packs into chunks, so it stores none.
 			assert.EqualValues(t, 0, gotObjects, "the hook gets no object count: a chunk count is not known before the upload")
+			// #1970: for the gate's allowance for the archive's overhead, the
+			// files and the longest member name, the extracted file's path.
+			assert.EqualValues(t, 2, gotMembers.Files, "the hook gets the files the chunks archive")
+			assert.Greater(t, gotMembers.LongestName, len("data/a.txt"), "and the longest member name, with the extraction's directory")
+			assert.Less(t, gotMembers.LongestName, pipeline.UnknownMemberName, "from a scan of the extracted tree")
 
 			out, lerr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(migrateBucket), Prefix: aws.String(prefix + "/")})
 			require.NoError(t, lerr)
