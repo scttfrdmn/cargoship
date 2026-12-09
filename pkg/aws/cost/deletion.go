@@ -112,6 +112,13 @@ type DeletedClass struct {
 	DeletedObjects   int64 `json:"deleted_objects"`
 	RemainingBytes   int64 `json:"remaining_bytes"`
 	RemainingObjects int64 `json:"remaining_objects"`
+	// Raw is the bytes being the data's raw bytes, not what S3 stores of
+	// it: a resume's, of a class it recorded on its raw size, which nothing
+	// measured (#2115 review). The close is then in raw bytes
+	// (AccrualClose.Raw), and leaves its entry on the size it was on. A
+	// listing's sizes can't be raw, so a deletion that gives Raw names no
+	// balance chunks.
+	Raw bool `json:"raw,omitempty"`
 }
 
 // DeletionCode says what a deletion did to an entry, or why it left it.
@@ -226,6 +233,8 @@ func (d AccrualDeletion) validate() (string, map[string]DeletedClass, error) {
 			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s has a negative size", d.UploadID, class)
 		case c.DeletedBytes <= 0 && c.DeletedObjects <= 0:
 			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s: nothing deleted", d.UploadID, class)
+		case c.Raw && len(d.Chunks) > 0:
+			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s: a deletion in raw bytes names no balance chunks", d.UploadID, class)
 		}
 		classes[class] = c
 	}
@@ -287,9 +296,12 @@ func (e *AccrualEntry) openedSince(at time.Time) bool {
 // open of it beyond what c leaves, in each dimension, with what c leaves no
 // more than what is open; for one on its raw size, which nothing has measured
 // yet, c as given. none is true when nothing of e is beyond what c leaves:
-// a reconcile or another deletion already closed it (#1913 review).
+// a reconcile or another deletion already closed it (#1913 review). A
+// deletion in raw bytes (Raw) is c as given too: its sizes can't be compared
+// with what is open of a measured entry, so its close takes its share
+// (AccrualClose.split).
 func (e *AccrualEntry) deletedOf(c DeletedClass) (d DeletedClass, none bool) {
-	if !e.measured() {
+	if !e.measured() || c.Raw {
 		return c, false
 	}
 	bytes, objects, _ := e.openSize()
@@ -428,6 +440,7 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		default:
 			closeEntry(e, d, loc, at, AccrualClose{
 				StoredBytes: c.DeletedBytes, Objects: c.DeletedObjects, RemainingBytes: c.RemainingBytes, RemainingObjects: c.RemainingObjects,
+				Raw: c.Raw,
 			}, &rep, DeletionClose{
 				Code: DeletionPartial, DeletedBytes: c.DeletedBytes, DeletedObjects: c.DeletedObjects,
 				RemainingBytes: c.RemainingBytes, RemainingObjects: c.RemainingObjects,

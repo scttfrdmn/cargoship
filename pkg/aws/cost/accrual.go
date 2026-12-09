@@ -182,6 +182,17 @@ type AccrualClose struct {
 	// found left.
 	RemainingBytes   int64 `json:"remaining_bytes,omitempty"`
 	RemainingObjects int64 `json:"remaining_objects,omitempty"`
+	// Raw marks a partial close in raw bytes, not a listing's: a resume's
+	// close of what it deleted of a class it recorded on its raw size
+	// (DeletedClass.Raw, #2115 review). Its sizes can't be compared with what
+	// a listing measures, so it closes the share of what is open that it
+	// deleted, in each dimension, and leaves the rest on the size it was on
+	// (split): an entry on its raw size stays on it (measured), and a
+	// reconcile measures it then, booking nothing deleted but missing
+	// objects (resize). Read as a listing's, it made the entry measured on
+	// its raw remainder, and the reconcile booked the gap between that and
+	// what S3 stores as deleted.
+	Raw bool `json:"raw,omitempty"`
 	// Reason is what deleted the data.
 	Reason CloseReason `json:"reason"`
 	// By names the writer that deleted it.
@@ -767,8 +778,10 @@ func (e *AccrualEntry) orderedCloses() []AccrualClose {
 // split applies c to bytes stored as objects objects: what it closed and
 // what is left. What is left is what c's listing found, in each dimension it
 // lists; a dimension it doesn't list closes the other's fraction, and keeps
-// the rest. ok is false for a partial close that lists nothing, which closes
-// nothing.
+// the rest. A close in raw bytes (Raw) lists nothing a listing measured, so
+// it closes its fraction in each dimension, exactly what it gives where that
+// is what is open, and keeps the rest. ok is false for a partial close that
+// lists nothing, which closes nothing.
 func (c AccrualClose) split(bytes, objects int64) (closedBytes, closedObjects, leftBytes, leftObjects int64, ok bool) {
 	if c.Whole {
 		return bytes, objects, 0, 0, true
@@ -788,6 +801,15 @@ func (c AccrualClose) split(bytes, objects int64) (closedBytes, closedObjects, l
 	}
 	closedBytes = int64(math.Round(float64(bytes) * byBytes))
 	closedObjects = int64(math.Round(float64(objects) * byObjects))
+	if c.Raw {
+		if bytes == listedBytes {
+			closedBytes = c.StoredBytes
+		}
+		if objects == listedObjects {
+			closedObjects = c.Objects
+		}
+		return closedBytes, closedObjects, bytes - closedBytes, objects - closedObjects, true
+	}
 	leftBytes, leftObjects = c.RemainingBytes, c.RemainingObjects
 	if listedBytes <= 0 {
 		leftBytes = bytes - closedBytes
@@ -1146,6 +1168,8 @@ func (c AccrualClose) validate() error {
 		return errors.New("the close has a negative size")
 	case !c.Whole && c.StoredBytes+c.RemainingBytes <= 0 && c.Objects+c.RemainingObjects <= 0:
 		return errors.New("a partial close that lists nothing can't say what it deleted")
+	case c.Whole && c.Raw:
+		return errors.New("a whole close has no raw sizes: it closes all of the entry")
 	case !c.Settled && !c.SettledFrom.IsZero():
 		return errors.New("the close says where it was settled from, but isn't settled")
 	}

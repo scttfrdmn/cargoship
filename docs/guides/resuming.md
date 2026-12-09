@@ -120,7 +120,17 @@ whole upload:
   `cargoship delete` does: `💰 Budget store: closed 1 accrual entry of the
   objects the resume removed, booking $… of early deletion …`. The minimum
   is counted from the resume, not from when the stopped run stored the
-  object, so the booking errs high.
+  object, so the booking errs high. It books what S3 stores of the object:
+  the size S3 lists it at, or, for a chunk whose files the resume stored
+  again, the size S3 answers when the resume reads its storage class. Where
+  S3 answers none, it books the size the chunk's entry records, or else its
+  files' bytes. Where the upload's class is priced on its raw size, as an
+  upload whose stored size isn't known is, the objects deleted are closed at
+  their raw size, and the class stays priced on it until
+  `cargoship budget reconcile --apply` measures it. That correction books as
+  deleted only objects that are gone, never the difference between the raw
+  size and what S3 stores
+  ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)).
 - A resume interrupted once its final manifest is stored (a Ctrl-C after
   S3's answer to that write was lost) doesn't look for what a stopped run
   left. It says so in one line, `⚠️  Interrupted before it looked under

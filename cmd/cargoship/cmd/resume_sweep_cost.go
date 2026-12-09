@@ -32,6 +32,12 @@ import (
 // stored again, or a direct copy of a file the source no longer has. The
 // record counted only what the manifest names, so they too were deleted with
 // nothing booked.
+//
+// The deletion is given in what each class's entry accrues on: what S3
+// stores where the class is measured, and its raw bytes, marked so
+// (cost.DeletedClass.Raw), where it isn't, so the close leaves the entry on
+// that basis, and a later reconcile books nothing deleted that wasn't
+// (#2115 review).
 func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c completedCost, result *pipeline.Result) {
 	swept := minimumDurationDeleted(result)
 	if len(swept) == 0 || c.projectID == "" && !budgetStoreExists() {
@@ -54,21 +60,40 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 	for _, class := range slices.Sorted(maps.Keys(swept)) {
 		t := swept[class]
 		i := slices.IndexFunc(usage, func(u cost.ClassUsage) bool { return string(u.StorageClass) == string(class) })
-		if i < 0 {
+		fresh := i < 0
+		if fresh {
 			usage = append(usage, cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class)})
 			i = len(usage) - 1
 		}
+		u := &usage[i]
 		// The entry accrues on its stored bytes when they were measured
-		// (AccrualEntry.PricedBytes), so what is left is given in them then.
-		remaining := usage[i].SizeBytes
-		if usage[i].StoredBytes > 0 {
-			remaining = usage[i].StoredBytes
-			usage[i].StoredBytes += t.Bytes
+		// (AccrualEntry.PricedBytes), so what is deleted, and what is left,
+		// is given in them then, and on its raw bytes otherwise.
+		//
+		// #2110 item 3: what was deleted was added to them, and closed, at
+		// its raw bytes, which for a chunk deleteReplaced deleted is its
+		// files' bytes: 4096 B of a chunk S3 stores 200 B of was closed, and
+		// charged early deletion. What S3 stores of it is now (t.Stored),
+		// even where that is an estimate, which errs only in that object's
+		// early deletion: it is closed whatever it is. A class that only
+		// what was deleted is in is measured by it.
+		//
+		// #2115 review: a raw class's close was read as a listing's, as any
+		// partial close was, so the entry was measured on its raw remainder,
+		// and the next reconcile booked the gap to what S3 stores as
+		// deleted, early deletion with it. Its close is in raw bytes now
+		// (DeletedClass.Raw), which leaves it raw. So was a measured class
+		// whose deletion was an estimate, which this recorded raw.
+		d := cost.DeletedClass{DeletedObjects: t.Objects, RemainingObjects: u.Objects}
+		if u.StoredBytes > 0 || fresh && t.Stored > 0 {
+			d.DeletedBytes, d.RemainingBytes = t.Stored, u.StoredBytes
+			u.StoredBytes += t.Stored
+		} else {
+			d.DeletedBytes, d.RemainingBytes, d.Raw = t.Bytes, u.SizeBytes, true
 		}
-		classes[string(class)] = cost.DeletedClass{DeletedBytes: t.Bytes, DeletedObjects: t.Objects,
-			RemainingBytes: remaining, RemainingObjects: usage[i].Objects}
-		usage[i].SizeBytes += t.Bytes
-		usage[i].Objects += t.Objects
+		classes[string(class)] = d
+		u.SizeBytes += t.Bytes
+		u.Objects += t.Objects
 	}
 	c.usage = usage
 	if !recordCompletedCost(ctx, warn, mgr, c) {
@@ -82,7 +107,8 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 
 // minimumDurationDeleted is what result's run deleted in each class with a
 // minimum storage duration (pricingfallback.MinStorageDays): what its sweep
-// deleted, and what it left out of its manifest and deleted (#2049).
+// deleted, and what it left out of its manifest and deleted (#2049), with
+// what S3 stored of them (#2110 item 3).
 func minimumDurationDeleted(result *pipeline.Result) map[types.StorageClass]pipeline.ClassTotal {
 	if result == nil {
 		return nil
@@ -98,6 +124,7 @@ func minimumDurationDeleted(result *pipeline.Result) map[types.StorageClass]pipe
 			}
 			sum := out[class]
 			sum.Bytes += t.Bytes
+			sum.Stored += t.Stored
 			sum.Objects += t.Objects
 			out[class] = sum
 		}

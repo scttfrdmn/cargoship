@@ -143,8 +143,14 @@ var replacedClassTimeout = 10 * time.Second
 const replacedHeads = 8
 
 // replacedClasses returns the storage class S3 holds each of keys in, objects
-// the interrupted run stored that deleteReplaced deletes, and the keys S3
-// doesn't hold (gone), for the budget's early-deletion booking.
+// the interrupted run stored that deleteReplaced deletes, the size S3 stores
+// of each it read one for (sizes), and the keys S3 doesn't hold (gone), for
+// the budget's early-deletion booking.
+//
+// #2115 review: the HEAD that reads a key's class answers its size too
+// (ContentLength), and it was dropped, so a replaced chunk was booked at the
+// size its entry records, or at its files' bytes, an estimate. One whose HEAD
+// answers no size is left out of sizes.
 //
 // #2049 review M1: it took resumedClass's, which without --auto-tier is the
 // class configured, with nothing read. A lifecycle rule can have moved the
@@ -169,7 +175,7 @@ const replacedHeads = 8
 // a policy is the one a user can fix, and says which (N3): it named whichever
 // finished first, so a 5xx could hide the 403.
 func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, keys []string) (
-	classes map[string]types.StorageClass, gone map[string]bool) {
+	classes map[string]types.StorageClass, sizes map[string]int64, gone map[string]bool) {
 	configured := types.StorageClass(p.config.S3StorageClass)
 	bound := replacedClassTimeout
 	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline)/2 < bound {
@@ -177,7 +183,7 @@ func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, ke
 	}
 	hctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	classes, gone = make(map[string]types.StorageClass, len(keys)), map[string]bool{}
+	classes, sizes, gone = make(map[string]types.StorageClass, len(keys)), make(map[string]int64, len(keys)), map[string]bool{}
 	var (
 		mu     sync.Mutex
 		wg     sync.WaitGroup
@@ -207,6 +213,9 @@ func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, ke
 			switch {
 			case err == nil:
 				classes[key] = classOrStandard(out.StorageClass)
+				if out.ContentLength != nil {
+					sizes[key] = *out.ContentLength
+				}
 			case manifest.IsNotFound(err):
 				gone[key] = true
 			default:
@@ -223,7 +232,7 @@ func (p *Pipeline) replacedClasses(ctx context.Context, client headObjectAPI, ke
 			plural(unread.n, "stored object", "stored objects"), unread.why(), plural(unread.n, "it", "them"),
 			classOrStandard(configured), plural(unread.n, "it", "one"))
 	}
-	return classes, gone
+	return classes, sizes, gone
 }
 
 // unreadClasses is the count of replacedClasses' keys whose class wasn't

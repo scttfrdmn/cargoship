@@ -177,7 +177,7 @@ func TestSweepObjects(t *testing.T) {
 		"p/uploads/u/shard-2/chunk-997.tar.zst"}, f.deleted)
 	// #2043 review M1: by class, for the budget to book their early deletion.
 	assert.Equal(t, SweepTotal{Objects: 3, Bytes: 700, ByClass: map[types.StorageClass]ClassTotal{
-		types.StorageClassStandard: {Objects: 2, Bytes: 300}, types.StorageClassGlacierIr: {Objects: 1, Bytes: 400}}}, p.swept)
+		types.StorageClassStandard: {Objects: 2, Bytes: 300, Stored: 300}, types.StorageClassGlacierIr: {Objects: 1, Bytes: 400, Stored: 400}}}, p.swept)
 	assert.Empty(t, p.undeleted, "nothing was left")
 }
 
@@ -202,7 +202,7 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 			"it; the budget counts it")
 		assert.NotContains(t, stderr, "chunk-999")
 		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10, ByClass: map[types.StorageClass]ClassTotal{
-			types.StorageClassStandard: {Objects: 1, Bytes: 10}}}, p.swept, "only what it deleted")
+			types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}}}, p.swept, "only what it deleted")
 		assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Objects: 1, Bytes: 20, Stored: 20}}, p.undeleted)
 	})
 	t.Run("the whole request", func(t *testing.T) {
@@ -701,8 +701,8 @@ func TestDeleteReplaced_CountsWhatItDeletedByClass(t *testing.T) {
 	r := &Result{}
 	p.addUndeleted(r)
 	r.ReplacedDeleted = p.replacedDeleted
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4096, Objects: 1}},
-		r.ReplacedDeleted)
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4096, Stored: 4096, Objects: 1,
+		Estimated: true}}, r.ReplacedDeleted, "its files' bytes: the chunk entry proves no size")
 	assert.Equal(t, ClassTotal{Bytes: 512, Stored: 512, Objects: 1, Estimated: true}, r.Undeleted,
 		"its files' bytes: the chunk entry proves no size")
 }
