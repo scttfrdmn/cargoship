@@ -47,8 +47,8 @@ func TestDeleteReplaced_BooksNoCloseAnEmptyAnswerDoesntConfirm(t *testing.T) {
 	stderr := captureStderr(t, func() { stdout = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
 	t.Log(stderr)
 	assert.Empty(t, p.replacedDeleted, "no deletion is booked")
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Objects: 2}}, p.undeleted,
-		"each is counted left")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4608, Stored: 4608, Objects: 2,
+		Estimated: true}}, p.undeleted, "each is counted left, at its files' bytes: no entry proves its size (#1702)")
 	assert.NotContains(t, stdout, "🧹")
 	for _, k := range []string{replacedChunk3, replacedChunk4} {
 		assert.Contains(t, stderr, "⚠️  Could not delete s3://b/p/"+k+", a stored chunk this resume left out of the manifest: "+notConfirmed)
@@ -72,8 +72,9 @@ func TestSweepObjects_BooksNoCloseAnEmptyAnswerDoesntConfirm(t *testing.T) {
 	stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
 	t.Log(stderr)
 	assert.Zero(t, p.swept, "nothing is booked swept")
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10},
-		types.StorageClassGlacierIr: {Objects: 1, Bytes: 20}}, p.undeleted, "each is counted left, in its class")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10},
+		types.StorageClassGlacierIr: {Objects: 1, Bytes: 20, Stored: 20}}, p.undeleted,
+		"each is counted left, in its class, at the size S3 lists it at (#1702)")
 	for _, k := range []string{"p/uploads/u/shard-0/chunk-999.tar.zst", "p/uploads/u/shard-1/chunk-998.tar.zst"} {
 		assert.Contains(t, stderr, "⚠️  Could not delete s3://b/"+k+", which a stopped run stored and no manifest names: "+
 			notConfirmed)

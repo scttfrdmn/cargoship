@@ -406,7 +406,7 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 					// changed size after the scan left the budget ledger and
 					// Result.TotalBytes at the scan's figure.
 					atomic.AddInt64(&jobBytes, stored)
-					job.addStored(storedIn, stored, 1) // #1497: per file under --auto-tier
+					job.addStored(storedIn, stored, stored, 1) // #1497: per file under --auto-tier; #1702: the object holds it as it is
 				})
 			}
 

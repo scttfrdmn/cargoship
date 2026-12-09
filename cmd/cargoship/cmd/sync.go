@@ -757,7 +757,7 @@ version instead.
 			// global ceiling fill. Best-effort: the bytes are already in S3.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-				uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				location: cost.UploadLocation(bucket, prefix),
 			})
 
@@ -1118,7 +1118,12 @@ type completedCost struct {
 	region       string
 	uploadID     string
 	bytes        int64
-	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
+	// stored is what S3 stores of it, which its storage is priced on
+	// (#1702): pipeline.Result.StoredBytes, or, for an upload recorded from
+	// its manifest, manifest.UploadStoredBytes. 0 is not known, priced on
+	// bytes.
+	stored  int64
+	objects int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
 	// usage is what it stored in each storage class (uploadClassUsage), for
 	// one whose objects can be in several (--auto-tier, #1497, #1607); nil
 	// records bytes and objects in storageClass.
@@ -1151,7 +1156,8 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	}
 	usage := c.usage
 	if len(usage) == 0 {
-		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
+		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, StoredBytes: c.stored,
+			Objects: c.objects}}
 	}
 	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)

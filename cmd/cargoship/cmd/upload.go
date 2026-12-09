@@ -1545,15 +1545,17 @@ Examples:
 			// above says. Best-effort: the upload already succeeded, so a
 			// recording error is a warning, never a command failure.
 			// #1438: a resume records the whole upload, not only what it sent.
-			uploadedBytes := result.TotalBytes
+			// #1702: its storage priced on what S3 stores of it.
+			uploadedBytes, uploadedStored := result.TotalBytes, result.StoredBytes()
 			if resumeUploadID != "" {
 				uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
+				uploadedStored = resumeRecordedStored(pipe.GetManifest(), result, uploadedStored)
 			}
 			location := cost.UploadLocation(bucket, prefix)
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadTagMap)
+				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, nil)
+				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil)
 			}
 
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
@@ -3605,18 +3607,21 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // so `cargoship budget status <project>` reflects real spend and persists it
 // across runs (#246). Best-effort: any failure is a warning to stderr, never a
 // command error — the upload has already succeeded. bytes is the upload's size:
-// result.TotalBytes, or the whole upload's for a resume (#1438). An upload
+// result.TotalBytes, or the whole upload's for a resume (#1438), and stored
+// what S3 stores of it, which its storage is priced on (#1702):
+// result.StoredBytes, or resumeRecordedStored for a resume. An upload
 // whose objects are in several storage classes (--auto-tier) is recorded per
 // class (#1497; see uploadClassUsage). location is where it is stored,
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
 // records (#1472).
-func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result, bytes int64, tags map[string]string) {
+func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result,
+	bytes, stored int64, tags map[string]string) {
 	// #2043 review M1: a resume's, with the early deletion of what its sweep
 	// deleted (recordResumeCost). The callers record only with a project or
 	// into an existing budget store, as recordCompletedCost does.
 	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
-		region: region, uploadID: result.UploadID, bytes: bytes, objects: result.StoredObjects(),
-		usage: uploadClassUsage(storageClass, result, bytes), tags: tags, location: location}, result)
+		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
+		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location}, result)
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:
@@ -3625,17 +3630,25 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 // --auto-tier, is one entry of bytes and its stored objects (#1294). Under
 // --auto-tier the chunks, or the direct files, are in the classes the tier
 // selector chose, and the ledger used to price all of them as storageClass.
-func uploadClassUsage(storageClass string, result *pipeline.Result, bytes int64) []cost.ClassUsage {
+// Each class's storage is priced on what S3 stores in it (#1702): stored,
+// for the one entry, or else the class's ClassTotal.Stored, and on its raw
+// bytes where that includes an estimate (ClassTotal.Estimated, #2094 review),
+// which reconcile measures.
+func uploadClassUsage(storageClass string, result *pipeline.Result, bytes, stored int64) []cost.ClassUsage {
 	requested := cargoconfig.StorageClass(storageClass)
 	if requested == "" {
 		requested = cargoconfig.StorageClassStandard
 	}
 	usage := make([]cost.ClassUsage, 0, len(result.StoredByClass))
 	for class, t := range result.StoredByClass {
-		usage = append(usage, cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, Objects: t.Objects})
+		u := cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, StoredBytes: t.Stored, Objects: t.Objects}
+		if t.Estimated {
+			u.StoredBytes = 0
+		}
+		usage = append(usage, u)
 	}
 	if len(usage) == 0 || len(usage) == 1 && usage[0].StorageClass == requested {
-		return []cost.ClassUsage{{StorageClass: requested, SizeBytes: bytes, Objects: result.StoredObjects()}}
+		return []cost.ClassUsage{{StorageClass: requested, SizeBytes: bytes, StoredBytes: stored, Objects: result.StoredObjects()}}
 	}
 	sort.Slice(usage, func(i, j int) bool { return usage[i].StorageClass < usage[j].StorageClass })
 	return usage

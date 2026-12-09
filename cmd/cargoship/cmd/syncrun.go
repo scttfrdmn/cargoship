@@ -721,7 +721,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// cycle is stored (#1472).
 	if p.costMgr != nil && budgetStoreExists() {
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
-			Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
+			StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
 		}

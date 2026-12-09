@@ -294,8 +294,14 @@ says so (`objects_assumed` in `--json`).
 ## What spend means
 
 The spend CargoShip records is the estimate made when an upload, sync or
-fleet cycle completes: **one month's storage** of what it stored, plus its
-requests, recorded once. It is priced on the size **before compression**, and in the
+fleet cycle completes: **one month's storage** of the bytes S3 stores of it,
+plus its requests, recorded once. The bytes S3 stores are a chunked upload's
+archives, compressed, and a direct upload's files as they are. Before v0.52.0
+it was priced on the size **before compression**, so for data that compresses
+it was high ([#1702](https://github.com/scttfrdmn/cargoship/issues/1702)); the
+records written before then keep that size. The
+[volume quota](/guides/cost/budgets#the-dual-control-model) still
+counts the size before compression. The cost is priced in the
 storage class the upload asked for. With `--auto-tier`, which class each chunk
 lands in isn't known until it is uploaded, so the budget gate prices the upload
 in the class the tiers can reach under `--tier-max` that costs the most in the
@@ -342,9 +348,11 @@ the same. (So does `cargoship-cost -objects`, an internal tool built from
 
 ## What isn't modelled
 
-- **Compression.** `estimate` and the budget gate price the uncompressed size, so
-  for compressible data the bill is lower. See
-  [Compression](/guides/features/compression).
+- **Compression, before an upload.** `estimate` and the budget gate price the
+  uncompressed size, since what S3 will store isn't known until the upload
+  runs, so for compressible data the bill is lower. The cost recorded after
+  it, and the accrual ledger, price what S3 stores, compressed (since
+  v0.52.0). See [Compression](/guides/features/compression).
 - **Volume tiers.** Every price is the first tier. Over 10 TB of egress in a
   month, for example, the estimate is high: 100 TB costs about $7,990 by the
   tiers, $9,216 at the first tier's $0.09.
@@ -366,9 +374,10 @@ CargoShip's figures and your bill will differ. To compare them:
 1. **Match the region and the price.** If CargoShip warned that it used the
    built-in table, its prices may be a little behind AWS's. Allow
    `pricing:GetProducts` and price again.
-2. **Allow for compression.** The bill charges the stored (compressed) bytes;
-   CargoShip's spend prices the bytes before compression. `cargoship info` shows
-   an upload's Total Size beside its Compressed Size.
+2. **Allow for compression.** The bill charges the stored (compressed) bytes.
+   Since v0.52.0 so does the spend CargoShip records, and its accrual ledger;
+   a record written before then priced the bytes before compression.
+   `cargoship info` shows an upload's Total Size beside its Compressed Size.
 3. **Allow for time.** A recorded upload counts one month of storage, once. The
    bill charges storage every month it is kept.
 4. **Look at the payer account** for EDP, PPA and GDEW credits, which may not be

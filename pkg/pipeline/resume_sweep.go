@@ -349,7 +349,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, which a stopped run stored and no manifest names: "+
 				"%s. It may still be stored and billed until you delete it; the budget counts it\n",
 				p.config.S3Bucket, o.key, reason)
-			p.noteUndeletedIn(o.class, o.bytes, 1)
+			p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.bytes, Stored: o.bytes, Objects: 1})
 		}
 	}
 }
@@ -417,7 +417,7 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 	var bytes int64
 	for _, o := range left {
 		bytes += o.bytes
-		p.noteUndeletedIn(o.class, o.bytes, 1)
+		p.noteUndeletedIn(o.class, ClassTotal{Bytes: o.bytes, Stored: o.bytes, Objects: 1})
 		name(o.key)
 	}
 	if len(left) > 0 {
@@ -497,7 +497,7 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 				"may still be storing it. If none is, S3 bills its parts until it is aborted (`cargoship delete` "+
 				"aborts one quiet for %s); the budget counts them\n", p.config.S3Bucket, key,
 				ago.Round(time.Second), sweepQuietPeriod)
-			p.noteUndeletedIn(types.StorageClass(u.StorageClass), bytes, 0)
+			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 			continue
 		}
 		_, err = client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: aws.String(p.config.S3Bucket),
@@ -511,9 +511,17 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 		default:
 			fmt.Fprintf(os.Stderr, "⚠️  Could not abort the multipart upload of s3://%s/%s, which a stopped run left "+
 				"open: %v. S3 bills its parts until it is aborted; the budget counts them\n", p.config.S3Bucket, key, err)
-			p.noteUndeletedIn(types.StorageClass(u.StorageClass), bytes, 0)
+			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 		}
 	}
+}
+
+// openParts is the parts of an open multipart upload, of bytes, as
+// Result.Undeleted counts them: their bytes, and no object. S3 bills them,
+// and no listing of objects shows them, so reconcile can't measure them, and
+// they are an estimate to the budget (ClassTotal.Estimated, #2094 review).
+func openParts(bytes int64) ClassTotal {
+	return ClassTotal{Bytes: bytes, Stored: bytes, Estimated: true}
 }
 
 // uploadParts returns when multipart upload u last received a part (when it

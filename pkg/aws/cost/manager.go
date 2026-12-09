@@ -664,8 +664,10 @@ func (m *Manager) RequestCostApproval(operation string, estimatedCost float64, j
 // It keeps the legacy budget check (CheckProjectBudget): the cost limits
 // against the recorded spend, cumulative, with no window. The CLI doesn't use
 // it; its budget gate is CheckWindowBudgets, on each budget's window, and it
-// records an upload once it is stored (RecordCompletedUpload,
-// RecordCompletedUploadByClass) (#1475).
+// records an upload once it is stored (RecordCompletedUploadByClass) (#1475).
+// It stays as exported API, and the package's tests record through it. It
+// records no stored size, so the entry accrues on sizeBytes, the raw size,
+// until `budget reconcile --apply` measures it (#1702, #2094 review).
 func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	// #1441: enforce what the store holds now, not what it held at startup.
 	if err := m.Reload(); err != nil {
@@ -775,7 +777,12 @@ func (m *Manager) RecordOperationCost(ctx context.Context, operation string, fil
 // a later save of this Manager writes it.
 //
 // Its accrual entry records no location, with a warning;
-// RecordCompletedUploadByClass takes one (ClassUsage.Location).
+// RecordCompletedUploadByClass takes one (ClassUsage.Location). Nor does it
+// record a stored size, so the entry accrues on sizeBytes, the raw size,
+// until `budget reconcile --apply` measures it (#1702); ClassUsage.StoredBytes
+// takes one. The CLI records through RecordCompletedUploadByClass. This, the
+// one-class form, stays as exported API, and the package's tests record
+// through it (#2094 review).
 func (m *Manager) RecordCompletedUpload(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	return m.RecordCompletedUploadByClass(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}}, region, jobID, projectID, tags)
 }

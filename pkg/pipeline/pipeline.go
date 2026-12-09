@@ -1506,7 +1506,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it may still be "+
 			"stored and billed until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
 		if ok {
-			p.noteUndeletedIn(classes[key], o.bytes, 1)
+			p.noteUndeletedIn(classes[key], o.total())
 		}
 	}
 	// #2061: a key is booked deleted only when the answer lists it so, or a
