@@ -601,7 +601,9 @@ resumes check it the same way
   ETag is a rewrite, and so is a HEAD that fails. Where the role may not read
   the manifest, the snapshot holds its size and the time the listing gave as
   its last modified, and the resume compares both: a manifest written over it
-  is listed as modified later, even at the same size. Only where the store's
+  is listed as modified later, even at the same size, and an older one made
+  current again, as deleting the current version in a versioned bucket does,
+  is listed as modified earlier. Either is refused. Only where the store's
   listings give no times either can one of the same size not be told from
   it, and the resume warns that it can't. On a store that lists times to the
   second, so can't one written in the same second as the manifest it

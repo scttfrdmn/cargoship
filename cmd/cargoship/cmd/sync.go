@@ -1408,23 +1408,28 @@ func (p *syncParent) sizeHeadless(now map[string]string, sizes map[string]int64)
 }
 
 // modifiedHeadless notes in now, a listing at the resume or the write, a
-// rewrite of each final manifest of headless that modified, the times that
-// listing gave, show (#2101 review): one listed with "" as last modified
-// after the time the snapshot's listing gave is held in now as that time,
+// change to each final manifest of headless that modified, the times that
+// listing gave, show (#2101 review): one listed with "" as last modified at
+// another time than the snapshot's listing gave is held in now as that time,
 // which no listing gives as an ETag, so compare sees a rewrite, of its size
-// too. Both times are a listing's, of one precision, so none is allowed for,
-// as rewrittenSinceListing allows for a HEAD's. One a listing or the
-// snapshot gives no time of is left (untoldUnlisted), and so, on a store
-// that lists times to the second, is a rewrite in the second the manifest
-// listed was written in.
+// too. A later time is a manifest written over it. So is an earlier one
+// (re-review): in a versioned bucket, deleting the current version makes the
+// one before it current again, listed at its own time, so the manifest the
+// upload judged is gone and an older one, which can be of its size, is back.
+// Both times are a listing's, of one precision, and two listings of an
+// unchanged object give the same one, so none is allowed for, as
+// rewrittenSinceListing allows for a HEAD's. One a listing or the snapshot
+// gives no time of is left (untoldUnlisted), and so, on a store that lists
+// times to the second, is a rewrite in the second the manifest listed was
+// written in.
 func (p *syncParent) modifiedHeadless(now map[string]string, modified map[string]time.Time) {
 	for k := range p.headless {
 		was, at := p.modified[k], modified[k]
-		if cur, ok := now[k]; !ok || cur != "" || was.IsZero() || !at.After(was) {
+		if cur, ok := now[k]; !ok || cur != "" || was.IsZero() || at.IsZero() || at.Equal(was) {
 			continue
 		}
-		now[k] = fmt.Sprintf("(no ETag; last modified at %s, after the %s listed)", at.UTC().Format(time.RFC3339Nano),
-			was.UTC().Format(time.RFC3339Nano))
+		now[k] = fmt.Sprintf("(no ETag; listed as last modified at %s, not at the %s the snapshot holds)",
+			at.UTC().Format(time.RFC3339Nano), was.UTC().Format(time.RFC3339Nano))
 	}
 }
 

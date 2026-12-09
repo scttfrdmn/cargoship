@@ -14,6 +14,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
@@ -196,6 +197,7 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 		head          bool
 		untimed       bool    // the store's listings give no times either
 		listsETags    bool    // the store lists ETags by the resume
+		untimedLater  bool    // the store's listings give no times by the resume
 		deniedLater   bool    // the resume's role may not HEAD the manifest
 		before, write rewrite // before the resume, and after its check, before the write
 		refused       string  // "" when the resume isn't refused
@@ -222,6 +224,10 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 		{name: "HEAD denied, rewritten before the write", write: otherSize, refused: "was rewritten", atWrite: true},
 		{name: "HEAD denied, rewritten at its size before the write", write: sameSize, refused: "was rewritten",
 			atWrite: true},
+		// A listing that gives no time is no time to compare: the resume
+		// warns, as on a store that never gave one.
+		{name: "HEAD denied, the store's listings give no times by the resume", untimedLater: true, warned: true,
+			sized: true},
 		{name: "HEAD denied, on a store that lists no times, unchanged", untimed: true, warned: true, sized: true},
 		{name: "HEAD denied, on a store that lists no times, rewritten before the resume", untimed: true,
 			before: otherSize, refused: "was rewritten"},
@@ -250,6 +256,9 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 			}
 			if c.listsETags {
 				client = e.s3
+			}
+			if c.untimedLater {
+				client = untimedListings2081(client)
 			}
 			if c.deniedLater {
 				client = deniedManifests2081(client, prefix, id)
@@ -282,6 +291,63 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+	// An older manifest listed again: in a versioned bucket, the manifest the
+	// upload judged is written over one of its size (atItsSize2081), and its
+	// current version is deleted after the upload started, so the one before
+	// it is current again, listed as last modified at its own, earlier time.
+	for _, c := range []struct {
+		name    string
+		atWrite bool
+	}{
+		{name: "HEAD denied, an older manifest of its size listed again before the resume"},
+		{name: "HEAD denied, an older manifest of its size listed again before the write", atWrite: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			_, err := e.s3.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String(e.bucket),
+				VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}})
+			require.NoError(t, err)
+			prefix, id, key, client := etaglessParent2081(t, e, false, false)
+			older, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+			require.NoError(t, err)
+			atItsSize2081(t, e, key)
+			state := startOn2081(t, e, client, prefix, id)
+			olderBack := func() {
+				t.Helper()
+				cur, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+				require.NoError(t, err)
+				require.NotEmpty(t, aws.ToString(cur.VersionId), "the bucket keeps versions")
+				_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+					VersionId: cur.VersionId})
+				require.NoError(t, err)
+				back, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+				require.NoError(t, err)
+				require.Equal(t, aws.ToString(older.ETag), aws.ToString(back.ETag), "the older manifest is back")
+				require.Equal(t, aws.ToInt64(cur.ContentLength), aws.ToInt64(back.ContentLength), "at the same size")
+				require.True(t, aws.ToTime(back.LastModified).Before(aws.ToTime(cur.LastModified)),
+					"listed as last modified before the one the upload judged")
+			}
+			if !c.atWrite {
+				olderBack()
+			}
+			var warn bytes.Buffer
+			p, err := resumedParent(ctx, &warn, client, nil, state, nil)
+			if !c.atWrite {
+				require.Error(t, err, warn.String())
+				var changed *parentChangedError
+				assert.True(t, errors.As(err, &changed), "%v", err)
+				assert.ErrorContains(t, err, "was rewritten")
+				return
+			}
+			require.NoError(t, err, warn.String())
+			assert.NotContains(t, warn.String(), untold2081)
+			olderBack()
+			err = p.verify(ctx)
+			require.Error(t, err, "the check at the write sees the manifest replaced since the resume")
+			assert.ErrorContains(t, err, "was rewritten")
 		})
 	}
 	t.Run("a snapshot an earlier build saved", func(t *testing.T) {

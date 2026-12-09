@@ -689,7 +689,8 @@ version with the snapshot its upload saved HEADs the manifest again, against
 the ETag the snapshot holds, so it sees a rewrite of the manifest since the
 upload started. Where the role may not read the manifest, it compares the
 manifest's size and the time the listing gives as its last modified, so it
-sees one of the same size written over it too. Only on a store whose listings
+sees one of the same size written over it too, or an older one made current
+again in a versioned bucket. Only on a store whose listings
 give no times either does it warn that such a manifest can't be told from it
 ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
 The next run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
