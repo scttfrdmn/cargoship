@@ -228,6 +228,8 @@ version instead.
 				if _, prefix, err = parseFleetBase(s3URL); err != nil {
 					return fleetURLUsage("S3 URL", err)
 				}
+			} else if err := rootDetourPrefix("S3_URL", s3URL, prefix, "s3://"+bucket); err != nil {
+				return err // #2095 item 4: without one, a plain prefix
 			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 			// #1012: one form of the prefix for every key. As typed, "s3://b" and

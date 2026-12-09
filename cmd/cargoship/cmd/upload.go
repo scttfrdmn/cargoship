@@ -185,6 +185,11 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("%w: invalid destination: %w", ErrUsage, err) // #1309
 			}
+			// #2095 item 4: before the writer id folds into it, which
+			// path.Join-ed x/.. into the bucket root's writers/<id>/.
+			if err := rootDetourPrefix("DESTINATION", destination, prefix, "s3://"+bucket); err != nil {
+				return err
+			}
 
 			// #520 writer isolation: resolve the writer id (flag > CARGOSHIP_WRITER_ID
 			// env; "auto" derives an opaque per-host id) and, when set, fold a

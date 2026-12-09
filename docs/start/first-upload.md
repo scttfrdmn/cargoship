@@ -26,6 +26,10 @@ Two positional arguments:
   and `s3://my-bucket` uploads to the bucket root. Inside the prefix every
   character counts, as it does to S3: `s3://my-bucket/a//b` is the prefix `a//b`,
   not `a/b`, and every object of an upload there is under `a//b/uploads/<id>/`.
+  A prefix that names the bucket root by a detour, such as
+  `s3://my-bucket/.` or `s3://my-bucket/a/..`, exits `2`. For the bucket root,
+  give no prefix
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)).
 
 ## What CargoShip does
 
