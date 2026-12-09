@@ -550,7 +550,7 @@ type BudgetOverrun struct {
 	// Booked is what was booked in its window.
 	Booked pricelist.Amount
 	// Accrued is what its window has accrued, Booked included, as `budget
-	// status` gives it.
+	// status` gives it just after the latest booking (#2122).
 	Accrued pricelist.Amount
 	// Crossed is Booked taking it over: the window had accrued no more than
 	// the limit without it.
@@ -571,29 +571,43 @@ type Booking struct {
 // one, with every project's. Only what was booked in the budget's window
 // counts, as only that is in its window's total: a fixed window that has
 // ended, or hasn't started, holds none of it, and isn't judged (#1941 review
-// r3). A budget without a cost limit, or booked nothing in its window, isn't
-// judged. It refuses nothing: a caller warns of them (#1941 review, Q1), and
-// the budget gate refuses the uploads after (#1475).
+// r3). Each window is totalled just past the latest booking, or to now when
+// that is later, so it holds the bookings it judges (#2122). A budget without
+// a cost limit, or booked nothing in its window, isn't judged. It refuses
+// nothing: a caller warns of them (#1941 review, Q1), and the budget gate
+// refuses the uploads after (#1475).
 func (m *Manager) BudgetOverruns(bookings []Booking) []BudgetOverrun {
 	projects := map[string]bool{}
+	var latest time.Time
 	for _, b := range bookings {
 		projects[b.Project] = true
+		if b.At.After(latest) {
+			latest = b.At
+		}
 	}
+	book := m.accrualBook()
 	var out []BudgetOverrun
 	for _, p := range slices.Sorted(maps.Keys(projects)) {
-		if pb, ok := m.ProjectBudget(p); !ok || pb.MaxBudget <= 0 {
+		pb, ok := m.ProjectBudget(p)
+		if !ok || pb.MaxBudget <= 0 {
 			continue
 		}
 		st, err := m.GetProjectBudgetStatus(p)
 		if err != nil {
 			continue
 		}
+		// #2122: the window as budget status gives it, totalled just past
+		// the bookings, so it holds them (windowAfter).
+		st.Window, st.WindowAccrued = book.windowAfter(pb.BudgetPeriod, p, false, latest)
 		if o, over := overrunOf(p, st, bookedIn(st.Window, bookings, p)); over {
 			out = append(out, o)
 		}
 	}
 	if len(projects) > 0 {
 		st := m.GetGlobalTeamBudgetStatus()
+		if st.Window != nil { // a global budget is set
+			st.Window, st.WindowAccrued = book.windowAfter(nil, "", true, latest)
+		}
 		if o, over := overrunOf("", st, bookedIn(st.Window, bookings, "")); over {
 			out = append(out, o)
 		}

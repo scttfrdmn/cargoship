@@ -1264,9 +1264,24 @@ func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
 // from the view (the ledger's global_period): with a ledger that can't be
 // read, the window is unknown.
 func (b *accrualBook) windowOf(p *config.BudgetPeriod, project string, global bool) (*BudgetWindowStatus, *pricelist.Amount) {
+	return b.windowAfter(p, project, global, time.Time{})
+}
+
+// windowAfter is windowOf on the store's clock, or just after after when the
+// clock isn't past it (#2122). A window is totalled over [its start, now),
+// so one totalled to now doesn't hold what was booked at now, or later.
+// BudgetOverruns judges each window it judges for bookings just past the
+// latest: a read in the instant of a deletion, as one right after it gets on
+// a clock that moves in steps (Windows'), or after the clock stepped back,
+// judged the window without the charge it was judging. A zero after is
+// windowOf's now.
+func (b *accrualBook) windowAfter(p *config.BudgetPeriod, project string, global bool, after time.Time) (*BudgetWindowStatus, *pricelist.Amount) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.storeNowLocked()
+	if !after.IsZero() && !now.After(after) {
+		now = after.Add(time.Nanosecond)
+	}
 	if global {
 		p = b.view.GlobalPeriod
 	}

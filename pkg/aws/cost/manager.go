@@ -360,6 +360,22 @@ func (m *Manager) accrualBook() *accrualBook {
 	return m.accrual
 }
 
+// SetAccrualClock makes clock the time m's accrual book dates what it books
+// by and totals budget windows to, in place of this host's wall clock, and,
+// with a local budget store, the store's time too, so the two don't differ;
+// nil is the wall clock again. A test pins it: a deletion and the read just
+// after it at one instant is what a wall clock that moves in steps gives
+// (#2122).
+func (m *Manager) SetAccrualClock(clock func() time.Time) {
+	b := m.accrualBook()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.clock = clock
+	if s, ok := b.store.(*localAccrualStore); ok {
+		s.clock, b.skew = clock, 0
+	}
+}
+
 // currentState is this process's in-memory view in store shape: project
 // budgets, the recorded ledger, the global budget, and the alert config (#630;
 // its secrets are json:"-" and never persisted).
