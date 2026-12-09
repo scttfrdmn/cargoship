@@ -5,11 +5,25 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestAssumedShortNames pins the pre-flight's answer in place of the probe
+// (#2112 review): yes on Windows, with nothing written to find out, and
+// nothing asked elsewhere, as a restore there asks nothing.
+func TestAssumedShortNames(t *testing.T) {
+	probe := assumedShortNames()
+	if runtime.GOOS != "windows" {
+		assert.Nil(t, probe)
+		return
+	}
+	require.NotNil(t, probe)
+	assert.True(t, probe())
+}
 
 // TestUnwritableTargets_AShortNameOfAFileThere pins #2112. A restore fails a
 // stored LONGFI~1.TXT that Windows opens as the 8.3 short name of a

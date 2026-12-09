@@ -969,21 +969,29 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 // destDir that isn't there holds nothing to alias, so it is opened, not made
 // (destRoot), and one that can't be opened is BatchRestore's to refuse.
 //
-// It doesn't probe the volume (makesShortNames), which writes a file: on
-// Windows it asks as of a volume that makes short names (#2112 review). That
-// costs only the work the probe would spare, an Lstat and a directory
-// listing for each name of the 8.3 form. A name that opens something not
-// listed under it is an alias whether or not the volume still makes them.
+// It doesn't probe the volume (makesShortNames), which writes a file
+// (assumedShortNames).
 func (se *SelectiveExtractor) aliasedThere(destDir string, entries []*FileEntry) map[int]error {
-	if runtime.GOOS != "windows" {
-		return nil // as shortNamesProbe: no restore elsewhere asks
-	}
 	root, err := os.OpenRoot(destDir)
 	if err != nil {
 		return nil
 	}
 	defer func() { _ = root.Close() }()
-	return se.aliasedTargets(root, destDir, entries, nil, func() bool { return true })
+	return se.aliasedTargets(root, destDir, entries, nil, assumedShortNames())
+}
+
+// assumedShortNames is the pre-flight's answer to whether the destination's
+// volume makes 8.3 short names (aliasedThere): yes, on Windows, without the
+// probe, which writes a file there (#2112 review). That costs only the work
+// the probe would spare, an Lstat and a directory listing for each name of
+// the 8.3 form, and the answer is the same: a name that opens something not
+// listed under it is an alias whether or not the volume still makes them.
+// Elsewhere it is nil, as shortNamesProbe is, since no restore there asks.
+func assumedShortNames() func() bool {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	return func() bool { return true }
 }
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
