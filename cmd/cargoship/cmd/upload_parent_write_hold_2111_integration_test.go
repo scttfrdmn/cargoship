@@ -6,6 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -259,25 +262,36 @@ func TestIncrementalParent_TheCheckAtTheWriteSaysWhatItCantTell(t *testing.T) {
 // a `cargoship ghostship run` cycle: a write-only writer, on a store whose
 // listings give no ETags and no times, may not HEAD the manifest of its
 // cached parent, so the check at the write can't tell one of its size
-// written over it. The heartbeat says so.
+// written over it. The heartbeat says so, of a cycle that stores files and
+// of one that only records deletions.
 func TestRunOneSync_TheCheckAtTheWriteSaysWhatItCantTell(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	p, _, _ := writeOnlyPackedWriter(t, e)
-	touchFile(t, p.sourcePath, "b.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-time.Hour))
-	res, err := runOneSync(ctx, p)
-	require.NoError(t, err)
-	require.False(t, res.NoChanges)
-	v2 := res.Result.UploadID
-	p.s3Client = untimedListings2081(etaglessRoleOn2075(e.s3, false))
-	touchFile(t, p.sourcePath, "c.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-30*time.Minute))
-	res, err = runOneSync(ctx, p)
-	require.NoError(t, err)
-	require.False(t, res.NoChanges)
-	w := heartbeatWarning(res)
-	t.Logf("warning: %s", w)
-	assert.Contains(t, w, "the snapshot of the version this cycle builds on (upload "+v2+") holds no ETag of s3://"+
-		e.bucket+"/"+manifestKeyOf(p.prefix, v2))
-	assert.Contains(t, w, untold2081)
-	assert.Contains(t, w, "nor does the store's listing give a time it was last modified")
+	for _, deletes := range []bool{false, true} {
+		t.Run(fmt.Sprintf("only deletions: %v", deletes), func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			p, _, _ := writeOnlyPackedWriter(t, e)
+			touchFile(t, p.sourcePath, "b.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-time.Hour))
+			res, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			require.False(t, res.NoChanges)
+			v2 := res.Result.UploadID
+			p.s3Client = untimedListings2081(etaglessRoleOn2075(e.s3, false))
+			if deletes {
+				require.NoError(t, os.Remove(filepath.Join(p.sourcePath, "b.dat")))
+				p.trackDeletes, p.maxDeletePercent = true, 100
+			} else {
+				touchFile(t, p.sourcePath, "c.dat", randomText(t, 5<<20+1<<19), time.Now().Add(-30*time.Minute))
+			}
+			res, err = runOneSync(ctx, p)
+			require.NoError(t, err)
+			require.False(t, res.NoChanges)
+			require.Equal(t, deletes, len(res.Delta.GetChangedFiles()) == 0, "only deletions")
+			w := heartbeatWarning(res)
+			t.Logf("warning: %s", w)
+			assert.Contains(t, w, "the snapshot of the version this cycle builds on (upload "+v2+") holds no ETag of s3://"+
+				e.bucket+"/"+manifestKeyOf(p.prefix, v2))
+			assert.Contains(t, w, untold2081)
+			assert.Contains(t, w, "nor does the store's listing give a time it was last modified")
+		})
+	}
 }

@@ -662,6 +662,15 @@ resumes check it the same way
   as on a store that lists none. Before, the resume compared the two listings' empty ETags, and
   saw no rewrite at all
   ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
+  The other way round, a store that lists no ETags by the time of the resume,
+  though it did when the snapshot was taken, isn't taken for a rewrite either:
+  the resume HEADs the manifest and compares the ETag with the one the snapshot
+  holds, and refuses a HEAD that gives none as a store that reports no ETags
+  now. The check at the write compares the same way, and warns, as the resume
+  does, of a manifest of its size that it can't tell, unless the resume already
+  did. A resume that takes a snapshot afresh, as its upload saved none, holds a
+  manifest the role may not read as the upload does
+  ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
   ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A

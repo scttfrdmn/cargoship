@@ -490,6 +490,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	}
 	// #1952 review G3: whether S3 reports SSE-KMS on this cycle's writes.
 	var kms kmsReports
+	// #2111: what the check at the write can't tell, the heartbeat says.
+	var atWrite strings.Builder
+	if parent != nil {
+		parent.warn, parent.version = &atWrite, fmt.Sprintf("the version this cycle builds on (upload %s)", parent.uploadID)
+	}
 	writeClient := kms.observe(parent.guard(p.s3Client))
 	// #1757 round 2: only a cycle that uploads the full version says what it
 	// leaves out, and a dry run says what it would. One with no changes, as
@@ -562,7 +567,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		res := &syncRunResult{Delta: delta, Result: &pipeline.Result{Success: err == nil, UploadID: m.UploadID},
 			SyncType: syncType, PrevUploadID: previousManifest.UploadID, DeltaSource: deltaSource, CacheNote: cacheNote,
-			ParentWarning: parentWarning, ParentNote: parentNote, ModeWarning: encWarning, CostNote: builtOnNote}
+			ParentWarning: joinWarnings(parentWarning, noteLines(atWrite.String())), ParentNote: parentNote,
+			ModeWarning: encWarning, CostNote: builtOnNote}
 		if err != nil {
 			// #1933: its manifest may be stored (#1622), so it returns the
 			// result a pipeline cycle's does then: the version failed, with
@@ -709,7 +715,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		return res, withNote(err, snapshotNote)
 	}
-	res.ParentWarning = joinWarnings(res.ParentWarning, snapshotNote)
+	res.ParentWarning = joinWarnings(joinWarnings(res.ParentWarning, snapshotNote), noteLines(atWrite.String()))
 	if !resumable && saveNote != "" {
 		res.SnapshotNote = unsavedSnapshot(saveNote) + "; the cycle completed, so it left nothing to resume"
 	}
@@ -1683,6 +1689,16 @@ func joinWarnings(a, b string) string {
 // "⚠️  " and its newline.
 func noteText(line string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "⚠️  "))
+}
+
+// noteLines is each of lines, warning lines, as noteText makes it, joined
+// as joinWarnings joins them (#2111).
+func noteLines(lines string) string {
+	var notes string
+	for _, l := range strings.Split(lines, "\n") {
+		notes = joinWarnings(notes, noteText(l))
+	}
+	return notes
 }
 
 // unsavedSnapshot is note, saveParentSnapshot's of a snapshot it couldn't

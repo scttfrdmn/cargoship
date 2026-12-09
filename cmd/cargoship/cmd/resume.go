@@ -966,7 +966,8 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 			"resume, not when the upload started, so a rewrite of it before that resume isn't seen; one since then "+
 			"is\n", state.UploadID, id)
 	}
-	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects}
+	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects,
+		warn: warn, version: role.version(id)}
 	p.restoreUnlisted(saved)
 	now, modified, sizes, err := uploadRootListingSized(ctx, client, state.Bucket, state.Prefix, id)
 	switch {
@@ -981,7 +982,13 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	// holds an ETag of it, and its size is compared where it holds none.
 	// #2101 review: so is the time it is listed as last modified, and a
 	// store that lists ETags by now isn't taken for a rewrite.
-	if err := p.headUnlisted(ctx, now); err != nil {
+	// #2111: and a store that lists no ETags by now, though it did then, isn't
+	// either.
+	err = p.headUnlisted(ctx, now)
+	if err == nil {
+		err = p.etagsDroppedSince(ctx, now)
+	}
+	if err != nil {
 		return nil, incrementalParentError(role, &parentChangedError{uploadID: id, what: "couldn't be checked",
 			err: &unshownUnchangedError{err}})
 	}
@@ -992,9 +999,7 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	if changed := p.compare(now); changed != nil {
 		return nil, incrementalParentError(role, changed)
 	}
-	for _, k := range untold {
-		_, _ = fmt.Fprint(warn, p.untoldWarning(k, role, modified))
-	}
+	p.tell(untold, modified)
 	return p, nil
 }
 
@@ -1105,10 +1110,32 @@ func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int6
 	return untold
 }
 
+// tell warns, to p's warn, of each of untold, the final manifests of p's
+// version that untoldUnlisted returned, by modified, the times the listing
+// gave, unless told holds it, and holds it (#2111): a resume warns of them,
+// and the check at the write of each the resume didn't, as it said nothing.
+// A nil warn drops them.
+func (p *syncParent) tell(untold []string, modified map[string]time.Time) {
+	if p.warn == nil {
+		return
+	}
+	for _, k := range untold {
+		if p.told[k] {
+			continue
+		}
+		if p.told == nil {
+			p.told = make(map[string]bool)
+		}
+		p.told[k] = true
+		_, _ = fmt.Fprint(p.warn, p.untoldWarning(k, p.version, modified))
+	}
+}
+
 // untoldWarning is the warning that a rewrite of key, a final manifest of
 // p's version untoldUnlisted returned, isn't seen (#2081), by modified, the
-// times the listing at the resume gave.
-func (p *syncParent) untoldWarning(key string, role parentRole, modified map[string]time.Time) string {
+// times the listing at the resume or the write gave. version names p's
+// version.
+func (p *syncParent) untoldWarning(key, version string, modified map[string]time.Time) string {
 	var untimed string
 	switch {
 	case p.headless[key] == snapshotRecordsNone: // it says so
@@ -1126,7 +1153,7 @@ func (p *syncParent) untoldWarning(key string, role parentRole, modified map[str
 	return fmt.Sprintf("⚠️  the snapshot of %s holds no ETag of s3://%s/%s, its manifest: the store's listing gave "+
 		"none, and %s%s, so %s can't be told from it. S3 lists an ETag for every object: an endpoint in front of it "+
 		"that drops them, as a proxy or an S3-compatible store may, has to pass them on, or the role has to be let "+
-		"read the version's manifest\n", role.version(p.uploadID), p.bucket, key, p.headless[key], untimed, what)
+		"read the version's manifest\n", version, p.bucket, key, p.headless[key], untimed, what)
 }
 
 // versionCheck is the check that no other upload holds the version number

@@ -2765,7 +2765,8 @@ func (r parentRole) unlisted(id string, err error) string {
 // that can't list the destination (write-only) gets a warning and no check.
 // #2081: with the size listed of each object, which a resume compares a
 // manifest the store's listing gives no ETag of by, where no HEAD gives one,
-// and, #2101 review, the time it listed each as last modified.
+// and, #2101 review, the time it listed each as last modified. #2111: the
+// check at the write warns to warn too (syncParent.tell).
 func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, uploadID string,
 	role parentRole) (*syncParent, error) {
 	objects, modified, sizes, err := uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
@@ -2779,7 +2780,7 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 		return nil, incrementalParentError(role, &parentChangedError{uploadID: uploadID, what: "was deleted"})
 	}
 	return &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID, objects: objects,
-		modified: modified, sizes: sizes}, nil
+		modified: modified, sizes: sizes, warn: warn, version: role.version(uploadID)}, nil
 }
 
 // saveParentSnapshot saves p, the version upload uploadID builds on as it is
@@ -3034,6 +3035,10 @@ func storedVersion(store syncManifestStore, id string,
 // sees such a rewrite as one after the judgment (#1562). #1796 review: a
 // read that reports no ETag, as from a proxy or an S3-compatible store, is
 // refused. It left the listing's, so the rewrite was adopted.
+//
+// #2111: a manifest no read was let read, on a store whose listing gave no
+// ETag of it, is held for the check at the write by a HEAD's ETag, or by its
+// size and time listed (holdUnreadManifest). Nothing of it was.
 func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncParent, role parentRole,
 	local *manifest.Manifest, stored func(context.Context) (*manifest.Manifest, manifest.ManifestSource, error)) error {
 	if p == nil {
@@ -3045,7 +3050,7 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 	case isAccessDenied(err) && local == nil:
 		_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so it isn't checked for data objects a "+
 			"`cargoship delete` removed\n", role.version(p.uploadID), err)
-		return nil
+		return holdUnreadManifest(ctx, p, role)
 	case isAccessDenied(err):
 		m, unread = local, err
 	case err != nil:
@@ -3057,6 +3062,7 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		if err == nil && unread != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  the manifest of %s can't be read (%v), so its data objects were checked against "+
 				"the --prev-manifest file, which names them as they were when it was saved\n", role.version(p.uploadID), unread)
+			return holdUnreadManifest(ctx, p, role)
 		}
 		if err == nil && unread == nil {
 			if err := holdIncrementalRead(ctx, p, role, src); err != nil {
@@ -3129,6 +3135,35 @@ func holdIncrementalRead(ctx context.Context, p *syncParent, role parentRole, sr
 			"pass it on", src.Bucket, src.Key, role.version(p.uploadID))
 	}
 	return p.holdUnlisted(ctx, src, role.version(p.uploadID))
+}
+
+// holdUnreadManifest holds each final manifest of p's version that p's
+// listing gave no ETag for, as a store's listing may that isn't S3's, when
+// role may not read it, so checkIncrementalParentData read none (#2111): a
+// HEAD reads its ETag, which the check at the write HEADs it again against
+// (headUnlisted), or, where S3 denies the HEAD too, says why there is none
+// (headless), and the check at the write compares its size and the time it
+// is listed as last modified (sizeHeadless, modifiedHeadless). Nothing of it
+// was held, so a manifest written over it while the upload ran was listed
+// with "" again, and the new version was recorded on it. It makes no request
+// on a store whose listings give ETags. A HEAD that shows it rewritten since
+// the listing (rewrittenSinceListing) is refused now, before anything is
+// stored: the data objects were checked against the --prev-manifest file, or
+// not at all, and the HEAD's ETag would be held as the listing's.
+func holdUnreadManifest(ctx context.Context, p *syncParent, role parentRole) error {
+	err := p.headManifests(ctx)
+	var changed *parentChangedError
+	switch {
+	case errors.As(err, &changed):
+		// The HEAD came after the upload started, so the rewrite was made
+		// while it ran: no listing failed, and it is a change, not a check
+		// that couldn't run.
+		return incrementalParentError(role, &parentChangedError{uploadID: changed.uploadID,
+			what: fmt.Sprintf("%s (%v)", changed.what, changed.err)})
+	case err != nil:
+		return fmt.Errorf("check %s: %w", role.version(p.uploadID), err)
+	}
+	return nil
 }
 
 // dropStoredSinceTheRead leaves out of now, a listing taken after the read
