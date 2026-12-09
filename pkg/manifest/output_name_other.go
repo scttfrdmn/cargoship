@@ -18,6 +18,13 @@ func rootName(_, out string) string {
 // unwritableName is why the destination can't create out, the path under
 // destDir a restore writes entryPath at, or nil: always nil, as only Windows
 // refuses names a Linux or macOS source can hold (#2072).
-func unwritableName(_, _, _ string) error {
+func unwritableName(_, _, _ string, _ bool) error {
+	return nil
+}
+
+// backslashUnwritable is the refusal of entryPath, a path a Linux or macOS
+// source recorded, whose restored name holds a backslash, or nil: always
+// nil, as only Windows reads a backslash as a separator (#2092 review, L1).
+func backslashUnwritable(_ string, _ int, _ bool) error {
 	return nil
 }

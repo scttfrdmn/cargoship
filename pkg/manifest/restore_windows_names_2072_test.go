@@ -34,13 +34,27 @@ var unwritable2072 = []struct {
 	name, path, reason string
 	dir, pinned        bool
 }{
-	{"a directory's trailing space", "d /f.txt", `the directory name "d " ends in a space, which Windows drops when ` +
-		`it makes the directory and keeps when it opens a file under it`, true, true},
+	{"a directory's trailing space", "d /f.txt", `the directory name "d " ends in " ": Windows makes it as "d", ` +
+		`but looks for a file under it in "d "`, true, true},
+	// #2092 review, L2: as do a directory's dots, and a space and a dot.
+	{"a directory's trailing dots", "d../f.txt", `the directory name "d.." ends in "..": Windows makes it as "d", ` +
+		`but looks for a file under it in "d."`, true, true},
+	{"a directory's space and dot", "d ./f.txt", `the directory name "d ." ends in " .": Windows makes it as "d", ` +
+		`but looks for a file under it in "d "`, true, true},
+	// #2092 review, L1: a backslash restored as a separator, a/b.txt.
+	{"a backslash", `a\b.txt`, `the file name "a\\b.txt" holds a backslash, which Windows reads as a separator ` +
+		`between names`, false, true},
+	{"a backslash in a directory", `x\y/f.txt`, `the directory name "x\\y" holds a backslash, which Windows reads ` +
+		`as a separator between names`, true, true},
 	{"a device name", "CON", `the file name "CON" is one Windows reserves for a device`, false, true},
 	{"a device name as a directory", "nul/f.txt", `the directory name "nul" is one Windows reserves for a device`,
 		true, true},
 	{"a device name with an extension", "aux.c", `the file name "aux.c" is one Windows reserves for a device`,
 		false, false},
+	// #2092 review, L3.
+	{"a superscript port", "COM¹", `the file name "COM¹" is one Windows reserves for a device`, false, true},
+	{"a console", "CONIN$", `the file name "CONIN$" is one Windows reserves for a device`, false, true},
+	{"a device name and a space", "CON ", `the file name "CON " is one Windows reserves for a device`, false, true},
 	{"a colon", "a:b.txt", `the file name "a:b.txt" holds a colon, which Windows reads as a drive or a stream`,
 		false, true},
 	{"a question mark", "a?b.txt", `the file name "a?b.txt" holds '?', which Windows doesn't allow in a name`,
@@ -78,7 +92,9 @@ func TestBatchRestore_ANameWindowsCantCreateSaysWhy(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 			defer cancel()
 			dest := t.TempDir()
-			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(ctx, []string{"/src/ok.txt", bad}, dest)
+			// restore and download have --flatten, so they set it either way.
+			stats, err := NewSelectiveExtractor(m, client, 0).SetFlatten(false).
+				BatchRestore(ctx, []string{"/src/ok.txt", bad}, dest)
 			require.NoError(t, err)
 			if creatable {
 				assert.Equal(t, int64(2), stats.Restored, "a destination that creates it restores it: %v", stats.Errors)
@@ -104,6 +120,14 @@ func TestBatchRestore_ANameWindowsCantCreateSaysWhy(t *testing.T) {
 				names = append(names, e.Name())
 			}
 			assert.Equal(t, []string{"ok.txt"}, names, "nothing is written for the name refused")
+
+			// #2092 review, nit: shell and browse, which have no --flatten,
+			// don't set it, and aren't offered it.
+			stats, err = NewSelectiveExtractor(m, client, 0).BatchRestore(ctx, []string{bad}, t.TempDir())
+			require.NoError(t, err)
+			require.Len(t, stats.Errors, 1)
+			assert.Contains(t, stats.Errors[0], "; restore it on Linux or macOS")
+			assert.NotContains(t, stats.Errors[0], "--flatten")
 
 			if !c.dir {
 				return

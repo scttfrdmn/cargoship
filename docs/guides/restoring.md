@@ -147,18 +147,27 @@ or macOS to keep both.
 
 A Linux or macOS source can also hold a name Windows can't create at all:
 - a name with `<`, `>`, `:`, `"`, `|`, `?`, `*` or a control character;
-- a device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to
-  `LPT9`). Before Windows 11, this includes a device name with an extension,
-  such as `aux.c`;
-- a directory whose name ends in a space (`d /f.txt`).
+- a name with a backslash (`a\b.txt`), which Windows reads as a separator
+  between names. Before v0.52.0 it restored as `a/b.txt`, and could merge with
+  a real `a/b.txt`;
+- a device name: `CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `COM¹` to
+  `COM³`, `LPT1` to `LPT9`, `LPT¹` to `LPT³`, `CONIN$` or `CONOUT$`, also with
+  spaces or dots after it (`CON `). Before Windows 11, this includes a device
+  name with an extension, such as `aux.c`;
+- a directory whose name ends in a space, in two or more dots, or in a space and
+  a dot (`d /f.txt`, `d../f.txt`, `d ./f.txt`). Windows makes the directory
+  without them, but looks for a file under it with them, less one dot. A name
+  that ends in one dot (`d./f.txt`) is one name both ways, `d`, as above.
 
 Since v0.52.0 a restore on Windows counts each such file as failed before it
 requests or writes anything for it, and names the rule the name breaks
 ([#2072](https://github.com/scttfrdmn/cargoship/issues/2072)). The other files
-restore. For a name that only a directory breaks, `--flatten` restores the file
-without its directories. Otherwise, restore it on Linux or macOS. Before, such a
-file failed partway, with an error that named a temporary file or said `path
-escapes from parent`. Any file stored after it in the same chunk failed too.
+restore. For a name that only a directory breaks, `restore --flatten` and
+`download --flatten` restore the file without its directories. Otherwise, or in
+`cargoship shell` and `browse`, which have no `--flatten`, restore it on Linux
+or macOS. Before, such a file failed partway, with an error that named a
+temporary file or said `path escapes from parent`. Any file stored after it in
+the same chunk failed too.
 
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
