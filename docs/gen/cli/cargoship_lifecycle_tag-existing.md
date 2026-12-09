@@ -17,8 +17,13 @@ references, resolved against the prefix the manifest was read from. Manifests
 are never tagged. Tags already on an object are kept. Objects that already carry
 the tag are left alone, so running it again is safe.
 
-It exits non-zero if any manifest can't be read or any object can't be tagged,
-after tagging everything it could. The identity needs s3:ListBucket,
+Under a prefix with an interior // or a . or .. segment, it also tags the copy
+of each direct-mode file that a resume kept where a direct upload before
+v0.52.0 stored it, under the prefix with those collapsed, unless it may be
+another upload's. A lifecycle rule on S3_URL doesn't reach those copies.
+
+It exits non-zero if any manifest can't be read, any object can't be tagged or
+a root of those copies can't be listed, after tagging everything it could. The identity needs s3:ListBucket,
 s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
 encrypted manifests). --dry-run needs no write access.
 

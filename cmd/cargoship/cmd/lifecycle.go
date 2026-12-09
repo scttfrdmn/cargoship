@@ -576,6 +576,15 @@ type tagExistingReport struct {
 	Failed            int      `json:"failed"`
 	Failures          []string `json:"failures,omitempty"`
 	UnreadableUploads []string `json:"unreadable_uploads,omitempty"`
+	// CleanedCopies is how many of Objects are copies of the uploads' direct
+	// files that a resume kept where a direct upload before v0.52.0 stored
+	// them, under the prefix with its // or . or .. collapsed (#2126).
+	// KeptCleanedCopies are the keys of those it left untagged, as another
+	// upload's they may be, and CleanedCopyErrors the roots of them it
+	// couldn't list, with why.
+	CleanedCopies     int      `json:"cleaned_copies"`
+	KeptCleanedCopies []string `json:"kept_cleaned_copies,omitempty"`
+	CleanedCopyErrors []string `json:"cleaned_copy_errors,omitempty"`
 }
 
 func newLifecycleTagExistingCmd() *cobra.Command {
@@ -597,8 +606,13 @@ references, resolved against the prefix the manifest was read from. Manifests
 are never tagged. Tags already on an object are kept. Objects that already carry
 the tag are left alone, so running it again is safe.
 
-It exits non-zero if any manifest can't be read or any object can't be tagged,
-after tagging everything it could. The identity needs s3:ListBucket,
+Under a prefix with an interior // or a . or .. segment, it also tags the copy
+of each direct-mode file that a resume kept where a direct upload before
+v0.52.0 stored it, under the prefix with those collapsed, unless it may be
+another upload's. A lifecycle rule on S3_URL doesn't reach those copies.
+
+It exits non-zero if any manifest can't be read, any object can't be tagged or
+a root of those copies can't be listed, after tagging everything it could. The identity needs s3:ListBucket,
 s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
 encrypted manifests). --dry-run needs no write access.
 
@@ -655,11 +669,18 @@ Examples:
 // release before #2052 stored it (manifest.ObjectKeys.InCleanedPrefix), and own
 // whether that key is shaped like an upload's own object, a chunk's or a
 // manifest's (manifest.ObjectKeys.OwnObjectInCleanedPrefix, #2088 review R2).
+//
+// #2126: copyRoot is the root under the prefix as path.Join cleaned it that
+// key is in when key is a copy of a direct file a resume kept there
+// (manifest.CleanedCopyKey), with cleaned set, and nested whether it is in an
+// upload root below the upload's own there.
 type dataObject struct {
 	key          string
 	alts         []string
 	twin         string
 	cleaned, own bool
+	copyRoot     string
+	nested       bool
 }
 
 // dataObjectKeys returns the distinct data objects the manifests reference:
@@ -667,6 +688,11 @@ type dataObject struct {
 // file sits in), resolved against readPrefix, the prefix the manifests were
 // read from, sorted by key. A key shaped like a manifest is never returned,
 // whatever a manifest says, and neither is an other key of that shape.
+//
+// #2126: with the copy of each direct file a resume may have kept where a
+// direct upload before #2052 stored it (manifest.CleanedCopyKey), which no
+// manifest names, so a rule that covers it tiers it with the file.
+// tagExistingObjects tags only those stored, under #2088 review H1's binding.
 func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObject {
 	seen := make(map[string]bool)
 	var objects []dataObject
@@ -699,6 +725,24 @@ func dataObjectKeys(manifests []*manifest.Manifest, readPrefix string) []dataObj
 			add(at, f.S3Key)
 		}
 	}
+	for _, m := range manifests {
+		if len(m.Chunks) > 0 {
+			continue
+		}
+		at := manifest.NewObjectKeys(m, readPrefix)
+		for _, f := range m.Files {
+			if f.S3Key == "" {
+				continue
+			}
+			c, nested, ok := manifest.CleanedCopyKey(readPrefix, at.Key(f.S3Key))
+			if !ok || seen[c] || isManifestObjectKey(c) {
+				continue
+			}
+			seen[c] = true
+			root, _ := cleanedFilesRootOf(readPrefix, c)
+			objects = append(objects, dataObject{key: c, cleaned: true, copyRoot: root, nested: nested})
+		}
+	}
 	sort.Slice(objects, func(i, j int) bool { return objects[i].key < objects[j].key })
 	return objects
 }
@@ -721,11 +765,12 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 		tagged, already bool
 		err             error
 	}
-	results := make([]outcome, len(objects))
-	work := make(chan int)
 	// One for every worker, so each root a prior key is in is listed once
 	// (#1691), not once per object.
 	stored := manifest.NewStoredUploads(api, bucket)
+	objects = storedCopies(ctx, api, stored, bucket, objects, report)
+	results := make([]outcome, len(objects))
+	work := make(chan int)
 	var wg sync.WaitGroup
 	for w := 0; w < tagExistingWorkers && w < len(objects); w++ {
 		wg.Add(1)
@@ -755,6 +800,60 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 			report.Tagged++
 		}
 	}
+}
+
+// storedCopies returns objects with those that are copies of a direct file a
+// resume kept under the prefix as path.Join cleaned it (dataObject.copyRoot,
+// #2126) left out unless they are stored, and may be tagged: those in no
+// upload root that holds an upload's manifest (stored, #2088 review H1) and
+// in none below the upload's own there (#2125 review B1′). A copy isn't
+// named by any manifest, so one that isn't stored is no failure, and one it
+// keeps is named in report.KeptCleanedCopies, not failed: the files it
+// copies are tagged. Each copy's root is listed once; one whose listing
+// fails is said in report.CleanedCopyErrors. A copy whose roots can't be
+// checked for a manifest is left in, for tagDataObject to fail. report's
+// CleanedCopies is how many it leaves in.
+func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string,
+	objects []dataObject, report *tagExistingReport) []dataObject {
+	listed := map[string]map[string]bool{}
+	out := make([]dataObject, 0, len(objects))
+	for _, o := range objects {
+		if o.copyRoot == "" {
+			out = append(out, o)
+			continue
+		}
+		keys, ok := listed[o.copyRoot]
+		if !ok {
+			keys = map[string]bool{}
+			pages := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(o.copyRoot)})
+			for pages.HasMorePages() {
+				page, err := pages.NextPage(ctx)
+				if err != nil {
+					report.CleanedCopyErrors = append(report.CleanedCopyErrors, fmt.Sprintf("s3://%s/%s: %v", bucket, o.copyRoot, err))
+					keys = nil
+					break
+				}
+				for _, obj := range page.Contents {
+					keys[aws.ToString(obj.Key)] = true
+				}
+			}
+			listed[o.copyRoot] = keys
+		}
+		if !keys[o.key] {
+			continue
+		}
+		if o.nested {
+			report.KeptCleanedCopies = append(report.KeptCleanedCopies, o.key)
+			continue
+		}
+		if root, err := stored.Holding(ctx, o.key); err == nil && root != "" {
+			report.KeptCleanedCopies = append(report.KeptCleanedCopies, o.key)
+			continue
+		}
+		report.CleanedCopies++
+		out = append(out, o)
+	}
+	return out
 }
 
 // tagDataObject merges the chunk tag into o's tag set where o is stored: at
@@ -851,7 +950,13 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 	if r.DryRun {
 		verb = "would tag"
 	}
-	_, _ = fmt.Fprintf(w, "%s: %d upload(s), %d data object(s) referenced\n", where, r.Uploads, r.Objects)
+	_, _ = fmt.Fprintf(w, "%s: %d upload(s), %d data object(s) referenced\n", where, r.Uploads, r.Objects-r.CleanedCopies)
+	if r.CleanedCopies > 0 {
+		// #2126: counted below with the files.
+		_, _ = fmt.Fprintf(w, "  %-16s %d, of the files, where a direct upload before v0.52.0 stored them under the prefix "+
+			"with its // or . or .. collapsed, which a resume kept; a lifecycle rule on the prefix as typed doesn't reach them\n",
+			"cleaned copies:", r.CleanedCopies)
+	}
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", verb+":", r.Tagged)
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "already tagged:", r.AlreadyTagged)
 	_, _ = fmt.Fprintf(w, "  %-16s %d\n", "failed:", r.Failed)
@@ -862,6 +967,19 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 		_, _ = fmt.Fprintf(w, "  unreadable manifests: %d (their objects were not tagged)\n", len(r.UnreadableUploads))
 		for _, u := range r.UnreadableUploads {
 			_, _ = fmt.Fprintf(w, "    %s\n", u)
+		}
+	}
+	if n := len(r.KeptCleanedCopies); n > 0 {
+		_, _ = fmt.Fprintf(w, "  kept copies:     %d, not tagged: each is in an upload root that holds an upload's manifest, or in "+
+			"one below its upload's own, so it may be another upload's\n", n)
+		for _, k := range r.KeptCleanedCopies {
+			_, _ = fmt.Fprintf(w, "    s3://%s/%s\n", r.Bucket, k)
+		}
+	}
+	if n := len(r.CleanedCopyErrors); n > 0 {
+		_, _ = fmt.Fprintf(w, "  unlisted copies: %d root(s) couldn't be listed, so the copies there were not tagged\n", n)
+		for _, e := range r.CleanedCopyErrors {
+			_, _ = fmt.Fprintf(w, "    %s\n", e)
 		}
 	}
 	if r.DryRun {
@@ -880,6 +998,10 @@ func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) err
 	if len(unreadable) > 0 {
 		parts = append(parts, fmt.Sprintf("%d manifest(s) could not be read, so their objects were not tagged: %s",
 			len(unreadable), unreadableSummary(unreadable)))
+	}
+	if n := len(r.CleanedCopyErrors); n > 0 { // #2126
+		parts = append(parts, fmt.Sprintf("%d root(s) under the prefix with its // or . or .. collapsed could not be listed, "+
+			"so the copies there of the uploads' files were not tagged: %s", n, strings.Join(r.CleanedCopyErrors, "; ")))
 	}
 	if len(parts) == 0 {
 		return nil

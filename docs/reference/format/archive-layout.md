@@ -164,7 +164,13 @@ direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
 (#2052). Those commands treat such a file as one at an earlier release's key,
 and never remove or tag one there whose key has the shape of an upload's chunk
 (`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload
-stored at the cleaned prefix that hasn't stored its first manifest yet. The
+stored at the cleaned prefix that hasn't stored its first manifest yet. A
+resume by v0.52.0 stores each such file again under the prefix as typed, and
+keeps the stopped run's copy, which no manifest names. `delete`, `dataset
+prune` and `lifecycle tag-existing` find it at the file's path under the
+cleaned prefix, and treat it the same way, except that none removes the copy
+of a file another upload names, or prune that of a file a kept version reads
+(#2126). The
 scheme here is for understanding and for tools that scan a bucket without a
 manifest.
 :::

@@ -231,7 +231,18 @@ whole upload:
   … each has the key, its slashes collapsed, of a file this upload stores in
   …`, and the budget counts them. S3 keeps the two keys apart, so there each
   copy is a second one, billed. Delete them with `aws s3 rm` once you know
-  your store keeps the keys apart, as S3 does. If the root can't be listed,
+  your store keeps the keys apart, as S3 does. Since v0.52.0 `cargoship
+  delete` removes them with the upload, and `cargoship dataset prune` with
+  each version it prunes. Their dry runs list them. Each removes a copy only
+  when no upload's manifest is stored in an upload root its key is in, as for
+  any object at an earlier release's key. It never removes the copy of a file
+  another upload's manifest names, or that a version prune keeps reads, since
+  the two may be one object. It keeps a copy in an upload root below
+  `x/y/uploads/<upload-id>/`, as the sweep does, and names what it keeps
+  ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). A lifecycle
+  rule on `x//y` doesn't reach them (see [Lifecycle
+  policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
+  If the root can't be listed,
   the resume warns and the files stay. If the root's manifests can't be
   listed, the files are kept, named, and counted. A cycle's resume names and
   counts what it would delete there, in its one line (below).

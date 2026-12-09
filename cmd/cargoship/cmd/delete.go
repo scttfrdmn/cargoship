@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -282,6 +283,7 @@ Examples:
 			// when it can't be another upload's.
 			priors := uploadPriorKeys(m, prefix)
 			ownObjects := uploadOwnObjectKeys(m, prefix) // #2088 review, R2
+			copies := uploadCleanedCopies(m, prefix)     // #2126
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
@@ -382,7 +384,7 @@ Examples:
 					"aborted with it (S3 bills their parts until they are)\n", n, uploadID, orphanQuietPeriod)
 			}
 			printKept(uploadID, kept, keptBy)
-			printKeptPriors(os.Stdout, keptPriors)
+			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, keptPriors, "it", "this upload's")
 			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
 				fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 					m.CreatedAt.Format(time.RFC3339),
@@ -649,7 +651,7 @@ Examples:
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 			printKept(uploadID, kept, keptBy)
-			printKeptPriors(os.Stdout, keptPriors)
+			printCleanedCopies(os.Stdout, bucket, copies, nil, keptPriors, "it", "this upload's")
 
 			if left > 0 {
 				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
@@ -719,12 +721,46 @@ type s3DeleteObjectsAPI = manifest.DeleteAPI
 // reporting them deleted, and could delete an unrelated object at the bucket
 // root with the same key. Resolving them against the prefix recorded in the
 // manifest made a delete of a copy at a new prefix remove the ORIGINAL's objects.
+//
+// #2126: then the copy of each direct file a resume kept where a direct upload
+// before #2052 stored it, under the prefix as path.Join cleaned it
+// (uploadCleanedCopies). The manifest records the file as typed, so nothing
+// named the copy, and a delete left it, billed.
 func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
 	var keys []string
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		keys = append(keys, g...)
 	}
-	return keys
+	return append(keys, slices.Sorted(maps.Keys(uploadCleanedCopies(m, readPrefix)))...)
+}
+
+// uploadCleanedCopies maps the manifest.CleanedCopyKey of each of m's direct
+// files, read from readPrefix, to whether that key is in an upload root below
+// the upload's own there (#2126): where a direct upload before #2052 stored
+// the file, and a resume with #2052 kept that run's copy of it, which a store
+// can hold as one object with the file (#2125). A key that is one of m's
+// objects' own is no copy. A delete removes every file of the upload, so it
+// deletes their copies too, as objects at a prior key: only when no upload's
+// manifest is stored in a root the copy is in (uploadPriorKeys, #2088 review
+// H1), and never a nested one (uploadOwnObjectKeys, #2125 review B1′).
+func uploadCleanedCopies(m *manifest.Manifest, readPrefix string) map[string]bool {
+	if len(m.Chunks) > 0 {
+		return nil
+	}
+	groups := uploadObjectKeyGroups(m, readPrefix)
+	own := map[string]bool{}
+	for _, g := range groups {
+		for _, k := range g {
+			own[k] = true
+		}
+	}
+	copies := map[string]bool{}
+	for _, g := range groups {
+		if c, nested, ok := manifest.CleanedCopyKey(readPrefix, g[0]); ok && !own[c] {
+			copies[c] = nested
+		}
+	}
+	return copies
 }
 
 // uploadObjectKeyGroups is uploadObjectKeys with each data object's keys
@@ -780,7 +816,8 @@ func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
 // a direct upload before #2052 stored its files (ObjectKeys.InCleanedPrefix),
 // to the group's other keys, which a direct file has none of. Its root is in
 // another dataset's uploads/ tree, so its object, as one at a prior key, is
-// deleted only when no upload is stored in that root (deletablePriors).
+// deleted only when no upload is stored in that root (deletablePriors). So is
+// each of m's uploadCleanedCopies, which has no other key either (#2126).
 func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]string {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	priors := map[string][]string{}
@@ -792,6 +829,9 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 			priors[g[0]] = slices.Clone(g[1:])
 		}
 	}
+	for c := range uploadCleanedCopies(m, readPrefix) {
+		priors[c] = nil
+	}
 	return priors
 }
 
@@ -799,13 +839,20 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 // prefix as path.Join cleaned it that is shaped like an upload's own object, a
 // chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix, #2088 review
 // R2). deletablePriors keeps them, whatever their root holds: one may be the
-// object of an upload stored there that has no manifest yet (#1691).
+// object of an upload stored there that has no manifest yet (#1691). So it
+// keeps each of m's uploadCleanedCopies in an upload root below the upload's
+// own there, which may be another upload's (#2125 review B1′).
 func uploadOwnObjectKeys(m *manifest.Manifest, readPrefix string) map[string]bool {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	own := map[string]bool{}
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		if at.OwnObjectInCleanedPrefix(g[0]) {
 			own[g[0]] = true
+		}
+	}
+	for c, nested := range uploadCleanedCopies(m, readPrefix) {
+		if nested {
+			own[c] = true
 		}
 	}
 	return own
@@ -877,6 +924,60 @@ func printKeptPriors(w io.Writer, kept []string) {
 	}
 }
 
+// printCleanedCopies says which of deleting, what delete or prune deletes,
+// are copies (#2126) of the files it deletes, copies maps each to whether it
+// is nested (uploadCleanedCopies, manifest.PrunePlan.PrunableCleanedCopies),
+// and which of kept, the objects at an earlier release's keys it keeps, are,
+// and why it keeps them; then the rest of kept, as printKeptPriors does. with
+// is what the copies go with ("it", the upload, or "them", the pruned
+// versions), and whose the upload whose root a nested one is below.
+func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, deleting, kept []string, with, whose string) {
+	var deleted, nested, held, rest []string
+	for _, k := range deleting {
+		if _, ok := copies[k]; ok {
+			deleted = append(deleted, k)
+		}
+	}
+	for _, k := range kept {
+		switch n, ok := copies[k]; {
+		case !ok:
+			rest = append(rest, k)
+		case n:
+			nested = append(nested, k)
+		default:
+			held = append(held, k)
+		}
+	}
+	list := func(keys []string) {
+		for i, k := range keys {
+			if i == 10 {
+				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(keys)-10)
+				break
+			}
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+		}
+	}
+	if n := len(deleted); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Copies:           %d %s of the files where a direct upload before v0.52.0 stored them, under the prefix "+
+			"with its // or . or .. collapsed, which a resume kept; deleted with %s\n", n, plural(n, "copy", "copies"), with)
+		list(deleted)
+	}
+	if n := len(nested); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there, each in an upload root below %s, so it may be "+
+			"another upload's: one stored at a prefix inside the files/ folder, with its manifest under another spelling of "+
+			"that prefix, which S3 keys apart. Or it is a copy of a file of %s, from under a source directory named "+
+			"uploads/, as in wp-content/uploads/2024/05/: if no upload is stored at that prefix, you can delete it\n",
+			n, plural(n, "copy", "copies"), whose, whose)
+		list(nested)
+	}
+	if n := len(held); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there; not deleted, since an upload's manifest is stored in an "+
+			"upload root each is in, so it may be that upload's\n", n, plural(n, "copy", "copies"))
+		list(held)
+	}
+	printKeptPriors(w, rest)
+}
+
 // resolveAt resolves an entry's object key with at, where the manifest's
 // objects are; an empty key stays empty.
 func resolveAt(at *manifest.ObjectKeys, key string) string {
@@ -932,11 +1033,15 @@ type s3ListObjectsAPI interface {
 // upload's keys cost a LIST request per 1,000 objects, not a request each. So
 // is a chunk's prior key (#1637), one of priors' keys (uploadPriorKeys), in
 // the root its chunks share (chunkRootOf): inside another upload root, or in
-// a bucket named "uploads", "<prefix>/<id>/". Any other key is looked for by
-// a LIST with the key as its prefix, even one named like a chunk, such as a
-// direct upload's file before v0.31.0, which would otherwise page through its
-// whole directory (#1691). Listing needs s3:ListBucket, as delete's guard
-// already does; a HEAD of a missing key without it returns 403, not 404.
+// a bucket named "uploads", "<prefix>/<id>/". So is one in an upload's
+// files/ root under the prefix as path.Join cleaned it (cleanedFilesRootOf):
+// a direct file a release before #2052 stored there (#2088), or a copy of
+// one a resume kept (#2126), in one LIST of that root. Any other key is
+// looked for by a LIST with the key as its prefix, even one named like a
+// chunk, such as a direct upload's file before v0.31.0, which would
+// otherwise page through its whole directory (#1691). Listing needs
+// s3:ListBucket, as delete's guard already does; a HEAD of a missing key
+// without it returns 403, not 404.
 //
 // listed is every object those upload LISTs found, named in keys or not, so
 // delete can see what else is under the upload (#1432).
@@ -952,7 +1057,9 @@ func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefi
 		want[k] = true
 		root, ok := uploadRootOf(prefix, k)
 		if _, prior := priors[k]; !ok && prior {
-			root, ok = chunkRootOf(k)
+			if root, ok = chunkRootOf(k); !ok {
+				root, ok = cleanedFilesRootOf(prefix, k)
+			}
 		}
 		switch {
 		case !ok:
@@ -1082,6 +1189,23 @@ func uploadRootOf(prefix, key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// cleanedFilesRootOf returns the files/ root under prefix as path.Join
+// cleaned it (manifest.CleanedFilesRoot) that key is in, and whether it is
+// in one: x/j/uploads/<id>/files/ for x/j/uploads/<id>/files/a.txt under
+// x//j.
+func cleanedFilesRootOf(prefix, key string) (string, bool) {
+	c := manifest.CleanedPrefix(prefix)
+	if c == "" {
+		return "", false
+	}
+	id, name, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(c), key)
+	if !ok || !strings.HasPrefix(name, "files/") {
+		return "", false
+	}
+	root := manifest.CleanedFilesRoot(prefix, id)
+	return root, root != ""
 }
 
 // chunkRootOf returns "<root>/" for a chunk key "<root>/shard-<n>/chunk-<name>",
@@ -1260,6 +1384,11 @@ func unionIDs(a, b []string) []string {
 // version an earlier aborted prune compacted, or a dataset that one split) is
 // never deleted with the versions being pruned. An object is named at every
 // key a read may find it at (manifest.ObjectKeys, #1637).
+//
+// #2126: and a direct file's copy that a resume kept under the prefix as
+// path.Join cleaned it (manifest.CleanedCopyKey) is named with the file. A
+// store can hold the two keys as one object, so deleting the copy of a file
+// another manifest reads could delete that file.
 func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix string) []string {
 	skip := make(map[string]bool, len(except))
 	for _, m := range except {
@@ -1275,6 +1404,9 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 			named[k] = true
 			for _, alt := range at.Alternates(k) {
 				named[alt] = true
+			}
+			if c, _, ok := manifest.CleanedCopyKey(readPrefix, k); ok {
+				named[c] = true
 			}
 		}
 	}

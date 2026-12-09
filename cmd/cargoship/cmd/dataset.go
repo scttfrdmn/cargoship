@@ -300,6 +300,7 @@ records neither, so it only warns.`,
 			deletionKeys := pruneDeletionKeys(prefix, plan)
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
+			copies := plan.PrunableCleanedCopies()     // #2126
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
@@ -320,8 +321,8 @@ records neither, so it only warns.`,
 			// #1637: an object a balance before #1637 wrote is at its prior
 			// key, and is deleted there; it is one of the data objects.
 			atPrior := ""
-			if len(priors) > 0 {
-				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", len(priors))
+			if n := len(priors) - len(copies); n > 0 {
+				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", n)
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
 			// #1981 review, F4: and the chunks a balance of a pruned version
@@ -339,6 +340,16 @@ records neither, so it only warns.`,
 			// dry run too.
 			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
 				return err
+			}
+			// #2126: and the copies of the pruned files that a resume kept
+			// under the prefix cleaned, those stored, named in a dry run too.
+			// Each it keeps is said once, here.
+			said, err := pruneCleanedCopies(ctx, out, s3Client, bucket, prefix, copies, priors, ownObjects)
+			if err != nil {
+				return err
+			}
+			unsaid := func(kept []string) []string {
+				return slices.DeleteFunc(slices.Clone(kept), func(k string) bool { return said[k] })
 			}
 
 			if dryRun {
@@ -360,7 +371,7 @@ records neither, so it only warns.`,
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			printKeptPriors(out, keptPriors)
+			printCleanedCopies(out, bucket, copies, nil, unsaid(keptPriors), "them", "its version's")
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -437,7 +448,7 @@ records neither, so it only warns.`,
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
 			}
-			printKeptPriors(out, keptNow)
+			printCleanedCopies(out, bucket, copies, nil, unsaid(keptNow), "them", "its version's")
 			// #1473: what S3 confirms deleted closes the pruned versions'
 			// accrual entries, from listings of their roots made just before
 			// and after the deletion. A version some of whose data a kept
@@ -536,6 +547,37 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 		add(prior)
 	}
 	return append(keys, prunedManifestKeys(prefix, plan)...)
+}
+
+// pruneCleanedCopies says which of copies, the copies of the pruned versions'
+// files that a resume kept where a direct upload before #2052 stored them
+// (manifest.PrunePlan.PrunableCleanedCopies, #2126), are stored, and of those
+// which the prune deletes and which it keeps, and why (deletablePriors, with
+// priors and own as the plan gives them). It returns those it keeps, which
+// it has said. A copy is one of the plan's deletion keys, as a prior key, so
+// what it says is what the prune does: the checks before the deletes may
+// keep more, and say them.
+func pruneCleanedCopies(ctx context.Context, out io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
+	copies map[string]bool, priors map[string][]string, own map[string]bool) (map[string]bool, error) {
+	if len(copies) == 0 {
+		return nil, nil
+	}
+	keys := slices.Sorted(maps.Keys(copies))
+	found, _, err := existingObjects(ctx, client, bucket, prefix, keys, priors)
+	if err != nil {
+		return nil, fmt.Errorf("unable to list the copies of the pruned versions' files under the prefix with its // or . or .. "+
+			"collapsed, so nothing was changed: %w", err)
+	}
+	deleting, kept, err := deletablePriors(ctx, manifest.NewStoredUploads(client, bucket), found.only(keys), priors, own, found)
+	if err != nil {
+		return nil, fmt.Errorf("unable to check the copies of the pruned versions' files, so nothing was changed: %w", err)
+	}
+	printCleanedCopies(out, bucket, copies, deleting, kept, "them", "its version's")
+	said := make(map[string]bool, len(kept))
+	for _, k := range kept {
+		said[k] = true
+	}
+	return said, nil
 }
 
 // unnamedBalanceChunks returns, sorted, the chunks a balance wrote
