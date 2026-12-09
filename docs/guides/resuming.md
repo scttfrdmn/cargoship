@@ -133,6 +133,17 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+- A resume state saved before v0.44.0 for a destination typed with a slash
+  after the bucket (`s3://b//x`) records the prefix `/x`, and that run stored
+  its objects under the key prefix `/x/uploads/<upload-id>/`.
+  `cargoship resume` refuses it, exit `1`, before writing anything: a resume
+  would store the rest of the chunks there but the manifest under
+  `x/uploads/<upload-id>/`, so the upload couldn't be restored, and before
+  v0.52.0 it reported the upload complete
+  ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)). Start the
+  upload again with `cargoship upload <source> s3://b/x`, then remove the
+  state with `cargoship resume clean <upload-id>`. The stopped run's objects
+  under `/x/uploads/<upload-id>/` stay billed until you remove them.
 - Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
   (`s3://b/x/..`), which the commands that write an upload refuse since
   v0.52.0, stored its files at the bucket root's
