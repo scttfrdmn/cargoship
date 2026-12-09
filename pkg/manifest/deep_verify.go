@@ -562,8 +562,9 @@ type ObjectKeys struct {
 	// cleaned holds the file keys a direct upload before #2052 stored under
 	// its prefix as path.Join cleaned it (cleanedFileKey), and outside the
 	// object keys of those of them that are outside the prefix the manifest is
-	// read from (InCleanedPrefix).
-	cleaned, outside map[string]bool
+	// read from (InCleanedPrefix), and ownShaped those of outside that name
+	// an upload's own object (OwnObjectInCleanedPrefix).
+	cleaned, outside, ownShaped map[string]bool
 }
 
 // NewObjectKeys returns where the objects m records are when m is read from
@@ -582,11 +583,14 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 		// #2052, #2088 review H1: judged by the version that recorded it.
 		if f.cleanedKey || cleanedFileKey(m, f) {
 			if k.cleaned == nil {
-				k.cleaned, k.outside = map[string]bool{}, map[string]bool{}
+				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}
 			k.cleaned[f.S3Key] = true
 			if key := k.Key(f.S3Key); key == strings.TrimLeft(f.S3Key, "/") {
 				k.outside[key] = true
+				if ownObjectShaped(cleanedPrefix(m.Prefix), key) { // #2088 review, R2
+					k.ownShaped[key] = true
+				}
 			}
 		}
 	}
@@ -680,6 +684,19 @@ func (k *ObjectKeys) PriorObjectKey(key string) (prior string, ok bool) {
 // manifest is under the prefix as typed.
 func (k *ObjectKeys) InCleanedPrefix(key string) bool {
 	return k.outside[key]
+}
+
+// OwnObjectInCleanedPrefix reports whether key, one InCleanedPrefix reports,
+// has the shape of an upload's own object in the root it is in, a chunk's or
+// a manifest's, not a file's (#2088 review, R2): a direct upload from v0.31.0
+// to v0.43.x stored each file at "<cleaned>/uploads/<id>/<path>", so an entry
+// can name any object of the root by the path it claims. Holding guards such
+// a key only once the upload stored there has saved a manifest, and a chunked
+// upload stores chunks before its first partial manifest (#1691). Delete,
+// prune and lifecycle never act on such a key: it is kept, as one another
+// upload may own.
+func (k *ObjectKeys) OwnObjectInCleanedPrefix(key string) bool {
+	return k.ownShaped[key]
 }
 
 // Alternates returns the other keys the object whose key is key may be stored

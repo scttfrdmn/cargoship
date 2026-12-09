@@ -364,6 +364,24 @@ func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
 	return out
 }
 
+// PrunableOwnObjectKeys returns each of PrunableObjectKeys that is a direct
+// file's key in the prefix as path.Join cleaned it shaped like an upload's
+// own object, a chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix,
+// #2088 review R2). A prune keeps it, whatever its root holds: it may be the
+// object of an upload stored there that has no manifest yet (#1691).
+func (p *PrunePlan) PrunableOwnObjectKeys() map[string]bool {
+	out := map[string]bool{}
+	for _, m := range p.Prune {
+		keys := NewObjectKeys(m, m.Prefix)
+		for _, key := range objectKeysOf(m) {
+			if key != "" && !p.KeepObjectKeys[key] && keys.OwnObjectInCleanedPrefix(key) {
+				out[key] = true
+			}
+		}
+	}
+	return out
+}
+
 // objectKeysOf returns the object keys of the data objects a manifest lists:
 // chunk keys for a chunked upload, or per-file keys for a direct upload (no
 // chunks). On a delta manifest these are the version's OWN objects; on an

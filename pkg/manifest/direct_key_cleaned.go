@@ -59,6 +59,28 @@ func cleanedFileKey(m *Manifest, f *FileEntry) bool {
 	return key == root+directFilesDir+rel || key == root+rel
 }
 
+// ownObjectShaped reports whether key, a direct file's key in the prefix as
+// path.Join cleaned it, c (cleanedFileKey), names an upload's own object in
+// the root it is in rather than a file (#2088 review, R2): it has the form
+// v0.31.0 to v0.43.x stored a file at, "<c>/uploads/<id>/<path>", with no
+// files/ segment, and <path> is a chunk's, under a shard-… directory, as the
+// chunked uploaders store them, or a manifest's, a name in the root that
+// starts with "manifest.", which StoredUploads.Holding looks for. A file of
+// that form can be at any key of the root, so an entry can name such an
+// object by a path it claims. One of an upload stored at c that hasn't saved
+// its first manifest yet (#1691) is in a root Holding finds nothing in.
+func ownObjectShaped(c, key string) bool {
+	rest, ok := strings.CutPrefix(key, c+"/"+uploadsDir)
+	if !ok {
+		return false
+	}
+	_, rel, ok := strings.Cut(rest, "/")
+	if !ok || strings.HasPrefix(rel, directFilesDir) {
+		return false
+	}
+	return strings.HasPrefix(rel, "shard-") || !strings.Contains(rel, "/") && strings.HasPrefix(rel, manifestNamePrefix)
+}
+
 // isUploadIDSegment reports whether id is one key segment path.Join keeps as
 // it is.
 func isUploadIDSegment(id string) bool {

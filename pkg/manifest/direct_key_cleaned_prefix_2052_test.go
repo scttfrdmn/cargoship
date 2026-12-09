@@ -110,6 +110,39 @@ func TestObjectKeys_AManifestNameAsAFileOfTheUploadBeforeV044(t *testing.T) {
 	assert.True(t, k.InCleanedPrefix(key))
 }
 
+// TestObjectKeys_AnUploadsOwnObjectUnderTheCleanedPrefix pins #2088 review
+// R2: of the keys InCleanedPrefix reports, those of the v0.31.0 to v0.43.x
+// form, "<cleaned>/uploads/<id>/<path>", whose <path> is a chunk's, under a
+// shard-… directory, or a manifest's, in the root, are an upload's own
+// object's (OwnObjectInCleanedPrefix), which delete, prune and lifecycle
+// never act on. A file's is not, nor is any key of the files/ form, whatever
+// its path, nor a key read from another prefix, which is in that prefix.
+func TestObjectKeys_AnUploadsOwnObjectUnderTheCleanedPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		path, key string
+		own       bool
+	}{
+		{"/src/shard-0/chunk-0.tar.zst", "x/y/uploads/u/shard-0/chunk-0.tar.zst", true},
+		{"/src/shard-12/chunk-rebalance-3.tar", "x/y/uploads/u/shard-12/chunk-rebalance-3.tar", true},
+		{"/src/manifest.json.gz", "x/y/uploads/u/manifest.json.gz", true},
+		{"/src/manifest.partial.json.gz", "x/y/uploads/u/manifest.partial.json.gz", true},
+		{"/src/a.txt", "x/y/uploads/u/a.txt", false},
+		{"/src/sub/manifest.json.gz", "x/y/uploads/u/sub/manifest.json.gz", false},
+		{"/src/manifests.txt", "x/y/uploads/u/manifests.txt", false},
+		{"/src/shard-0/chunk-0.tar.zst", "x/y/uploads/u/files/shard-0/chunk-0.tar.zst", false},
+		{"/src/manifest.json.gz", "x/y/uploads/u/files/manifest.json.gz", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			k := NewObjectKeys(cleanedEntry("x//y", tc.path, tc.key), "x//y")
+			require.Equal(t, tc.key, k.Key(tc.key))
+			require.True(t, k.InCleanedPrefix(tc.key))
+			assert.Equal(t, tc.own, k.OwnObjectInCleanedPrefix(tc.key))
+			elsewhere := NewObjectKeys(cleanedEntry("x//y", tc.path, tc.key), "z")
+			assert.False(t, elsewhere.OwnObjectInCleanedPrefix(elsewhere.Key(tc.key)), "read from z, it is in z")
+		})
+	}
+}
+
 // TestObjectKeys_ADirectFileStoredBeforeTheFixReadElsewhere: read from
 // another prefix, such a key is re-rooted there, as a key under the prefix as
 // written is (#1032), and is in that prefix. ResolveObjectKeyAt, which sees no
