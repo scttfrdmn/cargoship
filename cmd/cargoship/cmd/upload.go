@@ -201,6 +201,13 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("%w: invalid --writer-id: %w", ErrUsage, err) // #1331
 			}
+			if resolvedWriterID != "" {
+				// #2107 review: WriterPrefix path.Join-s, which made
+				// s3://b/x/../y y/writers/<id>/.
+				if err := writerBasePrefix(destination, prefix); err != nil {
+					return err
+				}
+			}
 			prefix = pipeline.WriterPrefix(prefix, resolvedWriterID)
 
 			// Validate shard strategy (#316: the pipeline owns the valid set)

@@ -75,7 +75,7 @@ func TestDelete_ADirectUploadAtARootDetourStoredBeforeTheFix(t *testing.T) {
 	src := writeSourceTree(t, files2052)
 	id, stored := e.interruptedAtARootDetour(t, src, prefix)
 	require.NoError(t, resume.DeleteState(id)) // another host's
-	staleListing(t, nil)                         // a partial manifest saved long ago
+	staleListing(t, nil)                       // a partial manifest saved long ago
 
 	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
 	out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")

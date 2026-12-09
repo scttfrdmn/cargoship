@@ -29,7 +29,11 @@ Two positional arguments:
   A prefix that names the bucket root by a detour, such as
   `s3://my-bucket/.` or `s3://my-bucket/a/..`, exits `2`. For the bucket root,
   give no prefix
-  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)).
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). So does one
+  that climbs above the bucket root, such as `s3://my-bucket/..` or
+  `s3://my-bucket/a/../..`: AWS
+  [documents](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html)
+  a key whose `..` segments outnumber the segments before them as invalid.
 
 ## What CargoShip does
 
