@@ -365,7 +365,9 @@ func (m *Manager) accrualBook() *accrualBook {
 // with a local budget store, the store's time too, so the two don't differ;
 // nil is the wall clock again. A test pins it: a deletion and the read just
 // after it at one instant is what a wall clock that moves in steps gives
-// (#2122).
+// (#2122). With an S3 store, the book's next fresh read measures the skew
+// again, as S3's Date header less clock, so from then on the store's time is
+// S3's, not clock's: only a local store's time stays pinned (review N2).
 func (m *Manager) SetAccrualClock(clock func() time.Time) {
 	b := m.accrualBook()
 	b.mu.Lock()

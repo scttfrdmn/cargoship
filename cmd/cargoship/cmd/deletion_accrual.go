@@ -511,14 +511,13 @@ func printDeletions(w, errW io.Writer, reps []cost.DeletionReport, what, whose s
 	}
 }
 
-// earlyDeletionBookings is the early deletion reps booked, by project, each
-// at its deletion's time, which a budget's window holds or doesn't.
+// earlyDeletionBookings is the early deletion reps booked, by project
+// (cost.DeletionReport.EarlyDeletionBookings), which a budget's window holds
+// or doesn't.
 func earlyDeletionBookings(reps []cost.DeletionReport) []cost.Booking {
 	var out []cost.Booking
 	for _, rep := range reps {
-		for _, c := range rep.Closed {
-			out = append(out, cost.Booking{Project: c.Project, At: rep.At, Amount: c.EarlyDeletion})
-		}
+		out = append(out, rep.EarlyDeletionBookings()...)
 	}
 	return out
 }
