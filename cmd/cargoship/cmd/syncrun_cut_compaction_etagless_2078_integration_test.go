@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -81,4 +82,54 @@ func TestRunOneSync_AManifestRewrittenBeforeTheCutsHEADIsRefused(t *testing.T) {
 		t.FailNow()
 	}
 	assertDatasetRestores(t, e, p.prefix, want)
+}
+
+// TestRunOneSync_ACutCompactionOnAStoreThatStopsGivingETags pins what #2083
+// says of a store that gave ETags at the cut and stops giving them after, as
+// when a proxy is put in front of S3 (merge review, probes B and C). The
+// stamp holds the ETag the cut's listing gave, and the listings give "" now.
+// Where the role may HEAD its manifests, the snapshot's HEAD gives the head's
+// ETag (syncParent.manifestETag), so a manifest of the compaction's size
+// written over it is a full version on the next cycle. Where it may not, the
+// manifest is held to the stamp on size within the entry's age, so one of
+// the compaction's size isn't seen. The expiry can't tell it from the stamp
+// either, and uploads the full version that says the store gives no ETags,
+// which restores.
+func TestRunOneSync_ACutCompactionOnAStoreThatStopsGivingETags(t *testing.T) {
+	for _, head := range []bool{true, false} {
+		t.Run(map[bool]string{true: "HEAD allowed", false: "HEAD denied"}[head], func(t *testing.T) {
+			e := newUploadEmulator(t)
+			ctx := context.Background()
+			p, want, v3, key := cutHead2078(t, e)
+			require.Equal(t, etagOf(t, e, key), strings.Trim(entryRecorded2078(t, p).Stamps[v3].ETag, `"`),
+				"the cut's listing gave the compaction's ETag")
+			cur := e.object(t, key)
+			put := regzipped2075(t, e.object(t, key+preCompactBackupSuffix), len(cur))
+			e.putObject(t, key, string(put))
+			p.s3Client = etaglessRole2070(e, head)
+
+			n := len(deletionTestVersions(t, e, p.prefix))
+			res, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			w := heartbeatWarning(res)
+			t.Logf("warning: %s; note: %s", w, res.CacheNote)
+			if head {
+				assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "a HEAD tells the put-back from the compaction")
+				assert.Contains(t, w, cutCompactionWarning2078)
+				assert.Len(t, deletionTestVersions(t, e, p.prefix), n+1)
+				if t.Failed() {
+					t.FailNow()
+				}
+				assertDatasetRestores(t, e, p.prefix, want)
+				return
+			}
+			assert.True(t, res.NoChanges, "within the entry's age, the manifest is held to the stamp on size")
+			assert.Empty(t, w)
+			assert.Len(t, deletionTestVersions(t, e, p.prefix), n, "no full version yet")
+			expireEntry(t, p)
+			res, err = runOneSync(ctx, p)
+			require.NoError(t, err)
+			requireUntoldExpiry(t, e, p, res, v3, want)
+		})
+	}
 }
