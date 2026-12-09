@@ -123,8 +123,11 @@ whole upload:
   direct upload before v0.52.0 to `…/files/s/./t` stored its files under
   `…/files/s/t/uploads/<other-id>/` and its manifest under
   `…/files/s/./t/uploads/<other-id>/`, and nothing the sweep can list from
-  the file finds that manifest. A multipart upload there is aborted, by the
-  rules above
+  the file finds that manifest. Such a root is also where a file of the
+  upload's own from under a source directory named `uploads/` is stored, as
+  in `wp-content/uploads/2024/05/`. The warning says so: if no upload is
+  stored at that prefix, the file is a stopped run's of this upload, and you
+  can delete it. A multipart upload there is aborted, by the rules above
   ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 - Anything S3 dates from the second the resume started on stays, so another
   run of the same upload keeps what it writes.
@@ -201,7 +204,9 @@ whole upload:
   so a direct run of it before v0.52.0 stored its files under
   `x/y/uploads/<upload-id>/files/s/uploads/<other-id>/`, and its manifest
   under `x//y/…/s/uploads/<other-id>/`, where nothing listed from the file
-  looks ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). It
+  looks ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). Or it
+  is the upload's own, from under a source directory named `uploads/`, which
+  you can delete if no upload is stored at that prefix, as above. It
   aborts a multipart upload a stopped run left open there by the same rules,
   except that one in a root below that holds no manifest is aborted, and by
   the rules above for one under the upload's own root: initiated before the

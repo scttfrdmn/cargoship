@@ -1539,7 +1539,9 @@ An object in an upload root below the cycle's own that holds no manifest is left
 line and named in a warning of its own, `⚠️  Kept …: each is in an upload root below this
 upload's that holds no manifest. …`, and counted: it may be the object of an upload stored
 at a prefix inside the cycle's `files/`, whose manifest is under another spelling of that
-prefix.
+prefix. Or it may be the cycle's own, a stopped cycle's file from under a source directory
+named `uploads/` (`wp-content/uploads/2024/05/`): if no upload is stored at that prefix,
+delete it with an operator role.
 Delete the named objects with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
 cycles. A cycle that builds on this version checks that none of the objects under it is
 gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the

@@ -566,21 +566,26 @@ func (p *Pipeline) keptCounted(objs []sweptObject) (bytes int64, keys string) {
 // keptNested says on stderr that the sweep keeps nested, objects that a
 // stopped run left where, each in an upload root below this upload's that
 // holds no manifest (unheld, #2125 review B1′), and counts them
-// (keptCounted); one and many name them.
+// (keptCounted); one and many name them. Such a root is also what a file of
+// this upload's own from under a source directory named uploads/ is in,
+// wp-content/uploads/2024/05/ for one, so the line says that too, and that
+// such a file can be deleted (delta review L2).
 func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 	if len(nested) == 0 {
 		return
 	}
 	bytes, keys := p.keptCounted(nested)
-	each, they, stays, them := "each is", "they", "They stay", "them"
+	each, they, file, stays, them := "each is", "they", "files", "They stay", "them"
 	if len(nested) == 1 {
-		each, they, stays, them = "it is", "it", "It stays", "it"
+		each, they, file, stays, them = "it is", "it", "file", "It stays", "it"
 	}
 	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: %s in an upload root below this upload's that holds no manifest. "+
 		"An upload stored at a prefix inside this upload's files/ stores its objects in such a root when its manifest "+
 		"is under another spelling of that prefix, which S3 keys apart, as x//y is of x/y, so %s may be that upload's. "+
+		"Or %s may be this upload's own: a stopped run's %s from under a source directory named uploads/, as in "+
+		"wp-content/uploads/2024/05/. If no upload is stored at that prefix, you can delete %s. "+
 		"%s billed; the budget counts %s, as it counts an object the resume couldn't delete: %s\n", len(nested),
-		plural(len(nested), one, many), sweptBytes(bytes), where, each, they, stays, them, keys)
+		plural(len(nested), one, many), sweptBytes(bytes), where, each, they, they, file, them, stays, them, keys)
 }
 
 // ownUnheld is those of left, the data objects unnamedObjects found under

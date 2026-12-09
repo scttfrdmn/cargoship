@@ -198,6 +198,21 @@ func TestSweepWith_ThePrefixCleaned(t *testing.T) {
 		assert.Equal(t, int64(3), p.undeleted[types.StorageClassStandard].Objects,
 			"the copy is counted, beside the stopped cycle's file and deleteReplaced's")
 	})
+	// #2125 delta review L1: the stopped run's copy of a file the resume
+	// stored again, in a root below x/y/uploads/u/ that holds no manifest, is
+	// shared and nested both. It is said once, as shared, and counted once.
+	t.Run("a copy of a file the resume stored again, in a root below that holds no manifest", func(t *testing.T) {
+		const copied = "x/y/uploads/u/files/sub/uploads/C/c.txt"
+		f, m, p := cleanedSweep2111(started, object("x//y/uploads/u/files/sub/uploads/C/c.txt", 40, started.Add(-time.Hour)),
+			object(copied, 40, started.Add(-time.Hour)))
+		m.Files = append(m.Files, manifest.FileEntry{Path: "sub/uploads/C/c.txt", S3Key: "x//y/uploads/u/files/sub/uploads/C/c.txt"})
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+		assert.Equal(t, []string{leftover}, f.deleted)
+		assert.Equal(t, strings.NewReplacer("(11 B)", "(40 B)", "files/a.txt\n", "files/sub/uploads/C/c.txt\n").
+			Replace(fmt.Sprintf(sharedWarning, "run")), stderr, "one warning, the shared copy's")
+		assert.Equal(t, ClassTotal{Bytes: 40, Stored: 40, Objects: 1}, p.undeleted[types.StorageClassStandard],
+			"the budget counts it once")
+	})
 	t.Run("a copy the manifest names as stored, beside the resume's", func(t *testing.T) {
 		f, m, p := cleanedSweep2111(started, object("x//y/uploads/u/files/b.txt", 12, started.Add(-time.Hour)))
 		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
@@ -277,13 +292,21 @@ func nested2111(root string, at time.Time) []types.Object {
 
 // nestedWarning2125 is the line the sweep says on stderr of what it keeps,
 // what, as a stopped run's that where says, in an upload root below the
-// upload's that holds no manifest (#2125 review B1′); keys names them.
+// upload's that holds no manifest (#2125 review B1′); keys names them. It
+// may be this upload's own file instead, under a source directory named
+// uploads/, which can be deleted (delta review L2).
 func nestedWarning2125(what, where, each, they, stays, them, keys string) string {
+	file := "file"
+	if they != "it" {
+		file = "files"
+	}
 	return "⚠️  Kept " + what + " " + where + ": " + each + " in an upload root below this upload's that holds no " +
 		"manifest. An upload stored at a prefix inside this upload's files/ stores its objects in such a root when its " +
 		"manifest is under another spelling of that prefix, which S3 keys apart, as x//y is of x/y, so " + they +
-		" may be that upload's. " + stays + " billed; the budget counts " + them + ", as it counts an object the resume " +
-		"couldn't delete: s3://b/" + keys + "\n"
+		" may be that upload's. Or " + they + " may be this upload's own: a stopped run's " + file + " from under a " +
+		"source directory named uploads/, as in wp-content/uploads/2024/05/. If no upload is stored at that prefix, " +
+		"you can delete " + them + ". " + stays + " billed; the budget counts " + them + ", as it counts an object the " +
+		"resume couldn't delete: s3://b/" + keys + "\n"
 }
 
 // TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling pins #2125
@@ -341,6 +364,26 @@ func TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling(t *testing.T) {
 				"the budget counts it, as one the resume couldn't delete")
 		})
 	}
+	// Delta review L2: a stopped run's own file from under a source directory
+	// named uploads/ is in such a root too. It is kept, and the line says it
+	// may be this upload's own, which can be deleted.
+	t.Run("a file of this upload's from under a source directory named uploads/", func(t *testing.T) {
+		const gone = "p/uploads/u/files/wp-content/uploads/2024/05/gone.jpg"
+		f := &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+			object("p/uploads/u/"+manifest.ManifestFileNameGZ, 21, before),
+			object("p/uploads/u/files/a.txt", 11, before),
+			object(gone, 9, before),
+		}}}
+		m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "p/uploads/u/files/a.txt"}}}
+		p := sweepPipeline(started)
+		p.config.S3Prefix = "p"
+		p.directUploader = &DirectUploaderStage{}
+		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+		assert.Empty(t, f.deleted)
+		assert.Equal(t, nestedWarning2125("1 object (9 B)", "a stopped run left under s3://b/p/uploads/u/, which no "+
+			"manifest names", "it is", "it", "It stays", "it", gone), stderr)
+		assert.Equal(t, ClassTotal{Bytes: 9, Stored: 9, Objects: 1}, p.undeleted[types.StorageClassStandard])
+	})
 }
 
 // TestSweepWith_AnUploadStoredInsideFiles pins #2125 review B1, and the same
