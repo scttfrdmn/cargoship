@@ -220,9 +220,8 @@ Examples:
 				SetNewestNameWins(existing.newestNameWins). // #1433
 				SetKeepCopies(existing.keepCopies)          // #1972
 
-			// Resolve target paths/keys.
+			// Resolve target paths; their chunk keys are resolved below.
 			var targetPaths []string
-			var chunkKeys []string
 
 			switch {
 			case all:
@@ -230,7 +229,6 @@ Examples:
 				if len(targetPaths) == 0 {
 					return fmt.Errorf("manifest records no files to restore")
 				}
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 				// Treat --all as "every recorded path" downstream (Glacier job-save
 				// and the actual BatchRestore both read filePaths).
 				filePaths = targetPaths
@@ -243,25 +241,21 @@ Examples:
 					return fmt.Errorf("no file with content hash %q in manifest", hash)
 				}
 				targetPaths = []string{entry.Path}
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
 			case dvcStage != "":
 				targetPaths = se.DVCStagePaths(dvcStage)
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
-				if len(chunkKeys) == 0 {
+				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for DVC stage %q", dvcStage)
 				}
 
 			case gitCommit != "":
 				targetPaths = se.CommitPaths(gitCommit)
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
-				if len(chunkKeys) == 0 {
+				if len(se.ChunkKeysForPaths(targetPaths)) == 0 {
 					return fmt.Errorf("no files found for git commit %q", gitCommit)
 				}
 
 			case len(filePaths) > 0:
 				targetPaths = filePaths
-				chunkKeys = se.ChunkKeysForPaths(targetPaths)
 
 			default: // oneRestoreMode refused this before any AWS call
 				return errNoRestoreMode
@@ -280,15 +274,17 @@ Examples:
 			if copies.refusal != nil && !dryRun {
 				return copies.refusal
 			}
-
 			// Glacier pre-flight check when a tier is requested or as a safety check.
 			// #973: check and cost-cap first, request retrieval only after the
-			// dry-run return below.
+			// dry-run return below. #2104: its chunks leave out those only
+			// files the destination can't create need (#2072).
 			gr := chunkRestorer(s3Client, restoreDays, se)
-			report, err := glacierPreflight(ctx, gr, bucket, chunkKeys, restoreTier, maxRestoreCost)
+			plan, err := glacierPreflight(ctx, progress, gr, bucket, restoreRun{se: se, targets: targetPaths,
+				destDir: outputDir, dryRun: dryRun, wait: wait}, restoreTier, maxRestoreCost)
 			if err != nil {
 				return err
 			}
+			report, chunkKeys := plan.report, plan.keys
 			if !dryRun {
 				if err := requestGlacierRestores(ctx, gr, bucket, report, restoreTier); err != nil {
 					return err
@@ -330,6 +326,7 @@ Examples:
 						out["retrieval_no_fee"] = free // #1535
 					}
 					copies.addTo(out)
+					plan.addTo(out) // #2108 review, Low 3
 					return json.NewEncoder(os.Stdout).Encode(out)
 				}
 				fmt.Printf("\n📊 Dry-run summary:\n")
@@ -1012,13 +1009,117 @@ func deprecateCacheGB(cmd *cobra.Command) {
 	_ = cmd.Flags().MarkDeprecated("cache-gb", cacheGBDeprecated)
 }
 
-// glacierPreflight checks the chunks a restore needs and applies the
+// restoreTargets is what a restore's pre-flight asks of its extractor, a
+// *manifest.SelectiveExtractor: the targets the restore fails before it
+// fetches anything for them, and the chunk keys the rest need.
+type restoreTargets interface {
+	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
+	ChunkKeysForPaths(paths []string) []string
+}
+
+// restoreRun is a restore as its pre-flight checks it: its targets, as se
+// resolves them, written under destDir; whether it is a dry run; and whether
+// it waits for its retrievals (--wait).
+type restoreRun struct {
+	se      restoreTargets
+	targets []string
+	destDir string
+	dryRun  bool
+	wait    bool
+}
+
+// preflight is what a restore's pre-flight found (glacierPreflight): keys,
+// the chunks the restore needs, with report, their accessibility and the
+// retrieval estimate, and refused, the targets it fails before it fetches
+// anything for them.
+type preflight struct {
+	report  *s3pkg.AccessibilityReport
+	keys    []string
+	refused []manifest.RefusedTarget
+}
+
+// wouldFail is an entry of a --json dry run's would_fail (#2108 review, Low
+// 3): a file the restore would fail before it fetches anything for it, by the
+// path the manifest records, and why.
+type wouldFail struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
+// addTo sets a --json dry run's would_fail in out: each file the restore
+// would fail before it fetches anything for it, with the reason, or [] when
+// none would. Its chunks are left out of the dry run's chunks and bytes.
+func (p *preflight) addTo(out map[string]any) {
+	list := make([]wouldFail, 0, len(p.refused))
+	for _, r := range p.refused {
+		list = append(list, wouldFail{Path: r.Path, Reason: r.Err.Error()})
+	}
+	out["would_fail"] = list
+}
+
+// keysPast is the chunk keys targets need, through se, but for those only
+// refused targets need.
+func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget) []string {
+	if len(refused) == 0 {
+		return se.ChunkKeysForPaths(targets)
+	}
+	gone := make(map[string]bool, len(refused))
+	for _, r := range refused {
+		gone[r.Target] = true
+	}
+	var rest []string
+	for _, t := range targets {
+		if !gone[t] {
+			rest = append(rest, t)
+		}
+	}
+	return se.ChunkKeysForPaths(rest)
+}
+
+// printRefused says on w which files a restore will fail, or with dryRun
+// would, before it fetches anything for them, and why: the first
+// maxListedCopies of them, as a dry run lists copies, and how many more.
+func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
+	if len(refused) == 0 {
+		return
+	}
+	will := "will fail"
+	if dryRun {
+		will = "would fail"
+	}
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s: the destination can't create their names, so nothing is requested or "+
+		"fetched for them:\n", len(refused), will)
+	for i, r := range refused {
+		if i == maxListedCopies {
+			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
+			break
+		}
+		_, _ = fmt.Fprintf(w, "     %s\n", r.Err)
+	}
+}
+
+// glacierPreflight checks the chunks a restore, run, needs and applies the
 // --max-restore-cost cap (0, its default, is no cap). It sends no RestoreObject: retrieval is
 // billed, so it is a separate step (requestGlacierRestores) that a caller takes
 // only once the cap and any --dry-run have had their say. Requesting while
 // estimating is how both checks came to run after the money was spent (#973).
 // Shared by restore and browse.
-func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket string, keys []string, tier s3pkg.RestoreTier, maxCost float64) (*s3pkg.AccessibilityReport, error) {
+//
+// #2104: the chunks are those run's targets need, but for those only the
+// targets it refuses need. A file whose name the destination can't create
+// fails before anything is fetched for it (#2072), but a restore from
+// Glacier had requested, and paid for, its chunk's retrieval. They are found
+// here, in the one pre-flight restore and browse take, so that neither can
+// request such a chunk (#2108 review, Low 1). They are named on w where the
+// restore won't name them all itself: in a dry run, in one that exits
+// without --wait before its retrievals finish, and in one that refuses more
+// files than its error lists reasons (outcomeReasons). Otherwise the
+// restore fails each with its reason, so the reason is said once (#2108
+// review, nit; round 2, Low).
+func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
+	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
+	refused := run.se.UnwritableTargets(run.targets, run.destDir)
+	keys := keysPast(run.se, run.targets, refused)
 	report, err := gr.Check(ctx, bucket, keys, tier)
 	if err != nil {
 		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)
@@ -1039,7 +1140,10 @@ func glacierPreflight(ctx context.Context, gr *s3pkg.GlacierRestorer, bucket str
 		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)%s",
 			report.EstimatedCostUSD, maxCost, free)
 	}
-	return report, nil
+	if run.dryRun || !report.AllAccessible() && !run.wait || len(refused) > outcomeReasons {
+		printRefused(w, refused, run.dryRun)
+	}
+	return &preflight{report: report, keys: keys, refused: refused}, nil
 }
 
 // warnRetrievalPricing says on stderr that report's retrieval estimate is
@@ -1149,17 +1253,21 @@ func readOutcomeError(stats *manifest.RestoreStats, what, done string) error {
 	}
 	// #905: say why. The counts alone left a failed restore undiagnosable.
 	if len(stats.Errors) > 0 {
-		reasons := stats.Errors
-		const show = 5
+		reasons := stats.Errors[:min(len(stats.Errors), outcomeReasons)]
+		// #2108 review: every failed file the reasons listed don't fail,
+		// not only the reasons kept past them, at most 15.
 		more := ""
-		if len(reasons) > show {
-			more = fmt.Sprintf("\n  ... and %d more reason(s)", len(reasons)-show)
-			reasons = reasons[:show]
+		if n := stats.FailedUnnamed(len(reasons)); n > 0 {
+			more = fmt.Sprintf("\n  ... and %d more failed file(s)", n)
 		}
 		err = fmt.Errorf("%w:\n  %s%s", err, strings.Join(reasons, "\n  "), more)
 	}
 	return err
 }
+
+// outcomeReasons is how many reasons a restore's error lists
+// (readOutcomeError); it counts the files the rest fail.
+const outcomeReasons = 5
 
 // errNoRestoreMode is restore's error when no mode is given.
 var errNoRestoreMode = fmt.Errorf("%w: specify one of --all, --hash, --file, --git-commit or --dvc-stage", ErrUsage)

@@ -79,6 +79,30 @@ type RestoreStats struct {
 	// Copies names them, at most maxRecordedErrors, each as "path: left out
 	// for the copy written, and why".
 	Copies []string
+
+	// errorFiles[i] is how many of Failed Errors[i] is the reason for: one
+	// for a file, each file of a chunk for the chunk's (FailedUnnamed).
+	errorFiles []int64
+}
+
+// FailedUnnamed is how many of Failed the first n of Errors don't give the
+// reason for: the files the rest of Errors fail, and those failed past the
+// maxRecordedErrors reasons it keeps. A reason recorded for a chunk counts
+// each of the chunk's files, and one recorded without a count (a
+// RestoreStats a caller built) counts one. A restore's error lists the first
+// few reasons and counts the rest with it (#2108 review): it counted only
+// the kept reasons it didn't list, so of 30 refused files it listed 5 and
+// said 15 more.
+func (s *RestoreStats) FailedUnnamed(n int) int64 {
+	named := int64(0)
+	for i := range min(n, len(s.Errors)) {
+		if i < len(s.errorFiles) {
+			named += s.errorFiles[i]
+		} else {
+			named++
+		}
+	}
+	return max(s.Failed-named, 0)
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -899,6 +923,36 @@ func (se *SelectiveExtractor) ChunkKeysForPaths(paths []string) []string {
 	return keys
 }
 
+// RefusedTarget is a target of a restore that the restore fails before it
+// fetches anything for it, with the refusal it fails with.
+type RefusedTarget struct {
+	Target string // as the restore was given it
+	Path   string // the path the manifest records for it
+	Err    error  // the refusal, which names the file and why
+}
+
+// UnwritableTargets returns each of targets, resolved as BatchRestore resolves
+// them, whose path under destDir the destination can't create, with the
+// refusal BatchRestore fails it with before it fetches anything for it
+// (#2072). Only Windows refuses such names. A restore asks it before it
+// requests a Glacier retrieval, which is paid, so that it requests none of a
+// chunk that only such files need (#2104). A target that names no file is
+// BatchRestore's to report.
+func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
+	var refused []RefusedTarget
+	for _, target := range targets {
+		e := se.resolveEntry(target)
+		if e == nil {
+			continue
+		}
+		var unwritable *unwritableError
+		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
+		}
+	}
+	return refused
+}
+
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
 func (se *SelectiveExtractor) ChunkKeysForDVCStage(stage string) []string {
 	return se.ChunkKeysForPaths(se.DVCStagePaths(stage))
@@ -1686,7 +1740,11 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 	}
 	se.errMu.Lock()
 	if len(stats.Errors) < maxRecordedErrors {
+		for len(stats.errorFiles) < len(stats.Errors) {
+			stats.errorFiles = append(stats.errorFiles, 1) // as FailedUnnamed counts one
+		}
 		stats.Errors = append(stats.Errors, err.Error())
+		stats.errorFiles = append(stats.errorFiles, n)
 	}
 	se.errMu.Unlock()
 }
