@@ -685,7 +685,13 @@ resumes check it the same way
   though it did when the snapshot was taken, isn't taken for a rewrite either:
   the resume HEADs the manifest and compares the ETag with the one the snapshot
   holds, and refuses a HEAD that gives none as a store that reports no ETags
-  now. The check at the write compares the same way, and warns, as the resume
+  now. It refuses one the role may not send too, as nothing then shows the
+  manifest unchanged. A check that can't run when the resume starts, as
+  there, or when a HEAD of a manifest no listing gives an ETag of is denied
+  or gives none, says so: `… couldn't be checked when this resume started,
+  before it stored anything: …`. Nothing was deleted and the local state is
+  kept, and the refusal names the command to run once the check can run.
+  The check at the write compares the same way, and warns, as the resume
   does, of a manifest of its size that it can't tell, unless the resume already
   did. A resume that takes a snapshot afresh, as its upload saved none, holds a
   manifest the role may not read as the upload does

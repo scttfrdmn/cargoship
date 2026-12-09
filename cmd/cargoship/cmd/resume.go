@@ -673,6 +673,14 @@ func resumeChecks(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 	state *resume.UploadState, role parentRole, local *manifest.Manifest) (parent *syncParent, numbered *numberCheck, err error) {
 	if state.Settings != nil && state.Settings.PreviousUploadID != "" {
 		if parent, err = resumedParent(ctx, warn, client, readKMS, state, local); err != nil {
+			// #2121 review L1: a check that couldn't run shows no change, so
+			// the upload can be resumed once it can, as at the write
+			// (refusedIncremental). It said the upload can't be resumed, and
+			// to delete what it stored, after an empty "run again".
+			var unrun *incrementalParentChangedError
+			if errors.As(err, &unrun) && unrun.changed.err != nil {
+				return nil, nil, &incrementalParentChangedError{role: role, changed: unrun.changed, at: unrun.at}
+			}
 			return nil, nil, resumeParentRefusal(state, err)
 		}
 	}
@@ -976,8 +984,8 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		err = p.etagsDroppedSince(ctx, now)
 	}
 	if err != nil {
-		return nil, incrementalParentError(role, &parentChangedError{uploadID: id, what: "couldn't be checked",
-			err: &unshownUnchangedError{err}})
+		return nil, &incrementalParentChangedError{role: role, at: checkedAtResumeStart,
+			changed: &parentChangedError{uploadID: id, what: "couldn't be checked", err: &unshownUnchangedError{err}}}
 	}
 	p.etagsListedSince(now)
 	untold := p.untoldUnlisted(now, sizes, modified)

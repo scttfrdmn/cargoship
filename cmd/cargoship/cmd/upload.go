@@ -2971,7 +2971,14 @@ func incrementalParentError(role parentRole, changed *parentChangedError) error 
 type incrementalParentChangedError struct {
 	role    parentRole
 	changed *parentChangedError
+	// at is when a check that couldn't run ran (#2121 review L1): "" just
+	// before the version's manifest is written, or checkedAtResumeStart.
+	at string
 }
+
+// checkedAtResumeStart is when a resume's check of the version its upload
+// builds on, against the snapshot the upload took (resumedParent), runs.
+const checkedAtResumeStart = "when this resume started, before it stored anything"
 
 // Error says what changed, for the command that refused.
 func (e *incrementalParentChangedError) Error() string {
@@ -2984,8 +2991,14 @@ func (e *incrementalParentChangedError) Error() string {
 		if errors.As(e.changed.err, &unshown) {
 			shown = "it can't be shown unchanged"
 		}
-		return fmt.Sprintf("%s %s just before this version's manifest was written: %v; %s, so the version was not "+
-			"recorded. %s", e.role.version(e.changed.uploadID), e.changed.what, e.changed.err, shown, e.role.retry())
+		// #2121 review L1: a resume's check when it starts said it ran just
+		// before the manifest was written.
+		at := e.at
+		if at == "" {
+			at = "just before this version's manifest was written"
+		}
+		return fmt.Sprintf("%s %s %s: %v; %s, so the version was not recorded. %s", e.role.version(e.changed.uploadID),
+			e.changed.what, at, e.changed.err, shown, e.role.retry())
 	}
 	return fmt.Sprintf("%s %s %s; the new version would chain to it and might not restore, so it was not recorded. %s",
 		e.role.version(e.changed.uploadID), e.changed.what, e.role.when(), e.role.remedy())
