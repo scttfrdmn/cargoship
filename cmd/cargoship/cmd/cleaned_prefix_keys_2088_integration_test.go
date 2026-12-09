@@ -137,3 +137,41 @@ func TestPrune_AVersionUnderAnInnerDoubleSlashLeavesAnotherDatasetsObjects(t *te
 		})
 	}
 }
+
+// TestPrune_RefusesToCompactAFileAnOlderVersionStoredBeforeTheFix pins the
+// #2088 compaction refusal end to end (review Q3). v1, a direct upload under
+// top//y, stored its files as a direct upload before #2052 did, under top/y,
+// and v2 builds on it, reading v1's b.txt through the chain. A prune that
+// keeps v2 alone compacts it, and the compacted manifest would record b.txt
+// at top/y/uploads/<v1>/files/b.txt, a key it reads only for v1's ID. Written
+// so, v2 couldn't restore b.txt, and the prune deleted v1's manifest, which
+// left b.txt named by nothing. The prune refuses before it rewrites or
+// deletes anything, and v2 restores the source.
+func TestPrune_RefusesToCompactAFileAnOlderVersionStoredBeforeTheFix(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	top := fmt.Sprintf("inner-2088-compact-%d", time.Now().UnixNano())
+	prefix := top + "//y"
+	src := writeSourceTree(t, files2052)
+	v1 := e.uploadedIDWith(t, src, prefix, "--force-direct-upload")
+	e.asBeforeTheFix2052(t, prefix, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 2088 a, v2\n", time.Now().Add(time.Minute))
+	out, err := e.upload(t, src, prefix, "--force-direct-upload", "--incremental", "--prev-manifest",
+		e.prevManifestFile(t, prefix, v1))
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	ds, err := manifest.DatasetIDOf(ctx, m1, nil)
+	require.NoError(t, err)
+	before := e.keys(t, top)
+	require.Contains(t, before, manifest.UploadKey(top+"/y", v1, "files/b.txt"), "v1's b.txt is where v1 stored it")
+
+	out, err = runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix, "--dataset-id", ds, "--keep-last", "1",
+		"--force", "--region", testRegion)
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "compaction of "+v2+" failed — nothing deleted")
+	assert.Contains(t, err.Error(), "are at keys a compacted manifest can't name, so it isn't compacted")
+	assert.ElementsMatch(t, before, e.keys(t, top), "the prune changed objects:\n%s", out)
+	assert.Equal(t, snapshotTree(t, src), restoredTree(t, e, prefix, v2), "v2 restores the source")
+}
