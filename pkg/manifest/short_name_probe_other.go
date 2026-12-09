@@ -10,3 +10,12 @@ import "os"
 func makesShortNames(_ *os.Root, _ string) bool {
 	return false
 }
+
+// aliasedAtWrite is the refusal of a write of rel, as its file is
+// published, through a name another file's 8.3 short name opens (#2105
+// item 4): nil, as only a restore on Windows looks for them. A FAT volume
+// mounted on Linux or macOS finds a file by its short name too, which no
+// restore there checks (#2105 item 1, unverified).
+func aliasedAtWrite(_ *os.Root, _ string) error {
+	return nil
+}

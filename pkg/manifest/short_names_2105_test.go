@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,9 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// aliasRefusal is how a restore refuses a stored LONGFI~1.TXT where
+// refusedAsAlias is how a restore refuses a stored LONGFI~1.TXT where
 // LongFileName.txt is, as its 8.3 short name (#2071 step 3).
-const aliasRefusal = `refusing to restore LONGFI~1.TXT: Windows opens that name as the 8.3 short name of ` +
+const refusedAsAlias = `refusing to restore LONGFI~1.TXT: Windows opens that name as the 8.3 short name of ` +
 	`"LongFileName.txt" in its directory, which the restore would replace`
 
 // shortNameChunk is an upload of a file named LONGFI~1.TXT and other.txt,
@@ -75,7 +76,7 @@ func TestBatchRestore_AShortNameOverAFileThereUnderEachPolicy(t *testing.T) {
 			assert.Equal(t, int64(1), stats.Restored, "other.txt: %v", stats.Errors)
 			assert.Equal(t, int64(1), stats.Failed)
 			require.Len(t, stats.Errors, 1)
-			assert.Contains(t, stats.Errors[0], aliasRefusal)
+			assert.Contains(t, stats.Errors[0], refusedAsAlias)
 			got, rerr := os.ReadFile(there)
 			require.NoError(t, rerr)
 			assert.Equal(t, "the file there", string(got), "the file there is kept")
@@ -128,7 +129,7 @@ func TestBatchRestore_AShortNameOfAFileMadeDuringTheRestore(t *testing.T) {
 	assert.Equal(t, int64(1), stats.Restored, "other.txt: %v", stats.Errors)
 	assert.Equal(t, int64(1), stats.Failed)
 	require.Len(t, stats.Errors, 1)
-	assert.Contains(t, stats.Errors[0], aliasRefusal)
+	assert.Contains(t, stats.Errors[0], refusedAsAlias)
 }
 
 // TestBatchRestore_NothingIsWrittenThroughAMountPoint pins what #2105 item 5
@@ -163,4 +164,88 @@ func TestBatchRestore_NothingIsWrittenThroughAMountPoint(t *testing.T) {
 	entries, rerr := os.ReadDir(target)
 	require.NoError(t, rerr)
 	assert.Empty(t, entries, "nothing is written through the junction")
+}
+
+// TestCheckExisting_LeavesStep3sRefusalsToIt pins #2105 items 2 and 3 on
+// every platform: the existing-file policy takes no entry #2071 step 3
+// refuses for a file of its name, as what its path opens is another file's.
+// A file really named LONGFI~1.TXT stands here for the one an alias opens.
+func TestCheckExisting_LeavesStep3sRefusalsToIt(t *testing.T) {
+	dest := t.TempDir()
+	root, err := os.OpenRoot(dest)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.WriteFile("LONGFI~1.TXT", []byte("x"), 0o600))
+	m := &Manifest{Version: ManifestVersion, SourcePath: "/src", Files: []FileEntry{{Path: "/src/LONGFI~1.TXT"}}}
+	entries := []*FileEntry{&m.Files[0]}
+	aliased := map[int]error{0: assert.AnError}
+
+	skip := NewSelectiveExtractor(m, &mockS3Client{}, 0).SetExisting(ExistingSkip)
+	kept, err := skip.checkExisting(root, dest, entries, nil)
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{0: true}, kept, "a file of its name is kept")
+	kept, err = skip.checkExisting(root, dest, entries, aliased)
+	require.NoError(t, err)
+	assert.Empty(t, kept, "step 3 fails it, so it isn't counted kept")
+
+	refuse := NewSelectiveExtractor(m, &mockS3Client{}, 0).SetExisting(ExistingRefuse)
+	_, err = refuse.checkExisting(root, dest, entries, nil)
+	require.ErrorIs(t, err, ErrExistingFiles, "a file of its name refuses the restore")
+	_, err = refuse.checkExisting(root, dest, entries, aliased)
+	assert.NoError(t, err, "step 3 fails it alone, naming the file its alias opens")
+}
+
+// TestNoteGroupFailure_CountsEachRefusalAlone pins #2105 item 4's count on
+// every platform: of a chunk's files that weren't restored, each refused as
+// it was written is counted alone, with its own reason, and the rest with
+// what failed them.
+func TestNoteGroupFailure_CountsEachRefusalAlone(t *testing.T) {
+	se := &SelectiveExtractor{}
+	one, two, rest := errors.New("refused one"), errors.New("refused two"), errors.New("the chunk's end")
+
+	stats := &RestoreStats{}
+	se.noteGroupFailure(stats, 5, &writeRefusals{refused: []error{one, two}, rest: rest})
+	assert.Equal(t, int64(5), stats.Failed)
+	assert.Equal(t, []string{"refused one", "refused two", "the chunk's end"}, stats.Errors)
+
+	stats = &RestoreStats{}
+	se.noteGroupFailure(stats, 1, &writeRefusals{refused: []error{one}})
+	assert.Equal(t, int64(1), stats.Failed)
+	assert.Equal(t, []string{"refused one"}, stats.Errors, "nothing else failed")
+
+	stats = &RestoreStats{}
+	se.noteGroupFailure(stats, 3, rest)
+	assert.Equal(t, int64(3), stats.Failed)
+	assert.Equal(t, []string{"the chunk's end"}, stats.Errors)
+}
+
+// TestAliasedAtWrite pins the check #2105 item 4 adds as a file is
+// published. On Windows, to a volume that gave LongFileName.txt and
+// LongDirName the aliases LONGFI~1.TXT and LONGDI~1, a write through either
+// alias is refused, with the name it opens; a name that opens nothing, or
+// itself, isn't. Elsewhere nothing is refused.
+func TestAliasedAtWrite(t *testing.T) {
+	dest := t.TempDir()
+	root, err := os.OpenRoot(dest)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	require.NoError(t, root.WriteFile("LongFileName.txt", []byte("x"), 0o600))
+	require.NoError(t, root.Mkdir("LongDirName", 0o700))
+	require.NoError(t, root.WriteFile("GENUIN~1.TXT", []byte("x"), 0o600))
+	for _, rel := range []string{"plain.txt", "LONGFI~2.TXT", "GENUIN~1.TXT", "genuin~1.txt", "LongDirName/LONGFI~1.TXT",
+		"NEWDIR~1/x.txt"} {
+		assert.NoError(t, aliasedAtWrite(root, rel), "%s opens nothing, or itself", rel)
+	}
+	if !aliasOf(t, dest) {
+		assert.NoError(t, aliasedAtWrite(root, "LONGFI~1.TXT"), "the volume gave no alias")
+		return
+	}
+	err = aliasedAtWrite(root, "LONGFI~1.TXT")
+	var aliased *aliasedWriteError
+	require.ErrorAs(t, err, &aliased)
+	assert.ErrorContains(t, err, refusedAsAlias)
+	err = aliasedAtWrite(root, "LONGDI~1/a.txt")
+	require.ErrorAs(t, err, &aliased)
+	assert.ErrorContains(t, err, `refusing to restore LONGDI~1/a.txt: Windows opens the directory name "LONGDI~1" as `+
+		`the 8.3 short name of "LongDirName" in its directory, which the restore would write into`)
 }

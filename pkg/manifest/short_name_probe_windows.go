@@ -5,11 +5,70 @@ package manifest
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
 )
+
+// aliasedAtWrite is the refusal of a write of rel, a slash path inside
+// root, as its file is published, when a name of its path that has the 8.3
+// alias form opens another file or directory there now, as that one's short
+// name (#2105 item 4): another process made it after the restore checked
+// the destination (aliasedTargets), and the volume gave it the alias. The
+// rename would replace that file, or go into that directory. Windows finds
+// a name by its long and its short names alike (FindFirstFile), and says
+// which one it found. It is asked just before the rename, so another process
+// can still make such a file in between; a name that opens nothing, or
+// itself, is written. A name it can't look up is refused.
+func aliasedAtWrite(root *os.Root, rel string) error {
+	if !hasAliasForm(rel) {
+		return nil
+	}
+	names := strings.Split(rel, "/")
+	for i, name := range names {
+		if _, _, _, ok := aliasForm(name); !ok {
+			continue
+		}
+		abs, err := filepath.Abs(filepath.Join(root.Name(), filepath.FromSlash(path.Join(names[:i+1]...))))
+		if err == nil {
+			var at *uint16
+			if at, err = syscall.UTF16PtrFromString(extendedPath(abs)); err == nil {
+				var found syscall.Win32finddata
+				var h syscall.Handle
+				h, err = syscall.FindFirstFile(at, &found)
+				switch {
+				case errors.Is(err, syscall.ERROR_FILE_NOT_FOUND), errors.Is(err, syscall.ERROR_PATH_NOT_FOUND):
+					return nil // nothing is there, nor under it, to replace
+				case err == nil:
+					_ = syscall.FindClose(h)
+					if opened := syscall.UTF16ToString(found.FileName[:]); !strings.EqualFold(opened, name) {
+						return &aliasedWriteError{aliasRefusal(rel, name, opened, i < len(names)-1)}
+					}
+					continue // the file or directory of that name, as any is
+				}
+			}
+		}
+		return &aliasedWriteError{fmt.Errorf("refusing to restore %s: can't tell whether Windows opens %q as "+
+			"the 8.3 short name of another file: %w", rel, name, err)}
+	}
+	return nil
+}
+
+// extendedPath is abs, an absolute path, in the form Windows takes past
+// MAX_PATH characters (\\?\C:\…, \\?\UNC\server\share\…).
+func extendedPath(abs string) string {
+	switch {
+	case strings.HasPrefix(abs, `\\?\`):
+		return abs
+	case strings.HasPrefix(abs, `\\`):
+		return `\\?\UNC\` + abs[2:]
+	}
+	return `\\?\` + abs
+}
 
 // makesShortNames reports whether the volume under destDir, which root
 // holds, gives a file it creates an 8.3 short name (#2071). Windows 8 and

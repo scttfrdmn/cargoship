@@ -257,6 +257,30 @@ left as it was. The error names what the alias opens. This check runs only on
 Windows, and only when the probe finds that the volume makes short names. It
 reads each destination directory once per restore.
 
+Since v0.52.0 the same file fails under `--skip-existing` and the default
+policy too, with the same error
+([#2105](https://github.com/scttfrdmn/cargoship/issues/2105)). Before, the
+alias was taken for a file of that name: `--skip-existing` counted the stored
+file as kept, and the default policy refused the whole restore, saying
+`LONGFI~1.TXT` already exists. The other files restore.
+
+Each file whose path has a name in 8.3 form is checked once more just before
+it is written, on any Windows volume. So a file that another process creates
+during the restore, such as `LongFileName.txt`, isn't replaced through the alias
+the volume gives it: the stored `LONGFI~1.TXT` fails with the same error, and
+the rest of its chunk restores. Another process can still create such a file
+between that check and the write.
+
+A volume mounted in a directory under the destination is a reparse point
+there, as a junction is. The restore writes nothing through one, so the
+files under it fail, and none of them can be written over another through
+an alias there.
+
+On Linux or macOS, a FAT volume (`vfat`, `msdos`) finds a file by its 8.3
+short name too, and a restore there doesn't check for one. That hasn't been
+verified on such a volume. Restore files like these to a filesystem without
+short names, such as ext4, APFS or exFAT.
+
 ## Integrity: verified as it restores
 
 Restore verifies content **as it writes**. Each file's SHA-256 is recomputed

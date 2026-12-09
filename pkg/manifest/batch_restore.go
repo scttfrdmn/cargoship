@@ -763,8 +763,13 @@ func (a *atomicFile) finish() error {
 // publish does commit's second half: it renames the finished temporary file
 // over the destination. On failure the temporary file is removed. A name
 // that opens another file, as that file's 8.3 short name, is refused before
-// anything is written for it (aliasedTargets, #2071).
+// anything is written for it (aliasedTargets, #2071), and again here, for a
+// file another process made meanwhile (aliasedAtWrite, #2105 item 4).
 func (a *atomicFile) publish() error {
+	if err := aliasedAtWrite(a.root, a.rel); err != nil {
+		_ = a.root.Remove(a.tmp)
+		return err
+	}
 	if err := a.root.Rename(a.tmp, a.rel); err != nil {
 		_ = a.root.Remove(a.tmp)
 		return fmt.Errorf("write %s: %w", a.rel, err)
@@ -1129,14 +1134,17 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 			}
 		}
 	}
+	// #2071 step 3: a name that opens what is already there, through its
+	// 8.3 alias, fails before anything is written for it. #2105 items 2 and
+	// 3: it is decided first, so the existing-file policy doesn't take the
+	// alias for a file of that name: --skip-existing kept it, and the
+	// default refused the restore, naming it.
+	aliased := se.aliasedTargets(root, destDir, active, shortNames)
 	// #915: decide about files already at the destination before writing any.
-	skip, err := se.checkExisting(root, destDir, active)
+	skip, err := se.checkExisting(root, destDir, active, aliased)
 	if err != nil {
 		return nil, err
 	}
-	// #2071 step 3: a name that opens what is already there, through its
-	// 8.3 alias, fails before anything is written for it.
-	aliased := se.aliasedTargets(root, destDir, active, skip, shortNames)
 
 	for i, target := range targets {
 		entry := entries[i]
@@ -1259,8 +1267,11 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 
 // checkExisting applies the existing-file policy (#915). It returns the indexes
 // of entries to skip, or, under ExistingRefuse, an error naming the files that
-// already exist.
-func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entries []*FileEntry) (map[int]bool, error) {
+// already exist. aliased are the entries #2071 step 3 refuses
+// (aliasedTargets): what their path opens is another file's, through its 8.3
+// short name, so no file of their name is there (#2105 items 2 and 3).
+func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entries []*FileEntry,
+	aliased map[int]error) (map[int]bool, error) {
 	if se.existing == ExistingOverwrite {
 		return nil, nil
 	}
@@ -1269,7 +1280,7 @@ func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entri
 	n := 0
 	seen := map[string]bool{}
 	for i, e := range entries {
-		if e == nil {
+		if e == nil || aliased[i] != nil {
 			continue
 		}
 		out, err := se.restorePath(destDir, e.Path)
@@ -1415,16 +1426,17 @@ func shortNamesProbe(root *os.Root, destDir string) func() bool {
 // (shortAliasPairs), covers an alias one of its own files gets. Only a
 // restore on Windows, to a volume that makes short names (shortNames), asks,
 // and only of an entry with a name of that form (#2093 review, L2). Each
-// directory it looks in is read once. skip are the entries the restore
-// leaves alone (checkExisting).
-func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entries []*FileEntry, skip map[int]bool,
+// directory it looks in is read once. It runs before the existing-file
+// policy (checkExisting), which leaves the entries it refuses to it (#2105
+// items 2 and 3).
+func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entries []*FileEntry,
 	shortNames func() bool) map[int]error {
 	if shortNames == nil {
 		return nil
 	}
 	rels := map[int]string{}
 	for i, e := range entries {
-		if e == nil || skip[i] {
+		if e == nil {
 			continue
 		}
 		out, err := se.restorePath(destDir, e.Path)
@@ -1712,8 +1724,24 @@ func (se *SelectiveExtractor) restoreGroup(ctx context.Context, grp *chunkGroup,
 	atomic.AddInt64(&stats.Restored, int64(restored))
 	atomic.AddInt64(&stats.Bytes, written)
 	if err != nil {
-		se.noteFailure(stats, int64(len(grp.files))-int64(restored), err)
+		se.noteGroupFailure(stats, int64(len(grp.files))-int64(restored), err)
 	}
+}
+
+// noteGroupFailure counts n files of a group, those it didn't restore, as
+// failed with err. The files it refused one by one as they were written
+// (writeRefusals, #2105 item 4) are counted one by one, each with its own
+// reason, and the rest with what failed them.
+func (se *SelectiveExtractor) noteGroupFailure(stats *RestoreStats, n int64, err error) {
+	var refusals *writeRefusals
+	if !errors.As(err, &refusals) {
+		se.noteFailure(stats, n, err)
+		return
+	}
+	for _, r := range refusals.refused {
+		se.noteFailure(stats, 1, r)
+	}
+	se.noteFailure(stats, n-int64(len(refusals.refused)), refusals.rest)
 }
 
 // maxBufferedObject is the largest object restore reads into memory, and so
@@ -3012,7 +3040,23 @@ func duplicateHash(f *FileEntry) string {
 // duplicate is matched by content: every member of the duplicate's size is
 // hashed, and one whose SHA-256 equals the duplicate's hash is written to the
 // duplicate's path. Matching on the duplicate's own path never found it (#970).
+//
+// #2105 item 4: a file refused as it is published (aliasedWriteError) fails
+// alone, and the chunk's other files are written; the error is then
+// writeRefusals, which noteGroupFailure counts file by file.
 func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string) (int, int64, error) {
+	var refused []error
+	restored, written, err := se.extractChunk(r, s3Key, files, root, destDir, &refused)
+	if len(refused) > 0 {
+		err = &writeRefusals{refused: refused, rest: err}
+	}
+	return restored, written, err
+}
+
+// extractChunk is extractFromChunk, adding to refused each file refused as
+// it is published.
+func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*FileEntry, root *os.Root, destDir string,
+	refused *[]error) (int, int64, error) {
 	want := make(map[string]*FileEntry, len(files))
 	dups := make(map[string][]*FileEntry) // content hash -> duplicates to write from it
 	dupSizes := make(map[int64]bool)
@@ -3107,6 +3151,12 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 		}
 		hold := proof != nil && entry.Checksum == ""
 		written, _, f, err := se.streamMember(tarReader, hdr, entry, root, rel, hold)
+		if aliased := (*aliasedWriteError)(nil); errors.As(err, &aliased) {
+			// #2105 item 4: the member is read in full, so the stream goes on.
+			*refused = append(*refused, err)
+			delete(want, hdr.Name)
+			continue
+		}
 		if err != nil {
 			return restored, totalBytes, err
 		}
@@ -3135,6 +3185,10 @@ func (se *SelectiveExtractor) extractFromChunk(r io.Reader, s3Key string, files 
 			h := held[0]
 			held = held[1:]
 			if err := h.f.publish(); err != nil {
+				if aliased := (*aliasedWriteError)(nil); errors.As(err, &aliased) {
+					*refused = append(*refused, err) // #2105 item 4
+					continue
+				}
 				return restored, totalBytes, err
 			}
 			restoreModTime(root, h.f.rel, h.entry.ModTime)
