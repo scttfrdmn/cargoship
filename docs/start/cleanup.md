@@ -96,6 +96,13 @@ under `--prefix`, or in the whole bucket when you give no prefix, including data
 CargoShip didn't write. It isn't limited to one upload, or to CargoShip's objects.
 It asks you to type the bucket name, then `SCUTTLE`, then `yes`, and `--force` skips all three. Always
 run it with `--dry-run` first and read the list.
+
+It deletes nothing outside the prefix. A direct upload before v0.52.0 to a prefix
+with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), stored its files
+under the prefix with those collapsed (`x/y/uploads/<id>/files/`). Scuttle leaves
+them, and says so before it asks, naming each upload's root there and the scuttle
+of that root that deletes it
+([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)).
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and

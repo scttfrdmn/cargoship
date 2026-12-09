@@ -401,6 +401,11 @@ type deletionRecord struct {
 	// whose root one is are left out of the record.
 	cleaned  map[uploadAt]cleanedFiles
 	unlisted map[string]bool
+	// excluded is why each upload a sweep leaves files of under the prefix
+	// cleaned, which it can't tell are the upload's own, is left out of the
+	// record (sweptCleaned, #2135): it is said on errW when the budget store
+	// has an open entry of it.
+	excluded map[uploadAt]string
 }
 
 // listBeforeDeletion lists the roots of uploads in bucket, and of every other
@@ -540,8 +545,18 @@ func cleanedFilesOf(prefix string, ms ...*manifest.Manifest) map[uploadAt]cleane
 // prefix in bucket (a scuttle, a purge). Its uploads are those the objects
 // under prefix are objects of (uploadsOfKey), and before is the deletion's
 // own listing of prefix, or nil to list it here.
+//
+// #2135: swept is the files the sweep leaves of its uploads under the prefix
+// as path.Join cleaned it (bindKeptCleaned), whose roots there are listed
+// each on its own after the deletion (listCleaned), so that they are counted
+// left, and the uploads it can't tell those of, which are left out of the
+// record. Those roots aren't under prefix, so the sweep deletes nothing in
+// them, and a listing before it would add nothing. Counted under prefix
+// alone, a scuttle of x//y found nothing left of a direct upload before
+// #2052, whose files are under x/y, and closed its entry whole, though they
+// are stored, which errs low.
 func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
-	reason cost.CloseReason, before map[string]listedObject) *deletionRecord {
+	reason cost.CloseReason, before map[string]listedObject, swept sweptCleaned) *deletionRecord {
 	if !budgetStoreExists() {
 		return nil
 	}
@@ -556,7 +571,8 @@ func listBeforeSweep(ctx context.Context, errW io.Writer, client s3.ListObjectsV
 	if len(uploads) == 0 {
 		return nil
 	}
-	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: []string{prefix}, before: before}
+	return &deletionRecord{client: client, bucket: bucket, reason: reason, uploads: uploads, roots: []string{prefix}, before: before,
+		cleaned: swept.cleaned, excluded: swept.excluded}
 }
 
 // warnUnrecordedDeletion says on errW that a deletion isn't recorded in the
@@ -595,6 +611,11 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
 		if !tracked[u.id] || r.leftOut(u) {
+			continue
+		}
+		if why, ok := r.excluded[u]; ok {
+			_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: %s. Its entry stays open as it is, "+
+				"and what this deletes of the upload accrues there until `cargoship budget reconcile --apply` finds it gone.\n", u.id, why)
 			continue
 		}
 		if d, ok := accrualDeletionOf(r.bucket, u, r.reason, before[u], left[u], done, owners.files[u]); ok {

@@ -138,8 +138,12 @@ Examples:
 					// #1473: what S3 confirms deleted closes the accrual
 					// entries of the writer's uploads, from listings of its
 					// data prefix made just before and after the deletion.
+					// fleet.CleanBase collapses a writer prefix's empty
+					// segments, so none of its uploads has files under
+					// another prefix path.Join cleaned (#2135).
 					errW := cmd.ErrOrStderr()
-					rec := listBeforeSweep(cmd.Context(), errW, s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", cost.CloseScuttle, nil)
+					rec := listBeforeSweep(cmd.Context(), errW, s3Client, purgeBucket, strings.TrimSuffix(dataPrefix, "/")+"/", cost.CloseScuttle, nil,
+						sweptCleaned{})
 					n, confirmed, derr := deleteS3ObjectsConfirmed(cmd.Context(), s3Client, purgeBucket, keys)
 					rec.record(cmd.Context(), errW, errW, confirmed)
 					total += n

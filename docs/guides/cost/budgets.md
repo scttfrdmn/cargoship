@@ -955,6 +955,17 @@ stops accruing there:
   (see [Reconcile permissions](#reconcile-permissions)). When S3 refuses the
   listing, only that upload goes unrecorded: the command names it, and its
   entries accrue until `budget reconcile --apply` finds the data gone.
+- `scuttle` deletes only under its prefix, so it leaves such an upload's
+  files under the prefix cleaned. It names each upload's root there, what it
+  holds and the scuttle of that root that deletes it, before it asks to
+  confirm, in a dry run, and in its summary (`Left stored:`). The upload's
+  entry stays open on those files, counted as `delete` counts them
+  ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). When its
+  manifest can't be read, records a key it can't count, or that root can't
+  be listed, the upload goes unrecorded, and scuttle names it. A scuttle of
+  the root records its deletion under the prefix cleaned, where the entry
+  isn't (below), so it closes the entry only with a `budget reconcile
+  --location s3://b/x//y --apply` after it, as scuttle's line says.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload

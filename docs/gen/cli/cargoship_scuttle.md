@@ -31,13 +31,26 @@ Safety features:
 - Shows detailed preview of what will be deleted
 - --dry-run to preview without deleting
 
+A direct upload before v0.52.0 to a prefix with an interior // or a . or ..
+segment (s3://b/x//y) stored its files under the prefix with those collapsed
+(x/y/uploads/&lt;id&gt;/files/), which isn't under the prefix scuttle deletes.
+Scuttle doesn't delete them, since that prefix holds the uploads stored there
+too. Before it asks to confirm, and in its summary ("Left stored"), it names
+each such upload's root there, what it holds, and the scuttle of that root
+that deletes it.
+
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. An
 entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
-doesn't refuse.
+doesn't refuse. An upload's files it leaves under the collapsed prefix keep
+its entry open on them. A scuttle of their root there records its deletion
+under that prefix, not the upload's location, so it is closed by a
+"budget reconcile --location" of the upload's location after it. An upload
+whose files there it can't tell are its own (its manifest can't be read, or
+their root can't be listed) is left out of the record, with a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

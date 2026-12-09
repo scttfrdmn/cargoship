@@ -59,13 +59,26 @@ Safety features:
 - Shows detailed preview of what will be deleted
 - --dry-run to preview without deleting
 
+A direct upload before v0.52.0 to a prefix with an interior // or a . or ..
+segment (s3://b/x//y) stored its files under the prefix with those collapsed
+(x/y/uploads/<id>/files/), which isn't under the prefix scuttle deletes.
+Scuttle doesn't delete them, since that prefix holds the uploads stored there
+too. Before it asks to confirm, and in its summary ("Left stored"), it names
+each such upload's root there, what it holds, and the scuttle of that root
+that deletes it.
+
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. An
 entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
-doesn't refuse.
+doesn't refuse. An upload's files it leaves under the collapsed prefix keep
+its entry open on them. A scuttle of their root there records its deletion
+under that prefix, not the upload's location, so it is closed by a
+"budget reconcile --location" of the upload's location after it. An upload
+whose files there it can't tell are its own (its manifest can't be read, or
+their root can't be listed) is left out of the record, with a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)
@@ -134,6 +147,15 @@ Examples:
 				fmt.Println("✅ No objects found to delete")
 				return nil
 			}
+			// #2135: what a direct upload before #2052 stored under the
+			// prefix with its // or . or .. collapsed, which isn't under it.
+			kept := cleanedRootsKept(ctx, s3Client, bucket, prefix, func(yield func(string) bool) {
+				for _, o := range allObjects {
+					if !yield(aws.ToString(o.Key)) {
+						return
+					}
+				}
+			})
 
 			// Show what will be deleted
 			fmt.Printf("\n🚨 NUCLEAR DELETION WARNING 🚨\n\n")
@@ -164,6 +186,8 @@ Examples:
 				fmt.Printf("   ... and %s more objects\n", humanize.Comma(int64(len(allObjects)-sampleSize)))
 			}
 			fmt.Println()
+			printKeptCleaned(os.Stdout, bucket, kept, budgetStoreExists())
+			left := leftStoredLine(kept)
 
 			// Dry run - just show what would be deleted
 			if dryRun {
@@ -207,6 +231,9 @@ Examples:
 				if prefix != "" {
 					fmt.Printf("   - Under prefix: %s\n", prefix)
 				}
+				if left != "" {
+					fmt.Printf("   - Not deleted, outside the prefix: %s\n", left)
+				}
 				fmt.Printf("\n   This operation is IRREVERSIBLE.\n")
 				fmt.Printf("   All data will be PERMANENTLY DESTROYED.\n\n")
 				fmt.Printf("⚠️  CONFIRMATION 3/3: Type 'yes' to proceed: ")
@@ -229,13 +256,15 @@ Examples:
 			// #1473: what S3 confirms deleted closes the accrual entries of
 			// the uploads under the prefix, located or not (#1941 review,
 			// F1), from this listing and one made after the deletion.
+			// #2135: with what kept holds of them counted left.
 			var rec *deletionRecord
 			if budgetStoreExists() {
 				before := make(map[string]listedObject, len(allObjects))
 				for _, o := range allObjects {
 					before[aws.ToString(o.Key)] = listedObjectOf(o)
 				}
-				rec = listBeforeSweep(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, cost.CloseScuttle, before)
+				rec = listBeforeSweep(ctx, cmd.ErrOrStderr(), s3Client, bucket, prefix, cost.CloseScuttle, before,
+					bindKeptCleaned(ctx, s3Client, bucket, before, kept))
 			}
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
@@ -312,6 +341,9 @@ Examples:
 			fmt.Printf("   Bucket:           %s\n", bucket)
 			if prefix != "" {
 				fmt.Printf("   Prefix:           %s\n", prefix)
+			}
+			if left != "" {
+				fmt.Printf("   Left stored:      %s\n", left)
 			}
 
 			if errorCount > 0 {
