@@ -139,7 +139,13 @@ whole upload:
   `x//y/uploads/<upload-id>/`, so the sweep never saw a stopped run's files.
   They are stored beside the manifest now. A resume of a run from before the
   upgrade skips each file that run stored, where it stored it
-  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)).
+  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)). Under
+  `--auto-tier` the budget records each such file in the class S3 holds it
+  in, as for any other skipped file
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The sweep
+  still doesn't list the prefix cleaned, which holds the uploads stored
+  there: a file that run stored before its first partial-manifest save, and
+  so never recorded, stays there, named by no manifest, and billed.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -507,7 +513,14 @@ may have stored`.
   shapes chunks, such as `--shard-count`, exits `2` too, whether its partial
   manifest or only its objects show the mode. Before, that resume said it
   packed every file into chunks, and resumed direct. When only its objects
-  show it, the resume lists them once, and keeps the mode that listing shows. If
+  show it, the resume lists them once, and keeps the mode that listing shows.
+  A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.`
+  or `..` segment, stored its files under the prefix cleaned
+  (`x/y/uploads/<upload-id>/files/` for `s3://b/x//y`), so when the upload's
+  own folder shows neither files nor chunks, the resume lists that folder
+  too. Before, it found no mode: a resume with those flags packed such an
+  upload into chunks, and one without them chose the mode afresh
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,
   naming the error, and stores nothing: resume without the flags, or fix the

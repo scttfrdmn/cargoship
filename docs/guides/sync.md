@@ -760,9 +760,22 @@ sees the compaction there too
 of the chain is gone, the cycle lists what each newer version holds directly,
 two requests each, from the gone version up to the first newer one that still
 has a manifest. A cycle whose chain is whole makes no extra requests. Once a
-cycle finds the compaction, it records the chain as the prune left it, so the
-cycles after it make no extra requests. The entry still expires when it would
-have: the record doesn't count as a re-validation. A version gone with no
+cycle finds the compaction, it records the chain as the prune left it, with the
+compaction's manifest as it listed it, so the cycles after it list nothing of
+the versions the prune removed. Each of them checks that the compacted version
+still holds that manifest
+([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)). When the
+compacted version is the one the cycle builds on, the listing of it every cycle
+makes shows that. For a version below it, that's one more request a cycle: a
+listing of the `uploads/<id>/` its manifest is under. A version the writer
+recorded as rewritten by a `cargoship balance --execute`, which the dataset
+still reads files from, is listed every cycle anyway, and that listing is used,
+so it costs nothing more. A later prune that compacts a newer version removes
+the compacted one's manifest, keeping its backup. With no manifest of the
+version left, the check leaves it to the checks the cycle already makes of the
+versions the dataset reads and the chain runs through, and the dataset restores
+from the newer compaction. The entry still expires
+when it would have: the record doesn't count as a re-validation. A version gone with no
 compaction the listing shows gets a full version, and the heartbeat says that
 no compaction this writer can tell from a listing explains it. A
 `delete --allow-dependents` leaves that listing, but so does a `dataset prune`
@@ -782,12 +795,34 @@ dataset copied or replicated from another bucket, whose manifests and backups
 record that bucket: the undo stores the backup's bytes in the bucket prune runs
 against ([#2090](https://github.com/scttfrdmn/cargoship/issues/2090)). The copy builds
 on the versions the prune removed, so once one of them is gone the cycle gets
-this warning and a full version.
+this warning and a full version. Once the chain is
+recorded as the prune left it, a copy stored over the compaction, any other
+manifest written over it, or one stored beside it where a restore reads it
+first, as at an encrypted name, gets a full version on the next cycle, and the
+heartbeat says the version no longer holds the manifest this writer recorded of
+the compaction ([#2078](https://github.com/scttfrdmn/cargoship/issues/2078)).
+Before, the cycles built on a dataset that didn't restore, with no warning. The
+next expiry refreshed the entry when the copy was of the manifest the writer
+had stored, so it never healed.
 
 A manifest of another size stored over a compaction this writer hasn't recorded
 yet, not a copy of the backup, still passes for the compaction: a listing can't
 tell the two apart. Once a cycle has recorded the compaction, the manifest there
 is held to that record.
+
+On a store whose listings give no ETags, the writer records the ETag a HEAD
+gives of the compaction, where its role may HEAD its manifests, when a cycle
+records the chain and when an expired cache entry is refreshed. A HEAD that
+shows the manifest rewritten since the cycle listed it, by its size or the time
+it was last modified, fails the cycle, as for the version the cycle builds on,
+and the next cycle judges the dataset as it is then. When the
+compacted version is the one the cycle builds on, each cycle compares it with
+the HEAD of that version's manifest the cycle already makes. For a version
+below it, a cycle compares the manifest's size, and the next expiry compares a
+HEAD. Where the role may not HEAD them, a manifest of the compaction's size
+written over it isn't seen, and the first expiry after the chain is recorded
+uploads a full version, whose heartbeat says the store's listing gives no ETag
+of the manifest.
 
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a

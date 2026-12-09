@@ -300,6 +300,11 @@ func (cr *CostReporter) SnapshotRecords() []CostRecord {
 
 // RecordArchivalCost records cost for an archival operation that stored
 // sizeBytes as objects data objects (0 = not known; see EstimateArchivalCost).
+// It records no stored size, so its storage is priced on sizeBytes, the raw
+// size (#1702); RecordArchivalCosts takes one (ClassUsage.StoredBytes). The
+// CLI records through Manager.RecordCompletedUploadByClass. This, the
+// one-class form, stays as exported API, and the package's tests record
+// through it (#2094 review).
 func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string, sizeBytes, objects int64, storageClass config.StorageClass, region string, jobID string, projectID string, tags map[string]string) error {
 	return cr.RecordArchivalCosts(ctx, fileName, []ClassUsage{{StorageClass: storageClass, SizeBytes: sizeBytes, Objects: objects}}, region, jobID, projectID, tags)
 }

@@ -144,7 +144,10 @@ func TestRunOneSync_TheStampAnExpiryRecordsOfACompactionSurvivesItsCycle(t *test
 // chains to v2, gzipped again. It shows now, as it did when a cycle within
 // the entry's age ran between the prune and the expiry, and the full version
 // restores. On a store whose listings give no ETags, one of the compaction's
-// size doesn't show yet (#2075).
+// size doesn't show yet (#2075). #2078: there, with a role that can't HEAD
+// its manifests, a cycle within the entry's age cuts the chain with a stamp
+// of the compaction that holds no ETag, so the first expiry is the untold
+// full version.
 func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVersion(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -168,6 +171,17 @@ func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVer
 				require.Equal(t, []string{v3}, entryChain(t, p), "the chain check cut the chain at the compaction")
 			}
 			expireEntry(t, p)
+			if c.within && c.etagless {
+				// #2078: the cut records the compaction's stamp as listed,
+				// and this role can't HEAD it, so the stamp holds no ETag.
+				// The first expiry after the cut can't tell the compaction
+				// from a manifest of its size, and uploads the full version
+				// #2075 gives such a role, one expiry sooner.
+				res, err := runOneSync(context.Background(), p)
+				require.NoError(t, err)
+				requireUntoldExpiry(t, e, p, res, v3, want)
+				return
+			}
 			res := requireCacheCycle(t, p)
 			require.True(t, res.NoChanges, "the compaction is judged: the entry is refreshed")
 			require.Empty(t, heartbeatWarning(res))

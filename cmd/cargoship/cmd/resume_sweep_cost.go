@@ -47,7 +47,8 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 	}
 	usage := slices.Clone(c.usage)
 	if len(usage) == 0 {
-		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
+		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, StoredBytes: c.stored,
+			Objects: c.objects}}
 	}
 	classes := make(map[string]cost.DeletedClass, len(swept))
 	for _, class := range slices.Sorted(maps.Keys(swept)) {

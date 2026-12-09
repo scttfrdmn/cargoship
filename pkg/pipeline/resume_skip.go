@@ -36,6 +36,9 @@ type resumeIndex struct {
 	// what the budget counts of one a resume couldn't delete (#1959).
 	perChunkBytes map[string]int64
 	chunks        map[string]manifest.ChunkEntry // uploaded chunks by S3Key
+	// version is the format of the manifest the chunks are read from, which
+	// says whether a chunk's CompressedSize is its object's (#1702).
+	version string
 	// nextChunkID is above every chunk ID the stored state uses, so a new chunk's
 	// key (derived from its ID) can never overwrite a stored chunk object.
 	nextChunkID int
@@ -52,6 +55,7 @@ func newResumeIndex(m *manifest.Manifest) *resumeIndex {
 
 		perChunkBytes: make(map[string]int64),
 		chunks:        make(map[string]manifest.ChunkEntry, len(m.Chunks)),
+		version:       m.Version,
 	}
 	maxID := -1
 	for _, c := range m.Chunks {

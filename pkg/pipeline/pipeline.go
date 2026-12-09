@@ -871,7 +871,7 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 			directConfig.Stored = func(ctx context.Context, f chunking.File, key string) (bool, error) {
 				return p.directFileStored(ctx, f, key, head, p.config.S3Bucket)
 			}
-			directConfig.StoredClass = p.resumedClass // #1497
+			directConfig.StoredClass = p.storedFileClass // #1497
 		}
 
 		p.directUploader, err = NewDirectUploaderStage(directConfig, p.chunkChan, p.resultChan)
@@ -1506,7 +1506,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, %s: %s. No manifest lists it, and it may still be "+
 			"stored and billed until you delete it; the budget counts it\n", p.config.S3Bucket, key, what, why)
 		if ok {
-			p.noteUndeletedIn(classes[key], o.bytes, 1)
+			p.noteUndeletedIn(classes[key], o.total())
 		}
 	}
 	// #2061: a key is booked deleted only when the answer lists it so, or a

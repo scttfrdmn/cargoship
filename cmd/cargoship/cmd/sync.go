@@ -758,7 +758,7 @@ version instead.
 			// global ceiling fill. Best-effort: the bytes are already in S3.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
-				uploadID: result.UploadID, bytes: result.TotalBytes, objects: result.StoredObjects(),
+				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
 				location: cost.UploadLocation(bucket, prefix),
 			})
 
@@ -1119,7 +1119,12 @@ type completedCost struct {
 	region       string
 	uploadID     string
 	bytes        int64
-	objects      int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
+	// stored is what S3 stores of it, which its storage is priced on
+	// (#1702): pipeline.Result.StoredBytes, or, for an upload recorded from
+	// its manifest, manifest.UploadStoredBytes. 0 is not known, priced on
+	// bytes.
+	stored  int64
+	objects int64 // data objects stored (pipeline.Result.StoredObjects); 0 = not known (#1294)
 	// usage is what it stored in each storage class (uploadClassUsage), for
 	// one whose objects can be in several (--auto-tier, #1497, #1607); nil
 	// records bytes and objects in storageClass.
@@ -1152,7 +1157,8 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 	}
 	usage := c.usage
 	if len(usage) == 0 {
-		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, Objects: c.objects}}
+		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, StoredBytes: c.stored,
+			Objects: c.objects}}
 	}
 	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
@@ -1716,27 +1722,26 @@ func (p *syncParent) headManifests(ctx context.Context) error {
 // long after the manifest the listing found. A HEAD that gives neither shows
 // nothing.
 func (p *syncParent) rewrittenSinceListing(k string, head *s3.HeadObjectOutput) string {
-	if size, sized := p.sizes[k]; sized && head.ContentLength != nil && *head.ContentLength != size {
+	size, sized := p.sizes[k]
+	return rewrittenSince(p.bucket, k, size, sized, p.modified[k], head)
+}
+
+// rewrittenSince is rewrittenSinceListing's rule for head, a HEAD of k, a
+// final manifest in bucket a listing gave no ETag for, which listed it of
+// size, when sized, and last modified at listed, when that isn't zero. The
+// chain check's listing and an expiry's hold their HEADs to the same rule
+// (expiredListing.headSinceListing, #2083 review L1).
+func rewrittenSince(bucket, k string, size int64, sized bool, listed time.Time, head *s3.HeadObjectOutput) string {
+	if sized && head.ContentLength != nil && *head.ContentLength != size {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found %d bytes, "+
-			"not the %d listed", p.bucket, k, *head.ContentLength, size)
+			"not the %d listed", bucket, k, *head.ContentLength, size)
 	}
-	if listed, ok := p.modified[k]; ok && !listed.IsZero() && head.LastModified != nil &&
-		head.LastModified.Sub(listed) > time.Second {
+	if !listed.IsZero() && head.LastModified != nil && head.LastModified.Sub(listed) > time.Second {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found it last "+
-			"modified at %s, after the %s listed", p.bucket, k, head.LastModified.UTC().Format(time.RFC3339),
+			"modified at %s, after the %s listed", bucket, k, head.LastModified.UTC().Format(time.RFC3339),
 			listed.UTC().Format(time.RFC3339))
 	}
 	return ""
-}
-
-// headETag reads, with a HEAD, the ETag of key, a final manifest of upload
-// id a listing gave none for (#2070), as headManifest does.
-func headETag(ctx context.Context, client objectHeader, bucket, key, id string) (etag, why string, err error) {
-	head, why, err := headManifest(ctx, client, bucket, key, id)
-	if err != nil || why != "" {
-		return "", why, err
-	}
-	return aws.ToString(head.ETag), "", nil
 }
 
 // headManifest reads, with a HEAD, key, a final manifest of upload id a

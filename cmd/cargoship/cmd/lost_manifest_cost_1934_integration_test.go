@@ -38,7 +38,8 @@ func ledgerEntriesOf(t *testing.T, id string) []cost.AccrualEntry {
 
 // assertRecordedOnce checks that the budget ledger holds one entry of upload
 // id, stored under prefix, for project: bytes of files in class, in as many
-// objects as its final manifest names, where it is stored.
+// objects as its final manifest names, where it is stored, priced on what S3
+// stores of it (#1702).
 func (e *uploadEmulator) assertRecordedOnce(t *testing.T, prefix, id, project string, class cargoconfig.StorageClass,
 	bytes int64) {
 	t.Helper()
@@ -58,6 +59,7 @@ func (e *uploadEmulator) assertRecordedOnce(t *testing.T, prefix, id, project st
 	assert.Equal(t, class, en.Class)
 	assert.Equal(t, bytes, en.RawBytes, "the upload's files, as a resume records them (#1438)")
 	assert.Equal(t, objects, en.Objects)
+	e.assertPricedOnWhatS3Stores(t, prefix)
 }
 
 // lostCostFiles is a source of two files.

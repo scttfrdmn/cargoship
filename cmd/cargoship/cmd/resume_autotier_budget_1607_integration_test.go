@@ -107,7 +107,10 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		}
 		assert.ElementsMatch(t, want, recorded, "the ledger must record each class the upload stored in, not the whole upload as STANDARD")
 		for class, r := range got {
-			est, err := mgr.EstimateOperationCost(ctx, "upload", r.SizeGB, stored[class].objects, class, testRegion)
+			// #1702: its storage priced on what S3 stores in it, the chunk the
+			// interrupted run stored too.
+			assert.Equal(t, stored[class].bytes, r.StoredBytes, "%s: what S3 stores in it", class)
+			est, err := mgr.EstimateOperationCost(ctx, "upload", float64(stored[class].bytes)/(1<<30), stored[class].objects, class, testRegion)
 			require.NoError(t, err)
 			assert.InDelta(t, est.TotalCost, r.Cost, 1e-12, "%s: its objects at %s's rate", class, class)
 		}
