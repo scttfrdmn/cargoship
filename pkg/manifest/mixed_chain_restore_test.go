@@ -124,7 +124,7 @@ func TestBatchRestore_MixedChain(t *testing.T) {
 	for _, verify := range []bool{true, false} {
 		t.Run(fmt.Sprintf("verify=%v", verify), func(t *testing.T) {
 			dest := t.TempDir()
-			stats, err := NewSelectiveExtractor(m, store, 0).SetVerify(verify).BatchRestore(context.Background(), targets, dest)
+			stats, err := NewSelectiveExtractor(m, store, 0).SetVerify(verify).BatchRestore(restoreCtx(t), targets, dest)
 			require.NoError(t, err)
 			assert.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
 			assert.Equal(t, int64(len(want)), stats.Restored)

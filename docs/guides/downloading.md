@@ -116,10 +116,14 @@ the region comes from `AWS_REGION` or your profile, else the bucket's own
 ## When to use restore instead
 
 `download` works on files that are already in a **readable** storage class
-(`STANDARD`, `STANDARD_IA`, `INTELLIGENT_TIERING`, `GLACIER_IR`). If the chunks
-live in **Glacier Flexible Retrieval or Deep Archive**, they must be thawed
-first — `download` cannot do that. It also selects only by pattern, path, or
-shard. Reach for [`cargoship restore`](/guides/restoring) when you need to:
+(`STANDARD`, `STANDARD_IA`, `INTELLIGENT_TIERING` outside its archive tiers,
+`GLACIER_IR`). If the chunks live in **Glacier Flexible Retrieval or Deep
+Archive**, or in an `INTELLIGENT_TIERING` archive tier, they must be thawed
+first — `download` cannot do that. It checks no chunk before it reads one, so
+a file in a frozen chunk fails, and nothing is retrieved or billed. Its reason
+names the chunk's storage class (or tier) and says to run `cargoship restore`
+first. It also selects only by pattern, path, or shard. Reach for
+[`cargoship restore`](/guides/restoring) when you need to:
 
 - retrieve from Glacier / Deep Archive (see [Glacier & Deep Archive](/guides/restoring#glacier)), or
 - select files by content hash, Git commit, or DVC pipeline stage, or

@@ -3,7 +3,6 @@ package manifest
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -58,7 +57,7 @@ func TestBatchRestore_VerifiesTheChunkChecksum(t *testing.T) {
 	key := m.Chunks[0].S3Key
 	se := NewSelectiveExtractor(m, &sizedObject{key: key, data: bad}, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"/src/a.txt", "/src/b.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"/src/a.txt", "/src/b.txt"}, dest)
 	require.NoError(t, err)
 	assert.Zero(t, stats.Restored, "nothing from a chunk that fails its checksum may be restored")
 	assert.Equal(t, int64(2), stats.Failed)
@@ -76,7 +75,7 @@ func TestBatchRestore_ChunkChecksumGoodAndOptOut(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, &sizedObject{key: key, data: good}, 0).
-		BatchRestore(context.Background(), []string{"/src/b.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"/src/b.txt"}, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	got, err := os.ReadFile(filepath.Join(dest, "b.txt"))
@@ -85,7 +84,7 @@ func TestBatchRestore_ChunkChecksumGoodAndOptOut(t *testing.T) {
 
 	dest = t.TempDir()
 	stats, err = NewSelectiveExtractor(m, &sizedObject{key: key, data: bad}, 0).SetVerify(false).
-		BatchRestore(context.Background(), []string{"/src/b.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"/src/b.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "--no-verify restores what is stored")
 }
@@ -99,7 +98,7 @@ func TestBatchRestore_FileChecksumsNeedNoChunkCheck(t *testing.T) {
 	m.Files[0].Checksum = hex.EncodeToString(a[:])
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, &sizedObject{key: m.Chunks[0].S3Key, data: bad}, 0).
-		BatchRestore(context.Background(), []string{"/src/a.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"/src/a.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
 }

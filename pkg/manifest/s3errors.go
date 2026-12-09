@@ -1,10 +1,13 @@
 package manifest
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 )
@@ -28,6 +31,55 @@ func isNotFound(err error) bool {
 // IsNotFound reports whether err (from a manifest download) means the object
 // doesn't exist, as opposed to existing but being unreadable (#919).
 func IsNotFound(err error) bool { return isNotFound(err) }
+
+// archivedReadError is a restore's error for a GetObject of an archived object
+// that isn't restored (#2047): where the object is, and what to do. S3's raw
+// InvalidObjectState said neither, and download, which checks no chunk before
+// it reads, failed with it alone. It unwraps to S3's error, so archivedObject,
+// isAccessDenied and isNotFound still see it.
+type archivedReadError struct {
+	msg string
+	err error
+}
+
+// Error implements error.
+func (e *archivedReadError) Error() string { return e.msg }
+
+// Unwrap returns S3's error.
+func (e *archivedReadError) Unwrap() error { return e.err }
+
+// asArchivedRead returns err as an archivedReadError when it is S3's answer
+// to a GetObject of an archived object that isn't restored (archivedObject),
+// and err otherwise, nil included.
+func asArchivedRead(err error) error {
+	class, tier, archived := archivedObject(err)
+	if !archived {
+		return err
+	}
+	where, tiering := archivedWhere(class, tier)
+	thaw := ""
+	if tiering {
+		thaw = " and moves it back to the Frequent Access tier"
+	}
+	return &archivedReadError{
+		msg: fmt.Sprintf("the object is in %s and can't be read until it is restored; "+
+			"run cargoship restore first, which requests the retrieval%s", where, thaw),
+		err: err,
+	}
+}
+
+// archivedReads is a restore's S3 client: c, with each GetObject of an
+// archived object that isn't restored answered with an archivedReadError.
+// It wraps each key's answer, not getStoredObject's, so an archived object at
+// an alternate key still reads as one there, and a denial at the key still
+// comes first (ReadAtAlternates).
+type archivedReads struct{ c S3Downloader }
+
+// GetObject implements S3Downloader.
+func (r archivedReads) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	out, err := r.c.GetObject(ctx, in, opts...)
+	return out, asArchivedRead(err)
+}
 
 // isAccessDenied reports whether err is S3 refusing the request, as it does a
 // List or a Get from a write-only identity.

@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +46,7 @@ func TestBatchRestore_EntryMissingFromChunkIsAFailure(t *testing.T) {
 	}}
 	se := NewSelectiveExtractor(m, client, 0)
 
-	stats, err := se.BatchRestore(context.Background(), []string{"data/a.txt", "data/b.txt"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/a.txt", "data/b.txt"}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 	assert.Equal(t, int64(1), stats.Failed, "a requested file absent from its chunk must count as failed")
@@ -73,7 +72,7 @@ func TestBatchRestore_ShortChunkObjectIsAFailure(t *testing.T) {
 			client := &mockS3Client{chunks: map[string][]byte{m.Chunks[0].S3Key: stored}}
 			se := NewSelectiveExtractor(m, client, 0)
 
-			stats, err := se.BatchRestore(context.Background(), []string{"data/a.txt", "data/b.txt"}, t.TempDir())
+			stats, err := se.BatchRestore(restoreCtx(t), []string{"data/a.txt", "data/b.txt"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, int64(0), stats.Restored)
 			assert.Equal(t, int64(2), stats.Failed)
@@ -91,7 +90,7 @@ func TestBatchRestore_ShortDirectObjectIsAFailure(t *testing.T) {
 	client.chunks[key] = []byte("the full")
 	se := NewSelectiveExtractor(m, client, 0)
 
-	stats, err := se.BatchRestore(context.Background(), []string{m.Files[0].Path}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{m.Files[0].Path}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), stats.Restored, "a short direct object must not be restored as if complete")
 	assert.Equal(t, int64(1), stats.Failed)
@@ -105,7 +104,7 @@ func TestBatchRestore_UnknownTargetRecordsReason(t *testing.T) {
 	client := &mockS3Client{chunks: map[string][]byte{m.Chunks[0].S3Key: buildZstdTar(t, m.Files)}}
 	se := NewSelectiveExtractor(m, client, 0)
 
-	stats, err := se.BatchRestore(context.Background(), []string{"nope.txt"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"nope.txt"}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Failed)
 	assert.True(t, hasReason(stats, "nope.txt: not found in manifest"), "reasons: %v", stats.Errors)

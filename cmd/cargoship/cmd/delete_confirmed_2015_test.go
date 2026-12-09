@@ -1,24 +1,31 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
 // answeringDeleter answers each DeleteObjects with the keys of the request
@@ -107,6 +114,7 @@ type deleteEndpoint struct {
 	statusOf      func(keys []string) int  // when set, the status of the answer to keys
 	cut           func(body string) string // when set, the part of each answer sent, short of its Content-Length
 	gone, failing map[string]bool
+	late          *lateWriter // when set, the client's HTTP client
 	mu            sync.Mutex
 	heads         []string
 }
@@ -163,9 +171,201 @@ func (d *deleteEndpoint) client(t *testing.T) *s3.Client {
 		}
 	}))
 	t.Cleanup(srv.Close)
+	var hc s3.HTTPClient = awshttp.NewBuildableClient()
+	if d.late != nil {
+		hc = d.late
+	}
 	return s3.NewFromConfig(aws.Config{Region: "us-east-1", BaseEndpoint: aws.String(srv.URL),
 		Credentials: credentials.NewStaticCredentialsProvider("test", "test", "")},
-		func(o *s3.Options) { o.UsePathStyle = true; o.RetryMaxAttempts = 1 })
+		func(o *s3.Options) { o.UsePathStyle = true; o.RetryMaxAttempts = 1; o.HTTPClient = copiedBodies{hc} })
+}
+
+// copiedBodies sends each request with a copy of its body (#2082). The SDK
+// closes a request's body as soon as its answer's head is in (smithy-go's
+// ClientHandler), and a body it closed answers WriteTo with io.EOF
+// (aws/smithy-go#719; its fix, aws/smithy-go#728, is in no release). Once
+// net/http has sent a body, its writing goroutine reads the body once more,
+// for any bytes past its Content-Length, and takes that io.EOF for a write
+// error: it closes the connection, which the answer is still being read
+// from, and the answer reads as "use of closed network connection". A fake
+// as fast as deleteEndpoint answers a fraction of a millisecond after the
+// request's last byte, and that goroutine ends its write microseconds after
+// it, unless a loaded runner deschedules it there: CI's coverage job did. A
+// copy is net/http's own, and the SDK closes only its own body. The answer
+// unread is S3's to give too: deleteKeyBatches then HEADs each key, and a
+// key deleted is still confirmed, by its HEAD's 404. This fake's HEAD
+// answers 200 for each key not in gone, so in these tests a key it answered
+// deleted read as still stored.
+//
+// copiedBodies can go once a smithy-go release ships aws/smithy-go#728's
+// fix: TestDeleteEndpoint_ReadsAnAnswerInBeforeItsRequestsWriteEnds, run
+// without it, shows when. CargoShip's own clients meet the same race,
+// which #2085 tracks.
+type copiedBodies struct{ c s3.HTTPClient }
+
+// Do sends a copy of r, with a copy of its body.
+func (b copiedBodies) Do(r *http.Request) (*http.Response, error) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return b.c.Do(r)
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, fmt.Errorf("copy the request's body: %w", err)
+	}
+	c := r.Clone(r.Context())
+	c.Body = io.NopCloser(bytes.NewReader(body))
+	return b.c.Do(c)
+}
+
+// lateWriter is an HTTP client whose connection, once net/http has sent a
+// request's last byte, holds the goroutine that sent it until the SDK reads
+// the request's answer: a loaded runner can deschedule that goroutine there
+// for as long, while a fake as fast as deleteEndpoint answers (#2082). The
+// goroutine then ends the request's write after its answer is in.
+type lateWriter struct {
+	c     *http.Client
+	mu    sync.Mutex
+	gate  *lateGate // the request in flight's
+	lates int       // the writes it held the end of until their answer was read
+}
+
+// lateGate is a request's: answered is closed at the first read of its
+// answer, wrote gets the result of its write, and closed is the channel of
+// the connection that held its write.
+type lateGate struct {
+	answered chan struct{}
+	wrote    chan error
+	closed   chan struct{}
+}
+
+func newLateWriter(t *testing.T) *lateWriter {
+	t.Helper()
+	w := &lateWriter{}
+	tr := &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return &lateConn{Conn: c, w: w, closed: make(chan struct{})}, nil
+	}}
+	t.Cleanup(tr.CloseIdleConnections)
+	w.c = &http.Client{Transport: tr}
+	return w
+}
+
+// lateWait is how long a lateWriter waits on its other side before it goes
+// on regardless, so a test fails rather than hangs.
+const lateWait = 10 * time.Second
+
+// Do sends r, and holds its write's end until its answer is read.
+func (w *lateWriter) Do(r *http.Request) (*http.Response, error) {
+	if r.ContentLength <= 0 {
+		return w.c.Do(r)
+	}
+	g := &lateGate{answered: make(chan struct{}), wrote: make(chan error, 1)}
+	w.mu.Lock()
+	w.gate = g
+	w.mu.Unlock()
+	r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{
+		WroteRequest: func(i httptrace.WroteRequestInfo) {
+			select {
+			case g.wrote <- i.Err:
+			default:
+			}
+		},
+	}))
+	resp, err := w.c.Do(r)
+	if err != nil {
+		return nil, err
+	}
+	resp.Body = &lateAnswer{ReadCloser: resp.Body, w: w, g: g}
+	return resp, nil
+}
+
+// held is the gate of the request whose write c holds.
+func (w *lateWriter) held(c *lateConn) *lateGate {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.gate != nil {
+		w.gate.closed = c.closed
+	}
+	return w.gate
+}
+
+// lateConn is a lateWriter's connection.
+type lateConn struct {
+	net.Conn
+	w      *lateWriter
+	once   sync.Once
+	closed chan struct{}
+}
+
+// Write sends p, and when p ends a DeleteObjects request's body, holds the
+// goroutine that sent it until the request's answer is read.
+func (c *lateConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if err != nil || !bytes.HasSuffix(p, []byte("</Delete>")) {
+		return n, err
+	}
+	if g := c.w.held(c); g != nil {
+		select {
+		case <-g.answered:
+			c.w.mu.Lock()
+			c.w.lates++
+			c.w.mu.Unlock()
+		case <-time.After(lateWait):
+		}
+	}
+	return n, err
+}
+
+// Close closes the connection, and its closed channel.
+func (c *lateConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// lateAnswer is the answer of a request a lateWriter sent. Its first read
+// lets the request's write end, and waits for it: for its connection to
+// close, too, when the write failed, as net/http then closes it.
+type lateAnswer struct {
+	io.ReadCloser
+	w    *lateWriter
+	g    *lateGate
+	once sync.Once
+}
+
+func (a *lateAnswer) release() {
+	a.once.Do(func() {
+		close(a.g.answered)
+		var err error
+		select {
+		case err = <-a.g.wrote:
+		case <-time.After(lateWait):
+		}
+		if err == nil {
+			return
+		}
+		a.w.mu.Lock()
+		closed := a.g.closed
+		a.w.mu.Unlock()
+		select {
+		case <-closed:
+		case <-time.After(lateWait):
+		}
+	})
+}
+
+// Read reads the answer, once the request's write has ended.
+func (a *lateAnswer) Read(p []byte) (int, error) {
+	a.release()
+	return a.ReadCloser.Read(p)
+}
+
+// Close closes the answer, once the request's write has ended.
+func (a *lateAnswer) Close() error {
+	a.release()
+	return a.ReadCloser.Close()
 }
 
 // cutHalf, cutBeforeRoot and cutInsideRoot cut a DeleteObjects answer
@@ -188,6 +388,31 @@ func rawDeleted(keys []string) string {
 		b.WriteString("<Deleted><Key>" + k + "</Key></Deleted>")
 	}
 	return b.String()
+}
+
+// TestDeleteEndpoint_ReadsAnAnswerInBeforeItsRequestsWriteEnds pins #2082.
+// TestDeleteS3ObjectsConfirmed_ConfirmsTheKeysItsAnswersConfirm failed under
+// CI's coverage load: the answer to a batch read as "use of closed network
+// connection", so every key of it was HEADed, and none confirmed. A
+// request whose answer is in before net/http's writing goroutine has ended
+// its write (lateWriter) is that order made certain (copiedBodies).
+func TestDeleteEndpoint_ReadsAnAnswerInBeforeItsRequestsWriteEnds(t *testing.T) {
+	keys := make([]string, 1000) // a body past net/http's write buffer, sent before its write ends
+	for i := range keys {
+		keys[i] = fmt.Sprintf("p/uploads/u/files/f%04d", i)
+	}
+	late := newLateWriter(t)
+	d := &deleteEndpoint{answer: rawDeleted, late: late}
+	confirmed, failed, err := deleteKeyBatches(context.Background(), d.client(t), "b", keys, 0, nil)
+	require.NoError(t, err)
+	if len(failed) > 0 {
+		t.Fatalf("%d key(s) not confirmed, the first %s: %s", len(failed), aws.ToString(failed[0].Key), aws.ToString(failed[0].Message))
+	}
+	assert.Equal(t, keys, confirmed)
+	assert.Empty(t, d.heads, "an answer read HEADs no key")
+	late.mu.Lock()
+	defer late.mu.Unlock()
+	assert.Equal(t, 1, late.lates, "the request's write ended after its answer was in")
 }
 
 // TestDeleteKeyBatches_HeadsAKeyItsAnswerDoesntConfirm pins the #2035
@@ -338,7 +563,7 @@ func TestDeleteKeyBatches_ConfirmsEachKeyOnceAcrossBatches(t *testing.T) {
 	assert.Len(t, confirmed, 999)
 	assert.Len(t, failed, 2, "the key sent, and the refusal as it came: %v", failed)
 	assert.Equal(t, keys[1:1000], confirmed, "the second batch's key isn't confirmed")
-	assert.Equal(t, 1, unconfirmedCount(keys, confirmed, failed), "one key isn't deleted")
+	assert.Equal(t, 1, manifest.UnconfirmedCount(keys, confirmed, failed), "one key isn't deleted")
 }
 
 // TestDeleteS3ObjectsConfirmed_CountsEachKeyItCouldntDeleteOnce: the two
@@ -457,7 +682,7 @@ func TestUnconfirmedCount(t *testing.T) {
 			failed: []types.Error{keyErr("Icon\n")}, want: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, unconfirmedCount(tc.keys, tc.confirmed, tc.failed))
+			assert.Equal(t, tc.want, manifest.UnconfirmedCount(tc.keys, tc.confirmed, tc.failed))
 		})
 	}
 }

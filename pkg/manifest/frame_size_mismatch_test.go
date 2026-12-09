@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"bytes"
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,7 +28,7 @@ func TestFrameRestore_ManifestSizeLargerThanTarEntry(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, &rangeDownloader{object: chunkBytes, honorRange: true}, 0).SetBucket("test-bucket")
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"data/a.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/a.txt"}, dest)
 	require.NoError(t, err)
 	assert.Zero(t, stats.Restored, "a size disagreement must not restore")
 	assert.Equal(t, int64(1), stats.Failed)

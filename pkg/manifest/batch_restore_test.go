@@ -183,7 +183,7 @@ func TestExtractFileByHash_Hit(t *testing.T) {
 
 	// File 7 lives in chunk 0.
 	hash := fmt.Sprintf("%032x", 7)
-	stats, err := se.ExtractFileByHash(context.Background(), hash, destDir)
+	stats, err := se.ExtractFileByHash(restoreCtx(t), hash, destDir)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 	assert.Equal(t, int64(0), stats.Failed)
@@ -198,7 +198,7 @@ func TestExtractFileByHash_Miss(t *testing.T) {
 	m := build100FileManifest()
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
 
-	_, err := se.ExtractFileByHash(context.Background(), "nonexistenthash00000000000000000", t.TempDir())
+	_, err := se.ExtractFileByHash(restoreCtx(t), "nonexistenthash00000000000000000", t.TempDir())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nonexistenthash")
 }
@@ -226,7 +226,7 @@ func TestBatchRestore_MinimizesDownloads(t *testing.T) {
 		"data/file-012.bin",
 	}
 
-	stats, err := se.BatchRestore(context.Background(), targets, destDir)
+	stats, err := se.BatchRestore(restoreCtx(t), targets, destDir)
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), stats.Restored)
 	assert.Equal(t, int64(0), stats.Failed)
@@ -256,12 +256,12 @@ func TestBatchRestore_CacheEliminatesRedundantDownloads(t *testing.T) {
 			se := NewSelectiveExtractor(m, buildMockChunksForManifest(t, m), tt.cacheSize)
 
 			// First call restores file from chunk 0.
-			stats1, err := se.BatchRestore(context.Background(), []string{"data/file-000.bin"}, t.TempDir())
+			stats1, err := se.BatchRestore(restoreCtx(t), []string{"data/file-000.bin"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), stats1.ChunksDownloaded)
 
 			// Second call restores another file from the same chunk.
-			stats2, err := se.BatchRestore(context.Background(), []string{"data/file-001.bin"}, t.TempDir())
+			stats2, err := se.BatchRestore(restoreCtx(t), []string{"data/file-001.bin"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantGets, stats2.ChunksDownloaded, "downloads of the chunk the first call read")
 			assert.Equal(t, int64(1), stats2.Restored)
@@ -273,7 +273,7 @@ func TestBatchRestore_UnknownTarget_IncrementsFailed(t *testing.T) {
 	m := build100FileManifest()
 	se := NewSelectiveExtractor(m, &mockS3Client{chunks: map[string][]byte{}}, 0)
 
-	stats, err := se.BatchRestore(context.Background(), []string{"does/not/exist.bin"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"does/not/exist.bin"}, t.TempDir())
 	require.NoError(t, err) // no error returned for unknown paths
 	assert.Equal(t, int64(0), stats.Restored)
 	assert.Equal(t, int64(1), stats.Failed)
@@ -312,7 +312,7 @@ func TestBatchRestore_EmptyTargets(t *testing.T) {
 	m := build100FileManifest()
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
 
-	stats, err := se.BatchRestore(context.Background(), nil, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), nil, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), stats.Restored)
 	assert.Equal(t, int64(0), stats.ChunksDownloaded)
@@ -328,7 +328,7 @@ func TestBatchRestoreByDVCStage_Hit(t *testing.T) {
 	se := NewSelectiveExtractor(m, client, 0)
 
 	destDir := t.TempDir()
-	stats, err := se.BatchRestoreByDVCStage(context.Background(), "preprocess", destDir)
+	stats, err := se.BatchRestoreByDVCStage(restoreCtx(t), "preprocess", destDir)
 	require.NoError(t, err)
 	// 50 even-indexed files are tagged with "preprocess"
 	assert.Equal(t, int64(50), stats.Restored)
@@ -338,7 +338,7 @@ func TestBatchRestoreByDVCStage_Hit(t *testing.T) {
 func TestBatchRestoreByDVCStage_Miss(t *testing.T) {
 	m := build100FileManifest()
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
-	_, err := se.BatchRestoreByDVCStage(context.Background(), "nonexistent", t.TempDir())
+	_, err := se.BatchRestoreByDVCStage(restoreCtx(t), "nonexistent", t.TempDir())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "nonexistent")
 }
@@ -353,7 +353,7 @@ func TestBatchRestoreByCommit_Hit(t *testing.T) {
 	se := NewSelectiveExtractor(m, client, 0)
 
 	destDir := t.TempDir()
-	stats, err := se.BatchRestoreByCommit(context.Background(), "deadbeef", destDir)
+	stats, err := se.BatchRestoreByCommit(restoreCtx(t), "deadbeef", destDir)
 	require.NoError(t, err)
 	assert.Equal(t, int64(100), stats.Restored) // all files in manifest
 }
@@ -361,7 +361,7 @@ func TestBatchRestoreByCommit_Hit(t *testing.T) {
 func TestBatchRestoreByCommit_Miss(t *testing.T) {
 	m := build100FileManifest()
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
-	_, err := se.BatchRestoreByCommit(context.Background(), "unknown", t.TempDir())
+	_, err := se.BatchRestoreByCommit(restoreCtx(t), "unknown", t.TempDir())
 	require.Error(t, err)
 }
 
@@ -504,7 +504,7 @@ func TestChunkKeysForPaths_MatchesDownloadedKeys(t *testing.T) {
 	targets := []string{"data/file-000.bin", "data/file-050.bin"}
 	preflight := se.ChunkKeysForPaths(targets)
 
-	stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed)
 
@@ -567,7 +567,7 @@ func TestBatchRestore_ChunkedFullURLS3Key(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"report.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"report.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "should restore despite the full-URL S3Key (failed=%d)", stats.Failed)
 	assert.Zero(t, stats.Failed)
@@ -645,7 +645,7 @@ func TestBatchRestore_TruncatedChunk_NoChecksum(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{filePath}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{filePath}, dest)
 	require.NoError(t, err, "BatchRestore itself is fault-tolerant; it counts the failure")
 
 	assert.Zero(t, stats.Restored, "a truncated file must not count as restored")
@@ -685,7 +685,7 @@ func TestBatchRestore_TruncatedChunk_WithChecksum(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{filePath}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{filePath}, dest)
 	require.NoError(t, err)
 	assert.Zero(t, stats.Restored)
 	assert.Equal(t, int64(1), stats.Failed)
@@ -715,7 +715,7 @@ func TestBatchRestore_Direct_DetectsCorruption(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"file.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"file.txt"}, dest)
 	require.NoError(t, err) // BatchRestore aggregates per-file failures, not a hard error
 	assert.Equal(t, int64(0), stats.Restored, "corrupt file must not count as restored")
 	assert.Equal(t, int64(1), stats.Failed, "corrupt file must be failed")
@@ -740,7 +740,7 @@ func TestBatchRestore_Direct_OptOutSkipsVerification(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0).SetVerify(false)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"file.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"file.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "opt-out restores without verifying")
 	got, _ := os.ReadFile(filepath.Join(dest, "abs/src/file.txt"))
@@ -760,7 +760,7 @@ func TestBatchRestore_Direct_NoChecksumRestores(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"legacy.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"legacy.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 	assert.Equal(t, int64(0), stats.Failed)
@@ -792,7 +792,7 @@ func TestBatchRestore_UnknownAlgorithm_FailsClosed(t *testing.T) {
 
 		se := NewSelectiveExtractor(m, client, 0)
 		dest := t.TempDir()
-		stats, err := se.BatchRestore(context.Background(), []string{"file.txt"}, dest)
+		stats, err := se.BatchRestore(restoreCtx(t), []string{"file.txt"}, dest)
 		require.NoError(t, err)
 		assert.Zero(t, stats.Restored, "unverifiable-algorithm file must not restore")
 		assert.Equal(t, int64(1), stats.Failed, "unverifiable-algorithm file must fail closed")
@@ -814,7 +814,7 @@ func TestBatchRestore_UnknownAlgorithm_FailsClosed(t *testing.T) {
 
 		se := NewSelectiveExtractor(m, client, 0)
 		dest := t.TempDir()
-		stats, err := se.BatchRestore(context.Background(), []string{"report.txt"}, dest)
+		stats, err := se.BatchRestore(restoreCtx(t), []string{"report.txt"}, dest)
 		require.NoError(t, err)
 		assert.Zero(t, stats.Restored, "unverifiable-algorithm chunked file must not restore")
 		assert.Equal(t, int64(1), stats.Failed, "unverifiable-algorithm chunked file must fail closed")
@@ -835,7 +835,7 @@ func TestBatchRestore_UnknownAlgorithm_FailsClosed(t *testing.T) {
 
 		se := NewSelectiveExtractor(m, client, 0).SetVerify(false)
 		dest := t.TempDir()
-		stats, err := se.BatchRestore(context.Background(), []string{"file.txt"}, dest)
+		stats, err := se.BatchRestore(restoreCtx(t), []string{"file.txt"}, dest)
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), stats.Restored, "opt-out restores despite unverifiable algorithm")
 	})
@@ -861,7 +861,7 @@ func TestBatchRestore_Chunked_DetectsCorruption(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"report.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"report.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), stats.Restored, "corrupt chunked file must not restore")
 	assert.Equal(t, int64(1), stats.Failed)
@@ -886,7 +886,7 @@ func TestBatchRestore_Chunked_GoodContentVerifies(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"ok.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"ok.txt"}, dest)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored)
 	assert.Equal(t, int64(0), stats.Failed)
@@ -956,7 +956,7 @@ func TestBatchRestore_TraversalIsContained(t *testing.T) {
 
 	se := NewSelectiveExtractor(m, client, 0)
 	dest := t.TempDir()
-	stats, err := se.BatchRestore(context.Background(), []string{"evil.txt"}, dest)
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"evil.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored)
 
@@ -982,7 +982,7 @@ func TestBatchRestore_LayoutParity(t *testing.T) {
 	directClient := &mockS3Client{chunks: map[string][]byte{"obj": content}}
 	directDest := t.TempDir()
 	_, err := NewSelectiveExtractor(directM, directClient, 0).
-		BatchRestore(context.Background(), []string{srcPath}, directDest)
+		BatchRestore(restoreCtx(t), []string{srcPath}, directDest)
 	require.NoError(t, err)
 
 	// Chunked manifest with the same file.
@@ -996,7 +996,7 @@ func TestBatchRestore_LayoutParity(t *testing.T) {
 	chunkedClient := &mockS3Client{chunks: map[string][]byte{"p/uploads/u/shard-0/chunk-0.tar.zst": chunk}}
 	chunkedDest := t.TempDir()
 	_, err = NewSelectiveExtractor(chunkedM, chunkedClient, 0).
-		BatchRestore(context.Background(), []string{srcPath}, chunkedDest)
+		BatchRestore(restoreCtx(t), []string{srcPath}, chunkedDest)
 	require.NoError(t, err)
 
 	// Both landed at the identical relative location.
@@ -1056,7 +1056,7 @@ func TestBatchRestore_SourceRelativeLayout(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"report.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"report.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored)
 
@@ -1080,7 +1080,7 @@ func TestBatchRestore_FlattenLayout(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, client, 0).SetFlatten(true).
-		BatchRestore(context.Background(), []string{"report.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"report.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored)
 
@@ -1111,7 +1111,7 @@ func TestBatchRestore_ChunkedTraversalIsContained(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{evil}, dest)
+		BatchRestore(restoreCtx(t), []string{evil}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored)
 
@@ -1141,7 +1141,7 @@ func TestBatchRestore_PreservesModTime(t *testing.T) {
 		client := &mockS3Client{chunks: map[string][]byte{"obj": content}}
 		dest := t.TempDir()
 		_, err := NewSelectiveExtractor(m, client, 0).
-			BatchRestore(context.Background(), []string{"a.txt"}, dest)
+			BatchRestore(restoreCtx(t), []string{"a.txt"}, dest)
 		require.NoError(t, err)
 
 		fi, err := os.Stat(filepath.Join(dest, "a.txt"))
@@ -1160,7 +1160,7 @@ func TestBatchRestore_PreservesModTime(t *testing.T) {
 		client := &mockS3Client{chunks: map[string][]byte{"c0": chunk}}
 		dest := t.TempDir()
 		_, err := NewSelectiveExtractor(m, client, 0).
-			BatchRestore(context.Background(), []string{"a.txt"}, dest)
+			BatchRestore(restoreCtx(t), []string{"a.txt"}, dest)
 		require.NoError(t, err)
 
 		fi, err := os.Stat(filepath.Join(dest, "a.txt"))
@@ -1182,7 +1182,7 @@ func TestBatchRestore_ZeroModTimeLeavesFileAlone(t *testing.T) {
 	client := &mockS3Client{chunks: map[string][]byte{"obj": content}}
 	dest := t.TempDir()
 	_, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"a.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"a.txt"}, dest)
 	require.NoError(t, err)
 
 	fi, err := os.Stat(filepath.Join(dest, "a.txt"))
@@ -1228,7 +1228,7 @@ func TestBatchRestore_FetchesFromOverriddenBucket(t *testing.T) {
 	m, client, newBucket := buildMovedArchive(t)
 
 	se := NewSelectiveExtractor(m, client, 0).SetBucket(newBucket)
-	stats, err := se.BatchRestore(context.Background(), []string{"data/file-000.bin"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/file-000.bin"}, t.TempDir())
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "restore must read from the bucket it was pointed at")
 	assert.Equal(t, int64(1), stats.Restored)
@@ -1245,7 +1245,7 @@ func TestBatchRestore_UnsetBucketKeepsManifestBucket(t *testing.T) {
 	client.onlyBucket = m.Bucket // serve only from the manifest's own bucket
 
 	se := NewSelectiveExtractor(m, client, 0)
-	stats, err := se.BatchRestore(context.Background(), []string{"data/file-000.bin"}, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), []string{"data/file-000.bin"}, t.TempDir())
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed)
 
@@ -1349,7 +1349,7 @@ func TestBatchRestore_SymlinkedParentDirect(t *testing.T) {
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
 
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"config.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"config.txt"}, dest)
 
 	assertNoEscape(t, outside, "config.txt")
 	assertRefused(t, stats, err)
@@ -1374,7 +1374,7 @@ func TestBatchRestore_SymlinkedParentChunked(t *testing.T) {
 	client := &mockS3Client{chunks: map[string][]byte{"c0": chunk}}
 
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{srcPath}, dest)
+		BatchRestore(restoreCtx(t), []string{srcPath}, dest)
 
 	assertNoEscape(t, outside, "config.txt")
 	assertRefused(t, stats, err)
@@ -1404,7 +1404,7 @@ func TestBatchRestore_SymlinkedLeafDirect(t *testing.T) {
 
 	stats, err := NewSelectiveExtractor(m, client, 0).
 		SetExisting(ExistingOverwrite). // past the #915 refusal, to the symlink guard
-		BatchRestore(context.Background(), []string{"config.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"config.txt"}, dest)
 
 	got, rerr := os.ReadFile(outsideFile)
 	require.NoError(t, rerr)
@@ -1438,7 +1438,7 @@ func TestBatchRestore_SymlinkedLeafChunked(t *testing.T) {
 
 	stats, err := NewSelectiveExtractor(m, client, 0).
 		SetExisting(ExistingOverwrite). // past the #915 refusal, to the symlink guard
-		BatchRestore(context.Background(), []string{srcPath}, dest)
+		BatchRestore(restoreCtx(t), []string{srcPath}, dest)
 
 	got, rerr := os.ReadFile(outsideFile)
 	require.NoError(t, rerr)
@@ -1462,7 +1462,7 @@ func TestBatchRestore_OrdinaryRestoreStillWorks(t *testing.T) {
 
 	dest := t.TempDir()
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"report.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"report.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored)
 
@@ -1489,7 +1489,7 @@ func TestBatchRestore_RealDirInDestStillWorks(t *testing.T) {
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
 
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"config.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"config.txt"}, dest)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), stats.Restored)
 
@@ -1524,7 +1524,7 @@ func TestBatchRestore_InRootSymlinkedParent(t *testing.T) {
 	client := &mockS3Client{chunks: map[string][]byte{"k": content}}
 
 	stats, err := NewSelectiveExtractor(m, client, 0).
-		BatchRestore(context.Background(), []string{"config.txt"}, dest)
+		BatchRestore(restoreCtx(t), []string{"config.txt"}, dest)
 
 	if _, statErr := os.Lstat(filepath.Join(real, "config.txt")); statErr == nil {
 		t.Fatal("restore followed an in-root symlinked parent: file landed in real/, not cache/")

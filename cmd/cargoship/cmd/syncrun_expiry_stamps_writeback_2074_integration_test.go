@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
 )
 
@@ -143,7 +144,10 @@ func TestRunOneSync_TheStampAnExpiryRecordsOfACompactionSurvivesItsCycle(t *test
 // chains to v2, gzipped again. It shows now, as it did when a cycle within
 // the entry's age ran between the prune and the expiry, and the full version
 // restores. On a store whose listings give no ETags, one of the compaction's
-// size doesn't show yet (#2075).
+// size doesn't show yet (#2075). #2078: there, with a role that can't HEAD
+// its manifests, a cycle within the entry's age cuts the chain with a stamp
+// of the compaction that holds no ETag, so the first expiry is the untold
+// full version.
 func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVersion(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -167,6 +171,17 @@ func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVer
 				require.Equal(t, []string{v3}, entryChain(t, p), "the chain check cut the chain at the compaction")
 			}
 			expireEntry(t, p)
+			if c.within && c.etagless {
+				// #2078: the cut records the compaction's stamp as listed,
+				// and this role can't HEAD it, so the stamp holds no ETag.
+				// The first expiry after the cut can't tell the compaction
+				// from a manifest of its size, and uploads the full version
+				// #2075 gives such a role, one expiry sooner.
+				res, err := runOneSync(context.Background(), p)
+				require.NoError(t, err)
+				requireUntoldExpiry(t, e, p, res, v3, want)
+				return
+			}
 			res := requireCacheCycle(t, p)
 			require.True(t, res.NoChanges, "the compaction is judged: the entry is refreshed")
 			require.Empty(t, heartbeatWarning(res))
@@ -188,6 +203,50 @@ func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVer
 	}
 }
 
+// keptCompactionOn2077 is keptCompaction2051's writer with balanced set, on
+// role from the cycle after v1 on: a store whose listings give no ETags, as
+// etaglessRole2070 gives one.
+func keptCompactionOn2077(t *testing.T, e *uploadEmulator, role *s3.Client) (p syncRunParams,
+	want map[string]string, v2, v3, key string) {
+	t.Helper()
+	ctx := context.Background()
+	var v1 string
+	p, want, v1 = writeOnlyPackedWriter(t, e)
+	p.s3Client = role
+	src := p.sourcePath
+	want["b.dat"] = randomText(t, 5<<20+1<<19)
+	touchFile(t, src, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	v2 = res.Result.UploadID
+	want["b.dat"], want["c.dat"] = randomText(t, 5<<20+1<<19), randomText(t, 5<<20+1<<19)
+	touchFile(t, src, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
+	touchFile(t, src, "c.dat", want["c.dat"], time.Now().Add(-time.Hour))
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	v3 = res.Result.UploadID
+	out, err := e.balance(t, p.prefix, v3, nil, "--execute")
+	require.NoError(t, err, out)
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err)
+	require.True(t, res.NoChanges)
+	require.Equal(t, []string{v3}, rewritesOf(t, p), "a cycle within the entry's age recorded the balance")
+	saved := map[string][]byte{}
+	for _, id := range []string{v1, v2} {
+		for _, k := range e.keysUnder(t, p.prefix, id) {
+			saved[k] = e.object(t, k)
+		}
+	}
+	pruneWriter(t, e, p, 1)
+	key = p.prefix + "/uploads/" + v3 + "/" + manifest.ManifestFileNameGZ
+	require.Contains(t, e.keysUnder(t, p.prefix, v3), key+preCompactBackupSuffix, "the prune compacted v3")
+	for k, b := range saved {
+		e.putObject(t, k, string(b))
+	}
+	assertDatasetRestores(t, e, p.prefix, want)
+	return p, want, v2, v3, key
+}
+
 // TestRunOneSync_APutBackOverAMarkedCompactionBelowTheHeadIsAFullVersionAtAnExpiry
 // pins #2077's review, M1. In keptCompaction2051's state, v4 replaced b.dat
 // and c.dat, and its cycle recorded v3's compaction (Rewrite.Compacted).
@@ -200,24 +259,49 @@ func TestRunOneSync_AManifestWrittenOverACompactionAfterTheFirstExpiryIsAFullVer
 // (#2074), it judged nothing, and the cycle built on a dataset that didn't
 // restore ("fetch ancestor … NoSuchKey"). The expiry holds the mark to the
 // record. With nothing put back, the entry is refreshed.
+//
+// #2070, #2075: and on a store whose listings give no ETags, by a HEAD's
+// ETag where the role may HEAD its manifests (headStamped): the same.
+// Before #2075, the expiry held the entry's stamp of v4's manifest, with the
+// ETag of its PUT, against the listing's "", and took it for another, so
+// each of these rows uploaded a full version that said v4's manifest was
+// replaced. Where a HEAD at the expiry is denied, a put-back of the backup,
+// of another size, is still another manifest, and the compaction, of the
+// size recorded, can't be told from one of its size written over it, nor
+// v4's manifest from its stamp: a full version that says so of both
+// (expiredCheck.untold), not a refresh.
 func TestRunOneSync_APutBackOverAMarkedCompactionBelowTheHeadIsAFullVersionAtAnExpiry(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		putBack bool
+		etags   bool // the store's listings give ETags
+		head    bool // without them, the role may HEAD its manifests at the expiry
 	}{
-		{"the backup put back over the compaction", true},
-		{"nothing put back", false},
+		{"the backup put back over the compaction", true, true, false},
+		{"nothing put back", false, true, false},
+		{"listings without ETags, HEAD allowed, the backup put back", true, false, true},
+		{"listings without ETags, HEAD allowed, nothing put back", false, false, true},
+		{"listings without ETags, HEAD denied at the expiry, the backup put back", true, false, false},
+		{"listings without ETags, HEAD denied at the expiry, nothing put back", false, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
 			ctx := context.Background()
-			p, want, v2, v3, key := keptCompaction2051(t, e, true)
+			var p syncRunParams
+			var want map[string]string
+			var v2, v3, key string
+			if c.etags {
+				p, want, v2, v3, key = keptCompaction2051(t, e, true)
+			} else {
+				p, want, v2, v3, key = keptCompactionOn2077(t, e, etaglessRole2070(e, true))
+			}
 			want["b.dat"], want["c.dat"] = randomText(t, 5<<20+1<<19), randomText(t, 5<<20+1<<19)
 			touchFile(t, p.sourcePath, "b.dat", want["b.dat"], time.Now().Add(-time.Hour))
 			touchFile(t, p.sourcePath, "c.dat", want["c.dat"], time.Now().Add(-time.Hour))
 			res, err := runOneSync(ctx, p)
 			require.NoError(t, err)
 			require.False(t, res.NoChanges)
+			v4 := res.Result.UploadID
 			require.Equal(t, v3, entryChain(t, p)[1], "v4 builds on v3")
 			rs, err := p.manifestCache.LoadRewrites(cacheKeyFor(p))
 			require.NoError(t, err)
@@ -225,6 +309,9 @@ func TestRunOneSync_APutBackOverAMarkedCompactionBelowTheHeadIsAFullVersionAtAnE
 				return r.UploadID == v3 && r.Compacted
 			}), "v4's cycle marked v3 compacted")
 
+			if !c.etags && !c.head {
+				p.s3Client = etaglessRole2070(e, false)
+			}
 			if c.putBack {
 				e.putObject(t, key, string(e.object(t, key+preCompactBackupSuffix)))
 			}
@@ -240,9 +327,26 @@ func TestRunOneSync_APutBackOverAMarkedCompactionBelowTheHeadIsAFullVersionAtAnE
 				requireFullVersionOver(t, e, p, res, v3, want)
 				return
 			}
-			t.Logf("warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
+			w := heartbeatWarning(res)
+			t.Logf("warning: %s; note: %s", w, res.CacheNote)
+			if !c.etags && !c.head {
+				// v4's manifest can't be told from its stamp either: the stamp
+				// holds the ETag of v4's PUT, the listing none, and the HEAD
+				// is denied.
+				assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "the compaction can't be told from one of its size")
+				assert.Contains(t, w, "the store's listing gives no ETag of the manifest of uploads "+
+					strings.Join(slices.Sorted(slices.Values([]string{v3, v4})), ", ")+", which a restore of it reads")
+				assert.Contains(t, w, etaglessAdvice)
+				assert.NotContains(t, w, "has been replaced", "nothing was written over it")
+				assert.Len(t, deletionTestVersions(t, e, p.prefix), n+1)
+				if t.Failed() {
+					t.FailNow()
+				}
+				assertDatasetRestores(t, e, p.prefix, want)
+				return
+			}
 			assert.True(t, res.NoChanges, "the mark is held to the record: the entry is refreshed")
-			assert.Empty(t, heartbeatWarning(res))
+			assert.Empty(t, w)
 			assert.Len(t, deletionTestVersions(t, e, p.prefix), n, "no full version")
 			assertDatasetRestores(t, e, p.prefix, want)
 		})

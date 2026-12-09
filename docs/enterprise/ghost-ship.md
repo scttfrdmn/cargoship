@@ -507,6 +507,18 @@ as before it expired, when both of these hold:
     of the one from before the balance, is taken for the compaction, recorded, and built
     on, and the dataset doesn't restore.
 
+  On a store whose listings give no ETags, as some S3-compatible stores, and proxies in
+  front of S3, don't give them
+  ([#2070](https://github.com/scttfrdmn/cargoship/issues/2070)), the
+  record holds the ETag a HEAD of each such manifest gives, one request a manifest, on such
+  stores only, and each later check HEADs it again to compare. The write-only policy lets
+  the writer HEAD its manifest objects. Where a HEAD gives none either, as when the role
+  may not make one, a manifest of another size is still told from the one recorded, but
+  one of the same size can't be: the first cycle that checks the record uploads a full
+  version, and its heartbeat says the store gives no ETags. That is once per balance or
+  compaction per writer. Before, the listing's empty ETag was taken for the one recorded,
+  so a manifest written over the balance's was built on, and the dataset didn't restore.
+
   [#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance would
   leave for a listing to see, which would remove the first three. The last two are about
   a prune's backup, which no such mark tells apart.
@@ -1473,6 +1485,21 @@ budget, as the resume would have recorded the completed upload. It keeps the upl
 resume state. On the agent's host the agent retires it as it does a failed cycle's, and
 lists the upload as unfinished; elsewhere, once what it stored is deleted, `cargoship resume
 clean <upload-id>` removes it.
+
+A refused cycle, or a refused resume of one, also marks the upload's local resume state
+refused ([#2055](https://github.com/scttfrdmn/cargoship/issues/2055)). A later `cargoship
+resume`, `upload --resume` or `create upload --resume` of it is refused before it writes
+anything, with `Upload <upload-id> can't be resumed. Nothing was written`, whether or not the
+state has a snapshot of the version the cycle builds on. Without one, as a cycle that
+couldn't save it leaves, a resume can't see that version change. Before, it completed the
+upload on that version as it is now. It would also record the upload in the budget whole,
+beside the record of what the cycle stored, so the budget would count that twice, which
+`budget reconcile` doesn't correct. A cycle whose check couldn't run (the listing of the
+version it builds on failed, as on a `503 SlowDown`) is marked too, as what it stored is
+recorded all the same, and the resume's refusal says the check couldn't run, with S3's error,
+and that nothing showed the version changed, rather than that it changed. If the mark can't be
+saved, the failure says so, and that the budget would count it twice. A build before v0.52.0
+ignores the mark.
 
 ::: danger Don't apply it with the AWS CLI on a shared bucket
 `aws s3api put-bucket-lifecycle-configuration` **replaces** every lifecycle rule on the

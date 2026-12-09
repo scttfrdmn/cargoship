@@ -19,10 +19,26 @@ import (
 
 // objectLister2012 answers a "/"-delimited listing of the objects it holds,
 // as S3 does: those directly under the prefix asked for, and the next level
-// of the rest as common prefixes. It counts the requests.
+// of the rest as common prefixes. It counts the requests. heads are the
+// ETags a HEAD gives of the objects, by key, as a store's that lists none
+// may (#2070); with none, a HEAD is denied.
 type objectLister2012 struct {
 	objects  map[string]manifest.ObjectStamp
 	requests *int
+	heads    map[string]string
+}
+
+func (l objectLister2012) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	*l.requests++
+	k := aws.ToString(in.Key)
+	switch etag, ok := l.heads[k]; {
+	case l.heads == nil:
+		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	case !ok:
+		return nil, &types.NotFound{}
+	default:
+		return &s3.HeadObjectOutput{ETag: aws.String(etag), ContentLength: aws.Int64(l.objects[k].Size)}, nil
+	}
 }
 
 func (l objectLister2012) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {

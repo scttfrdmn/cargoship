@@ -43,6 +43,10 @@ type reconcileOptions struct {
 	region      string
 	// movedAt is each --moved-at UPLOAD=TIME (parseMovedAt).
 	movedAt []string
+	// attribute is each --attribute UPLOAD:CLASS=TIME (parseAttribute), and
+	// note --note, why (#2036).
+	attribute []string
+	note      string
 	// stderr is where a warning goes: a location only other projects'
 	// entries name that S3 denied listing. nil discards it; the report
 	// names it either way.
@@ -68,7 +72,10 @@ It is a dry run unless --apply is given: it says what it would change and
 writes nothing. With --apply it writes those changes, and says exactly what
 it wrote. Nothing is ever rewritten: what it finds is written as closes,
 re-pricings and new entries dated at the snapshot, the store's time when the
-listing began, but a move's, which are dated when the move was made.
+listing began, but a move's, which are dated when the move was made. With
+--apply it also records, beside the accrual ledger, each location it listed
+in full, at the snapshot, with the uploads storing data there (the listing
+record), which bounds a later move there made by S3 Replication (replica).
 
 For each upload it finds one of these, each with a code that --json gives:
   gone           none of the upload's objects is stored, where its entry is
@@ -135,6 +142,17 @@ For each upload it finds one of these, each with a code that --json gives:
                  minimum storage duration still counts from its start, and
                  an early deletion is charged once, at the rate in force
                  when the data is deleted.
+  attributed     with --adopt and --attribute UPLOAD:CLASS=TIME, data
+                 counted by no project's budget (replica, below) is opened
+                 by hand in the project named from TIME, at that location's
+                 region, recording --note. TIME is when the copy there was
+                 made, no earlier than the latest close, or record, of the
+                 entries it may be a copy of, to which their storage is
+                 booked, and no later than when a run first listed it so,
+                 which the report gives (first_listed): a run with --apply
+                 records that first sighting, so the wait before attributing
+                 it isn't left out. --attribute is read from the right, so an
+                 upload ID holding ':' or '=' is read as given.
 
 An entry is re-priced only to the AWS Price List's price or an override's,
 never to the dated fallback table's. Where the Price List doesn't answer for
@@ -198,13 +216,21 @@ It leaves an entry as it is, and says why, when it can't tell:
                  was written (when they were recorded, or a later correction
                  found more of it): S3 Replication keeps the LastModified of
                  what it copies, so the listing can't date the move. Nothing
-                 is booked, on this run or any later one: its entries stay
-                 open at their recorded rate, and the data there isn't
-                 adopted, until a run with --adopt and --moved-at
-                 UPLOAD=TIME dates it. TIME is when the copy there was made,
-                 between when the latest of the entries was recorded and the
-                 snapshot: the data there is opened from TIME, and the
-                 entries are closed then, or where a later snapshot saw them.
+                 is booked: its entries stay open at their recorded rate,
+                 and the data there isn't adopted, until a run with --adopt
+                 can bound it. Where a listing of where it is now that a run
+                 with --apply recorded found none of the upload there, the
+                 copy was made after the latest such listing, however many
+                 found it there since: the data there is opened from the
+                 later of that listing and its earliest LastModified there
+                 (from the listing, for a class any of whose data there was
+                 last modified after the entries' data was written), and the
+                 entries are closed at the snapshot, which errs high. Or
+                 --moved-at UPLOAD=TIME dates it. TIME is when the copy
+                 there was made, between when the latest of the entries was
+                 recorded, or that listing, and the snapshot: the data there
+                 is opened from TIME, and the entries are closed then, or
+                 where a later snapshot saw them.
                  If the old copy was deleted well after TIME, its cost from
                  then to its deletion, past the last snapshot that saw it,
                  isn't booked. A run that doesn't list where it is now closes
@@ -223,8 +249,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  one were in it, or none was, or it is more than they stood
                  for, whose it is can't be told: no run books it, and every run
                  reports it, and warns on stderr, as counted by no project's
-                 budget, with its rate and a month of it. That errs low, and
-                 the budget gate doesn't see it.
+                 budget, with its rate, a month of it, and when it was first
+                 listed so. That errs low, and the budget gate doesn't see it,
+                 until a run of the project whose it is attributes it by hand
+                 (attributed). --moved-at is refused for it.
   unlisted      with a project: none of the upload is where its entry is
                  recorded, or its bucket is gone, but S3 denied listing a
                  location only other projects' entries are recorded under,
@@ -238,9 +266,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  is no one project's, is reported mixed_projects, naming them,
                  and isn't adopted; an entry there none, or less, of whose
                  data is in its class now stays open while that data may be
-                 its own. No run books such data, and no command closes an
-                 accrual entry, so the entry stays open for as long as that
-                 data is listed there so.
+                 its own. No run books such data, so the entry stays open for
+                 as long as that data is listed there so, unless it is
+                 re-attributed by hand to the project whose data it is now
+                 (budget entry reattribute), whose next run books the data.
 Data that no open entry stands for is reported as untracked
 (untracked, no_final_manifest, recent). --adopt opens it only in a project
 whose entries may stand for it, or whose entries are under its location
@@ -252,7 +281,9 @@ it lists <prefix>/uploads/ (and <prefix>//uploads/, where a release before
 #1012 put some), paginated, which needs only s3:ListBucket on each bucket.
 Every object under uploads/<id>/ but its manifests, partial manifests and
 compaction backups is the upload's data. It writes only the budget store's
-accrual ledger (accrual/*), and only with --apply. With a project it lists
+accrual ledger and its listing record (accrual/* on an S3 store; on a local
+store, budgets.accrual.json and budgets.accrual-listings.json beside its
+file), and only with --apply. With a project it lists
 every project's locations too, so it judges that project's entries as a run
 of every project does (an upload moved to another project's location is
 moved there, not gone), and changes only them. A listing that fails stops
@@ -286,6 +317,10 @@ Examples:
   # Book an upload moved with S3 Replication, copied on 31 January
   cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
 
+  # Attribute by hand a copy whose it is no run can tell, made on 31 January
+  cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2027-01-31 \
+    --note "replicated for project1, by the bucket's tags" --apply
+
   # The plan as JSON, with a code for each change
   cargoship budget reconcile --json
 `,
@@ -308,6 +343,9 @@ Examples:
 		"Leave uploads recorded, or closed, this recently before the snapshot for a later run")
 	cmd.Flags().StringArrayVar(&o.movedAt, "moved-at", nil,
 		"UPLOAD=TIME: when the copy where upload UPLOAD is now was made, for a move made with S3 Replication, which its listing can't date (RFC 3339, or a date in UTC); with --adopt (repeatable)")
+	cmd.Flags().StringArrayVar(&o.attribute, "attribute", nil,
+		"UPLOAD:CLASS=TIME: open data counted by no project's budget, upload UPLOAD's in CLASS, in the project named by hand, from TIME, when the copy was made (RFC 3339, or a date in UTC); with --adopt and --note (repeatable)")
+	cmd.Flags().StringVar(&o.note, "note", "", "Why --attribute is given, recorded with each entry it opens (at most 500 printable characters)")
 	cmd.Flags().StringVar(&o.region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&o.jsonOutput, "json", false, "Output as JSON")
 	cmd.Flags().BoolVarP(&o.verbose, "verbose", "v", false,
@@ -328,18 +366,58 @@ func parseMovedAt(args []string) (map[string]time.Time, error) {
 		if !ok || upload == "" || at == "" {
 			return nil, fmt.Errorf("%w: --moved-at %q isn't UPLOAD=TIME", ErrUsage, arg)
 		}
-		t, err := time.Parse(time.RFC3339, at)
+		t, err := parseTimeArg(at)
 		if err != nil {
-			if t, err = time.Parse(time.DateOnly, at); err != nil {
-				return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
-			}
+			return nil, fmt.Errorf("%w: --moved-at %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
 		}
 		if _, dup := out[upload]; dup {
 			return nil, fmt.Errorf("%w: --moved-at names upload %q twice", ErrUsage, upload)
 		}
-		out[upload] = t.UTC()
+		out[upload] = t
 	}
 	return out, nil
+}
+
+// parseTimeArg is a time a flag gives: RFC 3339, or a date, midnight UTC.
+func parseTimeArg(s string) (time.Time, error) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		if t, err = time.Parse(time.DateOnly, s); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return t.UTC(), nil
+}
+
+// parseAttribute is each --attribute UPLOAD:CLASS=TIME (args), read from the
+// right: the last '=' splits off TIME, and the last ':' before it CLASS,
+// which holds neither, so an upload ID holding either is read as given. TIME
+// is read as --moved-at's is. A malformed one is a usage error; one given
+// twice is the cost package's to refuse (ErrAttribute).
+func parseAttribute(args []string) ([]cost.ReconcileAttribute, error) {
+	var out []cost.ReconcileAttribute
+	for _, arg := range args {
+		head, at, _ := cutLast(arg, "=")
+		upload, class, _ := cutLast(head, ":")
+		if upload == "" || class == "" || at == "" {
+			return nil, fmt.Errorf("%w: --attribute %q isn't UPLOAD:CLASS=TIME", ErrUsage, arg)
+		}
+		t, err := parseTimeArg(at)
+		if err != nil {
+			return nil, fmt.Errorf("%w: --attribute %q: TIME %q isn't an RFC 3339 time (2027-01-31T12:00:00Z) or a date (2027-01-31)", ErrUsage, arg, at)
+		}
+		out = append(out, cost.ReconcileAttribute{UploadID: upload, Class: class, At: t})
+	}
+	return out, nil
+}
+
+// cutLast is s cut around the last sep: before it, after it, and whether
+// it was found; s and "" when it wasn't.
+func cutLast(s, sep string) (before, after string, found bool) {
+	if i := strings.LastIndex(s, sep); i >= 0 {
+		return s[:i], s[i+len(sep):], true
+	}
+	return s, "", false
 }
 
 // s3ReconcileLister lists each bucket with a client of its own, which
@@ -389,6 +467,18 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	case len(movedAt) > 0 && !o.adopt:
 		return fmt.Errorf("%w: --moved-at dates a move that a run with --adopt books; give --adopt (budget reconcile PROJECT --adopt --moved-at UPLOAD=TIME)", ErrUsage)
 	}
+	attribute, err := parseAttribute(o.attribute)
+	switch {
+	case err != nil:
+		return err
+	case len(attribute) > 0 && !o.adopt:
+		return fmt.Errorf("%w: --attribute opens data in the project named, which a run with --adopt does; give --adopt "+
+			"(budget reconcile PROJECT --adopt --attribute UPLOAD:CLASS=TIME --note TEXT)", ErrUsage)
+	case len(attribute) > 0 && o.note == "":
+		return fmt.Errorf("%w: --attribute needs --note, saying why, which each entry it opens records", ErrUsage)
+	case len(attribute) == 0 && o.note != "":
+		return fmt.Errorf("%w: --note says why --attribute is given, and this run is given none, so nothing would record it", ErrUsage)
+	}
 
 	mgr, err := loadCostManagerAt(ctx, store)
 	if err != nil {
@@ -404,7 +494,11 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	// failure, and a denied listing of its project's own locations, stops it.
 	mine := setOf(append(mgr.ReconcileLocations(o.project), given...))
 	locations := slices.Sorted(maps.Keys(setOf(append(mgr.ReconcileLocations(""), given...))))
-	at := mgr.ReconcileSnapshot()
+	// The listing record is read before any listing begins, so no record
+	// written after this run lists a location bounds its move there
+	// (#2066 review, M1).
+	start := mgr.StartReconcile()
+	at := start.At
 	listings := make([]cost.ReconcileListing, 0, len(locations))
 	var unlisted []string
 	for _, loc := range locations {
@@ -443,11 +537,15 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	rep, err := mgr.Reconcile(ctx, cost.ReconcileRequest{
 		Project: o.project, At: at, MinAge: o.minAge, Listings: listings, Given: given,
 		BucketsGone: o.bucketsGone, Adopt: o.adopt, Unlisted: unlisted, MovedAt: movedAt,
+		Attribute: attribute, Note: o.note, Start: start,
 	}, o.apply)
-	if errors.Is(err, cost.ErrMovedAt) {
+	if errors.Is(err, cost.ErrMovedAt) || errors.Is(err, cost.ErrAttribute) {
 		return fmt.Errorf("%w: %w; nothing was changed", ErrUsage, err)
 	}
-	if err != nil {
+	// A listing record that wasn't written leaves the ledger as written:
+	// the report says what it got, and the run exits 1 (#2066 review, L2).
+	unrecorded := errors.Is(err, cost.ErrListingsNotRecorded)
+	if err != nil && !unrecorded {
 		return err
 	}
 	if o.jsonOutput {
@@ -461,16 +559,24 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 	}
 	if o.stderr != nil {
 		warnUncounted(o.stderr, rep)
+		if rep.ListingRecordUnread != "" {
+			_, _ = fmt.Fprintf(o.stderr, "warning: the listing record can't be read, so no listing bounds a move made by S3 Replication on this "+
+				"run, and a run with --apply is refused: %s\n", rep.ListingRecordUnread)
+		}
+	}
+	var failed error // the listing record's, which exits 1 too
+	if unrecorded {
+		failed = err
 	}
 	if rep.Unreconciled > 0 {
 		var buckets []string
 		for _, b := range missingBuckets(rep) {
 			buckets = append(buckets, strconv.Quote(b))
 		}
-		return fmt.Errorf("%d entries in buckets S3 says don't exist (%s) were left open, unreconciled; once you've confirmed a bucket is gone, run again with --bucket-gone BUCKET",
-			rep.Unreconciled, strings.Join(buckets, ", "))
+		return errors.Join(failed, fmt.Errorf("%d entries in buckets S3 says don't exist (%s) were left open, unreconciled; once you've confirmed a bucket is gone, run again with --bucket-gone BUCKET",
+			rep.Unreconciled, strings.Join(buckets, ", ")))
 	}
-	return nil
+	return failed
 }
 
 // setOf is ss as a set.
@@ -667,6 +773,9 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	}) {
 		dated += ", but a move's, dated when the move was made"
 	}
+	if slices.ContainsFunc(rep.Changes, func(c cost.ReconcileChange) bool { return c.Code == cost.ReconcileAttributed }) {
+		dated += ", and an attribution's, dated when --attribute says the copy was made"
+	}
 	p("Reconcile of the accrual ledger at %s (UTC): %s\n", rep.At.UTC().Format(time.RFC3339), dated)
 	if !rep.Apply {
 		p("Dry run: nothing is written. --apply writes these changes.\n")
@@ -768,8 +877,12 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 			if u.Rate != nil {
 				rate = u.Rate.Net
 			}
-			p("  %q under %q: %s of %s at $%.4f a GB-month (net): about $%.2f a month: %s\n", u.UploadID, u.Location, formatBytes(u.Bytes),
-				strings.Join(quotedClasses(u.Data), ", "), rate, u.Uncounted.NetCost, u.Reason)
+			first := ""
+			if !u.FirstListed.IsZero() {
+				first = ", first listed so at " + u.FirstListed.UTC().Format(time.RFC3339)
+			}
+			p("  %q under %q: %s of %s at $%.4f a GB-month (net): about $%.2f a month%s: %s\n", u.UploadID, u.Location,
+				formatBytes(u.Bytes), strings.Join(quotedClasses(u.Data), ", "), rate, u.Uncounted.NetCost, first, u.Reason)
 		}
 	}
 	if len(rep.Unattributed) > 0 {
@@ -783,10 +896,16 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 	}
 
 	p("\n")
+	sighted := rep.SightingsRecorded > 0 || rep.SightingsRemoved > 0
+	listed := rep.ListingsRecorded > 0 // written beside the ledger (#2029)
 	switch {
-	case len(rep.Changes) == 0 && rep.Apply:
+	case len(rep.Changes) == 0 && !sighted && rep.Apply && listed:
+		p("Nothing to change in the accrual ledger, so nothing was written to it.\n")
+	case len(rep.Changes) == 0 && !sighted && rep.Apply:
 		p("Nothing to change, so nothing was written.\n")
-	case len(rep.Changes) == 0:
+	case len(rep.Changes) == 0 && !sighted && listed:
+		p("Nothing to change in the accrual ledger.\n")
+	case len(rep.Changes) == 0 && !sighted:
 		p("Nothing to change.\n")
 	case !rep.Apply:
 		p("Nothing written (dry run). --apply writes %s.\n", tally(rep))
@@ -796,6 +915,14 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 			p(", with the adoption of %d legacy records, as every save of the ledger saves it", rep.AdoptionsSaved)
 		}
 		p(".\n")
+	}
+	switch {
+	case listed && rep.Apply:
+		p("Recorded the listing of %d locations beside the accrual ledger, which bounds a later move to them made by S3 Replication.\n",
+			rep.ListingsRecorded)
+	case listed:
+		p("--apply records the listing of %d locations beside the accrual ledger, which bounds a later move to them made by S3 Replication.\n",
+			rep.ListingsRecorded)
 	}
 	for _, c := range tabled {
 		how := ""
@@ -866,9 +993,9 @@ func describeChange(c cost.ReconcileChange) string {
 		}
 	case cost.ReconcileLocated:
 		fmt.Fprintf(&b, "given location %q (%s)", c.Location, c.Detail)
-	case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened:
+	case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened, cost.ReconcileAttributed:
 		from := "the snapshot"
-		if c.Code == cost.ReconcileMovedOpened {
+		if c.Code == cost.ReconcileMovedOpened || c.Code == cost.ReconcileAttributed {
 			from = c.At.UTC().Format(time.RFC3339)
 		}
 		fmt.Fprintf(&b, "%s in %d objects opened from %s (%s)", formatBytes(c.ToBytes), c.ToObjects, from, c.Detail)
@@ -896,8 +1023,9 @@ func describeChange(c cost.ReconcileChange) string {
 	return b.String()
 }
 
-// tally counts rep's changes: closes, corrections, entries opened,
-// locations given, and re-pricings.
+// tally counts rep's changes: closes, corrections, entries opened (an
+// attribution's too), locations given, and re-pricings; and the first
+// sightings recorded and removed, where there are any.
 func tally(rep cost.ReconcileReport) string {
 	var closes, resized, opened, located, repriced int
 	for _, c := range rep.Changes {
@@ -906,7 +1034,7 @@ func tally(rep cost.ReconcileReport) string {
 			closes++
 		case cost.ReconcileResized:
 			resized++
-		case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened:
+		case cost.ReconcileClassOpened, cost.ReconcileAdopted, cost.ReconcileMovedOpened, cost.ReconcileAttributed:
 			opened++
 		case cost.ReconcileLocated:
 			located++
@@ -914,8 +1042,12 @@ func tally(rep cost.ReconcileReport) string {
 			repriced++
 		}
 	}
-	return fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d, re-pricings %d",
+	out := fmt.Sprintf("closes %d, corrections %d, entries opened %d, locations given %d, re-pricings %d",
 		closes, resized, opened, located, repriced)
+	if rep.SightingsRecorded > 0 || rep.SightingsRemoved > 0 {
+		out += fmt.Sprintf(", first sightings of data no project's budget counts recorded %d, removed %d", rep.SightingsRecorded, rep.SightingsRemoved)
+	}
+	return out
 }
 
 // dollars is v in dollars, to the cent, or to six places below a cent.

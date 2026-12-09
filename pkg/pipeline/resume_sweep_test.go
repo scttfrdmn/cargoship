@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -26,7 +28,10 @@ import (
 
 // fakeSweep is the S3 the sweep sees (sweepAPI): one page of objects and one
 // of multipart uploads, each upload's parts, and the deletes and aborts asked
-// for, which it records.
+// for, which it records. A DeleteObjects lists each key it deleted unless the
+// request is quiet, as S3 does; with empty, it answers with nothing and
+// deletes nothing (#2015's shape). A HEAD finds a key of objects it didn't
+// delete stored, and any other key not found.
 type fakeSweep struct {
 	objects    []types.Object
 	listErr    error
@@ -37,9 +42,20 @@ type fakeSweep struct {
 	deleteErr  error
 	refuse     map[string]string // key → the code DeleteObjects lists it under Errors with
 	abortErr   map[string]error  // by upload ID
+	empty      bool
 
 	deleted, aborted []string
 	calls            []string // each call's name, in order
+}
+
+func (f *fakeSweep) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	f.calls = append(f.calls, "HeadObject")
+	k := aws.ToString(in.Key)
+	stored := slices.ContainsFunc(f.objects, func(o types.Object) bool { return aws.ToString(o.Key) == k })
+	if !stored || slices.Contains(f.deleted, k) {
+		return nil, &smithy.GenericAPIError{Code: "NotFound", Message: "Not Found"}
+	}
+	return &s3.HeadObjectOutput{}, nil
 }
 
 func (f *fakeSweep) ListObjectsV2(_ context.Context, _ *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (
@@ -75,6 +91,9 @@ func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, 
 		return nil, f.deleteErr
 	}
 	out := &s3.DeleteObjectsOutput{}
+	if f.empty {
+		return out, nil
+	}
 	for _, o := range in.Delete.Objects {
 		k := aws.ToString(o.Key)
 		if code, ok := f.refuse[k]; ok {
@@ -82,6 +101,9 @@ func (f *fakeSweep) DeleteObjects(_ context.Context, in *s3.DeleteObjectsInput, 
 			continue
 		}
 		f.deleted = append(f.deleted, k)
+		if !aws.ToBool(in.Delete.Quiet) {
+			out.Deleted = append(out.Deleted, types.DeletedObject{Key: o.Key})
+		}
 	}
 	return out, nil
 }
@@ -176,8 +198,8 @@ func TestSweepObjects_ARefusedDeleteIsCounted(t *testing.T) {
 		p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
 		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, &manifest.Manifest{}) })
 		assert.Contains(t, stderr, "Could not delete s3://b/p/uploads/u/shard-1/chunk-998.tar.zst, which a stopped "+
-			"run stored and no manifest names: AccessDenied: refused. It stays billed until you delete it; the budget "+
-			"counts it")
+			"run stored and no manifest names: AccessDenied: refused. It may still be stored and billed until you delete "+
+			"it; the budget counts it")
 		assert.NotContains(t, stderr, "chunk-999")
 		assert.Equal(t, SweepTotal{Objects: 1, Bytes: 10, ByClass: map[types.StorageClass]ClassTotal{
 			types.StorageClassStandard: {Objects: 1, Bytes: 10}}}, p.swept, "only what it deleted")
@@ -240,7 +262,7 @@ func TestSweepUploads(t *testing.T) {
 		abortErr: map[string]error{"refused": errors.New("AccessDenied: no abort")},
 	}
 	p := sweepPipeline(started)
-	stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, "p/uploads/u/", started) })
+	stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, []string{"p/uploads/u/"}, started) })
 	assert.Equal(t, []string{"quiet"}, f.aborted)
 	assert.Equal(t, SweepTotal{Uploads: 1, UploadBytes: 12}, p.swept)
 	assert.Contains(t, stderr, "Left the multipart upload of s3://b/p/uploads/u/shard-0/chunk-996.tar.zst: it "+
@@ -612,6 +634,75 @@ func TestSweepWith_APrefixWithAnInnerDoubleSlash(t *testing.T) {
 				p.undeleted, "only the stopped cycle's object is counted")
 		})
 	}
+}
+
+// TestSweepWith_ALegacyRoot pins #2049. A resume state saved before #1012
+// can carry the prefix "p/", so the uploaders store its chunks at
+// p//uploads/<id>/…, which S3 keeps apart from p/uploads/<id>/. The sweep
+// listed only the latter, so what a stopped run left under the former stayed,
+// billed and named nowhere. It lists both now, and keeps what the manifest
+// names or this run sent in either form. A state with a normalized prefix
+// lists one root, as before.
+func TestSweepWith_ALegacyRoot(t *testing.T) {
+	started := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	m := &manifest.Manifest{Chunks: []manifest.ChunkEntry{{S3Key: "uploads/u/shard-0/chunk-0.tar.zst"}}}
+	newFake := func() *fakeSweep { // a server that ignores Prefix, as the emulator does for uploads (#1715)
+		return &fakeSweep{
+			objects: []types.Object{
+				object("p//uploads/u/shard-0/chunk-0.tar.zst", 10, before),   // the manifest's
+				object("p//uploads/u/shard-1/chunk-1.tar.zst", 11, before),   // this run's
+				object("p//uploads/u/shard-1/chunk-999.tar.zst", 12, before), // a stopped run's, at the legacy root
+				object("p/uploads/u/shard-0/chunk-998.tar.zst", 13, before),  // a stopped run's, at the upload's root
+			},
+			uploads: []types.MultipartUpload{mpu("p//uploads/u/shard-0/chunk-997.tar.zst", "legacy", before)},
+		}
+	}
+	for _, tc := range []struct {
+		prefix                   string
+		lists                    int
+		wantDeleted, wantAborted []string
+	}{
+		{"p/", 2, []string{"p/uploads/u/shard-0/chunk-998.tar.zst", "p//uploads/u/shard-1/chunk-999.tar.zst"},
+			[]string{"legacy"}},
+		{"p", 1, []string{"p/uploads/u/shard-0/chunk-998.tar.zst"}, nil},
+	} {
+		t.Run("prefix "+tc.prefix, func(t *testing.T) {
+			f := newFake()
+			p := sweepPipeline(started)
+			p.config.S3Prefix = tc.prefix
+			p.multiPrefixUploader = &S3MultiPrefixUploaderStage{}
+			p.multiPrefixUploader.noteSent("uploads/u/shard-1/chunk-1.tar.zst")
+			p.sweepWith(context.Background(), f, m)
+			assert.Equal(t, tc.wantDeleted, f.deleted)
+			assert.Equal(t, tc.wantAborted, f.aborted)
+			assert.Equal(t, tc.lists, slices.Index(f.calls, "DeleteObjects"), "%v", f.calls)
+		})
+	}
+}
+
+// TestDeleteReplaced_CountsWhatItDeletedByClass pins #2049: what a resume
+// left out of its manifest and deleted is counted by class
+// (Result.ReplacedDeleted), so the budget books the early deletion of what it
+// deleted from GLACIER_IR, as it does the sweep's. What S3 refused is
+// counted in Undeleted, as before.
+func TestDeleteReplaced_CountsWhatItDeletedByClass(t *testing.T) {
+	store := &replacedStore{refused: []string{"p/uploads/u/shard-1/chunk-4.tar.zst"},
+		held: map[string]types.ObjectStorageClass{"p/uploads/u/shard-1/chunk-3.tar.zst": types.ObjectStorageClassGlacierIr,
+			"p/uploads/u/shard-1/chunk-4.tar.zst": types.ObjectStorageClassGlacierIr}}
+	p := sweepPipeline(time.Now())
+	p.config.S3Client, p.config.S3StorageClass = store.client(t), "GLACIER_IR"
+	p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"},
+		{S3Key: "uploads/u/shard-1/chunk-4.tar.zst"}}
+	p.resumeIdx = &resumeIndex{perChunkBytes: map[string]int64{"uploads/u/shard-1/chunk-3.tar.zst": 4096,
+		"uploads/u/shard-1/chunk-4.tar.zst": 512}}
+	_ = captureStderr(t, func() { _ = captureStdout2004(t, func() { p.deleteReplaced(context.Background()) }) })
+	r := &Result{}
+	p.addUndeleted(r)
+	r.ReplacedDeleted = p.replacedDeleted
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassGlacierIr: {Bytes: 4096, Objects: 1}},
+		r.ReplacedDeleted)
+	assert.Equal(t, ClassTotal{Bytes: 512, Objects: 1}, r.Undeleted)
 }
 
 func TestSweptBytes(t *testing.T) {

@@ -450,6 +450,20 @@ func MarkCompleted(uploadID string) error {
 	return SaveState(state)
 }
 
+// MarkRefused records in uploadID's state that a run's check of parent, the
+// version it builds on, refused the version it stored (#2055): what the check
+// found of parent, and why it couldn't run, checkErr, when it couldn't
+// (UploadState.RefusedParent, RefusedWhat and RefusedErr). It returns an
+// error wrapping ErrStateNotFound when the upload has no state.
+func MarkRefused(uploadID, parent, what, checkErr string) error {
+	state, err := LoadState(uploadID)
+	if err != nil {
+		return err
+	}
+	state.RefusedParent, state.RefusedWhat, state.RefusedErr = parent, what, checkErr
+	return SaveState(state)
+}
+
 // MarkFoundCompleted marks uploadID's local state completed (MarkCompleted)
 // when a resume of the upload finds its final manifest stored (#1756), so
 // there is nothing to resume. It returns what to say of the state, "" when

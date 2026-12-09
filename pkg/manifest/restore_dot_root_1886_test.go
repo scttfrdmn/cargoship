@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -42,7 +41,7 @@ func TestRestore_ADotRootIsJudgedByTheWholeVersion(t *testing.T) {
 		t.Run("root "+strconv.Quote(root), func(t *testing.T) {
 			m, client := windowsWriterArchive(t, root, files)
 			dest := t.TempDir()
-			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), files, dest)
+			stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), files, dest)
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)
 			assert.Equal(t, files, restoredTree(t, dest))
@@ -143,7 +142,7 @@ func TestBatchRestore_ABackslashTargetIsTriedAsWrittenFirst(t *testing.T) {
 	m, client := windowsWriterArchive(t, "/home/u/data", []string{"/home/u/data/sub/odd/name.txt",
 		`/home/u/data/sub/odd\name.txt`})
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), []string{`odd\name.txt`}, dest)
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{`odd\name.txt`}, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, []string{`sub/odd\name.txt`}, restoredTree(t, dest))
@@ -162,7 +161,7 @@ func TestBatchRestore_SaysWhenItReadATargetsBackslashAsASeparator(t *testing.T) 
 	}
 	m, client := windowsWriterArchive(t, "/home/u/data", []string{"/home/u/data/top.txt", "/home/u/data/sub/y.txt"})
 	dest := t.TempDir()
-	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(context.Background(), []string{`sub\y.txt`}, dest)
+	stats, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), []string{`sub\y.txt`}, dest)
 	require.NoError(t, err)
 	require.Zero(t, stats.Failed, "%v", stats.Errors)
 	assert.Equal(t, []string{"sub/y.txt"}, restoredTree(t, dest))

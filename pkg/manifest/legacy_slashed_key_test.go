@@ -145,7 +145,7 @@ func TestBatchRestore_LegacySlashedPrefix(t *testing.T) {
 					se.SetPrefix(readPrefix)
 				}
 				dest := t.TempDir()
-				stats, err := se.BatchRestore(context.Background(), []string{"data/a.txt", "data/b.txt"}, dest)
+				stats, err := se.BatchRestore(restoreCtx(t), []string{"data/a.txt", "data/b.txt"}, dest)
 				require.NoError(t, err)
 				require.Equal(t, int64(0), stats.Failed, "errors: %v", stats.Errors)
 				assert.Equal(t, int64(2), stats.Restored)
@@ -186,7 +186,7 @@ func TestLegacySlashedPrefix_MissingAtBoth(t *testing.T) {
 	m, store := legacySlashedArchive(t, false)
 	store.objects = map[string][]byte{}
 
-	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt", "data/b.txt"}, t.TempDir())
+	stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), []string{"data/a.txt", "data/b.txt"}, t.TempDir())
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), stats.Failed)
 	assert.Equal(t, int64(0), stats.Restored)
@@ -227,7 +227,7 @@ func TestLegacySlashedPrefix_Fallback(t *testing.T) {
 			m.Prefix = tt.prefix
 			store.objects, store.err = map[string][]byte{}, tt.err
 
-			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(context.Background(), []string{"data/a.txt"}, t.TempDir())
+			stats, err := NewSelectiveExtractor(m, store, 0).BatchRestore(restoreCtx(t), []string{"data/a.txt"}, t.TempDir())
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), stats.Failed)
 			assert.Len(t, store.askedFor(), tt.asked, "asked for %v", store.askedFor())

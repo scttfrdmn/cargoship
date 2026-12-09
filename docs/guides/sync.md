@@ -793,6 +793,16 @@ Before, the cycles built on a dataset that didn't restore, with no warning. The
 next expiry refreshed the entry when the copy was of the manifest the writer
 had stored, so it never healed.
 
+On a store whose listings give no ETags, the writer records the ETag a HEAD
+gives of the compaction, where its role may HEAD its manifests. When the
+compacted version is the one the cycle builds on, each cycle compares it with
+the HEAD of that version's manifest the cycle already makes. For a version
+below it, a cycle compares the manifest's size, and the next expiry compares a
+HEAD. Where the role may not HEAD them, a manifest of the compaction's size
+written over it isn't seen, and the first expiry after the chain is recorded
+uploads a full version, whose heartbeat says the store's listing gives no ETag
+of the manifest.
+
 If S3 denies the listing of a version's `uploads/<id>/` that this check needs,
 the cycle builds on the version as before, and its heartbeat warns that a
 delete of a version the chain runs through isn't seen. A deleted version the

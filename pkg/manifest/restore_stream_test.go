@@ -113,7 +113,7 @@ func TestBatchRestore_LargeFileMemoryBounded(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			stats, err := se.BatchRestore(context.Background(), []string{path}, dest)
+			stats, err := se.BatchRestore(restoreCtx(t), []string{path}, dest)
 			runtime.ReadMemStats(&after)
 			require.NoError(t, err)
 			require.Zero(t, stats.Failed, "%v", stats.Errors)
@@ -160,7 +160,7 @@ func TestBatchRestore_StreamedChunkFailsLoudly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			se := NewSelectiveExtractor(newManifest(tc.declared), &unsizedReader{r: tc.stored}, 0)
 			dest := t.TempDir()
-			stats, err := se.BatchRestore(context.Background(), []string{path}, dest)
+			stats, err := se.BatchRestore(restoreCtx(t), []string{path}, dest)
 			require.NoError(t, err)
 			assert.Zero(t, stats.Restored)
 			assert.Equal(t, int64(1), stats.Failed)

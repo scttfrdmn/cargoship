@@ -1,7 +1,6 @@
 package manifest
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -22,7 +21,7 @@ func sharedRestore(t *testing.T, m *Manifest, objects map[string][]byte, targets
 	se := NewSelectiveExtractor(m, store, 0).SetBucket("test-bucket").SetConcurrency(workers)
 	var w *wholeChunks
 	se.sawWholeChunks = func(x *wholeChunks) { w = x }
-	stats, err := se.BatchRestore(context.Background(), targets, t.TempDir())
+	stats, err := se.BatchRestore(restoreCtx(t), targets, t.TempDir())
 	require.NoError(t, err)
 	require.NotNil(t, w, "the call's shared chunks")
 	return stats, w, store
