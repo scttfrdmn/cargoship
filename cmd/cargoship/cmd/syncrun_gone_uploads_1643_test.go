@@ -56,6 +56,12 @@ func (l delimitedLister) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2In
 	return out, nil
 }
 
+// HeadObject is a role S3 denies every HEAD to: the listings give ETags,
+// so the chain check makes none (#2070).
+func (delimitedLister) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+}
+
 // TestGoneUploads_ReadsEveryPage pins #1643's review: S3 names at most 1000
 // uploads a page, and a loop that read only the first would call every upload
 // past those gone, and re-upload the whole dataset every cycle.
@@ -77,6 +83,10 @@ func TestGoneUploads_ReadsEveryPage(t *testing.T) {
 type deniedLister struct{}
 
 func (deniedLister) ListObjectsV2(context.Context, *s3.ListObjectsV2Input, ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+}
+
+func (deniedLister) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
 	return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
 }
 

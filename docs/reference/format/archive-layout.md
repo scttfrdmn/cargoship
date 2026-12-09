@@ -156,7 +156,15 @@ upload's manifest is stored in the upload folder that key is in. The same
 upload copied to the bucket root stores its objects at exactly those keys. A
 folder counts from its first manifest object (a partial manifest included),
 so don't run those commands on an upload while its copy is still being
-written to the bucket root, before the copy's first manifest is stored. The
+written to the bucket root, before the copy's first manifest is stored. A
+direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
+`..` segment, stored its files under the prefix cleaned
+(`x/y/uploads/{upload-id}/files/…` for `s3://b/x//y`, or
+`x/y/uploads/{upload-id}/…` from v0.31.0 to v0.43.x), apart from its manifest
+(#2052). Those commands treat such a file as one at an earlier release's key,
+and never remove or tag one there whose key has the shape of an upload's chunk
+(`shard-{n}/…`) or manifest (`manifest.…`): it may be the object of an upload
+stored at the cleaned prefix that hasn't stored its first manifest yet. The
 scheme here is for understanding and for tools that scan a bucket without a
 manifest.
 :::

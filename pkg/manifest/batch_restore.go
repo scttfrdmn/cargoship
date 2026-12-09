@@ -245,6 +245,11 @@ type SelectiveExtractor struct {
 	// restores. Set with SetFlatten(true).
 	flatten bool
 
+	// offersFlatten is whether a refusal may offer --flatten: SetFlatten was
+	// called, as by the commands that have it (restore, download), and not by
+	// shell or browse (#2092 review).
+	offersFlatten bool
+
 	// existing says what to do about a file already at a destination path
 	// (#915). The zero value refuses the whole restore.
 	existing ExistingFilePolicy
@@ -373,9 +378,10 @@ func (se *SelectiveExtractor) SetExisting(p ExistingFilePolicy) *SelectiveExtrac
 // SetFlatten toggles flat restore layout (destDir/<basename> per file) instead
 // of the default dataset-relative layout. Returns the receiver for chaining.
 // Handy for targeted restores where the caller just wants the file(s) in one
-// directory. Two files with the same basename are refused (#908).
+// directory. Two files with the same basename are refused (#908). A caller
+// sets it, either way, when it has a --flatten for a refusal to offer.
 func (se *SelectiveExtractor) SetFlatten(f bool) *SelectiveExtractor {
-	se.flatten = f
+	se.flatten, se.offersFlatten = f, true
 	return se
 }
 
@@ -444,10 +450,18 @@ func (se *SelectiveExtractor) digestMismatch(entry *FileEntry, sum []byte) bool 
 // result is guaranteed to stay inside destDir (#282): manifests store absolute
 // source paths and a crafted manifest could contain `..`, so leading
 // slashes/volume and `.`/`..` segments are stripped and containment verified.
+// On Windows a path it can't create is refused too (unwritableName).
 func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, error) {
 	clean, err := se.restoreSegments(entryPath)
 	if err != nil {
 		return "", err
+	}
+	// #2092 review, L1: on Windows a Linux or macOS name's backslash would
+	// be read as a separator (restoreSegments slashes it).
+	if !se.windowsSource(entryPath) {
+		if err := backslashUnwritable(entryPath, len(clean), se.offersFlatten); err != nil {
+			return "", err
+		}
 	}
 
 	out := filepath.Join(append([]string{destDir}, clean...)...)
@@ -463,6 +477,11 @@ func (se *SelectiveExtractor) restorePath(destDir, entryPath string) (string, er
 	}
 	if absOut != absDest && !strings.HasPrefix(absOut, absDest+string(filepath.Separator)) {
 		return "", fmt.Errorf("refusing to restore %q: path escapes destination", entryPath)
+	}
+	// #2072: a name this destination can't create is refused before anything
+	// is written for it, with the reason.
+	if err := unwritableName(destDir, out, entryPath, se.offersFlatten); err != nil {
+		return "", err
 	}
 	return out, nil
 }
@@ -1141,6 +1160,14 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 			} else {
 				se.noteFailure(stats, 1, fmt.Errorf("%s: not found in manifest", target))
 			}
+			continue
+		}
+		// #2072: a name the destination can't create fails here, with the
+		// reason, and isn't fetched. Found as a chunk's stream wrote it, it
+		// stopped the stream, and failed the files after it too.
+		var unwritable *unwritableError
+		if _, err := se.restorePath(destDir, entry.Path); errors.As(err, &unwritable) {
+			se.noteFailure(stats, 1, err)
 			continue
 		}
 		if err := aliased[i]; err != nil {

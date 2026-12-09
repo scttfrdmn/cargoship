@@ -26,6 +26,8 @@ func TestRecordManifests(t *testing.T) {
 		ManifestSizes: map[string]int64{mf: 100}}
 	unsized := before
 	unsized.ManifestSizes = nil
+	etagless := before // #2070: made from a store's listing that gave no ETags
+	etagless.Manifests = map[string]string{mf: ""}
 	named := map[string]bool{recordedChunk: true}
 	type want struct {
 		manifests map[string]string
@@ -86,6 +88,23 @@ func TestRecordManifests(t *testing.T) {
 			objects: map[string]string{mf: `"m3"`, bak: `"m0"`}, sizes: map[string]int64{mf: 300, bak: 100},
 			modified: map[string]time.Time{mf: at(20), bak: at(20)}, before: unsized, recorded: true,
 			want: want{replaced: mf}},
+		// #2070: "" is no ETag.
+		{name: "no ETags, of the size recorded, no balance since: replaced",
+			objects: map[string]string{mf: "", recordedChunk: ""}, sizes: map[string]int64{mf: 100},
+			modified: map[string]time.Time{mf: at(10), recordedChunk: at(9)}, before: etagless, recorded: true,
+			want: want{replaced: mf}},
+		{name: "no ETags, of another size, no balance since: replaced",
+			objects: map[string]string{mf: "", recordedChunk: ""}, sizes: map[string]int64{mf: 90},
+			modified: map[string]time.Time{mf: at(20), recordedChunk: at(9)}, before: etagless, recorded: true,
+			want: want{replaced: mf}},
+		{name: "no ETag recorded, one listed of the size recorded: replaced",
+			objects: map[string]string{mf: `"m1"`, recordedChunk: `"r"`}, sizes: map[string]int64{mf: 100},
+			modified: map[string]time.Time{mf: at(10), recordedChunk: at(9)}, before: etagless, recorded: true,
+			want: want{replaced: mf}},
+		{name: "no ETags, a compaction, its backup the size recorded: the compaction's are recorded",
+			objects: map[string]string{mf: "", bak: ""}, sizes: map[string]int64{mf: 300, bak: 100},
+			modified: map[string]time.Time{mf: at(20), bak: at(20)}, before: etagless, recorded: true,
+			want: want{manifests: map[string]string{mf: ""}, sizes: map[string]int64{mf: 300}, compacted: true}},
 		{name: "a record with no manifests, from a cycle the expiry didn't vouch for: none",
 			objects: map[string]string{mf: `"m2"`}, sizes: map[string]int64{mf: 120},
 			before: manifestcache.Rewrite{UploadID: id}, recorded: true},

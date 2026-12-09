@@ -61,25 +61,74 @@ func TestSyncParent_FinalManifestSizes(t *testing.T) {
 
 // TestSyncParent_UnrecordedManifest pins which final manifest a record
 // doesn't list (#1859): the first, in the order a read tries them, whose key
-// or ETag isn't one recorded, quotes aside.
+// or ETag isn't one recorded, quotes aside. #2070: or that can't be told
+// from the one recorded, for want of an ETag, listed or a HEAD's.
 func TestSyncParent_UnrecordedManifest(t *testing.T) {
 	k := r3Keys
+	sized := map[string]int64{k.mf: 100}
 	for _, tc := range []struct {
 		name     string
 		objects  map[string]string
+		heads    map[string]string // a HEAD's ETags of those listed with none
 		recorded map[string]string
+		recSizes map[string]int64 // the sizes recorded; the ones listed are sized's
 		want     string
 	}{
-		{"the one recorded", map[string]string{k.mf: `"m"`}, map[string]string{k.mf: `"m"`}, ""},
-		{"the one recorded, unquoted", map[string]string{k.mf: "m"}, map[string]string{k.mf: `"m"`}, ""},
-		{"another ETag", map[string]string{k.mf: `"n"`}, map[string]string{k.mf: `"m"`}, k.mf},
-		{"another key", map[string]string{k.mf: `"m"`, k.enc: `"e"`}, map[string]string{k.mf: `"m"`}, k.enc},
-		{"none stored", map[string]string{k.chunk: `"c"`}, map[string]string{k.mf: `"m"`}, ""},
-		{"none recorded", map[string]string{k.mf: `"m"`}, nil, k.mf},
+		{"the one recorded", map[string]string{k.mf: `"m"`}, nil, map[string]string{k.mf: `"m"`}, nil, ""},
+		{"the one recorded, unquoted", map[string]string{k.mf: "m"}, nil, map[string]string{k.mf: `"m"`}, nil, ""},
+		{"another ETag", map[string]string{k.mf: `"n"`}, nil, map[string]string{k.mf: `"m"`}, nil, k.mf},
+		{"another key", map[string]string{k.mf: `"m"`, k.enc: `"e"`}, nil, map[string]string{k.mf: `"m"`}, nil, k.enc},
+		{"none stored", map[string]string{k.chunk: `"c"`}, nil, map[string]string{k.mf: `"m"`}, nil, ""},
+		{"none recorded", map[string]string{k.mf: `"m"`}, nil, nil, nil, k.mf},
+		{"no ETag listed or recorded, of the size recorded", map[string]string{k.mf: ""}, nil,
+			map[string]string{k.mf: ""}, sized, k.mf},
+		{"no ETag listed or recorded, of another size", map[string]string{k.mf: ""}, nil,
+			map[string]string{k.mf: ""}, map[string]int64{k.mf: 99}, k.mf},
+		{"no ETag listed or recorded, no size recorded", map[string]string{k.mf: ""}, nil,
+			map[string]string{k.mf: ""}, nil, k.mf},
+		{"no ETag listed, a HEAD's the one recorded", map[string]string{k.mf: ""}, map[string]string{k.mf: `"m"`},
+			map[string]string{k.mf: "m"}, sized, ""},
+		{"no ETag listed, a HEAD's another", map[string]string{k.mf: ""}, map[string]string{k.mf: `"n"`},
+			map[string]string{k.mf: `"m"`}, sized, k.mf},
+		{"no ETag recorded, a HEAD's listed", map[string]string{k.mf: ""}, map[string]string{k.mf: `"m"`},
+			map[string]string{k.mf: ""}, sized, k.mf},
+		{"no ETag recorded, the listing's", map[string]string{k.mf: `"m"`}, nil, map[string]string{k.mf: ""}, sized, k.mf},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := &syncParent{prefix: "p", uploadID: r3ID, objects: tc.objects}
-			assert.Equal(t, tc.want, v.unrecordedManifest(tc.recorded))
+			v := &syncParent{prefix: "p", uploadID: r3ID, objects: tc.objects, heads: tc.heads, sizes: sized}
+			r := manifestcache.Rewrite{UploadID: r3ID, Manifests: tc.recorded, ManifestSizes: tc.recSizes}
+			assert.Equal(t, tc.want, v.unrecordedManifest(r))
+		})
+	}
+}
+
+// TestMatchManifest pins how a manifest listed compares with the one a
+// record lists (#2070): by ETag where both have one, quotes aside; by size
+// where either has none and the sizes differ; and otherwise it can't be
+// told from it. "" is no ETag, so two "" are never the same object.
+func TestMatchManifest(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		etag     string
+		size     int64
+		sized    bool
+		rec      string
+		recSize  int64
+		recSized bool
+		want     manifestMatch
+	}{
+		{"the same ETag", `"m"`, 1, true, "m", 2, true, sameManifest},
+		{"another ETag, of the same size", `"m"`, 1, true, `"n"`, 1, true, otherManifest},
+		{"no ETags, of the same size", "", 1, true, "", 1, true, untoldManifest},
+		{"no ETags, of another size", "", 1, true, "", 2, true, otherManifest},
+		{"no ETags, no size recorded", "", 1, true, "", 0, false, untoldManifest},
+		{"no ETags, not listed with a size", "", 0, false, "", 2, true, untoldManifest},
+		{"none listed, one recorded, of the same size", "", 1, true, `"m"`, 1, true, untoldManifest},
+		{"one listed, none recorded, of another size", `"m"`, 1, true, "", 2, true, otherManifest},
+		{"quotes only", `""`, 1, true, `""`, 1, true, untoldManifest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, matchManifest(tc.etag, tc.size, tc.sized, tc.rec, tc.recSize, tc.recSized))
 		})
 	}
 }
@@ -121,6 +170,16 @@ func TestSyncParent_CompactionOf(t *testing.T) {
 			map[string]int64{k.mf: 100, k.bak: 100}, sized, false},
 		{"no size recorded, a manifest at the backup's size", map[string]string{k.mf: `"m2-1"`, k.bak: `"m1"`},
 			map[string]int64{k.mf: 7, k.bak: 7}, unsized, false},
+		// #2070: "" is no ETag.
+		{"no size recorded, no ETags", map[string]string{k.mf: "", k.bak: ""},
+			map[string]int64{k.mf: 300, k.bak: 7}, manifestcache.Rewrite{UploadID: r3ID,
+				Manifests: map[string]string{k.mf: ""}}, false},
+		{"no ETags, a backup of the size recorded", map[string]string{k.mf: "", k.bak: ""},
+			map[string]int64{k.mf: 300, k.bak: 100}, manifestcache.Rewrite{UploadID: r3ID,
+				Manifests: map[string]string{k.mf: ""}, ManifestSizes: map[string]int64{k.mf: 100}}, true},
+		{"no ETags, the manifest recorded's size", map[string]string{k.mf: "", k.bak: ""},
+			map[string]int64{k.mf: 100, k.bak: 100}, manifestcache.Rewrite{UploadID: r3ID,
+				Manifests: map[string]string{k.mf: ""}, ManifestSizes: map[string]int64{k.mf: 100}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := &syncParent{prefix: "p", uploadID: r3ID, objects: tc.objects, sizes: tc.sizes}

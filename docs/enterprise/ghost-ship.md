@@ -507,6 +507,18 @@ as before it expired, when both of these hold:
     of the one from before the balance, is taken for the compaction, recorded, and built
     on, and the dataset doesn't restore.
 
+  On a store whose listings give no ETags, as some S3-compatible stores, and proxies in
+  front of S3, don't give them
+  ([#2070](https://github.com/scttfrdmn/cargoship/issues/2070)), the
+  record holds the ETag a HEAD of each such manifest gives, one request a manifest, on such
+  stores only, and each later check HEADs it again to compare. The write-only policy lets
+  the writer HEAD its manifest objects. Where a HEAD gives none either, as when the role
+  may not make one, a manifest of another size is still told from the one recorded, but
+  one of the same size can't be: the first cycle that checks the record uploads a full
+  version, and its heartbeat says the store gives no ETags. That is once per balance or
+  compaction per writer. Before, the listing's empty ETag was taken for the one recorded,
+  so a manifest written over the balance's was built on, and the dataset didn't restore.
+
   [#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance would
   leave for a listing to see, which would remove the first three. The last two are about
   a prune's backup, which no such mark tells apart.

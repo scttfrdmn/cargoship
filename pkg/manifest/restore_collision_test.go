@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,7 +109,10 @@ func TestCheckOutputCollisions_SplitPartsAndLimits(t *testing.T) {
 
 	var many []*FileEntry
 	for i := 0; i < 15; i++ {
-		many = append(many, &FileEntry{Path: filepath.Join("d", string(rune('a'+i)), "same.txt")})
+		// A slash path: the manifest records no file to say its paths are a
+		// Windows writer's, so a `\` would be part of a name, which Windows
+		// refuses (#2092 review, L1).
+		many = append(many, &FileEntry{Path: path.Join("d", string(rune('a'+i)), "same.txt")})
 	}
 	_, _, err = se.checkOutputCollisions(root, dest, many)
 	require.Error(t, err)
