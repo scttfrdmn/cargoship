@@ -603,14 +603,12 @@ Examples:
 						// #2022: a state that records no mode, as every one
 						// v0.46.0 and earlier saved, says nothing of how the
 						// upload stores its files, and #1461's refusal of chunk
-						// flags on a direct upload was skipped. The objects say,
-						// as for `create upload --resume` (#1856).
+						// flags on a direct upload was skipped. Its partial
+						// manifest says, or else its objects, as for `create
+						// upload --resume` (#1856).
 						if kept.mode == "" && !kept.encryptManifest {
-							listedMode, modeListed, aerr = listedResumeMode(ctx, s3Client, bucket, prefix,
-								detectedState.UploadID, chunkFlags, asked.restart())
-							if aerr != nil && !resumeFlag {
-								aerr = fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", aerr)
-							}
+							listedMode, modeListed, aerr = modelessResumeMode(ctx, s3Client, bucket, prefix,
+								detectedState.UploadID, chunkFlags, asked.restart(), !resumeFlag)
 							if aerr != nil {
 								return aerr
 							}

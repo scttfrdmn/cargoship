@@ -6,6 +6,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -22,12 +23,13 @@ import (
 //
 // #1856: `create upload --resume` of an upload with no local state here.
 // #2022: and a resume of one whose local state records no mode, as every
-// state v0.46.0 and earlier saved, with nothing stored recorded, as when the
-// run was interrupted before its first partial-manifest save. Neither
-// command listed it: listed direct, each said it packed every file into
-// chunks and the pipeline resumed direct, ignoring the flag, and with the
-// listing denied, each resumed into chunks and left the direct objects
-// stored named by no manifest, and billed.
+// state v0.46.0 and earlier saved, and whose partial manifest records nothing
+// stored, or that has none, as when the run was interrupted before its first
+// partial-manifest save. Neither command listed it: listed direct, each said
+// it packed every file into chunks and the pipeline resumed direct, ignoring
+// the flag, and with the listing denied, each resumed into chunks and left
+// the direct objects stored named by no manifest, and billed. The caller
+// asks the partial manifest first (partialTransferMode).
 func listedResumeMode(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix, id string,
 	chunkFlags []string, restart string) (mode string, listed bool, err error) {
 	if len(chunkFlags) == 0 {
@@ -40,6 +42,64 @@ func listedResumeMode(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 		return "", false, directChunkFlagsErrorOr(id, chunkFlags, restart)
 	}
 	return mode, true, nil
+}
+
+// partialTransferMode is the transfer mode partial manifest m shows stored, as
+// the pipeline keeps it (keepStoredTransferMode): chunked for a chunk, direct
+// for a stored file, and "" for neither, or no partial manifest.
+func partialTransferMode(m *manifest.Manifest) string {
+	if m == nil {
+		return ""
+	}
+	if len(m.Chunks) > 0 {
+		return resume.TransferModeChunked
+	}
+	for _, e := range m.Files {
+		if e.S3Key != "" {
+			return resume.TransferModeDirect
+		}
+	}
+	return ""
+}
+
+// modelessResumeMode judges chunkFlags for an `upload --resume` of upload id
+// whose local state records no transfer mode (#2022), in `create upload
+// --resume`'s order (createResumeFound.transferMode). A partial manifest that
+// records a chunk takes the flags, and the pipeline keeps the mode it records;
+// one that records a stored file refuses them, exit 2. Only when it records
+// neither, or there is none, is the upload listed (listedResumeMode). #2091
+// review M1: it listed whenever the state recorded no mode, so a resume of a
+// chunked upload whose partial manifest records its chunks, which v0.51.1
+// completed, was refused when the listing failed, saying nothing recorded how
+// the upload stores its files. A partial manifest that can't be read refuses
+// the flags, exit 1, as the pipeline would fail to read it. answered is
+// whether the user answered yes at the prompt: a refusal then says answering
+// no starts a new upload, as settleResume's do.
+func modelessResumeMode(ctx context.Context, client *s3.Client, bucket, prefix, id string, chunkFlags []string,
+	restart string, answered bool) (mode string, listed bool, err error) {
+	mode, listed, err = func() (string, bool, error) {
+		if len(chunkFlags) == 0 {
+			return "", false, nil
+		}
+		m, err := manifest.DownloadPartialManifestFromS3(ctx, client, bucket, prefix, id)
+		switch {
+		case manifest.IsNotFound(err):
+			m = nil
+		case err != nil:
+			return "", false, fmt.Errorf("read the partial manifest of upload %s to resume it: %w", id, err)
+		}
+		switch partialTransferMode(m) {
+		case resume.TransferModeChunked:
+			return "", false, nil
+		case resume.TransferModeDirect:
+			return "", false, directChunkFlagsErrorOr(id, chunkFlags, restart)
+		}
+		return listedResumeMode(ctx, client, bucket, prefix, id, chunkFlags, restart)
+	}()
+	if err != nil && answered {
+		err = fmt.Errorf("%w. Answering no to the prompt starts a new upload instead", err)
+	}
+	return mode, listed, err
 }
 
 // resumeTransferMode returns the transfer mode the interrupted upload st

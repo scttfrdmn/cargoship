@@ -1379,15 +1379,8 @@ func (f *createResumeFound) state() (*resume.UploadState, error) {
 // chunked beside a partial manifest of direct files took --shards, said it
 // packed every file into chunks, and resumed direct.
 func (f *createResumeFound) transferMode() string {
-	if m := f.partial; m != nil {
-		if len(m.Chunks) > 0 {
-			return resume.TransferModeChunked
-		}
-		for _, e := range m.Files {
-			if e.S3Key != "" {
-				return resume.TransferModeDirect
-			}
-		}
+	if mode := partialTransferMode(f.partial); mode != "" {
+		return mode
 	}
 	if f.local != nil && f.local.Settings != nil {
 		return f.local.Settings.TransferMode

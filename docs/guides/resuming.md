@@ -496,9 +496,10 @@ may have stored`.
   ([#1856](https://github.com/scttfrdmn/cargoship/issues/1856)), or records no
   mode, as every state v0.46.0 and earlier saved
   ([#2022](https://github.com/scttfrdmn/cargoship/issues/2022)). An `upload
-  --resume` of such a state with a flag that shapes chunks, such as
-  `--shard-count`, does the same. Before, that resume said it packed every
-  file into chunks, and resumed direct. The resume
+  --resume` of a direct upload whose state records no mode, with a flag that
+  shapes chunks, such as `--shard-count`, exits `2` too, whether its partial
+  manifest or only its objects show the mode. Before, that resume said it
+  packed every file into chunks, and resumed direct. The resume
   lists the upload's objects once, and keeps the mode that listing shows. If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,
