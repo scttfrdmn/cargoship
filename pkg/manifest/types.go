@@ -381,6 +381,13 @@ type FileEntry struct {
 	// while holding older versions' files. Not serialized.
 	cleanedKey bool
 
+	// recordedIn is the prefix the version that recorded this entry records,
+	// when it isn't the one of the manifest the entry is read through
+	// (#2151). MergeChain sets it, as it sets fullKey: the merged view
+	// carries the newest version's prefix while holding older versions'
+	// files. Not serialized.
+	recordedIn entryPrefix
+
 	// unordered is whether this entry is one of two copies of a file that
 	// one version holds under two spellings of its root, which nothing
 	// orders (#1982). placeFiles sets it on the entry it keeps at the place.
@@ -449,6 +456,33 @@ type ChunkEntry struct {
 	// fields mean depends on its writer (#971). Empty means the chunk was read
 	// from the manifest it is used through. Not serialized.
 	writerVersion string
+
+	// recordedIn is the prefix the manifest that wrote this chunk records,
+	// when it isn't the one of the manifest c is read through (#2151).
+	// MergeChain sets it, as it sets writerVersion. Not serialized.
+	recordedIn entryPrefix
+}
+
+// entryPrefix is the prefix (Manifest.Prefix) the manifest that recorded an
+// entry records, where the entry is read through a manifest that records
+// another: a merged chain (MergeChain), which takes the newest version's
+// prefix, holds older versions' entries, whose keys are resolved against
+// their own version's prefix (ObjectKeys). Not set means the entry's own
+// manifest's prefix (#2151). A version copied or moved to another prefix
+// records the one it was written under; #2141 needs the same for a prefix
+// recorded with a leading slash.
+type entryPrefix struct {
+	prefix string
+	set    bool
+}
+
+// recordedUnder returns p, or, when p isn't set and prefix is another than
+// merged, the merged view's, the entry's own manifest's prefix.
+func (p entryPrefix) recordedUnder(prefix, merged string) entryPrefix {
+	if p.set || prefix == merged {
+		return p
+	}
+	return entryPrefix{prefix: prefix, set: true}
 }
 
 // WriterVersion returns the format version of the manifest that wrote c: the

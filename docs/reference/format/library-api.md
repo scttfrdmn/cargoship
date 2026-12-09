@@ -195,6 +195,14 @@ Don't delete or tag an object found at `at` unless `at == key` or it is the
 bucket).Holding(ctx, at)` returns `""`, which means no upload's manifest is
 stored in the upload folder `at` is in.
 
+A version chain merged by `MergeChain` carries the prefix each entry's own
+version records, so `NewObjectKeys` of the merged view resolves each entry as
+that version, read on its own, resolves it (#2151). A version written on a
+copy of its parent at another prefix reads the parent's files at the copy.
+`BuiltOnMisreads(chain, prefix)` returns the objects of a chain that a version
+written on it under `prefix` would read at other keys than their own versions
+do; sync and incremental upload refuse to write such a version.
+
 For an archive read from another prefix than the one its manifest records (a
 copy or a move), pass that prefix as `NewObjectKeys`' `readPrefix`: `Key` and
 `Alternates` then name the copy's objects.

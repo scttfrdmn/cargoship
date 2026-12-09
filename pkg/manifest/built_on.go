@@ -1,0 +1,75 @@
+package manifest
+
+import "sort"
+
+// BuiltOnMisread is an object of a version that the readers of a version
+// built on it would look for at another key than a read of that version on
+// its own finds it at (BuiltOnMisreads).
+type BuiltOnMisread struct {
+	// UploadID is the version that records the object, and Path the file's
+	// path, or "" for a chunk.
+	UploadID, Path string
+	// Key is where a read of that version finds the object, and ReadAt
+	// where the merged view of a version built on the chain reads it.
+	Key, ReadAt string
+}
+
+// BuiltOnMisreads returns the objects of chain, the version chain a new
+// version written under prefix builds on, newest first, that the new
+// version's readers would read at another key than a read of the version
+// that records each, from prefix on its own, finds it at, sorted by Key.
+// Restore and verify read a version through the merged view of its chain
+// (MergeChain), so a version whose view reads its parents' objects where
+// they don't is one a writer must not store: it records the files it
+// doesn't change as stored, at keys nothing reads (#2151). Sync and
+// incremental upload judge the version they build on as it is read on its
+// own (#1638); this judges the chain as the new version's readers will.
+// MergeChain carries each entry's own prefix (entryPrefix), so a copy of
+// the chain at prefix reads alike both ways, and nothing is returned.
+func BuiltOnMisreads(chain []*Manifest, prefix string) []BuiltOnMisread {
+	if len(chain) == 0 || chain[0] == nil {
+		return nil
+	}
+	head := chain[0]
+	next := &Manifest{Version: ManifestVersion, Bucket: head.Bucket, Prefix: prefix, SourcePath: head.SourcePath,
+		DatasetID: head.DatasetID, PreviousManifestID: head.UploadID}
+	view := MergeChain(append([]*Manifest{next}, chain...))
+	merged := NewObjectKeys(view, prefix)
+	own := make([]*ObjectKeys, len(chain))
+	var out []BuiltOnMisread
+	seen := map[string]bool{}
+	check := func(path, s3Key string, member int) {
+		if s3Key == "" || seen[s3Key] || member < 0 || member >= len(chain) {
+			return
+		}
+		seen[s3Key] = true
+		if own[member] == nil {
+			own[member] = NewObjectKeys(chain[member], prefix)
+		}
+		if key, at := own[member].Key(s3Key), merged.Key(s3Key); key != at {
+			out = append(out, BuiltOnMisread{UploadID: chain[member].UploadID, Path: path, Key: key, ReadAt: at})
+		}
+	}
+	// A file's entry is that of the version its chain depth names: next
+	// is depth 0.
+	for i := range view.Files {
+		check(view.Files[i].Path, view.Files[i].S3Key, view.Files[i].chainDepth-1)
+	}
+	// A chunk's is that of the newest version holding its key, as
+	// MergeChain takes it.
+	chunkOf := map[string]int{}
+	for j := len(chain) - 1; j >= 0; j-- {
+		for i := range chain[j].Chunks {
+			chunkOf[chain[j].Chunks[i].S3Key] = j
+		}
+	}
+	for i := range view.Chunks {
+		member, ok := chunkOf[view.Chunks[i].S3Key]
+		if !ok {
+			member = -1
+		}
+		check("", view.Chunks[i].S3Key, member)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Key < out[j].Key })
+	return out
+}

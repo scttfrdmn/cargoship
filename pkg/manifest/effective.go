@@ -427,6 +427,9 @@ func MergeChain(chain []*Manifest) *Manifest {
 			f.chainDepth = depth // #1043
 			f.fullKey = f.fullKey || full
 			f.cleanedKey = f.cleanedKey || cleanedFileKey(mm, &mm.Files[i]) // #2052
+			// #2151: its key is resolved against its own version's prefix,
+			// which the merged view, taking the newest's, would drop.
+			f.recordedIn = f.recordedIn.recordedUnder(mm.Prefix, newest.Prefix)
 			fileByPath[k] = append(fileByPath[k], f)
 		}
 	}
@@ -441,6 +444,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 				// carry the pre-#445 size estimate, which only that version marks as
 				// untrustworthy.
 				c.writerVersion = c.WriterVersion(mm.Version)
+				c.recordedIn = c.recordedIn.recordedUnder(mm.Prefix, newest.Prefix) // #2151
 				chunkByKey[c.S3Key] = c
 			}
 		}
