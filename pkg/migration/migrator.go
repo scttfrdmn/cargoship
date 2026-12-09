@@ -40,8 +40,10 @@ type MigratorConfig struct {
 	// Migrate returns the error wrapped. The CLI's budget gate uses it (#1249).
 	// objects is the data objects the upload will store, 0 when not known
 	// (#1294). Migrate always packs into chunks (#1811), whose number isn't
-	// known before the upload, so it is 0.
-	BeforeUpload func(ctx context.Context, extractedBytes, objects int64) error
+	// known before the upload, so it is 0. members are the files the chunks
+	// archive, for the gate's allowance for the archive's own overhead
+	// (#1970), at the frame size the upload cuts.
+	BeforeUpload func(ctx context.Context, extractedBytes, objects int64, members pipeline.ArchiveMembers) error
 
 	// Pricer prices EstimateMigration's costs (#1443). nil is the fallback
 	// table at list prices. The CLI's is a costs.Calculator: live from the
@@ -166,7 +168,8 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	if m.config != nil && m.config.BeforeUpload != nil {
 		// #1811: no object count. #1294 counted a direct upload's, one a
 		// file, and migrate no longer uploads direct.
-		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, 0); err != nil {
+		members := extractedMembers(tempDir, extractStats.FilesExtracted, m.pipelineConfig(req, dest, tempDir).FrameSize)
+		if err := m.config.BeforeUpload(ctx, extractStats.BytesExtracted, 0, members); err != nil {
 			return nil, fmt.Errorf("refused before upload: %w", err)
 		}
 	}
@@ -636,6 +639,20 @@ type extractionStats struct {
 	FilesExtracted int64
 	BytesExtracted int64
 	Raw            *extraction.ExtractionStats // the extractor's full stats (#911)
+}
+
+// extractedMembers is the pipeline.ArchiveMembers of the files extracted
+// under dir, files of them, which the upload archives (#1970): a scan of
+// dir, or, when it can't be scanned, files with the longest name a path can
+// be (pipeline.UnknownMemberName). The upload then says what it can't read.
+// frameSize is the size of the frames the upload cuts (#2097 re-review).
+func extractedMembers(dir string, files, frameSize int64) pipeline.ArchiveMembers {
+	m := pipeline.ArchiveMembers{Files: files, LongestName: pipeline.UnknownMemberName}
+	if scanned, err := manifest.ScanLocalFiles(dir); err == nil {
+		m = pipeline.ArchiveMembersOf(dir, scanned)
+	}
+	m.FrameSize = frameSize
+	return m
 }
 
 // uploadStats contains statistics from the upload phase
