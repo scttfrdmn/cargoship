@@ -255,18 +255,26 @@ func TestRestore_AnUploadWhoseManifestRecordsARootedPrefix(t *testing.T) {
 // left, or when the listing there fails (M1). An `upload --incremental` whose
 // files the versions before its --prev-manifest hold prints that refusal
 // once, not first as a warning that it uploads them again (L1).
+//
+// The chunked rows are `upload --incremental` only. A sync stores a full
+// version for a chunked version that records "/x", as it did before #2132
+// (#1012), and that version restores
+// (TestSync_AHeldRootedChunkedVersionGetsAFullVersion). `upload
+// --incremental` has no such path: before #2132 it built on one.
 func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		sync   bool
-		older  bool   // the rooted version is the one before the version built on
-		layout string // "" (rootUpload), "split" (splitUpload), or "denied" (unrootUpload, with the listing denied)
+		name    string
+		sync    bool
+		older   bool   // the rooted version is the one before the version built on
+		chunked bool   // version 1 is chunked; direct otherwise
+		layout  string // "" (rootUpload), "split" (splitUpload), or "denied" (unrootUpload, with the listing denied)
 	}{
 		{name: "sync on a version that records /x", sync: true},
 		{name: "sync on a version built on one that records /x", sync: true, older: true},
 		{name: "upload --incremental on a version that records /x"},
 		{name: "upload --incremental on a version built on one that records /x", older: true},
-		{name: "sync on a version with some chunks under /x/", sync: true, layout: "split"},
+		{name: "upload --incremental on a chunked version that records /x", chunked: true},
+		{name: "upload --incremental on a chunked version with some chunks under /x/", chunked: true, layout: "split"},
 		{name: "sync on a moved version whose rooted root can't be listed", sync: true, layout: "denied"},
 		{name: "upload --incremental on a moved version whose rooted root can't be listed", layout: "denied"},
 	} {
@@ -275,11 +283,14 @@ func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 			const prefix = "x"
 			src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2132 old\n"})
 			var first []string
+			if tc.chunked {
+				first = []string{"--direct-upload=false"}
+			}
 			if tc.layout == "split" {
 				// interruptedSource's files over several shards: several chunks.
 				src = interruptedSource(t)
 				touchFile(t, src, "old.txt", "cargoship-test 2132 old\n", time.Now().Add(-2*time.Hour))
-				first = []string{"--shard-count", "4"}
+				first = append(first, "--shard-count", "4")
 			}
 			store := func(on string, args ...string) string {
 				t.Helper()
@@ -296,6 +307,9 @@ func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 				return e.newUploadID(t, prefix, known...)
 			}
 			v1 := store("", first...)
+			m1, err := manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, v1)
+			require.NoError(t, err)
+			require.Equal(t, tc.chunked, len(m1.Chunks) > 0, "the test needs a chunked version 1: %v", tc.chunked)
 			head := v1
 			if tc.older {
 				touchFile(t, src, "mid.txt", "cargoship-test 2132 mid\n", time.Now().Add(-time.Hour))
@@ -314,7 +328,6 @@ func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 			before := e.bucketState(t, prefix)
 
 			var out string
-			var err error
 			if tc.sync {
 				out, err = runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/"+prefix, "--region", testRegion)
 			} else {

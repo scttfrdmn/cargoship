@@ -228,6 +228,43 @@ func TestPrune_AVersionThatRecordsARootedPrefix(t *testing.T) {
 	}
 }
 
+// TestCheckCachedParent_AHeldRootedEntryGetsAFullVersion: a cycle on its
+// manifest cache whose entry is held rooted, with its objects under
+// /writers/w1/uploads/<id>/, uploads a full version of the dataset. Before
+// #2132 the check of the entry's data (#1638) found them missing under
+// writers/w1/uploads/<id>/, and the cycle did the same. ae63307b refused it.
+// Only an entry whose rooted root can't be listed is refused
+// (TestCheckCachedParent_ARootedEntryIsRefused): one moved to the current
+// layout was built on before #2132.
+func TestCheckCachedParent_AHeldRootedEntryGetsAFullVersion(t *testing.T) {
+	for _, chunked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "chunked"}[chunked], func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			ctx := context.Background()
+			src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2132 old\n"})
+			p := fleetCycleParams(t, e, src, e.s3)
+			if chunked {
+				p.chunkFlags = []string{"shard-count"} // a chunk-only flag packs the cycle into chunks (#1647)
+			}
+			res, err := runOneSync(ctx, p)
+			require.NoError(t, err)
+			id := res.Result.UploadID
+			e.rootUpload(t, p.prefix, id)
+			cached, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, id)
+			require.NoError(t, err)
+			require.Equal(t, "/"+p.prefix, cached.Prefix)
+			require.Equal(t, chunked, len(cached.Chunks) > 0)
+
+			cp, err := checkCachedParent(ctx, p, cached, manifestcache.Recorded{}, nil)
+			require.NoError(t, err, "the cycle uploads a full version, as before #2132")
+			t.Log(cp.warning)
+			assert.True(t, cp.gone, "the cycle doesn't build on it")
+			assert.Nil(t, cp.parent)
+			assert.Contains(t, cp.warning, "as a full version of the dataset instead of chaining to it")
+		})
+	}
+}
+
 // TestCheckCachedParent_ARootedEntryIsRefused pins L2 of the #2139 review of
 // 7f3f385a. A cycle on its manifest cache didn't judge the entry as a cycle
 // that reads S3 judges the chain. An entry records the writer's own prefix,
@@ -254,4 +291,119 @@ func TestCheckCachedParent_ARootedEntryIsRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), `records the prefix "/writers/w1"`)
 	assert.Contains(t, err.Error(), "AccessDenied", "it names the listing that failed")
 	assert.Contains(t, err.Error(), "#2141")
+}
+
+// TestSync_AHeldRootedChunkedVersionGetsAFullVersion pins #1012's full
+// version ahead of the rooted refusal (#2132). A chunked version whose
+// manifest records the prefix "/x" is one a sync doesn't build on
+// (manifest.HasUnreachableLegacyChunks): it stores a full version of the
+// dataset instead, which builds on nothing and restores every file. Before
+// #2132 it did so whether or not the version was held rooted
+// (manifest.HeldRooted), and it still does. The rooted refusal is only for a
+// chain a sync would build on. ae63307b refused this one.
+func TestSync_AHeldRootedChunkedVersionGetsAFullVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		older bool // the held-rooted version is the one before the version synced on
+		split bool // splitUpload: some of its chunks under /x/uploads/<id>/, the others under x/uploads/<id>/
+	}{
+		{name: "a held-rooted chunked version"},
+		{name: "a version built on a held-rooted chunked one", older: true},
+		{name: "a chunked version with some chunks under /x/", split: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			ctx := context.Background()
+			want := map[string]string{"old.txt": "cargoship-test 2132 old\n"}
+			src := writeSourceTree(t, want)
+			if tc.split {
+				src = interruptedSource(t) // over several shards: several chunks
+				touchFile(t, src, "old.txt", want["old.txt"], time.Now().Add(-2*time.Hour))
+			}
+			require.NoError(t, runSyncCmd(t, e, src, "x", "--shard-count", "4")) // a flag that shapes chunks packs it
+			v1 := e.newUploadID(t, "x")
+			m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "x", v1)
+			require.NoError(t, err)
+			require.NotEmpty(t, m1.Chunks, "the test needs a chunked version 1")
+			if tc.older {
+				want["mid.txt"] = "cargoship-test 2132 mid\n"
+				touchFile(t, src, "mid.txt", want["mid.txt"], time.Now().Add(-90*time.Minute))
+				known := uploadIDs(e.keys(t, "x"), "x")
+				require.NoError(t, runSyncCmd(t, e, src, "x"))
+				m2, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "x", e.newUploadID(t, "x", known...))
+				require.NoError(t, err)
+				require.Equal(t, v1, m2.PreviousManifestID, "version 2 builds on version 1")
+			}
+			if tc.split {
+				e.splitUpload(t, "x", v1)
+			} else {
+				e.rootUpload(t, "x", v1)
+			}
+			want["new.txt"] = "cargoship-test 2132 new\n"
+			touchFile(t, src, "new.txt", want["new.txt"], time.Now().Add(-time.Hour))
+
+			known := uploadIDs(e.keys(t, "x"), "x")
+			out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/x", "--region", testRegion)
+			require.NoError(t, err, "it stores a full version, as before #2132:\n%s", out)
+			assert.Contains(t, out, "uploads a full version")
+			full := e.newUploadID(t, "x", known...)
+			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "x", full)
+			require.NoError(t, err)
+			assert.Empty(t, m.PreviousManifestID, "a full version builds on nothing:\n%s", out)
+			assert.Equal(t, manifest.SyncTypeFull, m.SyncType)
+
+			dest := t.TempDir()
+			out, err = runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/x/uploads/"+full, dest, "--region", testRegion, "--all")
+			require.NoError(t, err, "restore of the full version:\n%s", out)
+			for name, body := range want {
+				got, err := os.ReadFile(findRestored(t, dest, name))
+				require.NoError(t, err)
+				assert.Equal(t, body, string(got), name)
+			}
+		})
+	}
+}
+
+// TestRunOneSync_AHeldRootedChunkedVersionGetsAFullVersion is
+// TestSync_AHeldRootedChunkedVersionGetsAFullVersion for a ghostship cycle,
+// which reads the version it builds on from S3 as sync does: it stores a full
+// version that continues the dataset (#1642), and restores every file.
+func TestRunOneSync_AHeldRootedChunkedVersionGetsAFullVersion(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	ctx := context.Background()
+	want := map[string]string{"old.txt": "cargoship-test 2132 old\n"}
+	src := writeSourceTree(t, want)
+	p := fleetCycleParams(t, e, src, e.s3)
+	p.chunkFlags = []string{"shard-count"} // a chunk-only flag packs the cycle into chunks (#1647)
+	res, err := runOneSync(ctx, p)
+	require.NoError(t, err)
+	v1 := res.Result.UploadID
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, v1)
+	require.NoError(t, err)
+	require.NotEmpty(t, m1.Chunks, "the test needs a chunked version 1")
+	dataset := m1.DatasetID
+	if dataset == "" {
+		dataset = v1
+	}
+	e.rootUpload(t, p.prefix, v1)
+	want["new.txt"] = "cargoship-test 2132 new\n"
+	touchFile(t, src, "new.txt", want["new.txt"], time.Now().Add(-time.Hour))
+
+	res, err = runOneSync(ctx, p)
+	require.NoError(t, err, "it stores a full version, as before #2132")
+	assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, p.prefix, res.Result.UploadID)
+	require.NoError(t, err)
+	assert.Empty(t, m.PreviousManifestID, "a full version builds on nothing")
+	assert.Equal(t, dataset, m.DatasetID, "it continues the dataset (#1642)")
+
+	dest := t.TempDir()
+	out, err := runOut(t, NewRestoreCmd(), "s3://"+e.bucket+"/"+p.prefix+"/uploads/"+res.Result.UploadID, dest,
+		"--region", testRegion, "--all")
+	require.NoError(t, err, "restore of the full version:\n%s", out)
+	for name, body := range want {
+		got, err := os.ReadFile(findRestored(t, dest, name))
+		require.NoError(t, err)
+		assert.Equal(t, body, string(got), name)
+	}
 }
