@@ -3,6 +3,7 @@
 package manifest
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"testing"
@@ -60,6 +61,22 @@ func TestManifestUpload_SSEKMSUnderDataKey(t *testing.T) {
 			assert.Equal(t, key, aws.ToString(h.SSEKMSKeyId), "under the upload's data key")
 		})
 	}
+
+	t.Run("a manifest stored from its backup's bytes (#2062)", func(t *testing.T) {
+		m := newManifest("sse-copy", &EncryptionMetadata{Enabled: true, DataKMSKeyID: key})
+		j, err := m.ToJSON()
+		require.NoError(t, err)
+		gz, err := gzipBytes(j)
+		require.NoError(t, err)
+		bak := fmt.Sprintf("sse-copy/uploads/%s/manifest.json.gz.pre-compact.bak", m.UploadID)
+		_, err = s3Client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(bak),
+			Body: bytes.NewReader(gz)})
+		require.NoError(t, err)
+		require.NoError(t, m.UploadObjectToS3(ctx, s3Client, bucket, bak))
+		h := head(t, fmt.Sprintf("sse-copy/uploads/%s/%s", m.UploadID, ManifestFileNameGZ))
+		assert.Equal(t, types.ServerSideEncryptionAwsKms, h.ServerSideEncryption, "the manifest must be SSE-KMS")
+		assert.Equal(t, key, aws.ToString(h.SSEKMSKeyId), "under the upload's data key")
+	})
 
 	t.Run("envelope-encrypted manifest", func(t *testing.T) {
 		m := newManifest("sse-enc", &EncryptionMetadata{Enabled: true, DataKMSKeyID: key, ManifestEncrypted: true, ManifestKMSKeyID: key})
