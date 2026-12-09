@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -939,7 +941,8 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 		}
 		// #1625 review: saved, so a resume interrupted too compares the
 		// version with how this one found it. It started with none again.
-		snap := &resume.ParentSnapshot{UploadID: id, Objects: p.objects, TakenByResume: true}
+		snap := p.parentSnapshot()
+		snap.TakenByResume = true
 		if err := resume.SaveParentSnapshot(state.UploadID, snap); err != nil {
 			_, _ = fmt.Fprintf(warn, "⚠️  the snapshot of %s couldn't be saved (%v), so a resume after this one doesn't see a "+
 				"change to it made before then\n", role.version(id), err)
@@ -956,7 +959,8 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 			"is\n", state.UploadID, id)
 	}
 	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects}
-	now, err := p.list(ctx)
+	p.restoreUnlisted(saved)
+	now, _, sizes, err := uploadRootListingSized(ctx, client, state.Bucket, state.Prefix, id)
 	switch {
 	case isAccessDenied(err):
 		_, _ = fmt.Fprint(warn, role.unlisted(id, err))
@@ -964,10 +968,125 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	case err != nil:
 		return nil, fmt.Errorf("check %s: %w", role.version(id), err)
 	}
+	// #2081: on a store whose listings give no ETags, both listings give ""
+	// for the version's manifest. A HEAD reads it again where the snapshot
+	// holds an ETag of it, and its size is compared where it holds none.
+	if err := p.headUnlisted(ctx, now); err != nil {
+		return nil, incrementalParentError(role, &parentChangedError{uploadID: id, what: "couldn't be checked",
+			err: &unshownUnchangedError{err}})
+	}
+	untold := p.untoldUnlisted(now, sizes)
+	p.sizeHeadless(now, sizes)
 	if changed := p.compare(now); changed != nil {
 		return nil, incrementalParentError(role, changed)
 	}
+	for _, k := range untold {
+		_, _ = fmt.Fprint(warn, p.untoldWarning(k, role))
+	}
 	return p, nil
+}
+
+// parentSnapshot is p as resume.SaveParentSnapshot saves it (#1625): every
+// object of the version by key and ETag, and of each final manifest the
+// listing gave no ETag for, what p holds of it (#2081): the ETag a read
+// checked by a HEAD (unlisted), or a HEAD after the listing (heads), gave,
+// the size listed, and why no HEAD gave one (headless). A resume compares
+// its own listing with the snapshot, and on such a store that gives "" too.
+func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
+	snap := &resume.ParentSnapshot{UploadID: p.uploadID, Objects: p.objects}
+	held := p.heldUnlisted()
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		if listed, ok := p.objects[k]; !ok || listed != "" {
+			continue
+		}
+		u := resume.UnlistedManifest{ETag: held[k], Headless: p.headless[k]}
+		if size, sized := p.sizes[k]; sized {
+			u.Size = &size
+		}
+		if snap.Unlisted == nil {
+			snap.Unlisted = make(map[string]resume.UnlistedManifest)
+		}
+		snap.Unlisted[k] = u
+	}
+	return snap
+}
+
+// snapshotRecordsNone is why a resume can't tell a rewrite of a final
+// manifest a snapshot holds with "" and records nothing else of, as an
+// earlier v0.52.0 build saved it (#2081).
+const snapshotRecordsNone = "the snapshot of it, saved by an earlier build, records no ETag or size of it"
+
+// restoreUnlisted holds in p what saved, the snapshot p's objects are
+// from, records of each final manifest its listing gave no ETag for (#2081,
+// parentSnapshot): an ETag, which headUnlisted compares a HEAD with, at the
+// resume and at the write, as heads; or else why there is none, as
+// headless, and the size listed, which sizeHeadless compares a listing with.
+// One saved holds with "" and records nothing of is headless, with no size.
+func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
+	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
+		if listed, ok := p.objects[k]; !ok || listed != "" {
+			continue
+		}
+		u, recorded := saved.Unlisted[k]
+		if u.Size != nil {
+			if p.sizes == nil {
+				p.sizes = make(map[string]int64)
+			}
+			p.sizes[k] = *u.Size
+		}
+		if u.ETag != "" {
+			if p.heads == nil {
+				p.heads = make(map[string]string)
+			}
+			p.heads[k] = u.ETag
+			continue
+		}
+		why := u.Headless
+		switch {
+		case !recorded:
+			why = snapshotRecordsNone
+		case why == "":
+			why = "no read or HEAD of it gave an ETag when the snapshot was taken"
+		}
+		if p.headless == nil {
+			p.headless = make(map[string]string)
+		}
+		p.headless[k] = why
+	}
+}
+
+// untoldUnlisted returns, sorted, each final manifest of headless that now,
+// a listing, still gives no ETag for, and that sizes, the sizes it gave,
+// don't show rewritten since the snapshot (#2081): one of the size the
+// snapshot recorded, or of none recorded. A manifest written over it of
+// that size can't be told from it.
+func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int64) []string {
+	var untold []string
+	for _, k := range slices.Sorted(maps.Keys(p.headless)) {
+		cur, ok := now[k]
+		if !ok || cur != "" {
+			continue
+		}
+		if was, sized := p.sizes[k]; sized && sizes[k] != was {
+			continue
+		}
+		untold = append(untold, k)
+	}
+	return untold
+}
+
+// untoldWarning is the warning that a rewrite of key, a final manifest of
+// p's version untoldUnlisted returned, isn't seen (#2081).
+func (p *syncParent) untoldWarning(key string, role parentRole) string {
+	size := "at the size it had then, "
+	if _, sized := p.sizes[key]; !sized {
+		size = ""
+	}
+	return fmt.Sprintf("⚠️  the store's listing gives no ETag of s3://%s/%s, the manifest of %s, and %s, so a manifest "+
+		"written over it since the snapshot of it was taken, %scan't be told from it. S3 lists an ETag for every "+
+		"object: an endpoint in front of it that drops them, as a proxy or an S3-compatible store may, has to pass "+
+		"them on, or the role has to be let read the version's manifest\n", p.bucket, key, role.version(p.uploadID),
+		p.headless[key], size)
 }
 
 // versionCheck is the check that no other upload holds the version number

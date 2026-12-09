@@ -583,6 +583,15 @@ resumes check it the same way
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
   ETag) beside its local state, and the resume compares the version with it.
+  Some S3-compatible stores, and proxies in front of S3, give no ETags in
+  their listings. On such a store the snapshot holds the ETag a HEAD of the
+  version's manifest gave, and the resume HEADs the manifest again: another
+  ETag is a rewrite, and so is a HEAD that fails. Where the role may not read
+  the manifest, the snapshot holds its size, and the resume compares that: a
+  manifest of the same size written over it can't be told from it, and the
+  resume warns that it can't. Before, the resume compared the two listings'
+  empty ETags, and saw no rewrite at all
+  ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
   ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A

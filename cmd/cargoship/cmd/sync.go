@@ -2208,11 +2208,6 @@ func (e *parentDataLostError) url() string {
 	return "s3://" + e.bucket + "/" + manifest.UploadsPrefix(e.prefix) + e.uploadID
 }
 
-// list returns every object under the parent's uploads/<id>/ with its ETag.
-func (p *syncParent) list(ctx context.Context) (map[string]string, error) {
-	return uploadRootObjects(ctx, p.client, p.bucket, p.prefix, p.uploadID)
-}
-
 // uploadRootObjects returns every object under upload uploadID's own
 // uploads/<id>/, current and pre-#1012 forms (uploadRoots), with its ETag.
 func uploadRootObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefix, uploadID string) (map[string]string, error) {
