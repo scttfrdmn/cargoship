@@ -53,17 +53,8 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 		}
 	})
 
-	t.Run("the current location first", func(t *testing.T) {
-		bucket, client := newPrefixKeysBucket(t)
-		put(t, client, bucket, rooted, "/x", "/rooted")
-		current := UploadKey("x", id, ManifestFileNameGZ)
-		put(t, client, bucket, current, "x", "/current")
-
-		m, src, err := DownloadFromS3WithOptions(ctx, client, nil, bucket, "x", id, DownloadOptions{RootedLocation: true})
-		require.NoError(t, err)
-		assert.Equal(t, "/current", m.SourcePath)
-		assert.Equal(t, ManifestSource{Bucket: bucket, Key: current}, src)
-	})
+	// The current location first: TestDownloadFromS3WithOptions_TheCurrentLocationFirst,
+	// in memory, since the emulator holds one body for "/x/k" and "x/k" (#2142).
 
 	t.Run("none there either", func(t *testing.T) {
 		bucket, client := newPrefixKeysBucket(t)

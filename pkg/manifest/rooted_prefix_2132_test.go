@@ -1,9 +1,18 @@
 package manifest
 
 import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // TestIsRootedPrefix pins which prefixes a release before v0.44.0 recorded
@@ -96,4 +105,68 @@ func TestUploadOf_ARootedRoot(t *testing.T) {
 		assert.Equal(t, tc.id, id, "%q under %q", tc.key, tc.prefix)
 		assert.Equal(t, tc.id != "", ok)
 	}
+}
+
+// memoryS3 is an *s3.Client that answers each GetObject from objects, by the
+// exact key, and NoSuchKey for a key it doesn't hold, without a request. It
+// records each key it is asked for in asked. The emulator holds one body for
+// two spellings of a key, such as "/x/k" and "x/k", even in a versioned
+// bucket (#2142), so a test that stores a different object at each reads
+// them from here.
+func memoryS3(objects map[string][]byte, asked *[]string) *s3.Client {
+	serve := middleware.InitializeMiddlewareFunc("memory-s3-2132", func(_ context.Context, in middleware.InitializeInput,
+		_ middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		get, ok := in.Parameters.(*s3.GetObjectInput)
+		if !ok {
+			return middleware.InitializeOutput{}, middleware.Metadata{}, fmt.Errorf("memoryS3 answers GetObject only, not %T", in.Parameters)
+		}
+		key := aws.ToString(get.Key)
+		*asked = append(*asked, key)
+		body, ok := objects[key]
+		if !ok {
+			return middleware.InitializeOutput{}, middleware.Metadata{}, &s3types.NoSuchKey{Message: aws.String("The specified key does not exist.")}
+		}
+		return middleware.InitializeOutput{Result: &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(body)),
+			ContentLength: aws.Int64(int64(len(body)))}}, middleware.Metadata{}, nil
+	})
+	return s3.New(s3.Options{Region: "us-east-1"}, func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error { return st.Initialize.Add(serve, middleware.Before) })
+	})
+}
+
+// TestDownloadFromS3WithOptions_TheCurrentLocationFirst pins the order of the
+// manifest read of #2132: with a manifest at the current location and
+// another at the rooted one, /x/uploads/<id>/, the current one is read, and
+// the rooted location isn't asked for. The two are different objects under
+// two spellings of one key, which the emulator can't hold (#2142), so this
+// reads them from memory.
+func TestDownloadFromS3WithOptions_TheCurrentLocationFirst(t *testing.T) {
+	const id = "20261209-2132"
+	gz := func(prefix, source string) []byte {
+		t.Helper()
+		m := &Manifest{Version: "2.2", UploadID: id, Bucket: "b", Prefix: prefix, SourcePath: source}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		out, err := gzipBytes(data)
+		require.NoError(t, err)
+		return out
+	}
+	current := UploadKey("x", id, ManifestFileNameGZ)
+	rooted := "/x/uploads/" + id + "/" + ManifestFileNameGZ
+	var asked []string
+	client := memoryS3(map[string][]byte{current: gz("x", "/current"), rooted: gz("/x", "/rooted")}, &asked)
+
+	m, src, err := DownloadFromS3WithOptions(context.Background(), client, nil, "b", "x", id, DownloadOptions{RootedLocation: true})
+	require.NoError(t, err)
+	assert.Equal(t, "/current", m.SourcePath)
+	assert.Equal(t, ManifestSource{Bucket: "b", Key: current}, src)
+	assert.NotContains(t, asked, rooted, "the rooted location is read only when the others hold none: %v", asked)
+
+	// The rooted one alone is read there.
+	asked = nil
+	client = memoryS3(map[string][]byte{rooted: gz("/x", "/rooted")}, &asked)
+	m, src, err = DownloadFromS3WithOptions(context.Background(), client, nil, "b", "x", id, DownloadOptions{RootedLocation: true})
+	require.NoError(t, err)
+	assert.Equal(t, "/rooted", m.SourcePath)
+	assert.Equal(t, ManifestSource{Bucket: "b", Key: rooted, Rooted: true}, src)
 }
