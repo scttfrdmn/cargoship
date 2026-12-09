@@ -134,12 +134,15 @@ func TestBatchRestore_AShortNameOfAFileMadeDuringTheRestore(t *testing.T) {
 
 // TestBatchRestore_NothingIsWrittenThroughAMountPoint pins what #2105 item 5
 // rests on. A volume mounted in a directory under the destination is a
-// reparse point there (IO_REPARSE_TAG_MOUNT_POINT), as a junction is, and
-// os.Root opens no path through one whose target is absolute, as both
-// are. So a pair of names under it, which the probe at the destination's
-// top didn't check, can't merge: the restore writes nothing under it, and
-// those files fail. A junction stands for the volume here, since mounting
-// one needs an administrator.
+// reparse point there (IO_REPARSE_TAG_MOUNT_POINT), as a junction is.
+// Lstat reports that as neither a directory nor a symlink, so the restore's
+// parent check refuses to write under it; os.Root, which opens no path
+// through a reparse point whose target is absolute, would refuse next. So a
+// pair of names under it, which the probe at the destination's top didn't
+// check, can't merge: the restore writes nothing under it, and those files
+// fail. A junction stands for the volume here, since mounting one needs an
+// administrator; a junction that can't be made fails the test, so a Smoke
+// run that passes it has run it.
 func TestBatchRestore_NothingIsWrittenThroughAMountPoint(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("a junction, and a volume mounted in a directory, are Windows'")
@@ -151,9 +154,8 @@ func TestBatchRestore_NothingIsWrittenThroughAMountPoint(t *testing.T) {
 			{Path: "/src/sub/LongFileName.txt", Size: 128, S3Key: key}}}
 	client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
 	dest, target := t.TempDir(), t.TempDir()
-	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(dest, "sub"), target).CombinedOutput(); err != nil {
-		t.Skipf("can't make a junction: %v: %s", err, out)
-	}
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(dest, "sub"), target).CombinedOutput()
+	require.NoError(t, err, "mklink /J: %s", out)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	stats, err := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite).BatchRestore(ctx,
@@ -161,6 +163,8 @@ func TestBatchRestore_NothingIsWrittenThroughAMountPoint(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), stats.Restored, "ok.txt: %v", stats.Errors)
 	assert.Equal(t, int64(1), stats.Failed, "the file under the junction")
+	require.Len(t, stats.Errors, 1)
+	assert.Contains(t, stats.Errors[0], "refusing to restore under sub: path component is not a directory")
 	entries, rerr := os.ReadDir(target)
 	require.NoError(t, rerr)
 	assert.Empty(t, entries, "nothing is written through the junction")

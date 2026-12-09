@@ -272,9 +272,10 @@ the rest of its chunk restores. Another process can still create such a file
 between that check and the write.
 
 A volume mounted in a directory under the destination is a reparse point
-there, as a junction is. The restore writes nothing through one, so the
-files under it fail, and none of them can be written over another through
-an alias there.
+there, as a junction is. The restore writes nothing through one: the files
+under it fail with `refusing to restore under …: path component is not a
+directory`, and none of them can be written over another through an alias
+there.
 
 On Linux or macOS, a FAT volume (`vfat`, `msdos`) finds a file by its 8.3
 short name too, and a restore there doesn't check for one. That hasn't been
