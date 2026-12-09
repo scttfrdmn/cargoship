@@ -32,7 +32,15 @@ import (
 // (#1244). It returns the ID of the interrupted upload.
 func (e *uploadEmulator) interruptedUploadCmd(t *testing.T, src, prefix string, args ...string) string {
 	t.Helper()
-	target, err := url.Parse(substrateURL)
+	return e.interruptedUploadCmdVia(t, substrateURL, src, prefix, args...)
+}
+
+// interruptedUploadCmdVia is interruptedUploadCmd with upstream, the
+// emulator or a proxy in front of it, behind the proxy that holds the chunks
+// (#2081). The commands after it go to the emulator.
+func (e *uploadEmulator) interruptedUploadCmdVia(t *testing.T, upstream, src, prefix string, args ...string) string {
+	t.Helper()
+	target, err := url.Parse(upstream)
 	require.NoError(t, err)
 	hold := &holdAfterFirstChunk{next: http.DefaultTransport}
 	proxy := httputil.NewSingleHostReverseProxy(target)
