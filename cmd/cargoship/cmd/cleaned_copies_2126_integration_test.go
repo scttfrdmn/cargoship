@@ -389,6 +389,32 @@ func TestDelete_LeavesTheCopiesInARootS3DeniesListing(t *testing.T) {
 	require.Len(t, entries, 1)
 	assert.Empty(t, entries[0].Closes, "the copies are stored: the entry isn't closed")
 	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
+	e.deniedCopiesSaid2126(t, out, parent, id, "delete", copies, kept)
+}
+
+// deniedCopiesSaid2126 pins #2147 review R1 on out, a delete's or prune's
+// (what) under --yes or --force that S3 denied listing upload id's files/
+// root under parent/j. Once the deletion removes the manifest, nothing names
+// the copies it left there, and `budget reconcile --apply`, which the
+// warnings sent the operator to, closes the entry as gone while they stay
+// stored and billed. So the warning names each copy it would have deleted,
+// says nothing names them then, and says what to do first, and how to
+// remove them by hand after, and nothing sends the operator to reconcile
+// before they are. It names none it would keep (unnamed): a nested one, or,
+// for prune, the copy of a file a kept version reads.
+func (e *uploadEmulator) deniedCopiesSaid2126(t *testing.T, out, parent, id, what string, named, unnamed []string) {
+	t.Helper()
+	for _, k := range named {
+		assert.Contains(t, out, "     - s3://"+e.bucket+"/"+k+"\n", "the warning names %s", k)
+	}
+	for _, k := range unnamed {
+		assert.NotContains(t, out, "s3://"+e.bucket+"/"+k, "and not %s, which the %s keeps", k, what)
+	}
+	assert.Contains(t, out, "nothing names them", "it says they are orphaned then")
+	assert.Contains(t, out, "answer no, allow s3:ListBucket on that prefix, and run the "+what+" again", "what to do first")
+	assert.Contains(t, out, "aws s3 ls s3://"+e.bucket+"/"+parent+"/j/uploads/"+id+"/", "and how to check their root after")
+	assert.Contains(t, out, "aws s3api delete-object --bucket "+e.bucket+" --key", "and remove them")
+	assert.NotContains(t, out, "reconcile --apply` finds it gone", "reconcile closes the entry while they stay billed")
 }
 
 // TestPrune_LeavesTheCopiesInARootS3DeniesListing is the delete pin's for
@@ -429,6 +455,8 @@ func TestPrune_LeavesTheCopiesInARootS3DeniesListing(t *testing.T) {
 	entries := accrualEntryOf(t, v1)
 	require.Len(t, entries, 1)
 	assert.Empty(t, entries[0].Closes, "the copies are stored: the entry isn't closed")
+	// The copy of b.txt, which v2 reads, it would keep.
+	e.deniedCopiesSaid2126(t, out, parent, v1, "prune", copies[:1], []string{copies[1], kept[0], kept[1]})
 }
 
 // TestPrune_ListsTheCopiesRootOnceBeforeThePrompt pins #2147 review's first
