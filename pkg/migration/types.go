@@ -65,8 +65,14 @@ type MigrateResult struct {
 	// BytesExtracted is the total bytes extracted (uncompressed)
 	BytesExtracted int64
 
-	// BytesUploaded is the total bytes uploaded (compressed)
+	// BytesUploaded is the bytes of the files uploaded, before compression
+	// (pipeline.Result.TotalBytes), which the volume quota counts.
 	BytesUploaded int64
+
+	// StoredBytes is what S3 stores of the upload, its chunks' objects
+	// (pipeline.Result.StoredBytes), which the budget prices its storage on
+	// (#1702).
+	StoredBytes int64
 
 	// ShardsCreated is the number of shards the upload's chunks are in, which
 	// is fewer than ShardCount when there are fewer chunks (#1798 review

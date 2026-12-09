@@ -55,7 +55,9 @@ func firstWithPrefix(keys []string, prefix string) string {
 // They recorded none, so a delete couldn't tell which copy an entry stood
 // for, and reconcile checked it only under a --location given. With
 // --writer-id the location is the writer's prefix, writers/<id>/ under the
-// one given, which a ghostship scuttle's deletion matches exactly.
+// one given, which a ghostship scuttle's deletion matches exactly. Each
+// also records what S3 stores of the upload, which its storage is priced on
+// (#1702): no record site set it.
 func TestRecordSites_RecordTheUploadsLocation(t *testing.T) {
 	stamp := func(name string) string { return fmt.Sprintf("loc-%s-%d", name, time.Now().UnixNano()) }
 	for _, tc := range []struct {
@@ -150,6 +152,7 @@ func TestRecordSites_RecordTheUploadsLocation(t *testing.T) {
 				prefix = tc.stored(prefix)
 			}
 			e.assertRecordedWhereStored(t, prefix)
+			e.assertPricedOnWhatS3Stores(t, prefix)
 		})
 	}
 }

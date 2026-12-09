@@ -239,7 +239,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		job.Skipped = true // #447: so waitForCompletion counts it as skipped, not uploaded
 		// #1497: still stored, and billed, in the class the interrupted run chose.
 		// What the interrupted run archived: see S3MultiPrefixUploaderStage (#1820).
-		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, 1)
+		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, s.pipeline.resumedChunkBytes(job), 1)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
 		atomic.AddInt64(&s.jobsProcessed, 1)
@@ -311,7 +311,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 
 		// Success
 		job.EndTime = time.Now()
-		job.addStored(job.chunkClass(s.config), atomic.LoadInt64(&job.ArchiveSize), 1) // #1497
+		job.addStored(job.chunkClass(s.config), atomic.LoadInt64(&job.ArchiveSize), job.storedChunkBytes(), 1) // #1497, #1702
 		atomic.AddInt64(&s.jobsProcessed, 1)
 		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
 

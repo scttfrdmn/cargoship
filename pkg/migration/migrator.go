@@ -187,6 +187,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	result.UploadID = uploadResult.UploadID
 	result.FilesUploaded = uploadResult.FilesUploaded
 	result.BytesUploaded = uploadResult.BytesUploaded
+	result.StoredBytes = uploadResult.StoredBytes
 	result.ShardsCreated = uploadResult.ShardsCreated
 	result.ShardIDs = uploadResult.ShardIDs
 	result.ChunksCreated = uploadResult.ChunksCreated
@@ -447,6 +448,7 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		UploadID:         result.UploadID,
 		FilesUploaded:    result.TotalFiles,
 		BytesUploaded:    result.TotalBytes, // Uncompressed bytes
+		StoredBytes:      result.StoredBytes(),
 		ShardsCreated:    len(shardIDs),
 		ShardIDs:         shardIDs,
 		ChunksCreated:    result.TotalChunks,
@@ -642,6 +644,7 @@ type uploadStats struct {
 	UploadID         string
 	FilesUploaded    int64
 	BytesUploaded    int64
+	StoredBytes      int64 // pipeline.Result.StoredBytes (#1702)
 	ShardsCreated    int
 	ShardIDs         []int // the shards the chunks are in, ascending
 	ChunksCreated    int

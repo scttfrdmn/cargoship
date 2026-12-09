@@ -14,8 +14,12 @@ A cost budget is checked against CargoShip's own **estimate** of what its
 now kept to the window's end, and the upload kept to it, with its requests (see
 [The budget gate](#the-budget-gate)). Before v0.52.0 it was checked against the
 spend recorded when each upload, sync or fleet cycle completed: one month's
-storage of what it stored, plus its requests, which is still what the records
-hold. Both are at AWS list prices, or net of your
+storage of the bytes S3 stores of it, plus its requests, which is still what
+the records hold. Since v0.52.0 both price storage on what S3 stores, a
+chunked upload's compressed archives; before, they priced the files' size
+before compression
+([#1702](https://github.com/scttfrdmn/cargoship/issues/1702)), and the
+records and entries written then keep that size. Both are at AWS list prices, or net of your
 [contract pricing](/guides/cost/pricing#contract-pricing) when
 `cost_control.pricing` is set; budgets are enforced on the net figure. Neither is
 your AWS bill: retrieval, data transfer out, requests made by other tools, and
@@ -78,7 +82,9 @@ each upload's cost (see above), **net** of your
 **Volume quota (GB)** — a maximum data volume: the total size uploaded, as
 recorded after each upload. That is the size of the files before compression,
 for a chunked upload and a direct upload alike; a chunked upload adds any
-archive padding to it. The check before an upload counts the source's size, the
+archive padding to it. The cost budget prices storage on the bytes S3 stores
+instead, which for a chunked upload are compressed; the volume quota stays on
+the size before compression, as before v0.52.0. The check before an upload counts the source's size, the
 same measure. That check, like `cargoship estimate`, can only count each file
 at the size the scan found; the volume recorded, and the `Total Size` line of
 the upload's summary, are the bytes read, so a file that changed size between
@@ -703,7 +709,13 @@ Since v0.52.0, cargoship also keeps an accrual ledger beside the store's
 records ([#1444](https://github.com/scttfrdmn/cargoship/issues/1444)). It holds
 one entry for each recorded upload in each storage class, with the size stored
 and the rate it was priced at, so that storage can be costed by the day it
-accrues rather than once when the upload is recorded. A cost budget is
+accrues rather than once when the upload is recorded. An entry holds both
+sizes: the files' size before compression, which the volume quota counts,
+and the bytes S3 stores of them, which its storage accrues on
+([#1702](https://github.com/scttfrdmn/cargoship/issues/1702)). An entry
+without the stored size, such as one built from a record written before
+v0.52.0, accrues on the size before compression until reconcile measures it
+(`resized`). A cost budget is
 enforced on it ([The budget gate](#the-budget-gate)); the volume quota on the
 records.
 

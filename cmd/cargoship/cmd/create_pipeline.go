@@ -958,16 +958,17 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		// only what it sent. #1887: per class, as upload records it (#1497):
 		// a resume of an --auto-tier upload is tiered. It recorded the whole
 		// upload in --storage-class's class.
-		uploadedBytes := result.TotalBytes
+		uploadedBytes, uploadedStored := result.TotalBytes, result.StoredBytes() // #1702
 		if resumeMode {
 			uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
+			uploadedStored = resumeRecordedStored(pipe.GetManifest(), result, uploadedStored)
 		}
 		// #2043 review M1: with the early deletion of what a resume's sweep
 		// deleted (recordResumeCost).
 		recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 			projectID: projectID, storageClass: storageClass, region: region,
-			uploadID: result.UploadID, bytes: uploadedBytes, objects: result.StoredObjects(),
-			usage:    uploadClassUsage(storageClass, result, uploadedBytes),
+			uploadID: result.UploadID, bytes: uploadedBytes, stored: uploadedStored, objects: result.StoredObjects(),
+			usage:    uploadClassUsage(storageClass, result, uploadedBytes, uploadedStored),
 			location: cost.UploadLocation(bucket, prefix),
 			// #1896: with the upload's --tag values, as `cargoship resume`
 			// records them: the state's, which a resume applies; none for a new

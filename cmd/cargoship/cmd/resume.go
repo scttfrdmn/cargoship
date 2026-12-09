@@ -235,11 +235,13 @@ Each state file contains upload progress, configuration, and file hashes.
 			// records it (#1497): the state restores --auto-tier, and result counts
 			// the chunks the interrupted runs stored too. And with its --tag values.
 			// #2043 review M1: with the early deletion of what its sweep deleted.
+			// #1702: its storage priced on what S3 stores of it.
 			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
+			stored := resumeRecordedStored(pipe.GetManifest(), result, result.StoredBytes())
 			recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
-				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes,
-				usage: uploadClassUsage(state.StorageClass, result, bytes), tags: tags,
+				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
+				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
 				location: cost.UploadLocation(state.Bucket, state.Prefix),
 			}, result)
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
@@ -1434,6 +1436,22 @@ func resumedUploadBytes(m *manifest.Manifest, fallback int64) int64 {
 // errs high rather than low.
 func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback int64) int64 {
 	n := resumedUploadBytes(m, fallback)
+	if result != nil {
+		n += result.Undeleted.Bytes
+	}
+	return n
+}
+
+// resumeRecordedStored is what S3 stores of the upload a resume completed,
+// which its storage is priced on (#1702): what its final manifest m names
+// (manifest.UploadStoredBytes), with what the resume left out of m and
+// couldn't delete (Result.Undeleted), as resumeRecordedBytes counts it.
+// fallback is for no manifest.
+func resumeRecordedStored(m *manifest.Manifest, result *pipeline.Result, fallback int64) int64 {
+	if m == nil {
+		return fallback
+	}
+	n := manifest.UploadStoredBytes(m)
 	if result != nil {
 		n += result.Undeleted.Bytes
 	}

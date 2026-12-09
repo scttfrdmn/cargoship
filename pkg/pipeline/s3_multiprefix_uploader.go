@@ -314,7 +314,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		// skipped only when each file's scan matches the size its entry records
 		// (storedChunkFor), and the entry records the size archived (#910), so a
 		// file that changed in that run doesn't reach here (#1820).
-		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, 1)
+		job.addStored(s.pipeline.resumedChunkClass(ctx, job, s.config), job.Chunk.TotalSize, s.pipeline.resumedChunkBytes(job), 1)
 
 		// Update statistics (but not bytes processed since we didn't actually upload)
 		atomic.AddInt64(&s.jobsProcessed, 1)
@@ -380,7 +380,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 
 		// Success - update statistics
 		job.EndTime = time.Now()
-		job.addStored(job.chunkClass(s.config), atomic.LoadInt64(&job.ArchiveSize), 1) // #1497
+		job.addStored(job.chunkClass(s.config), atomic.LoadInt64(&job.ArchiveSize), job.storedChunkBytes(), 1) // #1497, #1702
 		atomic.AddInt64(&s.jobsProcessed, 1)
 		atomic.AddInt64(&s.bytesProcessed, atomic.LoadInt64(&job.ArchiveSize))
 

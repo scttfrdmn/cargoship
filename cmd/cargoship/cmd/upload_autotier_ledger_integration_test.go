@@ -72,7 +72,8 @@ func (e *uploadEmulator) storedByClass(t *testing.T, prefix string) map[cargocon
 // --storage-class default, although its objects were stored in four classes.
 // The gate already priced the dearest reachable class (#1443); the record
 // afterwards didn't match what S3 bills. Each class the upload stored in is now
-// its own record, priced at that class's rate for the objects stored in it.
+// its own record, priced at that class's rate for the objects stored in it,
+// on the bytes S3 stores of them (#1702).
 //
 // The ledger is checked against the classes S3 holds, not the files' ages: a
 // read before the scan can refresh a file's access time (Linux relatime), and
@@ -129,7 +130,11 @@ func TestUpload_AutoTierRecordsEachClass(t *testing.T) {
 				if tc.name == "direct" { // a direct object is the file, uncompressed
 					assert.Equal(t, stored[class].bytes, r.SizeBytes, "%s: the bytes stored in it", class)
 				}
-				est, err := mgr.EstimateOperationCost(context.Background(), "upload", r.SizeGB, stored[class].objects, class, testRegion)
+				// #1702: its storage priced on what S3 stores in it, a chunk's
+				// compressed archive, not its files' bytes.
+				assert.Equal(t, stored[class].bytes, r.StoredBytes, "%s: what S3 stores in it", class)
+				est, err := mgr.EstimateOperationCost(context.Background(), "upload", float64(stored[class].bytes)/(1<<30),
+					stored[class].objects, class, testRegion)
 				require.NoError(t, err)
 				assert.InDelta(t, est.TotalCost, r.Cost, 1e-12, "%s: its objects at %s's rate", class, class)
 			}

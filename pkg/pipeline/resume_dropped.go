@@ -122,6 +122,7 @@ func (p *Pipeline) addUndeleted(r *Result) {
 		}
 		sum := r.StoredByClass[class]
 		sum.Bytes += t.Bytes
+		sum.Stored += t.Bytes // #1702: as the budget counts it
 		sum.Objects += t.Objects
 		r.StoredByClass[class] = sum
 	}

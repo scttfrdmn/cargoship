@@ -20,7 +20,8 @@ import (
 )
 
 // TestJob_StoredByClass: a job's per-class totals add up per class, an unset
-// class is STANDARD, and Result sums its jobs' (#1497).
+// class is STANDARD, and Result sums its jobs' (#1497), the bytes S3 stores
+// of them too (#1702).
 func TestJob_StoredByClass(t *testing.T) {
 	a, b := &Job{}, &Job{}
 	var wg sync.WaitGroup
@@ -28,23 +29,24 @@ func TestJob_StoredByClass(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			a.addStored(types.StorageClassGlacier, 5, 1)
+			a.addStored(types.StorageClassGlacier, 5, 2, 1)
 		}()
 	}
 	wg.Wait()
-	a.addStored("", 7, 1)
-	b.addStored(types.StorageClassGlacier, 1, 1)
-	b.addStored(types.StorageClassDeepArchive, 2, 1)
+	a.addStored("", 7, 3, 1)
+	b.addStored(types.StorageClassGlacier, 1, 1, 1)
+	b.addStored(types.StorageClassDeepArchive, 2, 2, 1)
 
 	var r Result
 	r.addStoredByClass(a)
 	r.addStoredByClass(b)
 	r.addStoredByClass(&Job{}) // stored nothing: no entry
 	assert.Equal(t, map[types.StorageClass]ClassTotal{
-		types.StorageClassGlacier:     {Bytes: 51, Objects: 11},
-		types.StorageClassStandard:    {Bytes: 7, Objects: 1},
-		types.StorageClassDeepArchive: {Bytes: 2, Objects: 1},
+		types.StorageClassGlacier:     {Bytes: 51, Stored: 21, Objects: 11},
+		types.StorageClassStandard:    {Bytes: 7, Stored: 3, Objects: 1},
+		types.StorageClassDeepArchive: {Bytes: 2, Stored: 2, Objects: 1},
 	}, r.StoredByClass)
+	assert.Equal(t, int64(26), r.StoredBytes(), "what S3 stores in every class")
 
 	assert.Nil(t, (&Result{}).StoredByClass, "a run that stored nothing has no classes")
 }

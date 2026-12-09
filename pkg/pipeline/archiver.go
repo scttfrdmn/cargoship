@@ -880,8 +880,10 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 			}
 		}
 
-		// Update job with archive size (compressed)
-		// Note: This is an estimate since we're streaming
+		// ArchiveSize is the bytes archived, the files' contents and any
+		// padding, before tar's headers and compression. What the chunk's
+		// object stores is the archive
+		// bytes the uploader sent, job.ArchiveBytesConsumed (#1702).
 		atomic.StoreInt64(&job.ArchiveSize, totalSize)
 	}()
 
