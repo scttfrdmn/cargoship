@@ -212,37 +212,39 @@ func (f failingHead2070) HeadObject(context.Context, *s3.HeadObjectInput, ...fun
 	return nil, f.err
 }
 
-// TestHeadETag pins what a HEAD of a manifest a listing gave no ETag for
-// reports (#2070): its ETag, or why it gives none, a denial, a key gone, or
-// none given, which leave it unknown; any other failure is returned.
-func TestHeadETag(t *testing.T) {
+// TestHeadManifest pins what a HEAD of a manifest a listing gave no ETag for
+// reports (#2070): the HEAD, with its ETag, or why it gives none, a denial, a
+// key gone, or none given, which leave it unknown; any other failure is
+// returned.
+func TestHeadManifest(t *testing.T) {
 	const key = "p/uploads/u/manifest.json.gz"
 	requests := 0
 	heads := objectLister2012{objects: map[string]manifest.ObjectStamp{key: {Key: key, Size: 1}}, requests: &requests,
 		heads: map[string]string{key: `"m"`}}
-	etag, why, err := headETag(context.Background(), heads, "b", key, "u")
+	head, why, err := headManifest(context.Background(), heads, "b", key, "u")
 	require.NoError(t, err)
-	assert.Equal(t, `"m"`, etag)
+	require.NotNil(t, head)
+	assert.Equal(t, `"m"`, aws.ToString(head.ETag))
 	assert.Empty(t, why)
 
 	heads.heads = map[string]string{key: ""}
-	etag, why, err = headETag(context.Background(), heads, "b", key, "u")
+	head, why, err = headManifest(context.Background(), heads, "b", key, "u")
 	require.NoError(t, err)
-	assert.Empty(t, etag)
+	assert.Nil(t, head)
 	assert.Equal(t, "a HEAD of it gave none either", why)
 
 	heads.heads = map[string]string{}
-	_, why, err = headETag(context.Background(), heads, "b", key, "u")
+	_, why, err = headManifest(context.Background(), heads, "b", key, "u")
 	require.NoError(t, err)
 	assert.Equal(t, "it was gone by a HEAD after the listing", why)
 
 	heads.heads = nil
-	_, why, err = headETag(context.Background(), heads, "b", key, "u")
+	_, why, err = headManifest(context.Background(), heads, "b", key, "u")
 	require.NoError(t, err)
 	assert.Contains(t, why, "a HEAD of it was denied (")
 
 	boom := errors.New("connection reset")
-	_, _, err = headETag(context.Background(), failingHead2070{boom}, "b", key, "u")
+	_, _, err = headManifest(context.Background(), failingHead2070{boom}, "b", key, "u")
 	require.ErrorIs(t, err, boom)
 	assert.Contains(t, err.Error(), "s3://b/"+key+", a manifest of upload u, which its listing gave none for")
 }
