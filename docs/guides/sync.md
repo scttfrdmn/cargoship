@@ -803,7 +803,8 @@ tell the two apart. Once a cycle has recorded the compaction, the manifest there
 is held to that record.
 
 On a store whose listings give no ETags, the writer records the ETag a HEAD
-gives of the compaction, where its role may HEAD its manifests. A HEAD that
+gives of the compaction, where its role may HEAD its manifests, when a cycle
+records the chain and when an expired cache entry is refreshed. A HEAD that
 shows the manifest rewritten since the cycle listed it, by its size or the time
 it was last modified, fails the cycle, as for the version the cycle builds on,
 and the next cycle judges the dataset as it is then. When the

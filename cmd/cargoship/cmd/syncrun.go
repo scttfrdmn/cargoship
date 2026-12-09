@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/dustin/go-humanize"
 
@@ -2754,26 +2755,33 @@ func listRootManifests(ctx context.Context, client s3ListObjectsAPI, bucket, roo
 			return fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
 		}
 		for _, o := range page.Contents {
-			k := aws.ToString(o.Key)
-			name := strings.TrimPrefix(k, root)
-			stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
-			if isFinalManifestName(name) {
-				l.manifests[id] = true
-				l.objects[k] = stamp
-				l.finals[id] = append(l.finals[id], k)
-				if o.LastModified != nil {
-					if l.modified == nil {
-						l.modified = make(map[string]time.Time)
-					}
-					l.modified[k] = *o.LastModified
-				}
-			} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
-				l.compacted[id] = true
-				l.objects[k] = stamp
-			}
+			l.note(id, strings.TrimPrefix(aws.ToString(o.Key), root), o)
 		}
 	}
 	return nil
+}
+
+// note records o, an object listed under a root of upload id as name, in l:
+// a final manifest, with the time the listing gave it as last modified, so a
+// HEAD after can be checked against it (headSinceListing), or the backup a
+// `dataset prune` keeps of one it compacts. Any other object is left out.
+func (l *expiredListing) note(id, name string, o types.Object) {
+	k := aws.ToString(o.Key)
+	stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
+	if isFinalManifestName(name) {
+		l.manifests[id] = true
+		l.objects[k] = stamp
+		l.finals[id] = append(l.finals[id], k)
+		if o.LastModified != nil {
+			if l.modified == nil {
+				l.modified = make(map[string]time.Time)
+			}
+			l.modified[k] = *o.LastModified
+		}
+	} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
+		l.compacted[id] = true
+		l.objects[k] = stamp
+	}
 }
 
 // expiredCheck is what a cycle found when it couldn't re-validate its
@@ -2843,7 +2851,8 @@ type expiredCheck struct {
 // Otherwise, or when S3 denies the listing, the cycle uploads the full
 // version it always did, and expiredCheck.warning says why and what that
 // version leaves out. Any other failure to list or read fails the cycle, as
-// a failure to list the parent does.
+// a failure to list the parent does, and so does a HEAD that shows a manifest
+// rewritten since the listing (headSinceListing, #2083 review L1).
 func revalidateExpired(ctx context.Context, p syncRunParams, store syncManifestStore,
 	prev previousManifestResolution) (previousManifestResolution, expiredCheck, error) {
 	entry := prev.expired
@@ -3157,9 +3166,12 @@ type expiredListing struct {
 	heads, headless map[string]string
 	// sinceListing is set on the chain check's listing (newChainListing),
 	// whose HEAD of a compacted manifest is the ETag of the stamp a cut
-	// records (#2078): a HEAD that shows the manifest rewritten since the
-	// listing, by modified, the time each final manifest was listed last
-	// modified, or by size, is refused (headSinceListing, #2083 review L1).
+	// records (#2078), and on an expiry's (listExpired), whose HEAD of a
+	// version's manifest judges the compaction and is the ETag the refresh
+	// records (headStamped, #2075): a HEAD that shows the manifest rewritten
+	// since the listing, by modified, the time each final manifest was
+	// listed last modified, or by size, is refused (headSinceListing, #2083
+	// review L1).
 	sinceListing bool
 	modified     map[string]time.Time
 }
@@ -3197,7 +3209,8 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 		inChain[id] = true
 	}
 	l := &expiredListing{named: len(keys), manifests: make(map[string]bool, len(chain)), compacted: make(map[string]bool),
-		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain))}
+		objects: make(map[string]manifest.ObjectStamp, len(chain)), finals: make(map[string][]string, len(chain)),
+		sinceListing: true}
 	stored := make(map[string]bool, len(want))
 	for _, lp := range lps {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(lp)})
@@ -3212,17 +3225,8 @@ func listExpired(ctx context.Context, client s3ListObjectsAPI, bucket, prefix st
 					stored[k] = true
 				}
 				id, name, ok := strings.Cut(strings.TrimPrefix(k, lp), "/")
-				if !ok || !inChain[id] {
-					continue
-				}
-				stamp := manifest.ObjectStamp{Key: k, Size: aws.ToInt64(o.Size), ETag: aws.ToString(o.ETag)}
-				if isFinalManifestName(name) {
-					l.manifests[id] = true
-					l.objects[k] = stamp
-					l.finals[id] = append(l.finals[id], k)
-				} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
-					l.compacted[id] = true
-					l.objects[k] = stamp
+				if ok && inChain[id] {
+					l.note(id, name, o)
 				}
 			}
 		}
@@ -3416,7 +3420,8 @@ func (l *expiredListing) headStamped(ctx context.Context, client objectHeader, b
 // listed with none, into heads, or why it has none into headless (headETag,
 // #2070). A key listed with one, or read already, isn't read again. Any
 // other failure is returned. #2083 review L1: of the chain check's listing,
-// one that shows k rewritten since the listing is too (headSinceListing).
+// or an expiry's, one that shows k rewritten since the listing is too
+// (headSinceListing).
 func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, id, k string) error {
 	if _, done := l.headless[k]; done || l.etag(k) != "" {
 		return nil
@@ -3444,15 +3449,20 @@ func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, 
 }
 
 // headSinceListing is headETag of key, a final manifest of upload id the
-// chain check's listing gave no ETag for, that refuses a HEAD showing it
-// rewritten since the listing, by size or by the time it was last modified
-// (rewrittenSince), as syncParent.headManifests refuses one of the cycle's
-// parent (#2079 review L1). The ETag of the HEAD the chain check makes of a
-// compacted manifest is that of the stamp a cut records (#2078), and the
-// stamp's size is the listing's: a rewrite between the two, as of the backup
-// stored over the compaction, was recorded as the compaction, and the cycles
-// after it, holding the manifest to that ETag, built on a dataset that didn't
-// restore (#2083 review L1). The cycle fails, as a rewrite of the parent the
+// chain check's listing, or an expiry's, gave no ETag for, that refuses a
+// HEAD showing it rewritten since the listing, by size or by the time it was
+// last modified (rewrittenSince), as syncParent.headManifests refuses one of
+// the cycle's parent (#2079 review L1). The ETag of the HEAD the chain check
+// makes of a compacted manifest is that of the stamp a cut records (#2078),
+// and the stamp's size is the listing's: a rewrite between the two, as of the
+// backup stored over the compaction, was recorded as the compaction, and the
+// cycles after it, holding the manifest to that ETag, built on a dataset that
+// didn't restore (#2083 review L1). An expiry's HEAD of a version's manifest
+// (headStamped) is the ETag it judges the compaction by (matchStamp) and the
+// refresh records, with the listing's size: the backup stored over the
+// compaction between the two with a new ETag, as under SSE-KMS, was judged a
+// compaction, though the listing after it, at the backup's size, tells a copy
+// of the backup (#2057). The cycle fails, as a rewrite of the parent the
 // snapshot finds fails it, and the next one judges the dataset as it is then.
 func (l *expiredListing) headSinceListing(ctx context.Context, client objectHeader, bucket, key,
 	id string) (etag, why string, err error) {
