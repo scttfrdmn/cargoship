@@ -1535,6 +1535,11 @@ A direct cycle before v0.52.0 under a prefix with an interior `//`, or a `.` or 
 segment, stored its files under the prefix cleaned. The line names and counts what a
 stopped cycle left there too, and a warning of its own names the copies kept there
 ([Resuming](/guides/resuming), [#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
+An object in an upload root below the cycle's own that holds no manifest is left out of the
+line and named in a warning of its own, `⚠️  Kept …: each is in an upload root below this
+upload's that holds no manifest. …`, and counted: it may be the object of an upload stored
+at a prefix inside the cycle's `files/`, whose manifest is under another spelling of that
+prefix.
 Delete the named objects with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
 cycles. A cycle that builds on this version checks that none of the objects under it is
 gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the

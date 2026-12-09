@@ -275,6 +275,74 @@ func nested2111(root string, at time.Time) []types.Object {
 	}
 }
 
+// nestedWarning2125 is the line the sweep says on stderr of what it keeps,
+// what, as a stopped run's that where says, in an upload root below the
+// upload's that holds no manifest (#2125 review B1′); keys names them.
+func nestedWarning2125(what, where, each, they, stays, them, keys string) string {
+	return "⚠️  Kept " + what + " " + where + ": " + each + " in an upload root below this upload's that holds no " +
+		"manifest. An upload stored at a prefix inside this upload's files/ stores its objects in such a root when its " +
+		"manifest is under another spelling of that prefix, which S3 keys apart, as x//y is of x/y, so " + they +
+		" may be that upload's. " + stays + " billed; the budget counts " + them + ", as it counts an object the resume " +
+		"couldn't delete: s3://b/" + keys + "\n"
+}
+
+// TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling pins #2125
+// review B1′. Upload B, stored by a direct run before #2052 at a prefix
+// inside this upload's files/, stored its file under the prefix as path.Join
+// cleaned it, and its manifest under the prefix as typed, which S3 keys
+// apart. Its file is in a root of its own, below this upload's, that holds no
+// manifest, and StoredUploads.Holding, asked from the file's key, never looks
+// where the manifest is: the sweep deleted the file. It is kept, named and
+// counted now, as one whose roots couldn't be checked is. Under the prefix
+// cleaned, B under x//y/uploads/u/files/s inherits u's "//": its file is at
+// x/y/uploads/u/files/s/uploads/B/files/f.txt, in u's files/ root there, and
+// its manifest at x//y/uploads/u/files/s/uploads/B/. Under the upload's own
+// root, B's part of the prefix has a "." segment: p/uploads/u/files/s/./t.
+func TestSweepWith_AnUploadWhoseManifestIsUnderAnotherSpelling(t *testing.T) {
+	started := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	before := started.Add(-time.Hour)
+	for _, tc := range []struct {
+		name     string
+		sweep    func() (*prefixSweep, *manifest.Manifest, *Pipeline)
+		leftover string // the stopped run's file the sweep deletes
+		file     string // B's
+		what     string // it, as the sweep keeps it
+		where    string
+	}{
+		{name: "under the prefix cleaned", sweep: func() (*prefixSweep, *manifest.Manifest, *Pipeline) {
+			return cleanedSweep2111(started,
+				object("x//y/uploads/u/files/s/uploads/B/"+manifest.ManifestFileNameGZ, 31, before),
+				object("x/y/uploads/u/files/s/uploads/B/files/f.txt", 34, before))
+		}, leftover: "x/y/uploads/u/files/sub/c.txt", file: "x/y/uploads/u/files/s/uploads/B/files/f.txt",
+			what: "1 file (34 B)", where: "a stopped run left in s3://b/x/y/uploads/u/files/, where a direct upload " +
+				"before v0.52.0 stored this upload's files, which no manifest names"},
+		{name: "under the upload's own root", sweep: func() (*prefixSweep, *manifest.Manifest, *Pipeline) {
+			f := &prefixSweep{fakeSweep: &fakeSweep{objects: []types.Object{
+				object("p/uploads/u/"+manifest.ManifestFileNameGZ, 21, before),
+				object("p/uploads/u/files/a.txt", 11, before),
+				object("p/uploads/u/files/sub/c.txt", 13, before),
+				object("p/uploads/u/files/s/./t/uploads/B/"+manifest.ManifestFileNameGZ, 31, before),
+				object("p/uploads/u/files/s/t/uploads/B/files/f.txt", 34, before),
+			}}}
+			m := &manifest.Manifest{Files: []manifest.FileEntry{{Path: "a.txt", S3Key: "p/uploads/u/files/a.txt"}}}
+			p := sweepPipeline(started)
+			p.config.S3Prefix = "p"
+			p.directUploader = &DirectUploaderStage{}
+			return f, m, p
+		}, leftover: "p/uploads/u/files/sub/c.txt", file: "p/uploads/u/files/s/t/uploads/B/files/f.txt",
+			what: "1 object (34 B)", where: "a stopped run left under s3://b/p/uploads/u/, which no manifest names"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, m, p := tc.sweep()
+			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+			assert.Equal(t, []string{tc.leftover}, f.deleted, "B's file and manifest are kept")
+			assert.Equal(t, nestedWarning2125(tc.what, tc.where, "it is", "it", "It stays", "it", tc.file), stderr)
+			assert.Equal(t, ClassTotal{Bytes: 34, Stored: 34, Objects: 1}, p.undeleted[types.StorageClassStandard],
+				"the budget counts it, as one the resume couldn't delete")
+		})
+	}
+}
+
 // TestSweepWith_AnUploadStoredInsideFiles pins #2125 review B1, and the same
 // shape under the upload's own root (#2004). An upload stored at a prefix
 // inside files/, B at …/files/sub/uploads/B/, is in a root of its own, which
@@ -282,8 +350,10 @@ func nested2111(root string, at time.Time) []types.Object {
 // key's roots alone under the prefix cleaned, and of none under the upload's
 // own root, so it deleted B's manifest and chunk. Each key's roots are asked
 // now; under the upload's own root, only those below it, which holds the
-// upload's own manifest. C's root holds none, so its chunk is a stopped
-// run's file, and is swept.
+// upload's own manifest. C's root holds none, so its chunk was swept as a
+// stopped run's file. Review B1′: it may be the object of an upload whose
+// manifest is under another spelling of its prefix, so it is kept, named
+// and counted (nestedWarning2125).
 func TestSweepWith_AnUploadStoredInsideFiles(t *testing.T) {
 	started := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	before := started.Add(-time.Hour)
@@ -302,45 +372,59 @@ func TestSweepWith_AnUploadStoredInsideFiles(t *testing.T) {
 	cleaned := func() (*prefixSweep, *manifest.Manifest, *Pipeline) {
 		return cleanedSweep2111(started, nested2111("x/y/uploads/u/", before)...)
 	}
+	const chunkC = "files/sub/uploads/C/shard-0/chunk-0000.tar.zst"
+	ownWhere := func(who, root string) string {
+		return "a stopped " + who + " left under s3://b/" + root + ", which no manifest names"
+	}
+	cleanedWhere := "a stopped run left in s3://b/x/y/uploads/u/files/, where a direct upload before v0.52.0 " +
+		"stored this upload's files, which no manifest names"
 	for _, tc := range []struct {
-		name    string
-		sweep   func() (*prefixSweep, *manifest.Manifest, *Pipeline)
-		root    string // where B is stored
-		page    int
-		deleted []string
+		name  string
+		sweep func() (*prefixSweep, *manifest.Manifest, *Pipeline)
+		root  string // where B is stored
+		page  int
+		kept  string // C's chunk is kept, said so
 	}{
 		{name: "under the prefix cleaned", root: "x/y/uploads/u/", sweep: cleaned,
-			deleted: []string{"x/y/uploads/u/files/sub/c.txt", "x/y/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst"}},
+			kept: nestedWarning2125("1 file (33 B)", cleanedWhere, "it is", "it", "It stays", "it",
+				"x/y/uploads/u/"+chunkC)},
 		{name: "under the prefix cleaned, paged", root: "x/y/uploads/u/", page: 2, sweep: cleaned,
-			deleted: []string{"x/y/uploads/u/files/sub/c.txt", "x/y/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst"}},
+			kept: nestedWarning2125("1 file (33 B)", cleanedWhere, "it is", "it", "It stays", "it",
+				"x/y/uploads/u/"+chunkC)},
 		{name: "under the upload's own root", root: "p/uploads/u/",
-			sweep:   func() (*prefixSweep, *manifest.Manifest, *Pipeline) { return ownRoot("p") },
-			deleted: []string{"p/uploads/u/files/sub/c.txt", "p/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst"}},
+			sweep: func() (*prefixSweep, *manifest.Manifest, *Pipeline) { return ownRoot("p") },
+			kept: nestedWarning2125("1 object (33 B)", ownWhere("run", "p/uploads/u/"), "it is", "it", "It stays", "it",
+				"p/uploads/u/"+chunkC)},
 		{name: "under the upload's own root, paged", root: "p/uploads/u/", page: 2,
-			sweep:   func() (*prefixSweep, *manifest.Manifest, *Pipeline) { return ownRoot("p") },
-			deleted: []string{"p/uploads/u/files/sub/c.txt", "p/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst"}},
+			sweep: func() (*prefixSweep, *manifest.Manifest, *Pipeline) { return ownRoot("p") },
+			kept: nestedWarning2125("1 object (33 B)", ownWhere("run", "p/uploads/u/"), "it is", "it", "It stays", "it",
+				"p/uploads/u/"+chunkC)},
 		{name: "under the upload's own root, a prefix with an interior //", root: "x//y/uploads/u/",
 			sweep: func() (*prefixSweep, *manifest.Manifest, *Pipeline) { return ownRoot("x//y") },
-			deleted: []string{"x//y/uploads/u/files/sub/c.txt",
-				"x//y/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst"}},
+			kept: nestedWarning2125("1 object (33 B)", ownWhere("run", "x//y/uploads/u/"), "it is", "it", "It stays", "it",
+				"x//y/uploads/u/"+chunkC)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, m, p := tc.sweep()
 			f.page = tc.page
 			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
-			assert.Empty(t, stderr)
-			slices.Sort(f.deleted)
-			assert.Equal(t, tc.deleted, f.deleted, "B's manifest and chunk are kept: B's root holds its manifest")
+			assert.Equal(t, tc.kept, stderr, "C's chunk is kept and said, and none of B's is named")
+			assert.Equal(t, []string{tc.root + "files/sub/c.txt"}, f.deleted,
+				"B's manifest and chunk are kept: B's root holds its manifest; C's chunk is kept: its root holds none")
 			assert.Contains(t, f.calls, "ListObjectsV2 "+tc.root+"files/sub/uploads/B/manifest.")
+			assert.Equal(t, ClassTotal{Bytes: 33, Stored: 33, Objects: 1}, p.undeleted[types.StorageClassStandard],
+				"the budget counts C's chunk, as one the resume couldn't delete")
 		})
 	}
 	t.Run("a cycle's resume names none of B's", func(t *testing.T) {
 		f, m, p := ownRoot("p")
 		p.config.SyncCycle = resume.CycleGhostship
 		stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
-		assert.Contains(t, stderr, "2 objects (46 B) a stopped cycle stored that no manifest names")
+		assert.Contains(t, stderr, nestedWarning2125("1 object (33 B)", ownWhere("cycle", "p/uploads/u/"), "it is", "it",
+			"It stays", "it", "p/uploads/u/"+chunkC))
+		assert.Contains(t, stderr, "1 object (13 B) a stopped cycle stored that no manifest names")
 		assert.NotContains(t, stderr, "uploads/B/")
-		assert.Equal(t, int64(2), p.undeleted[types.StorageClassStandard].Objects)
+		assert.Equal(t, int64(2), p.undeleted[types.StorageClassStandard].Objects, "c.txt and C's chunk")
 	})
 	t.Run("an ordinary key asks nothing under the upload's own root", func(t *testing.T) {
 		f, m, p := ownRoot("p")
@@ -421,8 +505,12 @@ func TestSweepUploads_ThePrefixCleaned(t *testing.T) {
 				mpu("x/y/uploads/u/files/./dot.bin", "dot", old),
 				mpu("x/y/uploads/u/files/sub/uploads/B/shard-0/chunk-0000.tar.zst", "nested", old),
 				mpu("x/y/uploads/v/files/h.bin", "other", old),
+				// In a root below that holds no manifest: aborted, as before #2125 review B1′.
+				mpu("x//y/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst", "own-unheld", old),
+				mpu("x/y/uploads/u/files/sub/uploads/C/shard-0/chunk-0000.tar.zst", "cleaned-unheld", old),
 			},
-			parts: map[string][]types.Part{"cleaned": {part(5, old)}, "own": {part(7, old)}},
+			parts: map[string][]types.Part{"cleaned": {part(5, old)}, "own": {part(7, old)},
+				"own-unheld": {part(3, old)}, "cleaned-unheld": {part(2, old)}},
 		}}
 		p := sweepPipeline(started)
 		p.config.S3Prefix = "x//y"
@@ -432,23 +520,23 @@ func TestSweepUploads_ThePrefixCleaned(t *testing.T) {
 		f, p := sweep()
 		stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, p.sweepRoots(), started) })
 		assert.Empty(t, stderr)
-		assert.Equal(t, []string{"own", "cleaned"}, f.aborted)
-		assert.Equal(t, SweepTotal{Uploads: 2, UploadBytes: 12}, p.swept)
+		assert.Equal(t, []string{"own", "own-unheld", "cleaned", "cleaned-unheld"}, f.aborted)
+		assert.Equal(t, SweepTotal{Uploads: 4, UploadBytes: 17}, p.swept)
 	})
 	t.Run("a root there that holds a manifest keeps it", func(t *testing.T) {
 		f, p := sweep(object("x/y/uploads/u/"+manifest.ManifestFileNameGZ, 22, old))
 		p.sweepUploads(context.Background(), f, p.sweepRoots(), started)
-		assert.Equal(t, []string{"own"}, f.aborted)
+		assert.Equal(t, []string{"own", "own-unheld"}, f.aborted)
 	})
 	t.Run("a root there whose manifests can't be listed", func(t *testing.T) {
 		f, p := sweep()
 		f.listErr = map[string]error{"x/y/uploads/u/manifest.": errors.New("cargoship-test 2125 denied")}
 		stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, p.sweepRoots(), started) })
-		assert.Equal(t, []string{"own"}, f.aborted)
+		assert.Equal(t, []string{"own", "own-unheld"}, f.aborted)
 		assert.Contains(t, stderr, "⚠️  Left the multipart upload of s3://b/x/y/uploads/u/files/big.bin, which a stopped "+
 			"run may have left open: the resume couldn't check whether an upload's manifest is stored in a root it is in (")
 		assert.Contains(t, stderr, "cargoship-test 2125 denied")
-		assert.Equal(t, ClassTotal{Bytes: 5, Stored: 5, Estimated: true}, p.undeleted[types.StorageClassStandard],
-			"the budget counts its parts")
+		assert.Equal(t, ClassTotal{Bytes: 7, Stored: 7, Estimated: true}, p.undeleted[types.StorageClassStandard],
+			"the budget counts their parts")
 	})
 }

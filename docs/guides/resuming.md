@@ -105,11 +105,26 @@ whole upload:
 - It leaves an object, or a multipart upload, in an upload root below its
   own that holds an upload's manifest. That is another upload, stored at a
   prefix inside the first one's `files/`, such as
-  `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`. If such a root
-  can't be listed, every object in a root below the upload's own is kept,
-  named on stderr, `⚠️  Kept <n> objects (<size>) a stopped run left under …:
-  the resume couldn't check whether an upload's manifest is stored in a root
-  they are in (…)`, and counted by the budget
+  `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`.
+- If such a root can't be listed:
+  - every object in a root below the upload's own is kept, named on stderr,
+    `⚠️  Kept <n> objects (<size>) a stopped run left under …: the resume
+    couldn't check whether an upload's manifest is stored in a root they are
+    in (…)`, and counted by the budget;
+  - a multipart upload there is left, named on stderr, `⚠️  Left the
+    multipart upload of s3://<bucket>/<key>, which a stopped run may have
+    left open: the resume couldn't check …`, and the budget counts its parts
+    ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
+- An object in a root below its own that holds no manifest is kept too,
+  named on stderr (`⚠️  Kept <n> objects (<size>) a stopped run left under
+  …: each is in an upload root below this upload's that holds no manifest.
+  …`), and counted by the budget. The upload stored there may have stored its
+  manifest under another spelling of its prefix, which S3 keys apart. A
+  direct upload before v0.52.0 to `…/files/s/./t` stored its files under
+  `…/files/s/t/uploads/<other-id>/` and its manifest under
+  `…/files/s/./t/uploads/<other-id>/`, and nothing the sweep can list from
+  the file finds that manifest. A multipart upload there is aborted, by the
+  rules above
   ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 - Anything S3 dates from the second the resume started on stays, so another
   run of the same upload keeps what it writes.
@@ -175,11 +190,22 @@ whole upload:
   That prefix holds the uploads stored there, so the sweep deletes such a
   file, as it deletes one under the upload's own root (dated before the
   resume, named by no manifest), only when no upload's manifest is stored in
-  a root the file is in: `x/y/uploads/<upload-id>/`, or one below it, the
-  rule `cargoship delete` follows there. A key with a `.`, `..` or empty
-  segment below that root is kept. It aborts a multipart upload a stopped run
-  left open there, by the same rules, and the rules above for one under the
-  upload's own root: initiated before the resume, and quiet for 15 minutes.
+  any upload root the file's key is in, the rule `cargoship delete` follows
+  there. That is `x/y/uploads/<upload-id>/`, any `…/uploads/<id>/` below it,
+  and any above it when the prefix has an `uploads/<id>/` segment of its
+  own. A key with a `.`, `..` or empty segment below that root is kept. So
+  is a file in a root below `x/y/uploads/<upload-id>/` that holds no
+  manifest, named on stderr (`…: each is in an upload root below this
+  upload's that holds no manifest. …`) and counted by the budget. An upload
+  stored at `x//y/uploads/<upload-id>/files/s` keeps the `//` of its parent,
+  so a direct run of it before v0.52.0 stored its files under
+  `x/y/uploads/<upload-id>/files/s/uploads/<other-id>/`, and its manifest
+  under `x//y/…/s/uploads/<other-id>/`, where nothing listed from the file
+  looks ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). It
+  aborts a multipart upload a stopped run left open there by the same rules,
+  except that one in a root below that holds no manifest is aborted, and by
+  the rules above for one under the upload's own root: initiated before the
+  resume, and quiet for 15 minutes.
   If a root can't be checked for a manifest, the upload is left, named on
   stderr, and the budget counts its parts. The sweep
   keeps the stopped run's copy of each file the resume stored again, under
