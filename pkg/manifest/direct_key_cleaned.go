@@ -36,6 +36,25 @@ func CleanedPrefix(prefix string) string {
 	return cleanedPrefix(prefix)
 }
 
+// CleanedFilesRoot returns the root a direct upload before #2052 stored the
+// files of upload uploadID in under prefix, as path.Join cleaned it
+// (cleanedPrefix): "<cleaned>/uploads/<id>/files/", x/y/uploads/<id>/files/
+// under x//y. It is "" for a prefix path.Join leaves as it is, or cleans to
+// the bucket root, and for an upload ID that isn't one key segment: their
+// files are under no other root.
+//
+// #2095: a resume reads it, for the class a file it skips is stored in, and
+// to find how an upload stopped before its first partial-manifest save stores
+// its files. Under #2088 review H1 it is read only: the cleaned prefix holds
+// the uploads stored there, which no manifest under the prefix as typed owns.
+func CleanedFilesRoot(prefix, uploadID string) string {
+	c := cleanedPrefix(prefix)
+	if c == "" || !isUploadIDSegment(uploadID) {
+		return ""
+	}
+	return c + "/" + uploadsDir + uploadID + "/" + directFilesDir
+}
+
 // cleanedFileKey reports whether f, an entry of m, records the key the direct
 // uploader before #2052 stored its file at under m's prefix as path.Join
 // cleaned it (cleanedPrefix): m is a direct upload, and the key, leading

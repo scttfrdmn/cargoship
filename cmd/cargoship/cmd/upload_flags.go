@@ -62,8 +62,9 @@ func validateShardStrategy(name string) error {
 	return nil
 }
 
-// minFrameSize is the smallest --frame-size but 0 (#1627): 64 KiB.
-const minFrameSize = 64 << 10
+// minFrameSize is the smallest --frame-size but 0 (#1627): 64 KiB. A resume
+// of a state that records a smaller size frames at the default (#2100).
+const minFrameSize = pipeline.MinFrameSize
 
 // validateFrameSize checks --frame-size's value s, parsed to n bytes
 // (#1627): 0 (no frame index), or at least 64 KiB. Only the largest value
@@ -73,7 +74,7 @@ const minFrameSize = 64 << 10
 // MiB value s's number likely meant. Every command that takes --frame-size
 // calls it; upload is the only one, and no config key sets the frame size.
 func validateFrameSize(s string, n uint64) error {
-	if n == 0 || n >= minFrameSize {
+	if n == 0 || n >= uint64(minFrameSize) {
 		return nil
 	}
 	hint := "the default is 16MiB"

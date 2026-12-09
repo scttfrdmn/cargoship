@@ -139,7 +139,13 @@ whole upload:
   `x//y/uploads/<upload-id>/`, so the sweep never saw a stopped run's files.
   They are stored beside the manifest now. A resume of a run from before the
   upgrade skips each file that run stored, where it stored it
-  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)).
+  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)). Under
+  `--auto-tier` the budget records each such file in the class S3 holds it
+  in, as for any other skipped file
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The sweep
+  still doesn't list the prefix cleaned, which holds the uploads stored
+  there: a file that run stored before its first partial-manifest save, and
+  so never recorded, stays there, named by no manifest, and billed.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
@@ -507,7 +513,14 @@ may have stored`.
   shapes chunks, such as `--shard-count`, exits `2` too, whether its partial
   manifest or only its objects show the mode. Before, that resume said it
   packed every file into chunks, and resumed direct. When only its objects
-  show it, the resume lists them once, and keeps the mode that listing shows. If
+  show it, the resume lists them once, and keeps the mode that listing shows.
+  A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.`
+  or `..` segment, stored its files under the prefix cleaned
+  (`x/y/uploads/<upload-id>/files/` for `s3://b/x//y`), so when the upload's
+  own folder shows neither files nor chunks, the resume lists that folder
+  too. Before, it found no mode: a resume with those flags packed such an
+  upload into chunks, and one without them chose the mode afresh
+  ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). If
   the listing fails (`s3:ListBucket` denied, or S3 still failing after its
   retries), nothing tells the mode, so a resume with those flags exits `1`,
   naming the error, and stores nothing: resume without the flags, or fix the
@@ -544,6 +557,23 @@ may have stored`.
   Before v0.52.0 only `cargoship resume` kept the size: `upload --resume` and
   `create upload --resume` sized the chunks adaptively, matched none of the
   stored ones, and stored every file again.
+- **Frame size** (since v0.52.0). `cargoship resume` and `create upload
+  --resume` frame the chunks they store at the size the upload's state
+  records, unless it is below the 64 KiB minimum `--frame-size` has since
+  v0.52.0 ([#1627](https://github.com/scttfrdmn/cargoship/issues/1627)). A
+  state saved by v0.51.1 or earlier can record such a size: those releases
+  took `--frame-size 16`, meant as MiB, and framed every 16 bytes. The
+  resume frames the rest at the 16 MiB default instead and says so on
+  stderr: `⚠️  Warning: upload <upload-id>'s state records a frame size of
+  16 bytes, below the 64 KiB minimum (#1627), so this resume frames the
+  chunks it stores at 16 MiB (16777216 bytes), the default; …`
+  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). The state
+  keeps the size it records, so each resume of the upload says so. The
+  chunks the first run stored keep their frames: restore and `verify --deep`
+  read each chunk by its own frame index. `upload --resume` frames at its
+  own `--frame-size`. Before v0.52.0 `cargoship resume` framed at the
+  recorded size, however small, and `create upload --resume` at 16 MiB, as it
+  took none of the state's settings.
 - **The version it builds on** (since v0.52.0). An upload started with
   `--incremental` resumes as a version of the upload its `--prev-manifest`
   named, and a full upload resumes as a full one. An `upload --resume` whose
@@ -595,6 +625,26 @@ resumes check it the same way
 - **Compared with the version as the upload found it.** When it starts, the
   upload saves a snapshot of that version (its manifest and data objects, by
   ETag) beside its local state, and the resume compares the version with it.
+  Some S3-compatible stores, and proxies in front of S3, give no ETags in
+  their listings. On such a store the snapshot holds the ETag a HEAD of the
+  version's manifest gave, and the resume HEADs the manifest again: another
+  ETag is a rewrite, and so is a HEAD that fails. Where the role may not read
+  the manifest, the snapshot holds its size and the time the listing gave as
+  its last modified, and the resume compares both: a manifest written over it
+  is listed as modified later, even at the same size, and an older one made
+  current again, as deleting the current version in a versioned bucket does,
+  is listed as modified earlier. Either is refused. Only where the store's
+  listings give no times either can one of the same size not be told from
+  it, and the resume warns that it can't. A store that lists every object at
+  one time, such as the Unix epoch, gives no time either. On a store that
+  lists times to the second, a manifest written in the same second as the
+  one it replaces can't be told either. A store that lists ETags by the time
+  of the resume isn't taken for a rewrite. For a manifest the snapshot holds
+  an ETag of, the resume compares that ETag with the one listed. The
+  version's other objects, which the snapshot holds no ETag of, are compared
+  as on a store that lists none. Before, the resume compared the two listings' empty ETags, and
+  saw no rewrite at all
+  ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
   ([#1773](https://github.com/scttfrdmn/cargoship/issues/1773)). A

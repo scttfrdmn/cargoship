@@ -34,7 +34,7 @@ func TestNewResumePipelineConfig_EnablesResume(t *testing.T) {
 		ChunkSizeFixed: true,
 	}
 
-	cfg := newResumePipelineConfig(state, client, nil)
+	cfg := newResumePipelineConfig(state, client, nil, io.Discard)
 
 	if !cfg.ResumeMode {
 		t.Fatal("#119: resume config must set ResumeMode=true or it re-uploads everything")
@@ -73,7 +73,7 @@ func TestNewResumePipelineConfig_EnablesResume(t *testing.T) {
 	}
 
 	// Zero shard count in state falls back to a sane default.
-	if got := newResumePipelineConfig(&resume.UploadState{}, client, nil).ShardCount; got <= 0 {
+	if got := newResumePipelineConfig(&resume.UploadState{}, client, nil, io.Discard).ShardCount; got <= 0 {
 		t.Errorf("ShardCount fallback should be > 0, got %d", got)
 	}
 }
@@ -83,14 +83,14 @@ func TestNewResumePipelineConfig_EnablesResume(t *testing.T) {
 func TestNewResumePipelineConfig_KeepsManifestEncryption(t *testing.T) {
 	state := &resume.UploadState{UploadID: "u", KMSKeyID: "arn:aws:kms:us-east-1:1:key/k", EncryptManifest: true}
 	k := &kms.Client{}
-	cfg := newResumePipelineConfig(state, &s3.Client{}, k)
+	cfg := newResumePipelineConfig(state, &s3.Client{}, k, io.Discard)
 	if !cfg.EncryptManifest || cfg.KMSKeyID != state.KMSKeyID {
 		t.Fatalf("EncryptManifest=%v KMSKeyID=%q, want true and the saved key", cfg.EncryptManifest, cfg.KMSKeyID)
 	}
 	if got, ok := cfg.KMSClient.(*kms.Client); !ok || got != k {
 		t.Errorf("KMSClient = %v, want the provided client", cfg.KMSClient)
 	}
-	if cfg := newResumePipelineConfig(&resume.UploadState{}, &s3.Client{}, nil); cfg.KMSClient != nil {
+	if cfg := newResumePipelineConfig(&resume.UploadState{}, &s3.Client{}, nil, io.Discard); cfg.KMSClient != nil {
 		t.Error("a nil KMS client must stay unset, not a typed nil that looks configured")
 	}
 }
