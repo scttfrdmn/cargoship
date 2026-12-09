@@ -3,8 +3,10 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -168,21 +170,36 @@ func chunkFiles(files []chunking.File) []manifest.ChunkFile {
 // file as stored with neither, and a resume that kept the entry restored the
 // file 0644 and gave DVC no MD5 for it. Such a file is sent again, and
 // recorded whole.
+//
+// #2052: a run before #2052 stored the file at the key path.Join gave it, the
+// prefix cleaned (x/y/uploads/<id>/files/… under x//y), which is the file's
+// too: it is where the interrupted run stored it, and its entry records it.
+// Sent again, it would be stored at key, and the object at the recorded key
+// left, under no root anything lists.
 func (ix *resumeIndex) storedDirectFile(f chunking.File, key string) (manifest.FileEntry, bool) {
 	if ix == nil {
 		return manifest.FileEntry{}, false
 	}
 	e, ok := ix.entries[chunkFileKey(f.Path, f.PartIndex)]
-	if !ok || e.S3Key != key || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
+	if !ok || !storedAtKey(e.S3Key, key) || e.Size != f.Size || !e.ModTime.Equal(f.ModTime) || e.Mode == nil {
 		return manifest.FileEntry{}, false
 	}
 	return e, true
 }
 
+// storedAtKey reports whether recorded, the key a partial manifest records
+// for a direct file, is key, the one this run gives it, or the key a release
+// before #2052 gave it: key path.Join-ed, which cleans the prefix, with the
+// leading slash of a prefix a resume state before #1012 can carry.
+func storedAtKey(recorded, key string) bool {
+	return recorded == key || recorded != "" && strings.TrimLeft(recorded, "/") == path.Clean(key)
+}
+
 // directFileStored reports whether a resumed direct upload may skip sending
 // file, because the interrupted run stored it, unchanged, at key (#1318: every
 // file was sent again). With SkipExisting the object must also still exist in S3
-// at its recorded size, as alreadyStored requires of a chunk.
+// at its recorded size, as alreadyStored requires of a chunk: at its recorded
+// key, which is key or its pre-#2052 form (storedDirectFile).
 func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key string, client headObjectAPI, bucket string) (bool, error) {
 	if p == nil || p.config == nil || !p.config.ResumeMode {
 		return false, nil
@@ -197,12 +214,12 @@ func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key
 	if client == nil {
 		return false, nil // can't check: send it again
 	}
-	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(e.S3Key)})
 	if err != nil {
 		if isNoSuchKeyErr(err) {
 			return false, nil // recorded but gone: send it again
 		}
-		return false, fmt.Errorf("check stored file %s: %w", key, err)
+		return false, fmt.Errorf("check stored file %s: %w", e.S3Key, err)
 	}
 	return aws.ToInt64(out.ContentLength) == e.Size, nil
 }

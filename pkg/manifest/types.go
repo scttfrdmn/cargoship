@@ -374,6 +374,13 @@ type FileEntry struct {
 	// versions' files. Not serialized.
 	fullKey bool
 
+	// cleanedKey is whether S3Key is where a direct upload before #2052
+	// stored the file, under its prefix as path.Join cleaned it, as the
+	// version that recorded it says (cleanedFileKey). MergeChain sets it, as
+	// it sets fullKey: the merged view carries the newest version's upload ID
+	// while holding older versions' files. Not serialized.
+	cleanedKey bool
+
 	// unordered is whether this entry is one of two copies of a file that
 	// one version holds under two spellings of its root, which nothing
 	// orders (#1982). placeFiles sets it on the entry it keeps at the place.

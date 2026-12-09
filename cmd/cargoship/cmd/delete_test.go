@@ -178,7 +178,7 @@ func TestDeletablePriors(t *testing.T) {
 	keys := []string{"a", "uploads/copied/shard-0/chunk-0.tar", "uploads/copied/shard-0/chunk-1.tar",
 		"uploads/vacant/shard-0/chunk-0.tar", "uploads/shadow/shard-0/chunk-0.tar", "uploads/partial/shard-0/chunk-0.tar"}
 
-	deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, present)
+	deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, nil, present)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"a", "uploads/vacant/shard-0/chunk-0.tar"}, deletable)
 	assert.Equal(t, []string{"uploads/copied/shard-0/chunk-0.tar", "uploads/copied/shard-0/chunk-1.tar",
@@ -186,7 +186,7 @@ func TestDeletablePriors(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(strings.Join(f.prefixes, " "), "uploads/copied/manifest."), "a root is listed once: %v", f.prefixes)
 
 	f.err = errors.New("AccessDenied")
-	_, _, err = deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, existingSet{})
+	_, _, err = deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"), keys, priors, nil, existingSet{})
 	assert.ErrorContains(t, err, "AccessDenied", "a root that can't be listed deletes nothing")
 }
 
@@ -205,7 +205,7 @@ func TestDeletablePriors_LegacyTwin(t *testing.T) {
 	f := &fakeLister{pageSize: 1000, objects: map[string]int64{twin: 1, prior: 1}}
 
 	deletable, kept, err := deletablePriors(context.Background(), manifest.NewStoredUploads(f, "b"),
-		[]string{twin, prior}, uploadPriorKeys(m, m.Prefix), present)
+		[]string{twin, prior}, uploadPriorKeys(m, m.Prefix), nil, present)
 	require.NoError(t, err)
 	assert.Equal(t, []string{twin}, deletable)
 	assert.Equal(t, []string{prior}, kept)
