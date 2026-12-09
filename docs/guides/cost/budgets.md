@@ -1120,6 +1120,16 @@ with its code and the reason:
   still there. Or, under a prefix with an interior `//`, or a `.` or `..`
   segment, reconcile can't count all of a direct upload's files, so it
   counts none of them. A warning says why, and so does the reason.
+  Or, under such a prefix, an open entry's upload has no manifest stored at
+  the entry's location, as after a `dataset prune` or a `scuttle` that
+  deleted it and left files of it under the prefix cleaned, and the
+  upload's root there holds objects, or S3 denies listing it
+  ([#2136](https://github.com/scttfrdmn/cargoship/issues/2136)). With no
+  manifest to name its files, reconcile can't tell which objects there are
+  the upload's, or another upload's stored at the prefix cleaned, so it
+  counts none of the upload, and leaves the entry as it is. The reason
+  names that root. Once the root is empty, the next run closes the entry as
+  `gone`. That is one more LIST of one page per such upload on each run.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
