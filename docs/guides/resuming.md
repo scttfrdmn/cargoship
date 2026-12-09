@@ -102,6 +102,15 @@ whole upload:
   since stays, named on stderr: `⚠️  Left the multipart upload of
   s3://<bucket>/<key>: it received a part <age> ago, so a run may still be
   storing it. …`.
+- It leaves an object, or a multipart upload, in an upload root below its
+  own that holds an upload's manifest. That is another upload, stored at a
+  prefix inside the first one's `files/`, such as
+  `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`. If such a root
+  can't be listed, every object in a root below the upload's own is kept,
+  named on stderr, `⚠️  Kept <n> objects (<size>) a stopped run left under …:
+  the resume couldn't check whether an upload's manifest is stored in a root
+  they are in (…)`, and counted by the budget
+  ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 - Anything S3 dates from the second the resume started on stays, so another
   run of the same upload keeps what it writes.
 - It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
@@ -164,9 +173,15 @@ whole upload:
   before its first partial-manifest save, or after its last, and so never
   recorded ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
   That prefix holds the uploads stored there, so the sweep deletes such a
-  file, by the rules above, only when no upload's manifest is stored in
-  `x/y/uploads/<upload-id>/`, the rule `cargoship delete` follows there. A
-  key with a `.`, `..` or empty segment below that root is kept. The sweep
+  file, as it deletes one under the upload's own root (dated before the
+  resume, named by no manifest), only when no upload's manifest is stored in
+  a root the file is in: `x/y/uploads/<upload-id>/`, or one below it, the
+  rule `cargoship delete` follows there. A key with a `.`, `..` or empty
+  segment below that root is kept. It aborts a multipart upload a stopped run
+  left open there, by the same rules, and the rules above for one under the
+  upload's own root: initiated before the resume, and quiet for 15 minutes.
+  If a root can't be checked for a manifest, the upload is left, named on
+  stderr, and the budget counts its parts. The sweep
   keeps the stopped run's copy of each file the resume stored again, under
   `x//y/uploads/<upload-id>/files/`. The two keys are one with their slashes
   collapsed, and a store can hold them as one object, so deleting the copy
