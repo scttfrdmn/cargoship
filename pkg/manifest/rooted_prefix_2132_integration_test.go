@@ -5,11 +5,13 @@ package manifest
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 	"github.com/stretchr/testify/assert"
@@ -80,6 +82,78 @@ func TestDownloadFromS3WithOptions_RootedLocation(t *testing.T) {
 			"stored an upload to s3://"+bucket+"//x: ")
 		assert.Contains(t, err.Error(), "AccessDenied")
 	})
+}
+
+// TestDownloads_MarkAMovedManifest pins H1 of the #2139 review of 374d890b.
+// Only the manifest object HeldRooted was given read its keys where a moved
+// manifest's objects are, so one read afresh resolved them under
+// /x/uploads/<id>/, and a check of the version's own root skipped them all.
+// Each read of a manifest from S3 decides it now. One that records "/x" with
+// nothing under /x/uploads/<id>/ resolves its keys under x. One with an
+// object there resolves them under /x, as before. A versioned bucket, so a
+// LIST of /x/… doesn't find x/… (#2142).
+func TestDownloads_MarkAMovedManifest(t *testing.T) {
+	ctx := context.Background()
+	const id = "20261209-2132"
+	const chunk = "uploads/" + id + "/shard-0/chunk-0.tar.zst"
+	for _, r := range []struct {
+		name, object string // the read, and the manifest object it reads
+		read         func(c *s3.Client, bucket string) (*Manifest, error)
+	}{
+		{"DownloadFromS3", ManifestFileNameGZ, func(c *s3.Client, bucket string) (*Manifest, error) {
+			return DownloadFromS3(ctx, c, bucket, "x", id)
+		}},
+		{"DownloadFromS3WithOptions", ManifestFileNameGZ, func(c *s3.Client, bucket string) (*Manifest, error) {
+			m, _, err := DownloadFromS3WithOptions(ctx, c, nil, bucket, "x", id, DownloadOptions{})
+			return m, err
+		}},
+		{"DownloadPlaintextWithOptions", ManifestFileNameGZ, func(c *s3.Client, bucket string) (*Manifest, error) {
+			m, _, err := DownloadPlaintextWithOptions(ctx, c, bucket, "x", id, DownloadOptions{})
+			return m, err
+		}},
+		{"DownloadPartialManifestFromS3", PartialManifestFileNameGZ, func(c *s3.Client, bucket string) (*Manifest, error) {
+			return DownloadPartialManifestFromS3(ctx, c, bucket, "x", id)
+		}},
+		{"ListAllManifests", ManifestFileNameGZ, func(c *s3.Client, bucket string) (*Manifest, error) {
+			ms, err := ListAllManifests(ctx, c, bucket, "x")
+			if err != nil || len(ms) != 1 {
+				return nil, fmt.Errorf("listed %d manifests: %v", len(ms), err)
+			}
+			return ms[0], nil
+		}},
+	} {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, held %v", r.name, held), func(t *testing.T) {
+				bucket, client := newPrefixKeysBucket(t)
+				_, err := client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{Bucket: aws.String(bucket),
+					VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}})
+				require.NoError(t, err)
+				put := func(key string, body []byte) {
+					_, err := client.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(key),
+						Body: bytes.NewReader(body)})
+					require.NoError(t, err)
+				}
+				m := &Manifest{Version: "2.2", UploadID: id, Bucket: bucket, Prefix: "/x", SourcePath: "/src", TotalChunks: 1,
+					Chunks: []ChunkEntry{{ID: 0, S3Key: chunk}}}
+				data, err := m.ToJSON()
+				require.NoError(t, err)
+				gz, err := gzipBytes(data)
+				require.NoError(t, err)
+				put("x/uploads/"+id+"/"+r.object, gz)
+				want := "x/" + chunk
+				if held {
+					put("/x/"+chunk, []byte("chunk"))
+					want = "/x/" + chunk
+				} else {
+					put("x/"+chunk, []byte("chunk"))
+				}
+
+				got, err := r.read(client, bucket)
+				require.NoError(t, err)
+				assert.Equal(t, want, NewObjectKeys(got, "x").Key(chunk))
+			})
+		}
+	}
 }
 
 // denyRootedGets2132 answers AccessDenied to a GetObject of a key with a

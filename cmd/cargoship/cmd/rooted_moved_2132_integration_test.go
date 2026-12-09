@@ -27,9 +27,11 @@ import (
 // stored restores every file. 7f3f385a refused all of them, on the prefix
 // alone.
 //
-// The copies are chunked. A version built on a direct copy read from y
-// doesn't restore on main either: its merged view resolves the copy's file
-// keys, /x/uploads/<id>/files/…, under y, at y/x/uploads/<id>/files/….
+// The copies are chunked, and the original is deleted once copied, so a
+// version built on the copy can read only the copy. A version built on a
+// direct copy read from y doesn't restore on main either: its merged view
+// resolves the copy's file keys, /x/uploads/<id>/files/…, under y, at
+// y/x/uploads/<id>/files/… (#2151).
 func TestBuildOn_AMovedOrRelocatedRootedVersion(t *testing.T) {
 	for _, tc := range []struct {
 		name                     string
@@ -66,6 +68,10 @@ func TestBuildOn_AMovedOrRelocatedRootedVersion(t *testing.T) {
 				e.rootUpload(t, "x", v1)
 				e.copyUpload(t, "x", "y", v1)
 				at = "y"
+				// #2139 review of 374d890b: the original is gone, so the
+				// version built on the copy can read only the copy's objects.
+				e.deleteKeys(t, e.bucketState(t, "x")...)
+				require.Empty(t, e.bucketState(t, "x"))
 			} else {
 				e.unrootUpload(t, "x", v1)
 			}
@@ -162,13 +168,18 @@ func TestDelete_AMovedOrRelocatedRootedUpload(t *testing.T) {
 // and left the object of the file only it held billed. A moved version is
 // pruned as before #2132 now, and one held rooted, with its objects under
 // /x/uploads/<id>/, refuses the prune before anything is deleted (#2141).
+//
+// #2139 review of 374d890b, prune nit: the refusal names every version held
+// rooted, the one --keep-last keeps too, and the way forward, #2141.
 func TestPrune_AVersionThatRecordsARootedPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		moved bool
+		both  bool // version 2, the one kept, is held rooted too
 	}{
 		{name: "moved", moved: true},
 		{name: "held rooted"},
+		{name: "both versions held rooted", both: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
@@ -186,6 +197,10 @@ func TestPrune_AVersionThatRecordsARootedPrefix(t *testing.T) {
 			}
 			require.NotEmpty(t, old, "the test needs a direct version 1, with an object of old.txt")
 			require.NoError(t, os.Remove(filepath.Join(src, "old.txt")))
+			if tc.both {
+				// An object of version 2's own, for rootUpload to move.
+				touchFile(t, src, "keep2.txt", "cargoship-test 2132 keep2, v2\n", time.Now().Add(-time.Hour))
+			}
 			require.NoError(t, runSyncCmd(t, e, src, prefix, "--track-deletes"))
 			v2 := e.newUploadID(t, prefix, v1)
 			m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
@@ -196,6 +211,9 @@ func TestPrune_AVersionThatRecordsARootedPrefix(t *testing.T) {
 				e.unrootUpload(t, prefix, v1)
 			} else {
 				e.rootUpload(t, prefix, v1)
+			}
+			if tc.both {
+				e.rootUpload(t, prefix, v2)
 			}
 			before := e.bucketState(t, prefix)
 
@@ -208,8 +226,13 @@ func TestPrune_AVersionThatRecordsARootedPrefix(t *testing.T) {
 				assert.Contains(t, err.Error(), "version "+v1+" ")
 				assert.Contains(t, err.Error(), `records the prefix "/x"`)
 				assert.Contains(t, err.Error(), "s3://"+e.bucket+"//x/uploads/"+v1+"/")
-				assert.Contains(t, err.Error(), "#2141")
+				if tc.both {
+					assert.Contains(t, err.Error(), "version "+v2+" ", "it names the kept version too")
+					assert.Contains(t, err.Error(), "s3://"+e.bucket+"//x/uploads/"+v2+"/")
+				}
+				assert.Contains(t, err.Error(), "whichever versions --keep-last keeps")
 				assert.Contains(t, err.Error(), "Nothing was deleted")
+				assert.Contains(t, err.Error(), "https://github.com/scttfrdmn/cargoship/issues/2141", "it names the way forward")
 				assert.Equal(t, before, e.bucketState(t, prefix), "nothing was deleted")
 				return
 			}
@@ -405,5 +428,47 @@ func TestRunOneSync_AHeldRootedChunkedVersionGetsAFullVersion(t *testing.T) {
 		got, err := os.ReadFile(findRestored(t, dest, name))
 		require.NoError(t, err)
 		assert.Equal(t, body, string(got), name)
+	}
+}
+
+// TestUpload_IncrementalOnAMovedParentWithLostDataIsRefused pins H1 of the
+// #2139 review of 374d890b. A version that records the prefix "/x", moved to
+// the current layout, is built on as before #2132 (M1), so it is checked for
+// lost data as before too (#1746). The check judges the manifest the
+// destination holds, read afresh, and nothing marked that read moved. Its
+// keys resolved under /x/uploads/<id>/, the check, which looks only under the
+// version's own root, skipped every one, and the upload exited 0 with a
+// version that didn't restore. 308b5daf refuses it.
+func TestUpload_IncrementalOnAMovedParentWithLostDataIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode string   // --direct-upload's value
+		only []string // the data objects dropped; none drops them all
+		what string
+	}{
+		{name: "one of a direct version's files gone", mode: "true", only: []string{"/files/b.txt"},
+			what: "missing 1 of the 2 data objects"},
+		{name: "a chunked version's chunk gone", mode: "false", what: "data objects its manifest names"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2132 a\n", "b.txt": "cargoship-test 2132 b\n"})
+			args := []string{"--direct-upload=" + tc.mode}
+			_, err := e.upload(t, src, "x", args...)
+			require.NoError(t, err)
+			v1 := e.newUploadID(t, "x")
+			e.unrootUpload(t, "x", v1)
+			prev := e.prevManifestFile(t, "x", v1)
+			t.Logf("dropped %v", dropUploadData(t, e, "x", v1, tc.only...))
+			touchFile(t, src, "new.txt", "cargoship-test 2132 new\n", time.Now().Add(-time.Hour))
+
+			out, err := e.upload(t, src, "x", append(args, "--incremental", "--prev-manifest", prev)...)
+			require.Error(t, err, "an upload must not build on a version whose data is gone:\n%s", out)
+			t.Log(err)
+			assert.Contains(t, err.Error(), "upload "+v1+", the version this upload builds on (--prev-manifest), is missing")
+			assert.Contains(t, err.Error(), tc.what, "it says what is missing")
+			assert.Equal(t, ExitError, ExitCode(err))
+			assert.Equal(t, []string{v1}, uploadIDs(e.keys(t, "x"), "x"), "nothing is uploaded or recorded on it")
+		})
 	}
 }
