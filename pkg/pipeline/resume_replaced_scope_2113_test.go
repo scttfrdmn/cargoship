@@ -60,6 +60,11 @@ func TestDeleteReplaced_DeletesOnlyTheUploadsOwnObjects(t *testing.T) {
 		key    string // as the entry records it
 		at     string // the object it names; key when empty
 		kept   bool
+		// inRoot is whether a kept object is in the upload's own root, root
+		// (p/uploads/u/ when empty), though it isn't one of its chunks or
+		// files: its manifest, or a file of a release before v0.44.0.
+		inRoot bool
+		root   string
 	}{
 		{name: "the upload's own file", key: "p/uploads/u/files/a.txt"},
 		{name: "the upload's own file in a subdirectory", key: "p/uploads/u/files/d/e/a.txt"},
@@ -73,9 +78,11 @@ func TestDeleteReplaced_DeletesOnlyTheUploadsOwnObjects(t *testing.T) {
 		{name: "a file of the upload's ID under another prefix", key: "q/uploads/u/files/a.txt", kept: true},
 		{name: "an object at the bucket root", key: "a.txt", kept: true},
 		{name: "an object under the prefix outside any upload", key: "p/a.txt", kept: true},
-		{name: "the upload's own final manifest", key: "p/uploads/u/" + manifest.ManifestFileNameGZ, kept: true},
-		{name: "the upload's own partial manifest", key: "p/uploads/u/" + manifest.PartialManifestFileNameGZ, kept: true},
-		{name: "the upload's own chunk, named by a file entry", key: "p/" + replacedChunk3, kept: true},
+		{name: "the upload's own final manifest", key: "p/uploads/u/" + manifest.ManifestFileNameGZ, kept: true, inRoot: true},
+		{name: "the upload's own partial manifest", key: "p/uploads/u/" + manifest.PartialManifestFileNameGZ, kept: true,
+			inRoot: true},
+		{name: "a file a direct upload from v0.31.0 to v0.43.x stored", key: "p/uploads/u/a.txt", kept: true, inRoot: true},
+		{name: "the upload's own chunk, named by a file entry", key: "p/" + replacedChunk3, kept: true, inRoot: true},
 		{name: "a file key that climbs out of the upload", key: "p/uploads/u/files/../../v/files/a.txt", kept: true},
 		{name: "a file key with a dot segment", key: "p/uploads/u/files/./a.txt", kept: true},
 		{name: "a file key with an empty segment", key: "p/uploads/u/files//a.txt", kept: true},
@@ -91,9 +98,12 @@ func TestDeleteReplaced_DeletesOnlyTheUploadsOwnObjects(t *testing.T) {
 		{name: "a chunk key that climbs out of the prefix", chunk: true, key: "../q/" + replacedChunk3,
 			at: "p/../q/" + replacedChunk3, kept: true},
 		{name: "a chunk key naming the upload's final manifest", chunk: true, key: "uploads/u/" + manifest.ManifestFileNameGZ,
-			at: "p/uploads/u/" + manifest.ManifestFileNameGZ, kept: true},
+			at: "p/uploads/u/" + manifest.ManifestFileNameGZ, kept: true, inRoot: true},
 		{name: "a chunk key naming one of the upload's files", chunk: true, key: "uploads/u/files/a.txt",
-			at: "p/uploads/u/files/a.txt", kept: true},
+			at: "p/uploads/u/files/a.txt", kept: true, inRoot: true},
+		{name: "a chunk key naming the final manifest under a pre-#1012 state's root", prefix: "p/", chunk: true,
+			key: "uploads/u/" + manifest.ManifestFileNameGZ, at: "p//uploads/u/" + manifest.ManifestFileNameGZ, kept: true,
+			inRoot: true, root: "p//uploads/u/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prefix, at := tc.prefix, tc.at
@@ -132,9 +142,20 @@ func TestDeleteReplaced_DeletesOnlyTheUploadsOwnObjects(t *testing.T) {
 			assert.True(t, held, "an object that isn't the upload's own is kept")
 			assert.Zero(t, store.deletes, "no delete is sent")
 			assert.Empty(t, p.replacedDeleted, "nothing is booked deleted")
-			assert.Empty(t, p.undeleted, "nor left: it may be another upload's")
-			assert.Contains(t, stderr, keptLine(at, what))
-			assert.Contains(t, stderr, "The resume doesn't delete it, and the budget doesn't count it")
+			assert.Empty(t, p.undeleted, "nor left: it isn't a chunk or file the upload stored")
+			if tc.inRoot {
+				root := tc.root
+				if root == "" {
+					root = "p/uploads/u/"
+				}
+				assert.Contains(t, stderr, keptLine(at, what)+"it is in upload u's root, s3://b/"+root+
+					", but isn't one of its chunks or files there. The resume doesn't delete it, and the budget doesn't count it\n")
+				assert.NotContains(t, stderr, "another upload's", "#2114 review: it is in the upload's own root")
+			} else {
+				assert.Contains(t, stderr, keptLine(at, what)+"it isn't a chunk or file in upload u's own root, s3://b/")
+				assert.Contains(t, stderr, "so it may be another upload's object. The resume doesn't delete it, and the "+
+					"budget doesn't count it\n")
+			}
 			assert.NotContains(t, stdout, "🧹")
 		})
 	}
@@ -386,6 +407,24 @@ func TestDeleteReplaced_AFileUnderThePrefixCleanedWhoseRootCantBeListed(t *testi
 			assert.Contains(t, stderr, "The resume doesn't delete it; the budget counts it")
 		})
 	}
+}
+
+// TestDeleteReplaced_AnUncheckedFileS3DoesntHold pins #2114 review M11: a
+// file under the prefix cleaned whose root can't be listed, and that a HEAD
+// finds S3 doesn't hold, is neither counted nor said, as deleteReplaced books
+// nothing for any object S3 doesn't hold (#2056 review round 2, N1).
+func TestDeleteReplaced_AnUncheckedFileS3DoesntHold(t *testing.T) {
+	const key = "x/y/uploads/u/files/a.txt"
+	store := &listDeniedStore{held: map[string]bool{}}
+	p := sweepPipeline(time.Now())
+	p.config.S3Client, p.config.S3Prefix, p.config.S3StorageClass, p.config.Quiet = store.client(t), "x//y", "STANDARD", false
+	p.replacedFiles = []manifest.FileEntry{droppedFile(key)}
+	stderr := captureStderr(t, func() { p.deleteReplaced(context.Background()) })
+	t.Log(stderr)
+	assert.Empty(t, store.deleted, "no delete is sent")
+	assert.Empty(t, p.replacedDeleted)
+	assert.Empty(t, p.undeleted, "S3 doesn't hold it, so the budget doesn't count it")
+	assert.NotContains(t, stderr, "Kept")
 }
 
 // TestReportUnnamed_NamesOnlyTheUploadsOwnReplacedObjects pins #2113 for a

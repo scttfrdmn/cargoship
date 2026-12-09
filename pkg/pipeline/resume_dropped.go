@@ -106,33 +106,42 @@ const (
 	// cleans to it, so the file is the upload's only when no upload's
 	// manifest is stored there (#2088 review, H1).
 	replacedCleaned
+	// replacedInRoot is another object in the upload's own root: its
+	// manifest, or a file a direct upload from v0.31.0 to v0.43.x stored
+	// beside it, before files/ (#1020), or an object of the other kind, a
+	// chunk's entry naming a file or a file's naming a chunk (#2114 review).
+	replacedInRoot
 	// replacedOther is any other key: another upload's object, one outside
-	// every upload, an upload's manifest, or a key with a segment a store can
-	// take for another key (plainSegments).
+	// every upload, or a key with a segment a store can take for another key
+	// (plainSegments).
 	replacedOther
 )
 
 // scopeOf returns the scope of key, the object of a chunk (chunk) or a direct
-// file that this resume left out of its manifest.
-func (p *Pipeline) scopeOf(key string, chunk bool) replacedScope {
+// file that this resume left out of its manifest, and the root it is in, for
+// one in the upload's own root.
+func (p *Pipeline) scopeOf(key string, chunk bool) (scope replacedScope, root string) {
 	dir := DirectFilesSegment + "/"
 	if chunk {
 		dir = "shard-"
 	}
-	for _, root := range p.sweepRoots() {
-		if rel, ok := strings.CutPrefix(key, root); ok && strings.HasPrefix(rel, dir) && plainSegments(rel) {
-			return replacedOwn
+	for _, r := range p.sweepRoots() {
+		if rel, ok := strings.CutPrefix(key, r); ok && plainSegments(rel) {
+			if strings.HasPrefix(rel, dir) {
+				return replacedOwn, r
+			}
+			return replacedInRoot, r
 		}
 	}
 	if chunk {
-		return replacedOther
+		return replacedOther, ""
 	}
-	if root := p.cleanedFilesRoot(); root != "" {
-		if rel, ok := strings.CutPrefix(key, root); ok && plainSegments(rel) {
-			return replacedCleaned
+	if r := p.cleanedFilesRoot(); r != "" {
+		if rel, ok := strings.CutPrefix(key, r); ok && plainSegments(rel) {
+			return replacedCleaned, r
 		}
 	}
-	return replacedOther
+	return replacedOther, ""
 }
 
 // cleanedFilesRoot returns the files/ root a direct upload before #2052
@@ -148,7 +157,7 @@ func (p *Pipeline) cleanedFilesRoot() string {
 	if root := manifest.CleanedFilesRoot(p.config.S3Prefix, id); root != "" {
 		return root
 	}
-	if !cleansToRoot(p.config.S3Prefix) || id == "" || id == "." || id == ".." || strings.Contains(id, "/") {
+	if !cleansToRoot(p.config.S3Prefix) || !manifest.IsUploadIDSegment(id) {
 		return ""
 	}
 	return manifest.UploadKey("", id, DirectFilesSegment+"/")
@@ -182,16 +191,22 @@ func plainSegments(rel string) bool {
 // as `cargoship delete` deletes one there (#2088 review, H1). One whose root
 // can't be listed is unchecked (noteUnchecked). Any other is kept, and said
 // on stderr, naming it; the budget doesn't count it, as it may be another
-// upload's.
+// upload's, or, in the upload's own root, isn't a chunk or file it stored.
 func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APIClient, objects map[string]replacedObject) (
 	own map[string]replacedObject, unchecked map[string]error) {
 	own = make(map[string]replacedObject, len(objects))
 	var stored *manifest.StoredUploads
 	for _, key := range slices.Sorted(maps.Keys(objects)) {
 		o := objects[key]
-		switch p.scopeOf(key, o.chunk) {
+		scope, in := p.scopeOf(key, o.chunk)
+		switch scope {
 		case replacedOwn:
 			own[key] = o
+			continue
+		case replacedInRoot:
+			fmt.Fprintf(os.Stderr, "⚠️  Kept s3://%s/%s, %s: it is in upload %s's root, s3://%s/%s, but isn't one of "+
+				"its chunks or files there. The resume doesn't delete it, and the budget doesn't count it\n",
+				p.config.S3Bucket, key, o.what, p.config.UploadID, p.config.S3Bucket, in)
 			continue
 		case replacedCleaned:
 			if stored == nil {

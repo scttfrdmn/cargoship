@@ -219,17 +219,20 @@ version, though the interrupted run stored it
   `uploads/<id>/shard-<n>/`, or a file under its `uploads/<id>/files/`
   ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)). Any other
   object an entry names is kept. That covers another upload's file or chunk,
-  an object outside every upload, the upload's own manifest, and a key with
-  a `.`, `..` or empty segment below the root. The resume names each one on
-  stderr, `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in
-  upload <id>'s own root, …`, and the budget doesn't count it. A file that a
-  run before v0.52.0 stored under the prefix as `path.Join` cleaned it
-  (above), or at the bucket root for a prefix that cleans to it such as
-  `x/..` (below), is deleted there unless an upload's manifest is stored in
-  its root, the rule `cargoship delete` follows. If that root can't be listed,
-  the file is kept, and the budget counts it. A ghostship cycle's line
-  leaves out the objects that aren't the upload's own too, so it never asks
-  for another upload's object to be deleted.
+  an object outside every upload, and a key with a `.`, `..` or empty
+  segment below the root: `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk
+  or file in upload <id>'s own root, …`. It also covers an object in the
+  upload's root that isn't one of its chunks or files there, such as its
+  manifest: `⚠️  Kept s3://<bucket>/<key>, …: it is in upload <id>'s root,
+  …, but isn't one of its chunks or files there`. The budget counts neither.
+  A file that a run before v0.52.0 stored under the prefix as `path.Join`
+  cleaned it (above) is deleted there unless an upload's manifest is stored
+  in its root, the rule `cargoship delete` follows there. So is one stored at
+  the bucket root for a prefix that cleans to it, such as `x/..` (below),
+  which `cargoship delete` leaves. If that root can't be listed, the file is
+  kept, and the budget counts it. A ghostship cycle's line leaves out the
+  objects that aren't the upload's own too, so it never asks for another
+  upload's object to be deleted.
 - Each file left out is named on stderr: `⚠️  <n> files upload <id> stored
   are not in <source> now, so the resume leaves them out of the upload:`,
   then the first ten paths, relative to the source, and `and <k> more`. A
