@@ -125,6 +125,11 @@ func TestParentCheck_SaysWhenItCouldntRun(t *testing.T) {
 				if moment == atResumeStart {
 					reason = "couldn't be checked when this resume started, before it stored anything: "
 					assert.NotContains(t, err.Error(), "just before this version's manifest was written")
+					// #2121 delta review L1: a check that can't run shows no change,
+					// so the upload isn't said to be one that can't be resumed, and
+					// no command that deletes what it stored is given.
+					assert.NotContains(t, err.Error(), "can't be resumed")
+					assert.NotContains(t, err.Error(), "cargoship delete s3://")
 				}
 				assert.ErrorContains(t, err, reason)
 				assert.ErrorContains(t, err, route.why)
