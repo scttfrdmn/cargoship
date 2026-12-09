@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
@@ -34,11 +35,21 @@ type StrayPrefixError struct {
 	Source string
 }
 
+// StrayPrefixRemovalGuide is the guide section that says how to remove what
+// a stopped run stored under a StrayPrefix, key by key (#2132).
+const StrayPrefixRemovalGuide = "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix"
+
 // Error says where the stopped run's objects are, why the upload isn't
 // resumed, and how to start it again and remove what it stored.
 func (e *StrayPrefixError) Error() string {
 	stored := objectKeyFor(e.Prefix, "uploads/"+e.UploadID+"/")
-	partial := manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialManifestFileNameGZ)
+	where := fmt.Sprintf("in bucket %s, under the key prefix %s", e.Bucket, stored)
+	// #2132 review round 2: releases before v0.52.0 keyed a direct upload's
+	// files with path.Join, which collapses "//", so under x// they are under
+	// x/uploads/<id>/, not the chunks' x///uploads/<id>/.
+	if direct := path.Join(e.Prefix, "uploads", e.UploadID) + "/"; direct != stored {
+		where += ", or, for a direct upload, under " + direct
+	}
 	dest := "s3://" + e.Bucket
 	if p := manifest.NormalizePrefix(e.Prefix); p != "" {
 		dest += "/" + p
@@ -50,17 +61,17 @@ func (e *StrayPrefixError) Error() string {
 	return fmt.Sprintf("refusing to resume upload %[1]s: %[2]s records the prefix %[3]q, which starts with \"/\" or "+
 		"ends in \"//\", so the upload's objects are keyed where no reader looks for them (#2132). Releases before "+
 		"v0.44.0 saved such a prefix for an upload to s3://BUCKET//PREFIX or s3://BUCKET/PREFIX///, and `create upload` "+
-		"before v0.45.0 saved its --prefix as typed. The stopped run stored its chunks under the key prefix %[4]s in "+
-		"bucket %[5]s, and, if a release since v0.44.0 saved its progress, its partial manifest at %[6]s. A resume "+
-		"would store the upload's manifest under %[7]s, where no reader would find those chunks, so the upload "+
-		"couldn't be restored. Nothing was written, and any local resume state of it is kept. Start the upload again "+
-		"with `cargoship upload %[8]s %[9]s`, then remove its local resume state with `cargoship resume clean %[1]s`. "+
-		"The stopped run's objects are billed until you remove them, as the AWS CLI can: `aws s3 rm %[10]s "+
-		"--recursive`, `aws s3 rm %[11]s`, and `aws s3api abort-multipart-upload` of each upload that "+
-		"`aws s3api list-multipart-uploads --bucket %[12]s --prefix %[13]s` lists",
-		e.UploadID, e.Record, e.Prefix, stored, e.Bucket, partial, manifest.UploadsPrefix(e.Prefix)+e.UploadID+"/",
-		source, dest, shellWord("s3://"+e.Bucket+"/"+stored), shellWord("s3://"+e.Bucket+"/"+partial),
-		shellWord(e.Bucket), shellWord(stored))
+		"before v0.45.0 saved its --prefix as typed. The stopped run's objects are %[4]s, and, if a release since "+
+		"v0.44.0 saved its progress, its partial manifest is at %[5]s, or %[6]s with --encrypt-manifest. A resume "+
+		"would store the upload's manifest under %[7]s, where no reader looks for chunks stored under %[8]s, so a "+
+		"chunked upload couldn't be restored. Nothing was written, and any local resume state of it is kept. Start "+
+		"the upload again with `cargoship upload %[9]s %[10]s`, then remove its local resume state with "+
+		"`cargoship resume clean %[1]s`. The stopped run's objects stay billed until you remove them, by exactly "+
+		"those keys: see %[11]s",
+		e.UploadID, e.Record, e.Prefix, where,
+		manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialManifestFileNameGZ),
+		manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialEncryptedManifestFileNameGZ),
+		manifest.UploadsPrefix(e.Prefix)+e.UploadID+"/", stored, source, dest, StrayPrefixRemovalGuide)
 }
 
 // RefuseStrayPrefix returns the StrayPrefixError of a resume, to bucket, of
