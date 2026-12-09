@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -54,8 +53,7 @@ func aliasedAtWrite(root *os.Root, rel string) error {
 				}
 			}
 		}
-		return &aliasedWriteError{fmt.Errorf("refusing to restore %s: can't tell whether Windows opens %q as "+
-			"the 8.3 short name of another file: %w", rel, name, err)}
+		return &aliasedWriteError{cantTellRefusal(rel, name, err)}
 	}
 	return nil
 }
