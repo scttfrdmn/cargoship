@@ -482,8 +482,11 @@ so it is a plain one, and `balance`, `dataset prune` and `upload --dvc-auto`
 print a warning that says so. A write whose condition can't apply, because the
 manifest records another bucket than the one it was read from, which is where
 the write goes, is refused before anything is sent. Before v0.52.0 it was a
-plain write to that other bucket (#2090). A manifest that records no bucket is
-stored in the one it was read from.
+plain write to that other bucket: `dataset prune` of a dataset copied or
+replicated from another bucket stored the undo of a compaction there, over the
+original's manifest, and kept the compaction. prune now stores the undo in the
+bucket it runs against, as it does the compaction, and `balance` stores a
+manifest that records no bucket in the one it was read from (#2090).
 
 A chunk an earlier release stored at another key
 ([archive layout](/reference/format/archive-layout)) is read there. When that

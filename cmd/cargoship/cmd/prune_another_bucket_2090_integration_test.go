@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -18,14 +17,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
-// TestPrune_RefusesADatasetCopiedFromAnotherBucket pins #2090. prune refused
-// a dataset whose manifests record another prefix (#1023), but not one whose
-// manifests record another bucket, as a dataset copied or replicated from
-// another bucket has. It compacted and deleted in the bucket it was given,
-// and the undo of a compaction went to the bucket the manifest records, as a
-// plain write over the original's manifest. Now it refuses, and nothing in
-// either bucket changes.
-func TestPrune_RefusesADatasetCopiedFromAnotherBucket(t *testing.T) {
+// TestPrune_PrunesADatasetCopiedFromAnotherBucketThere guards #2090's
+// re-target. A dataset copied or replicated from another bucket keeps
+// manifests that record that bucket. prune reads, compacts and deletes only in
+// the bucket it is given, and records it in the compaction, so it prunes the
+// copy there and leaves the original as it was. Only the undo of a
+// compaction wrote to the bucket a manifest records
+// (TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket). It passes
+// before the fix too: it keeps the copy's prune from being refused, as a
+// prune of a cross-version fixture loaded into another bucket is
+// (TestPrune_CompactsAnOldRootChainRestorably).
+func TestPrune_PrunesADatasetCopiedFromAnotherBucketThere(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
 	const prefix = "prune-2090"
@@ -52,54 +54,19 @@ func TestPrune_RefusesADatasetCopiedFromAnotherBucket(t *testing.T) {
 			CopySource: aws.String(e.bucket + "/" + key), Key: aws.String(key)})
 		require.NoError(t, err)
 	}
-	original, copied := objectsUnder2090(t, e.s3, e.bucket, prefix), objectsUnder2090(t, e.s3, copyBucket, prefix)
+	original := objectsUnder2090(t, e.s3, e.bucket, prefix)
 
 	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+copyBucket+"/"+prefix,
 		"--dataset-id", id, "--keep-last", "1", "--force", "--region", testRegion)
-
-	assert.Equal(t, copied, objectsUnder2090(t, e.s3, copyBucket, prefix), "prune changed the copy")
-	assert.Equal(t, original, objectsUnder2090(t, e.s3, e.bucket, prefix), "prune changed the bucket the copy records")
-	require.Error(t, err, "prune of a dataset whose manifests record another bucket must be refused: %s", out)
-	assert.Contains(t, err.Error(), "prune does not yet support a copied or moved dataset")
-	assert.Contains(t, err.Error(), `records bucket "`+e.bucket+`" but was read from "`+copyBucket+`"`)
-}
-
-// TestPrune_TakesAManifestThatRecordsNoBucketAsThisBucketsOwn guards the
-// other half of #2090's refusal: a dataset whose manifests record no bucket
-// is this bucket's, as balance takes one (#1209), and is pruned here. It
-// passes before the fix too.
-func TestPrune_TakesAManifestThatRecordsNoBucketAsThisBucketsOwn(t *testing.T) {
-	e := newUploadEmulator(t)
-	ctx := context.Background()
-	const prefix = "prune-2090-none"
-	src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test a\n", "b.txt": "cargoship-test b\n"})
-	require.NoError(t, e.sync(t, src, prefix))
-	p := filepath.Join(src, "a.txt")
-	require.NoError(t, os.WriteFile(p, []byte("cargoship-test a, edited\n"), 0o600))
-	mt := time.Now().Add(5 * time.Minute)
-	require.NoError(t, os.Chtimes(p, mt, mt))
-	require.NoError(t, e.sync(t, src, prefix))
-	vs := deletionTestVersions(t, e, prefix)
-	require.Len(t, vs, 2)
-	id, err := manifest.DatasetIDOf(ctx, vs[0], nil)
-	require.NoError(t, err)
-	for _, v := range vs {
-		v.Bucket = ""
-		body, err := v.ToJSONCompressed()
-		require.NoError(t, err)
-		_, err = e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket),
-			Key: aws.String(manifest.UploadKey(prefix, v.UploadID, manifest.ManifestFileNameGZ)), Body: bytes.NewReader(body),
-			ContentEncoding: aws.String("gzip")})
-		require.NoError(t, err)
-	}
-
-	out, err := runOut(t, NewDatasetCmd(), "prune", "s3://"+e.bucket+"/"+prefix,
-		"--dataset-id", id, "--keep-last", "1", "--force", "--region", testRegion)
 	require.NoError(t, err, out)
-	kept := deletionTestVersions(t, e, prefix)
-	require.Len(t, kept, 1, out)
-	assert.Empty(t, kept[0].PreviousManifestID, "the kept version is compacted")
-	assert.Equal(t, e.bucket, kept[0].Bucket, "and its compaction records this bucket")
+
+	assert.Equal(t, original, objectsUnder2090(t, e.s3, e.bucket, prefix), "prune changed the bucket the copy records")
+	kept, err := manifest.DownloadFromS3(ctx, e.s3, copyBucket, prefix, vs[1].UploadID)
+	require.NoError(t, err)
+	assert.Empty(t, kept.PreviousManifestID, "the copy's kept version is compacted")
+	assert.Equal(t, copyBucket, kept.Bucket, "and its compaction records the copy's bucket")
+	_, err = manifest.DownloadFromS3(ctx, e.s3, copyBucket, prefix, vs[0].UploadID)
+	assert.True(t, manifest.IsNotFound(err), "the copy's older version is pruned: %v", err)
 }
 
 // objectsUnder2090 is each object under prefix in bucket, by key, with its

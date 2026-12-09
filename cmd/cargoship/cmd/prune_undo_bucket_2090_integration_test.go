@@ -21,8 +21,8 @@ import (
 // another bucket records that one, so the undo was a plain write over the
 // original's manifest there, and the compaction, which may name objects the
 // command that rewrote the version deleted, was kept here, said to be undone.
-// Now the write's condition can't apply, and the undo fails before anything
-// is sent. A manifest that records no bucket is stored here, as it was read.
+// One that records no bucket was written to none. Now the undo is stored
+// here, as the compaction is, and the other bucket is left as it was.
 func TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket(t *testing.T) {
 	e := newUploadEmulator(t)
 	ctx := context.Background()
@@ -35,7 +35,7 @@ func TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket(t *testing.T) {
 		// recorded is the bucket the version's manifest records.
 		recorded string
 	}{
-		{"a manifest that records another bucket isn't stored there", "undo-2090-elsewhere", elsewhere},
+		{"a manifest that records another bucket is stored here, not there", "undo-2090-elsewhere", elsewhere},
 		{"a manifest that records no bucket is stored here", "undo-2090-none", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,18 +66,14 @@ func TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket(t *testing.T) {
 			err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, tc.prefix, sent.Key+preCompactBackupSuffix, "u-tgt",
 				[]*manifest.Manifest{ancestor}, reads, &sent, original, &compacted, nil)
 			require.Error(t, err)
-			stored := e.manifestOf(t, tc.prefix, "u-tgt")
-			if tc.recorded == "" {
-				assert.Contains(t, err.Error(), "so the compaction is undone")
-				assert.Equal(t, "u-anc", stored.PreviousManifestID, "the undo is stored here")
-				return
+			if tc.recorded != "" {
+				assert.Equal(t, theirs, objectsUnder2090(t, e.s3, elsewhere, tc.prefix)[key],
+					"the undo was stored over the manifest in the bucket the version records")
 			}
-			assert.Equal(t, theirs, objectsUnder2090(t, e.s3, elsewhere, tc.prefix)[key],
-				"the undo was stored over the manifest in the bucket the version records")
-			assert.NotContains(t, err.Error(), "so the compaction is undone")
-			assert.Contains(t, err.Error(), "undoing the compaction failed")
-			assert.ErrorIs(t, err, manifest.ErrConditionNotApplicable)
-			assert.Empty(t, stored.PreviousManifestID, "the compaction stays, and the error says so")
+			assert.Contains(t, err.Error(), "so the compaction is undone")
+			stored := e.manifestOf(t, tc.prefix, "u-tgt")
+			assert.Equal(t, "u-anc", stored.PreviousManifestID, "the undo is stored here")
+			assert.Equal(t, e.bucket, stored.Bucket, "and records this bucket")
 		})
 	}
 }
