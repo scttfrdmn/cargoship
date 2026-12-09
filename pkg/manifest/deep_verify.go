@@ -550,8 +550,16 @@ func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
 //     path.Join cleaned it, "x/y/uploads/<id>/files/…" for x//y, which only
 //     the entry that records such a key can say (cleanedFileKey). They have no
 //     other key.
+//   - A release before v0.44.0 stored an upload to s3://b//p under the prefix
+//     "/p" it recorded (IsRootedPrefix, #2132), so a manifest that records
+//     such a prefix, read from p, is read as stored (rootedKey). Its keys'
+//     other key is the one without the leading slash, and its others' the
+//     one with it (rootedTwin).
 type ObjectKeys struct {
 	recordedPrefix, readPrefix, bucket string
+	// rooted is the recorded prefix when it is rooted (IsRootedPrefix) and
+	// the manifest is read from it, without its leading slash; "" otherwise.
+	rooted string
 	// allFull is whether every file key is a full key (fullKeys), and full
 	// holds those keys of a merged chain's files that are.
 	allFull bool
@@ -572,6 +580,9 @@ type ObjectKeys struct {
 // resolved as ResolveObjectKeyAt resolves it.
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
+	if IsRootedPrefix(m.Prefix) && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
+		k.rooted = m.Prefix
+	}
 	for i := range m.Files {
 		f := &m.Files[i]
 		if f.fullKey && f.S3Key != "" {
@@ -598,6 +609,9 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 		c := &m.Chunks[i]
 		if c.S3Key == "" || !mayBeAtPriorKey(c, m.Version, m.Prefix) {
 			continue
+		}
+		if _, ok := k.rootedKey(c.S3Key); ok {
+			continue // where the release that recorded it stored it (#2132)
 		}
 		key := k.Key(c.S3Key)
 		if prior := rerootKey(m.Prefix, readPrefix, resolveBefore1637(m.Prefix, m.Bucket, c.S3Key)); prior != key {
@@ -648,6 +662,9 @@ func mayBeAtPriorKey(c *ChunkEntry, manifestVersion, recordedPrefix string) bool
 // which was never written: such an upload couldn't be restored, verified or
 // deleted.
 func (k *ObjectKeys) Key(s3Key string) string {
+	if key, ok := k.rootedKey(s3Key); ok {
+		return key
+	}
 	if k.cleaned[s3Key] {
 		key := strings.TrimLeft(s3Key, "/")
 		if rec, at := strings.Trim(k.recordedPrefix, "/"), strings.Trim(k.readPrefix, "/"); rec != at {
@@ -659,6 +676,45 @@ func (k *ObjectKeys) Key(s3Key string) string {
 		return rerootKey(k.recordedPrefix, k.readPrefix, resolveFullKey(k.recordedPrefix, k.bucket, s3Key))
 	}
 	return ResolveObjectKeyAt(k.recordedPrefix, k.readPrefix, k.bucket, s3Key)
+}
+
+// rootedKey returns the key a release before v0.44.0 stored the object s3Key
+// names at, for a manifest it wrote for s3://b//p, read from p (#2132): it
+// joined a relative chunk key to the prefix it recorded, "/p/uploads/<id>/…",
+// and recorded a direct file's key as it stored it, under "/p/". ok is false
+// for any other key, which is resolved as every other manifest's is, and for
+// a manifest whose prefix isn't rooted. ResolveObjectKey drops the leading
+// slash, which names another object: such an upload couldn't be restored,
+// verified or deleted.
+func (k *ObjectKeys) rootedKey(s3Key string) (key string, ok bool) {
+	switch {
+	case k.rooted == "":
+		return "", false
+	case isRelativeChunkKey(s3Key):
+		return k.rooted + "/" + s3Key, true
+	case strings.HasPrefix(s3Key, k.rooted+"/") && !strings.HasPrefix(s3Key, k.rooted+"//"):
+		return s3Key, true
+	}
+	return "", false
+}
+
+// rootedTwin returns the other spelling of key, an object key of a manifest
+// whose prefix is rooted (rootedKey): "p/…" for "/p/…", and "/p/…" for
+// "p/…". An object that a release since v0.44.0 wrote for such a manifest,
+// as a balance or a resume does, is at the key without the slash, and a key
+// a relocated read re-roots names it without one. ok is false for a key
+// under neither, and for a manifest whose prefix isn't rooted.
+func (k *ObjectKeys) rootedTwin(key string) (twin string, ok bool) {
+	if k.rooted == "" {
+		return "", false
+	}
+	if rest, found := strings.CutPrefix(key, k.rooted+"/"); found && rest != "" {
+		return k.rooted[1:] + "/" + rest, true
+	}
+	if rest, found := strings.CutPrefix(key, k.rooted[1:]+"/"); found && rest != "" && !strings.HasPrefix(rest, "/") {
+		return k.rooted + "/" + rest, true
+	}
+	return "", false
 }
 
 // PriorObjectKey returns the key the resolution before #1637 named for the
@@ -701,7 +757,8 @@ func (k *ObjectKeys) OwnObjectInCleanedPrefix(key string) bool {
 
 // Alternates returns the other keys the object whose key is key may be stored
 // at, in the order the readers try them: its LegacySlashedKey (#1105), then its
-// PriorObjectKey (#1637).
+// PriorObjectKey (#1637), then, for a manifest whose prefix is rooted, its
+// rootedTwin (#2132).
 func (k *ObjectKeys) Alternates(key string) []string {
 	var alts []string
 	if legacy, ok := LegacySlashedKey(k.readPrefix, key); ok {
@@ -709,6 +766,9 @@ func (k *ObjectKeys) Alternates(key string) []string {
 	}
 	if prior, ok := k.prior[key]; ok && !slices.Contains(alts, prior) {
 		alts = append(alts, prior)
+	}
+	if twin, ok := k.rootedTwin(key); ok && !slices.Contains(alts, twin) {
+		alts = append(alts, twin)
 	}
 	return alts
 }

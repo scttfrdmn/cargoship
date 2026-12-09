@@ -48,6 +48,30 @@ func UploadsPrefixes(prefix string) []string {
 	return []string{UploadsPrefix(prefix), legacyUploadsPrefix(prefix)}
 }
 
+// rootedUploadsPrefix is where a release before v0.44.0 stored the uploads of
+// s3://b//p: "/p/uploads/" (#2132). It kept the slash after the bucket, so it
+// recorded the prefix "/p" (IsRootedPrefix) and built every key of the
+// upload from it, its manifests, chunks and direct files alike. It is "" at a
+// bucket root, which no release stored that way: it trimmed the one slash
+// "s3://b//" leaves.
+//
+// No lister walks it, as they walk UploadsPrefixes: a read of one upload by
+// its URL looks there last (DownloadOptions.RootedLocation).
+func rootedUploadsPrefix(prefix string) string {
+	if p := NormalizePrefix(prefix); p != "" {
+		return "/" + p + "/uploads/"
+	}
+	return ""
+}
+
+// IsRootedPrefix reports whether prefix is "/p", the prefix a release before
+// v0.44.0 recorded for an upload to s3://b//p, and stored it under
+// (rootedUploadsPrefix, #2132).
+func IsRootedPrefix(prefix string) bool {
+	p := NormalizePrefix(prefix)
+	return p != "" && prefix == "/"+p
+}
+
 // uploadKeyCandidates returns the keys object name of upload uploadID may have,
 // the current one first.
 func uploadKeyCandidates(prefix, uploadID, name string) []string {

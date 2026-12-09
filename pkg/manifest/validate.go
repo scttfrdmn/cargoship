@@ -333,6 +333,10 @@ func (v *Validator) entryOwner(key string) string {
 	}
 	if v.keys == nil {
 		v.uploadsPrefixes = UploadsPrefixes(m.Prefix)
+		if IsRootedPrefix(m.Prefix) {
+			// #2132: its keys are where its release stored them (ObjectKeys).
+			v.uploadsPrefixes = append(v.uploadsPrefixes, rootedUploadsPrefix(m.Prefix))
+		}
 		v.keys = NewObjectKeys(m, m.Prefix)
 	}
 	full := v.keys.Key(key)

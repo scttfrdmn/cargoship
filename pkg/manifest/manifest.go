@@ -1573,8 +1573,14 @@ func downloadPlaintextManifest(ctx context.Context, s3Client *s3.Client, bucket,
 // downloadPlaintextManifestETag is downloadPlaintextManifest, also returning
 // the ETag of the object it read (#1791).
 func downloadPlaintextManifestETag(ctx context.Context, s3Client *s3.Client, bucket, prefix, uploadID string) (*Manifest, string, string, error) {
+	return downloadPlaintextManifestAt(ctx, s3Client, bucket, UploadsPrefixes(prefix), uploadID)
+}
+
+// downloadPlaintextManifestAt is downloadPlaintextManifestETag at the uploads
+// prefixes bases, in turn.
+func downloadPlaintextManifestAt(ctx context.Context, s3Client *s3.Client, bucket string, bases []string, uploadID string) (*Manifest, string, string, error) {
 	var notFound error
-	for _, base := range UploadsPrefixes(prefix) {
+	for _, base := range bases {
 		for _, name := range []string{ManifestFileNameGZ, ManifestFileName} {
 			key := base + uploadID + "/" + name
 			data, etag, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
@@ -1639,7 +1645,10 @@ func DownloadFromS3WithSource(ctx context.Context, s3Client *s3.Client, kmsClien
 // opts.ETag, ManifestSource.ETag is the ETag of the object read (#1791).
 func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
 	opts DownloadOptions) (*Manifest, ManifestSource, error) {
-	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, prefix, uploadID)
+	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, UploadsPrefixes(prefix), uploadID)
+	if err != nil && opts.RootedLocation && isNotFound(err) {
+		m, src, err = downloadRootedManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, err)
+	}
 	if err != nil {
 		return nil, src, err
 	}
@@ -1656,16 +1665,45 @@ func DownloadFromS3WithOptions(ctx context.Context, s3Client *s3.Client, kmsClie
 	return m, src, nil
 }
 
+// downloadRootedManifest reads upload uploadID's final manifest under
+// rootedUploadsPrefix(prefix), where a release before v0.44.0 stored an upload
+// to s3://b//p (#2132), for a read that found none at the current or the
+// legacy location: notFound says so. It is notFound again when there is none
+// there either, and when S3 refuses the read, as it refuses one of a key
+// outside the caller's policy or of a missing key without s3:ListBucket; the
+// refusal is named in it.
+func downloadRootedManifest(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string,
+	notFound error) (*Manifest, ManifestSource, error) {
+	base := rootedUploadsPrefix(prefix)
+	if base == "" {
+		return nil, ManifestSource{}, notFound
+	}
+	m, src, err := downloadManifestWithSource(ctx, s3Client, kmsClient, bucket, []string{base}, uploadID)
+	switch {
+	case err == nil:
+		src.Rooted = true
+		return m, src, nil
+	case isNotFound(err):
+		return nil, ManifestSource{}, notFound
+	case isAccessDenied(err):
+		return nil, ManifestSource{}, fmt.Errorf("%w (and S3 refused the read of s3://%s/%s%s/, where a release before v0.44.0 "+
+			"stored an upload to s3://%s//%s: %v)", notFound, bucket, base, uploadID, bucket, NormalizePrefix(prefix), err)
+	}
+	return nil, ManifestSource{}, err
+}
+
 // downloadManifestWithSource is DownloadFromS3WithSource without the upload
-// ID check.
-func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket, prefix, uploadID string) (*Manifest, ManifestSource, error) {
+// ID check, at the uploads prefixes bases, in turn: an encrypted manifest at
+// each, then a plaintext one at each.
+func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsClient encryption.KMSClient, bucket string, bases []string,
+	uploadID string) (*Manifest, ManifestSource, error) {
 	// CSH-SEC-004: the identity a bound manifest must decrypt under is derived
 	// from the upload we are fetching, not from the ciphertext — so a manifest
 	// swapped in from another upload fails to decrypt.
 	expected := encryption.ManifestIdentity{UploadID: uploadID}
 
 	// #1012: the normalized location first, then the legacy one (see DownloadFromS3).
-	for _, base := range UploadsPrefixes(prefix) {
+	for _, base := range bases {
 		for _, name := range []string{EncryptedManifestFileNameGZ, EncryptedManifestFileName} {
 			key := base + uploadID + "/" + name
 			data, etag, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
@@ -1702,7 +1740,7 @@ func downloadManifestWithSource(ctx context.Context, s3Client *s3.Client, kmsCli
 	}
 
 	// No encrypted manifest: fall back to the regular (non-encrypted) one.
-	m, key, etag, err := downloadPlaintextManifestETag(ctx, s3Client, bucket, prefix, uploadID)
+	m, key, etag, err := downloadPlaintextManifestAt(ctx, s3Client, bucket, bases, uploadID)
 	if err != nil {
 		return nil, ManifestSource{}, err
 	}
