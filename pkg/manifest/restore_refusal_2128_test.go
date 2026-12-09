@@ -137,6 +137,42 @@ func TestRestoreRefusal_LeavesNoDirectoryItMade(t *testing.T) {
 	assert.FileExists(t, filepath.Join(top, "a", "b", "f.txt"), "a directory with something in it now stays, and its parents")
 }
 
+// TestRemoveMadeDirs_OnlyTheDirectoryMade pins #2128's review: the check
+// removes a directory it made only while that directory is still the one
+// there. On Windows, Lstat records only a directory's path, and SameFile
+// read the ID of what was at that path when it was first called, at
+// removal, so the check always passed: an empty directory that replaced the
+// one made, or one a parent swapped for a link leads to, was removed.
+func TestRemoveMadeDirs_OnlyTheDirectoryMade(t *testing.T) {
+	t.Run("a directory that replaced the one made", func(t *testing.T) {
+		top := t.TempDir()
+		a := filepath.Join(top, "a")
+		made, err := makeDestDirs(a)
+		require.NoError(t, err)
+		require.Len(t, made, 1)
+		// Moved, not removed, so a file system that reuses a freed inode at
+		// once (ext4) can't give the new directory the one made's.
+		require.NoError(t, os.Rename(a, filepath.Join(top, "moved")))
+		require.NoError(t, os.Mkdir(a, 0o700))
+		removeMadeDirs(made)
+		assert.DirExists(t, a, "a directory it didn't make stays")
+	})
+	t.Run("one a parent swapped for a link leads to", func(t *testing.T) {
+		top := t.TempDir()
+		made, err := makeDestDirs(filepath.Join(top, "a", "b"))
+		require.NoError(t, err)
+		require.Len(t, made, 2)
+		elsewhere := filepath.Join(top, "elsewhere")
+		require.NoError(t, os.MkdirAll(filepath.Join(elsewhere, "b"), 0o700))
+		require.NoError(t, os.Rename(filepath.Join(top, "a"), filepath.Join(top, "moved")))
+		if err := os.Symlink(elsewhere, filepath.Join(top, "a")); err != nil {
+			t.Skipf("can't make a symlink here: %v", err)
+		}
+		removeMadeDirs(made)
+		assert.DirExists(t, filepath.Join(elsewhere, "b"), "a directory it didn't make stays")
+	})
+}
+
 // TestRestoreRefusal_ACancelledContext pins #2128's check when the restore
 // is cancelled: before it looks, it touches nothing; while it looks, it
 // returns ctx's error, so the restore requests no retrieval, and leaves no
