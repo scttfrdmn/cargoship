@@ -62,16 +62,31 @@ func (e *rootedChainError) Error() string {
 // chain, latest's version chain newest first, read from prefix in bucket,
 // that is held rooted (manifest.HeldRooted), and nil when none is. A version
 // that records "/p" and isn't held rooted was moved to p/uploads/<id>/, and
-// is built on as it was before #2132 (#2139 review of 7f3f385a, M1).
+// is built on as it was before #2132 (#2139 review of 7f3f385a, M1). It
+// judges every version, so each one moved is read where it is, after a
+// refusal too: a caller may go on past one.
 func refuseRootedChain(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string,
 	chain []*manifest.Manifest, latest *manifest.Manifest, role chainRole) error {
+	var refusal error
 	for _, m := range chain {
-		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held {
-			return &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
+		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held && refusal == nil {
+			refusal = &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
 				prefix: m.Prefix, listErr: err}
 		}
 	}
-	return nil
+	return refusal
+}
+
+// hasUnreachableLegacyChunks reports whether a version of chain stored its
+// chunks where a sync doesn't build on them (manifest.HasUnreachableLegacyChunks,
+// #1012). A chunked version that records "/p" is one.
+func hasUnreachableLegacyChunks(chain []*manifest.Manifest) bool {
+	for _, m := range chain {
+		if manifest.HasUnreachableLegacyChunks(m) {
+			return true
+		}
+	}
+	return false
 }
 
 // refuseRootedDelete refuses the delete of upload m, read under prefix in

@@ -1159,10 +1159,19 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 	found []*syncParent) (cachedParentCheck, error) {
 	// #2139 review of 7f3f385a, L2: an entry is the writer's merged dataset,
 	// which records the writer's own prefix, so it is never held rooted. One
-	// that were is refused as a cycle that read S3 refuses it (guardedChain),
-	// and a listing the role can't make refuses it too.
+	// that were, with objects under the rooted root, gets a full version, as
+	// before #2132: the check of its data below (#1638) found them missing
+	// under the prefix. A listing there that the role can't make is refused:
+	// one moved to the current layout was built on.
 	if err := refuseRootedChain(ctx, p.s3Client, p.bucket, p.prefix, []*manifest.Manifest{cached}, cached,
 		syncBuildsOn); err != nil {
+		if rooted := (*rootedChainError)(nil); errors.As(err, &rooted) && rooted.listErr == nil {
+			cause := fmt.Sprintf("upload %s, the version this source's manifest cache builds on, %s, so a version "+
+				"built on it wouldn't restore the files they hold (#2141)", cached.UploadID,
+				heldRootedClause(p.bucket, cached.Prefix, cached.UploadID, nil))
+			return cachedParentCheck{gone: true, cause: cause, warning: cause + ". This cycle uploads every file " +
+				"again as a full version of the dataset instead of chaining to it"}, nil
+		}
 		return cachedParentCheck{}, rootedCycleError(p, err, removeCacheEntry(p))
 	}
 	parent, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, cached.UploadID)
@@ -4406,11 +4415,18 @@ type chainRole struct {
 	// manifest (a write-only one) go on unchecked, told so on parent.notes.
 	// Without it, that is an error like any other.
 	skipUnread bool
+	// fullOnLegacyChunks is set for a role whose caller stores a full
+	// version, which builds on nothing, for a chain with a version whose
+	// chunks are where a sync doesn't build on them (resolveSyncChain,
+	// #1012). guardedChain doesn't refuse such a chain for a version held
+	// rooted, which a chunked one is of: that full version restores, as it
+	// did before #2132.
+	fullOnLegacyChunks bool
 }
 
 // syncBuildsOn is the role of the version a sync builds on: a refusal it
 // can't read is returned, and the agent's cache stands in (#1455).
-var syncBuildsOn = chainRole{name: "the version this sync builds on"}
+var syncBuildsOn = chainRole{name: "the version this sync builds on", fullOnLegacyChunks: true}
 
 // guardedChain resolves the version chain of latest, the newest manifest of
 // the source, and judges it as a read of the dataset judges it (#1629): a
@@ -4467,8 +4483,10 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 	// #2139 review H1: a version built on a chain with a version held rooted
 	// wouldn't restore that version's files (#2141). Review of 7f3f385a, M1:
 	// one moved to the current layout is built on as before, so this runs
-	// before the guard, which reads the chain's keys.
-	if err := refuseRootedChain(ctx, s.s3, s.bucket, s.prefix, chain, latest, role); err != nil {
+	// before the guard, which reads the chain's keys. A chain a sync stores a
+	// full version for (#1012) isn't refused: nothing is built on it.
+	builtOn := !role.fullOnLegacyChunks || !hasUnreachableLegacyChunks(chain)
+	if err := refuseRootedChain(ctx, s.s3, s.bucket, s.prefix, chain, latest, role); err != nil && builtOn {
 		return nil, err
 	}
 	src, err := s.locateManifest(ctx, latest, role)
