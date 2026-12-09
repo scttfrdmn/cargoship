@@ -1,12 +1,14 @@
 package manifest
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,4 +63,45 @@ func TestUnwritableTargets_AShortNameOfAFileThere(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1, "nothing is written there")
 	assert.Equal(t, "LongFileName.txt", entries[0].Name())
+}
+
+// TestBatchRestore_AnOldAliasUnderOverwrite pins #2112 review's Low. A
+// volume where 8.3 short names were turned off after LongFileName.txt got
+// its alias keeps that alias, though the probe finds the volume makes none.
+// Step 3 asked only a volume the probe found makes them, so under
+// --overwrite, which asks nothing of the files there, a stored LONGFI~1.TXT
+// was fetched, from a chunk the pre-flight had left out (UnwritableTargets),
+// and failed as the GET of a chunk still archived, not with the alias it is.
+// Step 3 now asks on any Windows volume, as the pre-flight does: the file
+// fails with the name of the one its alias opens, which is kept, and nothing
+// is fetched for it. A chunk the client doesn't hold stands for one still
+// archived, and a probe that finds no short names for the volume's.
+func TestBatchRestore_AnOldAliasUnderOverwrite(t *testing.T) {
+	const archived, other = "uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-1.tar.zst"
+	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
+		Chunks: []ChunkEntry{{ID: 0, S3Key: archived}, {ID: 1, S3Key: other}},
+		Files: []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: archived},
+			{Path: "/src/other.txt", Size: 128, S3Key: other}}}
+	client := &mockS3Client{chunks: map[string][]byte{other: buildZstdTar(t, m.Files[1:])}}
+	dest := t.TempDir()
+	there := filepath.Join(dest, "LongFileName.txt")
+	require.NoError(t, os.WriteFile(there, []byte("the file there"), 0o600))
+	aliased := aliasOf(t, dest)
+	se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite)
+	se.probe = func(*os.Root, string) func() bool { return func() bool { return false } }
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	stats, err := se.BatchRestore(ctx, []string{"/src/other.txt", "/src/LONGFI~1.TXT"}, dest)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.Restored, "other.txt: %v", stats.Errors)
+	assert.Equal(t, int64(1), stats.Failed)
+	got, rerr := os.ReadFile(there)
+	require.NoError(t, rerr)
+	assert.Equal(t, "the file there", string(got), "the file there is kept")
+	if !aliased {
+		return // the name opens no other file, so its chunk is fetched
+	}
+	require.Len(t, stats.Errors, 1)
+	assert.Contains(t, stats.Errors[0], refusedAsAlias)
+	assert.NotContains(t, client.requestedKeys(), archived, "nothing is fetched for it")
 }

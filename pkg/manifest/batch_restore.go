@@ -255,6 +255,11 @@ type SelectiveExtractor struct {
 	// It returns an *aliasedWriteError, or nil.
 	atWrite func(root *os.Root, rel string) error
 
+	// probe, when set (by a test), stands in for shortNamesProbe in
+	// BatchRestore, so a restore can be pinned on a volume the probe finds
+	// makes no short names, though it keeps the ones it made (#2112 review).
+	probe func(root *os.Root, destDir string) func() bool
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -1250,7 +1255,11 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
 	// #1972: of one file under two spellings of the root, one copy is written.
-	shortNames := shortNamesProbe(root, destDir)
+	probe := shortNamesProbe
+	if se.probe != nil {
+		probe = se.probe
+	}
+	shortNames := probe(root, destDir)
 	superseded, copies, err := se.collisionsProbing(root, destDir, entries, shortNames)
 	if err != nil {
 		return nil, err
