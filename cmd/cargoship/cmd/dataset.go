@@ -302,11 +302,23 @@ records neither, so it only warns.`,
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
 			// #2126: and the copies of the pruned files a resume kept under
 			// the prefix cleaned, of those it may list, in a dry run too.
+			// The budget store's record counts every copy of the pruned
+			// versions' files, those it keeps too, asked in the same roots.
 			allCopies := plan.PrunableCleanedCopies()
-			copies, deniedCopies, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
+			every := maps.Clone(allCopies)
+			for _, m := range plan.Prune {
+				maps.Copy(every, uploadCleanedCopies(m, prefix))
+			}
+			listable, deniedCopies, err := listableCopies(ctx, s3Client, bucket, prefix, every)
 			if err != nil {
 				return fmt.Errorf("unable to list the copies of the pruned versions' files under the prefix with its // or . "+
 					"or .. collapsed, so nothing was changed: %w", err)
+			}
+			copies := map[string]bool{}
+			for c, nested := range allCopies {
+				if _, ok := listable[c]; ok {
+					copies[c] = nested
+				}
 			}
 			deletionKeys = slices.DeleteFunc(deletionKeys, func(k string) bool {
 				_, c := allCopies[k]
@@ -473,9 +485,10 @@ records neither, so it only warns.`,
 				pruned = append(pruned, uploadAt{prefix: prefix, id: m.UploadID})
 			}
 			// #2110: and the files a direct upload before #2052 stored under
-			// the prefix cleaned, which it deletes there (#2088).
+			// the prefix cleaned, which it deletes there (#2088). #2126: and
+			// the copies of their files a resume kept there.
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys,
-				cleanedFilesOf(prefix, plan.Prune...))
+				withCleanedCopies(cleanedFilesOf(prefix, plan.Prune...), prefix, listable, plan.Prune...))
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.

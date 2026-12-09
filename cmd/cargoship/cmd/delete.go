@@ -620,9 +620,10 @@ Examples:
 			// the uploads whose objects its manifest names, as a compacted
 			// one names its former ancestors' (#1941 review, F2).
 			// #2110: and of the files a direct upload before #2052 stored
-			// under the prefix cleaned, which it deletes there (#2088).
+			// under the prefix cleaned, which it deletes there (#2088). #2126:
+			// and the copies of its files a resume kept there.
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				cleanedFilesOf(prefix, m))
+				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, copies, m))
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
@@ -1264,6 +1265,60 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 		}
 	}
 	return listable, denied, nil
+}
+
+// withCleanedCopies is cleaned, the files of ms, the manifests of uploads
+// read from prefix, that a deletion counts under prefix as path.Join cleaned
+// it (cleanedFilesOf, #2131), with the copies of their files a resume kept
+// there, among copies (listableCopies), counted with them (#2126). The
+// resume booked them (#2125), and a delete or prune takes them now, but for
+// a nested one and, prune, the copy of a file a kept version reads, which it
+// keeps. Counted without them, a deletion that kept one found nothing of the
+// upload left, and closed its entry whole, which errs low. They are counted
+// as cleanedFilesOf counts the files: none of an upload with a key it can't
+// count (cleanedFileKeys), and none in a root a listing finds a manifest in
+// (uploadOwners.withCleaned), where the deletion keeps them (#2088 review
+// H1) and the resume booked none. A copy in a root S3 denied listing, or in
+// one that holds nothing, isn't among copies, so the deletion doesn't list
+// a root it didn't before for an upload with no copy.
+func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, copies map[string]bool,
+	ms ...*manifest.Manifest) map[uploadAt]cleanedFiles {
+	at := manifest.CleanedPrefix(prefix)
+	if at == "" || len(copies) == 0 {
+		return cleaned
+	}
+	out := maps.Clone(cleaned)
+	if out == nil {
+		out = map[uploadAt]cleanedFiles{}
+	}
+	for _, m := range ms {
+		if m == nil || !manifest.IsUploadIDSegment(m.UploadID) {
+			continue
+		}
+		root := manifest.UploadKey(at, m.UploadID, "")
+		if _, bad := cleanedFileKeys(m, prefix, m.UploadID, root); bad != "" {
+			continue
+		}
+		u := uploadAt{prefix: manifest.NormalizePrefix(prefix), id: m.UploadID}
+		c, ok := out[u]
+		if !ok {
+			c = cleanedFiles{root: root, at: uploadAt{prefix: manifest.NormalizePrefix(at), id: m.UploadID}}
+		}
+		files := maps.Clone(c.files)
+		if files == nil {
+			files = map[string]bool{}
+		}
+		for k := range uploadCleanedCopies(m, prefix) {
+			if _, listable := copies[k]; listable {
+				files[k] = true
+			}
+		}
+		if len(files) > 0 {
+			c.files = files
+			out[u] = c
+		}
+	}
+	return out
 }
 
 // warnUnlistedCopies says on w that the copies in denied, the roots

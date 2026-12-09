@@ -255,3 +255,36 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 		})
 	}
 }
+
+// TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps pins #2126 against what a
+// delete records in the budget store (#2131). A resume books the copies it
+// keeps under the prefix cleaned (#2125), and a delete counted only the
+// files the manifest records there (cleanedFilesOf). So a delete that kept
+// the nested copy, which is still stored and billed, found nothing of the
+// upload left, and closed its entry whole, which errs low. It counts the
+// copies it looks for with those files, so the entry stays open on that
+// one.
+func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
+	e := newUploadEmulator(t)
+	e.versioned2126(t)
+	deletionStore(t)
+	parent := fmt.Sprintf("delete-accrual-2126-%d", time.Now().UnixNano())
+	prefix := parent + "//j"
+	src := writeSourceTree(t, files2126)
+	id := e.uploadedIDWith(t, src, prefix, "--force-direct-upload", "--project", "p")
+	require.Len(t, openEntriesOf(t, id), 1)
+	_, kept := e.cleanedCopies2126(t, parent, id)
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+prefix+"/uploads/"+id, "--region", testRegion, "--yes")
+	require.NoError(t, err, out)
+	t.Log(out)
+	require.True(t, e.stored2126(t, kept[0]), "the nested copy is kept")
+	entries := accrualEntryOf(t, id)
+	require.Len(t, entries, 1)
+	require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
+	c := entries[0].Closes[0]
+	assert.False(t, c.Whole, "the copy it keeps is still stored")
+	assert.Equal(t, []int64{int64(len(files2126["wp/uploads/2024/c.txt"])), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
+		"what is left is the nested copy")
+	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
+}

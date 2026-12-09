@@ -955,6 +955,13 @@ stops accruing there:
   (see [Reconcile permissions](#reconcile-permissions)). When S3 refuses the
   listing, only that upload goes unrecorded: the command names it, and its
   entries accrue until `budget reconcile --apply` finds the data gone.
+  They count with those files the copies a resume by v0.52.0 kept there of
+  the files it stored again, which the resume booked
+  ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
+  that keeps one, in an upload root below the upload's own, leaves the
+  entry open on it. They count none of an upload whose files they count
+  none of, and none in a root S3 denies them listing, where they leave the
+  copies.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload
