@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -221,6 +222,46 @@ func TestNoteGroupFailure_CountsEachRefusalAlone(t *testing.T) {
 	se.noteGroupFailure(stats, 3, rest)
 	assert.Equal(t, int64(3), stats.Failed)
 	assert.Equal(t, []string{"the chunk's end"}, stats.Errors)
+}
+
+// TestAliasRefusal_AndItsErrors pins, on every platform, the refusal steps 3
+// and the write-time check give (#2105), and the errors that carry a
+// write-time refusal: each wraps what it refuses with, and a chunk's
+// refusals read as each one, then what failed the rest, if anything.
+func TestAliasRefusal_AndItsErrors(t *testing.T) {
+	const tail = "; restore it on Linux or macOS, or to a volume that makes no short names"
+	for _, tc := range []struct {
+		name, rel, alias, opened string
+		isDir                    bool
+		want                     string
+	}{
+		{"a file it names", "LONGFI~1.TXT", "LONGFI~1.TXT", "LongFileName.txt", false, refusedAsAlias + tail},
+		{"a file it can't name", "d/LONGFI~1.TXT", "LONGFI~1.TXT", "", false,
+			"refusing to restore d/LONGFI~1.TXT: Windows opens that name as the 8.3 short name of another file in its " +
+				"directory, which the restore would replace" + tail},
+		{"a directory it names", "LONGDI~1/a.txt", "LONGDI~1", "LongDirName", true,
+			`refusing to restore LONGDI~1/a.txt: Windows opens the directory name "LONGDI~1" as the 8.3 short name of ` +
+				`"LongDirName" in its directory, which the restore would write into` + tail},
+		{"a directory it can't name", "LONGDI~1/a.txt", "LONGDI~1", "", true,
+			`refusing to restore LONGDI~1/a.txt: Windows opens the directory name "LONGDI~1" as the 8.3 short name of ` +
+				`another directory in its directory, which the restore would write into` + tail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.EqualError(t, aliasRefusal(tc.rel, tc.alias, tc.opened, tc.isDir), tc.want)
+		})
+	}
+
+	inner := errors.New("refused")
+	var err error = &aliasedWriteError{inner}
+	assert.ErrorIs(t, err, inner, "it wraps the refusal")
+	assert.EqualError(t, err, "refused")
+	var aliased *aliasedWriteError
+	assert.ErrorAs(t, fmt.Errorf("publish: %w", err), &aliased, "it is found through a wrap")
+
+	one, two := &aliasedWriteError{errors.New("refused one")}, &aliasedWriteError{errors.New("refused two")}
+	assert.EqualError(t, &writeRefusals{refused: []error{one, two}}, "refused one\nrefused two")
+	assert.EqualError(t, &writeRefusals{refused: []error{one}, rest: errors.New("the chunk's end")},
+		"refused one\nthe chunk's end")
 }
 
 // TestAliasedAtWrite pins the check #2105 item 4 adds as a file is

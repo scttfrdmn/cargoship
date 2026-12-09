@@ -346,6 +346,7 @@ func aliasRefusal(rel, name, opened string, isDir bool) error {
 // chunk is written.
 type aliasedWriteError struct{ error }
 
+// Unwrap returns the refusal.
 func (e *aliasedWriteError) Unwrap() error { return e.error }
 
 // writeRefusals are the files of a chunk refused one by one as they were
@@ -356,6 +357,7 @@ type writeRefusals struct {
 	rest    error
 }
 
+// Error is each refusal, then rest if there is one, a line each.
 func (w *writeRefusals) Error() string {
 	return errors.Join(append(append([]error(nil), w.refused...), w.rest)...).Error()
 }
