@@ -101,9 +101,10 @@ const (
 	replacedOwn replacedScope = iota
 	// replacedCleaned is a direct file in the files/ root that a direct
 	// upload before #2052 stored its files in, under the prefix as path.Join
-	// cleaned it (manifest.CleanedFilesRoot). That root is in the uploads/
-	// tree of the dataset at the cleaned prefix, so the file is the upload's
-	// only when no upload's manifest is stored there (#2088 review, H1).
+	// cleaned it (cleanedFilesRoot). That root is in the uploads/ tree of the
+	// dataset at the cleaned prefix, the bucket root's for a prefix that
+	// cleans to it, so the file is the upload's only when no upload's
+	// manifest is stored there (#2088 review, H1).
 	replacedCleaned
 	// replacedOther is any other key: another upload's object, one outside
 	// every upload, an upload's manifest, or a key with a segment a store can
@@ -126,12 +127,31 @@ func (p *Pipeline) scopeOf(key string, chunk bool) replacedScope {
 	if chunk {
 		return replacedOther
 	}
-	if root := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID); root != "" {
+	if root := p.cleanedFilesRoot(); root != "" {
 		if rel, ok := strings.CutPrefix(key, root); ok && plainSegments(rel) {
 			return replacedCleaned
 		}
 	}
 	return replacedOther
+}
+
+// cleanedFilesRoot returns the files/ root a direct upload before #2052
+// stored this upload's files in, under the prefix as path.Join cleaned it, or
+// "" when that is the prefix as typed. It is manifest.CleanedFilesRoot, or,
+// for a prefix that cleans to the bucket root (cleansToRoot), the bucket
+// root's uploads/<id>/files/. CleanedFilesRoot names none there, so the
+// readers never take a bucket-root upload's files for this one's. A resume
+// stores each file the source still has again, under the prefix as typed
+// (storedAtKey), and deletes there the copy of one the source no longer has.
+func (p *Pipeline) cleanedFilesRoot() string {
+	id := p.config.UploadID
+	if root := manifest.CleanedFilesRoot(p.config.S3Prefix, id); root != "" {
+		return root
+	}
+	if !cleansToRoot(p.config.S3Prefix) || id == "" || id == "." || id == ".." || strings.Contains(id, "/") {
+		return ""
+	}
+	return manifest.UploadKey("", id, DirectFilesSegment+"/")
 }
 
 // plainSegments reports whether rel, a key below a root, has no ".", ".."
@@ -207,7 +227,7 @@ func (p *Pipeline) ownReplaced(ctx context.Context, client s3.ListObjectsV2APICl
 // (#1959).
 func (p *Pipeline) noteUnchecked(objects map[string]replacedObject, unchecked map[string]error, gone map[string]bool,
 	count func(key string, o replacedObject)) {
-	root := strings.TrimSuffix(manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID), DirectFilesSegment+"/")
+	root := strings.TrimSuffix(p.cleanedFilesRoot(), DirectFilesSegment+"/")
 	for _, key := range slices.Sorted(maps.Keys(unchecked)) {
 		o, ok := objects[key]
 		if !ok || gone[key] {

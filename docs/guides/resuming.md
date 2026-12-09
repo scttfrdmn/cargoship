@@ -224,8 +224,9 @@ version, though the interrupted run stored it
   stderr, `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in
   upload <id>'s own root, …`, and the budget doesn't count it. A file that a
   run before v0.52.0 stored under the prefix as `path.Join` cleaned it
-  (above) is deleted there unless an upload's manifest is stored in its
-  root, the rule `cargoship delete` follows. If that root can't be listed,
+  (above), or at the bucket root for a prefix that cleans to it such as
+  `x/..` (below), is deleted there unless an upload's manifest is stored in
+  its root, the rule `cargoship delete` follows. If that root can't be listed,
   the file is kept, and the budget counts it. A ghostship cycle's line
   leaves out the objects that aren't the upload's own too, so it never asks
   for another upload's object to be deleted.
@@ -997,7 +998,10 @@ are left by:
 - an interrupted direct upload. `cargoship resume <upload-id>` stores each
   file again under the prefix as typed, so the upload restores whole, and
   deletes the copy of each file the source no longer has
-  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). It keeps the
+  ([#1959](https://github.com/scttfrdmn/cargoship/issues/1959)). It doesn't
+  delete that copy if a `manifest…` object is in `uploads/<upload-id>/`, a
+  bucket-root upload with the same ID, which it names as kept
+  ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)). It keeps the
   others;
 - a direct upload that completed there, which can't be restored;
 - each direct version of a dataset synced there, each under its own upload ID.

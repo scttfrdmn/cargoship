@@ -210,6 +210,104 @@ func TestDeleteReplaced_AFileUnderThePrefixCleaned(t *testing.T) {
 	}
 }
 
+// TestCleanedFilesRoot pins where a resume looks for the files a direct
+// upload before #2052 stored under its prefix as path.Join cleaned it: the
+// cleaned prefix's uploads/<id>/files/, the bucket root's for a prefix that
+// cleans to it, and none for a prefix path.Join keeps, or an upload ID that
+// isn't one key segment.
+func TestCleanedFilesRoot(t *testing.T) {
+	for _, tc := range []struct{ prefix, id, want string }{
+		{prefix: "x//y", id: "u", want: "x/y/uploads/u/files/"},
+		{prefix: "x/../y", id: "u", want: "y/uploads/u/files/"},
+		{prefix: "x/..", id: "u", want: "uploads/u/files/"},
+		{prefix: ".", id: "u", want: "uploads/u/files/"},
+		{prefix: "/x/../", id: "u", want: "uploads/u/files/"},
+		{prefix: "p", id: "u"},
+		{prefix: "", id: "u"},
+		{prefix: "x/..", id: ""},
+		{prefix: "x/..", id: "."},
+		{prefix: "x/..", id: ".."},
+		{prefix: "x/..", id: "u/v"},
+		{prefix: "x//y", id: "u/v"},
+	} {
+		p := &Pipeline{config: &PipelineConfig{S3Prefix: tc.prefix, UploadID: tc.id}}
+		assert.Equal(t, tc.want, p.cleanedFilesRoot(), "prefix %q, upload %q", tc.prefix, tc.id)
+	}
+}
+
+// TestDeleteReplaced_AFileAtTheBucketRootUnderARootDetour pins #2113 for a
+// direct upload stored before #2052 under a prefix that cleans to the bucket
+// root, x/.. or ".", which `cargoship resume` still finishes (#2107). That
+// run path.Join-ed the prefix, so it stored each file at the bucket root's
+// uploads/<id>/files/, for which manifest.CleanedFilesRoot names no root: a
+// bucket-root upload's own files are there, and nothing tells the two apart.
+// The resume sends again each such file the source still has, to its key
+// under the prefix as typed, and deletes the copy of one the source no longer
+// has, as #2107's TestResume_ADirectUploadAtARootDetourDropsAFileTheSourceNoLongerHas
+// pins. That root is the bucket-root dataset's, so it is deleted only when no
+// upload's manifest is stored in it, as under any other prefix cleaned.
+func TestDeleteReplaced_AFileAtTheBucketRootUnderARootDetour(t *testing.T) {
+	const key = "uploads/u/files/a.txt"
+	for _, tc := range []struct {
+		name, prefix string
+		key          string // key when empty
+		others       []string
+		kept         bool
+	}{
+		{name: "x/.., no manifest in its root", prefix: "x/.."},
+		{name: ".", prefix: "."},
+		{name: "x/y/../..", prefix: "x/y/../.."},
+		{name: "a manifest under the prefix as typed", prefix: "x/..",
+			others: []string{"x/../uploads/u/" + manifest.PartialManifestFileNameGZ}},
+
+		{name: "a bucket-root upload's manifest in its root", prefix: "x/..",
+			others: []string{"uploads/u/" + manifest.ManifestFileNameGZ}, kept: true},
+		{name: "a bucket-root upload's partial manifest in its root", prefix: "x/..",
+			others: []string{"uploads/u/" + manifest.PartialManifestFileNameGZ}, kept: true},
+		{name: "a manifest in its root's pre-#1012 form", prefix: "x/..",
+			others: []string{"/uploads/u/" + manifest.ManifestFileNameGZ}, kept: true},
+		{name: "another upload's file at the root", prefix: "x/..", key: "uploads/v/files/a.txt", kept: true},
+		{name: "a key at the root that climbs out of it", prefix: "x/..", key: "uploads/u/files/../../v/files/a.txt",
+			kept: true},
+		{name: "a key at the root that isn't a file's", prefix: "x/..", key: "uploads/u/a.txt", kept: true},
+		{name: "a prefix that doesn't clean to the root", prefix: "x/../y", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := tc.key
+			if k == "" {
+				k = key
+			}
+			held := map[string]types.ObjectStorageClass{k: types.ObjectStorageClassStandard}
+			for _, o := range tc.others {
+				held[o] = types.ObjectStorageClassStandard
+			}
+			store := &replacedStore{held: held}
+			p := replacedPipeline(t, store, tc.prefix, "STANDARD", nil)
+			p.config.Quiet = false
+			p.replacedFiles = []manifest.FileEntry{droppedFile(k)}
+			stderr := captureStderr(t, func() { p.deleteReplaced(context.Background()) })
+			t.Log(stderr)
+			_, stays := store.class(k)
+			for _, o := range tc.others {
+				_, ok := store.class(o)
+				assert.True(t, ok, "%s stays", o)
+			}
+			if !tc.kept {
+				assert.False(t, stays, "the copy is deleted where the run before #2052 stored it")
+				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10}},
+					p.replacedDeleted)
+				assert.NotContains(t, stderr, "Kept")
+				return
+			}
+			assert.True(t, stays, "kept: it may be the bucket-root upload's")
+			assert.Zero(t, store.deletes, "no delete is sent")
+			assert.Empty(t, p.replacedDeleted)
+			assert.Empty(t, p.undeleted)
+			assert.Contains(t, stderr, keptLine(k, droppedFileWhat))
+		})
+	}
+}
+
 // listDeniedStore is an S3 endpoint that holds held: a HEAD of a key it
 // holds answers 200, every listing is denied, and a DeleteObjects deletes
 // the keys it names and lists each, keeping them in deleted.
@@ -262,24 +360,32 @@ func (s *listDeniedStore) client(t *testing.T) *s3.Client {
 // of a file under the prefix cleaned: the listing is denied. It keeps the
 // file, as `cargoship delete` deletes nothing then, and says why. The file
 // is most likely the upload's, so the budget counts it, as it counts an
-// object the resume couldn't delete, erring high (#1959).
+// object the resume couldn't delete, erring high (#1959). So is one at the
+// bucket root, under a prefix that cleans to it.
 func TestDeleteReplaced_AFileUnderThePrefixCleanedWhoseRootCantBeListed(t *testing.T) {
-	const key = "x/y/uploads/u/files/a.txt"
-	store := &listDeniedStore{held: map[string]bool{key: true}}
-	p := sweepPipeline(time.Now())
-	p.config.S3Client, p.config.S3Prefix, p.config.S3StorageClass, p.config.Quiet = store.client(t), "x//y", "STANDARD", false
-	p.replacedFiles = []manifest.FileEntry{droppedFile(key)}
-	stderr := captureStderr(t, func() { p.deleteReplaced(context.Background()) })
-	t.Log(stderr)
-	assert.Empty(t, store.deleted, "no delete is sent")
-	assert.True(t, store.held[key])
-	assert.Empty(t, p.replacedDeleted)
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}},
-		p.undeleted, "the budget counts it, as one the resume couldn't delete")
-	assert.Contains(t, stderr, keptLine(key, droppedFileWhat)+"the resume couldn't check whether an upload's manifest "+
-		"is stored in s3://b/x/y/uploads/u/, the root it is in (")
-	assert.Contains(t, stderr, "cargoship-test 2113")
-	assert.Contains(t, stderr, "The resume doesn't delete it; the budget counts it")
+	for _, tc := range []struct{ prefix, key, root string }{
+		{prefix: "x//y", key: "x/y/uploads/u/files/a.txt", root: "x/y/uploads/u/"},
+		{prefix: "x/..", key: "uploads/u/files/a.txt", root: "uploads/u/"},
+	} {
+		t.Run(tc.prefix, func(t *testing.T) {
+			store := &listDeniedStore{held: map[string]bool{tc.key: true}}
+			p := sweepPipeline(time.Now())
+			p.config.S3Client, p.config.S3Prefix, p.config.S3StorageClass, p.config.Quiet = store.client(t), tc.prefix,
+				"STANDARD", false
+			p.replacedFiles = []manifest.FileEntry{droppedFile(tc.key)}
+			stderr := captureStderr(t, func() { p.deleteReplaced(context.Background()) })
+			t.Log(stderr)
+			assert.Empty(t, store.deleted, "no delete is sent")
+			assert.True(t, store.held[tc.key])
+			assert.Empty(t, p.replacedDeleted)
+			assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}},
+				p.undeleted, "the budget counts it, as one the resume couldn't delete")
+			assert.Contains(t, stderr, keptLine(tc.key, droppedFileWhat)+"the resume couldn't check whether an upload's "+
+				"manifest is stored in s3://b/"+tc.root+", the root it is in (")
+			assert.Contains(t, stderr, "cargoship-test 2113")
+			assert.Contains(t, stderr, "The resume doesn't delete it; the budget counts it")
+		})
+	}
 }
 
 // TestReportUnnamed_NamesOnlyTheUploadsOwnReplacedObjects pins #2113 for a

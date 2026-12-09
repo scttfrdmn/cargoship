@@ -31,8 +31,9 @@ import (
 // manifest the resume had just stored deleted, so the upload couldn't be
 // restored. The object is deleted only when it is a file under the upload's
 // own uploads/<id>/files/ now, or under the files/ root a direct upload
-// before #2052 stored it in under the prefix path.Join cleaned (#2095), when
-// no upload's manifest is stored in that root. Any other is kept and named.
+// before #2052 stored it in under the prefix path.Join cleaned (#2095), the
+// bucket root's for a prefix that cleans to it (#2107), when no upload's
+// manifest is stored in that root. Any other is kept and named.
 func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 	const other = "20261201-0000000000002113"
 	for _, tc := range []struct {
@@ -50,6 +51,8 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, "files/a.txt") }},
 		{name: "under the prefix cleaned, as stored before #2052", prefix: "x//y", stored: true,
 			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") }},
+		{name: "at the bucket root, under a root detour, as stored before #2052", prefix: "x/..", stored: true,
+			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") }},
 
 		{name: "another upload's file", prefix: "p", stored: true, kept: true,
 			key: func(prefix, _ string) string { return manifest.UploadKey(prefix, other, "files/a.txt") }},
@@ -57,6 +60,12 @@ func TestResume_ADroppedFileIsDeletedOnlyAtTheUploadsOwnKey(t *testing.T) {
 			key: func(prefix, id string) string { return manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ) }},
 		{name: "under the prefix cleaned, in the root of an upload stored there", prefix: "x//y", stored: true, kept: true,
 			key: func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
+			beside: func(prefix, id string) string {
+				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
+			}},
+		{name: "at the bucket root, under a root detour, in the root of a bucket-root upload", prefix: "x/..", stored: true,
+			kept: true,
+			key:  func(prefix, id string) string { return path.Join(prefix, "uploads", id, "files", "a.txt") },
 			beside: func(prefix, id string) string {
 				return path.Join(prefix, "uploads", id, manifest.ManifestFileNameGZ)
 			}},
