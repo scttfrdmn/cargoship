@@ -110,7 +110,10 @@ copies of one file recorded under two spellings of its source root. Give it
 to the check of that job, as in 'cargoship restore jobs check <job-id>
 --overwrite'. The check records it with the job, as the restore records its
 own, makes the checks with it, and requests the retrieval again, and the
-job's download then applies it. These flags need the ID of a pending job.
+job's download then applies it. These flags need the ID of a pending job. A
+job saved before v0.43.0 with a relative output directory can't be checked
+with them: its download names a directory with --output, and applies only
+its own --overwrite or --skip-existing there.
 
 No flag lifts two of the job's files restoring to one path at its destination
 (with --flatten, or on a filesystem that ignores case), or a selection that
@@ -229,8 +232,19 @@ or its download would be refused.`,
 
 	cmd.Flags().StringVar(&jobID, "job-id", "", "Check only this specific job ID")
 	existing.add(cmd)
+	cmd.Flags().Lookup("keep-copy").Usage = checkKeepCopyUsage
 	return cmd
 }
+
+// checkKeepCopyUsage is the help of `restore jobs check --keep-copy` (#2128
+// review, nit). The check records the flag as given: it reads no manifest
+// to validate it until it makes the download's checks, before it requests a
+// retrieval again, and only then.
+const checkKeepCopyUsage = "Recorded with the job as given, for its download, which restores the copy recorded as " +
+	"this path of a file one version records under two spellings of its Windows source root, and leaves the others " +
+	"out. Give the path as recorded or in slash form (c:/data/x.txt). Repeatable, once for each such file. The check " +
+	"doesn't validate it: one that names no such copy refuses the checks it makes before it requests a retrieval " +
+	"again, and the download refuses it as a usage error"
 
 // given is the names of the flags f holds that were given.
 func (f *existingFileFlags) given() []string {
@@ -271,21 +285,58 @@ func (f *existingFileFlags) recordInto(job *restore.Job) {
 // the checks with them (#2128 review, Low 2). A refusal the download's own
 // flag lifts couldn't be lifted: the check took none, a pending job's
 // download doesn't run, and `restore jobs clean` removes only finished jobs,
-// so the job was stuck. Only a pending job's check asks: another job's
-// download takes the flags itself, which is a usage error here, before
-// anything is recorded.
+// so the job was stuck. Only a pending job's check asks: another job is a
+// usage error here, before anything is recorded (notPending).
+//
+// A job saved before v0.43.0 with a relative output directory can't be
+// checked with them (jobOutputDir), and its download, which names a
+// directory with --output, applies only its own --overwrite or
+// --skip-existing there (jobOwnOutput), so it says so (#2128 review, nit).
 func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run existingFileFlags, names []string) error {
 	flags := strings.Join(names, ", ")
 	if job.Status != restore.JobStatusPendingGlacier {
-		return fmt.Errorf("%w: job %s is %s, not pending: give %s to 'cargoship restore jobs download %s'",
-			ErrUsage, job.ID, job.Status, flags, job.ID)
+		return fmt.Errorf("%w: %s", ErrUsage, notPending(job, flags))
 	}
 	run.recordInto(job)
 	if err := store.Save(job); err != nil {
 		return fmt.Errorf("record %s with job %s: %w", flags, job.ID, err)
 	}
-	_, _ = fmt.Fprintf(w, "Recorded %s with job %s, for its check and its download.\n", flags, job.ID)
+	if filepath.IsAbs(job.OutputDir) {
+		_, _ = fmt.Fprintf(w, "Recorded %s with job %s, for its check and its download.\n", flags, job.ID)
+		return nil
+	}
+	s := fmt.Sprintf("Recorded %s with job %s. It was saved with the relative output directory %q (before v0.43.0), "+
+		"so its check can't make its download's checks, and its download must name a directory with --output",
+		flags, job.ID, job.OutputDir)
+	if run.overwrite || run.skip {
+		own := "--overwrite"
+		if run.skip {
+			own = "--skip-existing"
+		}
+		s += ", where it applies only its own --overwrite or --skip-existing: give it " + own + " too"
+	}
+	_, _ = fmt.Fprintln(w, s+".")
 	return nil
+}
+
+// notPending says where flags, given to the check of job, a job that isn't
+// pending, go instead (#2128 review, nit): only a ready job's download
+// takes them, and a finished job's files are restored again by a restore.
+func notPending(job *restore.Job, flags string) string {
+	switch job.Status {
+	case restore.JobStatusReady:
+		return fmt.Sprintf("job %s is ready, not pending: give %s to 'cargoship restore jobs download %s'", job.ID, flags, job.ID)
+	case restore.JobStatusComplete:
+		return fmt.Sprintf("job %s is complete, not pending: it is downloaded; to restore its files again, "+
+			"run 'cargoship restore' with %s", job.ID, flags)
+	case restore.JobStatusFailed:
+		return fmt.Sprintf("job %s failed, and isn't pending: a failed job isn't downloaded again; run 'cargoship "+
+			"restore' again, with %s, and 'cargoship restore jobs clean' removes this one", job.ID, flags)
+	case restore.JobStatusDownloading:
+		return fmt.Sprintf("job %s is downloading, not pending: its download is running, or was interrupted; "+
+			"if it was interrupted, run 'cargoship restore' again, with %s", job.ID, flags)
+	}
+	return fmt.Sprintf("job %s is %s, not pending: only a pending job's check records %s", job.ID, job.Status, flags)
 }
 
 // failUnliftable marks j failed when refused, its check's refusal, is one no

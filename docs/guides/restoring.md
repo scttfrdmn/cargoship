@@ -618,7 +618,11 @@ flag with the job, as the restore records its own, makes the checks with it,
 and requests the retrieval again, and the job's download then applies it.
 These flags need the ID of a pending job. A job a v0.51.1 restore saved into a
 directory that already held some of its files, whose restored copies expired,
-is finished this way.
+is finished this way. A job saved before v0.43.0 with a relative output
+directory can't be checked with them: its download names a directory with
+`--output`, and applies only its own `--overwrite` or `--skip-existing` there.
+A check of a ready job is told to give the flags to its download, and one of a
+finished job to run the restore again.
 
 No flag lifts two of the job's files restoring to one path at its destination,
 or a selection that names no file of its manifest (a content hash, DVC stage

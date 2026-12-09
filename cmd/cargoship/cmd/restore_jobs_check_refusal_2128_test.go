@@ -266,10 +266,18 @@ func checkStore2128(t *testing.T, job *restore.Job) *restore.Store {
 // TestRestoreJobsCheck_FlagsNeedAPendingJob pins that the check's flags are
 // recorded with one job, a pending one (#2128 review, Low 2): with no job
 // ID, or a job that isn't pending, they are a usage error, before anything
-// is recorded. Another job's download takes them itself.
+// is recorded. Only a ready job's download takes them itself (#2128
+// review, nit): the error says where they go for each status.
 func TestRestoreJobsCheck_FlagsNeedAPendingJob(t *testing.T) {
 	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusReady, S3URL: "s3://b/p/uploads/u1", OutputDir: t.TempDir()}
 	store := checkStore2128(t, job)
+	jobs := []*restore.Job{job}
+	for i, status := range []restore.JobStatus{restore.JobStatusComplete, restore.JobStatusFailed, restore.JobStatusDownloading} {
+		other := *job
+		other.ID, other.Status = fmt.Sprintf("0123456789abcde%d", i), status
+		require.NoError(t, store.Save(&other))
+		jobs = append(jobs, &other)
+	}
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -278,6 +286,12 @@ func TestRestoreJobsCheck_FlagsNeedAPendingJob(t *testing.T) {
 		{[]string{"--newest-name-wins", "--keep-copy", "c:/a"}, "--newest-name-wins, --keep-copy is recorded with one job: give its ID"},
 		{[]string{job.ID, "--skip-existing"}, "job 0123456789abcdef is ready, not pending: give --skip-existing to " +
 			"'cargoship restore jobs download 0123456789abcdef'"},
+		{[]string{"0123456789abcde0", "--overwrite"}, "job 0123456789abcde0 is complete, not pending: it is downloaded; " +
+			"to restore its files again, run 'cargoship restore' with --overwrite"},
+		{[]string{"0123456789abcde1", "--overwrite"}, "job 0123456789abcde1 failed, and isn't pending: a failed job isn't " +
+			"downloaded again; run 'cargoship restore' again, with --overwrite, and 'cargoship restore jobs clean' removes this one"},
+		{[]string{"0123456789abcde2", "--overwrite"}, "job 0123456789abcde2 is downloading, not pending: its download is " +
+			"running, or was interrupted; if it was interrupted, run 'cargoship restore' again, with --overwrite"},
 	} {
 		c := newRestoreJobsCheckCmd()
 		c.SetArgs(tc.args)
@@ -286,27 +300,73 @@ func TestRestoreJobsCheck_FlagsNeedAPendingJob(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrUsage)
 		assert.Equal(t, ExitUsage, ExitCode(err))
-		assert.ErrorContains(t, err, tc.want)
-		got, err := store.Load(job.ID)
-		require.NoError(t, err)
-		assert.Equal(t, job, got, "nothing is recorded")
+		assert.EqualError(t, err, ErrUsage.Error()+": "+tc.want)
+		for _, j := range jobs {
+			got, err := store.Load(j.ID)
+			require.NoError(t, err)
+			assert.Equal(t, j, got, "nothing is recorded")
+		}
 	}
 }
 
+// TestRestoreJobsCheck_KeepCopyHelp pins the check's --keep-copy help
+// (#2128 review, nit): the check records the flag as given, and a bad one
+// is refused by the checks it makes before a retrieval and by the job's
+// download, not by the check itself. The download's help is its own.
+func TestRestoreJobsCheck_KeepCopyHelp(t *testing.T) {
+	check := newRestoreJobsCheckCmd().Flags().Lookup("keep-copy").Usage
+	assert.Contains(t, check, "Recorded with the job as given")
+	assert.Contains(t, check, "the download refuses it as a usage error")
+	assert.NotContains(t, check, "one that names no such copy is a usage error")
+	download := newRestoreJobsDownloadCmd().Flags().Lookup("keep-copy").Usage
+	assert.Contains(t, download, "one that names no such copy is a usage error")
+}
+
 // TestRecordCheckFlags pins that a pending job's check records its flags
-// with the job, and says so (#2128 review, Low 2).
+// with the job, and says so (#2128 review, Low 2). A job saved with a
+// relative output directory, before v0.43.0, can't be checked with them,
+// and its download, which names a directory with --output, applies only
+// its own --overwrite or --skip-existing there (#2128 review, nit).
 func TestRecordCheckFlags(t *testing.T) {
-	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
-	store := checkStore2128(t, job)
-	run := existingFileFlags{overwrite: true, keepCopies: []string{"c:/a"}}
-	var w bytes.Buffer
-	require.NoError(t, recordCheckFlags(&w, store, job, run, run.given()))
-	assert.Equal(t, "Recorded --overwrite, --keep-copy with job 0123456789abcdef, for its check and its download.\n", w.String())
-	got, err := store.Load(job.ID)
-	require.NoError(t, err)
-	assert.True(t, got.Overwrite)
-	assert.Equal(t, []string{"c:/a"}, got.KeepCopies)
-	assert.Equal(t, restore.JobStatusPendingGlacier, got.Status)
+	for _, tc := range []struct {
+		name   string
+		output string
+		run    existingFileFlags
+		want   string
+	}{
+		{"its own directory", t.TempDir(), existingFileFlags{overwrite: true, keepCopies: []string{"c:/a"}},
+			"Recorded --overwrite, --keep-copy with job 0123456789abcdef, for its check and its download.\n"},
+		{"a relative directory", "out", existingFileFlags{overwrite: true, keepCopies: []string{"c:/a"}},
+			"Recorded --overwrite, --keep-copy with job 0123456789abcdef. It was saved with the relative output directory " +
+				"\"out\" (before v0.43.0), so its check can't make its download's checks, and its download must name a " +
+				"directory with --output, where it applies only its own --overwrite or --skip-existing: give it --overwrite too.\n"},
+		{"a relative directory, --skip-existing", "out", existingFileFlags{skip: true},
+			"Recorded --skip-existing with job 0123456789abcdef. It was saved with the relative output directory " +
+				"\"out\" (before v0.43.0), so its check can't make its download's checks, and its download must name a " +
+				"directory with --output, where it applies only its own --overwrite or --skip-existing: give it --skip-existing too.\n"},
+		{"a relative directory, --newest-name-wins", "out", existingFileFlags{newestNameWins: true},
+			"Recorded --newest-name-wins with job 0123456789abcdef. It was saved with the relative output directory " +
+				"\"out\" (before v0.43.0), so its check can't make its download's checks, and its download must name a " +
+				"directory with --output.\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1",
+				OutputDir: tc.output}
+			store := checkStore2128(t, job)
+			var w bytes.Buffer
+			require.NoError(t, recordCheckFlags(&w, store, job, tc.run, tc.run.given()))
+			assert.Equal(t, tc.want, w.String())
+			got, err := store.Load(job.ID)
+			require.NoError(t, err)
+			want := restore.Job{}
+			tc.run.recordInto(&want)
+			assert.Equal(t, want.Overwrite, got.Overwrite)
+			assert.Equal(t, want.SkipExisting, got.SkipExisting)
+			assert.Equal(t, want.NewestNameWins, got.NewestNameWins)
+			assert.Equal(t, want.KeepCopies, got.KeepCopies)
+			assert.Equal(t, restore.JobStatusPendingGlacier, got.Status)
+		})
+	}
 }
 
 // TestFailUnliftable pins what a check does with a job whose download

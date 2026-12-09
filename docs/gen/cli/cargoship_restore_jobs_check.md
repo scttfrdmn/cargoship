@@ -19,7 +19,10 @@ copies of one file recorded under two spellings of its source root. Give it
 to the check of that job, as in 'cargoship restore jobs check &lt;job-id&gt;
 --overwrite'. The check records it with the job, as the restore records its
 own, makes the checks with it, and requests the retrieval again, and the
-job's download then applies it. These flags need the ID of a pending job.
+job's download then applies it. These flags need the ID of a pending job. A
+job saved before v0.43.0 with a relative output directory can't be checked
+with them: its download names a directory with --output, and applies only
+its own --overwrite or --skip-existing there.
 
 No flag lifts two of the job's files restoring to one path at its destination
 (with --flatten, or on a filesystem that ignores case), or a selection that
@@ -41,7 +44,7 @@ cargoship restore jobs check [job-id] [flags]
 ```
   -h, --help                    help for check
       --job-id string           Check only this specific job ID
-      --keep-copy stringArray   Of a file one version records under two spellings of its Windows source root, as a v0.51.1 dataset prune could write it, restore the copy recorded as this path and leave the others out. Without it, copies not recorded as the same bytes are refused, naming each copy; of copies of the same bytes, it chooses the copy read. Give the path as recorded or in slash form (c:/data/x.txt), which every shell passes as it is. Repeatable, once for each such file; one that names no such copy is a usage error
+      --keep-copy stringArray   Recorded with the job as given, for its download, which restores the copy recorded as this path of a file one version records under two spellings of its Windows source root, and leaves the others out. Give the path as recorded or in slash form (c:/data/x.txt). Repeatable, once for each such file. The check doesn't validate it: one that names no such copy refuses the checks it makes before it requests a retrieval again, and the download refuses it as a usage error
       --newest-name-wins        When names from different versions differ only in case, Unicode normalization or (on Windows) trailing dots and spaces, and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
       --overwrite               Replace files that already exist at the destination (by default the restore is refused)
       --skip-existing           Keep files that already exist at the destination and restore the rest
