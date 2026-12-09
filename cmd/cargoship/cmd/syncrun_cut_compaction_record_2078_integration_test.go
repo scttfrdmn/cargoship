@@ -157,30 +157,60 @@ func TestRunOneSync_AnEntryThatDoesntRecordTheCompactionIsCheckedAsBefore(t *tes
 }
 
 // TestRunOneSync_ACutCompactionOnAStoreWhoseListingsGiveNoETags pins #2078 on
-// a store whose listings give no ETags (#2070). The cut records the stamp
-// the listing gives, with no ETag, so each cycle after holds the compaction
-// to its size: the cycles build on it, and a put-back of the backup, of
-// another size, is a full version. One of the compaction's size can't be
-// told from it there, as #2075 has it for an expiry.
+// a store whose listings give no ETags (#2070). Where the role can't HEAD
+// its manifests, the cut records the stamp the listing gives, with no ETag,
+// so each cycle after holds the compaction to its size: the cycles build on
+// it, and a put-back of the backup, of another size, is a full version. One
+// of the compaction's size can't be told from it there, as #2075 has it for
+// an expiry.
+//
+// Where the role may HEAD them (#2079), the cut records the ETag a HEAD
+// gives, and each cycle holds the head to it by the ETag the snapshot's HEAD
+// gives (syncParent.manifestETag), not by size: the listing's "" can't be
+// compared with the stamp's, so a put-back of the backup at the
+// compaction's size was held to it on size, and the cycle built on a dataset
+// that didn't restore.
 func TestRunOneSync_ACutCompactionOnAStoreWhoseListingsGiveNoETags(t *testing.T) {
-	for _, putBack := range []bool{false, true} {
-		t.Run(map[bool]string{false: "nothing put back", true: "put back"}[putBack], func(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		head     bool // the role may HEAD its manifests, from the cycle after the prune on
+		putBack  bool
+		sameSize bool // the backup is put back at the compaction's size
+	}{
+		{"nothing put back", false, false, false},
+		{"put back", false, true, false},
+		{"HEAD allowed, nothing put back", true, false, false},
+		{"HEAD allowed, put back at the compaction's size", true, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			e := newUploadEmulator(t)
-			p, want, v3, key := compactedHead2074(t, e, true)
+			p, want, v3, key := compactedHead2074(t, e, !c.head)
+			if c.head {
+				p.s3Client = etaglessRole2070(e, true)
+			}
 			res := requireCacheCycle(t, p)
 			require.True(t, res.NoChanges)
+			require.Empty(t, heartbeatWarning(res))
 			require.Equal(t, []string{v3}, entryChain(t, p))
 			rec := entryRecorded2078(t, p)
 			require.Equal(t, v3, rec.Compacted)
-			require.Empty(t, rec.Stamps[v3].ETag, "the listing gave none")
-			if putBack {
-				e.putObject(t, key, string(e.object(t, key+preCompactBackupSuffix)))
+			if c.head {
+				require.Equal(t, etagOf(t, e, key), strings.Trim(rec.Stamps[v3].ETag, `"`), "the cut records a HEAD's ETag")
+			} else {
+				require.Empty(t, rec.Stamps[v3].ETag, "the listing gave none")
+			}
+			if c.putBack {
+				put := e.object(t, key+preCompactBackupSuffix)
+				if c.sameSize {
+					put = regzipped2075(t, put, len(e.object(t, key)))
+				}
+				e.putObject(t, key, string(put))
 			}
 			res, err := runOneSync(context.Background(), p)
 			require.NoError(t, err)
 			t.Logf("warning: %s; note: %s", heartbeatWarning(res), res.CacheNote)
-			if putBack {
-				assert.Equal(t, manifest.SyncTypeFull, res.SyncType)
+			if c.putBack {
+				assert.Equal(t, manifest.SyncTypeFull, res.SyncType, "the put-back builds on the versions the prune removed")
 				assert.Contains(t, heartbeatWarning(res), cutCompactionWarning2078)
 			} else {
 				assert.True(t, res.NoChanges, "no ETag to compare isn't another object")
