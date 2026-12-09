@@ -236,22 +236,51 @@ func jobKeepCopies(job *restore.Job, run []string) []string {
 
 // jobExisting is the existing-file policy a job's download applies (#2128):
 // this run's --overwrite or --skip-existing, when it passes one, else the
-// restore's, saved with the job. The restore refuses a file already at the
-// destination before it pays for a retrieval, so a job is saved only once
-// it was told what to do with one. A job saved before v0.52.0 records
-// neither, so its download refuses such a file unless it passes a flag, as
-// before. Only an edit of a job's file can record both: its download needs
-// a flag of its own.
-func jobExisting(job *restore.Job, run existingFileFlags) (manifest.ExistingFilePolicy, error) {
-	if run.overwrite || run.skip {
-		return run.policy(), nil
-	}
-	if job.Overwrite && job.SkipExisting {
-		return manifest.ExistingRefuse, fmt.Errorf("%w: job %s records both --overwrite and --skip-existing; "+
+// one saved with the job, when the download writes to the job's own
+// directory (own, jobOwnOutput); saved is whether it is the job's. The
+// restore refuses a file already at the destination before it pays for a
+// retrieval, so a job is saved only once it was told what to do with one. A
+// job saved before v0.52.0 records neither, so its download refuses such a
+// file unless it passes a flag, as before. Only an edit of a job's file can
+// record both: its download needs a flag of its own.
+//
+// #2128 review, Low 1: the job was told for its own directory alone, the one
+// its restore's pre-flight looked at. A download with --output naming
+// another applied the restore's --overwrite there too, and replaced a file no
+// --overwrite named. There only the download's own flags count, so it
+// refuses such a file unless it passes one.
+func jobExisting(job *restore.Job, run existingFileFlags, own bool) (policy manifest.ExistingFilePolicy, saved bool, err error) {
+	switch {
+	case run.overwrite || run.skip:
+		return run.policy(), false, nil
+	case !own:
+		return manifest.ExistingRefuse, false, nil
+	case job.Overwrite && job.SkipExisting:
+		return manifest.ExistingRefuse, false, fmt.Errorf("%w: job %s records both --overwrite and --skip-existing; "+
 			"pass the one to apply to its download", ErrUsage, job.ID)
 	}
-	saved := existingFileFlags{overwrite: job.Overwrite, skip: job.SkipExisting}
-	return saved.policy(), nil
+	s := existingFileFlags{overwrite: job.Overwrite, skip: job.SkipExisting}
+	return s.policy(), job.Overwrite || job.SkipExisting, nil
+}
+
+// jobOwnOutput reports whether dest, where a job's download writes, is the
+// job's own directory, the one saved with it (#2128 review, Low 1). A path
+// that reaches it only through a link, or in another case on a destination
+// that ignores case, isn't: the job's policy isn't applied there, and the
+// download refuses a file there unless it passes a flag of its own.
+func jobOwnOutput(job *restore.Job, dest string) bool {
+	return filepath.IsAbs(job.OutputDir) && filepath.Clean(job.OutputDir) == filepath.Clean(dest)
+}
+
+// savedPolicyLine is what a job's download says when it applies policy, the
+// one saved with the job, to the files already in dir (#2128 review, Low 1).
+func savedPolicyLine(job *restore.Job, policy manifest.ExistingFilePolicy, dir string) string {
+	if policy == manifest.ExistingOverwrite {
+		return fmt.Sprintf("⚠️  Files already in %s are replaced: job %s was saved with --overwrite "+
+			"(pass --skip-existing to keep them).\n", dir, job.ID)
+	}
+	return fmt.Sprintf("Files already in %s are kept: job %s was saved with --skip-existing "+
+		"(pass --overwrite to replace them).\n", dir, job.ID)
 }
 
 // jobTargets is the paths in m that job's download restores: those its
@@ -301,7 +330,7 @@ func jobRefusal(ctx context.Context, job *restore.Job, load manifestLoader) (ref
 	if err != nil {
 		return nil, err
 	}
-	policy, err := jobExisting(job, existingFileFlags{})
+	policy, _, err := jobExisting(job, existingFileFlags{}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -391,8 +420,12 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 
 A job saved by 'restore --overwrite' or 'restore --skip-existing' does the same
 with files already at the destination, unless the download passes either flag,
-which replaces it. A job saved before v0.52.0 doesn't record them: its download
-refuses such files unless it passes one, and the job stays ready.
+which replaces it, and says so when it does. That applies to the job's own
+directory only. A download with --output naming another directory applies only
+its own flags, so it refuses files already there unless it passes one; the job
+then names that directory, and no longer records the restore's flag. A job
+saved before v0.52.0 doesn't record them: its download refuses such files
+unless it passes one, and the job stays ready.
 
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the
@@ -433,15 +466,23 @@ with --allow-mixed-roots.`,
 			case restore.JobStatusDownloading:
 				return fmt.Errorf("job %s appears to be downloading already (or was interrupted — delete and re-run if stuck)", jobID)
 			}
-			// #2128: this run's policy, or the restore's, before the job is touched.
-			policy, err := jobExisting(job, existing)
+			// #2128: this run's policy, or the job's, before the job is touched.
+			dest, err := jobOutputDir(job, outputOverride)
 			if err != nil {
 				return err
 			}
-
-			if job.OutputDir, err = jobOutputDir(job, outputOverride); err != nil {
+			own := jobOwnOutput(job, dest)
+			policy, saved, err := jobExisting(job, existing, own)
+			if err != nil {
 				return err
 			}
+			if !own {
+				// #2128 review, Low 1: the job is saved with this --output, so
+				// the next download writes there with none, and the job's
+				// policy, given for its own directory alone, goes with it.
+				job.Overwrite, job.SkipExisting = false, false
+			}
+			job.OutputDir = dest
 
 			// Mark downloading.
 			job.Status = restore.JobStatusDownloading
@@ -506,6 +547,9 @@ with --allow-mixed-roots.`,
 				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins). // #1433: the restore's, or this run's
 				SetKeepCopies(jobKeepCopies(job, existing.keepCopies))            // #1972
 
+			if saved {
+				fmt.Print(savedPolicyLine(job, policy, job.OutputDir))
+			}
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
 			var stats *manifest.RestoreStats

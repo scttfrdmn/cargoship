@@ -9,8 +9,12 @@ The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 
 A job saved by 'restore --overwrite' or 'restore --skip-existing' does the same
 with files already at the destination, unless the download passes either flag,
-which replaces it. A job saved before v0.52.0 doesn't record them: its download
-refuses such files unless it passes one, and the job stays ready.
+which replaces it, and says so when it does. That applies to the job's own
+directory only. A download with --output naming another directory applies only
+its own flags, so it refuses files already there unless it passes one; the job
+then names that directory, and no longer records the restore's flag. A job
+saved before v0.52.0 doesn't record them: its download refuses such files
+unless it passes one, and the job stays ready.
 
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the

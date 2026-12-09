@@ -199,6 +199,13 @@ func TestRestoreJobsDownload_SavedPolicyAppliesToItsOwnDirectory(t *testing.T) {
 				assert.Equal(t, unrelated, readOr(t, at, "a.txt"), "the unrelated a.txt is kept")
 				assert.Empty(t, readOr(t, at, "b.txt"), "a refused download writes nothing")
 				assert.Equal(t, restore.JobStatusReady, job.Status, "a refused download leaves the job ready: %s", job.Error)
+				// The download saved its --output with the job, so one with no
+				// --output writes there next, and the job's --overwrite was
+				// never given for that directory either.
+				out, err = runOut(t, newRestoreJobsDownloadCmd(), job.ID)
+				assert.ErrorIs(t, err, manifest.ErrExistingFiles, "the next download, with no --output:\n%s", out)
+				assert.Equal(t, unrelated, readOr(t, at, "a.txt"), "the unrelated a.txt is kept by the next download")
+				assert.NotContains(t, out, said)
 			} else {
 				require.NoError(t, err, out)
 				assert.Equal(t, archived, readOr(t, at, "a.txt"))

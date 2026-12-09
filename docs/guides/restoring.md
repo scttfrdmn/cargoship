@@ -580,7 +580,7 @@ which adds that no retrieval was requested
 requested the retrieval, and paid for it (INTELLIGENT_TIERING bills none), and
 was refused only when the files were downloaded, hours later. The checks look
 at the destination the way the restore does: they create the directory if it
-isn't there, and write and remove a probe file or two. The probes find out
+isn't there, and write and remove a few probe files. The probes find out
 whether it ignores case or normalization and, on Windows, when two of the files
 could share an 8.3 short name, whether it makes short names (see
 [Windows 8.3 short names](#windows-8-3-short-names)). They remove a directory
@@ -593,10 +593,17 @@ before it requests anything.
 
 A job a restore saves (without `--wait`) records its `--overwrite` or
 `--skip-existing`, and `restore jobs download` applies it, so you don't pass
-the flag again. A download that passes either flag replaces the job's. The
-download makes the checks again, against the destination as it is then. A
-job saved before v0.52.0 records neither, so its download refuses files
-already there unless you pass one, as before.
+the flag again. The download says so when it applies it. A download that
+passes either flag replaces the job's. The download makes the checks again,
+against the destination as it is then. A job saved before v0.52.0 records
+neither, so its download refuses files already there unless you pass one, as
+before.
+
+The job's flag applies only to the job's own directory, the one its restore
+named and checked. A download with `--output` naming another directory applies
+only its own flags there, so it refuses files already there unless you pass
+`--overwrite` or `--skip-existing` to it. The job then names that directory,
+and no longer records the restore's flag.
 
 `restore jobs check` requests a job's retrieval again when a chunk's restored
 copy has expired, which is billed again. Since v0.52.0 it first makes these
@@ -638,7 +645,8 @@ Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--output` to restore somewhere other than the
 directory saved with the job (needed when the job was saved with a relative path
 and you run it from another directory), and `--overwrite` / `--skip-existing`,
-which replace the restore's, saved with the job since v0.52.0.
+which replace the restore's, saved with the job since v0.52.0. The restore's
+applies only to the job's own directory, not to another one `--output` names.
 Its `--cache-gb`, like `restore`'s, is deprecated and has no effect: a restore
 keeps no chunk in memory once its files are written, where before v0.52.0 it kept
 every chunk it read, up to 10 GB by default. A download refused because files exist leaves
