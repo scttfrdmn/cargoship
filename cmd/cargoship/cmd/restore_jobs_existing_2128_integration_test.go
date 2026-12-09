@@ -113,32 +113,11 @@ func TestRestoreJobsDownload_ExistingFilePolicy(t *testing.T) {
 	}
 }
 
-// readyJob2128 uploads a.txt (archived) and b.txt (other) to the emulator,
-// archives them, and makes a restore of the upload into dest, an empty
-// directory, with policy and without --wait, which requests their
-// retrieval and saves a job. The job is returned ready, the retrieval
-// made.
+// readyJob2128 is pendingJob2128's job, with the retrieval made: returned
+// ready.
 func readyJob2128(t *testing.T, prefix, archived, other, dest string, policy ...string) *restore.Job {
 	t.Helper()
-	e := newUploadEmulator(t)
-	src := writeSourceTree(t, map[string]string{"a.txt": archived, "b.txt": other})
-	out, err := e.upload(t, src, prefix)
-	require.NoError(t, err, out)
-	id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
-	var objects []string
-	for _, k := range e.keys(t, prefix) {
-		if strings.HasPrefix(k, prefix+"/uploads/"+id+"/") && !strings.Contains(path.Base(k), "manifest") {
-			objects = append(objects, k)
-		}
-	}
-	require.NotEmpty(t, objects)
-	thaw := e.freeze(t, objects...)
-	proxy := newGlacierProxy(t)
-	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
-	out, err = runOut(t, NewRestoreCmd(), append([]string{url, dest, "--region", testRegion, "--all"}, policy...)...)
-	require.Error(t, err, out)
-	require.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
+	_, _, thaw := pendingJob2128(t, prefix, archived, other, dest, policy...)
 	thaw()
 	store, job := onlyJob(t)
 	job.Status = restore.JobStatusReady
