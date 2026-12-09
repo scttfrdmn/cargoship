@@ -116,18 +116,30 @@ func TestBatchRestore_AnOldAliasUnderOverwrite(t *testing.T) {
 // tell what a name of the 8.3 form that is there opens, so it refuses the
 // file. Its refusal said Windows opens the name as another file's short
 // name, which the restore doesn't know. It says now that it can't tell, as
-// the write-time check does (aliasedAtWrite), with why. A listing that
-// failed stands for the directory's.
+// the write-time check does (aliasedAtWrite), with why. A name of a
+// directory is said to be one, as aliasRefusal says it (#2119 review, nit).
+// A listing that failed stands for the directory's.
 func TestAliasedTarget_ADirectoryItCantList(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
-	require.NoError(t, err)
-	defer func() { _ = root.Close() }()
-	require.NoError(t, root.WriteFile("LONGFI~1.TXT", []byte("x"), 0o600))
-	names := newDirNames(root)
-	denied := errors.New("access is denied")
-	names.dirs["."] = &dirListing{names: map[string]string{}, err: denied}
-	err = names.aliasedTarget("LONGFI~1.TXT")
-	require.ErrorIs(t, err, denied, "it says why")
-	assert.EqualError(t, err, `refusing to restore LONGFI~1.TXT: can't tell whether Windows opens "LONGFI~1.TXT" `+
-		`as the 8.3 short name of another file: access is denied`)
+	for _, tc := range []struct {
+		name, rel, want string
+	}{
+		{"a file's name", "LONGFI~1.TXT", `refusing to restore LONGFI~1.TXT: can't tell whether Windows opens ` +
+			`"LONGFI~1.TXT" as the 8.3 short name of another file: access is denied`},
+		{"a directory's name", "LONGDI~1/a.txt", `refusing to restore LONGDI~1/a.txt: can't tell whether Windows ` +
+			`opens the directory name "LONGDI~1" as the 8.3 short name of another directory: access is denied`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			require.NoError(t, err)
+			defer func() { _ = root.Close() }()
+			require.NoError(t, root.WriteFile("LONGFI~1.TXT", []byte("x"), 0o600))
+			require.NoError(t, root.Mkdir("LONGDI~1", 0o700))
+			names := newDirNames(root)
+			denied := errors.New("access is denied")
+			names.dirs["."] = &dirListing{names: map[string]string{}, err: denied}
+			err = names.aliasedTarget(tc.rel)
+			require.ErrorIs(t, err, denied, "it says why")
+			assert.EqualError(t, err, tc.want)
+		})
+	}
 }

@@ -53,7 +53,7 @@ func aliasedAtWrite(root *os.Root, rel string) error {
 				}
 			}
 		}
-		return &aliasedWriteError{cantTellRefusal(rel, name, err)}
+		return &aliasedWriteError{cantTellRefusal(rel, name, i < len(names)-1, err)}
 	}
 	return nil
 }
