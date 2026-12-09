@@ -63,7 +63,7 @@ func TestOutputCollisions_FoldsOnlyBetweenFiles(t *testing.T) {
 	run := func(files []FileEntry, order []int, fold bool, keep ...string) (map[string]string, []leftOutCopy, error) {
 		entries := inOrder1972(files, order)
 		se := NewSelectiveExtractor(&Manifest{SourcePath: `C:\Data`, Files: derefs1972(entries)}, nil, 0).SetKeepCopies(keep)
-		return se.outputCollisions(dest, entries, fold, false)
+		return se.outputCollisions(dest, entries, fold, false, nil)
 	}
 	for _, order := range permutations1972(3) {
 		name := fmt.Sprint(order)
@@ -157,7 +157,7 @@ func TestOutputCollisions_TwoVersionsFilesAtOneFlattenedPathCollide(t *testing.T
 				entries := inOrder1972([]FileEntry{newer, older}, order)
 				se := NewSelectiveExtractor(&Manifest{SourcePath: `C:\Data`, Files: derefs1972(entries)}, nil, 0).
 					SetFlatten(true).SetNewestNameWins(true)
-				superseded, _, err := se.outputCollisions(dest, entries, fold, false)
+				superseded, _, err := se.outputCollisions(dest, entries, fold, false, nil)
 				require.Error(t, err, "b\\x.txt is another file, not an older name for a\\x.txt")
 				assert.ErrorContains(t, err, "refusing to restore: 1 output path collision(s)")
 				assert.ErrorContains(t, err, "or without --flatten")

@@ -1,0 +1,147 @@
+package manifest
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestMayAlias pins #2071's alias matcher, the same on every platform: the
+// ~1 to ~4 scheme, the hashed form past four, extensions, a name that is
+// already a short one, case, no extension, and dots.
+func TestMayAlias(t *testing.T) {
+	for _, c := range []struct {
+		name, long, short string
+		want              bool
+	}{
+		{"~1", "LongFileName.txt", "LONGFI~1.TXT", true},
+		{"~4", "LongFileName.txt", "LONGFI~4.TXT", true},
+		{"another base", "LongFileName.txt", "LONGFX~1.TXT", false},
+		{"a longer number, fewer characters", "LongFileName.txt", "LONGF~12.TXT", true},
+		{"a longer number, all six characters", "LongFileName.txt", "LONGFI~12.TXT", false},
+		{"the hashed form", "LongFileName.txt", "LO1A2B~1.TXT", true},
+		{"the hashed form, any hash", "LongFileName.txt", "LOFFFF~7.TXT", true},
+		{"the hashed form errs toward refusing", "LogFile-2026.txt", "LO1A2B~1.TXT", true},
+		{"the hashed form, other first characters", "LongFileName.txt", "LX1A2B~1.TXT", false},
+		{"not hex", "LongFileName.txt", "LO1A2G~1.TXT", false},
+		{"another extension", "LongFileName.txt", "LONGFI~1.DOC", false},
+		{"an extension cut to three", "LongFileName.html", "LONGFI~1.HTM", true},
+		{"a long extension, a short base", "a.config", "A~1.CON", true},
+		{"no extension", "LongFileName", "LONGFI~1", true},
+		{"no extension, one in the short name", "LongFileName", "LONGFI~1.TXT", false},
+		{"an extension, none in the short name", "LongFileName.txt", "LONGFI~1", false},
+		{"already a short name", "README.TXT", "README~1.TXT", false},
+		{"already a short name, in lower case", "readme.txt", "README~1.TXT", false},
+		{"a case difference", "longfilename.TXT", "longfi~1.txt", true},
+		{"dots but the last are dropped", "archive.tar.gz", "ARCHIV~1.GZ", true},
+		{"many dots", "my.long.file.name.txt", "MYLONG~1.TXT", true},
+		{"spaces are dropped", "My Documents", "MYDOCU~1", true},
+		{"a short base with a space", "a b.txt", "AB~1.TXT", true},
+		{"characters a short name can't hold are _", "a+b=c;d.txt", "A_B_C_~1.TXT", true},
+		{"a leading dot names it by its extension", ".gitignore", "GITIGN~1", true},
+		{"beyond ASCII matches what follows", "résumé final.doc", "R_SUM_~1.DOC", true},
+		{"beyond ASCII, as itself", "résumé final.doc", "RXXXXX~1.DOC", true},
+		{"beyond ASCII, a base that differs before it", "résumé final.doc", "XESUME~1.DOC", false},
+		{"not the alias form", "LongFileName.txt", "LONGFILE.TXT", false},
+		{"no digits", "LongFileName.txt", "LONGFI~.TXT", false},
+		{"seven digits", "LongFileName.txt", "L~1234567.TXT", false},
+		{"one name", "LONGFI~1.TXT", "LONGFI~1.TXT", false},
+	} {
+		assert.Equal(t, c.want, mayAlias(c.long, c.short), "%s: %q, %q", c.name, c.long, c.short)
+	}
+}
+
+// TestShortAliasPairs pins that pairs are found among the names of one
+// directory, a directory's names included, and not across directories.
+func TestShortAliasPairs(t *testing.T) {
+	pairs := shortAliasPairs(map[string]string{
+		"/src/LongFileName.txt":  "LongFileName.txt",
+		"/src/LONGFI~1.TXT":      "LONGFI~1.TXT",
+		"/src/LongDirName/f.txt": "LongDirName/f.txt",
+		"/src/longdi~1/g.txt":    "longdi~1/g.txt",
+		"/src/a/LongOther.txt":   "a/LongOther.txt",
+		"/src/b/LONGOT~1.TXT":    "b/LONGOT~1.TXT",
+	})
+	assert.Equal(t, [][2]storedName{
+		{{"longdi~1", "/src/longdi~1/g.txt"}, {"LongDirName", "/src/LongDirName/f.txt"}},
+		{{"LONGFI~1.TXT", "/src/LONGFI~1.TXT"}, {"LongFileName.txt", "/src/LongFileName.txt"}},
+	}, pairs)
+	assert.Empty(t, shortAliasPairs(map[string]string{"/src/x.txt": "x.txt"}))
+}
+
+// TestOutputCollisions_AShortNamePair pins #2071's refusal, before anything
+// is written, on a destination that makes 8.3 short names, naming both
+// stored files, and that the destination is asked only of a pair.
+func TestOutputCollisions_AShortNamePair(t *testing.T) {
+	dest := t.TempDir()
+	m := &Manifest{SourcePath: "/src", Files: []FileEntry{{Path: "/src/LongFileName.txt"}, {Path: "/src/LONGFI~1.TXT"},
+		{Path: "/src/other.txt"}}}
+	entries := []*FileEntry{&m.Files[0], &m.Files[1], &m.Files[2]}
+	asked := 0
+	probe := func(makes bool) func() bool {
+		return func() bool { asked++; return makes }
+	}
+	se := NewSelectiveExtractor(m, nil, 0)
+	_, _, err := se.outputCollisions(dest, entries, true, false, probe(true))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "1 output path collision(s)")
+	assert.Contains(t, err.Error(), `/src/LONGFI~1.TXT and /src/LongFileName.txt restore under one name there, as `+
+		`Windows opens "LONGFI~1.TXT" as the 8.3 short name of "LongFileName.txt"`)
+	assert.Contains(t, err.Error(), "the destination volume makes 8.3 short names (Windows): restore on Linux or "+
+		"macOS, or to a volume that makes none")
+	assert.Equal(t, 1, asked)
+
+	_, _, err = se.outputCollisions(dest, entries, true, false, probe(false))
+	assert.NoError(t, err, "a volume that makes no short names keeps them apart")
+	asked = 0
+	_, _, err = se.outputCollisions(dest, entries[1:], true, false, probe(true))
+	assert.NoError(t, err)
+	assert.Zero(t, asked, "no pair, no probe")
+}
+
+// TestAliasedTarget_TheFileOfThatName pins that step 3 refuses nothing a
+// name opens as itself, on any platform: a file of that name is replaced
+// as any is, and a name that opens nothing is written.
+func TestAliasedTarget_TheFileOfThatName(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	assert.NoError(t, aliasedTarget(root, "LONGFI~1.TXT"), "nothing there")
+	require.NoError(t, root.WriteFile("LONGFI~1.TXT", []byte("x"), 0o600))
+	assert.NoError(t, aliasedTarget(root, "LONGFI~1.TXT"), "the file of that name")
+	assert.NoError(t, aliasedTarget(root, "longfi~1.txt"), "in another case")
+	require.NoError(t, root.Mkdir("d", 0o700))
+	require.NoError(t, root.WriteFile("d/LONGFI~1.TXT", []byte("x"), 0o600))
+	assert.NoError(t, aliasedTarget(root, "d/LONGFI~1.TXT"), "in a directory")
+}
+
+// TestBatchRestore_AGenuineShortNameIsOverwritten pins the other direction
+// of #2071 step 3, on every platform: under --overwrite, a file really named
+// LONGFI~1.TXT at the destination, not another file's alias, is replaced by
+// the stored LONGFI~1.TXT, as any file is. Step 3 compares the directory's
+// names, so it refuses only a name that opens a file of another name.
+func TestBatchRestore_AGenuineShortNameIsOverwritten(t *testing.T) {
+	const key = "uploads/u/shard-0/chunk-0.tar.zst"
+	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
+		Chunks: []ChunkEntry{{ID: 0, S3Key: key}},
+		Files:  []FileEntry{{Path: "/src/LONGFI~1.TXT", Size: 128, S3Key: key}}}
+	client := &mockS3Client{chunks: map[string][]byte{key: buildZstdTar(t, m.Files)}}
+	dest := t.TempDir()
+	there := filepath.Join(dest, "LONGFI~1.TXT")
+	require.NoError(t, os.WriteFile(there, []byte("the file there"), 0o600))
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	stats, err := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite).BatchRestore(ctx,
+		[]string{"/src/LONGFI~1.TXT"}, dest)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), stats.Restored, "%v", stats.Errors)
+	assert.Zero(t, stats.Failed)
+	got, rerr := os.ReadFile(there)
+	require.NoError(t, rerr)
+	assert.Len(t, got, 128, "the stored file replaced it")
+}

@@ -741,8 +741,14 @@ func (a *atomicFile) finish() error {
 }
 
 // publish does commit's second half: it renames the finished temporary file
-// over the destination. On failure the temporary file is removed.
+// over the destination. On failure the temporary file is removed. #2071: a
+// name that opens another file, as that file's 8.3 short name, is refused
+// rather than renamed over it (aliasedTarget).
 func (a *atomicFile) publish() error {
+	if err := aliasedTarget(a.root, a.rel); err != nil {
+		_ = a.root.Remove(a.tmp)
+		return err
+	}
 	if err := a.root.Rename(a.tmp, a.rel); err != nil {
 		_ = a.root.Remove(a.tmp)
 		return fmt.Errorf("write %s: %w", a.rel, err)
@@ -1343,11 +1349,22 @@ func supersededError(superseded map[string]string) error {
 // on a Linux or macOS source, are one file there (rootName).
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
-	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root))
+	var shortNames func() bool
+	if runtime.GOOS == "windows" {
+		var probed, makes bool
+		shortNames = func() bool { // #2071: asked once a restore, and only of a pair
+			if !probed {
+				probed, makes = true, makesShortNames(root, destDir)
+			}
+			return makes
+		}
+	}
+	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root), shortNames)
 }
 
 // outputCollisions is checkOutputCollisions for a destination that ignores
-// case when fold, and Unicode normalization when foldNorm.
+// case when fold, and Unicode normalization when foldNorm, and that makes
+// 8.3 short names when shortNames, if set, reports so.
 //
 // #2017 review round 3: each entry was compared with the first to claim its
 // path on the destination. On one that ignores case, a copy of x.txt was
@@ -1359,7 +1376,7 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 // it (fileAt), as placesOfCopies finds a file's copies, and the paths are
 // folded only between files. The copies decided are placesOfCopies', so a
 // restore refuses a --keep-copy only as CheckKeepCopies does.
-func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool) (superseded map[string]string,
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() bool) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
 	type file struct {
 		out   string
@@ -1448,6 +1465,28 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		superseded[old] = by
 	}
+	// #2071: and two names in one directory that a volume making 8.3 short
+	// names opens as one file, by the alias it gives the longer. The volume
+	// is asked only when the names hold such a pair.
+	var byShort bool
+	if shortNames != nil {
+		outputs := make(map[string]string, len(owner))
+		for _, f := range owner {
+			if rel, err := filepath.Rel(destDir, rootName(destDir, f.out)); err == nil {
+				outputs[f.paths[0]] = filepath.ToSlash(rel)
+			}
+		}
+		if pairs := shortAliasPairs(outputs); len(pairs) > 0 && shortNames() {
+			byShort = true
+			for _, p := range pairs {
+				n++
+				if len(collisions) < maxListedCollisions {
+					collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
+						"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
+				}
+			}
+		}
+	}
 	copies, copiesErr := se.decideCopies(se.placesOfCopies(entries))
 	if n == 0 && copiesErr == nil {
 		return superseded, copies, nil
@@ -1457,6 +1496,10 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		hint := "restore them to separate directories"
 		if se.flatten {
 			hint += " or without --flatten"
+		}
+		if byShort {
+			hint += "; the destination volume makes 8.3 short names (Windows): restore on Linux or macOS, or " +
+				"to a volume that makes none"
 		}
 		if byCase {
 			hint += "; the destination filesystem ignores case"

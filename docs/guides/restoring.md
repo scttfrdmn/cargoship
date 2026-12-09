@@ -182,6 +182,43 @@ or which copies it would leave out. A restore that waits on Glacier saves
 such file on stderr and say what a restore does with it, and `list --json`
 reports them as `root_spelling_copies`.
 
+### Windows 8.3 short names
+
+On an NTFS volume that makes 8.3 short names, a file whose name isn't a valid
+8.3 name gets a second name, its alias. For example, `LongFileName.txt` is also
+`LONGFI~1.TXT`. Windows makes them on the system drive by default.
+
+A Linux or macOS source can hold `LongFileName.txt` and a file literally named
+`LONGFI~1.TXT` as two files. Restored to such a volume, they were one: the
+second was written over the first through its alias, and both were counted
+restored.
+
+Since v0.52.0 a restore on Windows refuses such a pair before anything is
+written, and names both stored files
+([#2071](https://github.com/scttfrdmn/cargoship/issues/2071)). This applies to
+two file names in one directory and to two directory names. It asks the
+destination whether its volume makes short names, once and only when the
+restore holds such a pair. A probe that fails counts as a volume that does.
+Restore such files on Linux or macOS, or to a volume that makes no short names.
+To check a volume, run `fsutil 8dot3name query D:`. Restoring each file to a
+separate directory with `--file` also works, but `--flatten` doesn't help,
+since the two names are in one directory already.
+
+The pair is found from the names alone. NTFS makes an alias from the long
+name's first six characters (with spaces and all dots but the last dropped),
+`~1` to `~4`, and the first three characters of its extension. Past four such
+names in a directory, it uses two characters, four hex digits of a hash, and a
+number (`LO1A2B~1.TXT`). The hash can't be predicted from the names, so a
+stored name of that hashed form is matched by its first two characters and its
+extension only. It may refuse a pair the volume would keep apart, such as
+`LO1A2B~1.TXT` beside `LogFile-2026.txt`, but it never lets one merge. A
+character beyond ASCII in the long name matches whatever follows it, for the
+same reason.
+
+When `--overwrite` would write an 8.3-form name over a file already there that
+has another name, because the name is that file's alias, that one file fails
+and the file there is kept.
+
 ## Integrity: verified as it restores
 
 Restore verifies content **as it writes**. Each file's SHA-256 is recomputed
