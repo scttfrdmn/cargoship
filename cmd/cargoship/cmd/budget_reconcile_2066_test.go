@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,7 +38,7 @@ func TestBudgetReconcile_AListingRecordThatIsntWrittenPrintsWhatTheLedgerGot(t *
 	require.FileExists(t, record)
 
 	f.objects = nil // deleted outside CargoShip
-	list := func(ctx context.Context, bucket string) (s3.ListObjectsV2APIClient, func() string, error) {
+	list := func(ctx context.Context, bucket string) (reconcileClient, func() string, error) {
 		require.NoError(t, os.WriteFile(record, []byte("{"), 0o600))
 		return f.lister()(ctx, bucket)
 	}

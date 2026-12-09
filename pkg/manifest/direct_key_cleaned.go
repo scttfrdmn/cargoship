@@ -26,6 +26,16 @@ func cleanedPrefix(prefix string) string {
 	return ""
 }
 
+// CleanedPrefix returns prefix as path.Join cleaned it into a direct upload's
+// file keys before #2052, "x/y" for "x//y", when that is another prefix than
+// prefix as typed, and "" otherwise (cleanedPrefix). A manifest can record a
+// key ObjectKeys.InCleanedPrefix reports only under a prefix it returns one
+// for, so a reader that lists the prefix as typed can tell from it alone
+// whether such files may be outside that listing (#2095).
+func CleanedPrefix(prefix string) string {
+	return cleanedPrefix(prefix)
+}
+
 // cleanedFileKey reports whether f, an entry of m, records the key the direct
 // uploader before #2052 stored its file at under m's prefix as path.Join
 // cleaned it (cleanedPrefix): m is a direct upload, and the key, leading

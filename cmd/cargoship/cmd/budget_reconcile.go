@@ -53,9 +53,17 @@ type reconcileOptions struct {
 	stderr io.Writer
 }
 
-// reconcileLister makes the client bucket is listed with, and says the
+// reconcileClient is what `budget reconcile` reads a bucket with: a listing
+// of it, and the GET of a manifest, which it reads only under a prefix
+// path.Join changes (cleanedFiles, #2095).
+type reconcileClient interface {
+	s3.ListObjectsV2APIClient
+	GetObject(ctx context.Context, in *s3.GetObjectInput, optFns ...func(*s3.Options)) (*s3.GetObjectOutput, error)
+}
+
+// reconcileLister makes the client bucket is read with, and says the
 // bucket's region once it has been listed.
-type reconcileLister func(ctx context.Context, bucket string) (s3.ListObjectsV2APIClient, func() string, error)
+type reconcileLister func(ctx context.Context, bucket string) (reconcileClient, func() string, error)
 
 // newBudgetReconcileCmd builds `budget reconcile`; store is the parent's
 // --store value.
@@ -424,7 +432,7 @@ func cutLast(s, sep string) (before, after string, found bool) {
 // follows S3's wrong-region answers to the bucket's region.
 func s3ReconcileLister(region string) reconcileLister {
 	clients := map[string]*s3.Client{}
-	return func(ctx context.Context, bucket string) (s3.ListObjectsV2APIClient, func() string, error) {
+	return func(ctx context.Context, bucket string) (reconcileClient, func() string, error) {
 		c, ok := clients[bucket]
 		if !ok {
 			cfg, err := loadAWSConfig(ctx, region, bucket)
@@ -525,7 +533,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			}
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
-		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix)
+		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix, o.stderr)
 		if err != nil {
 			if denied(err) {
 				continue
@@ -594,57 +602,203 @@ func setOf(ss []string) map[string]bool {
 // except CargoShip's control objects there (isUploadControlObject): a
 // chunked upload's shard-N/ chunks, a direct upload's files/ (v0.44.0 on,
 // #1020), and a direct upload's files from v0.31.0 to v0.43.x, which sat at
-// uploads/<id>/<path>. missing is S3 answering that the bucket doesn't
+// uploads/<id>/<path>. Under a prefix path.Join changes, it counts too the
+// files a direct upload before #2052 stored under the prefix cleaned
+// (addCleanedFiles), and says on warn, when it isn't nil, of each manifest
+// it couldn't read for them. missing is S3 answering that the bucket doesn't
 // exist; any other failure is an error, and so is a listing cut short
 // (listEveryObject).
-func listReconcileLocation(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string) (map[string]cost.ListedUpload, bool, error) {
+func listReconcileLocation(ctx context.Context, c reconcileClient, bucket, prefix string, warn io.Writer) (map[string]cost.ListedUpload, bool, error) {
 	uploads := map[string]cost.ListedUpload{}
-	for _, lp := range manifest.UploadsPrefixes(prefix) {
+	cleaned := manifest.CleanedPrefix(prefix)
+	manifests := map[string]listedPlaintextManifest{}
+	for li, lp := range manifest.UploadsPrefixes(prefix) {
 		missing, err := listEveryObject(ctx, c, bucket, lp, func(o s3types.Object) {
 			id, name, ok := manifest.UploadIDFromKey(lp, aws.ToString(o.Key))
 			if !ok {
 				return
 			}
 			u := uploads[id]
-			t := aws.ToTime(o.LastModified).UTC()
 			switch {
 			case isFinalManifestName(name):
 				u.Manifest = true
+				if r, ok := plaintextManifestRank(li, name); ok && cleaned != "" {
+					if m, seen := manifests[id]; !seen || r < m.rank {
+						manifests[id] = listedPlaintextManifest{key: aws.ToString(o.Key), rank: r}
+					}
+				}
 			case isUploadControlObject(name):
 				u.Other++
 			default:
-				class := listedClassOf(o)
-				if u.Data == nil {
-					u.Data = map[string]cost.ListedClass{}
-				}
-				d := u.Data[class]
-				d.Bytes += aws.ToInt64(o.Size)
-				d.Objects++
-				// A move's copy in each class began at its data's earliest
-				// LastModified there, and ended at its latest (#1979 review,
-				// rounds 2 and 3).
-				if !t.IsZero() && (d.Oldest.IsZero() || t.Before(d.Oldest)) {
-					d.Oldest = t
-				}
-				if t.After(d.Newest) {
-					d.Newest = t
-				}
-				u.Data[class] = d
+				class := addListedData(&u, o)
 				// #1473: a balance's chunk is counted in its cohort.
 				if _, m, ok := parseBalanceChunkName(name); ok {
 					u.Rebalance = append(u.Rebalance, cost.ListedChunk{ID: int64(m), Class: class, Bytes: aws.ToInt64(o.Size)})
 				}
 			}
-			if t.After(u.Newest) {
-				u.Newest = t
-			}
+			noteListed(&u, o)
 			uploads[id] = u
 		})
 		if missing || err != nil {
 			return nil, missing, err
 		}
 	}
+	if len(manifests) > 0 { // under a prefix path.Join changes only
+		if missing, err := addCleanedFiles(ctx, c, bucket, prefix, cleaned, uploads, manifests, warn); missing || err != nil {
+			return nil, missing, err
+		}
+	}
 	return uploads, false, nil
+}
+
+// addListedData counts o, one of u's data objects, in the class S3 lists it
+// in, and returns the class.
+func addListedData(u *cost.ListedUpload, o s3types.Object) string {
+	class := listedClassOf(o)
+	if u.Data == nil {
+		u.Data = map[string]cost.ListedClass{}
+	}
+	d := u.Data[class]
+	d.Bytes += aws.ToInt64(o.Size)
+	d.Objects++
+	// A move's copy in each class began at its data's earliest LastModified
+	// there, and ended at its latest (#1979 review, rounds 2 and 3).
+	t := aws.ToTime(o.LastModified).UTC()
+	if !t.IsZero() && (d.Oldest.IsZero() || t.Before(d.Oldest)) {
+		d.Oldest = t
+	}
+	if t.After(d.Newest) {
+		d.Newest = t
+	}
+	u.Data[class] = d
+	return class
+}
+
+// noteListed dates u by o, one of its objects: its Newest is the latest
+// LastModified of them.
+func noteListed(u *cost.ListedUpload, o s3types.Object) {
+	if t := aws.ToTime(o.LastModified).UTC(); t.After(u.Newest) {
+		u.Newest = t
+	}
+}
+
+// listedPlaintextManifest is the plaintext final manifest of an upload that
+// a listing found, and its rank, where it is in the order the readers look
+// for one (plaintextManifestRank).
+type listedPlaintextManifest struct {
+	key  string
+	rank int
+}
+
+// plaintextManifestRank is where name, a final manifest's name in the li-th
+// of a prefix's uploads roots (manifest.UploadsPrefixes), is in the order the
+// readers look for a manifest: root by root, the compressed one first. ok is
+// false for an encrypted manifest, which reconcile has no key to read. Only a
+// chunked upload stores one: --encrypt-manifest refuses direct mode.
+func plaintextManifestRank(li int, name string) (rank int, ok bool) {
+	switch name {
+	case manifest.ManifestFileNameGZ:
+		return 2 * li, true
+	case manifest.ManifestFileName:
+		return 2*li + 1, true
+	}
+	return 0, false
+}
+
+// addCleanedFiles adds to uploads, those listed under prefix, the files a
+// direct upload before #2052 stored under the prefix as path.Join cleaned
+// it, cleaned: x/y/uploads/<id>/files/… for x//y, beside its manifest at
+// x//y/uploads/<id>/, where a listing of prefix doesn't reach (#2095). Such
+// an upload was found with its manifest alone, and its entry left unmeasured
+// (manifest_only) on every run.
+//
+// It reads each upload's manifest of manifests, and counts an object only
+// at a key that manifest records for one of its files there, as #2088 reads
+// one (manifest.ObjectKeys.InCleanedPrefix): never a key shaped like an
+// upload's own object, a chunk's or a manifest's (OwnObjectInCleanedPrefix),
+// nor one in a root a manifest is stored in (StoredUploads.Holding). That
+// root is in the uploads/ tree of the dataset at cleaned, and a manifest
+// under prefix can claim the ID and paths of an upload stored there, whose
+// objects are its own, not this one's (#2088 review, H1). An object there
+// that no entry records isn't counted either. A manifest that can't be read,
+// or that records another upload ID, is said on warn, and its upload left as
+// listed; a listing that fails is an error.
+func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
+	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
+	stored := manifest.NewStoredUploads(c, bucket)
+	for _, id := range slices.Sorted(maps.Keys(manifests)) {
+		m, err := readListedManifest(ctx, c, bucket, manifests[id].key, id)
+		if err != nil {
+			if warn != nil {
+				_, _ = fmt.Fprintf(warn, "warning: %v, so no file of upload %q that a direct upload before v0.52.0 stored under %q "+
+					"is counted, and it stays as listed\n", err, id, cleaned)
+			}
+			continue
+		}
+		root := manifest.UploadKey(cleaned, id, "")
+		keys := manifest.NewObjectKeys(m, prefix)
+		files := map[string]bool{}
+		for i := range m.Files {
+			if k := keys.Key(m.Files[i].S3Key); keys.InCleanedPrefix(k) && !keys.OwnObjectInCleanedPrefix(k) && strings.HasPrefix(k, root) {
+				files[k] = true
+			}
+		}
+		if len(files) == 0 {
+			continue
+		}
+		var found []s3types.Object
+		missing, err := listEveryObject(ctx, c, bucket, root, func(o s3types.Object) {
+			if files[aws.ToString(o.Key)] {
+				found = append(found, o)
+			}
+		})
+		if missing || err != nil {
+			return missing, err
+		}
+		u := uploads[id]
+		for _, o := range found {
+			held, err := stored.Holding(ctx, aws.ToString(o.Key))
+			if err != nil {
+				return false, fmt.Errorf("list the upload roots of %q, to tell whether another upload's manifest is stored there: %w",
+					"s3://"+bucket+"/"+aws.ToString(o.Key), err)
+			}
+			if held != "" {
+				continue // another upload's (#2088 review, H1)
+			}
+			addListedData(&u, o)
+			noteListed(&u, o)
+		}
+		uploads[id] = u
+	}
+	return false, nil
+}
+
+// readListedManifest reads the plaintext manifest a listing found at key in
+// bucket, upload id's, as the readers read one (manifest.FromJSONAuto, at
+// most manifest.MaxManifestObjectBytes), and refuses one that records another
+// upload ID (#1426).
+func readListedManifest(ctx context.Context, c reconcileClient, bucket, key, id string) (*manifest.Manifest, error) {
+	where := "s3://" + bucket + "/" + key
+	got, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
+	if err != nil {
+		return nil, fmt.Errorf("read the manifest %q: %w", where, err)
+	}
+	defer func() { _ = got.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(got.Body, manifest.MaxManifestObjectBytes+1))
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("read the manifest %q: %w", where, err)
+	case int64(len(data)) > manifest.MaxManifestObjectBytes:
+		return nil, fmt.Errorf("the manifest %q can't be read: it exceeds %d bytes", where, manifest.MaxManifestObjectBytes)
+	}
+	m, err := manifest.FromJSONAuto(data)
+	if err != nil {
+		return nil, fmt.Errorf("the manifest %q can't be read: %w", where, err)
+	}
+	if m.UploadID != id {
+		return nil, fmt.Errorf("the manifest %q records upload %q, not %q", where, m.UploadID, id)
+	}
+	return m, nil
 }
 
 // listEveryObject calls each with every object under prefix in bucket,

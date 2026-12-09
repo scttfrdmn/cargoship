@@ -989,8 +989,15 @@ wherever its release put them: `uploads/<id>/files/<path>` from v0.44.0,
 and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. A direct upload before
 v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, stored
 its files under the prefix cleaned (`x/y/uploads/<id>/` for `s3://b/x//y`),
-outside the location's `uploads/`, so reconcile finds its manifest alone and
-leaves its entry as it is (`manifest_only`) (#2052). What it
+outside the location's `uploads/` (#2052). Under such a prefix reconcile
+reads each upload's manifest too, and counts each file the manifest records
+there (#2095). It counts nothing else there: no object the manifest doesn't
+record, nor one shaped like a chunk or a manifest, nor any in a root where a
+manifest is stored, since that root belongs to another upload stored at the
+cleaned prefix. A manifest it can't read, or one that records another upload
+ID, is warned of, and that upload is left as listed. Under a prefix whose
+cleaned form is the bucket root (`x/..`), such files still aren't counted.
+What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,
 the store's time when the listing began. Nothing already in the ledger is
 rewritten.
@@ -1722,8 +1729,11 @@ for uncounted data names `--attribute`.
 #### Reconcile permissions
 
 Reconcile needs `s3:ListBucket` on each bucket it lists. With `--apply` it
-also needs the store's `accrual/*` permissions above. Which buckets it must
-list depends on the run:
+also needs the store's `accrual/*` permissions above. Under a prefix with an
+interior `//`, or a `.` or `..` segment, it also reads each upload's
+manifest, which needs `s3:GetObject` on `<prefix>/uploads/*/manifest.json*`.
+Without it, each such upload is warned of and left as listed (#2095). Which
+buckets it must list depends on the run:
 
 - **A run of every project** lists every bucket an open entry is recorded
   in, and each `--location`'s. A listing that fails stops it before it
