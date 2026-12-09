@@ -581,10 +581,12 @@ type tagExistingReport struct {
 	// them, under the prefix with its // or . or .. collapsed (#2126).
 	// KeptCleanedCopies are the keys of those it left untagged, as another
 	// upload's they may be, and CleanedCopyErrors the roots of them it
-	// couldn't list, with why.
+	// couldn't list, with why. copyListFailures is how many of those S3
+	// didn't deny: only they fail the run.
 	CleanedCopies     int      `json:"cleaned_copies"`
 	KeptCleanedCopies []string `json:"kept_cleaned_copies,omitempty"`
 	CleanedCopyErrors []string `json:"cleaned_copy_errors,omitempty"`
+	copyListFailures  int
 }
 
 func newLifecycleTagExistingCmd() *cobra.Command {
@@ -609,10 +611,12 @@ the tag are left alone, so running it again is safe.
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
 v0.52.0 stored it, under the prefix with those collapsed, unless it may be
-another upload's. A lifecycle rule on S3_URL doesn't reach those copies.
+another upload's. A lifecycle rule on S3_URL doesn't reach those copies. A
+root of them S3 denies listing is reported, and its copies left untagged.
 
 It exits non-zero if any manifest can't be read, any object can't be tagged or
-a root of those copies can't be listed, after tagging everything it could. The identity needs s3:ListBucket,
+a root of those copies can't be listed for another reason, after tagging
+everything it could. The identity needs s3:ListBucket,
 s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
 encrypted manifests). --dry-run needs no write access.
 
@@ -810,9 +814,11 @@ func tagExistingObjects(ctx context.Context, api objectTaggingAPI, bucket string
 // named by any manifest, so one that isn't stored is no failure, and one it
 // keeps is named in report.KeptCleanedCopies, not failed: the files it
 // copies are tagged. Each copy's root is listed once; one whose listing
-// fails is said in report.CleanedCopyErrors. A copy whose roots can't be
-// checked for a manifest is left in, for tagDataObject to fail. report's
-// CleanedCopies is how many it leaves in.
+// fails is said in report.CleanedCopyErrors, and fails the run unless S3
+// denied it: a run that finds no copy never listed there before, and a role
+// whose s3:ListBucket has an s3:prefix condition on the prefix as typed may
+// not. A copy whose roots can't be checked for a manifest is left in, for
+// tagDataObject to fail. report's CleanedCopies is how many it leaves in.
 func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.StoredUploads, bucket string,
 	objects []dataObject, report *tagExistingReport) []dataObject {
 	listed := map[string]map[string]bool{}
@@ -830,6 +836,9 @@ func storedCopies(ctx context.Context, api objectTaggingAPI, stored *manifest.St
 				page, err := pages.NextPage(ctx)
 				if err != nil {
 					report.CleanedCopyErrors = append(report.CleanedCopyErrors, fmt.Sprintf("s3://%s/%s: %v", bucket, o.copyRoot, err))
+					if !isAccessDenied(err) {
+						report.copyListFailures++
+					}
 					keys = nil
 					break
 				}
@@ -977,7 +986,8 @@ func printTagExistingReport(w io.Writer, r *tagExistingReport, asJSON bool) erro
 		}
 	}
 	if n := len(r.CleanedCopyErrors); n > 0 {
-		_, _ = fmt.Fprintf(w, "  unlisted copies: %d root(s) couldn't be listed, so the copies there were not tagged\n", n)
+		_, _ = fmt.Fprintf(w, "  unlisted copies: %d root(s) couldn't be listed, so the copies there were not tagged; where S3 "+
+			"denied it, allow s3:ListBucket on that prefix to tag them\n", n)
 		for _, e := range r.CleanedCopyErrors {
 			_, _ = fmt.Fprintf(w, "    %s\n", e)
 		}
@@ -999,9 +1009,10 @@ func tagExistingError(r *tagExistingReport, unreadable []unreadableManifest) err
 		parts = append(parts, fmt.Sprintf("%d manifest(s) could not be read, so their objects were not tagged: %s",
 			len(unreadable), unreadableSummary(unreadable)))
 	}
-	if n := len(r.CleanedCopyErrors); n > 0 { // #2126
+	if r.copyListFailures > 0 { // #2126: one S3 denied is said, and fails nothing
 		parts = append(parts, fmt.Sprintf("%d root(s) under the prefix with its // or . or .. collapsed could not be listed, "+
-			"so the copies there of the uploads' files were not tagged: %s", n, strings.Join(r.CleanedCopyErrors, "; ")))
+			"so the copies there of the uploads' files were not tagged: %s", len(r.CleanedCopyErrors),
+			strings.Join(r.CleanedCopyErrors, "; ")))
 	}
 	if len(parts) == 0 {
 		return nil

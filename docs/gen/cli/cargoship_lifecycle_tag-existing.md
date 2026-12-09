@@ -20,10 +20,12 @@ the tag are left alone, so running it again is safe.
 Under a prefix with an interior // or a . or .. segment, it also tags the copy
 of each direct-mode file that a resume kept where a direct upload before
 v0.52.0 stored it, under the prefix with those collapsed, unless it may be
-another upload's. A lifecycle rule on S3_URL doesn't reach those copies.
+another upload's. A lifecycle rule on S3_URL doesn't reach those copies. A
+root of them S3 denies listing is reported, and its copies left untagged.
 
 It exits non-zero if any manifest can't be read, any object can't be tagged or
-a root of those copies can't be listed, after tagging everything it could. The identity needs s3:ListBucket,
+a root of those copies can't be listed for another reason, after tagging
+everything it could. The identity needs s3:ListBucket,
 s3:GetObject, s3:GetObjectTagging and s3:PutObjectTagging (and kms:Decrypt for
 encrypted manifests). --dry-run needs no write access.
 

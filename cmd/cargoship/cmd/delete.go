@@ -283,7 +283,23 @@ Examples:
 			// when it can't be another upload's.
 			priors := uploadPriorKeys(m, prefix)
 			ownObjects := uploadOwnObjectKeys(m, prefix) // #2088 review, R2
-			copies := uploadCleanedCopies(m, prefix)     // #2126
+			// #2126: and the copies of its files a resume kept under the
+			// prefix cleaned, of those it may list. #1534: none of an
+			// interrupted upload's, which takes only what is under its roots.
+			var allCopies map[string]bool
+			if interrupted == nil && orphan == nil {
+				allCopies = uploadCleanedCopies(m, prefix)
+			}
+			copies, deniedCopies, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
+			if err != nil {
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+			}
+			keysToDelete = slices.DeleteFunc(keysToDelete, func(k string) bool {
+				_, c := allCopies[k]
+				_, ok := copies[k]
+				return c && !ok
+			})
+			warnUnlistedCopies(cmd.ErrOrStderr(), deniedCopies, "this upload's")
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
@@ -1206,6 +1222,55 @@ func cleanedFilesRootOf(prefix, key string) (string, bool) {
 	}
 	root := manifest.CleanedFilesRoot(prefix, id)
 	return root, root != ""
+}
+
+// listableCopies returns those of copies, keys of the copies of an upload's
+// files a resume may have kept under prefix as path.Join cleaned it (#2126),
+// that may be stored: those in a files/ root there (cleanedFilesRootOf) that
+// holds an object, asked once each with a one-key LIST. A delete or prune of
+// an upload stored since v0.52.0 never listed there, and a role whose
+// s3:ListBucket has an s3:prefix condition on the prefix as typed may not.
+// So a root S3 denies listing is returned in denied, with why, and its
+// copies left out, for the caller to say they are left, rather than refuse
+// what it did before. Any other error is returned.
+func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string,
+	copies map[string]bool) (listable map[string]bool, denied []string, err error) {
+	stored := map[string]bool{}
+	listable = map[string]bool{}
+	for _, c := range slices.Sorted(maps.Keys(copies)) {
+		root, ok := cleanedFilesRootOf(prefix, c)
+		if !ok {
+			continue
+		}
+		holds, asked := stored[root]
+		if !asked {
+			out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+				MaxKeys: aws.Int32(1)})
+			switch {
+			case isAccessDenied(err):
+				denied = append(denied, fmt.Sprintf("s3://%s/%s (%v)", bucket, root, err))
+			case err != nil:
+				return nil, nil, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			default:
+				holds = len(out.Contents) > 0
+			}
+			stored[root] = holds
+		}
+		if holds {
+			listable[c] = copies[c]
+		}
+	}
+	return listable, denied, nil
+}
+
+// warnUnlistedCopies says on w that the copies in denied, the roots
+// listableCopies couldn't list, of whose files are left, billed (#2126).
+func warnUnlistedCopies(w io.Writer, denied []string, whose string) {
+	for _, d := range denied {
+		_, _ = fmt.Fprintf(w, "⚠️  S3 denied listing %s, where a direct upload before v0.52.0 stored %s files under the "+
+			"prefix with its // or . or .. collapsed, so any copies of them a resume kept there are left, billed. Allow "+
+			"s3:ListBucket on that prefix to delete them with %s files\n", d, whose, whose)
+	}
 }
 
 // chunkRootOf returns "<root>/" for a chunk key "<root>/shard-<n>/chunk-<name>",

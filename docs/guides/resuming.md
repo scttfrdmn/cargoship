@@ -239,7 +239,10 @@ whole upload:
   another upload's manifest names, or that a version prune keeps reads, since
   the two may be one object. It keeps a copy in an upload root below
   `x/y/uploads/<upload-id>/`, as the sweep does, and names what it keeps
-  ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). A lifecycle
+  ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). Where S3
+  denies listing `x/y/uploads/<upload-id>/files/`, as it does a role whose
+  `s3:ListBucket` has an `s3:prefix` condition on `x//y`, it leaves the
+  copies, with a warning on stderr, and deletes the rest. A lifecycle
   rule on `x//y` doesn't reach them (see [Lifecycle
   policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
   If the root can't be listed,

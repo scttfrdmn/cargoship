@@ -135,7 +135,10 @@ too (#2126). The report counts them on a `cleaned copies:` line, and in
 copy in an upload root that holds an upload's manifest, or in one below its
 upload's own, since it may be another upload's, and lists each under `kept
 copies:` (`kept_cleaned_copies`). A root it can't list is reported under
-`unlisted copies:` (`cleaned_copy_errors`), and it exits non-zero.
+`unlisted copies:` (`cleaned_copy_errors`), with its copies left untagged. It
+exits non-zero then, unless S3 denied the listing, as it does for a role whose
+`s3:ListBucket` has an `s3:prefix` condition on the prefix as typed: allow it
+on `x/y/` too to tag them.
 
 A lifecycle rule filters on the prefix as typed, so a template applied to
 `x//y` doesn't reach the copies under `x/y/`, tagged or not: no transition

@@ -300,7 +300,19 @@ records neither, so it only warns.`,
 			deletionKeys := pruneDeletionKeys(prefix, plan)
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
-			copies := plan.PrunableCleanedCopies()     // #2126
+			// #2126: and the copies of the pruned files a resume kept under
+			// the prefix cleaned, of those it may list, in a dry run too.
+			allCopies := plan.PrunableCleanedCopies()
+			copies, deniedCopies, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
+			if err != nil {
+				return fmt.Errorf("unable to list the copies of the pruned versions' files under the prefix with its // or . "+
+					"or .. collapsed, so nothing was changed: %w", err)
+			}
+			deletionKeys = slices.DeleteFunc(deletionKeys, func(k string) bool {
+				_, c := allCopies[k]
+				_, ok := copies[k]
+				return c && !ok
+			})
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
@@ -321,7 +333,7 @@ records neither, so it only warns.`,
 			// #1637: an object a balance before #1637 wrote is at its prior
 			// key, and is deleted there; it is one of the data objects.
 			atPrior := ""
-			if n := len(priors) - len(copies); n > 0 {
+			if n := len(priors) - len(allCopies); n > 0 {
 				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", n)
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
@@ -344,6 +356,7 @@ records neither, so it only warns.`,
 			// #2126: and the copies of the pruned files that a resume kept
 			// under the prefix cleaned, those stored, named in a dry run too.
 			// Each it keeps is said once, here.
+			warnUnlistedCopies(cmd.ErrOrStderr(), deniedCopies, "the pruned versions'")
 			said, err := pruneCleanedCopies(ctx, out, s3Client, bucket, prefix, copies, priors, ownObjects)
 			if err != nil {
 				return err

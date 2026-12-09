@@ -1,11 +1,16 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	smithy "github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -173,6 +178,126 @@ func TestTagExisting_TagsTheCleanedCopiesOfTheUploadsFiles(t *testing.T) {
 			assert.Equal(t, float64(len(wantTagged)), got["objects"], "%s", b)
 			assert.Equal(t, float64(len(wantTagged)), got["tagged"], "%s", b)
 			assert.Equal(t, float64(0), got["failed"], "d.txt has no copy, which is no failure: %s", b)
+		})
+	}
+}
+
+// refusingLister is a fakeLister that fails each LIST of a prefix in refuse
+// with its error.
+type refusingLister struct {
+	fakeLister
+	refuse map[string]error
+}
+
+func (f *refusingLister) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if err := f.refuse[aws.ToString(in.Prefix)]; err != nil {
+		f.prefixes = append(f.prefixes, aws.ToString(in.Prefix))
+		return nil, err
+	}
+	return f.fakeLister.ListObjectsV2(ctx, in, opts...)
+}
+
+// TestListableCopies pins which copies delete and prune look for (#2126):
+// those in a files/ root under the prefix cleaned that holds an object,
+// asked once a root, with a one-key LIST. Neither listed there for an
+// upload stored since v0.52.0, which a role whose s3:ListBucket has an
+// s3:prefix condition on the prefix as typed may not, so a root S3 denies
+// leaves its copies out, named, and fails nothing. Another error fails.
+func TestListableCopies(t *testing.T) {
+	const (
+		ua, ub = "x/j/uploads/U/files/a.txt", "x/j/uploads/U/files/wp/uploads/2024/c.txt"
+		va     = "x/j/uploads/V/files/a.txt"
+		ru, rv = "x/j/uploads/U/files/", "x/j/uploads/V/files/"
+	)
+	copies := map[string]bool{ua: false, ub: true, va: false}
+	denied := &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	for _, tc := range []struct {
+		name       string
+		stored     []string
+		refuse     map[string]error
+		want       map[string]bool
+		wantDenied int
+		wantErr    bool
+	}{
+		{name: "roots that hold objects", stored: []string{ua, va}, want: copies},
+		{name: "a root that holds none", stored: []string{ua}, want: map[string]bool{ua: false, ub: true}},
+		{name: "a root S3 denies", stored: []string{ua, va}, refuse: map[string]error{ru: denied},
+			want: map[string]bool{va: false}, wantDenied: 1},
+		{name: "a root it can't list otherwise", stored: []string{ua, va}, refuse: map[string]error{rv: errors.New("SlowDown")},
+			wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &refusingLister{fakeLister: fakeLister{objects: map[string]int64{}, pageSize: 1000}, refuse: tc.refuse}
+			for _, k := range tc.stored {
+				f.objects[k] = 1
+			}
+			got, gotDenied, err := listableCopies(context.Background(), f, "b", "x//j", copies)
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), rv)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			require.Len(t, gotDenied, tc.wantDenied)
+			if tc.wantDenied > 0 {
+				assert.Contains(t, gotDenied[0], "s3://b/"+ru)
+			}
+			assert.ElementsMatch(t, []string{ru, rv}, f.prefixes, "one LIST a root")
+		})
+	}
+}
+
+// refusingTagging is a fakeTagging that fails each LIST of a prefix in
+// refuse with its error.
+type refusingTagging struct {
+	*fakeTagging
+	refuse map[string]error
+}
+
+func (f *refusingTagging) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	if err := f.refuse[aws.ToString(in.Prefix)]; err != nil {
+		return nil, err
+	}
+	return f.fakeTagging.ListObjectsV2(ctx, in, opts...)
+}
+
+// TestTagExisting_ARootOfTheCopiesItCantList is TestListableCopies for
+// lifecycle tag-existing: a root of the copies it can't list leaves them
+// untagged and is reported, and fails the run unless S3 denied it.
+func TestTagExisting_ARootOfTheCopiesItCantList(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantFail bool
+	}{
+		{name: "S3 denies it", err: &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}},
+		{name: "another error", err: errors.New("SlowDown"), wantFail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, files, _, _, _ := resumedUploadU()
+			tags := map[string]map[string]string{}
+			for k := range storedU2126("") {
+				tags[k] = map[string]string{}
+			}
+			f := &refusingTagging{fakeTagging: &fakeTagging{tags: tags}, refuse: map[string]error{"x/j/uploads/U/files/": tc.err}}
+			report := &tagExistingReport{Bucket: "b", Prefix: m.Prefix}
+			tagExistingObjects(context.Background(), f, "b", dataObjectKeys([]*manifest.Manifest{m}, m.Prefix), false, report)
+
+			assert.ElementsMatch(t, files, f.puts, "the files are tagged, and no copy")
+			assert.Zero(t, report.CleanedCopies)
+			require.Len(t, report.CleanedCopyErrors, 1)
+			assert.Contains(t, report.CleanedCopyErrors[0], "s3://b/x/j/uploads/U/files/")
+			var out bytes.Buffer
+			require.NoError(t, printTagExistingReport(&out, report, false))
+			assert.Contains(t, out.String(), "unlisted copies: 1 root(s)")
+			err := tagExistingError(report, nil)
+			if !tc.wantFail {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "could not be listed")
 		})
 	}
 }
