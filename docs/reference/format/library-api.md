@@ -199,9 +199,16 @@ A version chain merged by `MergeChain` carries the prefix each entry's own
 version records, so `NewObjectKeys` of the merged view resolves each entry as
 that version, read on its own, resolves it (#2151). A version written on a
 copy of its parent at another prefix reads the parent's files at the copy.
+The merged view keeps each entry's prefix in memory only, as it keeps which
+of its files' keys are full keys (see `UnrecordableFullKeys`). A merged view
+written out, with `ToJSON` or `UploadToS3`, and read back records only the
+newest version's prefix. It then reads an older version's file keys under
+that prefix, as a merged view did before #2151, so merge the chain again
+from its versions instead of storing the merged manifest.
 `BuiltOnMisreads(chain, prefix)` returns the objects of a chain that a version
 written on it under `prefix` would read at other keys than their own versions
-do; sync and incremental upload refuse to write such a version.
+do; sync and incremental upload refuse to write such a version. A chain every
+version of which records `prefix`, but for slashes, has none, and isn't read.
 
 For an archive read from another prefix than the one its manifest records (a
 copy or a move), pass that prefix as `NewObjectKeys`' `readPrefix`: `Key` and

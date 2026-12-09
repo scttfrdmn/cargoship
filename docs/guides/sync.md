@@ -188,9 +188,12 @@ sync or upload that wrote it said nothing. A version written that way
 records only its own files, so it restores now too. A chunked dataset's keys are relative to its
 prefix, so it was never affected
 ([#2151](https://github.com/scttfrdmn/cargoship/issues/2151)). A sync or an
-incremental upload also checks, before it writes the version, that the
-version's readers read each of its parents' objects where that parent does,
-and refuses otherwise, saying which.
+incremental upload, resumed or not, also checks, before it writes the
+version, that the version's readers read each of its parents' objects where
+that parent does, and refuses otherwise, saying which. A `ghostship` cycle
+doesn't run that check. A version it writes on such a dataset still reads
+its parents' files at the copy, since restore and verify read every version
+by its parents' own prefixes.
 
 ## How change detection works
 
