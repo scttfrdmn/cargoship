@@ -1003,7 +1003,10 @@ upload's root there. Each such upload is warned of and left unmeasured
 (`manifest_only`), even its files under the location's own `uploads/`. An
 entry of it recorded under another location, where none of it is stored, is
 left open too (`manifest_only`), naming where it is: it may have been moved
-there, and `--adopt` books no move it can't size. An
+there, and `--adopt` books no move it can't size. That isn't so where an
+open entry of the upload in the same project is recorded at the location
+that holds it: the data is known to be there, so the other entry's is gone,
+and it closes as it would for a copy counted there. An
 upload resumed by v0.52.0 can have files under both roots. Under a prefix
 whose cleaned form is the bucket root (`x/..`), such files still aren't
 counted.

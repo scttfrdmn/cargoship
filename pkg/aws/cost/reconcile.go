@@ -1264,7 +1264,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 		// An entry with no location isn't given one in a bucket S3 says is
 		// missing: it is closed as recorded.
 		why := fmt.Sprintf("bucket %q is gone, as S3 answered and you confirmed (--bucket-gone)", bucket)
-		if p.heldUnmeasured(g.upload, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
+		if p.heldUnmeasured(g.upload, projects, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
 			return nil
 		}
 		for _, i := range scoped {
@@ -1288,7 +1288,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 	}
 	switch {
 	case !listed || len(u.Data) == 0:
-		if listed && (u.Manifest || u.Other > 0) {
+		if listed && (u.Manifest || u.Other > 0 || u.Unmeasured != "") {
 			why := u.Unmeasured
 			if why == "" {
 				why = fmt.Sprintf("its manifest is stored but nothing else is under %q: a direct upload before v0.31.0 stored its files at <prefix>/<path>, outside it, so reconcile can't tell whether its data is gone", "uploads/"+g.upload+"/")
@@ -1299,7 +1299,7 @@ func (p *reconcilePlan) reconcileUpload(g *reconcileGroup) error {
 			return nil
 		}
 		why := fmt.Sprintf("none of its upload's objects is stored under %q", key)
-		if p.heldUnmeasured(g.upload, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
+		if p.heldUnmeasured(g.upload, projects, scoped, key, why) || p.heldUnlisted(scoped, key, why) {
 			return nil
 		}
 		for _, i := range scoped {
@@ -1878,12 +1878,19 @@ func (p *reconcilePlan) unattributable(upload, class string, names []string) str
 // --adopt books no move either: what moved can't be sized. That errs high,
 // until a run can count it there. The reason names where, and why it isn't
 // counted.
-func (p *reconcilePlan) heldUnmeasured(upload string, scoped []int, key, why string) bool {
+//
+// Not a location where an open entry of the upload in one of projects, those
+// of the group's open entries, is recorded: it knows the upload is there, so
+// the group's data is gone, not moved there, as movedCandidates has it
+// (#1979 review, round 2). Kept open, they counted the one copy beside that
+// entry for as long as it stayed unmeasured (#2106 delta review, round 2).
+func (p *reconcilePlan) heldUnmeasured(upload string, projects map[string]bool, scoped []int, key, why string) bool {
 	var at []string
 	var reason string
 	for _, k := range p.holders[upload] {
 		u := p.req.Listings[p.byKey[k]].Uploads[upload]
-		if k == key || u.Unmeasured == "" {
+		if k == key || u.Unmeasured == "" ||
+			slices.ContainsFunc(p.openOf(p.groups[[2]string{k, upload}]), func(i int) bool { return projects[p.out.Entries[i].Project] }) {
 			continue
 		}
 		at = append(at, k)
@@ -3337,8 +3344,12 @@ func (p *reconcilePlan) sweepSightings() {
 	var kept []AccrualSighting
 	for _, s := range p.out.Sightings {
 		if li, listed := p.byKey[s.Location]; listed && !p.req.Listings[li].BucketMissing {
-			_, there := p.req.Listings[li].Uploads[s.UploadID].Data[s.Class]
-			if !there || counted[[3]string{s.Location, s.UploadID, s.Class}] {
+			// An upload left unmeasured is there, its classes not known:
+			// removed, its sighting was recorded again by the next run that
+			// counted it, later, which errs low (#2106 delta review, round 2).
+			u := p.req.Listings[li].Uploads[s.UploadID]
+			_, there := u.Data[s.Class]
+			if !there && u.Unmeasured == "" || counted[[3]string{s.Location, s.UploadID, s.Class}] {
 				p.rep.SightingsRemoved++
 				continue
 			}
