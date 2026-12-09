@@ -45,8 +45,13 @@ func CleanedPrefix(prefix string) string {
 //
 // #2095: a resume reads it, for the class a file it skips is stored in, and
 // to find how an upload stopped before its first partial-manifest save stores
-// its files. Under #2088 review H1 it is read only: the cleaned prefix holds
-// the uploads stored there, which no manifest under the prefix as typed owns.
+// its files. The cleaned prefix holds the uploads stored there, which no
+// manifest under the prefix as typed owns, so a key there is acted on only
+// under #2088 review H1's binding: one with no ".", ".." or empty segment
+// below the root, in no upload root that holds an upload's manifest
+// (StoredUploads.Holding). A resume deletes there the copy of a file the
+// source no longer has (#1959, #2113), and its sweep deletes a file, or
+// aborts a multipart upload, that a stopped run left there (#2111).
 func CleanedFilesRoot(prefix, uploadID string) string {
 	c := cleanedPrefix(prefix)
 	if c == "" || !IsUploadIDSegment(uploadID) {

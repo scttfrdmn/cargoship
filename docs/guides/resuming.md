@@ -102,6 +102,33 @@ whole upload:
   since stays, named on stderr: `⚠️  Left the multipart upload of
   s3://<bucket>/<key>: it received a part <age> ago, so a run may still be
   storing it. …`.
+- It leaves an object, or a multipart upload, in an upload root below its
+  own that holds an upload's manifest. That is another upload, stored at a
+  prefix inside the first one's `files/`, such as
+  `…/uploads/<upload-id>/files/sub/uploads/<other-id>/`.
+- If such a root can't be listed:
+  - every object in a root below the upload's own is kept, named on stderr,
+    `⚠️  Kept <n> objects (<size>) a stopped run left under …: the resume
+    couldn't check whether an upload's manifest is stored in a root they are
+    in (…)`, and counted by the budget;
+  - a multipart upload there is left, named on stderr, `⚠️  Left the
+    multipart upload of s3://<bucket>/<key>, which a stopped run may have
+    left open: the resume couldn't check …`, and the budget counts its parts
+    ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
+- An object in a root below its own that holds no manifest is kept too,
+  named on stderr (`⚠️  Kept <n> objects (<size>) a stopped run left under
+  …: each is in an upload root below this upload's that holds no manifest.
+  …`), and counted by the budget. The upload stored there may have stored its
+  manifest under another spelling of its prefix, which S3 keys apart. A
+  direct upload before v0.52.0 to `…/files/s/./t` stored its files under
+  `…/files/s/t/uploads/<other-id>/` and its manifest under
+  `…/files/s/./t/uploads/<other-id>/`, and nothing the sweep can list from
+  the file finds that manifest. Such a root is also where a file of the
+  upload's own from under a source directory named `uploads/` is stored, as
+  in `wp-content/uploads/2024/05/`. The warning says so: if no upload is
+  stored at that prefix, the file is a stopped run's of this upload, and you
+  can delete it. A multipart upload there is aborted, by the rules above
+  ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 - Anything S3 dates from the second the resume started on stays, so another
   run of the same upload keeps what it writes.
 - It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
@@ -170,9 +197,44 @@ whole upload:
   `--auto-tier` the budget records each such file in the class S3 holds it
   in, as for any other skipped file
   ([#2095](https://github.com/scttfrdmn/cargoship/issues/2095)). The sweep
-  still doesn't list the prefix cleaned, which holds the uploads stored
-  there: a file that run stored before its first partial-manifest save, and
-  so never recorded, stays there, named by no manifest, and billed.
+  lists `x/y/uploads/<upload-id>/files/` too, for the files that run stored
+  before its first partial-manifest save, or after its last, and so never
+  recorded ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
+  That prefix holds the uploads stored there, so the sweep deletes such a
+  file, as it deletes one under the upload's own root (dated before the
+  resume, named by no manifest), only when no upload's manifest is stored in
+  any upload root the file's key is in, the rule `cargoship delete` follows
+  there. That is `x/y/uploads/<upload-id>/`, any `…/uploads/<id>/` below it,
+  and any above it when the prefix has an `uploads/<id>/` segment of its
+  own. A key with a `.`, `..` or empty segment below that root is kept. So
+  is a file in a root below `x/y/uploads/<upload-id>/` that holds no
+  manifest, named on stderr (`…: each is in an upload root below this
+  upload's that holds no manifest. …`) and counted by the budget. An upload
+  stored at `x//y/uploads/<upload-id>/files/s` keeps the `//` of its parent,
+  so a direct run of it before v0.52.0 stored its files under
+  `x/y/uploads/<upload-id>/files/s/uploads/<other-id>/`, and its manifest
+  under `x//y/…/s/uploads/<other-id>/`, where nothing listed from the file
+  looks ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). Or it
+  is the upload's own, from under a source directory named `uploads/`, which
+  you can delete if no upload is stored at that prefix, as above. It
+  aborts a multipart upload a stopped run left open there by the same rules,
+  except that one in a root below that holds no manifest is aborted, and by
+  the rules above for one under the upload's own root: initiated before the
+  resume, and quiet for 15 minutes.
+  If a root can't be checked for a manifest, the upload is left, named on
+  stderr, and the budget counts its parts. The sweep
+  keeps the stopped run's copy of each file the resume stored again, under
+  `x//y/uploads/<upload-id>/files/`. The two keys are one with their slashes
+  collapsed, and a store can hold them as one object, so deleting the copy
+  could delete the resume's file. It names those copies on stderr, `⚠️  Kept
+  <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
+  … each has the key, its slashes collapsed, of a file this upload stores in
+  …`, and the budget counts them. S3 keeps the two keys apart, so there each
+  copy is a second one, billed. Delete them with `aws s3 rm` once you know
+  your store keeps the keys apart, as S3 does. If the root can't be listed,
+  the resume warns and the files stay. If the root's manifests can't be
+  listed, the files are kept, named, and counted. A cycle's resume names and
+  counts what it would delete there, in its one line (below).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
