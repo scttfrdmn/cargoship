@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/pkg/chunking"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -50,11 +51,19 @@ type listedObject struct {
 // each stored chunk it skipped, the tier its scan gave a stored file, and
 // each chunk it couldn't delete took the class this run picks, not the one S3
 // holds it in. Its direct files are under the first root, as buildS3Key keys
-// them as the manifests are keyed (#2052). A file a run before #2052 stored
-// under a prefix with an interior "//", or a "." or ".." segment, is under
-// the prefix cleaned (x/y/uploads/<id>/files/… under x//y), which neither
-// root is, and takes rule. A root whose listing fails is warned of, and the
-// pages it read and the other roots' listings still count.
+// them as the manifests are keyed (#2052). A root whose listing fails is
+// warned of, and the pages it read and the other roots' listings still count.
+//
+// #2095 item 2: a run before #2052 stored a direct file under a prefix with
+// an interior "//", or a "." or ".." segment, under the prefix cleaned
+// (x/y/uploads/<id>/files/… under x//y), which neither root is, and a resume
+// skips it there (storedAtKey). It took rule, and so did such a file the
+// resume couldn't delete. The upload's own files/ root under the prefix
+// cleaned (manifest.CleanedFilesRoot) is listed too. Each key is looked up
+// exactly: the one the file's entry records (storedFileClass, noteUndeleted).
+// The listing is read only, for the class, and only of the upload's files:
+// the cleaned prefix's other uploads, and their chunks, aren't listed (#2088
+// review H1).
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if o, ok := p.resumedObject(ctx, key); ok {
 		return o.class
@@ -82,9 +91,14 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 	if !ok {
 		return listedObject{}, false
 	}
+	cleaned := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
 	p.resumed.once.Do(func() {
 		p.resumed.byKey = map[string]listedObject{}
-		for _, root := range p.sweepRoots() {
+		roots := p.sweepRoots()
+		if cleaned != "" {
+			roots = append(roots, cleaned)
+		}
+		for _, root := range roots {
 			byKey, err := listStoredClasses(ctx, client, p.config.S3Bucket, root)
 			if err != nil {
 				fmt.Printf("Warning: could not list the storage classes of the objects upload %s already stored (%v); "+
@@ -95,6 +109,28 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 	})
 	o, ok := p.resumed.byKey[key]
 	return o, ok
+}
+
+// storedFileClass is resumedClass for the direct file f a resume skips,
+// which this run keys at key (DirectUploaderConfig.StoredClass): the class of
+// the object at the key f's entry records, the object the skip keeps the
+// entry naming (storedDirectFile), as noteUndeleted looks up a replaced
+// one's.
+//
+// #2103 review, Lows 1 and 2: it looked up this run's key, then its form
+// cleaned, whichever the entry records. So the file took the class of an
+// object the entry doesn't name, one an upload at the cleaned prefix under
+// the same ID stored there, or one at this run's key beside the one the
+// entry records under the prefix cleaned. A prefix with a leading slash, as
+// a state before #1012 carries, has no cleaned root, so its file, stored
+// at /x/uploads/<id>/files/…, took rule.
+func (p *Pipeline) storedFileClass(ctx context.Context, f chunking.File, key string, rule types.StorageClass) types.StorageClass {
+	if p != nil {
+		if e, ok := p.resumeIdx.storedDirectFile(f, key); ok {
+			key = e.S3Key
+		}
+	}
+	return p.resumedClass(ctx, key, rule)
 }
 
 // replacedClassTimeout bounds replacedClasses' reads, which get at most half

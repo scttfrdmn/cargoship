@@ -278,6 +278,12 @@ func runBalance(cmd *cobra.Command, args []string) error {
 		if err := refuseRelocatedRebalance(m, bucket, prefix, balanceRepair); err != nil {
 			return err
 		}
+		// #2090: a manifest that records no bucket is this bucket's
+		// (refuseRelocatedRebalance), so it records this one before it is
+		// stored: the write goes to the bucket the manifest records.
+		if m.Bucket == "" {
+			m.Bucket = bucket
+		}
 	}
 
 	if balanceRepair {
@@ -566,11 +572,22 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 		// manifest: another command's, built on this run's, names chunks
 		// this run's doesn't, and not chunks the other run deleted. So the
 		// manifest as read back is the one stored again.
+		// #2096 review, L2: here, where it was read. The write goes to the
+		// bucket a manifest records, and another command's may record
+		// another, where #2090's condition, on this bucket, can't apply.
+		readBack.Bucket = bucket
 		restore = func(ctx context.Context) error {
 			return readBack.UploadToS3(ctx, s3Client, true, manifest.IfUnchanged(ours))
 		}
 	}
-	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current, restore)
+	// #2096 review, L2: whether the manifest is being stored again, so a
+	// failure of that write isn't said to be one to remove the copy.
+	var restoring bool
+	legacy, lerr := pipeline.RemoveLegacyManifests(ctx, s3Client, bucket, m.Prefix, m.UploadID, current,
+		func(ctx context.Context) error {
+			restoring = true
+			return restore(ctx)
+		})
 	for _, key := range legacy {
 		p("🧹 Removed the pre-#1012 manifest s3://%s/%s\n", bucket, key)
 	}
@@ -598,6 +615,11 @@ func runRebalancing(ctx context.Context, cmd *cobra.Command, m *manifest.Manifes
 			return fmt.Errorf("rebalanced, but another command, such as another balance, stored a manifest of %s while "+
 				"this run removed its pre-#1012 copy, so that command's manifest is kept, not this run's, and the "+
 				"chunks this run vacated are left in place: %w", m.UploadID, lerr)
+		}
+		if restoring {
+			return fmt.Errorf("rebalanced, but storing the manifest of %s again, once this run removed its pre-#1012 "+
+				"copy, failed, so what is at s3://%s/%s now can't be told, and the chunks this run vacated are left in "+
+				"place: %w", m.UploadID, bucket, current, lerr)
 		}
 		return fmt.Errorf("rebalanced, but a pre-#1012 manifest of %s could not be removed: %w", m.UploadID, lerr)
 	}

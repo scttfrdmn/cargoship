@@ -117,6 +117,26 @@ type ParentSnapshot struct {
 	// none it could use (#1625 review round 3): a change before that resume
 	// isn't seen, and every later resume says so.
 	TakenByResume bool `json:"taken_by_resume,omitempty"`
+	// Unlisted holds, by key, what the snapshot knows of each final manifest
+	// Objects holds with the "" of a listing that gave no ETag (#2081), as a
+	// store's listing may that isn't S3's, or a proxy's in front of S3. A
+	// resume's listing gives "" too, so it tells a rewrite of the manifest
+	// since the snapshot by a HEAD, against the ETag held, or else by its
+	// size and the time it was listed as last modified.
+	Unlisted map[string]UnlistedManifest `json:"unlisted,omitempty"`
+}
+
+// UnlistedManifest is what a parent snapshot knows of a final manifest its
+// listing gave no ETag for (#2081): the ETag a read of it, checked by a HEAD,
+// or a HEAD after the listing gave, the size the listing gave, the time it
+// listed the manifest as last modified (Modified, #2101 review), and, when
+// no ETag was held, why (Headless): a HEAD was denied, the key was gone by
+// it, or it gave none either.
+type UnlistedManifest struct {
+	ETag     string     `json:"etag,omitempty"`
+	Size     *int64     `json:"size,omitempty"`
+	Modified *time.Time `json:"modified,omitempty"`
+	Headless string     `json:"headless,omitempty"`
 }
 
 // SaveParentSnapshot saves snap as the parent snapshot of upload uploadID,

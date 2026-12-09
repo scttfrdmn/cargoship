@@ -1371,9 +1371,12 @@ var ErrNotThisManifest = errors.New("the object isn't this manifest")
 // UploadObjectToS3 stores the object at key in bucket, m's compressed
 // manifest as a write stored it, such as a backup of it, where
 // UploadToS3(ctx, s3Client, true, opts...) stores m, and as it does, but
-// byte for byte, not m encoded again (#2062). The write goes to m.Bucket,
-// the bucket m records, at m's normalized gz key (UploadKey(m.Prefix,
-// m.UploadID, ManifestFileNameGZ)), with opts. The object stored is then of
+// byte for byte, not m encoded again (#2062). The write goes to bucket, where
+// the object is read, at m's normalized gz key (UploadKey(m.Prefix,
+// m.UploadID, ManifestFileNameGZ)), with opts. That may not be the bucket m
+// records: a manifest of an upload copied or replicated from another bucket
+// records that one, and its copy is stored here, as it was (#2096 review,
+// L1); UploadToS3 writes to m.Bucket. The object stored is then of
 // that one's size, and of its ETag where S3's ETag is the MD5, as it isn't
 // under SSE-KMS. This release's encoding of m can be another size: of a
 // manifest a later release stored, with a field this one doesn't know, or
@@ -1383,19 +1386,14 @@ var ErrNotThisManifest = errors.New("the object isn't this manifest")
 // compaction by its size (#2057).
 //
 // It sends nothing when it fails before the write: when the read of the
-// object fails, and when it refuses. It refuses an m that records a bucket
-// other than bucket, since the write would go to that one (#2087 review);
-// an object that isn't gzip whose JSON is m as this release encodes it
-// (ErrNotThisManifest); and an m marked ManifestEncrypted, as UploadToS3
-// does. A write recorded with RecordSent is then left as it was, so a
-// caller can tell that nothing was sent.
+// object fails, and when it refuses. It refuses an object that isn't gzip
+// whose JSON is m as this release encodes it (ErrNotThisManifest), and an m
+// marked ManifestEncrypted, as UploadToS3 does. A write recorded with
+// RecordSent is then left as it was, so a caller can tell that nothing was
+// sent.
 func (m *Manifest) UploadObjectToS3(ctx context.Context, s3Client *s3.Client, bucket, key string, opts ...WriteOption) error {
 	if m.Encryption != nil && m.Encryption.ManifestEncrypted {
 		return fmt.Errorf("refusing to write manifest %s in plaintext: it is marked encrypted (--encrypt-manifest)", m.UploadID)
-	}
-	if m.Bucket != bucket {
-		return fmt.Errorf("refusing to store s3://%s/%s as the manifest of %s: the manifest records bucket %q, where it "+
-			"would be stored, not %s", bucket, key, m.UploadID, m.Bucket, bucket)
 	}
 	body, _, err := downloadS3ObjectETag(ctx, s3Client, bucket, key)
 	if err != nil {
@@ -1427,7 +1425,7 @@ func (m *Manifest) UploadObjectToS3(ctx context.Context, s3Client *s3.Client, bu
 		return err
 	}
 	input := &s3.PutObjectInput{
-		Bucket:          aws.String(m.Bucket),
+		Bucket:          aws.String(bucket),
 		Key:             aws.String(UploadKey(m.Prefix, m.UploadID, ManifestFileNameGZ)),
 		Body:            bytes.NewReader(body),
 		ContentType:     aws.String("application/json"),

@@ -103,23 +103,33 @@ func TestUploadObjectToS3(t *testing.T) {
 		})
 	}
 
-	// #2087 review (a0056): the write goes to the bucket the manifest
-	// records, the read to bucket. A manifest of an upload copied from
-	// another bucket records that one: storing the copy there, by a write
-	// whose condition (IfUnchanged) was on bucket's manifest, wrote another
-	// bucket's object with none. It is refused, and nothing is sent.
-	t.Run("refuses a manifest that records another bucket, and sends nothing", func(t *testing.T) {
+	// #2096 review (a0056), L1: the write goes to bucket, where the object is
+	// read. A manifest of an upload copied or replicated from another bucket
+	// records that one, and #2087 refused it, so the undo of a copy's
+	// compaction always stored its re-encoding, of another size than the
+	// backup (#2062). Before #2087's review the write went to the bucket the
+	// manifest records, with no condition. Now the bytes, verbatim, are
+	// stored in bucket, on condition there, and nothing in the recorded one.
+	t.Run("stores a manifest that records another bucket in bucket, byte for byte, and nothing in that one", func(t *testing.T) {
+		recorded, _ := newPrefixKeysBucket(t)
 		copied := *m
-		copied.Bucket = "cargoship-test-2087-recorded-elsewhere"
+		copied.Bucket = recorded
 		j, err := copied.ToJSON()
 		require.NoError(t, err)
 		put(t, backup, gz(t, j))
+		require.NoError(t, m.UploadToS3(ctx, client, true), "the compaction, as it were")
+		_, src, err := DownloadFromS3WithOptions(ctx, client, nil, bucket, prefix, id, DownloadOptions{ETag: true})
+		require.NoError(t, err)
 
 		var sent SentObject
-		err = copied.UploadObjectToS3(ctx, client, bucket, backup, RecordSent(&sent))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), `records bucket "cargoship-test-2087-recorded-elsewhere", where it would be `+
-			"stored, not "+bucket)
-		assert.Empty(t, sent.Key, "nothing is sent")
+		require.NoError(t, copied.UploadObjectToS3(ctx, client, bucket, backup, IfUnchanged(src), RecordSent(&sent)))
+		body, etag := stored(t, key)
+		bak, _ := stored(t, backup)
+		assert.True(t, bytes.Equal(bak, body), "the object is the backup, byte for byte: %d bytes, the backup %d",
+			len(body), len(bak))
+		assert.Equal(t, SentObject{Bucket: bucket, Key: key, Body: bak, ETag: etag}, sent, "the write records what it stored")
+		listed, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(recorded)})
+		require.NoError(t, err)
+		assert.Empty(t, listed.Contents, "nothing is written in the bucket the manifest records")
 	})
 }
