@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,10 +26,12 @@ const (
 	fileB2136 = "x/y/uploads/V/files/b.txt"
 	ownV2136  = "x//y/uploads/V/manifest.json.gz"
 	// heldV2136 is the reason a reconcile holds V, stored at s3://b/x//y,
-	// whose manifest is gone while its root under x/y holds objects.
+	// whose manifest is gone while its root under x/y holds objects, and no
+	// final manifest.
 	heldV2136 = `no manifest of it is stored under "s3://b/x//y" to name its files, and its root under the prefix cleaned, ` +
-		`"s3://b/x/y/uploads/V/", holds objects, which may be files of it a direct upload before v0.52.0 stored there, or another ` +
-		`upload's stored at "s3://b/x/y": reconcile counts none of its data, since a count without them would book them as deleted`
+		`"s3://b/x/y/uploads/V/", holds objects but no final manifest, which may be files of it a direct upload before v0.52.0 ` +
+		`stored there, or another upload's stored at "s3://b/x/y": reconcile counts none of its data, since a count without them ` +
+		`would book them as deleted`
 )
 
 // manifestV2136 is V's manifest, a direct upload before #2052 to s3://b/x//y
@@ -130,14 +133,16 @@ func TestBudgetReconcile_AfterAPruneHoldsWhatItLeftUnderTheCleanedPrefix(t *test
 // #2136 judges V's entry at s3://b/x//y when the listing there finds no
 // manifest of V. Its root under the prefix cleaned, x/y/uploads/V/, is
 // listed, a page of it at most, and:
-//   - one that holds objects, V's files or not (a manifest there is the
-//     upload's stored at x/y, #2088 review H1), holds V's entry unmeasured,
+//   - one that holds objects, V's files or not, and no final manifest (a
+//     partial one is an interrupted upload's), holds V's entry unmeasured,
 //     naming the root, with none of V counted, as addCleanedFiles refuses an
 //     upload it can't count whole;
 //   - one S3 denies listing does too, naming the denial;
 //   - an empty one leaves V gone, as before.
 //
-// An upload whose manifest is listed is counted as before, and a location
+// A root that holds a final manifest of V is the upload stored at x/y
+// (TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy). An
+// upload whose manifest is listed is counted as before, and a location
 // path.Join leaves makes no request more.
 func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.T) {
 	at := time.Now().Add(-time.Hour)
@@ -154,8 +159,13 @@ func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.
 	}{
 		{name: "the issue's: another version's manifest names V's files", location: "s3://b/x//y",
 			stored: map[string]int64{fileA2136: 10, fileB2136: 20}, want: "held", held: heldV2136},
-		{name: "a root that holds a manifest, the upload's stored at x/y", location: "s3://b/x//y",
-			stored: map[string]int64{fileA2136: 10, "x/y/uploads/V/manifest.json.gz": 9}, want: "held", held: heldV2136},
+		{name: "a root that holds a partial manifest alone, an interrupted upload's at x/y", location: "s3://b/x//y",
+			stored: map[string]int64{fileA2136: 10, "x/y/uploads/V/manifest.partial.json.gz": 9}, want: "held", held: heldV2136},
+		{name: "S3 denies listing the root's manifests", location: "s3://b/x//y", stored: map[string]int64{fileA2136: 10, fileB2136: 20},
+			denied: "x/y/uploads/V/manifest.", want: "held",
+			held: `no manifest of it is stored under "s3://b/x//y" to name its files, and S3 denied listing its root under the ` +
+				`prefix cleaned, "s3://b/x/y/uploads/V/" (list "s3://b/x/y/uploads/V/manifest.": api error AccessDenied: Access ` +
+				`Denied): reconcile counts none of its data, since a count without them would book them as deleted`},
 		{name: "S3 denies listing that root", location: "s3://b/x//y", stored: map[string]int64{fileA2136: 10},
 			denied: "x/y/uploads/V/", want: "held",
 			held: `no manifest of it is stored under "s3://b/x//y" to name its files, and S3 denied listing its root under the ` +
@@ -215,6 +225,82 @@ func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.
 			if tc.location == "s3://b/x/y" {
 				assert.Equal(t, []string{"b/x/y/uploads/", "b/x/y//uploads/"}, f.listed, "the location's own roots alone are listed")
 			}
+		})
+	}
+}
+
+// TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy pins
+// #2153 review, M1. V's entry is recorded at s3://b/x//y, which holds none
+// of it, and V is stored at s3://b/x/y: its final manifest, plain or
+// encrypted, and its 2 files, 30 B, in x/y/uploads/V/, written before the
+// entry was recorded, as a replication or a move keeps them. That root is
+// V's under the prefix x//y cleaned too, and #2136 held V there,
+// unmeasured, so the run judged it found at x//y: it reported V untracked at
+// x/y, booked no move with --moved-at, and --adopt opened a second entry,
+// 60 B for 30 B stored, for good. A root that holds a final manifest of the
+// upload is the upload stored at the cleaned prefix, and is left to its
+// listing there, as before #2136: V's entry is a replica, and --adopt
+// --moved-at books the move, to one entry, which a later run leaves be. The
+// manifest is found on the root's first page, or by a listing of its
+// manifest. keys when that page doesn't hold it.
+func TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy(t *testing.T) {
+	written := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name     string
+		manifest string // V's final manifest's name in x/y/uploads/V/
+		pageSize int
+		// more is whether the root's manifest. keys are listed: its first
+		// page holds no manifest.
+		more bool
+	}{
+		{name: "a plain manifest past the root's first page", manifest: manifest.ManifestFileNameGZ, pageSize: 1, more: true},
+		{name: "a plain manifest on the root's first page", manifest: manifest.ManifestFileNameGZ, pageSize: 1000},
+		{name: "an encrypted manifest", manifest: manifest.EncryptedManifestFileNameGZ, pageSize: 1, more: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			f := &fakeBuckets{pageSize: tc.pageSize}
+			f.put("b", fileA2136, 10, s3types.ObjectStorageClassStandard, written)
+			f.put("b", fileB2136, 20, s3types.ObjectStorageClassStandard, written)
+			f.put("b", "x/y/uploads/V/"+tc.manifest, 9, s3types.ObjectStorageClassStandard, written)
+			recordV2136(t, "s3://b/x//y")
+			recorded := time.Now()
+			o := reconcileOptions{project: "p", locations: []string{"s3://b/x/y"}, apply: true}
+
+			out, err := reconcileRun(t, f, o)
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.Regexp(t, `replica\s+"V"`, out, "V is stored at x/y")
+			assert.NotContains(t, out, "manifest_only")
+			assert.NotContains(t, out, "untracked")
+			assert.Equal(t, tc.more, slices.Contains(f.listed, "b/x/y/uploads/V/manifest."), "%q", f.listed)
+
+			o.adopt = true
+			out, err = reconcileRun(t, f, o)
+			require.NoError(t, err, out)
+			assert.Regexp(t, `replica\s+"V"`, out)
+			assert.Len(t, accrualEntryOf(t, "V"), 1, "--adopt opens no second entry of V")
+
+			o.movedAt = []string{"V=" + recorded.UTC().Format(time.RFC3339Nano)}
+			out, err = reconcileRun(t, f, o)
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.Contains(t, out, "moved_closed")
+			assert.Contains(t, out, "moved_opened")
+
+			o.movedAt = nil
+			out, err = reconcileRun(t, f, o)
+			require.NoError(t, err, out)
+			t.Log(out)
+			var open []cost.AccrualEntry
+			for _, e := range accrualEntryOf(t, "V") {
+				if _, closed := e.ClosedAt(); !closed {
+					open = append(open, e)
+				}
+			}
+			require.Len(t, open, 1, "one entry of V is open, at x/y")
+			assert.Equal(t, "s3://b/x/y", open[0].Location)
+			assert.Equal(t, int64(30), open[0].StoredBytes, "what is stored, once")
 		})
 	}
 }

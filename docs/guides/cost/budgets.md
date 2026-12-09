@@ -1123,13 +1123,20 @@ with its code and the reason:
   Or, under such a prefix, an open entry's upload has no manifest stored at
   the entry's location, as after a `dataset prune` or a `scuttle` that
   deleted it and left files of it under the prefix cleaned, and the
-  upload's root there holds objects, or S3 denies listing it
-  ([#2136](https://github.com/scttfrdmn/cargoship/issues/2136)). With no
-  manifest to name its files, reconcile can't tell which objects there are
-  the upload's, or another upload's stored at the prefix cleaned, so it
-  counts none of the upload, and leaves the entry as it is. The reason
-  names that root. Once the root is empty, the next run closes the entry as
-  `gone`. That is one more LIST of one page per such upload on each run.
+  upload's root there holds objects but no final manifest, or S3 denies
+  listing it ([#2136](https://github.com/scttfrdmn/cargoship/issues/2136)).
+  With no manifest to name its files, reconcile can't tell which objects
+  there are the upload's, or another upload's stored at the prefix cleaned,
+  so it counts none of the upload, and leaves the entry as it is. The
+  reason names that root. A denied listing holds the entry on every run
+  until it is allowed, which errs high. Once the root is empty, the next run
+  closes the entry as `gone`. A root that holds a final manifest of the
+  upload, plain or encrypted, is the upload stored at the prefix cleaned
+  (`s3://b/x/y`). Reconcile judges it there as any copy of the upload, when
+  that location is listed: the entry is a `replica`, and `--adopt
+  --moved-at` books a move to it. That is one more LIST of one page per such
+  upload on each run, and one of its `manifest.` keys when that page holds
+  no final manifest and more follow.
 - `not_found`, `ambiguous`: an entry with no location isn't under any
   location listed, or is matched only by where its upload's other entries
   are recorded, or is under, or its upload is recorded under, more than one
