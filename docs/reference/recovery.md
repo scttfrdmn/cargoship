@@ -717,6 +717,14 @@ the answer doesn't confirm.
   of it gives one, so a rewrite of the manifest after the read can't be told,
   and the sync stored nothing. Have the store, or the endpoint in front of it,
   report ETags.
+- **"the store reports no ETags now: the listing of the objects of upload …
+  gave none, nor did a HEAD of s3://…, its manifest"** (since v0.52.0,
+  [#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). The store
+  listed the version the sync builds on with ETags when the sync started, and
+  lists none by its manifest's write, nor does a HEAD of that version's
+  manifest give one, so a rewrite of it since can't be told, and the version
+  wasn't recorded. Have the store, or the endpoint in front of it, report
+  ETags, and run `sync` again.
 - **A failed sync deletes what it stored** (since v0.51.0), so its role needs
   `s3:DeleteObject` on the prefix. When a delete is refused, the objects stay
   under `uploads/<upload-id>/`; remove them with
