@@ -17,8 +17,8 @@ import (
 // opens as the LongFileName.txt already at the destination, so the restore
 // fails it before it fetches anything for it (#2071 step 3). Its chunk isn't
 // retrieved, and a restore left waiting on its retrievals names it with
-// step 3's reason. Elsewhere, or on a volume that makes no short names, it
-// opens nothing, so both chunks are retrieved.
+// step 3's reason. Elsewhere, or where the volume gave LongFileName.txt no
+// alias, it opens nothing, so both chunks are retrieved.
 func TestGlacierPreflight_AShortNameOfAFileThere(t *testing.T) {
 	m := &manifest.Manifest{Version: manifest.ManifestVersion, Bucket: "b", SourcePath: "/src",
 		Chunks: []manifest.ChunkEntry{{ID: 0, S3Key: "c0.tar.zst"}, {ID: 1, S3Key: "c1.tar.zst"}},

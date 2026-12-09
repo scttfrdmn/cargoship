@@ -32,8 +32,9 @@ func TestAssumedShortNames(t *testing.T) {
 // LongFileName.txt already at the destination before it fetches anything for
 // it (#2071 step 3), but a restore from Glacier still requested, and paid
 // for, its chunk. The targets a restore's pre-flight leaves out now include
-// it, with step 3's refusal. Elsewhere, or on a volume that makes no short
-// names, no name opens another file, and nothing is refused. A destination
+// it, with step 3's refusal. Elsewhere, or where the volume gave
+// LongFileName.txt no alias, no name opens another file, and nothing is
+// refused. A destination
 // that isn't there yet holds nothing to alias, and the pre-flight doesn't
 // make it, nor write anything in one that is (no probe, #2112 review).
 func TestUnwritableTargets_AShortNameOfAFileThere(t *testing.T) {
@@ -75,7 +76,9 @@ func TestUnwritableTargets_AShortNameOfAFileThere(t *testing.T) {
 // Step 3 now asks on any Windows volume, as the pre-flight does: the file
 // fails with the name of the one its alias opens, which is kept, and nothing
 // is fetched for it. A chunk the client doesn't hold stands for one still
-// archived, and a probe that finds no short names for the volume's.
+// archived, and a probe that finds no short names for the volume's. On every
+// platform, a restore that holds no pair of names (step 1) asks no probe,
+// so it writes no probe file at the destination.
 func TestBatchRestore_AnOldAliasUnderOverwrite(t *testing.T) {
 	const archived, other = "uploads/u/shard-0/chunk-0.tar.zst", "uploads/u/shard-0/chunk-1.tar.zst"
 	m := &Manifest{Version: ManifestVersion, Bucket: "b", CompressionType: "zstd", SourcePath: "/src",
@@ -88,11 +91,13 @@ func TestBatchRestore_AnOldAliasUnderOverwrite(t *testing.T) {
 	require.NoError(t, os.WriteFile(there, []byte("the file there"), 0o600))
 	aliased := aliasOf(t, dest)
 	se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite)
-	se.probe = func(*os.Root, string) func() bool { return func() bool { return false } }
+	var probed int
+	se.probe = func(*os.Root, string) func() bool { return func() bool { probed++; return false } }
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	stats, err := se.BatchRestore(ctx, []string{"/src/other.txt", "/src/LONGFI~1.TXT"}, dest)
 	require.NoError(t, err)
+	assert.Zero(t, probed, "the restore holds no pair, so it asks no probe")
 	assert.Equal(t, int64(1), stats.Restored, "other.txt: %v", stats.Errors)
 	assert.Equal(t, int64(1), stats.Failed)
 	got, rerr := os.ReadFile(there)

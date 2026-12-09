@@ -333,12 +333,12 @@ func aliasRefusal(rel, name, opened string, isDir bool) error {
 	}
 	if isDir {
 		return fmt.Errorf("refusing to restore %s: Windows opens the directory name %q as the 8.3 short name of "+
-			"%s in its directory, which the restore would write into; restore it on Linux or macOS, or to a volume "+
-			"that makes no short names", rel, name, other)
+			"%s in its directory, which the restore would write into; restore it to a new or empty directory, or "+
+			"on Linux or macOS", rel, name, other)
 	}
 	return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its "+
-		"directory, which the restore would replace; restore it on Linux or macOS, or to a volume that makes no "+
-		"short names", rel, other)
+		"directory, which the restore would replace; restore it to a new or empty directory, or on Linux or "+
+		"macOS", rel, other)
 }
 
 // aliasedWriteError is a refusal of one file found as it is written
