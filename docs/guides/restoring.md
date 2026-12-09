@@ -156,8 +156,9 @@ A Linux or macOS source can also hold a name Windows can't create at all:
   name with an extension, such as `aux.c`;
 - a directory whose name ends in a space, in two or more dots, or in a space and
   a dot (`d /f.txt`, `d../f.txt`, `d ./f.txt`). Windows makes the directory
-  without them, but looks for a file under it with them, less one dot. A name
-  that ends in one dot (`d./f.txt`) is one name both ways, `d`, as above.
+  without them, but looks for a file under it with them. It drops a single
+  final dot both ways, so a name that ends in one dot (`d./f.txt`) is one name
+  both ways, `d`, as above.
 
 Since v0.52.0 a restore on Windows counts each such file as failed before it
 requests or writes anything for it, and names the rule the name breaks

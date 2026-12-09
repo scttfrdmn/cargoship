@@ -38,7 +38,7 @@ var unwritable2072 = []struct {
 		`but looks for a file under it in "d "`, true, true},
 	// #2092 review, L2: as do a directory's dots, and a space and a dot.
 	{"a directory's trailing dots", "d../f.txt", `the directory name "d.." ends in "..": Windows makes it as "d", ` +
-		`but looks for a file under it in "d."`, true, true},
+		`but looks for a file under it in "d.."`, true, true},
 	{"a directory's space and dot", "d ./f.txt", `the directory name "d ." ends in " .": Windows makes it as "d", ` +
 		`but looks for a file under it in "d "`, true, true},
 	// #2092 review, L1: a backslash restored as a separator, a/b.txt.

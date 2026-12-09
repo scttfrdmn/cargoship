@@ -81,13 +81,17 @@ func windowsDeviceBase(s string) bool {
 // names that directory one way when it makes it and another when it opens a
 // file under it, or "" (#2072, #2092 review L2). Windows drops every
 // trailing dot and space of a path's last name, as when it makes a
-// directory, but only one trailing dot of a name before it, as when it
-// opens a file under one. So "d " is made as d, but d \f.txt is looked for
-// in "d "; d.. is made as d, but d..\f.txt is looked for in d.; and d. is d
-// both ways.
+// directory. Of a name before it, as when it opens a file under one, it
+// drops only a single final dot, one no other dot comes before. So "d " is
+// made as d, but d \f.txt is looked for in "d "; d.. is made as d, but
+// d..\f.txt is looked for in d.., as the Windows smoke run shows; and d. is
+// d both ways.
 func windowsDirTrailRule(name string) string {
 	made := strings.TrimRight(name, ". ")
-	opened := strings.TrimSuffix(name, ".")
+	opened := name
+	if strings.HasSuffix(name, ".") && !strings.HasSuffix(name, "..") {
+		opened = name[:len(name)-1]
+	}
 	if made == opened {
 		return ""
 	}

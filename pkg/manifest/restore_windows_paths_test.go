@@ -64,15 +64,21 @@ func TestBatchRestore_WindowsArchiveResolvesSlashTargets(t *testing.T) {
 }
 
 // TestRestorePath_BackslashIsAFilenameOnUnixSources: a `\` in a name from a
-// Unix source is part of the name, not a separator, and stays that way.
+// Unix source is part of the name, not a separator, and stays that way. On
+// Windows, which can't hold it in a name, the name is refused: it restored as
+// odd/name.txt (#2092 review, L1).
 func TestRestorePath_BackslashIsAFilenameOnUnixSources(t *testing.T) {
 	se := NewSelectiveExtractor(&Manifest{SourcePath: "/home/u/data"}, nil, 0)
 	dest := t.TempDir()
 	got, err := se.restorePath(dest, `/home/u/data/odd\name.txt`)
-	require.NoError(t, err)
 	if filepath.Separator == '/' {
+		require.NoError(t, err)
 		assert.Equal(t, filepath.Join(dest, `odd\name.txt`), got)
+		return
 	}
+	var unwritable *unwritableError
+	require.ErrorAs(t, err, &unwritable)
+	assert.Contains(t, err.Error(), `the file name "odd\\name.txt" holds a backslash`)
 }
 func TestWindowsSourcePath(t *testing.T) {
 	for p, want := range map[string]bool{

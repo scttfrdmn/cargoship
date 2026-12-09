@@ -72,8 +72,9 @@ func TestWindowsDeviceName(t *testing.T) {
 
 // TestWindowsDirTrailRule pins, on every platform, the directory names
 // Windows makes one way and opens a file under another, with the names it
-// gives each (#2092 review, L2). One trailing dot is dropped both ways, so
-// it is left alone.
+// gives each (#2092 review, L2). A single final dot is dropped both ways, so
+// it is left alone; two or more are kept when a file under it is opened, as
+// TestWindowsDirTrailRule_AsRootNameReadsIt found on Windows.
 func TestWindowsDirTrailRule(t *testing.T) {
 	for _, c := range []struct{ name, want string }{
 		{"d", ""},
@@ -83,8 +84,8 @@ func TestWindowsDirTrailRule(t *testing.T) {
 		{" d", ""},
 		{"d ", `ends in " ": Windows makes it as "d", but looks for a file under it in "d "`},
 		{"d  ", `ends in "  ": Windows makes it as "d", but looks for a file under it in "d  "`},
-		{"d..", `ends in "..": Windows makes it as "d", but looks for a file under it in "d."`},
-		{"d...", `ends in "...": Windows makes it as "d", but looks for a file under it in "d.."`},
+		{"d..", `ends in "..": Windows makes it as "d", but looks for a file under it in "d.."`},
+		{"d...", `ends in "...": Windows makes it as "d", but looks for a file under it in "d..."`},
 		{"d .", `ends in " .": Windows makes it as "d", but looks for a file under it in "d "`},
 		{"d. ", `ends in ". ": Windows makes it as "d", but looks for a file under it in "d. "`},
 		{"...", "is only dots and spaces, which Windows drops when it makes a directory"},
