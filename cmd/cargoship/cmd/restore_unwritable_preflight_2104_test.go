@@ -146,7 +146,9 @@ func TestGlacierPreflight_NoRetrievalForAFileThatWillFail(t *testing.T) {
 		assert.Empty(t, out, "nothing waits, so the restore runs now and names it")
 	})
 	t.Run("nothing refused", func(t *testing.T) {
-		plan, requested, out := preflightOf(t, &retrievalsS3{}, restoreRun{se: se, targets: targets,
+		// A refusing extractor that refuses nothing, as Linux and macOS
+		// refuse none of these names: the real rules refuse four on Windows.
+		plan, requested, out := preflightOf(t, &retrievalsS3{}, restoreRun{se: refusing{se, nil}, targets: targets,
 			destDir: t.TempDir()})
 		assert.Equal(t, []string{"c0.tar.zst", "c1.tar.zst", "c2.tar.zst"}, requested)
 		assert.Empty(t, plan.refused)
