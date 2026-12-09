@@ -1008,7 +1008,7 @@ func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
 		if size, sized := p.sizes[k]; sized {
 			u.Size = &size
 		}
-		if at := p.modified[k]; !at.IsZero() {
+		if at := p.modified[k]; !untimedListing(at) {
 			u.Modified = &at
 		}
 		if snap.Unlisted == nil {
@@ -1075,8 +1075,9 @@ func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 // that neither sizes, the sizes it gave, show rewritten since the snapshot
 // (#2081), being of the size the snapshot recorded or of none recorded, nor
 // modified, the times it gave, can (#2101 review), as the listing or the
-// snapshot gives none. A manifest written over it of that size can't be
-// told from it.
+// snapshot gives none (untimedListing: a time at or before the Unix epoch,
+// which a store lists every object at, is none). A manifest written over it
+// of that size can't be told from it.
 func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int64,
 	modified map[string]time.Time) []string {
 	var untold []string
@@ -1088,7 +1089,7 @@ func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int6
 		if was, sized := p.sizes[k]; sized && sizes[k] != was {
 			continue
 		}
-		if !p.modified[k].IsZero() && !modified[k].IsZero() {
+		if !untimedListing(p.modified[k]) && !untimedListing(modified[k]) {
 			continue // modifiedHeadless tells
 		}
 		untold = append(untold, k)
@@ -1103,9 +1104,9 @@ func (p *syncParent) untoldWarning(key string, role parentRole, modified map[str
 	var untimed string
 	switch {
 	case p.headless[key] == snapshotRecordsNone: // it says so
-	case modified[key].IsZero():
+	case untimedListing(modified[key]):
 		untimed = ", nor does the store's listing give a time it was last modified"
-	case p.modified[key].IsZero():
+	case untimedListing(p.modified[key]):
 		untimed = ", nor does the snapshot record a time it was last modified"
 	}
 	// #2101 review: "…since the snapshot of it was taken, can't be told"

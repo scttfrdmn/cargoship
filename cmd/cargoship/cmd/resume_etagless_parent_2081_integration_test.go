@@ -76,6 +76,27 @@ func untimedListings2081(base *s3.Client) *s3.Client {
 	})
 }
 
+// epochListings2081 is base on a store whose listings give every object the
+// same time, the Unix epoch, as a gateway that doesn't know an object's time
+// lists it (#2101 re-review).
+func epochListings2081(base *s3.Client) *s3.Client {
+	epoch := middleware.InitializeMiddlewareFunc("epochListings2081", func(ctx context.Context,
+		in middleware.InitializeInput, next middleware.InitializeHandler) (middleware.InitializeOutput, middleware.Metadata, error) {
+		out, md, err := next.HandleInitialize(ctx, in)
+		if l, ok := out.Result.(*s3.ListObjectsV2Output); ok && err == nil {
+			for i := range l.Contents {
+				l.Contents[i].LastModified = aws.Time(time.Unix(0, 0).UTC())
+			}
+		}
+		return out, md, err
+	})
+	return s3.New(base.Options(), func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(st *middleware.Stack) error {
+			return st.Initialize.Add(epoch, middleware.After)
+		})
+	})
+}
+
 // inALaterSecond2081 waits until the clock is in a later second than the
 // one the object at key was last modified in, so an object written over it
 // is listed as last modified after it, on a store that keeps times to the
@@ -196,6 +217,7 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 		name          string
 		head          bool
 		untimed       bool    // the store's listings give no times either
+		epoch         bool    // the store's listings give every object the Unix epoch
 		listsETags    bool    // the store lists ETags by the resume
 		untimedLater  bool    // the store's listings give no times by the resume
 		deniedLater   bool    // the resume's role may not HEAD the manifest
@@ -228,6 +250,14 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 		// warns, as on a store that never gave one.
 		{name: "HEAD denied, the store's listings give no times by the resume", untimedLater: true, warned: true,
 			sized: true},
+		// A time every object is listed at is no time either (#2101
+		// re-review): a rewrite is listed at it too.
+		{name: "HEAD denied, on a store that lists every object at the epoch, unchanged", epoch: true, warned: true,
+			sized: true},
+		{name: "HEAD denied, on a store that lists every object at the epoch, rewritten at its size before the resume",
+			epoch: true, before: sameSize, warned: true, sized: true},
+		{name: "HEAD denied, on a store that lists every object at the epoch, rewritten before the resume",
+			epoch: true, before: otherSize, refused: "was rewritten"},
 		{name: "HEAD denied, on a store that lists no times, unchanged", untimed: true, warned: true, sized: true},
 		{name: "HEAD denied, on a store that lists no times, rewritten before the resume", untimed: true,
 			before: otherSize, refused: "was rewritten"},
@@ -238,6 +268,9 @@ func TestResumedParent_OnAStoreWhoseListingsGiveNoETags(t *testing.T) {
 			e := newUploadEmulator(t)
 			ctx := context.Background()
 			prefix, id, key, client := etaglessParent2081(t, e, c.head, c.untimed)
+			if c.epoch {
+				client = epochListings2081(client)
+			}
 			state := startOn2081(t, e, client, prefix, id)
 			snap, err := resume.LoadParentSnapshot(resumed2081)
 			require.NoError(t, err)

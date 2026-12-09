@@ -605,11 +605,14 @@ resumes check it the same way
   current again, as deleting the current version in a versioned bucket does,
   is listed as modified earlier. Either is refused. Only where the store's
   listings give no times either can one of the same size not be told from
-  it, and the resume warns that it can't. On a store that lists times to the
-  second, so can't one written in the same second as the manifest it
-  replaces. A store that lists ETags by the time of the resume isn't taken
-  for a rewrite: the resume compares the ETag the snapshot holds with the
-  one listed. Before, the resume compared the two listings' empty ETags, and
+  it, and the resume warns that it can't. A store that lists every object at
+  one time, such as the Unix epoch, gives no time either. On a store that
+  lists times to the second, a manifest written in the same second as the
+  one it replaces can't be told either. A store that lists ETags by the time
+  of the resume isn't taken for a rewrite. For a manifest the snapshot holds
+  an ETag of, the resume compares that ETag with the one listed. The
+  version's other objects, which the snapshot holds no ETag of, are compared
+  as on a store that lists none. Before, the resume compared the two listings' empty ETags, and
   saw no rewrite at all
   ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
