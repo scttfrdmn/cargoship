@@ -19,6 +19,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -154,7 +155,7 @@ func TestGates_PriceTheArchivesOverhead(t *testing.T) {
 			require.NoError(t, err)
 			left := state.TotalFiles - state.CompletedFiles
 			return gateCase{gb: float64(state.TotalBytes-state.CompletedBytes) / (1 << 30), files: left,
-				members: resumeMembers(state.SourceDir, left),
+				members: resumeGateMembers(t, state),
 				gated:   func() error { out, err := runResumeCmd(t, id); return wrapOut(err, out) }}
 		}},
 		{name: "migrate", setup: func(t *testing.T, e *uploadEmulator, prefix string) gateCase {
@@ -217,6 +218,21 @@ func TestGates_PriceTheArchivesOverhead(t *testing.T) {
 				stored, objects, c.gb*(1<<30))
 		})
 	}
+}
+
+// resumeGateMembers is the ArchiveMembers the gate prices a resume of
+// state with (resumeGateLoad): the files left, by its counts or a scan of its
+// source, whichever is more (#2097 review, Q4), at the frame size it
+// recorded (L2).
+func resumeGateMembers(t *testing.T, state *resume.UploadState) pipeline.ArchiveMembers {
+	t.Helper()
+	files, err := manifest.ScanLocalFiles(state.SourceDir)
+	require.NoError(t, err)
+	left := max(state.TotalFiles-state.CompletedFiles, int64(len(files))-state.CompletedFiles, 0)
+	m := resumeMembers(state.SourceDir, files, nil, left)
+	require.NotNil(t, state.Settings, "a state records its settings")
+	m.FrameSize = state.Settings.FrameSize
+	return m
 }
 
 // wrapOut is err with the command's output out, for the message.

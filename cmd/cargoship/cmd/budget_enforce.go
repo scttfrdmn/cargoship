@@ -228,12 +228,17 @@ func (l budgetLoad) pricedBytes() int64 {
 // gateMembers is the ArchiveMembers the gate prices an upload of files, a
 // scan of root, with: none when the upload stores each file as its own
 // object (objects, gateObjects's count, is set for a direct upload), else
-// ArchiveMembersOf.
-func gateMembers(objects int64, root string, files []manifest.FileInfo) pipeline.ArchiveMembers {
+// ArchiveMembersOf, at the frame size cfg, the upload's pipeline config,
+// cuts its chunks into (#2097 review, L2).
+func gateMembers(objects int64, cfg *pipeline.PipelineConfig, root string, files []manifest.FileInfo) pipeline.ArchiveMembers {
 	if objects > 0 {
 		return pipeline.ArchiveMembers{}
 	}
-	return pipeline.ArchiveMembersOf(root, files)
+	m := pipeline.ArchiveMembersOf(root, files)
+	if cfg != nil && m.Files > 0 {
+		m.FrameSize = cfg.FrameSize
+	}
+	return m
 }
 
 // storageClasses is the classes l is priced at: l.classes, else sc.

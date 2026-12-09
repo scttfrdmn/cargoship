@@ -415,12 +415,16 @@ Where the projection errs:
   size before compression and, for a chunked upload, an allowance for what
   the archive stores beside them: for each file, a tar header, a PAX header
   (counted for every file, since the gate can't see the owner ids and names
-  that need one), its padding to 512 bytes and a chunk's end blocks, about
-  3 KiB with a source path of up to 256 bytes, more for a longer one; and
-  zstd's headers, 0.05% of the size. That errs high: for data that
-  compresses, and for many tiny files, whose headers zstd mostly compresses
-  away. A resume counts each file left with the longest path in its source.
-  A direct upload stores each file as it is, so it gets no allowance. The
+  that need one), its padding to 512 bytes and a chunk's end blocks: 2.6 to
+  3.1 KiB a file with a source path of up to 256 bytes, more for a longer
+  one; and zstd's headers, at most 0.04% of the size at the smallest
+  `--frame-size`, 64 KiB, and more for the smaller frames a resume of an
+  upload interrupted before v0.50.0 can still cut. That errs high: for data
+  that compresses, and for many tiny files, whose headers zstd mostly
+  compresses away. A resume counts each file left, by its state or by a scan
+  of its source if that has grown since, at 3.1 KiB with the longest path in
+  its source; a resume or migration that can't scan its source, at about
+  7 KiB. A direct upload stores each file as it is, so it gets no allowance. The
   volume quota counts the files' size alone. Before v0.52.0 a chunked
   upload's archive overhead wasn't counted, so the gate erred low for many
   tiny files that don't compress

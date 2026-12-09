@@ -57,7 +57,9 @@ func treeMembers(t *testing.T, src string) pipeline.ArchiveMembers {
 	t.Helper()
 	files, err := manifest.ScanLocalFiles(src)
 	require.NoError(t, err)
-	return pipeline.ArchiveMembersOf(src, files)
+	m := pipeline.ArchiveMembersOf(src, files)
+	m.FrameSize = pipeline.DefaultFrameSize // every command's frames but upload --frame-size's (#2097 review, L2)
+	return m
 }
 
 // gateRefusal runs a `create upload --resume` of src under prefix in project,

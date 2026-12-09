@@ -642,6 +642,8 @@ type extractionStats struct {
 // under dir, files of them, which the upload archives (#1970): a scan of
 // dir, or, when it can't be scanned, files with the longest name a path can
 // be (pipeline.UnknownMemberName). The upload then says what it can't read.
+// Its frame size isn't given: the upload cuts the default's frames, which
+// the smallest the allowance assumes bound (ArchiveMembers.FrameSize).
 func extractedMembers(dir string, files int64) pipeline.ArchiveMembers {
 	if scanned, err := manifest.ScanLocalFiles(dir); err == nil {
 		return pipeline.ArchiveMembersOf(dir, scanned)

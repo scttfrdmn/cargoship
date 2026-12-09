@@ -16,16 +16,28 @@ const (
 	// paxOtherRecords bounds the records of a PAX extended header other than
 	// its path: the uid and gid ustar can't hold (over 2,097,151, as SSSD's
 	// AD ID mapping gives), a user or group name over 32 bytes, a size of
-	// 8 GiB or more, an mtime before 1970.
+	// 8 GiB or more, an mtime before 1970. #2097 review, L1: it can be
+	// exceeded, by user and group names of about 80 bytes or more beside a
+	// 256-byte path, which push the records into another block. A chunk of
+	// two or more files still fits, as each file is counted a chunk's end
+	// blocks and last frame, 1,088 bytes, which a chunk has once; and a
+	// chunk of one file is a large file's, whose bytes' zstd term covers it.
+	// Raising it would charge every file another block.
 	paxOtherRecords = 256
 	// zstdLastFrame bounds a chunk's last zstd frame's header, checksum and
 	// block header.
 	zstdLastFrame = 64
-	// zstdDivisor: zstd stores a block it can't compress as it is, with a
-	// 3-byte header for each 128 KiB, and a frame adds at most 18 bytes, one
-	// at least every 64 KiB (the smallest --frame-size): under one byte in
-	// 2,048.
-	zstdDivisor = 2048
+	// zstdFrame bounds what a zstd frame adds beyond its blocks: its magic
+	// number (4 bytes), its header (at most 14) and its checksum (4).
+	zstdFrame = 22
+	// zstdBlock is zstd's largest block. zstd stores a block it can't
+	// compress as it is, after a zstdBlockHeader of its own, and a frame
+	// holds at least one block.
+	zstdBlock       = 128 << 10
+	zstdBlockHeader = 3
+	// zstdSmallestFrame is the smallest frame size ArchiveMembers assumes
+	// where none is given: the smallest --frame-size but 0 (#1627), 64 KiB.
+	zstdSmallestFrame = 64 << 10
 
 	// UnknownMemberName is the longest member name ArchiveMembers assumes
 	// where the names aren't known: Linux's PATH_MAX, the longest path a
@@ -40,39 +52,91 @@ const (
 type ArchiveMembers struct {
 	Files       int64
 	LongestName int
+	// Summed is set where each file is known (ArchiveMembersOf), and then
+	// Padding is the sum of each file's data's padding to tar's blocks, and
+	// PAXRecords the sum of the blocks of each file's PAX records for its own
+	// name (#2097 review, L4). Without them each file is counted at the most:
+	// 511 bytes of padding, and the records' blocks for the longest name.
+	Summed     bool
+	Padding    int64
+	PAXRecords int64
+	// FrameSize is the size of the zstd frames the upload cuts its chunks
+	// into, PipelineConfig.FrameSize: the smaller, the more frames, each with
+	// its own header (#2097 review, L2). A resume runs at the size its state
+	// recorded, which before v0.50.0 could be as small as a byte (#1627). 0
+	// or less is no frames, or a size not given, either of which is bounded
+	// as frames of zstdSmallestFrame.
+	FrameSize int64
 }
 
 // ArchiveMembersOf is the ArchiveMembers of files, a scan of root whose paths
-// are relative to it (manifest.ScanLocalFiles).
+// are relative to it (manifest.ScanLocalFiles), summed over each file.
 func ArchiveMembersOf(root string, files []manifest.FileInfo) ArchiveMembers {
-	m := ArchiveMembers{Files: int64(len(files))}
+	if len(files) == 0 {
+		return ArchiveMembers{}
+	}
+	m := ArchiveMembers{Files: int64(len(files)), Summed: true}
 	base := len(filepath.ToSlash(root)) + 1
 	for _, f := range files {
-		m.LongestName = max(m.LongestName, base+len(f.Path))
+		name := base + len(f.Path)
+		m.LongestName = max(m.LongestName, name)
+		m.PAXRecords += paxRecords(name)
+		m.Padding += tarPadding(f.Size)
 	}
 	return m
+}
+
+// paxRecords is the size of the blocks of a PAX extended header's records
+// for a member named by name bytes, with the others it can hold
+// (paxOtherRecords).
+func paxRecords(name int) int64 {
+	return (int64(max(name, 0)) + paxOtherRecords + tarBlock - 1) / tarBlock * tarBlock // the package's own max, of ints
+}
+
+// tarPadding is what tar pads a member's data of size bytes with, to a whole
+// number of blocks.
+func tarPadding(size int64) int64 {
+	if size < 0 {
+		size = 0
+	}
+	return (tarBlock - size%tarBlock) % tarBlock
 }
 
 // Allowance bounds what a chunked upload of m's files, bytes in all, stores
 // beyond those bytes (#1970), so that the budget gate, which prices the
 // upload before it is archived, errs high. For each file: its tar header; a
 // PAX extended header, counted for every file, since the gate can't see the
-// owner ids and names that need one, with its records' blocks for the
-// longest name; its data's padding to tar's blocks; and a chunk's end blocks
-// and last zstd frame, as a chunk holds at least one file. And zstd's
-// headers on data it can't compress, a byte in zstdDivisor. It gives no
-// credit for compression, which isn't known until the upload runs. 0 for
-// no files.
+// owner ids and names that need one, with its records' blocks for its name;
+// its data's padding to tar's blocks; and a chunk's end blocks and last zstd
+// frame, as a chunk holds at least one file. And zstd's headers on data it
+// can't compress (zstdOverhead). It gives no credit for compression, which
+// isn't known until the upload runs. 0 for no files.
 func (m ArchiveMembers) Allowance(bytes int64) int64 {
 	if m.Files <= 0 {
 		return 0
 	}
-	name := int64(max(m.LongestName, 0)) // the package's own max, of ints
-	pax := tarBlock + (name+paxOtherRecords+tarBlock-1)/tarBlock*tarBlock
-	perFile := tarBlock + pax + tarBlock - 1 + 2*tarBlock + zstdLastFrame
-	archived := m.Files * perFile
+	records, padding := m.PAXRecords, m.Padding
+	if !m.Summed {
+		records, padding = m.Files*paxRecords(m.LongestName), m.Files*(tarBlock-1)
+	}
+	archived := m.Files*(tarBlock+tarBlock+2*tarBlock+zstdLastFrame) + records + padding
 	if bytes < 0 {
 		bytes = 0
 	}
-	return archived + (bytes+archived)/zstdDivisor + 1
+	return archived + zstdOverhead(bytes+archived, m.FrameSize)
+}
+
+// zstdOverhead bounds what zstd adds to total bytes of tar it compresses in
+// frames of frameSize (ArchiveMembers.FrameSize), storing each block it can't
+// compress as it is: each frame's header and checksum, and each block's
+// header, a frame having at least one block. A frame is cut once it holds
+// frameSize bytes, so a chunk has at most total/frameSize frames besides its
+// last, which zstdLastFrame counts.
+func zstdOverhead(total, frameSize int64) int64 {
+	if frameSize <= 0 {
+		frameSize = zstdSmallestFrame
+	}
+	frames := total / frameSize
+	blocks := total/zstdBlock + 1 + frames
+	return frames*zstdFrame + blocks*zstdBlockHeader
 }

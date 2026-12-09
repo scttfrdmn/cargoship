@@ -1433,29 +1433,47 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 // otherwise carry the archive's allowance (resumeMembers, #1970). The state
 // restores --auto-tier, so the rest can land in any class it reaches, priced
 // at the dearest as upload's is (#1607, #1443).
+//
+// #2097 review, Q4: what is left is what the state counts, or, for a source
+// that has grown since the interruption, what a scan of it finds beyond
+// what the state says is stored, whichever is more, in files and bytes
+// alike. A scan that fails leaves the state's counts. The archive's frames
+// are the size the state recorded (L2), which the resume runs with.
 func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	cfg := newResumePipelineConfig(state, nil, nil)
 	left := max(state.TotalFiles-state.CompletedFiles, 0)
+	leftBytes := max(state.TotalBytes-state.CompletedBytes, 0)
+	files, scanErr := manifest.ScanLocalFiles(state.SourceDir)
+	if scanErr == nil {
+		var scanned int64
+		for _, f := range files {
+			scanned += f.Size
+		}
+		left = max(left, int64(len(files))-state.CompletedFiles)
+		leftBytes = max(leftBytes, scanned-state.CompletedBytes)
+	}
 	load := budgetLoad{
-		sizeGB:  float64(max(state.TotalBytes-state.CompletedBytes, 0)) / (1 << 30),
+		sizeGB:  float64(leftBytes) / (1 << 30),
 		objects: gateObjects(ctx, cfg, state.SourceDir, int(left)),
 		classes: autoTierClasses(cfg.TierSelector),
 	}
 	if load.objects == 0 {
-		load.members = resumeMembers(state.SourceDir, left)
+		load.members = resumeMembers(state.SourceDir, files, scanErr, left)
+		load.members.FrameSize = cfg.FrameSize
 	}
 	return load
 }
 
 // resumeMembers is the ArchiveMembers the budget gate prices a resume's
-// files left, left of them under root, its source, with (#1970): the state
-// names none of them, so each is counted with the longest name a scan of
-// root finds, or, when root can't be scanned, the longest a path can be
+// files left, left of them under root, its source, with (#1970): files, a
+// scan of root, or scanErr, why it failed. The state names none of the files
+// left, so each is counted at the most, with the longest name the scan
+// finds, or, when root can't be scanned, the longest a path can be
 // (pipeline.UnknownMemberName). A scan that fails doesn't refuse: the run
 // says what it can't read, as it did.
-func resumeMembers(root string, left int64) pipeline.ArchiveMembers {
+func resumeMembers(root string, files []manifest.FileInfo, scanErr error, left int64) pipeline.ArchiveMembers {
 	m := pipeline.ArchiveMembers{Files: left, LongestName: pipeline.UnknownMemberName}
-	if files, err := manifest.ScanLocalFiles(root); err == nil {
+	if scanErr == nil {
 		m.LongestName = pipeline.ArchiveMembersOf(root, files).LongestName
 	}
 	return m

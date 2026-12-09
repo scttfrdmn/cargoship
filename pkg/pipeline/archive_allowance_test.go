@@ -2,10 +2,13 @@ package pipeline
 
 import (
 	"archive/tar"
+	"bytes"
+	"crypto/rand"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -37,7 +40,8 @@ func tarBytes(t *testing.T, h *tar.Header, size int64) int64 {
 // them all (a uid and gid over 2,097,151, 64-byte user and group names, an
 // mtime before 1970, a file of 8 GiB or more, shown here by its header
 // alone), a one-file chunk's tar is at most the file's bytes and its
-// allowance.
+// allowance: counted at the most, and summed over the file as
+// ArchiveMembersOf counts it (#2097 review, L4).
 func TestArchiveMembers_AllowanceBoundsTheTarOverhead(t *testing.T) {
 	for _, name := range []int{2, 100, 155, 256, 257, 300, 511, 1024, 4096} {
 		for _, size := range []int64{0, 1, 511, 512, 513, 100 << 10} {
@@ -52,6 +56,10 @@ func TestArchiveMembers_AllowanceBoundsTheTarOverhead(t *testing.T) {
 				got := tarBytes(t, h, size)
 				m := ArchiveMembers{Files: 1, LongestName: name}
 				assert.LessOrEqual(t, got, size+m.Allowance(size), "a %d-byte name, %d bytes, every field PAX's: %v", name, size, worst)
+				summed := ArchiveMembersOf("", []manifest.FileInfo{{Path: strings.Repeat("x", name-1), Size: size}})
+				require.Equal(t, name, summed.LongestName)
+				assert.LessOrEqual(t, got, size+summed.Allowance(size), "summed: a %d-byte name, %d bytes, every field PAX's: %v",
+					name, size, worst)
 			}
 		}
 	}
@@ -65,9 +73,14 @@ func TestArchiveMembers_AllowanceBoundsTheTarOverhead(t *testing.T) {
 		"the header of a file of 8 GiB with every other field PAX's, its padding and the end blocks")
 }
 
-// TestArchiveMembers_Allowance pins the allowance's arithmetic (#1970).
+// TestArchiveMembers_Allowance pins the allowance's arithmetic (#1970): per
+// file at the most where the files aren't known, summed over each where they
+// are (#2097 review, L4), and zstd's term from the frame size (L2).
 func TestArchiveMembers_Allowance(t *testing.T) {
 	const perFile = 512 + 1024 + 511 + 1024 + 64 // a header, a PAX header of one records block, padding, end blocks, a frame
+	tenKiB := ArchiveMembersOf("/s", []manifest.FileInfo{{Path: "a", Size: 10 << 10}})
+	twoNames := ArchiveMembersOf("/s", []manifest.FileInfo{{Path: "a", Size: 512},
+		{Path: strings.Repeat("d", 597), Size: 1024}}) // names of 4 and 600 bytes
 	for name, tc := range map[string]struct {
 		m     ArchiveMembers
 		bytes int64
@@ -75,15 +88,27 @@ func TestArchiveMembers_Allowance(t *testing.T) {
 	}{
 		"no files":               {m: ArchiveMembers{}, bytes: 1 << 30, want: 0},
 		"no files, negative":     {m: ArchiveMembers{Files: -1, LongestName: 10}, bytes: 10, want: 0},
-		"one file, a short name": {m: ArchiveMembers{Files: 1, LongestName: 20}, want: perFile + perFile/2048 + 1},
+		"one file, a short name": {m: ArchiveMembers{Files: 1, LongestName: 20}, want: perFile + 3},
 		"a name of 256 bytes, one records block": {m: ArchiveMembers{Files: 1, LongestName: 256},
-			want: perFile + perFile/2048 + 1},
+			want: perFile + 3},
 		"a name of 257 bytes, two": {m: ArchiveMembers{Files: 1, LongestName: 257},
-			want: perFile + 512 + (perFile+512)/2048 + 1},
+			want: perFile + 512 + 3},
+		// 16,431 frames of 64 KiB and 24,647 blocks.
 		"1,000 files of 1 GiB": {m: ArchiveMembers{Files: 1000, LongestName: 60}, bytes: 1 << 30,
-			want: 1000*perFile + (1<<30+1000*perFile)/2048 + 1},
+			want: 1000*perFile + 16431*22 + 24647*3},
 		"negative bytes count none": {m: ArchiveMembers{Files: 1, LongestName: 20}, bytes: -5,
-			want: perFile + perFile/2048 + 1},
+			want: perFile + 3},
+		// The review's figure: 2,624 bytes, not 3,135.
+		"summed: a 10 KiB file, its padding exact": {m: tenKiB, bytes: 10 << 10, want: 2624 + 3},
+		"summed: each file's records for its own name": {m: twoNames, bytes: 1536,
+			want: 2*(512+512+1024+64) + 512 + 1024 + 3},
+		// 65,731 frames and 65,740 blocks: frames of 16 bytes, as a resumed
+		// state from before v0.50.0 can record (#1627).
+		"frames of 16 bytes": {m: ArchiveMembers{Files: 1, LongestName: 20, FrameSize: 16}, bytes: 1 << 20,
+			want: perFile + 65731*22 + 65740*3},
+		// 64 frames of 16 MiB, 8,257 blocks.
+		"the default frames": {m: ArchiveMembers{Files: 1, LongestName: 20, FrameSize: DefaultFrameSize}, bytes: 1 << 30,
+			want: perFile + 64*22 + 8257*3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			assert.Equal(t, tc.want, tc.m.Allowance(tc.bytes))
@@ -91,12 +116,45 @@ func TestArchiveMembers_Allowance(t *testing.T) {
 	}
 }
 
+// TestZstdOverhead_BoundsRealFrames pins #2097 review, L2, against zstd as
+// the archiver runs it: random data, which zstd can't compress, cut into
+// frames of each size, from the smallest a state before v0.50.0 can record
+// to the default, is at most its bytes and zstdOverhead, beside its last
+// frame (zstdLastFrame). It assumed frames of 64 KiB, and frames of 16 bytes
+// store about twice their bytes.
+func TestZstdOverhead_BoundsRealFrames(t *testing.T) {
+	data := make([]byte, 2<<20)
+	_, err := rand.Read(data)
+	require.NoError(t, err)
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderConcurrency(1))
+	require.NoError(t, err)
+	for _, frame := range []int64{16, 1 << 10, 64 << 10, 1 << 20, DefaultFrameSize} {
+		var out countingSink
+		for off := int64(0); off < int64(len(data)); off += frame {
+			end := off + frame
+			if end > int64(len(data)) {
+				end = int64(len(data))
+			}
+			var buf bytes.Buffer
+			enc.Reset(&buf)
+			_, err := enc.Write(data[off:end])
+			require.NoError(t, err)
+			require.NoError(t, enc.Close())
+			out.n += int64(buf.Len())
+		}
+		total := int64(len(data))
+		assert.LessOrEqual(t, out.n, total+zstdOverhead(total, frame)+zstdLastFrame, "frames of %d bytes", frame)
+	}
+}
+
 // TestArchiveMembersOf: a member is named after the file's path under the
 // root the scan walked, so the longest name is the root's and the longest
-// relative path's, with the separator.
+// relative path's, with the separator. Each file's padding and PAX records
+// are summed (#2097 review, L4).
 func TestArchiveMembersOf(t *testing.T) {
-	files := []manifest.FileInfo{{Path: "a.txt", Size: 1}, {Path: "sub/dir/longest-name.txt", Size: 2}, {Path: "b", Size: 3}}
-	assert.Equal(t, ArchiveMembers{Files: 3, LongestName: len("/data/src") + 1 + len("sub/dir/longest-name.txt")},
-		ArchiveMembersOf("/data/src", files))
+	files := []manifest.FileInfo{{Path: "a.txt", Size: 1}, {Path: "sub/dir/longest-name.txt", Size: 512},
+		{Path: strings.Repeat("b", 300), Size: 513}}
+	assert.Equal(t, ArchiveMembers{Files: 3, LongestName: len("/data/src") + 1 + 300, Summed: true,
+		Padding: 511 + 0 + 511, PAXRecords: 512 + 512 + 1024}, ArchiveMembersOf("/data/src", files))
 	assert.Equal(t, ArchiveMembers{}, ArchiveMembersOf("/data/src", nil))
 }
