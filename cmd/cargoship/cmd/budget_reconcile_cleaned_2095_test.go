@@ -24,8 +24,8 @@ var cleanedAt = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // refusedV is how reconcile's warning of upload V, under x//y, that it can't
 // count whole ends (#2106 review round 2, Low 1).
-const refusedV = `, so upload "V" is left unmeasured (manifest_only): a direct upload before v0.52.0 may have stored ` +
-	`files of it under "x/y", and a count without them would book them as deleted` + "\n"
+const refusedV = `, so reconcile counts none of upload "V"'s data, and leaves any entry of it unmeasured (manifest_only): ` +
+	`a direct upload before v0.52.0 may have stored files of it under "x/y", and a count without them would book them as deleted` + "\n"
 
 // unmeasuredXY is why the listing counts none of an upload's data under
 // x//y that it can't count whole (cost.ListedUpload.Unmeasured), which the
@@ -167,9 +167,9 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured(t *t
 	} {
 		assert.Contains(t, warned.String(), want)
 	}
-	assert.Equal(t, 3, bytes.Count(warned.Bytes(), []byte(` is left unmeasured (manifest_only): `)), "each is said once")
-	assert.Contains(t, warned.String(), `, so upload "A" is left unmeasured (manifest_only): a direct upload before v0.52.0 may have stored `+
-		`files of it under "x/y", and a count without them would book them as deleted`+"\n")
+	assert.Equal(t, 3, bytes.Count(warned.Bytes(), []byte(`, and leaves any entry of it unmeasured (manifest_only): `)), "each is said once")
+	assert.Contains(t, warned.String(), `, so reconcile counts none of upload "A"'s data, and leaves any entry of it unmeasured (manifest_only): `+
+		`a direct upload before v0.52.0 may have stored files of it under "x/y", and a count without them would book them as deleted`+"\n")
 }
 
 // TestListReconcileLocation_ReadsWhatItReadsAtOnePrefix pins what #2095 reads:
@@ -372,6 +372,67 @@ func TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured(t *testing.T) 
 			require.Len(t, warned, 1, "one warning, of the upload")
 			assert.True(t, strings.HasPrefix(warned[0], "warning: "+tc.warns), warned[0])
 			assert.True(t, strings.HasSuffix(warned[0], tail), warned[0])
+		})
+	}
+}
+
+// TestBudgetReconcile_AnUploadLeftUnmeasuredElsewhereKeepsItsEntryOpen pins
+// #2106's delta review, M1. Upload V's entry is recorded under s3://a/x//y,
+// which holds none of it now, and s3://b/x//y holds it, but reconcile can't
+// count it there: S3 doesn't serve its manifest, or denies listing its root
+// under the prefix cleaned. Since it was refused there with no data at all,
+// the entry was closed gone, booking a deletion of data that may have been
+// moved there, which no run then adopts; with its manifest read, it stays
+// open (replica). It stays open now, and a run with --adopt books no move.
+func TestBudgetReconcile_AnUploadLeftUnmeasuredElsewhereKeepsItsEntryOpen(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name   string
+		unread bool   // the manifest has no body: a GET of it answers NoSuchKey
+		denied string // a prefix of b that S3 denies listing
+		adopt  bool
+	}{
+		{name: "a manifest S3 doesn't serve", unread: true},
+		{name: "a manifest S3 doesn't serve, with --adopt", unread: true, adopt: true},
+		{name: "S3 denies listing its root there", denied: "x/y/uploads/V/"},
+		{name: "S3 denies listing its root there, with --adopt", denied: "x/y/uploads/V/", adopt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src",
+				Files: []manifest.FileEntry{
+					{Path: "/src/t.txt", S3Key: "x//y/uploads/V/files/t.txt", Size: 5},
+					{Path: "/src/a.txt", S3Key: "x/y/uploads/V/files/a.txt", Size: 1000},
+				}}
+			f := &fakeBuckets{pageSize: 1, deniedPrefixes: map[string]bool{}}
+			if tc.denied != "" {
+				f.deniedPrefixes["b/"+tc.denied] = true
+			}
+			for _, fe := range m.Files {
+				f.put("b", fe.S3Key, fe.Size, s3types.ObjectStorageClassStandard, at)
+			}
+			if tc.unread {
+				f.put("b", "x//y/uploads/V/manifest.json.gz", 9, s3types.ObjectStorageClassStandard, cleanedAt)
+			} else {
+				storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
+			}
+			mgr, err := loadCostManager(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "V", []cost.ClassUsage{{
+				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: 1005, StoredBytes: 1005, Objects: 2,
+				Location: "s3://a/x//y"}}, "us-east-1", "V", "p", nil))
+
+			var stderr bytes.Buffer
+			out, err := reconcileRun(t, f, reconcileOptions{project: "p", locations: []string{"s3://b/x//y"}, apply: true, adopt: tc.adopt, stderr: &stderr})
+			require.NoError(t, err, out)
+			t.Log(out, stderr.String())
+			assert.NotContains(t, out, "gone", "nothing of it is closed gone")
+			assert.NotContains(t, out, "moved_", "no move is booked")
+			es := accrualEntryOf(t, "V")
+			require.Len(t, es, 1)
+			assert.Empty(t, es[0].Closes, "it stays open")
+			assert.Regexp(t, `manifest_only "V" \(project "p", "STANDARD", entry \w+\): none of its upload's objects is stored under "s3://a/x//y", `+
+				`but its upload is stored under "s3://b/x//y", where reconcile counts none of it: `+regexp.QuoteMeta(unmeasuredXY), out)
 		})
 	}
 }

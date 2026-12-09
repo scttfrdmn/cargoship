@@ -185,7 +185,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  files at <prefix>/<path>, outside it, so its data may be
                  there still. Or, under a prefix with an interior //, or a
                  . or .. segment, reconcile can't count all of a direct
-                 upload's files, so it counts none; a warning says why.
+                 upload's files, so it counts none; a warning says why. An
+                 entry of such an upload recorded where none of it is
+                 stored stays open too, naming where it is: it may have
+                 been moved there, and --adopt books no move it can't size.
   not_found      it has no location, and its upload isn't under any location
                  listed, or is matched only by where its other entries are
                  recorded, which the reason names: --location with it checks
@@ -769,7 +772,8 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			"(a warning says why), so it counts none of its data: a count without them would book them as deleted", cleaned)
 		uploads[id] = u
 		if warn != nil {
-			_, _ = fmt.Fprintf(warn, "warning: %s, so upload %q is left unmeasured (manifest_only): a direct upload before v0.52.0 "+
+			_, _ = fmt.Fprintf(warn, "warning: %s, so reconcile counts none of upload %q's data, and leaves any entry of it unmeasured "+
+				"(manifest_only): a direct upload before v0.52.0 "+
 				"may have stored files of it under %q, and a count without them would book them as deleted\n", why, id, cleaned)
 		}
 	}

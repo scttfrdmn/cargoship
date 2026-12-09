@@ -382,10 +382,13 @@ func (s *s3AccrualStore) recordListings(seen []listingSeen) (int, error) {
 }
 
 // listingsOf is what a run of req records: each location it listed in
-// full, at its snapshot, with each upload storing data there. One S3 says
-// is missing isn't recorded, since a wrong endpoint can say that of a
-// bucket that exists; its older record stands. One S3 denied listing isn't
-// in req.Listings.
+// full, at its snapshot, with each upload storing data there, counted or
+// not (ListedUpload.Held): one it left unmeasured is stored there, and
+// recorded absent, it would bound a later run's move there from this
+// snapshot, which errs low (#2106 delta review, L1). One S3 says is missing
+// isn't recorded, since a wrong endpoint can say that of a bucket that
+// exists; its older record stands. One S3 denied listing isn't in
+// req.Listings.
 func listingsOf(req ReconcileRequest) []listingSeen {
 	var out []listingSeen
 	for _, ls := range req.Listings {
@@ -398,7 +401,7 @@ func listingsOf(req ReconcileRequest) []listingSeen {
 		}
 		r := listingSeen{location: key, at: req.At.UTC()}
 		for id, u := range ls.Uploads {
-			if len(u.Data) > 0 {
+			if u.Held() {
 				r.uploads = append(r.uploads, id)
 			}
 		}

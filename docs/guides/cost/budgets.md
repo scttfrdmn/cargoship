@@ -1001,6 +1001,9 @@ stored at the cleaned prefix. It counts none either when it can't read the
 manifest, the manifest records another upload ID, or S3 denies listing the
 upload's root there. Each such upload is warned of and left unmeasured
 (`manifest_only`), even its files under the location's own `uploads/`. An
+entry of it recorded under another location, where none of it is stored, is
+left open too (`manifest_only`), naming where it is: it may have been moved
+there, and `--adopt` books no move it can't size. An
 upload resumed by v0.52.0 can have files under both roots. Under a prefix
 whose cleaned form is the bucket root (`x/..`), such files still aren't
 counted.

@@ -117,7 +117,10 @@ It leaves an entry as it is, and says why, when it can't tell:
                  files at &lt;prefix&gt;/&lt;path&gt;, outside it, so its data may be
                  there still. Or, under a prefix with an interior //, or a
                  . or .. segment, reconcile can't count all of a direct
-                 upload's files, so it counts none; a warning says why.
+                 upload's files, so it counts none; a warning says why. An
+                 entry of such an upload recorded where none of it is
+                 stored stays open too, naming where it is: it may have
+                 been moved there, and --adopt books no move it can't size.
   not_found      it has no location, and its upload isn't under any location
                  listed, or is matched only by where its other entries are
                  recorded, which the reason names: --location with it checks
