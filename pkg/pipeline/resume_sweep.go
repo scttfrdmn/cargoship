@@ -344,7 +344,7 @@ func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []st
 			}
 			reason := why[o.key]
 			if err != nil {
-				reason = errors.Unwrap(err).Error()
+				reason = manifest.DeleteCause(err).Error()
 			}
 			fmt.Fprintf(os.Stderr, "⚠️  Could not delete s3://%s/%s, which a stopped run stored and no manifest names: "+
 				"%s. It may still be stored and billed until you delete it; the budget counts it\n",

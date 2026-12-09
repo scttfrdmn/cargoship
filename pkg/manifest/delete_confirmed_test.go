@@ -170,15 +170,72 @@ func TestDeleteConfirmed_Batches(t *testing.T) {
 	})
 }
 
-// TestUnconfirmedCountAndFailedOf pins that a key with two errors counts
-// once, that an error of a key not sent, or of one confirmed, isn't counted,
-// and that FailedOf joins a key's errors.
-func TestUnconfirmedCountAndFailedOf(t *testing.T) {
-	e := func(key, code string) types.Error {
-		return types.Error{Key: aws.String(key), Code: aws.String(code), Message: aws.String("m")}
+// keyError is a per-key error of key, with code.
+func keyError(key, code string) types.Error {
+	return types.Error{Key: aws.String(key), Code: aws.String(code), Message: aws.String("m")}
+}
+
+// TestUnconfirmed pins that each key sent and not confirmed is counted once,
+// by its first error, and that an error of a key not sent, or of one
+// confirmed, isn't counted: a refusal XML misread, "Icon\n" for "Icon\r"
+// (#2035 review, M1), names no key sent, or another batch's (#2089 review).
+func TestUnconfirmed(t *testing.T) {
+	refusedLF, unconfirmedCR := keyError("Icon\n", "AccessDenied"), keyError("Icon\r", NotConfirmed)
+	for _, tc := range []struct {
+		name            string
+		keys, confirmed []string
+		failed, want    []types.Error
+	}{
+		{"every key confirmed", []string{"a", "b"}, []string{"a", "b"}, nil, nil},
+		{"a key refused", []string{"a", "b"}, []string{"a"}, []types.Error{keyError("b", "AccessDenied")},
+			[]types.Error{keyError("b", "AccessDenied")}},
+		{"a key with two errors, by its first", []string{"a", "b"}, []string{"a"},
+			[]types.Error{keyError("b", "AccessDenied"), keyError("b", NotConfirmed)}, []types.Error{keyError("b", "AccessDenied")}},
+		{"in the order failed holds them", []string{"a", "b", "c"}, nil,
+			[]types.Error{keyError("c", "x"), keyError("a", "y"), keyError("b", "z")},
+			[]types.Error{keyError("c", "x"), keyError("a", "y"), keyError("b", "z")}},
+		{"a misread refusal of a key still stored", []string{"a", "Icon\r"}, []string{"a"},
+			[]types.Error{unconfirmedCR, refusedLF}, []types.Error{unconfirmedCR}},
+		{"a misread refusal of a key gone (round 3, Low 2)", []string{"a", "Icon\r"}, []string{"a", "Icon\r"},
+			[]types.Error{refusedLF}, nil},
+		{"a misread refusal naming a key confirmed", []string{"Icon\n", "Icon\r"}, []string{"Icon\n"},
+			[]types.Error{unconfirmedCR, refusedLF}, []types.Error{unconfirmedCR}},
+		{"an error of a key confirmed", []string{"a"}, []string{"a"}, []types.Error{keyError("a", "AccessDenied")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, Unconfirmed(tc.keys, tc.confirmed, tc.failed))
+			assert.Equal(t, len(tc.want), UnconfirmedCount(tc.keys, tc.confirmed, tc.failed))
+		})
 	}
-	failed := []types.Error{e("b", "AccessDenied"), e("b", NotConfirmed), e("x", "AccessDenied"), e("a", "AccessDenied")}
-	assert.Equal(t, 1, UnconfirmedCount([]string{"a", "b", "c"}, []string{"a"}, failed))
+}
+
+// TestDeleteCause pins that DeleteCause is the error of the request a
+// DeleteConfirmed err names its batch for, and err itself when it wraps
+// none, so a caller's .Error() of it can't panic (#2089 review).
+func TestDeleteCause(t *testing.T) {
+	throttled := errors.New("throttled")
+	_, _, wrapped := DeleteConfirmed(context.Background(), &fakeDelete{err: throttled}, "b", []string{"a"}, nil)
+	require.ErrorContains(t, wrapped, "delete batch 0-1: throttled")
+	for _, tc := range []struct {
+		name      string
+		err, want error
+	}{
+		{"DeleteConfirmed's error", wrapped, throttled},
+		{"an error that wraps none", throttled, throttled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := DeleteCause(tc.err)
+			require.NotNil(t, got)
+			assert.Same(t, tc.want, got)
+			assert.Equal(t, "throttled", got.Error())
+		})
+	}
+}
+
+// TestFailedOf pins that FailedOf joins a key's errors.
+func TestFailedOf(t *testing.T) {
+	failed := []types.Error{keyError("b", "AccessDenied"), keyError("b", NotConfirmed), keyError("x", "AccessDenied"),
+		keyError("a", "AccessDenied")}
 	assert.Equal(t, map[string]string{"a": "AccessDenied: m", "b": "AccessDenied: m; NotConfirmed: m",
 		"x": "AccessDenied: m"}, FailedOf(failed))
 	assert.Empty(t, FailedOf(nil))

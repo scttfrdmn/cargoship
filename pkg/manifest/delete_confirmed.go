@@ -29,18 +29,18 @@ const NotConfirmed = "NotConfirmed"
 
 // DeleteConfirmed deletes keys with DeleteObjects, DeleteBatch per request,
 // and returns the keys it confirmed deleted, in order, and the per-key
-// errors S3 reported. A request that fails outright stops it with err, and
-// what the batches before it confirmed and failed. progress, when set, is
-// called after each batch with the count confirmed so far.
+// errors: those the answers listed, and a NotConfirmed one of its own for
+// each key it couldn't confirm. A request that fails outright stops it with
+// err, and what the batches before it confirmed and failed; DeleteCause is
+// that request's error. progress, when set, is called after each batch with
+// the count confirmed so far. Of failed, Unconfirmed is the error of each
+// key sent that isn't confirmed.
 //
 // #2015: each key's result is asked for, and a key counts as deleted only
 // when the answer lists it so. In Quiet mode the answer listed only the keys
 // S3 couldn't delete, so a key in neither list read as deleted: an endpoint
-// that answered 200 with nothing, and deleted nothing, had delete and prune
-// say every key was. #2037, #2061: so did scuttle, a resume's delete of what
-// it replaced, its sweep of what a stopped run left, and a failed upload's
-// cleanup, which each sent their own Quiet DeleteObjects; and the resume
-// booked each such key's deletion in the budget ledger.
+// that answered 200 with nothing, and deleted nothing, read as one that
+// deleted every key.
 //
 // #2035 review, M1: and the answer's keys aren't always the keys sent. XML
 // reads a raw CR as an LF, so a direct upload's "Icon\r" came back as
@@ -154,13 +154,20 @@ func keyGone(ctx context.Context, client DeleteAPI, bucket, key string) (bool, e
 
 // UnconfirmedCount is how many of keys, the keys sent to DeleteConfirmed,
 // it didn't confirm deleted (confirmed) and failed holds an error of, each
-// counted once. failed may hold two errors of one key: a refusal whose key
-// XML misread, "Icon\n" for "Icon\r", is no key sent, and the key sent has
-// its own (#2035 review round 2, L2). That refusal may name a key sent in
-// another batch, a real "Icon\n", deleted, which is confirmed; and one whose
-// key sent is gone names no key left, so a delete with no key left isn't a
-// failure (round 3, Low 2).
+// counted once: len(Unconfirmed(keys, confirmed, failed)).
 func UnconfirmedCount(keys, confirmed []string, failed []types.Error) int {
+	return len(Unconfirmed(keys, confirmed, failed))
+}
+
+// Unconfirmed is, of failed, the first error of each of keys, the keys sent
+// to DeleteConfirmed, that it didn't confirm deleted (confirmed), in the
+// order failed holds them. failed may hold two errors of one key: a refusal
+// whose key XML misread, "Icon\n" for "Icon\r", is no key sent, and the key
+// sent has its own (#2035 review round 2, L2). That refusal may name a key
+// sent in another batch, a real "Icon\n", deleted, which is confirmed; and
+// one whose key sent is gone names no key left, so a delete with no key left
+// isn't a failure (round 3, Low 2).
+func Unconfirmed(keys, confirmed []string, failed []types.Error) []types.Error {
 	left := make(map[string]bool, len(keys))
 	for _, k := range keys {
 		left[k] = true
@@ -168,16 +175,23 @@ func UnconfirmedCount(keys, confirmed []string, failed []types.Error) int {
 	for _, k := range confirmed {
 		delete(left, k)
 	}
-	n := 0
-	seen := make(map[string]bool, len(failed))
+	var errs []types.Error
 	for _, e := range failed {
-		k := aws.ToString(e.Key)
-		if left[k] && !seen[k] {
-			n++
+		if k := aws.ToString(e.Key); left[k] {
+			errs = append(errs, e)
+			delete(left, k)
 		}
-		seen[k] = true
 	}
-	return n
+	return errs
+}
+
+// DeleteCause is the error of the request a DeleteConfirmed err names its
+// batch for, or err itself when it wraps none.
+func DeleteCause(err error) error {
+	if cause := errors.Unwrap(err); cause != nil {
+		return cause
+	}
+	return err
 }
 
 // FailedOf indexes failed, the per-key errors DeleteConfirmed reported, by

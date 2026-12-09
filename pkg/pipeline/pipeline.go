@@ -1532,7 +1532,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 				p.noteReplacedDeleted(classes[key], left[key].bytes)
 				deleted++
 			case err != nil:
-				warn(key, errors.Unwrap(err).Error())
+				warn(key, manifest.DeleteCause(err).Error())
 			default:
 				warn(key, why[key])
 			}
@@ -2722,7 +2722,7 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		done, failed, err := manifest.DeleteConfirmed(ctx, s3Client, p.config.S3Bucket, batch, nil)
 		if err != nil {
 			// Best effort: the other batches are still tried.
-			err = errors.Unwrap(err)
+			err = manifest.DeleteCause(err)
 			fmt.Printf("⚠️  Could not delete %d objects: %v. They may still be stored and billed, with no "+
 				"manifest to find them by\n", len(batch), err)
 			code := "RequestFailed"
@@ -2741,15 +2741,13 @@ func (p *Pipeline) cleanupPartialUpload(ctx context.Context) error {
 		// #1359: DeleteObjects answers 200 even when it deleted none of the keys,
 		// and lists each one it couldn't delete under Errors. They used to be
 		// counted as deleted, so cleanup reported every key and "complete".
-		confirmed := make(map[string]bool, len(done))
-		for _, k := range done {
-			confirmed[k] = true
-		}
-		for _, e := range failed {
+		// #2089 review: each key sent that isn't confirmed is a failure, once
+		// (manifest.Unconfirmed), as delete, prune and scuttle count them. A
+		// refusal whose key XML misread ("Icon\n" for "Icon\r") names no key
+		// sent, and was a failure too, unlisted, even when the key sent was
+		// gone.
+		for _, e := range manifest.Unconfirmed(batch, done, failed) {
 			f := CleanupFailure{Key: aws.ToString(e.Key), Code: aws.ToString(e.Code), Message: aws.ToString(e.Message)}
-			if confirmed[f.Key] {
-				continue // a refusal XML misread names a key it deleted (#2035 review round 3)
-			}
 			fmt.Printf("⚠️  Could not delete s3://%s/%s: %s: %s. It may still be stored and billed, with no manifest "+
 				"to find it by\n", p.config.S3Bucket, f.Key, f.Code, f.Message)
 			incomplete.Failed = append(incomplete.Failed, f)

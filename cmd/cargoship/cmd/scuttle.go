@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -265,7 +264,7 @@ Examples:
 				}
 				done, failed, err := deleteKeyBatches(ctx, s3Client, bucket, keys, 0, nil)
 				if err != nil {
-					fmt.Printf("⚠️  Error deleting batch %d-%d: %v\n", i, end, errors.Unwrap(err))
+					fmt.Printf("⚠️  Error deleting batch %d-%d: %v\n", i, end, manifest.DeleteCause(err))
 					errorCount += len(keys)
 					continue
 				}

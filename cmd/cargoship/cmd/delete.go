@@ -687,9 +687,10 @@ Examples:
 }
 
 // deleteKeyBatches deletes keys with manifest.DeleteConfirmed, and returns
-// the keys it confirmed deleted, in order, and the per-key errors S3
-// reported. A request that fails outright stops it with err. progress, when
-// set, is called after each batch with offset plus the count deleted so far.
+// the keys it confirmed deleted, in order, and the per-key errors: those the
+// answers listed, and a manifest.NotConfirmed one for each key it couldn't
+// confirm. A request that fails outright stops it with err. progress, when
+// set, is called after each batch with offset plus the count confirmed so far.
 func deleteKeyBatches(ctx context.Context, client s3DeleteObjectsAPI, bucket string, keys []string, offset int,
 	progress func(int)) (confirmed []string, failed []types.Error, err error) {
 	var report func(int)
