@@ -420,10 +420,28 @@ refused, naming the two ways on: a new window, or `--period lifetime`.
 
 Where the projection errs:
 
-- **Raw bytes.** The upload is priced on its size before compression, since
-  what S3 will store isn't known until it is uploaded. That errs high for data
-  that compresses, and low for many tiny files stored in archives, by their tar
-  headers and padding
+- **Before compression, with the archive's overhead.** What S3 will store
+  isn't known until the upload runs, so the upload is priced on its files'
+  size before compression and, for a chunked upload, an allowance for what
+  the archive stores beside them: for each file, a tar header, a PAX header
+  (counted for every file, since the gate can't see the owner ids and names
+  that need one), its padding to 512 bytes and a chunk's end blocks: 2.6 to
+  3.1 KiB a file with a source path of up to 256 bytes, more for a longer
+  one; and zstd's headers, about 0.04% of the size at the smallest
+  `--frame-size`, 64 KiB, which a resume cuts too: a state that records a
+  smaller one frames at the default
+  ([#2100](https://github.com/scttfrdmn/cargoship/issues/2100)). That errs high: for data
+  that compresses, and for many tiny files, whose headers zstd mostly
+  compresses away. A resume counts each file left, by its state or, if its
+  source has grown since, by a scan of what the resumed run uploads, with the
+  upload's exclusions and its include list (an `--incremental` run's changed
+  files), at 3.1 KiB with the longest path in its source; a resume or
+  migration that can't scan its source, at about 7 KiB. A direct upload
+  stores each file as it is, so it gets no allowance. The volume quota counts
+  the files' size alone, a resume's by the same count, so a grown source's
+  new files too. Before v0.52.0 a chunked
+  upload's archive overhead wasn't counted, so the gate erred low for many
+  tiny files that don't compress
   ([#1970](https://github.com/scttfrdmn/cargoship/issues/1970)).
 - **A fixed window that hasn't started** is projected from its first day: an
   upload made before then is charged what it would accrue in the window, and

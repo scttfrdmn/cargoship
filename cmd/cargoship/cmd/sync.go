@@ -711,6 +711,7 @@ version instead.
 				if costMgr != nil {
 					load := budgetLoad{sizeGB: float64(totalSize) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
+					load.members = gateMembers(load.objects, pipelineConfig, absPath, changedFiles) // #1970
 					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
 						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
 						return err

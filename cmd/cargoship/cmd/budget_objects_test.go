@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,9 +97,10 @@ func projectedLoads(t *testing.T, mgr *cost.Manager, class cargoconfig.StorageCl
 	t.Helper()
 	var uploads []cost.NewUpload
 	for _, l := range loads {
-		est, err := mgr.EstimateOperationCost(context.Background(), "upload", l.sizeGB, l.objects, class, "us-east-1")
+		bytes := l.pricedBytes() // #1970: with the archive's allowance, as the gate prices it
+		est, err := mgr.EstimateOperationCost(context.Background(), "upload", float64(bytes)/(1<<30), l.objects, class, "us-east-1")
 		require.NoError(t, err)
-		u, err := cost.NewUploadOf(class, int64(math.Round(l.sizeGB*(1<<30))), est)
+		u, err := cost.NewUploadOf(class, bytes, est)
 		require.NoError(t, err)
 		uploads = append(uploads, u)
 	}

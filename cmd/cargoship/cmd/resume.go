@@ -102,24 +102,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "resume"); err != nil {
 					return err
 				}
-				remaining := state.TotalBytes - state.CompletedBytes
-				if remaining < 0 {
-					remaining = 0
-				}
-				// #1294: the files left are one object each if the upload stores
-				// them directly. The plan needs no clients.
-				var objects int64
-				var classes []cargoconfig.StorageClass
 				if costMgr != nil {
-					cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
-					objects = gateObjects(ctx, cfg, state.SourceDir, int(max(state.TotalFiles-state.CompletedFiles, 0)))
-					// #1607: the state restores --auto-tier, so the rest can land in
-					// any class it reaches, priced at the dearest as upload's is (#1443).
-					classes = autoTierClasses(cfg.TierSelector)
-				}
-				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects, classes: classes}
-				if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
-					return err
+					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region,
+						resumeGateLoad(ctx, state)); err != nil {
+						return err
+					}
 				}
 			}
 
@@ -1630,6 +1617,81 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 		n += result.Undeleted.Bytes
 	}
 	return n
+}
+
+// resumeGateLoad is the load the budget gate prices a resume of state on
+// (#991): the bytes left to upload. The files left are one object each when
+// the upload stores them directly (#1294; the plan needs no clients), and
+// otherwise carry the archive's allowance (resumeMembers, #1970). The state
+// restores --auto-tier, so the rest can land in any class it reaches, priced
+// at the dearest as upload's is (#1607, #1443).
+//
+// #2097 review, Q4: what is left is what the state counts, or, for a source
+// that has grown since the interruption, what a scan of it finds beyond
+// what the state says is stored, whichever is more, in files and bytes
+// alike. The scan counts only what the resumed run uploads, with its
+// state's exclusions and include list (gateScan, #2097 re-review). A scan
+// that fails leaves the state's counts. The archive's frames are the size
+// the state recorded (L2), which the resume runs with.
+func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
+	cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
+	left := max(state.TotalFiles-state.CompletedFiles, 0)
+	leftBytes := max(state.TotalBytes-state.CompletedBytes, 0)
+	files, scanErr := gateScan(state.SourceDir, cfg)
+	if scanErr == nil {
+		var scanned int64
+		for _, f := range files {
+			scanned += f.Size
+		}
+		left = max(left, int64(len(files))-state.CompletedFiles)
+		leftBytes = max(leftBytes, scanned-state.CompletedBytes)
+	}
+	load := budgetLoad{
+		sizeGB:  float64(leftBytes) / (1 << 30),
+		objects: gateObjects(ctx, cfg, state.SourceDir, int(left)),
+		classes: autoTierClasses(cfg.TierSelector),
+	}
+	if load.objects == 0 {
+		load.members = resumeMembers(state.SourceDir, files, scanErr, left)
+		load.members.FrameSize = cfg.FrameSize
+	}
+	return load
+}
+
+// gateScan scans root, a resume's source, for the files the resumed run
+// uploads, as cfg restores its upload's settings: none an exclusion matches
+// (manifest.ScanLocalFilesExcluding, which the scanner agrees with, #716),
+// and, when the upload has an include list, only the files it names, by
+// their path relative to root, as pipeline.ScannerStage.shouldInclude keeps
+// them (#148). An interrupted --incremental run's include list is its
+// changed files: #2097's re-review found the scan pricing the whole tree for
+// them, 2 TB for a 5 GB change, which the cost check and the volume quota
+// both refused.
+func gateScan(root string, cfg *pipeline.PipelineConfig) ([]manifest.FileInfo, error) {
+	files, err := manifest.ScanLocalFilesExcluding(root, cfg.ExcludePatterns)
+	if err != nil || len(cfg.IncludeOnlyFiles) == 0 {
+		return files, err
+	}
+	include := make(map[string]bool, len(cfg.IncludeOnlyFiles))
+	for _, rel := range cfg.IncludeOnlyFiles {
+		include[rel] = true
+	}
+	return slices.DeleteFunc(files, func(f manifest.FileInfo) bool { return !include[f.Path] }), nil
+}
+
+// resumeMembers is the ArchiveMembers the budget gate prices a resume's
+// files left, left of them under root, its source, with (#1970): files, a
+// scan of root, or scanErr, why it failed. The state names none of the files
+// left, so each is counted at the most, with the longest name the scan
+// finds, or, when root can't be scanned, the longest a path can be
+// (pipeline.UnknownMemberName). A scan that fails doesn't refuse: the run
+// says what it can't read, as it did.
+func resumeMembers(root string, files []manifest.FileInfo, scanErr error, left int64) pipeline.ArchiveMembers {
+	m := pipeline.ArchiveMembers{Files: left, LongestName: pipeline.UnknownMemberName}
+	if scanErr == nil {
+		m.LongestName = pipeline.ArchiveMembersOf(root, files).LongestName
+	}
+	return m
 }
 
 // resumeRecordedStored is what S3 stores of the upload a resume completed,
