@@ -5,6 +5,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -17,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -36,35 +41,47 @@ func newVersionedUploadEmulator(t *testing.T) *uploadEmulator {
 	return e
 }
 
-// rootUpload makes upload id, which this build stored under prefix, one whose
-// manifest at prefix/uploads/<id>/ records the prefix "/"+prefix, with its
-// data objects under /prefix/uploads/<id>/ (#2132). That is what a
-// v0.44.0–v0.51.1 `cargoship resume` of a state a release before v0.44.0
-// saved for s3://b//prefix leaves, and a v0.44.x `create upload --prefix
-// /prefix`. Each data object is read, deleted, and then stored at its rooted
-// key, so the bucket never holds both spellings of a key (#2142). It returns
-// the rooted keys.
-func (e *uploadEmulator) rootUpload(t *testing.T, prefix, id string) []string {
+// dataObjectsOf returns the keys of upload id's data objects, which this
+// build stored under prefix/uploads/<id>/: every object there but its final
+// manifest.
+func (e *uploadEmulator) dataObjectsOf(t *testing.T, prefix, id string) []string {
+	t.Helper()
+	own := prefix + "/uploads/" + id + "/"
+	var keys []string
+	for _, k := range e.keys(t, prefix) {
+		if strings.HasPrefix(k, own) && !isFinalManifestName(path.Base(k)) {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// rootObject moves key, an object of an upload this build stored, to "/"+key:
+// it is read, deleted, and then stored there, so the bucket never holds both
+// spellings of it (#2142). The emulator must then find no object at key.
+func (e *uploadEmulator) rootObject(t *testing.T, key string) {
+	t.Helper()
+	ctx := context.Background()
+	body := e.objectBody(t, key)
+	e.deleteKeys(t, key)
+	_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String("/" + key),
+		Body: bytes.NewReader(body)})
+	require.NoError(t, err)
+	_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+	require.True(t, manifest.IsNotFound(err), "the emulator serves %s from /%s (#2142), so this test can't tell them "+
+		"apart: %v", key, key, err)
+}
+
+// recordRooted rewrites the manifest of upload id, which this build stored
+// under prefix, as a release before v0.44.0 recorded it for s3://b//prefix:
+// with the prefix "/"+prefix, and each key under prefix/uploads/<id>/ with a
+// leading slash. It stays at prefix/uploads/<id>/, and no object moves.
+func (e *uploadEmulator) recordRooted(t *testing.T, prefix, id string) {
 	t.Helper()
 	ctx := context.Background()
 	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
 	require.NoError(t, err)
 	own := prefix + "/uploads/" + id + "/"
-	var rooted []string
-	for _, k := range e.keys(t, prefix) {
-		if !strings.HasPrefix(k, own) || isFinalManifestName(path.Base(k)) {
-			continue
-		}
-		body := e.objectBody(t, k)
-		e.deleteKeys(t, k)
-		_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String("/" + k),
-			Body: bytes.NewReader(body)})
-		require.NoError(t, err)
-		_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(k)})
-		require.Error(t, err, "the emulator serves %s from /%s (#2142), so this test can't tell them apart", k, k)
-		rooted = append(rooted, "/"+k)
-	}
-	require.NotEmpty(t, rooted, "upload %s stored no data objects", id)
 	root := func(k string) string {
 		if strings.HasPrefix(k, own) {
 			return "/" + k
@@ -84,17 +101,75 @@ func (e *uploadEmulator) rootUpload(t *testing.T, prefix, id string) []string {
 	}
 	m.Prefix = "/" + prefix
 	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
-	var left []string
-	for _, k := range e.keys(t, prefix) {
-		if strings.HasPrefix(k, own) {
-			left = append(left, k)
-		}
-	}
-	require.Equal(t, []string{own + manifest.ManifestFileNameGZ}, left, "only the manifest is at the current location")
 	stored, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
 	require.NoError(t, err)
 	require.Equal(t, "/"+prefix, stored.Prefix)
+}
+
+// rootUpload makes upload id, which this build stored under prefix, one whose
+// manifest at prefix/uploads/<id>/ records the prefix "/"+prefix, with its
+// data objects under /prefix/uploads/<id>/ (#2132). That is what a
+// v0.44.0–v0.51.1 `cargoship resume` of a state a release before v0.44.0
+// saved for s3://b//prefix leaves, and a v0.44.x `create upload --prefix
+// /prefix`. It returns the rooted keys.
+func (e *uploadEmulator) rootUpload(t *testing.T, prefix, id string) []string {
+	t.Helper()
+	var rooted []string
+	for _, k := range e.dataObjectsOf(t, prefix, id) {
+		e.rootObject(t, k)
+		rooted = append(rooted, "/"+k)
+	}
+	require.NotEmpty(t, rooted, "upload %s stored no data objects", id)
+	e.recordRooted(t, prefix, id)
+	require.Empty(t, e.dataObjectsOf(t, prefix, id), "only the manifest is at the current location")
 	return rooted
+}
+
+// splitUpload is rootUpload for the first of upload id's data objects only,
+// which must be one of several: some of its objects are under
+// /prefix/uploads/<id>/ and the others under prefix/uploads/<id>/. That is
+// what a v0.44.0–v0.51.1 resume of a rooted state leaves: it stored the
+// chunks it made at the keys without the slash.
+func (e *uploadEmulator) splitUpload(t *testing.T, prefix, id string) {
+	t.Helper()
+	keys := e.dataObjectsOf(t, prefix, id)
+	require.Greater(t, len(keys), 1, "upload %s must store several data objects", id)
+	e.rootObject(t, keys[0])
+	e.recordRooted(t, prefix, id)
+}
+
+// unrootUpload is rootUpload's layout moved back to the current one, as `aws
+// s3 mv --recursive s3://b//prefix/ s3://b/prefix/` moves it: the manifest
+// records the prefix "/"+prefix and its keys as a release before v0.44.0
+// recorded them, and every object is at its key without the leading slash.
+// Nothing is under /prefix/uploads/<id>/.
+func (e *uploadEmulator) unrootUpload(t *testing.T, prefix, id string) {
+	t.Helper()
+	e.recordRooted(t, prefix, id)
+	require.NotEmpty(t, e.dataObjectsOf(t, prefix, id))
+	require.Empty(t, e.keys(t, "/"+prefix+"/uploads/"+id))
+}
+
+// copyUpload copies upload id, as rootUpload left it under from, to
+// to/uploads/<id>/, as `aws s3 cp --recursive` copies the manifest and the
+// data objects of one: the copy's manifest records the prefix "/"+from, and
+// is read from to.
+func (e *uploadEmulator) copyUpload(t *testing.T, from, to, id string) {
+	t.Helper()
+	ctx := context.Background()
+	put := func(key string, body []byte) {
+		_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+			Body: bytes.NewReader(body)})
+		require.NoError(t, err)
+	}
+	rooted := "/" + from + "/uploads/" + id + "/"
+	keys := e.keys(t, "/"+from+"/uploads/"+id)
+	require.NotEmpty(t, keys)
+	for _, k := range keys {
+		put(to+"/uploads/"+id+"/"+strings.TrimPrefix(k, rooted), e.objectBody(t, k))
+	}
+	name := from + "/uploads/" + id + "/" + manifest.ManifestFileNameGZ
+	put(to+"/uploads/"+id+"/"+manifest.ManifestFileNameGZ, e.objectBody(t, name))
 }
 
 // bucketState is every key under prefix and under "/"+prefix, sorted by the
@@ -102,6 +177,31 @@ func (e *uploadEmulator) rootUpload(t *testing.T, prefix, id string) []string {
 func (e *uploadEmulator) bucketState(t *testing.T, prefix string) []string {
 	t.Helper()
 	return append(e.keys(t, prefix), e.keys(t, "/"+prefix)...)
+}
+
+// rootedListDenyingEndpoint points the CLI at a proxy in front of the
+// emulator that answers a ListObjectsV2 of a prefix that starts with "/" with
+// AccessDenied, as S3 answers a role whose policy covers only p/*. upload
+// keeps its S3 clients (cargoconfig.GetOrCreateS3Client), so the cache is
+// cleared, and cleared again once the proxy is gone.
+func rootedListDenyingEndpoint(t *testing.T) {
+	t.Helper()
+	cargoconfig.ClearGlobalCache()
+	t.Cleanup(cargoconfig.ClearGlobalCache)
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Has("list-type") && strings.HasPrefix(q.Get("prefix"), "/") {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`))
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
 }
 
 // TestRestore_AnUploadWhoseManifestRecordsARootedPrefix pins the reads of
@@ -147,40 +247,69 @@ func TestRestore_AnUploadWhoseManifestRecordsARootedPrefix(t *testing.T) {
 // under the newest version's prefix, so they resolved under x/uploads/<id>/,
 // and #1638's check of the parent's data skips keys outside its listed roots.
 // Before #2139 that check refused it. sync and `upload --incremental` now
-// refuse to build on a chain in which any version records such a prefix,
-// naming the version and #2141, before writing anything.
+// refuse to build on a chain in which a version is held rooted, naming the
+// version and #2141, before writing anything.
+//
+// Review of 7f3f385a: a version is held rooted when an object of it is under
+// /x/uploads/<id>/, as some are of the split layout a v0.44.0–v0.51.1 resume
+// left, or when the listing there fails (M1). An `upload --incremental` whose
+// files the versions before its --prev-manifest hold prints that refusal
+// once, not first as a warning that it uploads them again (L1).
 func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		sync  bool
-		older bool // the rooted version is the one before the version built on
+		name   string
+		sync   bool
+		older  bool   // the rooted version is the one before the version built on
+		layout string // "" (rootUpload), "split" (splitUpload), or "denied" (unrootUpload, with the listing denied)
 	}{
 		{name: "sync on a version that records /x", sync: true},
 		{name: "sync on a version built on one that records /x", sync: true, older: true},
 		{name: "upload --incremental on a version that records /x"},
+		{name: "upload --incremental on a version built on one that records /x", older: true},
+		{name: "sync on a version with some chunks under /x/", sync: true, layout: "split"},
+		{name: "sync on a moved version whose rooted root can't be listed", sync: true, layout: "denied"},
+		{name: "upload --incremental on a moved version whose rooted root can't be listed", layout: "denied"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
 			const prefix = "x"
 			src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2132 old\n"})
-			store := func() string {
+			var first []string
+			if tc.layout == "split" {
+				// interruptedSource's files over several shards: several chunks.
+				src = interruptedSource(t)
+				touchFile(t, src, "old.txt", "cargoship-test 2132 old\n", time.Now().Add(-2*time.Hour))
+				first = []string{"--shard-count", "4"}
+			}
+			store := func(on string, args ...string) string {
 				t.Helper()
 				known := uploadIDs(e.keys(t, prefix), prefix)
 				if tc.sync {
-					require.NoError(t, runSyncCmd(t, e, src, prefix))
+					require.NoError(t, runSyncCmd(t, e, src, prefix, args...))
 				} else {
-					_, err := e.upload(t, src, prefix)
+					if on != "" {
+						args = append(args, "--incremental", "--prev-manifest", e.prevManifestFile(t, prefix, on))
+					}
+					_, err := e.upload(t, src, prefix, args...)
 					require.NoError(t, err)
 				}
 				return e.newUploadID(t, prefix, known...)
 			}
-			v1 := store()
+			v1 := store("", first...)
 			head := v1
 			if tc.older {
 				touchFile(t, src, "mid.txt", "cargoship-test 2132 mid\n", time.Now().Add(-time.Hour))
-				head = store()
+				head = store(v1)
 			}
-			e.rootUpload(t, prefix, v1)
+			switch tc.layout {
+			case "split":
+				e.splitUpload(t, prefix, v1)
+			case "denied":
+				e.unrootUpload(t, prefix, v1)
+				rootedListDenyingEndpoint(t)
+			default:
+				e.rootUpload(t, prefix, v1)
+			}
 			touchFile(t, src, "new.txt", "cargoship-test 2132 new\n", time.Now().Add(-time.Hour))
 			before := e.bucketState(t, prefix)
 
@@ -196,13 +325,25 @@ func TestBuildOn_AChainWithARootedVersionIsRefused(t *testing.T) {
 			t.Log(err)
 			assert.Equal(t, ExitError, ExitCode(err))
 			assert.Contains(t, err.Error(), "upload "+v1+",", "it names the rooted version")
+			if tc.older {
+				assert.Contains(t, err.Error(), "which upload "+head+",", "it names the version built on")
+			}
 			assert.Contains(t, err.Error(), `records the prefix "/x"`)
-			assert.Contains(t, err.Error(), "/x/uploads/"+v1+"/")
+			assert.Contains(t, err.Error(), "an upload to s3://"+e.bucket+"//x,", "it names the bucket")
+			assert.NotContains(t, err.Error(), "BUCKET")
+			assert.Contains(t, err.Error(), "s3://"+e.bucket+"//x/uploads/"+v1+"/")
+			if tc.layout == "denied" {
+				assert.Contains(t, err.Error(), "AccessDenied", "it names the listing that failed")
+			}
 			assert.Contains(t, err.Error(), "#2141")
 			if tc.sync {
 				assert.Contains(t, err.Error(), "--force", "it names the full version")
 			} else {
 				assert.Contains(t, err.Error(), "without --incremental", "it names the full version")
+				// L1: the refusal only, not a warning that the files are
+				// uploaded again first.
+				assert.NotContains(t, out, "uploaded again")
+				assert.LessOrEqual(t, strings.Count(out, `records the prefix "/x"`), 1, "stderr:\n%s", out)
 			}
 			assert.Equal(t, before, e.bucketState(t, prefix), "nothing was written")
 
@@ -248,6 +389,7 @@ func TestRunOneSync_AChainWithARootedVersionIsRefused(t *testing.T) {
 	assert.Contains(t, err.Error(), "refusing to back up on top of the previous version")
 	assert.Contains(t, err.Error(), "upload "+v1+",")
 	assert.Contains(t, err.Error(), `records the prefix "/writers/w1"`)
+	assert.Contains(t, err.Error(), "an upload to s3://"+e.bucket+"//writers/w1,", "it names the bucket")
 	assert.Contains(t, err.Error(), "#2141")
 	assert.Contains(t, err.Error(), composeExec, "it names the agent's full version")
 	assert.Equal(t, before, e.bucketState(t, p.prefix), "nothing was written")
@@ -261,16 +403,39 @@ func TestRunOneSync_AChainWithARootedVersionIsRefused(t *testing.T) {
 // and exited 0. A delete of a same-ID copy at x/uploads/<id>/ deleted the
 // original's data. delete now refuses such a manifest, naming both roots,
 // #2141, and the guide to removing the objects by hand, and deletes nothing.
+//
+// Review of 7f3f385a, M1: it refuses one held rooted, with an object under
+// /x/uploads/<id>/, as some are of the split layout a v0.44.0–v0.51.1 resume
+// left, or whose listing there fails.
 func TestDelete_AManifestThatRecordsARootedPrefixIsRefused(t *testing.T) {
-	for _, mode := range []string{"chunked", "direct"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, layout string
+		args         []string
+	}{
+		{name: "chunked", args: []string{"--direct-upload=false"}},
+		{name: "direct", args: []string{"--direct-upload=true"}},
+		{name: "chunked, with some chunks under /x/", layout: "split", args: []string{"--direct-upload=false", "--shard-count", "4"}},
+		{name: "moved, whose rooted root can't be listed", layout: "denied", args: []string{"--direct-upload=true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			e := newVersionedUploadEmulator(t)
 			const prefix = "x"
 			src := writeSourceTree(t, map[string]string{"a.txt": "cargoship-test 2132 a\n", "b.txt": "cargoship-test 2132 b\n"})
-			_, err := e.upload(t, src, prefix, "--direct-upload="+map[string]string{"chunked": "false", "direct": "true"}[mode])
+			if tc.layout == "split" {
+				src = interruptedSource(t) // over several shards: several chunks
+			}
+			_, err := e.upload(t, src, prefix, tc.args...)
 			require.NoError(t, err)
 			id := e.newUploadID(t, prefix)
-			e.rootUpload(t, prefix, id)
+			switch tc.layout {
+			case "split":
+				e.splitUpload(t, prefix, id)
+			case "denied":
+				e.unrootUpload(t, prefix, id)
+				rootedListDenyingEndpoint(t)
+			default:
+				e.rootUpload(t, prefix, id)
+			}
 			before := e.bucketState(t, prefix)
 
 			for _, url := range []string{"s3://" + e.bucket + "/x/uploads/" + id, "s3://" + e.bucket + "//x/uploads/" + id} {
@@ -280,8 +445,13 @@ func TestDelete_AManifestThatRecordsARootedPrefixIsRefused(t *testing.T) {
 				assert.Equal(t, ExitError, ExitCode(err), url)
 				assert.Contains(t, err.Error(), "refusing to delete upload "+id, url)
 				assert.Contains(t, err.Error(), `records the prefix "/x"`, url)
+				assert.Contains(t, err.Error(), "an upload to s3://"+e.bucket+"//x,", "it names the bucket")
+				assert.NotContains(t, err.Error(), "BUCKET")
 				assert.Contains(t, err.Error(), "s3://"+e.bucket+"//x/uploads/"+id+"/", url)
 				assert.Contains(t, err.Error(), "s3://"+e.bucket+"/x/uploads/"+id+"/", url)
+				if tc.layout == "denied" {
+					assert.Contains(t, err.Error(), "AccessDenied", "it names the listing that failed")
+				}
 				assert.Contains(t, err.Error(), "#2141", url)
 				assert.Contains(t, err.Error(), "Nothing was deleted", url)
 				assert.Contains(t, err.Error(), strayPrefixGuide, url)
