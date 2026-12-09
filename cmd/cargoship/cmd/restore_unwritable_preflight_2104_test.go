@@ -96,9 +96,11 @@ func preflightOf(t *testing.T, client *retrievalsS3, run restoreRun) (*preflight
 // already requested, and paid for, the retrieval of its chunk. The pre-flight
 // restore and browse take now requests no retrieval of a chunk only such
 // files need, and one another file needs still. It names them, once each,
-// where the restore won't: a dry run, and a restore left waiting on its
-// retrievals. A restore that runs now, or waits, fails each with its reason
-// itself (#2108 review). The refusals stand for what Windows' rules give.
+// where the restore won't name them all: a dry run, a restore that exits
+// without --wait before its retrievals finish, and one that refuses more
+// than its error lists. Otherwise a restore that runs now, or waits, fails
+// each with its reason itself (#2108 review). The refusals stand for what
+// Windows' rules give.
 func TestGlacierPreflight_NoRetrievalForAFileThatWillFail(t *testing.T) {
 	se, targets := unwritable2104()
 	refused := []manifest.RefusedTarget{refusal("/src/CON"), refusal("/src/d /f.txt"), refusal("/src/x?y.txt"),
@@ -145,6 +147,36 @@ func TestGlacierPreflight_NoRetrievalForAFileThatWillFail(t *testing.T) {
 		assert.Empty(t, requested, "nothing is retrieved")
 		assert.Empty(t, out, "nothing waits, so the restore runs now and names it")
 	})
+	// #2108 review round 2: a restore's error lists 5 reasons
+	// (outcomeReasons) and counts the rest, so one that runs, or waits and
+	// then runs, names the refused files here when there are more, and only
+	// then.
+	for _, n := range []int{outcomeReasons, outcomeReasons + 1} {
+		many := append([]manifest.RefusedTarget(nil), refused...)
+		manyTargets := append([]string(nil), targets...)
+		for i := len(many); i < n; i++ {
+			extra := fmt.Sprintf("/src/extra-%d", i)
+			many, manyTargets = append(many, refusal(extra)), append(manyTargets, extra)
+		}
+		for _, tc := range []struct {
+			name             string
+			wait, accessible bool
+		}{{"one that waits", true, false}, {"one that runs now", false, true}} {
+			t.Run(fmt.Sprintf("%s, with %d refused", tc.name, n), func(t *testing.T) {
+				plan, _, out := preflightOf(t, &retrievalsS3{accessible: tc.accessible}, restoreRun{
+					se: refusing{se, many}, targets: manyTargets, destDir: t.TempDir(), wait: tc.wait})
+				assert.Equal(t, []string{"c1.tar.zst"}, plan.keys)
+				if n <= outcomeReasons {
+					assert.Empty(t, out, "its error names them all")
+					return
+				}
+				assert.Contains(t, out, fmt.Sprintf("%d ", n)+fmt.Sprintf(named, "will fail"))
+				for _, r := range many {
+					assert.Equal(t, 1, strings.Count(out, r.Err.Error()), "each reason once: %s", out)
+				}
+			})
+		}
+	}
 	t.Run("nothing refused", func(t *testing.T) {
 		// A refusing extractor that refuses nothing, as Linux and macOS
 		// refuse none of these names: the real rules refuse four on Windows.

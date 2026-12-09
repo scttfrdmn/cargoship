@@ -79,6 +79,30 @@ type RestoreStats struct {
 	// Copies names them, at most maxRecordedErrors, each as "path: left out
 	// for the copy written, and why".
 	Copies []string
+
+	// errorFiles[i] is how many of Failed Errors[i] is the reason for: one
+	// for a file, each file of a chunk for the chunk's (FailedUnnamed).
+	errorFiles []int64
+}
+
+// FailedUnnamed is how many of Failed the first n of Errors don't give the
+// reason for: the files the rest of Errors fail, and those failed past the
+// maxRecordedErrors reasons it keeps. A reason recorded for a chunk counts
+// each of the chunk's files, and one recorded without a count (a
+// RestoreStats a caller built) counts one. A restore's error lists the first
+// few reasons and counts the rest with it (#2108 review): it counted only
+// the kept reasons it didn't list, so of 30 refused files it listed 5 and
+// said 15 more.
+func (s *RestoreStats) FailedUnnamed(n int) int64 {
+	named := int64(0)
+	for i := range min(n, len(s.Errors)) {
+		if i < len(s.errorFiles) {
+			named += s.errorFiles[i]
+		} else {
+			named++
+		}
+	}
+	return max(s.Failed-named, 0)
 }
 
 // maxRecordedErrors caps RestoreStats.Errors so a restore of a huge, broken
@@ -1716,7 +1740,11 @@ func (se *SelectiveExtractor) noteFailure(stats *RestoreStats, n int64, err erro
 	}
 	se.errMu.Lock()
 	if len(stats.Errors) < maxRecordedErrors {
+		for len(stats.errorFiles) < len(stats.Errors) {
+			stats.errorFiles = append(stats.errorFiles, 1) // as FailedUnnamed counts one
+		}
 		stats.Errors = append(stats.Errors, err.Error())
+		stats.errorFiles = append(stats.errorFiles, n)
 	}
 	se.errMu.Unlock()
 }

@@ -1110,10 +1110,12 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // fails before anything is fetched for it (#2072), but a restore from
 // Glacier had requested, and paid for, its chunk's retrieval. They are found
 // here, in the one pre-flight restore and browse take, so that neither can
-// request such a chunk (#2108 review, Low 1). They are named on w only where
-// the restore won't name them itself: in a dry run, and in one left waiting
-// on a retrieval. A restore that runs now fails each with its reason, so
-// the reason is said once (#2108 review, nit).
+// request such a chunk (#2108 review, Low 1). They are named on w where the
+// restore won't name them all itself: in a dry run, in one that exits
+// without --wait before its retrievals finish, and in one that refuses more
+// files than its error lists reasons (outcomeReasons). Otherwise the
+// restore fails each with its reason, so the reason is said once (#2108
+// review, nit; round 2, Low).
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
@@ -1138,7 +1140,7 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)%s",
 			report.EstimatedCostUSD, maxCost, free)
 	}
-	if run.dryRun || !report.AllAccessible() && !run.wait {
+	if run.dryRun || !report.AllAccessible() && !run.wait || len(refused) > outcomeReasons {
 		printRefused(w, refused, run.dryRun)
 	}
 	return &preflight{report: report, keys: keys, refused: refused}, nil
@@ -1251,17 +1253,21 @@ func readOutcomeError(stats *manifest.RestoreStats, what, done string) error {
 	}
 	// #905: say why. The counts alone left a failed restore undiagnosable.
 	if len(stats.Errors) > 0 {
-		reasons := stats.Errors
-		const show = 5
+		reasons := stats.Errors[:min(len(stats.Errors), outcomeReasons)]
+		// #2108 review: every failed file the reasons listed don't fail,
+		// not only the reasons kept past them, at most 15.
 		more := ""
-		if len(reasons) > show {
-			more = fmt.Sprintf("\n  ... and %d more reason(s)", len(reasons)-show)
-			reasons = reasons[:show]
+		if n := stats.FailedUnnamed(len(reasons)); n > 0 {
+			more = fmt.Sprintf("\n  ... and %d more failed file(s)", n)
 		}
 		err = fmt.Errorf("%w:\n  %s%s", err, strings.Join(reasons, "\n  "), more)
 	}
 	return err
 }
+
+// outcomeReasons is how many reasons a restore's error lists
+// (readOutcomeError); it counts the files the rest fail.
+const outcomeReasons = 5
 
 // errNoRestoreMode is restore's error when no mode is given.
 var errNoRestoreMode = fmt.Errorf("%w: specify one of --all, --hash, --file, --git-commit or --dvc-stage", ErrUsage)
