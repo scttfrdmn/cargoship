@@ -3,8 +3,10 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,6 +51,56 @@ func TestJob_StoredByClass(t *testing.T) {
 	assert.Equal(t, int64(26), r.StoredBytes(), "what S3 stores in every class")
 
 	assert.Nil(t, (&Result{}).StoredByClass, "a run that stored nothing has no classes")
+}
+
+// TestJob_StoredChunkBytes: an uploaded chunk is stored as the archive bytes
+// its upload read (#1702), and as its archived size when none were counted.
+func TestJob_StoredChunkBytes(t *testing.T) {
+	j := &Job{Archive: io.NopCloser(strings.NewReader("0123456789")), ArchiveSize: 40}
+	assert.Equal(t, int64(40), j.storedChunkBytes(), "no bytes read: the archived size")
+
+	j.trackArchiveReads()
+	_, err := io.Copy(io.Discard, j.Archive)
+	require.NoError(t, err)
+	assert.Equal(t, int64(10), j.storedChunkBytes(), "the bytes the upload read, which are the object")
+}
+
+// TestPipeline_ResumedChunkBytes: a chunk a resume finds stored is priced at
+// its object's size where its manifest entry records the bytes written
+// (manifest.StoredChunkSize), else at its files' bytes (#1702).
+func TestPipeline_ResumedChunkBytes(t *testing.T) {
+	a := chunking.File{Path: "a", Size: 1, ModTime: t0}
+	b := chunking.File{Path: "b", Size: 2, ModTime: t0}
+	c := chunking.File{Path: "c", Size: 3, ModTime: t0}
+	state := func(version string) *manifest.Manifest {
+		m := storedState()
+		m.Version = version
+		m.Chunks[0].Checksum = "sha256:00" // chunk 3 proves its size; chunk 7 doesn't
+		return m
+	}
+	tests := []struct {
+		name  string
+		p     *Pipeline
+		files []chunking.File
+		want  int64
+	}{
+		{"2.1, its size proven", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a, b), 100},
+		{"2.1, no checksum or frames", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(c), 3},
+		{"before 2.1", &Pipeline{resumeIdx: newResumeIndex(state("2.0"))}, files(a, b), 3},
+		{"no stored chunk holds them", &Pipeline{resumeIdx: newResumeIndex(state("2.1"))}, files(a), 1},
+		{"not a resume", &Pipeline{}, files(a, b), 3},
+		{"no pipeline", nil, files(a, b), 3},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var size int64
+			for _, f := range tc.files {
+				size += f.Size
+			}
+			job := &Job{Chunk: chunking.Chunk{Files: tc.files, TotalSize: size}}
+			assert.Equal(t, tc.want, tc.p.resumedChunkBytes(job))
+		})
+	}
 }
 
 // TestJob_ChunkClassIsChosenOnce: the class a chunk is sent in is chosen once,
