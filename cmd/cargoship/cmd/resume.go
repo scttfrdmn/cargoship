@@ -78,6 +78,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
+			// #2132: a state whose prefix keys the upload's objects where
+			// no reader looks for them, before any write.
+			if err := refuseRootedPrefix(state); err != nil {
+				return err
+			}
 			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
 				return err
 			}
