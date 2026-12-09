@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -76,4 +77,60 @@ func TestUndoIfAncestorChanged_StoresTheUndoInThePrunedBucket(t *testing.T) {
 			assert.Equal(t, e.bucket, stored.Bucket, "and records this bucket")
 		})
 	}
+}
+
+// TestUndoIfAncestorChanged_StoresACopiedDatasetsBackupByteForByte pins the
+// #2096 review's L1. The undo of a compaction stores its backup's bytes
+// (#2062). A version copied or replicated here from another bucket records
+// that one, and so does its backup, a copy of the object prune read: the
+// undo set the manifest to record this bucket first, as #2090 has the write
+// go here, so the backup was never the manifest's bytes, and the undo always
+// stored the re-encoding, of another size than the backup, which a writer
+// that can't read its manifests may take for the compaction (#2057). Now
+// the backup is stored here byte for byte, and nothing in the other bucket.
+func TestUndoIfAncestorChanged_StoresACopiedDatasetsBackupByteForByte(t *testing.T) {
+	e := newUploadEmulator(t)
+	ctx := context.Background()
+	elsewhere := e.bucket + "-recorded"
+	_, err := e.s3.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(elsewhere)})
+	require.NoError(t, err)
+	dropBucketAtCleanup(t, e.s3, elsewhere)
+	const prefix = "undo-2096-copied-bytes"
+	ancestor := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "u-anc", Bucket: e.bucket, Prefix: prefix}
+	require.NoError(t, ancestor.UploadToS3(ctx, e.s3, true))
+	// The copy of the version, here: the original's bytes, which record the
+	// bucket it was copied from.
+	target := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "u-tgt", Bucket: elsewhere,
+		Prefix: prefix, PreviousManifestID: "u-anc", SourcePath: "/cargoship-test-2096/copied"}
+	key := manifest.UploadKey(prefix, "u-tgt", manifest.ManifestFileNameGZ)
+	body, err := target.ToJSONCompressed()
+	require.NoError(t, err)
+	e.putObject(t, key, string(body))
+	original, err := target.ToJSON()
+	require.NoError(t, err)
+	// Its backup, a copy of the object prune read, as storeCompactionBackup
+	// stores it, and the compaction over it.
+	bakKey := key + preCompactBackupSuffix
+	_, err = e.s3.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(bakKey),
+		CopySource: aws.String(e.bucket + "/" + key)})
+	require.NoError(t, err)
+	backup := e.object(t, bakKey)
+	compacted := *target
+	compacted.Bucket, compacted.PreviousManifestID = e.bucket, ""
+	var sent manifest.SentObject
+	require.NoError(t, compacted.UploadToS3(ctx, e.s3, true, manifest.RecordSent(&sent)))
+	// The ancestor reads as rewritten since: its ETag isn't the one read.
+	reads := map[string]manifest.ManifestSource{"u-anc": {Bucket: e.bucket,
+		Key: manifest.UploadKey(prefix, "u-anc", manifest.ManifestFileNameGZ), ETag: `"0123456789abcdef0123456789abcdef"`}}
+	var warn strings.Builder
+	err = undoIfAncestorChanged(ctx, &warn, e.s3, e.bucket, prefix, bakKey, "u-tgt", []*manifest.Manifest{ancestor}, reads,
+		&sent, original, &compacted, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "so the compaction is undone")
+
+	stored := e.object(t, key)
+	assert.True(t, bytes.Equal(backup, stored), "the undo is the backup, byte for byte: %d bytes, the backup %d",
+		len(stored), len(backup))
+	assert.NotContains(t, warn.String(), "falls back to storing the re-encoding")
+	assert.Empty(t, objectsUnder2090(t, e.s3, elsewhere, prefix), "nothing is written in the bucket the copy records")
 }
