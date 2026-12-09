@@ -310,8 +310,11 @@ func (dv *DeepVerifier) VerifyChunks(ctx context.Context) (*DeepVerifyResult, er
 //
 // It resolves a key without knowing which entry recorded it, which a key
 // shaped like a relative chunk key can need: a direct upload before v0.31.0
-// recorded full keys, which are never joined with the prefix. ObjectKeys
-// resolves a manifest's keys by the entries and writers that recorded them.
+// recorded full keys, which are never joined with the prefix. So can a direct
+// file a release before #2052 stored under the prefix as path.Join cleaned it
+// (cleanedFileKey): any other key there, which this scopes under the prefix,
+// is another dataset's (#2088 review, H1). ObjectKeys resolves a manifest's
+// keys by the entries and writers that recorded them.
 func ResolveObjectKey(prefix, bucket, s3Key string) string {
 	// The prefix is trimmed of surrounding slashes: a manifest written from a
 	// user-typed "s3://bucket/archives/" carries a trailing slash, and joining
@@ -543,6 +546,10 @@ func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
 //     2.1 at a bucket root keep that key.
 //   - A sync before #1012 stored a chunked archive's chunks under "p//uploads/…"
 //     (LegacySlashedKey).
+//   - A direct upload before #2052 stored its files under the prefix as
+//     path.Join cleaned it, "x/y/uploads/<id>/files/…" for x//y, which only
+//     the entry that records such a key can say (cleanedFileKey). They have no
+//     other key.
 type ObjectKeys struct {
 	recordedPrefix, readPrefix, bucket string
 	// allFull is whether every file key is a full key (fullKeys), and full
@@ -552,6 +559,12 @@ type ObjectKeys struct {
 	// prior maps the key of each chunk that may be at its PriorObjectKey to
 	// that key.
 	prior map[string]string
+	// cleaned holds the file keys a direct upload before #2052 stored under
+	// its prefix as path.Join cleaned it (cleanedFileKey), and outside the
+	// object keys of those of them that are outside the prefix the manifest is
+	// read from (InCleanedPrefix), and ownShaped those of outside that name
+	// an upload's own object (OwnObjectInCleanedPrefix).
+	cleaned, outside, ownShaped map[string]bool
 }
 
 // NewObjectKeys returns where the objects m records are when m is read from
@@ -560,11 +573,25 @@ type ObjectKeys struct {
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
 	for i := range m.Files {
-		if f := &m.Files[i]; f.fullKey && f.S3Key != "" {
+		f := &m.Files[i]
+		if f.fullKey && f.S3Key != "" {
 			if k.full == nil {
 				k.full = map[string]bool{}
 			}
 			k.full[f.S3Key] = true
+		}
+		// #2052, #2088 review H1: judged by the version that recorded it.
+		if f.cleanedKey || cleanedFileKey(m, f) {
+			if k.cleaned == nil {
+				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
+			}
+			k.cleaned[f.S3Key] = true
+			if key := k.Key(f.S3Key); key == strings.TrimLeft(f.S3Key, "/") {
+				k.outside[key] = true
+				if ownObjectShaped(cleanedPrefix(m.Prefix), key) { // #2088 review, R2
+					k.ownShaped[key] = true
+				}
+			}
 		}
 	}
 	for i := range m.Chunks {
@@ -612,7 +639,22 @@ func mayBeAtPriorKey(c *ChunkEntry, manifestVersion, recordedPrefix string) bool
 
 // Key returns the object key of s3Key, one of the manifest's ChunkEntry or
 // FileEntry S3Keys.
+//
+// #2052: a direct file a release before it stored under the prefix as
+// path.Join cleaned it, which only that file's entry can say
+// (cleanedFileKey), is read at the key it records, and moves with the
+// manifest's other keys when the manifest is read from another prefix.
+// ResolveObjectKey scoped it under the prefix again, at x//y/x/y/uploads/…,
+// which was never written: such an upload couldn't be restored, verified or
+// deleted.
 func (k *ObjectKeys) Key(s3Key string) string {
+	if k.cleaned[s3Key] {
+		key := strings.TrimLeft(s3Key, "/")
+		if rec, at := strings.Trim(k.recordedPrefix, "/"), strings.Trim(k.readPrefix, "/"); rec != at {
+			return joinPrefix(at, strings.TrimPrefix(key, cleanedPrefix(rec)+"/"))
+		}
+		return key
+	}
 	if k.allFull || k.full[s3Key] {
 		return rerootKey(k.recordedPrefix, k.readPrefix, resolveFullKey(k.recordedPrefix, k.bucket, s3Key))
 	}
@@ -627,6 +669,34 @@ func (k *ObjectKeys) Key(s3Key string) string {
 func (k *ObjectKeys) PriorObjectKey(key string) (prior string, ok bool) {
 	prior, ok = k.prior[key]
 	return prior, ok
+}
+
+// InCleanedPrefix reports whether key, an object key Key returned, is a
+// direct file's that a release before #2052 stored under the prefix as
+// path.Join cleaned it (cleanedFileKey), outside the prefix the manifest is
+// read from. #2088 review, H1: the root it is in, "<cleaned>/uploads/<id>/",
+// is in the uploads/ tree of another dataset, the one at the cleaned prefix,
+// and a manifest's upload ID isn't bound to where it is read from: a manifest
+// planted at x//y/uploads/<id>/ can claim the ID and paths of an upload at
+// x/y. So delete, prune and lifecycle act on such a key only when no manifest
+// is stored in that root (StoredUploads.Holding), as they act on a chunk's
+// PriorObjectKey. A real upload's root there holds only its files: its
+// manifest is under the prefix as typed.
+func (k *ObjectKeys) InCleanedPrefix(key string) bool {
+	return k.outside[key]
+}
+
+// OwnObjectInCleanedPrefix reports whether key, one InCleanedPrefix reports,
+// has the shape of an upload's own object in the root it is in, a chunk's or
+// a manifest's, not a file's (#2088 review, R2): a direct upload from v0.31.0
+// to v0.43.x stored each file at "<cleaned>/uploads/<id>/<path>", so an entry
+// can name any object of the root by the path it claims. Holding guards such
+// a key only once the upload stored there has saved a manifest, and a chunked
+// upload stores chunks before its first partial manifest (#1691). Delete,
+// prune and lifecycle never act on such a key: it is kept, as one another
+// upload may own.
+func (k *ObjectKeys) OwnObjectInCleanedPrefix(key string) bool {
+	return k.ownShaped[key]
 }
 
 // Alternates returns the other keys the object whose key is key may be stored

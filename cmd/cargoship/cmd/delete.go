@@ -281,12 +281,13 @@ Examples:
 			// #1637: an object at an earlier release's key is deleted only
 			// when it can't be another upload's.
 			priors := uploadPriorKeys(m, prefix)
+			ownObjects := uploadOwnObjectKeys(m, prefix) // #2088 review, R2
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
 			dataKeys, manifestKeys = present.only(dataKeys), present.only(manifestKeys)
-			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			dataKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
 			}
@@ -541,7 +542,7 @@ Examples:
 			}
 			// #1637: an object at an earlier release's key that another upload
 			// stored meanwhile is kept.
-			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, present)
+			dataKeys, keptPriorsNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), dataKeys, priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of upload %s just before the delete, so nothing was deleted: %w", m.UploadID, err)
 			}
@@ -774,6 +775,12 @@ func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
 
 // uploadPriorKeys maps the PriorObjectKey in each of m's uploadObjectKeyGroups
 // to the group's other keys, where the object is when it is not there (#1637).
+//
+// #2088 review, H1: and each key in the prefix as path.Join cleaned it, where
+// a direct upload before #2052 stored its files (ObjectKeys.InCleanedPrefix),
+// to the group's other keys, which a direct file has none of. Its root is in
+// another dataset's uploads/ tree, so its object, as one at a prior key, is
+// deleted only when no upload is stored in that root (deletablePriors).
 func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]string {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	priors := map[string][]string{}
@@ -781,8 +788,27 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 		if prior, ok := at.PriorObjectKey(g[0]); ok && slices.Contains(g, prior) {
 			priors[prior] = slices.DeleteFunc(slices.Clone(g), func(k string) bool { return k == prior })
 		}
+		if at.InCleanedPrefix(g[0]) {
+			priors[g[0]] = slices.Clone(g[1:])
+		}
 	}
 	return priors
+}
+
+// uploadOwnObjectKeys returns each key of m's uploadObjectKeyGroups in the
+// prefix as path.Join cleaned it that is shaped like an upload's own object, a
+// chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix, #2088 review
+// R2). deletablePriors keeps them, whatever their root holds: one may be the
+// object of an upload stored there that has no manifest yet (#1691).
+func uploadOwnObjectKeys(m *manifest.Manifest, readPrefix string) map[string]bool {
+	at := manifest.NewObjectKeys(m, readPrefix)
+	own := map[string]bool{}
+	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
+		if at.OwnObjectInCleanedPrefix(g[0]) {
+			own[g[0]] = true
+		}
+	}
+	return own
 }
 
 // deletablePriors splits keys into those delete or prune may remove and the
@@ -798,11 +824,20 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 //     objects at their keys, so the first check alone would let its re-run
 //     delete the copy's objects.
 //
+// A direct file's key in the prefix as path.Join cleaned it (#2088 review,
+// H1; uploadPriorKeys) has no other key, so the second check alone keeps it.
+// One of own, such a key shaped like an upload's chunk or manifest (#2088
+// review, R2; uploadOwnObjectKeys), is kept whatever its root holds.
+//
 // A root that can't be listed is an error: nothing is deleted.
 func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys []string, priors map[string][]string,
-	present existingSet) (deletable, kept []string, err error) {
+	own map[string]bool, present existingSet) (deletable, kept []string, err error) {
 	deletable = make([]string, 0, len(keys))
 	for _, k := range keys {
+		if own[k] {
+			kept = append(kept, k)
+			continue
+		}
 		others, ok := priors[k]
 		if !ok {
 			deletable = append(deletable, k)
@@ -825,13 +860,13 @@ func deletablePriors(ctx context.Context, stored *manifest.StoredUploads, keys [
 	return deletable, kept, nil
 }
 
-// printKeptPriors says which objects at an earlier release's keys (#1637)
-// delete or prune keeps, because they may be another upload's.
+// printKeptPriors says which objects at an earlier release's keys (#1637,
+// #2088 review H1) delete or prune keeps, because they may be another upload's.
 func printKeptPriors(w io.Writer, kept []string) {
 	if len(kept) == 0 {
 		return
 	}
-	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read these objects at; "+
+	_, _ = fmt.Fprintf(w, "   Kept:             %d object(s) at the keys an earlier release read or stored these objects at; "+
 		"not deleted, they may be another upload's (one stored at those keys, such as a copy at the bucket root)\n", len(kept))
 	for i, k := range kept {
 		if i == 10 {

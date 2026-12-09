@@ -133,6 +133,13 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+- Before v0.52.0 a direct upload to a prefix with an interior `//`, or a `.`
+  or `..` segment (`s3://b/x//y`), stored its files under the prefix cleaned,
+  `x/y/uploads/<upload-id>/files/…`, apart from its manifest under
+  `x//y/uploads/<upload-id>/`, so the sweep never saw a stopped run's files.
+  They are stored beside the manifest now. A resume of a run from before the
+  upgrade skips each file that run stored, where it stored it
+  ([#2052](https://github.com/scttfrdmn/cargoship/issues/2052)).
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it

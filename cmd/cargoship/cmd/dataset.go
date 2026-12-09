@@ -299,6 +299,7 @@ records neither, so it only warns.`,
 
 			deletionKeys := pruneDeletionKeys(prefix, plan)
 			priors := plan.PrunablePriorKeys()
+			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
@@ -355,7 +356,7 @@ records neither, so it only warns.`,
 			}
 			// #1637: an object at an earlier release's key is deleted only
 			// when it can't be another upload's.
-			deletionKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), present.only(deletionKeys), priors, present)
+			deletionKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), present.only(deletionKeys), priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
 			}
@@ -432,7 +433,7 @@ records neither, so it only warns.`,
 			deletionKeys = keysNotNamedBy(deletionKeys, after, plan.Prune, prefix)
 			//    #1637: and no upload stored at an earlier release's key
 			//    meanwhile.
-			deletionKeys, keptNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), deletionKeys, priors, present)
+			deletionKeys, keptNow, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), deletionKeys, priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
 			}
@@ -929,6 +930,14 @@ func compactVersion(ctx context.Context, warn io.Writer, s3Client *s3.Client, bu
 	if paths := manifest.UnrecordableFullKeys(merged); len(paths) > 0 {
 		return false, fmt.Errorf("compaction of %s: %d file(s) a direct upload before v0.31.0 stored, such as %s, "+
 			"are at keys a compacted manifest can't name, so it isn't compacted", uploadID, len(paths), paths[0])
+	}
+	// #2052: nor can it name a file an older version stored, before v0.52.0,
+	// under the prefix with its "//" or "." or ".." collapsed: that key is read
+	// only for the version whose upload ID it holds (#2088 review, H1).
+	if paths := manifest.UnrecordableCleanedKeys(merged); len(paths) > 0 {
+		return false, fmt.Errorf("compaction of %s: %d file(s) an older version stored before v0.52.0 under the "+
+			"prefix with its // or . or .. collapsed, such as %s, are at keys a compacted manifest can't name, so it "+
+			"isn't compacted", uploadID, len(paths), paths[0])
 	}
 	if err := recordRealChunkSizes(ctx, s3Client, bucket, prefix, merged); err != nil {
 		return false, fmt.Errorf("compaction of %s: %w", uploadID, err)
