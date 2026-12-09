@@ -237,7 +237,11 @@ jobs:
   # passes only when the job for every other package and each of cmd's shards
   # passed, so the ruleset still gates all of them without naming each shard.
   # It runs when one of them fails too (always()), so a failure fails it
-  # rather than skipping it.
+  # rather than skipping it. #1742: and when the run is cancelled. Under
+  # !cancelled() a cancelled run skips this job, and a skipped job passes a
+  # required check, so a re-run of a failed shard cancelled before it ended
+  # left every required check passing. A cancelled job gets its own error,
+  # so a cancel doesn't read as a failure.
   integration-all:
     name: Integration (emulator)
     needs: [integration, integration-cmd]
@@ -252,10 +256,16 @@ jobs:
           CMD: ${{ needs.integration-cmd.result }}
         run: |
           echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD"
-          if [ "$REST" != success ] || [ "$CMD" != success ]; then
-            echo "::error::an integration job didn't pass: every package but cmd $REST, cmd's shards $CMD"
+          if [ "$REST" = success ] && [ "$CMD" = success ]; then
+            exit 0
+          fi
+          # Nothing failed or was skipped, and a job was cancelled.
+          if { [ "$REST" = success ] || [ "$REST" = cancelled ]; } && { [ "$CMD" = success ] || [ "$CMD" = cancelled ]; }; then
+            echo "::error::an integration job was cancelled before it passed, as when the run is cancelled or a job runs past its timeout-minutes: every package but cmd $REST, cmd's shards $CMD. Run them again: this check fails, not skips, on a cancel, so a cancelled run can't pass it"
             exit 1
           fi
+          echo "::error::an integration job didn't pass: every package but cmd $REST, cmd's shards $CMD"
+          exit 1
 
   test-race:
     name: Test with Race Detector
