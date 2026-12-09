@@ -255,7 +255,7 @@ func TestBalance_ADeletionAfterBalancesResolvesEachCohort(t *testing.T) {
 				gone = append(gone, keys[i])
 			}
 			ctx := context.Background()
-			rec := listBeforeDeletion(ctx, &bytes.Buffer{}, e.s3, e.bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: id}}, gone)
+			rec := listBeforeDeletion(ctx, &bytes.Buffer{}, e.s3, e.bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: id}}, gone, nil)
 			require.NotNil(t, rec)
 			deleteKeys(t, e, gone...)
 			var out, errOut bytes.Buffer

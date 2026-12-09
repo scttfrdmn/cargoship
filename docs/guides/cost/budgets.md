@@ -942,6 +942,16 @@ stops accruing there:
   v0.52.0). Deleting the copy then closes the copied upload's entry. An
   entry recorded with a location isn't closed this way, since one recorded
   under another location is left (below).
+- A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.`
+  or `..` segment, stored its files under the prefix cleaned
+  (`x/y/uploads/<id>/` for `s3://b/x//y`), and `delete` and `dataset prune`
+  delete them there. They list that root too, and count those files as the
+  upload's, as `budget reconcile` does
+  ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)). That
+  includes counting all of an upload's files there or none, and none in a
+  root that holds another upload's manifest. With none counted, the deletion
+  counts only the upload's objects under the location's own
+  `uploads/<id>/`.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload
