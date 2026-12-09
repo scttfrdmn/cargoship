@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
@@ -123,15 +124,24 @@ func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *man
 // manifest naming them. It lists and deletes neither root as a delete would
 // (#2141). A version that records "/p" and isn't held rooted was moved to
 // p/uploads/<id>/, and is pruned as it was before #2132.
+//
+// #2139 review of 374d890b, prune nit: it names every version held rooted,
+// since one kept refuses the prune as one removed does, and the way forward,
+// #2141, until which no prune of the dataset can run.
 func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, datasetID string,
 	members []*manifest.Manifest) error {
+	var held []string
 	for _, m := range members {
-		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held {
-			return fmt.Errorf("refusing to prune dataset %s: its version %s %s. A prune resolves its objects there, "+
-				"and a kept version built on it under s3://%s/%s, so it would delete objects a kept version, or another "+
-				"copy of the version, reads, and leave others billed (#2141). Nothing was deleted", datasetID, m.UploadID,
-				heldRootedClause(bucket, m.Prefix, m.UploadID, err), bucket, manifest.UploadsPrefix(prefix)+m.UploadID+"/")
+		if h, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); h {
+			held = append(held, fmt.Sprintf("version %s %s", m.UploadID, heldRootedClause(bucket, m.Prefix, m.UploadID, err)))
 		}
 	}
-	return nil
+	if len(held) == 0 {
+		return nil
+	}
+	return fmt.Errorf("refusing to prune dataset %s, whichever versions --keep-last keeps: its %s. A prune resolves "+
+		"the objects of such a version there, and a kept version built on it under s3://%s/%s, so it would delete objects "+
+		"a kept version, or another copy of the version, reads, and leave others billed. Nothing was deleted. No prune of "+
+		"this dataset can run until https://github.com/scttfrdmn/cargoship/issues/2141 is fixed; keep its versions until then",
+		datasetID, strings.Join(held, "; its "), bucket, manifest.UploadsPrefix(prefix))
 }
