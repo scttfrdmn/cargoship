@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,9 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
@@ -20,7 +25,7 @@ import (
 // (v0.43.1:pkg/resume/types.go, UploadState): it records no settings, and
 // its prefix is the destination's as typed, past the bucket's slash, with a
 // trailing slash trimmed (v0.43.1:cmd/cargoship/cmd/upload.go,
-// parseS3Destination), so `s3://b//x` is "/x".
+// parseS3Destination), so `s3://b//x` is "/x" and `s3://b/x///` is "x//".
 type stateV0431 struct {
 	UploadID        string            `json:"upload_id"`
 	StartTime       time.Time         `json:"start_time"`
@@ -66,49 +71,173 @@ func saveStateV0431(t *testing.T, st stateV0431) string {
 	return path
 }
 
-// TestResume_AStateARootedPrefixRecordsIsRefused pins #2132 (a). A release
-// before v0.44.0 (#1012) kept the slash after the bucket in `s3://b//x`, so
-// an upload stopped there saved its state with the prefix "/x", and stored
-// its objects under /x/uploads/<id>/. `cargoship resume <id>` set the
-// pipeline's prefix to "/x" as saved: it found no saved progress, stored the
-// chunks under /x/uploads/<id>/, the manifest under the normalized
-// x/uploads/<id>/, and reported the upload complete, though `restore`
-// couldn't read it back. The resume is refused now, exit 1, before any
-// write, naming the upload and where it is stored.
-func TestResume_AStateARootedPrefixRecordsIsRefused(t *testing.T) {
-	e := newUploadEmulator(t)
-	src := interruptedSource(t)
-	abs, err := filepath.Abs(src)
-	require.NoError(t, err)
-	const id = "20261209-rooted2132"
+// stoppedV0431 saves the state v0.43.1 left of upload id of src, stopped
+// after its first chunk under prefix, as typed, and returns the state file's
+// path.
+func (e *uploadEmulator) stoppedV0431(t *testing.T, src, prefix, id string) string {
+	t.Helper()
 	started := time.Now().Add(-time.Hour)
-	path := saveStateV0431(t, stateV0431{
+	return saveStateV0431(t, stateV0431{
 		UploadID: id, StartTime: started, LastSave: started.Add(time.Minute),
-		SourceDir: abs, Bucket: e.bucket, Prefix: "/x", Region: testRegion, StorageClass: "STANDARD",
+		SourceDir: src, Bucket: e.bucket, Prefix: prefix, Region: testRegion, StorageClass: "STANDARD",
 		ShardCount: 2, TotalFiles: interruptedFiles, TotalBytes: interruptedFiles * 4 << 10,
 		CompletedFiles: 400, CompletedBytes: 400 * 4 << 10,
 		Shards: []shardStateV0431{{ShardID: 0, CompletedFiles: 400, CompletedBytes: 400 * 4 << 10, CompletedChunks: 1},
 			{ShardID: 1}},
 	})
-	saved, err := os.ReadFile(path)
-	require.NoError(t, err)
+}
 
-	out, err := runResumeCmd(t, id)
-	stored := append(e.keys(t, "/x"), e.keys(t, "x")...)
-	if err == nil {
-		t.Logf("the resume stored %d object(s), such as %v", len(stored), stored[:min(len(stored), 4)])
+// stoppedV044 leaves upload id of src as v0.44.0 and v0.44.1 left one that
+// `create upload --prefix /x` started and that stopped after its first chunk
+// (#2132 review, B2), and returns its state file's path. Those releases
+// passed --prefix as typed (#1151 normalized it in v0.45.0), so the state
+// records "/x", the chunks are under /x/uploads/<id>/ (objectKeyFor), and the
+// partial manifest, which records "/x" too, is under the normalized
+// x/uploads/<id>/ (#1012). This build's pipeline, given that prefix, stores
+// the upload the same way.
+func (e *uploadEmulator) stoppedV044(t *testing.T, src, id string) string {
+	t.Helper()
+	e.interruptedUploadWith(t, src, "/x", id, func(*pipeline.PipelineConfig) {})
+	m, err := manifest.DownloadPartialManifestFromS3(context.Background(), e.s3, e.bucket, "x", id)
+	require.NoError(t, err, "the partial manifest is under x/uploads/%s/", id)
+	require.Equal(t, "/x", m.Prefix, "it records the prefix as typed")
+	require.NotEmpty(t, m.Chunks, "it records the chunk the run stored")
+	require.NotEmpty(t, e.keys(t, "/x"), "the chunks are under /x/uploads/%s/", id)
+	st, err := resume.LoadState(id)
+	require.NoError(t, err)
+	require.Equal(t, "/x", st.Prefix)
+	dir, err := resume.GetStateDir()
+	require.NoError(t, err)
+	return filepath.Join(dir, id+resume.StateFileExtension)
+}
+
+// bucketObjects returns the ETag of every object in the emulator's bucket,
+// by key.
+func (e *uploadEmulator) bucketObjects(t *testing.T) map[string]string {
+	t.Helper()
+	objects := map[string]string{}
+	p := s3.NewListObjectsV2Paginator(e.s3, &s3.ListObjectsV2Input{Bucket: aws.String(e.bucket)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(context.Background())
+		require.NoError(t, err)
+		for _, o := range page.Contents {
+			objects[aws.ToString(o.Key)] = aws.ToString(o.ETag)
+		}
 	}
-	require.Error(t, err, "a resume of a state saved with the prefix /x:\n%s", out)
+	return objects
+}
+
+// strayRefusal is what a test of a refused resume of an upload saved with a
+// stray prefix checks.
+type strayRefusal struct {
+	id, prefix, src string
+	before          map[string]string // the bucket's objects before the resume
+	state, saved    string            // the local state file and its content; "" when there is none
+}
+
+// assertRefused checks that err refuses the resume r describes, before any
+// write: it names the prefix, where the stopped run stored its chunks and its
+// partial manifest, and the ways on, and the bucket and the local state are
+// as they were.
+func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Logf("the resume stored or replaced %d object(s)", len(diffObjects(r.before, e.bucketObjects(t))))
+	}
+	require.Error(t, err, "a resume of upload %s, saved with the prefix %q:\n%s", r.id, r.prefix, out)
 	t.Log(err)
 	assert.Equal(t, ExitError, ExitCode(err))
-	assert.ErrorContains(t, err, "upload "+id+" was started by a release before v0.44.0 at s3://"+e.bucket+"//x")
-	assert.ErrorContains(t, err, "/x/uploads/"+id+"/")
+	root := r.prefix + "/uploads/" + r.id + "/"
+	dest := "s3://" + e.bucket
+	if p := manifest.NormalizePrefix(r.prefix); p != "" {
+		dest += "/" + p
+	}
+	assert.ErrorContains(t, err, "refusing to resume upload "+r.id+": ")
+	assert.ErrorContains(t, err, fmt.Sprintf("records the prefix %q", r.prefix))
+	assert.ErrorContains(t, err, "under the key prefix "+root+" in bucket "+e.bucket)
+	assert.ErrorContains(t, err, "its partial manifest at "+manifest.UploadKey(r.prefix, r.id, manifest.PartialManifestFileNameGZ))
 	assert.ErrorContains(t, err, "Nothing was written")
-	assert.ErrorContains(t, err, fmt.Sprintf("`cargoship upload %s s3://%s/x`", shellWord(abs), e.bucket))
-	assert.ErrorContains(t, err, "`cargoship resume clean "+id+"`")
+	assert.ErrorContains(t, err, fmt.Sprintf("`cargoship upload %s %s`", shellWord(r.src), dest))
+	assert.ErrorContains(t, err, "`cargoship resume clean "+r.id+"`")
+	assert.ErrorContains(t, err, "`aws s3 rm "+shellWord("s3://"+e.bucket+"/"+root)+" --recursive`")
+	assert.NotContains(t, out, "Resuming upload")
 	assert.NotContains(t, out, "resumed and completed")
-	assert.Empty(t, stored, "nothing is stored, under /x/ or x/")
-	now, err := os.ReadFile(path)
+	assert.Empty(t, diffObjects(r.before, e.bucketObjects(t)), "nothing is stored, and nothing replaced")
+	if r.state != "" {
+		now, err := os.ReadFile(r.state)
+		require.NoError(t, err)
+		assert.Equal(t, r.saved, string(now), "the state isn't saved again")
+	}
+}
+
+// diffObjects returns the keys stored, replaced or removed from before to now.
+func diffObjects(before, now map[string]string) []string {
+	var keys []string
+	for k, etag := range now {
+		if before[k] != etag {
+			keys = append(keys, k)
+		}
+	}
+	for k := range before {
+		if _, ok := now[k]; !ok {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
+// readState returns the content of the state file at path.
+func readState(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, string(saved), string(now), "the state isn't saved again")
+	return string(data)
+}
+
+// TestResume_AStateAStrayPrefixRecordsIsRefused pins #2132 (a) and its
+// review's B1 and M1. The pipeline keys an upload's objects with the prefix
+// as given (objectKeyFor), and its manifest with the normalized one, and the
+// readers look only under <p>/uploads/ and <p>//uploads/. A state whose
+// prefix starts with "/" or ends in "//" keys them elsewhere:
+//
+//   - A release before v0.44.0 (#1012) kept the slash after the bucket in
+//     `s3://b//x`, so a state saved there records "/x", and trimmed only one
+//     slash from the end of `s3://b/x///`, which is "x//".
+//   - v0.44.0 and v0.44.1's `create upload` saved --prefix as typed, so
+//     --prefix /x left a state of "/x", its chunks under /x/uploads/<id>/
+//     and its partial manifest under x/uploads/<id>/.
+//
+// `cargoship resume <id>` of any of them stored the upload's manifest under
+// the normalized prefix and its chunks where no reader looks, and reported it
+// complete, though `restore` couldn't read it back. It is refused, exit 1,
+// before any write, naming the upload, where its objects are, and how to
+// start it again and remove them.
+func TestResume_AStateAStrayPrefixRecordsIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name, prefix string
+		v044         bool // stopped by v0.44.x's create upload, not v0.43.1's upload
+	}{
+		{name: "/x, from s3://b//x", prefix: "/x"},
+		{name: "/, from s3://b//", prefix: "/"},
+		{name: "x//, from s3://b/x///", prefix: "x//"},
+		{name: "x/y//, from s3://b/x/y///", prefix: "x/y//"},
+		{name: "/x, from v0.44.x's create upload --prefix /x", prefix: "/x", v044: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			src, err := filepath.Abs(interruptedSource(t))
+			require.NoError(t, err)
+			id := fmt.Sprintf("20261209-%016x", time.Now().UnixNano())
+			var path string
+			if tc.v044 {
+				path = e.stoppedV044(t, src, id)
+			} else {
+				path = e.stoppedV0431(t, src, tc.prefix, id)
+			}
+			r := strayRefusal{id: id, prefix: tc.prefix, src: src, before: e.bucketObjects(t), state: path, saved: readState(t, path)}
+
+			out, err := runResumeCmd(t, id)
+			r.assertRefused(t, e, out, err)
+		})
+	}
 }
