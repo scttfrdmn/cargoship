@@ -32,8 +32,8 @@ func TestMinimumDurationDeleted(t *testing.T) {
 			types.StorageClassGlacierIr:  {Bytes: 400, Objects: 2},
 			types.StorageClassStandardIa: {Bytes: 30, Objects: 1},
 		}},
-		// #2110 item 3: what S3 stores of them too, and whether that is an
-		// estimate, which recordResumeCost closes of a measured class.
+		// #2110 item 3: what S3 stores of them too, which recordResumeCost
+		// closes of a measured class, an estimate or not (#2115 review).
 		{"what the resume replaced, added to what it swept", &pipeline.Result{
 			Swept: pipeline.SweepTotal{ByClass: map[types.StorageClass]pipeline.ClassTotal{
 				types.StorageClassGlacierIr: {Bytes: 400, Stored: 400, Objects: 2}}},
@@ -43,7 +43,7 @@ func TestMinimumDurationDeleted(t *testing.T) {
 				types.StorageClassStandard:  {Bytes: 70, Stored: 70, Objects: 1},
 			}}, map[types.StorageClass]pipeline.ClassTotal{
 			types.StorageClassGlacierIr: {Bytes: 4496, Stored: 600, Objects: 3},
-			types.StorageClassGlacier:   {Bytes: 50, Stored: 50, Objects: 1, Estimated: true},
+			types.StorageClassGlacier:   {Bytes: 50, Stored: 50, Objects: 1},
 		}},
 		{"only what the resume replaced", &pipeline.Result{ReplacedDeleted: map[types.StorageClass]pipeline.ClassTotal{
 			types.StorageClassDeepArchive: {Bytes: 9, Objects: 1}}}, map[types.StorageClass]pipeline.ClassTotal{

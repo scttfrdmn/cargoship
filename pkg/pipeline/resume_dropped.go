@@ -47,7 +47,9 @@ type replacedObject struct {
 	key   string
 	what  string
 	bytes int64
-	// stored is what S3 stores of it, estimated when that isn't known
+	// stored is what S3 stores of it: the size the HEAD deleteReplaced
+	// sends of it reads (replacedClasses, #2115 review), else as
+	// replacedObjects gives it, estimated when that isn't known
 	// (ClassTotal.Estimated).
 	stored    int64
 	estimated bool

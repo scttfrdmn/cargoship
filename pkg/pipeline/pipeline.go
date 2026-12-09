@@ -1495,7 +1495,15 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	}
 	left := p.replacedObjects()
 	keys := slices.Sorted(maps.Keys(left))
-	classes, gone := p.replacedClasses(ctx, client, keys)
+	classes, sizes, gone := p.replacedClasses(ctx, client, keys)
+	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
+	// the size its entry records, or an estimate, only where it read none.
+	for key, n := range sizes {
+		if o, ok := left[key]; ok {
+			o.stored, o.estimated = n, false
+			left[key] = o
+		}
+	}
 	deleted := 0
 	warn := func(key, why string) {
 		o, ok := left[key]

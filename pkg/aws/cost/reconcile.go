@@ -728,9 +728,10 @@ func (e *AccrualEntry) openSize() (bytes, objects int64, open bool) {
 
 // measured reports whether e's open size is in stored bytes, as a listing
 // measures them: its stored size was measured (#1702), or a partial close
-// (whose listing it then accrues on) has applied. A raw-basis entry's isn't.
+// (whose listing it then accrues on) has applied. A raw-basis entry's isn't,
+// and a close in raw bytes (AccrualClose.Raw) leaves it so (#2115 review).
 func (e *AccrualEntry) measured() bool {
-	return e.StoredBytes > 0 || slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.Whole })
+	return e.StoredBytes > 0 || slices.ContainsFunc(e.Closes, func(c AccrualClose) bool { return !c.Whole && !c.Raw })
 }
 
 // lastSeen is the last time the ledger knows e's data was stored: its start,
@@ -768,7 +769,7 @@ func (e *AccrualEntry) written() time.Time {
 		if !c.Whole && (objects > 0 && leftObjects > objects || measured && leftBytes > bytes) {
 			at = latest(at, c.At.UTC())
 		}
-		bytes, objects, measured = leftBytes, leftObjects, measured || !c.Whole
+		bytes, objects, measured = leftBytes, leftObjects, measured || !c.Whole && !c.Raw
 	}
 	return at
 }

@@ -122,9 +122,12 @@ whole upload:
   is counted from the resume, not from when the stopped run stored the
   object, so the booking errs high. It books what S3 stores of the object:
   the size S3 lists it at, or, for a chunk whose files the resume stored
-  again, the size its entry records. Where its entry doesn't prove that
-  size, the class is recorded at its files' raw size, as an upload whose
-  stored size isn't known is
+  again, the size S3 answers when the resume reads its storage class. Where
+  S3 answers none, it books the size the chunk's entry records, or else its
+  files' bytes. Where the upload's class is priced on its raw size, as an
+  upload whose stored size isn't known is, the objects deleted are closed at
+  their raw size, and the class stays priced on it, so a later
+  `cargoship budget reconcile` measures it without booking anything deleted
   ([#2110](https://github.com/scttfrdmn/cargoship/issues/2110)).
 - A resume interrupted once its final manifest is stored (a Ctrl-C after
   S3's answer to that write was lost) doesn't look for what a stopped run

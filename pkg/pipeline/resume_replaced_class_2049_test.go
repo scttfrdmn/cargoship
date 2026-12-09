@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +27,8 @@ import (
 
 // replacedStore is an S3 endpoint for deleteReplaced, holding held, each
 // object in its class. A HEAD of a key it holds answers its class, with no
-// header for STANDARD, as S3 does; of any other key, 404; and headStatus
+// header for STANDARD, as S3 does, and its size where sizes gives one; of any
+// other key, 404; and headStatus
 // instead when that is set. A listing lists what it holds under its Prefix.
 // A HEAD or a listing waits slow first, or until the request goes. A
 // DeleteObjects refuses the keys of refused and deletes the rest, and lists
@@ -35,6 +37,7 @@ import (
 // counts the HEADs, listings and DeleteObjects sent.
 type replacedStore struct {
 	held       map[string]types.ObjectStorageClass
+	sizes      map[string]int64 // the Content-Length a HEAD of a key answers; none is sent for one not here
 	headStatus int
 	slow       time.Duration
 	refused    []string
@@ -119,6 +122,9 @@ func (s *replacedStore) client(t *testing.T) *s3.Client {
 			default:
 				if class != types.ObjectStorageClassStandard {
 					w.Header().Set("x-amz-storage-class", string(class))
+				}
+				if n, ok := s.sizes[strings.TrimPrefix(r.URL.Path, "/b/")]; ok {
+					w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 				}
 				w.WriteHeader(http.StatusOK)
 			}
