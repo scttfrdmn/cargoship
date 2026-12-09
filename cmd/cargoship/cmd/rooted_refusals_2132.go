@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -11,17 +14,38 @@ import (
 // or ends in "//" (#2132).
 const strayPrefixRemovalGuide = "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix"
 
+// heldRootedClause says why upload id, read from bucket, whose manifest
+// records prefix (manifest.IsRootedPrefix), is held rooted
+// (manifest.HeldRooted): objects of it are under /p/uploads/<id>/, or listErr
+// is the listing there that failed.
+func heldRootedClause(bucket, prefix, id string, listErr error) string {
+	p := manifest.NormalizePrefix(prefix)
+	clause := fmt.Sprintf("records the prefix %q, which a release before v0.44.0 saved for an upload to s3://%s//%s, "+
+		"and `create upload` before v0.45.0 for --prefix /%s (#2132), ", prefix, bucket, p, p)
+	if listErr != nil {
+		// manifest.HeldRooted's error names the listing.
+		return clause + fmt.Sprintf("and the listing of where that release stored its objects failed (%v), so they "+
+			"may be there", listErr)
+	}
+	return clause + fmt.Sprintf("and objects of it are under s3://%s/%s/uploads/%s/", bucket, prefix, id)
+}
+
 // rootedChainError is guardedChain's refusal to build on a version chain in
-// which a version, uploadID, records the prefix "/p" (manifest.IsRootedPrefix),
-// as a release before v0.44.0 saved it for an upload to s3://b//p (#2132).
-// The readers find that version's objects under /p/uploads/<id>/, but a
+// which a version, uploadID, is held rooted (manifest.HeldRooted, #2132): its
+// manifest records the prefix "/p", and its objects are under
+// /p/uploads/<id>/, where a release before v0.44.0 stored an upload to
+// s3://b//p, or the listing there failed. The readers find them there, but a
 // version built on the chain merges it under its own prefix, where they
 // aren't, so it wouldn't restore the files that version holds; nor does the
 // check of the parent's data (#1638) look under /p/. #2141 tracks building
 // on such a chain. latest and role name the version built on. Each caller
 // says how to store a full version instead.
+//
+// It doesn't unwrap listErr: a caller that goes on past a chain S3 refuses to
+// read must not go on past this.
 type rootedChainError struct {
-	latest, role, uploadID, prefix string
+	bucket, latest, role, uploadID, prefix string
+	listErr                                error
 }
 
 func (e *rootedChainError) Error() string {
@@ -29,45 +53,70 @@ func (e *rootedChainError) Error() string {
 	if e.uploadID != e.latest {
 		which = fmt.Sprintf("upload %s, which upload %s, %s, chains to,", e.uploadID, e.latest, e.role)
 	}
-	p := manifest.NormalizePrefix(e.prefix)
-	return fmt.Sprintf("%s records the prefix %q, which a release before v0.44.0 saved for an upload to "+
-		"s3://BUCKET//%s, and `create upload` before v0.45.0 for --prefix /%s (#2132), so its objects are under "+
-		"%s/uploads/%s/. A version built on its chain wouldn't restore the files they hold: the chain is merged "+
+	return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is merged "+
 		"under the new version's prefix, where they aren't (#2141). Nothing was written",
-		which, e.prefix, p, p, e.prefix, e.uploadID)
+		which, heldRootedClause(e.bucket, e.prefix, e.uploadID, e.listErr))
 }
 
 // refuseRootedChain returns a *rootedChainError for the first version of
-// chain, latest's version chain newest first, whose prefix is rooted
-// (manifest.IsRootedPrefix), and nil when none is.
-func refuseRootedChain(chain []*manifest.Manifest, latest *manifest.Manifest, role chainRole) error {
+// chain, latest's version chain newest first, read from prefix in bucket,
+// that is held rooted (manifest.HeldRooted), and nil when none is. A version
+// that records "/p" and isn't held rooted was moved to p/uploads/<id>/, and
+// is built on as it was before #2132 (#2139 review of 7f3f385a, M1).
+func refuseRootedChain(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string,
+	chain []*manifest.Manifest, latest *manifest.Manifest, role chainRole) error {
 	for _, m := range chain {
-		if m != nil && manifest.IsRootedPrefix(m.Prefix) {
-			return &rootedChainError{latest: latest.UploadID, role: role.name, uploadID: m.UploadID, prefix: m.Prefix}
+		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held {
+			return &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
+				prefix: m.Prefix, listErr: err}
 		}
 	}
 	return nil
 }
 
 // refuseRootedDelete refuses the delete of upload m, read under prefix in
-// bucket, when its manifest records the prefix "/p" (manifest.IsRootedPrefix,
-// #2132): one a v0.44.0–v0.51.1 resume of a state saved for s3://b//p
-// completed, one `create upload --prefix /p` stored in v0.44.x, or a copy of
-// one a release before v0.44.0 stored under /p/uploads/<id>/. Its objects can
-// be under /p/uploads/<id>/, which delete doesn't list, so a delete left the
-// rest of them billed and exited 0, and a delete of a copy at
+// bucket, when it is held rooted (manifest.HeldRooted, #2132): its manifest
+// records the prefix "/p", and objects of it are under /p/uploads/<id>/, or
+// the listing there failed. That is one a v0.44.0–v0.51.1 resume of a state
+// saved for s3://b//p completed, one `create upload --prefix /p` stored in
+// v0.44.x, or a copy of one a release before v0.44.0 stored under
+// /p/uploads/<id>/. delete doesn't list /p/uploads/<id>/, so a delete left
+// the rest of its objects billed and exited 0, and a delete of a copy at
 // p/uploads/<id>/ removed the original's data (the #2139 review, M1 and L1).
 // #2141 tracks deleting one; until then the guide says how to remove its
-// objects by hand. nil for any other prefix.
-func refuseRootedDelete(m *manifest.Manifest, bucket, prefix string) error {
-	if !manifest.IsRootedPrefix(m.Prefix) {
+// objects by hand. nil for any other manifest: one moved to
+// p/uploads/<id>/ is deleted as it was before #2132 (#2139 review of
+// 7f3f385a, M1).
+func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix string) error {
+	held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m)
+	if !held {
 		return nil
 	}
-	p := manifest.NormalizePrefix(m.Prefix)
-	return fmt.Errorf("refusing to delete upload %[1]s: its manifest records the prefix %[2]q, which a release before "+
-		"v0.44.0 saved for an upload to s3://BUCKET//%[3]s, and `create upload` before v0.45.0 for --prefix /%[3]s "+
-		"(#2132). Its objects can be under s3://%[4]s/%[2]s/uploads/%[1]s/, which delete doesn't list, as well as "+
-		"under s3://%[4]s/%[5]s, so a delete would leave some of them billed, or remove the objects of another copy "+
-		"of the upload stored there (#2141). Nothing was deleted. To remove them by hand, key by key, see %[6]s",
-		m.UploadID, m.Prefix, p, bucket, manifest.UploadsPrefix(prefix)+m.UploadID+"/", strayPrefixRemovalGuide)
+	return fmt.Errorf("refusing to delete upload %s: its manifest %s. A delete lists only s3://%s/%s, so it would "+
+		"leave some of them billed, or remove the objects of another copy of the upload stored there (#2141). Nothing "+
+		"was deleted. To remove them by hand, key by key, see %s",
+		m.UploadID, heldRootedClause(bucket, m.Prefix, m.UploadID, err), bucket,
+		manifest.UploadsPrefix(prefix)+m.UploadID+"/", strayPrefixRemovalGuide)
+}
+
+// refuseRootedPrune refuses a prune of dataset datasetID, read from prefix in
+// bucket, when one of members, its versions, is held rooted
+// (manifest.HeldRooted, #2132). #2139 review of 7f3f385a, M2: prune resolved
+// such a version's keys under /p/uploads/<id>/ only, and its kept versions'
+// under p/uploads/<id>/, so it planned to delete objects a kept version names
+// and deleted none of them, and left the version's own objects billed with no
+// manifest naming them. It lists and deletes neither root as a delete would
+// (#2141). A version that records "/p" and isn't held rooted was moved to
+// p/uploads/<id>/, and is pruned as it was before #2132.
+func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, datasetID string,
+	members []*manifest.Manifest) error {
+	for _, m := range members {
+		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held {
+			return fmt.Errorf("refusing to prune dataset %s: its version %s %s. A prune resolves its objects there, "+
+				"and a kept version built on it under s3://%s/%s, so it would delete objects a kept version, or another "+
+				"copy of the version, reads, and leave others billed (#2141). Nothing was deleted", datasetID, m.UploadID,
+				heldRootedClause(bucket, m.Prefix, m.UploadID, err), bucket, manifest.UploadsPrefix(prefix)+m.UploadID+"/")
+		}
+	}
+	return nil
 }

@@ -580,7 +580,7 @@ type ObjectKeys struct {
 // resolved as ResolveObjectKeyAt resolves it.
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
-	if IsRootedPrefix(m.Prefix) && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
+	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		k.rooted = m.Prefix
 	}
 	for i := range m.Files {

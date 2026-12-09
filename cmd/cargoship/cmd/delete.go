@@ -222,8 +222,10 @@ Examples:
 			}
 			// #2139 review M1, L1: a manifest that records the prefix "/p"
 			// can have objects under /p/uploads/<id>/, which this delete
-			// doesn't list (#2141).
-			if err := refuseRootedDelete(m, bucket, prefix); err != nil {
+			// doesn't list (#2141). Review of 7f3f385a, M1: one moved to the
+			// current layout is deleted as before, so this runs before any
+			// of its keys are built.
+			if err := refuseRootedDelete(ctx, s3Client, m, bucket, prefix); err != nil {
 				return err
 			}
 			// #1616: a run that stopped while storing a chunk left its

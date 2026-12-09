@@ -1157,6 +1157,14 @@ type cachedParentCheck struct {
 // (emptiedByBalance).
 func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Manifest, rec manifestcache.Recorded,
 	found []*syncParent) (cachedParentCheck, error) {
+	// #2139 review of 7f3f385a, L2: an entry is the writer's merged dataset,
+	// which records the writer's own prefix, so it is never held rooted. One
+	// that were is refused as a cycle that read S3 refuses it (guardedChain),
+	// and a listing the role can't make refuses it too.
+	if err := refuseRootedChain(ctx, p.s3Client, p.bucket, p.prefix, []*manifest.Manifest{cached}, cached,
+		syncBuildsOn); err != nil {
+		return cachedParentCheck{}, rootedCycleError(p, err, removeCacheEntry(p))
+	}
 	parent, err := snapshotSyncParent(ctx, p.s3Client, p.bucket, p.prefix, cached.UploadID)
 	var changed *parentChangedError
 	switch {
@@ -4159,10 +4167,9 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		}
 		return previousManifestResolution{source: deltaSourceNone}
 	case errors.As(err, new(*rootedChainError)):
-		// #2139 review H1: nor does it on a chain with a rooted version.
-		return previousManifestResolution{source: deltaSourceNone, err: fmt.Errorf(
-			"refusing to back up on top of the previous version under s3://%s/%s: %w. To back up this source, %s",
-			p.bucket, p.prefix, err, fleetForceSync(p, "to start a new full version that doesn't build on it"))}
+		// #2139 review H1: nor does it on a chain with a version held rooted.
+		return previousManifestResolution{source: deltaSourceNone, err: rootedCycleError(p, err,
+			fleetForceSync(p, "to start a new full version that doesn't build on it"))}
 	case errors.Is(err, manifest.ErrManifestDowngrade):
 		// #1629: a manifest of the chain is refused as a read refuses it, so
 		// a version built on it wouldn't restore. The cache doesn't stand in:
@@ -4224,6 +4231,15 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		}
 		return res
 	}
+}
+
+// rootedCycleError is the refusal of an agent cycle to build on a chain with
+// a version held rooted, err a *rootedChainError (#2139 review H1). way is
+// how to get a full version: fleetForceSync for a cycle that read S3,
+// removeCacheEntry for one on its manifest cache.
+func rootedCycleError(p syncRunParams, err error, way string) error {
+	return fmt.Errorf("refusing to back up on top of the previous version under s3://%s/%s: %w. To back up this "+
+		"source, %s", p.bucket, p.prefix, err, way)
 }
 
 // parentRefusedError is the refusal of an agent cycle to build on a version
@@ -4448,9 +4464,11 @@ func (s syncManifestStore) guardedChain(ctx context.Context, latest *manifest.Ma
 			return nil, fmt.Errorf("resolve the version chain of upload %s, %s: %w", latest.UploadID, role.name, err)
 		}
 	}
-	// #2139 review H1: a version built on a chain with a rooted version
-	// wouldn't restore that version's files (#2141).
-	if err := refuseRootedChain(chain, latest, role); err != nil {
+	// #2139 review H1: a version built on a chain with a version held rooted
+	// wouldn't restore that version's files (#2141). Review of 7f3f385a, M1:
+	// one moved to the current layout is built on as before, so this runs
+	// before the guard, which reads the chain's keys.
+	if err := refuseRootedChain(ctx, s.s3, s.bucket, s.prefix, chain, latest, role); err != nil {
 		return nil, err
 	}
 	src, err := s.locateManifest(ctx, latest, role)

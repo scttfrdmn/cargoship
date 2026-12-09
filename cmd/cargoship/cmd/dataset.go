@@ -243,6 +243,12 @@ records neither, so it only warns.`,
 			if len(encrypted) > 0 {
 				return encryptedPruneRefusal(bucket, prefix, datasetID, encrypted)
 			}
+			// #2139 review of 7f3f385a, M2: before the plan resolves their
+			// keys, which it does as before #2132 for a version moved to the
+			// current layout (manifest.HeldRooted).
+			if err := refuseRootedPrune(ctx, s3Client, bucket, prefix, datasetID, members); err != nil {
+				return err
+			}
 
 			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch)
 			if err != nil {
