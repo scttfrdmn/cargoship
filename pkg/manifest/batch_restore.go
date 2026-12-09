@@ -1161,7 +1161,17 @@ type chunkGroup struct {
 	direct bool
 }
 
+// BatchRestore restores the files identified by targets to destDir, as
+// described above (batchRestore).
 func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string, destDir string) (*RestoreStats, error) {
+	return se.batchRestore(ctx, targets, destDir, false)
+}
+
+// batchRestore is BatchRestore. With refusalOnly it makes only the
+// decisions BatchRestore makes before it writes anything, and returns their
+// refusal of the whole restore, if any (RestoreRefusal, #2128).
+func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string, destDir string,
+	refusalOnly bool) (*RestoreStats, error) {
 	stats := &RestoreStats{}
 	if len(targets) == 0 {
 		return stats, nil
@@ -1249,6 +1259,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	skip, aliased, err := se.checkExisting(root, destDir, active, aliased)
 	if err != nil {
 		return nil, err
+	}
+	if refusalOnly {
+		return stats, nil // #2128: the restore isn't refused
 	}
 
 	for i, target := range targets {

@@ -401,7 +401,9 @@ the conflicting files are listed. Choose what you want:
 - `--skip-existing` keeps the existing files and restores everything else.
 
 The same flags apply to `download`, `browse` and `restore jobs download`. In
-`cargoship shell`, use `get -f` to replace an existing file.
+`cargoship shell`, use `get -f` to replace an existing file. A restore from
+Glacier makes this check before it requests a retrieval, as described under
+[Refused before any retrieval](#refused-before-any-retrieval).
 
 ### File permissions
 
@@ -459,7 +461,9 @@ for you and reports the estimated cost:
   It compares the **net** retrieval cost, after your
   [contract pricing](/guides/cost/pricing#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
-  restoring anything.
+  restoring anything. It writes nothing at the destination, so it doesn't check
+  what the restore is refused for there
+  (see [Refused before any retrieval](#refused-before-any-retrieval)).
 
 A chunk in INTELLIGENT_TIERING that S3 has moved to one of its opt-in archive
 tiers needs the same retrieval (since v0.51.0; before, restore requested none and
@@ -507,6 +511,8 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Retrieval cost:    $0.0007 USD (Standard tier)
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
+   Not checked:       whether two files restore to one path there, or files are already there;
+                      the restore checks both before it requests a retrieval or writes anything
 ```
 
 **Retrieval** is everything S3 bills to get the data back, apart from data
@@ -553,6 +559,37 @@ Glacier Instant Retrieval and the IA classes charge per GB read. Use `--dry-run`
 `--max-restore-cost` as a hard ceiling so a large accidental restore can't run up
 the bill.
 :::
+
+### Refused before any retrieval
+
+A restore is refused as a whole, before anything is written, when:
+- two files would restore to one path at the destination. This covers names
+  that differ only in case or Unicode normalization on a destination that
+  ignores them, `--flatten`'s basenames, and Windows' 8.3 short names and
+  trailing dots;
+- an older version's name is one the destination can't tell apart from a newer
+  version's file, without `--newest-name-wins`;
+- files are already at the destination, without `--overwrite` or
+  `--skip-existing`.
+
+Since v0.52.0 a restore or `browse` from Glacier or Deep Archive makes these
+checks before it requests any retrieval, waits on one, or saves a job, and is
+refused with the same error
+([#2128](https://github.com/scttfrdmn/cargoship/issues/2128)). Before, it
+requested and paid for the retrieval, and was refused only when the files were
+downloaded, hours later. The checks look at the destination the way the restore
+does: they create the directory if it isn't there, and write and remove a
+probe file or two to find out whether it ignores case or normalization. They
+remove a directory they created if it is still empty. A restore whose chunks
+can all be read now makes the same checks when it starts.
+
+`--dry-run` writes nothing at the destination, so it doesn't make these checks.
+Its summary says so, under `Not checked`. The restore itself still makes them
+before it requests anything.
+
+A job a restore saves (without `--wait`) doesn't record `--overwrite` or
+`--skip-existing`. Pass the flag to `restore jobs download` as well. The
+download makes the checks again, against the destination as it is then.
 
 ## Deferred restore jobs
 

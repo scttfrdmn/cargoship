@@ -53,3 +53,28 @@ func TestRestoreCmd_RefusesBeforeAnyRetrieval(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreCmd_DryRunSaysWhatItDidntCheck pins #2128's dry run. The
+// checks that refuse a whole restore probe the destination with files, and
+// a dry run writes nothing, so it doesn't make them. Its summary said
+// nothing of that, so a restore the default policy refuses, for a file
+// already there, looked as if it would go through. It says now that it
+// didn't check, and that the restore does before it requests a retrieval.
+// It still requests none, and writes nothing.
+func TestRestoreCmd_DryRunSaysWhatItDidntCheck(t *testing.T) {
+	s3URL, filePath := seedFrozenArchive(t)
+	proxy := newGlacierProxy(t)
+	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	dest := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dest, filepath.Base(filePath)), []byte("the file there"), 0o600))
+
+	out, err := runOut(t, NewRestoreCmd(), s3URL, dest, "--region", testRegion, "--file", filePath, "--dry-run")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, dryRunUnchecked)
+	assert.Zero(t, proxy.restores.Load(), "a dry run requests no retrieval")
+	entries, rerr := os.ReadDir(dest)
+	require.NoError(t, rerr)
+	assert.Len(t, entries, 1, "a dry run writes nothing at the destination: %v", entries)
+}

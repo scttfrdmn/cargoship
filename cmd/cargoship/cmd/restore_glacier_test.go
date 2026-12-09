@@ -29,11 +29,12 @@ func (f *frozenS3) RestoreObject(context.Context, *s3.RestoreObjectInput, ...fun
 }
 
 // keyTargets is the extractor of a restore whose targets are its chunks'
-// own keys, none of them refused.
+// own keys, none of them refused, and that it doesn't refuse.
 type keyTargets struct{}
 
 func (keyTargets) UnwritableTargets([]string, string) []manifest.RefusedTarget { return nil }
 func (keyTargets) ChunkKeysForPaths(paths []string) []string                   { return paths }
+func (keyTargets) RestoreRefusal(context.Context, []string, string) error      { return nil }
 
 // keysRun is a restore of the chunks keys, through keyTargets.
 func keysRun(keys []string) restoreRun { return restoreRun{se: keyTargets{}, targets: keys} }

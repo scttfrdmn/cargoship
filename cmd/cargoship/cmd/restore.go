@@ -340,6 +340,7 @@ Examples:
 				}
 				fmt.Print(retrievalCostLines(report, fmt.Sprintf(" (%s tier)", restoreTier)))
 				fmt.Print(egressLines(egress, cargoconfig.ClientBucketRegion(s3Client, bucket)))
+				fmt.Print(dryRunUnchecked)
 				return nil
 			}
 
@@ -1009,12 +1010,23 @@ func deprecateCacheGB(cmd *cobra.Command) {
 	_ = cmd.Flags().MarkDeprecated("cache-gb", cacheGBDeprecated)
 }
 
+// dryRunUnchecked ends a dry run's summary (#2128). A restore is refused as
+// a whole for two files at one path at the destination (#908, #2071), an
+// older version's name for a newer version's file (#1043), or, under the
+// default policy, files already there (#915). Those checks probe the
+// destination with files, which a dry run doesn't write, so it says it
+// didn't make them, and that the restore makes them first.
+const dryRunUnchecked = "   Not checked:       whether two files restore to one path there, or files are already there;\n" +
+	"                      the restore checks both before it requests a retrieval or writes anything\n"
+
 // restoreTargets is what a restore's pre-flight asks of its extractor, a
 // *manifest.SelectiveExtractor: the targets the restore fails before it
-// fetches anything for them, and the chunk keys the rest need.
+// fetches anything for them, the chunk keys the rest need, and whether it
+// refuses the whole restore (#2128).
 type restoreTargets interface {
 	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
 	ChunkKeysForPaths(paths []string) []string
+	RestoreRefusal(ctx context.Context, targets []string, destDir string) error
 }
 
 // restoreRun is a restore as its pre-flight checks it: its targets, as se
@@ -1116,6 +1128,15 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // files than its error lists reasons (outcomeReasons). Otherwise the
 // restore fails each with its reason, so the reason is said once (#2108
 // review, nit; round 2, Low).
+//
+// #2128: a restore that BatchRestore refuses as a whole, before it writes
+// anything, was refused only when BatchRestore ran: for a chunk in Glacier,
+// after its retrieval was requested, and paid for, and waited on, or saved
+// as a job. Such a restore is refused here now, with the same error
+// (RestoreRefusal), when a chunk it needs isn't readable yet, and not in a
+// dry run. Those checks probe the destination with files, and a dry run
+// writes nothing. A restore whose chunks are all readable runs BatchRestore
+// at once, which refuses it the same way.
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
@@ -1139,6 +1160,11 @@ func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestore
 		}
 		return nil, fmt.Errorf("estimated retrieval cost $%.4f exceeds --max-restore-cost $%.4f; aborting (no retrieval was requested)%s",
 			report.EstimatedCostUSD, maxCost, free)
+	}
+	if !run.dryRun && !report.AllAccessible() {
+		if err := run.se.RestoreRefusal(ctx, run.targets, run.destDir); err != nil {
+			return nil, err
+		}
 	}
 	if run.dryRun || !report.AllAccessible() && !run.wait || len(refused) > outcomeReasons {
 		printRefused(w, refused, run.dryRun)
