@@ -136,7 +136,7 @@ jobs:
         run: go test -tags e2e ./tests/e2e/ -timeout 10m
 
   integration:
-    name: Integration (emulator)
+    name: Integration (emulator, all but cmd)
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -227,6 +227,31 @@ jobs:
           INDEX: ${{ strategy.job-index }}
           SHARDS: ${{ strategy.job-total }}
         run: bash scripts/ci/race-shards.sh run "$((INDEX + 1))" "$SHARDS" ./cmd/cargoship/cmd/ -tags integration -short -timeout 15m
+
+  # #2098: main's ruleset requires a check named "Integration (emulator)",
+  # which was the one job that ran every package. This job has that name, and
+  # passes only when the job for every other package and each of cmd's shards
+  # passed, so the ruleset still gates all of them without naming each shard.
+  # It runs when one of them fails too (always()), so a failure fails it
+  # rather than skipping it.
+  integration-all:
+    name: Integration (emulator)
+    needs: [integration, integration-cmd]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every integration job to pass
+        env:
+          REST: ${{ needs.integration.result }}
+          CMD: ${{ needs.integration-cmd.result }}
+        run: |
+          echo "every package but cmd/cargoship/cmd: $REST; cmd/cargoship/cmd's shards: $CMD"
+          if [ "$REST" != success ] || [ "$CMD" != success ]; then
+            echo "::error::an integration job didn't pass: every package but cmd $REST, cmd's shards $CMD"
+            exit 1
+          fi
 
   test-race:
     name: Test with Race Detector
