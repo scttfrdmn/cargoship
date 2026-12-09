@@ -246,6 +246,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// Get flags
 	bucket, _ := cmd.Flags().GetString("bucket")
 	prefix, _ := cmd.Flags().GetString("prefix")
+	if err := rootDetourPrefix("--prefix", prefix, prefix, "no --prefix"); err != nil { // #2095 item 4
+		return err
+	}
 	// #1118: keys are built from one prefix form (#1012). "--prefix /p" stored
 	// objects at "/p/uploads/…" while the manifest went to "p/uploads/…".
 	prefix = manifest.NormalizePrefix(prefix)
