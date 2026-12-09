@@ -273,8 +273,12 @@ Examples:
 				for _, k := range done {
 					freed += size[k]
 				}
-				errorCount += manifest.UnconfirmedCount(keys, done, failed)
-				for _, e := range failed {
+				// #2089 review: the lines shown are those of the keys counted. A
+				// refusal whose key XML misread names no key sent, and was shown
+				// even when the key sent was gone, above "Scuttle complete!".
+				left := manifest.Unconfirmed(keys, done, failed)
+				errorCount += len(left)
+				for _, e := range left {
 					if shown < 10 { // Only show the first few errors to avoid spam
 						fmt.Printf("   ⚠️  Error: %s: %s\n", aws.ToString(e.Key), aws.ToString(e.Message))
 					}
