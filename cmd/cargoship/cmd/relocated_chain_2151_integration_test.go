@@ -108,16 +108,52 @@ func (e *uploadEmulator) manifest2151(t *testing.T, prefix, id string) *manifest
 	return m
 }
 
-// assertRestores2151 checks that upload v2 under prefix restores old.txt and
-// new.txt with their bodies, and passes verify --deep.
-func (e *uploadEmulator) assertRestores2151(t *testing.T, prefix, v2 string) {
+// assertRestores2151 checks that upload v under prefix restores want, by
+// default old.txt and new.txt, with their bodies, and passes verify --deep.
+func (e *uploadEmulator) assertRestores2151(t *testing.T, prefix, v string, want ...map[string]string) {
 	t.Helper()
-	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2
+	files := map[string]string{"old.txt": "cargoship-test 2151 old\n", "new.txt": "cargoship-test 2151 new\n"}
+	if len(want) > 0 {
+		files = want[0]
+	}
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v
 	dest := t.TempDir()
 	out, err := runOut(t, NewRestoreCmd(), url, dest, "--region", testRegion, "--all")
-	assert.NoError(t, err, "restore --all of V2:\n%s", out)
-	assert.Equal(t, map[string]string{"old.txt": "cargoship-test 2151 old\n", "new.txt": "cargoship-test 2151 new\n"},
-		snapshotTree(t, dest), "V2 restores V1's file and its own:\n%s", out)
+	assert.NoError(t, err, "restore --all of %s:\n%s", v, out)
+	assert.Equal(t, files, snapshotTree(t, dest), "%s restores its parents' files and its own:\n%s", v, out)
 	out, err = runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
-	assert.NoError(t, err, "verify --deep of V2:\n%s", out)
+	assert.NoError(t, err, "verify --deep of %s:\n%s", v, out)
+}
+
+// TestRelocatedChain_AVersionBuiltOnACopyOfACopyRestoresEachParent pins the
+// #2151 review's chain of three prefixes. V1 is uploaded to x and copied to
+// y, where V2 is written on it. Both are copied to z, x and y are deleted,
+// and V3 is written on V2 at z. V1 records x and V2 y, so V3's merged view
+// must read each version's files by its own prefix, re-rooted at z. Before,
+// it read V2's under z with y kept, at z/y/uploads/V2/files/mid.txt, and
+// V1's at z/x/…, neither of which was written.
+func TestRelocatedChain_AVersionBuiltOnACopyOfACopyRestoresEachParent(t *testing.T) {
+	for _, w := range writers2151 {
+		t.Run(w.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			top := fmt.Sprintf("reloc-2151-%d", time.Now().UnixNano())
+			x, y, z := top+"/x", top+"/y", top+"/z"
+			src := writeSourceTree(t, map[string]string{"old.txt": "cargoship-test 2151 old\n"})
+			v1 := e.uploadedIDWith(t, src, x, "--force-direct-upload")
+			e.copyUploadToPrefix(t, x, v1, y)
+			require.NoError(t, os.WriteFile(filepath.Join(src, "mid.txt"), []byte("cargoship-test 2151 mid\n"), 0o600))
+			require.NoError(t, w.write(t, e, src, y, v1))
+			v2 := e.newUploadID(t, y, v1)
+			require.Empty(t, e.manifest2151(t, y, v2).Chunks, "V2 is direct")
+			e.copyUploadToPrefix(t, y, v1, z)
+			e.copyUploadToPrefix(t, y, v2, z)
+			e.deleteKeys(t, append(e.keys(t, x), e.keys(t, y)...)...)
+			require.Empty(t, append(e.keys(t, x), e.keys(t, y)...), "the originals are gone")
+			require.NoError(t, os.WriteFile(filepath.Join(src, "new.txt"), []byte("cargoship-test 2151 new\n"), 0o600))
+			require.NoError(t, w.write(t, e, src, z, v2))
+			v3 := e.newUploadID(t, z, v1, v2)
+			e.assertRestores2151(t, z, v3, map[string]string{"old.txt": "cargoship-test 2151 old\n",
+				"mid.txt": "cargoship-test 2151 mid\n", "new.txt": "cargoship-test 2151 new\n"})
+		})
+	}
 }
