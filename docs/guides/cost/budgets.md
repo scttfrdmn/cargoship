@@ -990,12 +990,15 @@ and `uploads/<id>/<path>` from v0.31.0 to v0.43.x. A direct upload before
 v0.52.0 to a prefix with an interior `//`, or a `.` or `..` segment, stored
 its files under the prefix cleaned (`x/y/uploads/<id>/` for `s3://b/x//y`),
 outside the location's `uploads/` (#2052). Under such a prefix reconcile
-reads each upload's manifest too, and counts each file the manifest records
-there (#2095). It counts nothing else there: no object the manifest doesn't
-record, nor one shaped like a chunk or a manifest, nor any in a root where a
-manifest is stored, since that root belongs to another upload stored at the
-cleaned prefix. A manifest it can't read, or one that records another upload
-ID, is warned of, and that upload is left as listed. Under a prefix whose
+reads the manifest of each upload whose root holds no chunk, and counts each
+file the manifest records there (#2095). It counts no object there that the
+manifest doesn't record. It counts all of an upload's files there or none,
+since a file it passed over would be booked as deleted: none when the
+manifest records a key shaped like a chunk or a manifest, or a key in
+neither of the upload's roots, nor when the upload's root there holds a
+manifest, since that root belongs to another upload stored at the cleaned
+prefix. Each such upload, and each whose manifest it can't read or records
+another upload ID, is warned of and left as listed. Under a prefix whose
 cleaned form is the bucket root (`x/..`), such files still aren't counted.
 What it
 finds is written as closes, re-pricings and new entries dated at the snapshot,

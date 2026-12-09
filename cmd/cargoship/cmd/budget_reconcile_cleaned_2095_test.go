@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
@@ -44,8 +47,10 @@ func storeBody2095(f *fakeBuckets, key string, body []byte) {
 // it records there, as #2088 reads one (manifest.ObjectKeys): only a key of
 // the entry's own, and none in a root another upload's manifest is in, whose
 // ID and paths a manifest under x//y can claim (#2088 review, H1). An object
-// there that no entry records isn't counted, nor one an entry names that is
-// shaped like an upload's own (#2088 review, R2).
+// there that no entry records isn't counted. #2106 review, Medium: an upload
+// that records a key shaped like an upload's own (#2088 review, R2) has none
+// of its files there counted, and is warned of: a count of some of them
+// books the rest deleted.
 func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t *testing.T) {
 	own := map[string]cost.ListedClass{"GLACIER_IR": {Bytes: 30, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt.Add(time.Hour)}}
 	for _, tc := range []struct {
@@ -55,15 +60,29 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		// claims is a path the manifest also records, at
 		// x/y/uploads/V/<claims>, which x/y holds, 50 bytes.
 		claims string
-		want   map[string]cost.ListedClass // nil: none of it is counted
+		// recorded is a key the manifest also records, as it is.
+		recorded string
+		want     map[string]cost.ListedClass // nil: none of it is counted
+		warns    string                      // what it warns of; "" is nothing
 	}{
 		{name: "the upload's own, stored before the fix", want: own},
 		{name: "another upload's, whose manifest is in that root",
-			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1}},
+			besides: map[string]int64{"x/y/uploads/V/manifest.json.gz": 1},
+			warns: `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are, ` +
+				`so no file of upload "V" that a direct upload before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
 		{name: "a partial upload's, whose partial manifest is in that root",
-			besides: map[string]int64{"x/y/uploads/V/manifest.partial.json.gz": 1}},
+			besides: map[string]int64{"x/y/uploads/V/manifest.partial.json.gz": 1},
+			warns: `warning: the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are, ` +
+				`so no file of upload "V" that a direct upload before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
+		{name: "an entry recorded in neither of the upload's roots", recorded: "x//y/elsewhere/b.txt",
+			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x//y/elsewhere/b.txt", ` +
+				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/", so no file of upload "V" that a direct ` +
+				`upload before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
 		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40}, want: own},
-		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst", want: own},
+		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
+			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
+				`which is shaped like an upload's own object, a chunk's or a manifest's, so no file of upload "V" that a direct upload ` +
+				`before v0.52.0 stored under "x/y" is counted, and it stays as listed` + "\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, files := claimsUploadV()
@@ -79,13 +98,16 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + tc.claims, S3Key: k, Size: 50})
 				f.put("b", k, 50, s3types.ObjectStorageClassGlacierIr, cleanedAt.Add(2*time.Hour))
 			}
+			if tc.recorded != "" {
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/elsewhere/b.txt", S3Key: tc.recorded, Size: 50})
+			}
 			storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
 
 			var warned bytes.Buffer
 			got, missing, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
 			require.NoError(t, err)
 			assert.False(t, missing)
-			assert.Empty(t, warned.String())
+			assert.Equal(t, tc.warns, warned.String())
 			newest := cleanedAt
 			if tc.want != nil {
 				newest = cleanedAt.Add(time.Hour)
@@ -164,4 +186,78 @@ func TestListReconcileLocation_ReadsWhatItReadsAtOnePrefix(t *testing.T) {
 			assert.Equal(t, tc.want, f.got)
 		})
 	}
+}
+
+// TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone pins #2106's
+// review, Medium. Reconcile's resize books what an entry's listing lost as
+// deleted, early deletion with it, so a count of some of an upload's files
+// under the cleaned prefix booked the rest deleted, which never were. Two
+// shapes skipped some: the upload's own files holding a tree shaped like an
+// upload's root, files/d/uploads/B/manifest.json, whose root Holding found
+// held, one key at a time; and a direct upload from v0.31.0 to v0.43.x, which
+// stored files at uploads/<id>/<path>, of a source with a top-level shard-…
+// directory, which is shaped like a chunk. Holding is asked of the upload's
+// own root now, once; and an upload that records a key it can't count has
+// none of them counted, and stays as listed.
+func TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone(t *testing.T) {
+	at := time.Now().Add(-time.Hour)
+	for _, tc := range []struct {
+		name, version string
+		files         map[string]int64 // path under /src: its key under x/y/uploads/V/
+		keyed         string           // the key's form: "files/" + path, or path
+		want          string           // what the report says of the entry
+	}{
+		{"its own tree holds an upload's shape", manifest.ManifestVersion,
+			map[string]int64{"a.txt": 1, "b.txt": 1, "d/uploads/B/manifest.json": 100, "d/uploads/B/data.bin": 1000}, "files/",
+			"Unchanged: 1 entries agree with the listing"},
+		{"a v0.31.0 to v0.43.x source with a shard- directory", "2.2",
+			map[string]int64{"a.txt": 1, "shard-data/c.txt": 1000}, "",
+			"manifest_only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			m := &manifest.Manifest{Version: tc.version, UploadID: "V", Bucket: "b", Prefix: "x//y", SourcePath: "/src"}
+			f := &fakeBuckets{pageSize: 1}
+			var total int64
+			for _, p := range slices.Sorted(maps.Keys(tc.files)) {
+				key := "x/y/uploads/V/" + tc.keyed + p
+				m.Files = append(m.Files, manifest.FileEntry{Path: "/src/" + p, S3Key: key, Size: tc.files[p]})
+				f.put("b", key, tc.files[p], s3types.ObjectStorageClassStandard, at)
+				total += tc.files[p]
+			}
+			storeManifest2095(t, f, "x//y/uploads/V/manifest.json.gz", m)
+			mgr, err := loadCostManager(context.Background())
+			require.NoError(t, err)
+			require.NoError(t, mgr.RecordCompletedUploadByClass(context.Background(), "V", []cost.ClassUsage{{
+				StorageClass: cargoconfig.StorageClassStandard, SizeBytes: total, StoredBytes: total, Objects: int64(len(tc.files)),
+				Location: "s3://b/x//y"}}, "us-east-1", "V", "p", nil))
+
+			out, err := reconcileRun(t, f, reconcileOptions{project: "p"})
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.NotContains(t, out, "deleted", "nothing was deleted")
+			assert.NotContains(t, out, "resized")
+			assert.Contains(t, out, tc.want)
+		})
+	}
+}
+
+// TestListReconcileLocation_ReadsNoChunkedUploadsManifest pins #2106's
+// review, Low: under a prefix path.Join changes, reconcile read every
+// upload's manifest, a chunked upload's too, which can run to tens of MB on
+// each run, and never records a file under the cleaned prefix. One whose
+// root holds a chunk, a plain one or a balance's, is read no more.
+func TestListReconcileLocation_ReadsNoChunkedUploadsManifest(t *testing.T) {
+	f := &fakeBuckets{pageSize: 1000}
+	for id, chunk := range map[string]string{"C": "shard-0/chunk-0.tar.zst", "R": "shard-1/chunk-rebalance-3.tar.zst"} {
+		m, _ := claimsUploadV()
+		m.UploadID = id
+		storeManifest2095(t, f, manifest.UploadKey("x//y", id, manifest.ManifestFileNameGZ), m)
+		f.put("b", manifest.UploadKey("x//y", id, chunk), 9, s3types.ObjectStorageClassStandard, cleanedAt)
+	}
+	m, _ := claimsUploadV()
+	storeManifest2095(t, f, manifest.UploadKey("x//y", "V", manifest.ManifestFileNameGZ), m)
+	_, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"x//y/uploads/V/manifest.json.gz"}, f.got, "the direct upload's alone")
 }
