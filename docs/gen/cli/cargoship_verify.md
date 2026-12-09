@@ -6,14 +6,21 @@ Check an upload's manifest; with --deep, re-read and re-hash its stored data
 
 Verify the integrity of a CargoShip upload, at one of three depths.
 
-By default, verify checks the manifest only. It downloads the manifest and runs
-its validation: the version and metadata are present, and the shard counts,
-chunk and file references, file counts and size totals agree. It also reports
-which checksums the manifest records: each chunk's, either for the whole object
-or, for a framed chunk, one per frame, and each file's own. It warns only about
-data --deep would have no checksum to check. It does NOT read the stored data,
-so it can't detect a chunk that is missing, corrupted or replaced in S3. A pass
-means the manifest is consistent, not that the data is intact.
+By default, verify checks the manifest. It downloads the manifest and runs its
+validation: the version and metadata are present, and the shard counts, chunk
+and file references, file counts and size totals agree. It also reports which
+checksums the manifest records: each chunk's, either for the whole object or,
+for a framed chunk, one per frame, and each file's own. It warns only about
+data --deep would have no checksum to check. It does NOT read the stored data.
+For a plaintext manifest it HEADs a few of the data objects it names, up to
+three of a version's, to see how they are stored (see below). When S3 has no
+object at a key it HEADs, nor at any other key a read looks for that object
+at, verify names the key and fails: restore can't read the object. A HEAD S3
+refuses proves nothing, since S3 refuses a HEAD of a missing object to a
+caller without s3:ListBucket, so that check is "not checked". Only --deep
+reads every object, so a pass can't detect every chunk that is missing, nor
+one that is corrupted or replaced in S3. A pass means the manifest is
+consistent, not that the data is intact.
 
 --deep checks the data. It downloads every stored object, recomputes its
 SHA-256 and compares it with the checksums recorded at upload time, then reads
