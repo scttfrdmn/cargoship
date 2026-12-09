@@ -99,29 +99,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				if costMgr, err = loadBudgetGate(ctx, cmd.ErrOrStderr(), "resume"); err != nil {
 					return err
 				}
-				remaining := state.TotalBytes - state.CompletedBytes
-				if remaining < 0 {
-					remaining = 0
-				}
-				// #1294: the files left are one object each if the upload stores
-				// them directly. The plan needs no clients.
-				var objects int64
-				var classes []cargoconfig.StorageClass
-				var members pipeline.ArchiveMembers
 				if costMgr != nil {
-					cfg := newResumePipelineConfig(state, nil, nil)
-					left := max(state.TotalFiles-state.CompletedFiles, 0)
-					objects = gateObjects(ctx, cfg, state.SourceDir, int(left))
-					// #1607: the state restores --auto-tier, so the rest can land in
-					// any class it reaches, priced at the dearest as upload's is (#1443).
-					classes = autoTierClasses(cfg.TierSelector)
-					if objects == 0 {
-						members = resumeMembers(state.SourceDir, left) // #1970
+					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region,
+						resumeGateLoad(ctx, state)); err != nil {
+						return err
 					}
-				}
-				load := budgetLoad{sizeGB: float64(remaining) / (1024 * 1024 * 1024), objects: objects, classes: classes, members: members}
-				if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(state.StorageClass), state.Region, load); err != nil {
-					return err
 				}
 			}
 
@@ -1443,6 +1425,26 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 		n += result.Undeleted.Bytes
 	}
 	return n
+}
+
+// resumeGateLoad is the load the budget gate prices a resume of state on
+// (#991): the bytes left to upload. The files left are one object each when
+// the upload stores them directly (#1294; the plan needs no clients), and
+// otherwise carry the archive's allowance (resumeMembers, #1970). The state
+// restores --auto-tier, so the rest can land in any class it reaches, priced
+// at the dearest as upload's is (#1607, #1443).
+func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
+	cfg := newResumePipelineConfig(state, nil, nil)
+	left := max(state.TotalFiles-state.CompletedFiles, 0)
+	load := budgetLoad{
+		sizeGB:  float64(max(state.TotalBytes-state.CompletedBytes, 0)) / (1 << 30),
+		objects: gateObjects(ctx, cfg, state.SourceDir, int(left)),
+		classes: autoTierClasses(cfg.TierSelector),
+	}
+	if load.objects == 0 {
+		load.members = resumeMembers(state.SourceDir, left)
+	}
+	return load
 }
 
 // resumeMembers is the ArchiveMembers the budget gate prices a resume's
