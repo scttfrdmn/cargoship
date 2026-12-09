@@ -112,3 +112,104 @@ func TestRestoreJobsDownload_ExistingFilePolicy(t *testing.T) {
 		})
 	}
 }
+
+// readyJob2128 uploads a.txt (archived) and b.txt (other) to the emulator,
+// archives them, and makes a restore of the upload into dest, an empty
+// directory, with policy and without --wait, which requests their
+// retrieval and saves a job. The job is returned ready, the retrieval
+// made.
+func readyJob2128(t *testing.T, prefix, archived, other, dest string, policy ...string) *restore.Job {
+	t.Helper()
+	e := newUploadEmulator(t)
+	src := writeSourceTree(t, map[string]string{"a.txt": archived, "b.txt": other})
+	out, err := e.upload(t, src, prefix)
+	require.NoError(t, err, out)
+	id := uploadIDFromKeys(t, prefix, e.keys(t, prefix))
+	var objects []string
+	for _, k := range e.keys(t, prefix) {
+		if strings.HasPrefix(k, prefix+"/uploads/"+id+"/") && !strings.Contains(path.Base(k), "manifest") {
+			objects = append(objects, k)
+		}
+	}
+	require.NotEmpty(t, objects)
+	thaw := e.freeze(t, objects...)
+	proxy := newGlacierProxy(t)
+	t.Setenv("AWS_ENDPOINT_URL", proxy.url)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+	out, err = runOut(t, NewRestoreCmd(), append([]string{url, dest, "--region", testRegion, "--all"}, policy...)...)
+	require.Error(t, err, out)
+	require.Equal(t, ExitPending, ExitCode(err), "%v\n%s", err, out)
+	thaw()
+	store, job := onlyJob(t)
+	job.Status = restore.JobStatusReady
+	require.NoError(t, store.Save(job))
+	return job
+}
+
+// TestRestoreJobsDownload_SavedPolicyAppliesToItsOwnDirectory pins #2128's
+// review, Low 1. A job records its restore's --overwrite, and its download
+// applies it. Under --output, the download writes to a directory the restore
+// never named, which its pre-flight never looked at, and it applied the
+// restore's --overwrite there too: it replaced an unrelated a.txt. The saved
+// policy applies now only to the job's own directory, given again with
+// --output or not. Under --output elsewhere only the download's own flags
+// count, so a file there is refused (#915) unless it passes one, and the job
+// stays ready. A download that applies the saved policy says so.
+func TestRestoreJobsDownload_SavedPolicyAppliesToItsOwnDirectory(t *testing.T) {
+	const unrelated, archived, other = "cargoship-test 2128 an unrelated a.txt\n",
+		"cargoship-test 2128 a, as uploaded\n", "cargoship-test 2128 b\n"
+	const said = "was saved with --overwrite"
+	for _, tc := range []struct {
+		name string
+		// to is where the download writes: "" for no --output, "own" for an
+		// --output that names the job's own directory, "elsewhere" for one
+		// that names another.
+		to      string
+		flags   []string // the download's own
+		refused bool
+		said    bool // it says it applies the job's --overwrite
+	}{
+		{name: "--output elsewhere, with no flag of the download's", to: "elsewhere", refused: true},
+		{name: "--output elsewhere, with the download's own --overwrite", to: "elsewhere", flags: []string{"--overwrite"}},
+		{name: "no --output", said: true},
+		{name: "--output naming the job's own directory", to: "own", said: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", t.TempDir()) // the job store, this test's alone
+			dest := t.TempDir()
+			job := readyJob2128(t, "existing-output-2128", archived, other, dest, "--overwrite")
+			require.True(t, job.Overwrite, "the job records the restore's --overwrite")
+
+			at, args := dest, []string{job.ID}
+			switch tc.to {
+			case "own":
+				args = append(args, "--output", dest+string(filepath.Separator))
+			case "elsewhere":
+				at = t.TempDir()
+				args = append(args, "--output", at)
+			}
+			// Put there since the restore's pre-flight, which found dest empty.
+			require.NoError(t, os.WriteFile(filepath.Join(at, "a.txt"), []byte(unrelated), 0o600))
+
+			out, err := runOut(t, newRestoreJobsDownloadCmd(), append(args, tc.flags...)...)
+			t.Log(out)
+			_, job = onlyJob(t)
+			if tc.refused {
+				assert.ErrorIs(t, err, manifest.ErrExistingFiles, "the restore's --overwrite doesn't apply to %s", at)
+				assert.Equal(t, unrelated, readOr(t, at, "a.txt"), "the unrelated a.txt is kept")
+				assert.Empty(t, readOr(t, at, "b.txt"), "a refused download writes nothing")
+				assert.Equal(t, restore.JobStatusReady, job.Status, "a refused download leaves the job ready: %s", job.Error)
+			} else {
+				require.NoError(t, err, out)
+				assert.Equal(t, archived, readOr(t, at, "a.txt"))
+				assert.Equal(t, other, readOr(t, at, "b.txt"))
+				assert.Equal(t, restore.JobStatusComplete, job.Status, job.Error)
+			}
+			if tc.said {
+				assert.Contains(t, out, said, "it says it applies the job's --overwrite")
+			} else {
+				assert.NotContains(t, out, said)
+			}
+		})
+	}
+}
