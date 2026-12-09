@@ -59,11 +59,17 @@ type listedObject struct {
 // (x/y/uploads/<id>/files/… under x//y), which neither root is, and a resume
 // skips it there (storedAtKey). It took rule, and so did such a file the
 // resume couldn't delete. The upload's own files/ root under the prefix
-// cleaned (manifest.CleanedFilesRoot) is listed too. Each key is looked up
-// exactly: the one the file's entry records (storedFileClass, noteUndeleted).
-// The listing is read only, for the class, and only of the upload's files:
-// the cleaned prefix's other uploads, and their chunks, aren't listed (#2088
+// cleaned (cleanedFilesRoot) is listed too. Each key is looked up exactly:
+// the one the file's entry records (storedFileClass, noteUndeleted). The
+// listing is read only, for the class, and only of the upload's files: the
+// cleaned prefix's other uploads, and their chunks, aren't listed (#2088
 // review H1).
+//
+// #2127: that root was manifest.CleanedFilesRoot's, which names none for a
+// prefix that cleans to the bucket root, as x/.. and . do. The resume deletes
+// a replaced file in the bucket root's uploads/<id>/files/ there all the same
+// (scopeOf), so one it couldn't delete took rule, at its entry's bytes. The
+// listing covers the root the deletion does.
 func (p *Pipeline) resumedClass(ctx context.Context, key string, rule types.StorageClass) types.StorageClass {
 	if o, ok := p.resumedObject(ctx, key); ok {
 		return o.class
@@ -91,7 +97,7 @@ func (p *Pipeline) resumedObject(ctx context.Context, key string) (listedObject,
 	if !ok {
 		return listedObject{}, false
 	}
-	cleaned := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
+	cleaned := p.cleanedFilesRoot()
 	p.resumed.once.Do(func() {
 		p.resumed.byKey = map[string]listedObject{}
 		roots := p.sweepRoots()

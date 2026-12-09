@@ -149,11 +149,14 @@ func TestResumedClass_AFileStoredUnderThePrefixCleaned(t *testing.T) {
 			p.resumedClass(ctx, "x//y/uploads/v/files/a", types.StorageClassStandardIa), "another upload's file")
 		assert.Equal(t, []string{"x//y/uploads/u/", "x/y/uploads/u/files/"}, lister.listed, "each root, once")
 	})
-	t.Run("a prefix path.Join keeps, or cleans to the bucket root, has no other root", func(t *testing.T) {
+	// #2127: a prefix that cleans to the bucket root lists the bucket root's
+	// files/ root of the upload, the one the resume deletes a replaced file in
+	// (scopeOf). It listed none.
+	t.Run("a prefix path.Join keeps has no other root; one that cleans to the bucket root lists the bucket root's", func(t *testing.T) {
 		for prefix, want := range map[string][]string{
 			"x/y":  {"x/y/uploads/u/"},
-			"x/..": {"x/../uploads/u/"},
-			".":    {"./uploads/u/"},
+			"x/..": {"x/../uploads/u/", "uploads/u/files/"},
+			".":    {"./uploads/u/", "uploads/u/files/"},
 		} {
 			t.Run(prefix, func(t *testing.T) {
 				p, lister := resumed(prefix)
