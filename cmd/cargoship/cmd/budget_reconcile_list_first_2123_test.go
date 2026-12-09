@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,4 +169,105 @@ func TestListReconcileLocation_ListsTheCleanedRootOnce(t *testing.T) {
 	assert.Equal(t, []string{"b/x/y/uploads/V/", "b/x/y/uploads/V/manifest.", "b/x/y//uploads/V/manifest."}, cleaned,
 		"listed once, then asked for a manifest, in both spellings of the root (Holding)")
 	assert.Equal(t, []string{"x//y/uploads/V/manifest.json.gz"}, f.got)
+}
+
+// requestLog is f with each request it answers logged in order: a LIST as
+// "LIST <prefix>", with " after <token>" for a page after the first, and a
+// GET as "GET <key>". A LIST of a page of deniedPages after its first is
+// denied (AccessDenied).
+type requestLog struct {
+	*fakeBuckets
+	log         []string
+	deniedPages string
+}
+
+func (r *requestLog) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	line := "LIST " + aws.ToString(in.Prefix)
+	if in.ContinuationToken != nil {
+		line += " after " + aws.ToString(in.ContinuationToken)
+	}
+	r.log = append(r.log, line)
+	if in.ContinuationToken != nil && aws.ToString(in.Prefix) == r.deniedPages {
+		return nil, &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}
+	}
+	return r.fakeBuckets.ListObjectsV2(ctx, in, opts...)
+}
+
+func (r *requestLog) GetObject(ctx context.Context, in *s3.GetObjectInput, opts ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	r.log = append(r.log, "GET "+aws.ToString(in.Key))
+	return r.fakeBuckets.GetObject(ctx, in, opts...)
+}
+
+// TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot pins #2137's
+// review, Low. #2123 listed an upload's whole root under the prefix cleaned,
+// and held every object listed there, before it read the manifest, which
+// doubled what reconcile held of a direct upload before #2052 with many
+// files there: main counted them as they were listed. It holds the root's
+// first page alone now, reads and checks the manifest, and counts the rest
+// as they are listed: what it counts is what one page counts, and an upload
+// it refuses has no page after the first listed. S3 denying a later page
+// refuses the upload, as a denied first page does; and one denying the first
+// is asked nothing more of the root, not Holding, nor the first page again.
+func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
+	const root = "x/y/uploads/V/"
+	counted := cost.ListedUpload{Manifest: true, Newest: cleanedAt,
+		Data: map[string]cost.ListedClass{"STANDARD": {Bytes: 2, Objects: 2, Oldest: cleanedAt, Newest: cleanedAt}}}
+	refused := cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY}
+	read := []string{"LIST " + root, "GET x//y/uploads/V/manifest.json.gz", "LIST " + root + "manifest.", "LIST x/y//uploads/V/manifest."}
+	for _, tc := range []struct {
+		name     string
+		pageSize int
+		another  bool // the root holds a manifest, another upload's
+		denied   bool // S3 denies a LIST of the root's pages after the first
+		first    bool // S3 denies a LIST of the root's first page, and of every other
+		want     cost.ListedUpload
+		requests []string // those of the root, and the GETs, in order
+		warns    string
+	}{
+		{name: "one page", pageSize: 1000, want: counted, requests: read},
+		{name: "an object a page", pageSize: 1, want: counted,
+			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt", "LIST "+root+" after "+root+"files/b.txt")},
+		{name: "refused, with another upload's manifest in the root", pageSize: 1, another: true, want: refused,
+			requests: read[:3], warns: `the root "s3://b/x/y/uploads/V/" holds a manifest, another upload's, whose files these are`},
+		{name: "a later page denied", pageSize: 1, denied: true, want: refused,
+			requests: append(slices.Clone(read), "LIST "+root+" after "+root+"files/a.txt"),
+			warns:    `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
+		{name: "the first page denied", pageSize: 1, first: true, want: refused, requests: read[:2],
+			warns: `S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" (`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, files := claimsUploadV()
+			r := &requestLog{fakeBuckets: &fakeBuckets{pageSize: tc.pageSize}}
+			if tc.denied {
+				r.deniedPages = root
+			}
+			if tc.first {
+				r.deniedPrefixes = map[string]bool{"b/" + root: true}
+			}
+			for _, k := range append(files, root+"files/c.txt") { // c.txt is an object there no entry records
+				r.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			if tc.another {
+				r.put("b", root+manifest.ManifestFileNameGZ, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			storeManifest2095(t, r.fakeBuckets, "x//y/uploads/V/manifest.json.gz", m)
+			var warn bytes.Buffer
+			got, missing, err := listReconcileLocation(context.Background(), r, "b", "x//y", &warn)
+			require.NoError(t, err)
+			require.False(t, missing)
+			assert.Equal(t, map[string]cost.ListedUpload{"V": tc.want}, got)
+			var requests []string
+			for _, l := range r.log {
+				if strings.HasPrefix(l, "LIST x/y/") || strings.HasPrefix(l, "GET ") {
+					requests = append(requests, l)
+				}
+			}
+			assert.Equal(t, tc.requests, requests, "the root's first page, the manifest, then the rest of the root's pages")
+			if tc.warns == "" {
+				assert.Empty(t, warn.String())
+			} else {
+				assert.Contains(t, warn.String(), tc.warns)
+			}
+		})
+	}
 }

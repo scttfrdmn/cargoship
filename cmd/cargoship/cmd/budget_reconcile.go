@@ -770,6 +770,12 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // upload unmeasured, and every run read each one. S3 denying the listing
 // says nothing of what is there, so the manifest is read then, as before,
 // and an upload it records a file there of is refused.
+//
+// #2137 review, Low: it holds the root's first page alone while the manifest
+// is read and checked, and counts the rest of its pages as they are listed,
+// as before #2123. Held whole, the root's listing doubled what reconcile
+// held of an upload with many files there. A refused upload's pages after
+// the first aren't listed.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
 	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
@@ -791,14 +797,14 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		deniedRoot := func(err error) string {
 			return fmt.Sprintf("S3 denied listing the upload's root under the prefix cleaned, %q (%v)", "s3://"+bucket+"/"+root, err)
 		}
-		var there []s3types.Object
-		missing, listErr := listEveryObject(ctx, c, bucket, root, func(o s3types.Object) { there = append(there, o) })
+		pages := newObjectPages(c, bucket, root)
+		first, listErr := pages.firstObjects(ctx)
 		switch {
 		case listErr != nil && !isAccessDenied(listErr):
 			return false, listErr
-		case missing:
+		case pages.missing:
 			return true, nil
-		case listErr == nil && len(there) == 0:
+		case listErr == nil && len(first) == 0:
 			continue // nothing stored under cleaned: the listing has it all
 		}
 		m, err := readListedManifest(ctx, c, bucket, manifests[id].key, id)
@@ -832,11 +838,24 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue
 		}
 		u := uploads[id]
-		for _, o := range there {
+		count := func(o s3types.Object) {
 			if files[aws.ToString(o.Key)] {
 				addListedData(&u, o)
 				noteListed(&u, o)
 			}
+		}
+		for _, o := range first {
+			count(o)
+		}
+		missing, err := pages.rest(ctx, count)
+		switch {
+		case isAccessDenied(err):
+			refuse(deniedRoot(err), id)
+			continue
+		case err != nil:
+			return false, err
+		case missing:
+			return true, nil
 		}
 		uploads[id] = u
 	}
@@ -925,33 +944,89 @@ func readListedManifest(ctx context.Context, c reconcileClient, bucket, key, id 
 // listing would end early, or never, and one cut short would read what it
 // didn't reach as gone.
 func listEveryObject(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string, each func(s3types.Object)) (missing bool, err error) {
-	where := "s3://" + bucket + "/" + prefix
-	pages := s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)})
-	sent := map[string]bool{}
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
-		if err != nil {
-			if isNoSuchBucket(err) {
-				return true, nil
-			}
-			return false, fmt.Errorf("list %q: %w", where, err)
+	return newObjectPages(c, bucket, prefix).rest(ctx, each)
+}
+
+// objectPages is listEveryObject a page at a time: a reader can stop
+// between pages, and go on later, holding one page at most.
+type objectPages struct {
+	where string
+	pages *s3.ListObjectsV2Paginator
+	sent  map[string]bool
+	// missing is S3 answering that the bucket doesn't exist, which ends the
+	// listing with no error.
+	missing bool
+	// err is why the listing failed: it ends there, and isn't asked again.
+	err error
+}
+
+// newObjectPages is a listing of every object under prefix in bucket.
+func newObjectPages(c s3.ListObjectsV2APIClient, bucket, prefix string) *objectPages {
+	return &objectPages{
+		where: "s3://" + bucket + "/" + prefix,
+		pages: s3.NewListObjectsV2Paginator(c, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)}),
+		sent:  map[string]bool{},
+	}
+}
+
+// next returns the next page's objects, and false when there is none: the
+// listing has ended, the bucket is missing, or the listing failed (err), as
+// listEveryObject fails. Once it has failed, it fails again, with no request.
+func (p *objectPages) next(ctx context.Context) ([]s3types.Object, bool, error) {
+	if p.missing || p.err != nil || !p.pages.HasMorePages() {
+		return nil, false, p.err
+	}
+	page, err := p.pages.NextPage(ctx)
+	if err != nil {
+		if isNoSuchBucket(err) {
+			p.missing = true
+			return nil, false, nil
 		}
-		next := aws.ToString(page.NextContinuationToken)
-		switch truncated := aws.ToBool(page.IsTruncated); {
-		case !truncated && next != "":
-			return false, fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", where)
-		case truncated && next == "":
-			return false, fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", where)
-		case truncated && sent[next]:
-			return false, fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", where)
-		case truncated:
-			sent[next] = true
+		return p.fail(fmt.Errorf("list %q: %w", p.where, err))
+	}
+	next := aws.ToString(page.NextContinuationToken)
+	switch truncated := aws.ToBool(page.IsTruncated); {
+	case !truncated && next != "":
+		return p.fail(fmt.Errorf("list %q: S3 answered a page not marked truncated with a token to go on, so the listing may be cut short", p.where))
+	case truncated && next == "":
+		return p.fail(fmt.Errorf("list %q: S3 answered a truncated page with no token to go on, so the listing would be cut short", p.where))
+	case truncated && p.sent[next]:
+		return p.fail(fmt.Errorf("list %q: S3 answered a truncated page with a token it was already asked for, so the listing would never end", p.where))
+	case truncated:
+		p.sent[next] = true
+	}
+	return page.Contents, true, nil
+}
+
+// fail ends p's listing with err.
+func (p *objectPages) fail(err error) ([]s3types.Object, bool, error) {
+	p.err = err
+	return nil, false, err
+}
+
+// firstObjects returns the objects of the first page that has any, or none
+// when the listing ends with none.
+func (p *objectPages) firstObjects(ctx context.Context) ([]s3types.Object, error) {
+	for {
+		objects, ok, err := p.next(ctx)
+		if !ok || len(objects) > 0 {
+			return objects, err
 		}
-		for _, o := range page.Contents {
+	}
+}
+
+// rest calls each with every object of the pages not yet listed, and returns
+// whether the bucket is missing.
+func (p *objectPages) rest(ctx context.Context, each func(s3types.Object)) (missing bool, err error) {
+	for {
+		objects, ok, err := p.next(ctx)
+		if !ok {
+			return p.missing, err
+		}
+		for _, o := range objects {
 			each(o)
 		}
 	}
-	return false, nil
 }
 
 // listedClassOf is the storage class S3 lists o in, STANDARD for one it
