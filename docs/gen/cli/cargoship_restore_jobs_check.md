@@ -15,6 +15,18 @@ newer version's file, or a file already there without the restore's
 --overwrite or --skip-existing), nothing is requested, and the job stays
 pending.
 
+The refusal names the flag that lifts it: --overwrite, --skip-existing,
+--newest-name-wins or --keep-copy. Give it to the check of that job, as in
+'cargoship restore jobs check &lt;job-id&gt; --overwrite'. The check records it with
+the job, as the restore records its own, makes the checks with it, and
+requests the retrieval again, and the job's download then applies it. These
+flags need the ID of a pending job.
+
+A job whose selection names no file of its manifest (a content hash, DVC stage
+or commit it doesn't hold) can't be downloaded with any flag: the check
+requests nothing, and marks the job failed, as its download would, so
+'restore jobs clean' removes it.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed
 or its download would be refused.
@@ -26,8 +38,12 @@ cargoship restore jobs check [job-id] [flags]
 ### Options
 
 ```
-  -h, --help            help for check
-      --job-id string   Check only this specific job ID
+  -h, --help                    help for check
+      --job-id string           Check only this specific job ID
+      --keep-copy stringArray   Of a file one version records under two spellings of its Windows source root, as a v0.51.1 dataset prune could write it, restore the copy recorded as this path and leave the others out. Without it, copies not recorded as the same bytes are refused, naming each copy; of copies of the same bytes, it chooses the copy read. Give the path as recorded or in slash form (c:/data/x.txt), which every shell passes as it is. Repeatable, once for each such file; one that names no such copy is a usage error
+      --newest-name-wins        When names from different versions differ only in case, Unicode normalization or (on Windows) trailing dots and spaces, and the destination can't tell them apart, restore the newer version's file and leave the older out (a rename, or two files; by default the restore is refused)
+      --overwrite               Replace files that already exist at the destination (by default the restore is refused)
+      --skip-existing           Keep files that already exist at the destination and restore the rest
 ```
 
 ### Options inherited from parent commands

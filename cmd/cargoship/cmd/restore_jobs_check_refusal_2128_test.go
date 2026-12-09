@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -79,9 +81,6 @@ func TestJobRefusal(t *testing.T) {
 				return nil, errors.New("access denied")
 			}
 		}, "load manifest: access denied"},
-		{"a selection the manifest doesn't hold", func(j *restore.Job, _ *manifestLoader) {
-			j.Selection = restore.SelectionCriteria{Hash: "h-x"}
-		}, `no file with content hash "h-x" in manifest`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			job, load := jobRefusalCase(t)
@@ -90,6 +89,21 @@ func TestJobRefusal(t *testing.T) {
 			assert.NoError(t, refusal)
 			require.Error(t, unchecked)
 			assert.ErrorContains(t, unchecked, tc.want)
+		})
+	}
+
+	// #2128 review: the download fails the same way whatever its flags, so
+	// it is refused, not requested again.
+	for _, sel := range []restore.SelectionCriteria{{Hash: "h-x"}, {DVCStage: "eval"}, {GitCommit: "beef"}, {}} {
+		t.Run(fmt.Sprintf("a selection the manifest doesn't hold, %+v", sel), func(t *testing.T) {
+			job, load := jobRefusalCase(t)
+			job.Selection = sel
+			refusal, unchecked := jobRefusal(t.Context(), job, load)
+			assert.NoError(t, unchecked)
+			require.Error(t, refusal, "refused")
+			se := manifest.NewSelectiveExtractor(&manifest.Manifest{}, nil, 0)
+			_, want := jobTargets(se, &manifest.Manifest{}, job)
+			assert.EqualError(t, refusal, want.Error(), "the download's error")
 		})
 	}
 
@@ -116,6 +130,20 @@ func TestJobRefusal(t *testing.T) {
 // A job whose chunks aren't archived asks nothing.
 func TestRequestAgain(t *testing.T) {
 	refused := errors.New("refusing to restore: …")
+	// #2128 review, Low 2: a refusal a flag lifts names the check's.
+	for _, sentinel := range []error{manifest.ErrExistingFiles, manifest.ErrSupersededNames, manifest.ErrTwoCopies, manifest.ErrKeepCopy} {
+		client := &retrievalsS3{}
+		gr := s3pkg.NewGlacierRestorer(client, 1)
+		job := &restore.Job{ID: "j1", Bucket: "b", ChunkKeys: []string{"c0.tar.zst"}}
+		_, err := requestAgain(t.Context(), io.Discard, gr, job, s3pkg.RestoreTierStandard, func() (error, error) {
+			return fmt.Errorf("%w: … re-run with --the-flag", sentinel), nil
+		})
+		require.ErrorIs(t, err, sentinel)
+		assert.EqualError(t, err, "1 chunk(s) archived again, not requested again: its download would be refused "+
+			"(no retrieval was requested): refusing to restore: … re-run with --the-flag; to lift it, pass the flag it names to "+
+			"`cargoship restore jobs check j1`, which records it with the job, for its download too, and requests the retrieval again")
+		assert.Empty(t, client.requested, "RestoreObject requests sent")
+	}
 	for _, tc := range []struct {
 		name       string
 		accessible bool
@@ -165,4 +193,114 @@ func TestRequestAgain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCheckFlags pins how `restore jobs check` records the flags it is given
+// with a job (#2128 review, Low 2), as the restore records its own:
+// --overwrite or --skip-existing replaces the job's policy,
+// --newest-name-wins is added, and --keep-copy replaces the job's copies.
+func TestCheckFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		job   restore.Job
+		run   existingFileFlags
+		given []string
+		want  restore.Job
+	}{
+		{"none", restore.Job{SkipExisting: true, KeepCopies: []string{"c:/a"}}, existingFileFlags{}, nil,
+			restore.Job{SkipExisting: true, KeepCopies: []string{"c:/a"}}},
+		{"--overwrite replaces --skip-existing", restore.Job{SkipExisting: true}, existingFileFlags{overwrite: true},
+			[]string{"--overwrite"}, restore.Job{Overwrite: true}},
+		{"--skip-existing replaces --overwrite", restore.Job{Overwrite: true}, existingFileFlags{skip: true},
+			[]string{"--skip-existing"}, restore.Job{SkipExisting: true}},
+		{"--newest-name-wins and --keep-copy", restore.Job{Overwrite: true, KeepCopies: []string{"c:/a"}},
+			existingFileFlags{newestNameWins: true, keepCopies: []string{"c:/b"}}, []string{"--newest-name-wins", "--keep-copy"},
+			restore.Job{Overwrite: true, NewestNameWins: true, KeepCopies: []string{"c:/b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.given, tc.run.given())
+			job := tc.job
+			tc.run.recordInto(&job)
+			assert.Equal(t, tc.want, job)
+		})
+	}
+}
+
+// checkStore2128 is a job store of this test's alone, holding job.
+func checkStore2128(t *testing.T, job *restore.Job) *restore.Store {
+	t.Helper()
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	store, err := restore.NewDefaultStore()
+	require.NoError(t, err)
+	require.NoError(t, store.Save(job))
+	return store
+}
+
+// TestRestoreJobsCheck_FlagsNeedAPendingJob pins that the check's flags are
+// recorded with one job, a pending one (#2128 review, Low 2): with no job
+// ID, or a job that isn't pending, they are a usage error, before anything
+// is recorded. Another job's download takes them itself.
+func TestRestoreJobsCheck_FlagsNeedAPendingJob(t *testing.T) {
+	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusReady, S3URL: "s3://b/p/uploads/u1", OutputDir: t.TempDir()}
+	store := checkStore2128(t, job)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--overwrite"}, "--overwrite is recorded with one job: give its ID"},
+		{[]string{"--newest-name-wins", "--keep-copy", "c:/a"}, "--newest-name-wins, --keep-copy is recorded with one job: give its ID"},
+		{[]string{job.ID, "--skip-existing"}, "job 0123456789abcdef is ready, not pending: give --skip-existing to " +
+			"'cargoship restore jobs download 0123456789abcdef'"},
+	} {
+		c := newRestoreJobsCheckCmd()
+		c.SetArgs(tc.args)
+		c.SilenceUsage, c.SilenceErrors = true, true
+		err := c.Execute()
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrUsage)
+		assert.Equal(t, ExitUsage, ExitCode(err))
+		assert.ErrorContains(t, err, tc.want)
+		got, err := store.Load(job.ID)
+		require.NoError(t, err)
+		assert.Equal(t, job, got, "nothing is recorded")
+	}
+}
+
+// TestRecordCheckFlags pins that a pending job's check records its flags
+// with the job, and says so (#2128 review, Low 2).
+func TestRecordCheckFlags(t *testing.T) {
+	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
+	store := checkStore2128(t, job)
+	run := existingFileFlags{overwrite: true, keepCopies: []string{"c:/a"}}
+	var w bytes.Buffer
+	require.NoError(t, recordCheckFlags(&w, store, job, run, run.given()))
+	assert.Equal(t, "Recorded --overwrite, --keep-copy with job 0123456789abcdef, for its check and its download.\n", w.String())
+	got, err := store.Load(job.ID)
+	require.NoError(t, err)
+	assert.True(t, got.Overwrite)
+	assert.Equal(t, []string{"c:/a"}, got.KeepCopies)
+	assert.Equal(t, restore.JobStatusPendingGlacier, got.Status)
+}
+
+// TestFailUnselectable pins what a check does with a job whose selection
+// names no file of its manifest (#2128 review): it marks the job failed, as
+// its download would, so `restore jobs clean` removes it, and says so. Any
+// other refusal leaves the job pending, and adds nothing.
+func TestFailUnselectable(t *testing.T) {
+	job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
+	store := checkStore2128(t, job)
+	other := &downloadRefusedError{job: job.ID, frozen: 1, refusal: fmt.Errorf("%w: …", manifest.ErrExistingFiles)}
+	assert.Empty(t, failUnselectable(store, job, other))
+	got, err := store.Load(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, restore.JobStatusPendingGlacier, got.Status, "a refusal a flag lifts leaves the job pending")
+
+	sel := &downloadRefusedError{job: job.ID, frozen: 1, refusal: &jobSelectionError{err: errors.New(`no file with content hash "h-x" in manifest`)}}
+	assert.Equal(t, "; no flag lifts that, so the job is marked failed, as its download would be, and 'cargoship restore jobs clean' "+
+		"removes it", failUnselectable(store, job, sel))
+	got, err = store.Load(job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, restore.JobStatusFailed, got.Status)
+	assert.Equal(t, `no file with content hash "h-x" in manifest`, got.Error)
+	assert.NotContains(t, sel.Error(), "restore jobs check", "no flag of the check's lifts it")
 }

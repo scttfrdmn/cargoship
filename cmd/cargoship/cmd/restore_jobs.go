@@ -89,6 +89,7 @@ func newRestoreJobsListCmd() *cobra.Command {
 // newRestoreJobsCheckCmd polls S3 and updates status for pending jobs.
 func newRestoreJobsCheckCmd() *cobra.Command {
 	var jobID string
+	var existing existingFileFlags // #2128 review, Low 2
 
 	cmd := &cobra.Command{
 		Use:   "check [job-id]",
@@ -105,12 +106,28 @@ newer version's file, or a file already there without the restore's
 --overwrite or --skip-existing), nothing is requested, and the job stays
 pending.
 
+The refusal names the flag that lifts it: --overwrite, --skip-existing,
+--newest-name-wins or --keep-copy. Give it to the check of that job, as in
+'cargoship restore jobs check <job-id> --overwrite'. The check records it with
+the job, as the restore records its own, makes the checks with it, and
+requests the retrieval again, and the job's download then applies it. These
+flags need the ID of a pending job.
+
+A job whose selection names no file of its manifest (a content hash, DVC stage
+or commit it doesn't hold) can't be downloaded with any flag: the check
+requests nothing, and marks the job failed, as its download would, so
+'restore jobs clean' removes it.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed
 or its download would be refused.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				jobID = args[0]
+			}
+			given := existing.given()
+			if len(given) > 0 && jobID == "" {
+				return fmt.Errorf("%w: %s is recorded with one job: give its ID", ErrUsage, strings.Join(given, ", "))
 			}
 
 			store, err := restore.NewDefaultStore()
@@ -123,6 +140,11 @@ or its download would be refused.`,
 				j, err := store.Load(jobID)
 				if err != nil {
 					return err
+				}
+				if len(given) > 0 {
+					if err := recordCheckFlags(os.Stdout, store, j, existing, given); err != nil {
+						return err
+					}
 				}
 				jobs = []*restore.Job{j}
 			} else {
@@ -172,8 +194,9 @@ or its download would be refused.`,
 				var refused *downloadRefusedError
 				if errors.As(err, &refused) {
 					// The job stays pending, for a check once the destination
-					// allows it.
-					fmt.Printf("  [%s] ⚠️  %v\n", j.ID, err)
+					// allows it, or one with the flag the refusal names. One
+					// whose selection no flag lifts fails (failUnselectable).
+					fmt.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnselectable(store, j, refused))
 					failed++
 					continue
 				}
@@ -204,7 +227,80 @@ or its download would be refused.`,
 	}
 
 	cmd.Flags().StringVar(&jobID, "job-id", "", "Check only this specific job ID")
+	existing.add(cmd)
 	return cmd
+}
+
+// given is the names of the flags f holds that were given.
+func (f *existingFileFlags) given() []string {
+	var names []string
+	if f.overwrite {
+		names = append(names, "--overwrite")
+	}
+	if f.skip {
+		names = append(names, "--skip-existing")
+	}
+	if f.newestNameWins {
+		names = append(names, "--newest-name-wins")
+	}
+	if len(f.keepCopies) > 0 {
+		names = append(names, "--keep-copy")
+	}
+	return names
+}
+
+// recordInto records f with job, as the restore records its flags (#2128
+// review, Low 2): --overwrite or --skip-existing replaces the job's policy,
+// --newest-name-wins is added, and --keep-copy replaces the job's copies, as
+// the download's do (jobExisting, jobKeepCopies).
+func (f *existingFileFlags) recordInto(job *restore.Job) {
+	if f.overwrite || f.skip {
+		job.Overwrite, job.SkipExisting = f.overwrite, f.skip
+	}
+	if f.newestNameWins {
+		job.NewestNameWins = true
+	}
+	if len(f.keepCopies) > 0 {
+		job.KeepCopies = f.keepCopies
+	}
+}
+
+// recordCheckFlags records run, the flags `restore jobs check` was given
+// (names), with job, saying so on w, so that its check and its download make
+// the checks with them (#2128 review, Low 2). A refusal the download's own
+// flag lifts couldn't be lifted: the check took none, a pending job's
+// download doesn't run, and `restore jobs clean` removes only finished jobs,
+// so the job was stuck. Only a pending job's check asks: another job's
+// download takes the flags itself, which is a usage error here, before
+// anything is recorded.
+func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run existingFileFlags, names []string) error {
+	flags := strings.Join(names, ", ")
+	if job.Status != restore.JobStatusPendingGlacier {
+		return fmt.Errorf("%w: job %s is %s, not pending: give %s to 'cargoship restore jobs download %s'",
+			ErrUsage, job.ID, job.Status, flags, job.ID)
+	}
+	run.recordInto(job)
+	if err := store.Save(job); err != nil {
+		return fmt.Errorf("record %s with job %s: %w", flags, job.ID, err)
+	}
+	_, _ = fmt.Fprintf(w, "Recorded %s with job %s, for its check and its download.\n", flags, job.ID)
+	return nil
+}
+
+// failUnselectable marks j failed when refused, its check's refusal, is that
+// its selection names no file of its manifest (jobSelectionError), as its
+// download would fail it, so that `restore jobs clean` removes it, and says
+// so; for any other refusal it does nothing, and says nothing.
+func failUnselectable(store *restore.Store, j *restore.Job, refused *downloadRefusedError) string {
+	var sel *jobSelectionError
+	if !errors.As(refused.refusal, &sel) {
+		return ""
+	}
+	j.Status, j.Error = restore.JobStatusFailed, sel.Error()
+	if err := store.Save(j); err != nil {
+		return fmt.Sprintf(" (and the job couldn't be marked failed: %v)", err)
+	}
+	return "; no flag lifts that, so the job is marked failed, as its download would be, and 'cargoship restore jobs clean' removes it"
 }
 
 // restoreJobsCheckOutcome is the result of `restore jobs check` over checked
@@ -318,11 +414,17 @@ func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *rest
 // pre-flight does, it makes the destination if it isn't there, writes and
 // removes probe files, and removes what it made.
 //
-// unchecked is why it couldn't ask: the job's manifest, or its selection,
-// can't be read now, or its destination is unknown (a job saved before
-// v0.43.0, whose download names it with --output). Then the retrieval is
-// requested again as before, and the download reads the manifest again, and
-// says why it can't, or makes the checks.
+// unchecked is why it couldn't ask: the job's manifest can't be read now, or
+// its destination is unknown (a job saved before v0.43.0, whose download
+// names it with --output), or its file records both policies, which its
+// download's flag settles. Then the retrieval is requested again as before,
+// and the download reads the manifest again, and says why it can't, or
+// makes the checks.
+//
+// #2128 review: a selection that names no file of the manifest it read
+// (jobTargets) is a refusal, a *jobSelectionError: the download fails the
+// same way whatever its flags, so a retrieval requested again is paid for a
+// download that can't run.
 //
 // load reads the manifest, as the download reads it (loadEffectiveManifest).
 func jobRefusal(ctx context.Context, job *restore.Job, load manifestLoader) (refusal, unchecked error) {
@@ -350,26 +452,56 @@ func jobRefusal(ctx context.Context, job *restore.Job, load manifestLoader) (ref
 		SetKeepCopies(job.KeepCopies)
 	targets, err := jobTargets(se, m, job)
 	if err != nil {
-		return nil, err
+		return &jobSelectionError{err: err}, nil
 	}
 	return se.RestoreRefusal(ctx, targets, dest), nil
 }
+
+// jobSelectionError is a job whose selection names no file of its manifest
+// (jobTargets): its download fails the same way whatever flags it is given
+// (#2128 review).
+type jobSelectionError struct{ err error }
+
+func (e *jobSelectionError) Error() string { return e.err.Error() }
+
+func (e *jobSelectionError) Unwrap() error { return e.err }
 
 // manifestLoader reads the effective manifest of upload uploadID under
 // bucket and prefix.
 type manifestLoader func(ctx context.Context, bucket, prefix, uploadID string, allowRelocated bool) (*manifest.Manifest, error)
 
 // downloadRefusedError is requestAgain's refusal (#2128 review): frozen
-// chunks of a job were archived again, and not requested again, since its
+// chunks of job were archived again, and not requested again, since its
 // download would be refused with refusal.
 type downloadRefusedError struct {
+	job     string
 	frozen  int
 	refusal error
 }
 
+// Error says what was refused, and, for a refusal a flag lifts
+// (flagLiftsRefusal), that the check of the job takes that flag (#2128
+// review, Low 2).
 func (e *downloadRefusedError) Error() string {
-	return fmt.Sprintf("%d chunk(s) archived again, not requested again: its download would be refused "+
+	s := fmt.Sprintf("%d chunk(s) archived again, not requested again: its download would be refused "+
 		"(no retrieval was requested): %v", e.frozen, e.refusal)
+	if flagLiftsRefusal(e.refusal) {
+		s += fmt.Sprintf("; to lift it, pass the flag it names to `cargoship restore jobs check %s`, which records it "+
+			"with the job, for its download too, and requests the retrieval again", e.job)
+	}
+	return s
+}
+
+// flagLiftsRefusal reports whether refusal, a download's, is one a flag
+// lifts: --overwrite or --skip-existing (#915), --newest-name-wins (#1043),
+// or --keep-copy (#1972).
+func flagLiftsRefusal(refusal error) bool {
+	for _, err := range []error{manifest.ErrExistingFiles, manifest.ErrSupersededNames, manifest.ErrTwoCopies, manifest.ErrKeepCopy} {
+		if errors.Is(refusal, err) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *downloadRefusedError) Unwrap() error { return e.refusal }
@@ -391,7 +523,7 @@ func requestAgain(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, j
 	if len(report.Frozen) > 0 {
 		refusal, unchecked := ask()
 		if refusal != nil {
-			return nil, &downloadRefusedError{frozen: len(report.Frozen), refusal: refusal}
+			return nil, &downloadRefusedError{job: j.ID, frozen: len(report.Frozen), refusal: refusal}
 		}
 		if unchecked != nil {
 			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, unchecked)
