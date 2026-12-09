@@ -1655,14 +1655,23 @@ func (p *syncParent) headManifests(ctx context.Context) error {
 // long after the manifest the listing found. A HEAD that gives neither shows
 // nothing.
 func (p *syncParent) rewrittenSinceListing(k string, head *s3.HeadObjectOutput) string {
-	if size, sized := p.sizes[k]; sized && head.ContentLength != nil && *head.ContentLength != size {
+	size, sized := p.sizes[k]
+	return rewrittenSince(p.bucket, k, size, sized, p.modified[k], head)
+}
+
+// rewrittenSince is rewrittenSinceListing's rule for head, a HEAD of k, a
+// final manifest in bucket a listing gave no ETag for, which listed it of
+// size, when sized, and last modified at listed, when that isn't zero. The
+// chain check's listing holds it to the same rule (expiredListing.sinceListing,
+// #2083 review L1).
+func rewrittenSince(bucket, k string, size int64, sized bool, listed time.Time, head *s3.HeadObjectOutput) string {
+	if sized && head.ContentLength != nil && *head.ContentLength != size {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found %d bytes, "+
-			"not the %d listed", p.bucket, k, *head.ContentLength, size)
+			"not the %d listed", bucket, k, *head.ContentLength, size)
 	}
-	if listed, ok := p.modified[k]; ok && !listed.IsZero() && head.LastModified != nil &&
-		head.LastModified.Sub(listed) > time.Second {
+	if !listed.IsZero() && head.LastModified != nil && head.LastModified.Sub(listed) > time.Second {
 		return fmt.Sprintf("a HEAD of s3://%s/%s, its manifest, which its listing gave no ETag for, found it last "+
-			"modified at %s, after the %s listed", p.bucket, k, head.LastModified.UTC().Format(time.RFC3339),
+			"modified at %s, after the %s listed", bucket, k, head.LastModified.UTC().Format(time.RFC3339),
 			listed.UTC().Format(time.RFC3339))
 	}
 	return ""

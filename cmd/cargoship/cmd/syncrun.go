@@ -2349,9 +2349,11 @@ func unchainedVersions(ctx context.Context, client s3ListHeadAPI, bucket, prefix
 }
 
 // newChainListing returns an empty listing for listVersionManifests to fill.
+// A HEAD of one of its manifests that shows it rewritten since the listing
+// is refused (sinceListing, #2083 review L1).
 func newChainListing() *expiredListing {
 	return &expiredListing{manifests: make(map[string]bool), compacted: make(map[string]bool),
-		objects: make(map[string]manifest.ObjectStamp), finals: make(map[string][]string)}
+		objects: make(map[string]manifest.ObjectStamp), finals: make(map[string][]string), sinceListing: true}
 }
 
 // readChain is the chain of a cache entry's version as readEntryChain read
@@ -2759,6 +2761,12 @@ func listRootManifests(ctx context.Context, client s3ListObjectsAPI, bucket, roo
 				l.manifests[id] = true
 				l.objects[k] = stamp
 				l.finals[id] = append(l.finals[id], k)
+				if o.LastModified != nil {
+					if l.modified == nil {
+						l.modified = make(map[string]time.Time)
+					}
+					l.modified[k] = *o.LastModified
+				}
 			} else if base, bak := strings.CutSuffix(name, preCompactBackupSuffix); bak && isFinalManifestName(base) {
 				l.compacted[id] = true
 				l.objects[k] = stamp
@@ -3147,6 +3155,13 @@ type expiredListing struct {
 	// and headless says, by key, why one of those has none (headRecorded,
 	// #2070).
 	heads, headless map[string]string
+	// sinceListing is set on the chain check's listing (newChainListing),
+	// whose HEAD of a compacted manifest is the ETag of the stamp a cut
+	// records (#2078): a HEAD that shows the manifest rewritten since the
+	// listing, by modified, the time each final manifest was listed last
+	// modified, or by size, is refused (headSinceListing, #2083 review L1).
+	sinceListing bool
+	modified     map[string]time.Time
 }
 
 // listExpired lists every object under the writer's uploads/ roots, with no
@@ -3400,12 +3415,17 @@ func (l *expiredListing) headStamped(ctx context.Context, client objectHeader, b
 // head reads, with a HEAD, the ETag of k, a final manifest of version id
 // listed with none, into heads, or why it has none into headless (headETag,
 // #2070). A key listed with one, or read already, isn't read again. Any
-// other failure is returned.
+// other failure is returned. #2083 review L1: of the chain check's listing,
+// one that shows k rewritten since the listing is too (headSinceListing).
 func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, id, k string) error {
 	if _, done := l.headless[k]; done || l.etag(k) != "" {
 		return nil
 	}
-	etag, why, err := headETag(ctx, client, bucket, k, id)
+	read := headETag
+	if l.sinceListing {
+		read = l.headSinceListing
+	}
+	etag, why, err := read(ctx, client, bucket, k, id)
 	switch {
 	case err != nil:
 		return err
@@ -3421,6 +3441,30 @@ func (l *expiredListing) head(ctx context.Context, client objectHeader, bucket, 
 		l.headless[k] = why
 	}
 	return nil
+}
+
+// headSinceListing is headETag of key, a final manifest of upload id the
+// chain check's listing gave no ETag for, that refuses a HEAD showing it
+// rewritten since the listing, by size or by the time it was last modified
+// (rewrittenSince), as syncParent.headManifests refuses one of the cycle's
+// parent (#2079 review L1). The ETag of the HEAD the chain check makes of a
+// compacted manifest is that of the stamp a cut records (#2078), and the
+// stamp's size is the listing's: a rewrite between the two, as of the backup
+// stored over the compaction, was recorded as the compaction, and the cycles
+// after it, holding the manifest to that ETag, built on a dataset that didn't
+// restore (#2083 review L1). The cycle fails, as a rewrite of the parent the
+// snapshot finds fails it, and the next one judges the dataset as it is then.
+func (l *expiredListing) headSinceListing(ctx context.Context, client objectHeader, bucket, key,
+	id string) (etag, why string, err error) {
+	head, why, err := headManifest(ctx, client, bucket, key, id)
+	if err != nil || why != "" {
+		return "", why, err
+	}
+	listed, sized := l.objects[key]
+	if since := rewrittenSince(bucket, key, listed.Size, sized, l.modified[key], head); since != "" {
+		return "", "", &parentChangedError{uploadID: id, what: "was rewritten", err: errors.New(since)}
+	}
+	return aws.ToString(head.ETag), "", nil
 }
 
 // rewrittenByCompaction reports whether version id's manifest was rewritten
