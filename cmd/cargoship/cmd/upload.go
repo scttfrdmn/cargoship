@@ -2732,10 +2732,11 @@ func (r parentRole) unlisted(id string, err error) string {
 // the new version's manifest is written (#1562; syncParent, #1506). A role
 // that can't list the destination (write-only) gets a warning and no check.
 // #2081: with the size listed of each object, which a resume compares a
-// manifest the store's listing gives no ETag of by, where no HEAD gives one.
+// manifest the store's listing gives no ETag of by, where no HEAD gives one,
+// and, #2101 review, the time it listed each as last modified.
 func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, bucket, prefix, uploadID string,
 	role parentRole) (*syncParent, error) {
-	objects, _, sizes, err := uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
+	objects, modified, sizes, err := uploadRootListingSized(ctx, client, bucket, prefix, uploadID)
 	switch {
 	case isAccessDenied(err):
 		_, _ = fmt.Fprint(warn, role.unlisted(uploadID, err))
@@ -2746,7 +2747,7 @@ func incrementalParent(ctx context.Context, warn io.Writer, client *s3.Client, b
 		return nil, incrementalParentError(role, &parentChangedError{uploadID: uploadID, what: "was deleted"})
 	}
 	return &syncParent{client: client, bucket: bucket, prefix: prefix, uploadID: uploadID, objects: objects,
-		sizes: sizes}, nil
+		modified: modified, sizes: sizes}, nil
 }
 
 // saveParentSnapshot saves p, the version upload uploadID builds on as it is
@@ -3037,7 +3038,7 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 		// may have left m naming chunks written after the listing. Each
 		// object m names was written before m was read, so a listing after
 		// that holds them all unless some were deleted.
-		now, _, sizes, err := uploadRootListingSized(ctx, p.client, p.bucket, p.prefix, p.uploadID)
+		now, modified, sizes, err := uploadRootListingSized(ctx, p.client, p.bucket, p.prefix, p.uploadID)
 		if err != nil {
 			return fmt.Errorf("list %s again, to check that its data objects are stored: %w", role.version(p.uploadID), err)
 		}
@@ -3051,7 +3052,8 @@ func checkIncrementalParentData(ctx context.Context, warn io.Writer, p *syncPare
 						"--execute` moves them; run the command again", src.Bucket, src.Key, role.version(p.uploadID))
 				}
 				first := p.objects
-				p.objects, p.sizes = now, sizes // #2081: the sizes this listing gave
+				// #2081, #2101 review: the sizes and times this listing gave.
+				p.objects, p.modified, p.sizes = now, modified, sizes
 				if listed, ok := now[src.Key]; ok && listed == "" {
 					// #2026: a listing that gives no ETag, as an
 					// S3-compatible store's may, is read again by a HEAD,

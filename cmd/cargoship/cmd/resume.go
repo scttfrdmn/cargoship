@@ -960,7 +960,7 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	}
 	p := &syncParent{client: client, bucket: state.Bucket, prefix: state.Prefix, uploadID: id, objects: saved.Objects}
 	p.restoreUnlisted(saved)
-	now, _, sizes, err := uploadRootListingSized(ctx, client, state.Bucket, state.Prefix, id)
+	now, modified, sizes, err := uploadRootListingSized(ctx, client, state.Bucket, state.Prefix, id)
 	switch {
 	case isAccessDenied(err):
 		_, _ = fmt.Fprint(warn, role.unlisted(id, err))
@@ -971,17 +971,21 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 	// #2081: on a store whose listings give no ETags, both listings give ""
 	// for the version's manifest. A HEAD reads it again where the snapshot
 	// holds an ETag of it, and its size is compared where it holds none.
+	// #2101 review: so is the time it is listed as last modified, and a
+	// store that lists ETags by now isn't taken for a rewrite.
 	if err := p.headUnlisted(ctx, now); err != nil {
 		return nil, incrementalParentError(role, &parentChangedError{uploadID: id, what: "couldn't be checked",
 			err: &unshownUnchangedError{err}})
 	}
-	untold := p.untoldUnlisted(now, sizes)
+	p.etagsListedSince(now)
+	untold := p.untoldUnlisted(now, sizes, modified)
 	p.sizeHeadless(now, sizes)
+	p.modifiedHeadless(now, modified)
 	if changed := p.compare(now); changed != nil {
 		return nil, incrementalParentError(role, changed)
 	}
 	for _, k := range untold {
-		_, _ = fmt.Fprint(warn, p.untoldWarning(k, role))
+		_, _ = fmt.Fprint(warn, p.untoldWarning(k, role, modified))
 	}
 	return p, nil
 }
@@ -990,8 +994,9 @@ func resumedParent(ctx context.Context, warn io.Writer, client *s3.Client, readK
 // object of the version by key and ETag, and of each final manifest the
 // listing gave no ETag for, what p holds of it (#2081): the ETag a read
 // checked by a HEAD (unlisted), or a HEAD after the listing (heads), gave,
-// the size listed, and why no HEAD gave one (headless). A resume compares
-// its own listing with the snapshot, and on such a store that gives "" too.
+// the size listed, the time listed as last modified (#2101 review), and why
+// no HEAD gave one (headless). A resume compares its own listing with the
+// snapshot, and on such a store that gives "" too.
 func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
 	snap := &resume.ParentSnapshot{UploadID: p.uploadID, Objects: p.objects}
 	held := p.heldUnlisted()
@@ -1002,6 +1007,9 @@ func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
 		u := resume.UnlistedManifest{ETag: held[k], Headless: p.headless[k]}
 		if size, sized := p.sizes[k]; sized {
 			u.Size = &size
+		}
+		if at := p.modified[k]; !at.IsZero() {
+			u.Modified = &at
 		}
 		if snap.Unlisted == nil {
 			snap.Unlisted = make(map[string]resume.UnlistedManifest)
@@ -1014,14 +1022,15 @@ func (p *syncParent) parentSnapshot() *resume.ParentSnapshot {
 // snapshotRecordsNone is why a resume can't tell a rewrite of a final
 // manifest a snapshot holds with "" and records nothing else of, as an
 // earlier v0.52.0 build saved it (#2081).
-const snapshotRecordsNone = "the snapshot of it, saved by an earlier build, records no ETag or size of it"
+const snapshotRecordsNone = "the snapshot, saved by an earlier build, records no ETag, size or time of it"
 
 // restoreUnlisted holds in p what saved, the snapshot p's objects are
 // from, records of each final manifest its listing gave no ETag for (#2081,
 // parentSnapshot): an ETag, which headUnlisted compares a HEAD with, at the
 // resume and at the write, as heads; or else why there is none, as
-// headless, and the size listed, which sizeHeadless compares a listing with.
-// One saved holds with "" and records nothing of is headless, with no size.
+// headless, and the size and the time listed, which sizeHeadless and
+// modifiedHeadless compare a listing with (#2101 review). One saved holds
+// with "" and records nothing of is headless, with no size or time.
 func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 	for _, k := range manifest.ManifestReadOrder(p.prefix, p.uploadID) {
 		if listed, ok := p.objects[k]; !ok || listed != "" {
@@ -1033,6 +1042,12 @@ func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 				p.sizes = make(map[string]int64)
 			}
 			p.sizes[k] = *u.Size
+		}
+		if u.Modified != nil {
+			if p.modified == nil {
+				p.modified = make(map[string]time.Time)
+			}
+			p.modified[k] = *u.Modified
 		}
 		if u.ETag != "" {
 			if p.heads == nil {
@@ -1056,11 +1071,14 @@ func (p *syncParent) restoreUnlisted(saved *resume.ParentSnapshot) {
 }
 
 // untoldUnlisted returns, sorted, each final manifest of headless that now,
-// a listing, still gives no ETag for, and that sizes, the sizes it gave,
-// don't show rewritten since the snapshot (#2081): one of the size the
-// snapshot recorded, or of none recorded. A manifest written over it of
-// that size can't be told from it.
-func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int64) []string {
+// a listing, gives no ETag for, or one etagsListedSince can't compare, and
+// that neither sizes, the sizes it gave, show rewritten since the snapshot
+// (#2081), being of the size the snapshot recorded or of none recorded, nor
+// modified, the times it gave, can (#2101 review), as the listing or the
+// snapshot gives none. A manifest written over it of that size can't be
+// told from it.
+func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int64,
+	modified map[string]time.Time) []string {
 	var untold []string
 	for _, k := range slices.Sorted(maps.Keys(p.headless)) {
 		cur, ok := now[k]
@@ -1070,23 +1088,36 @@ func (p *syncParent) untoldUnlisted(now map[string]string, sizes map[string]int6
 		if was, sized := p.sizes[k]; sized && sizes[k] != was {
 			continue
 		}
+		if !p.modified[k].IsZero() && !modified[k].IsZero() {
+			continue // modifiedHeadless tells
+		}
 		untold = append(untold, k)
 	}
 	return untold
 }
 
 // untoldWarning is the warning that a rewrite of key, a final manifest of
-// p's version untoldUnlisted returned, isn't seen (#2081).
-func (p *syncParent) untoldWarning(key string, role parentRole) string {
-	size := "at the size it had then, "
-	if _, sized := p.sizes[key]; !sized {
-		size = ""
+// p's version untoldUnlisted returned, isn't seen (#2081), by modified, the
+// times the listing at the resume gave.
+func (p *syncParent) untoldWarning(key string, role parentRole, modified map[string]time.Time) string {
+	var untimed string
+	switch {
+	case p.headless[key] == snapshotRecordsNone: // it says so
+	case modified[key].IsZero():
+		untimed = ", nor does the store's listing give a time it was last modified"
+	case p.modified[key].IsZero():
+		untimed = ", nor does the snapshot record a time it was last modified"
 	}
-	return fmt.Sprintf("⚠️  the store's listing gives no ETag of s3://%s/%s, the manifest of %s, and %s, so a manifest "+
-		"written over it since the snapshot of it was taken, %scan't be told from it. S3 lists an ETag for every "+
-		"object: an endpoint in front of it that drops them, as a proxy or an S3-compatible store may, has to pass "+
-		"them on, or the role has to be let read the version's manifest\n", p.bucket, key, role.version(p.uploadID),
-		p.headless[key], size)
+	// #2101 review: "…since the snapshot of it was taken, can't be told"
+	// read as if a size were left out.
+	what := "a manifest written over it since then"
+	if _, sized := p.sizes[key]; sized {
+		what = "a manifest of the size it had then, written over it since,"
+	}
+	return fmt.Sprintf("⚠️  the snapshot of %s holds no ETag of s3://%s/%s, its manifest: the store's listing gave "+
+		"none, and %s%s, so %s can't be told from it. S3 lists an ETag for every object: an endpoint in front of it "+
+		"that drops them, as a proxy or an S3-compatible store may, has to pass them on, or the role has to be let "+
+		"read the version's manifest\n", role.version(p.uploadID), p.bucket, key, p.headless[key], untimed, what)
 }
 
 // versionCheck is the check that no other upload holds the version number

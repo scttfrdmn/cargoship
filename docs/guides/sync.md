@@ -688,8 +688,10 @@ because the upload saved no snapshot of it. A resume that compares the
 version with the snapshot its upload saved HEADs the manifest again, against
 the ETag the snapshot holds, so it sees a rewrite of the manifest since the
 upload started. Where the role may not read the manifest, it compares the
-manifest's size, and warns that one of the same size written over it can't be
-told from it ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
+manifest's size and the time the listing gives as its last modified, so it
+sees one of the same size written over it too. Only on a store whose listings
+give no times either does it warn that such a manifest can't be told from it
+([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
 The next run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full

@@ -587,10 +587,16 @@ resumes check it the same way
   their listings. On such a store the snapshot holds the ETag a HEAD of the
   version's manifest gave, and the resume HEADs the manifest again: another
   ETag is a rewrite, and so is a HEAD that fails. Where the role may not read
-  the manifest, the snapshot holds its size, and the resume compares that: a
-  manifest of the same size written over it can't be told from it, and the
-  resume warns that it can't. Before, the resume compared the two listings'
-  empty ETags, and saw no rewrite at all
+  the manifest, the snapshot holds its size and the time the listing gave as
+  its last modified, and the resume compares both: a manifest written over it
+  is listed as modified later, even at the same size. Only where the store's
+  listings give no times either can one of the same size not be told from
+  it, and the resume warns that it can't. On a store that lists times to the
+  second, so can't one written in the same second as the manifest it
+  replaces. A store that lists ETags by the time of the resume isn't taken
+  for a rewrite: the resume compares the ETag the snapshot holds with the
+  one listed. Before, the resume compared the two listings' empty ETags, and
+  saw no rewrite at all
   ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
   An interrupted cycle of `cargoship sync` or of a `cargoship ghostship run`
   agent saves one too
