@@ -82,8 +82,12 @@ Examples:
 			if _, err := migration.ParseS3URL(sourceArchive); err != nil {
 				return fmt.Errorf("%w: invalid SOURCE_ARCHIVE %q: %w", ErrUsage, sourceArchive, err)
 			}
-			if _, err := migration.ParseS3URL(destination); err != nil {
+			dest, err := migration.ParseS3URL(destination)
+			if err != nil {
 				return fmt.Errorf("%w: invalid DESTINATION %q: %w", ErrUsage, destination, err)
+			}
+			if err := rootDetourPrefix("DESTINATION", destination, dest.Key, "s3://"+dest.Bucket); err != nil {
+				return err // #2095 item 4
 			}
 			if shardCount < 1 || shardCount > 100 {
 				return fmt.Errorf("%w: --shard-count must be 1-100, got %d", ErrUsage, shardCount)
@@ -92,7 +96,6 @@ Examples:
 			// --storage-class default, as in upload and sync (#989); migrate
 			// ignored it, so the re-uploaded data went out in STANDARD.
 			settings := userSettings()
-			var err error
 			if storageClass, err = writerStorageClass(cmd, storageClass, settings); err != nil {
 				return err
 			}
