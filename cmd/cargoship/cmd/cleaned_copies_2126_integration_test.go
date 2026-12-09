@@ -1,0 +1,257 @@
+//go:build integration
+
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/lifecycle"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// files2126 is the source the #2126 pins upload: two files, and one under a
+// source directory named uploads/, whose key holds an upload root below the
+// upload's own.
+var files2126 = map[string]string{
+	"a.txt":                 "cargoship-test 2126 a\n",
+	"b.txt":                 "cargoship-test 2126 b\n",
+	"wp/uploads/2024/c.txt": "cargoship-test 2126 c\n",
+}
+
+// versioned2126 turns versioning on in e's bucket. The #2126 pins hold the
+// keys x//j/k and x/j/k at once. In an unversioned bucket Substrate deletes
+// both when one is deleted (#2142). In a versioned one it keeps each key's
+// existence, tags and delete marker apart, but still holds one body for the
+// two, so each copy is stored with its file's body, as a stopped run stored
+// it, and only HEADs tell the keys apart.
+func (e *uploadEmulator) versioned2126(t *testing.T) {
+	t.Helper()
+	_, err := e.s3.PutBucketVersioning(context.Background(), &s3.PutBucketVersioningInput{Bucket: aws.String(e.bucket),
+		VersioningConfiguration: &s3types.VersioningConfiguration{Status: s3types.BucketVersioningStatusEnabled}})
+	require.NoError(t, err)
+}
+
+// stored2126 reports whether a HEAD of key finds an object.
+func (e *uploadEmulator) stored2126(t *testing.T, key string) bool {
+	t.Helper()
+	_, err := e.s3.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+	if manifest.IsNotFound(err) {
+		return false
+	}
+	require.NoError(t, err, "HEAD %s", key)
+	return true
+}
+
+// cleanedCopies2126 stores, in the files/ root of upload id under parent/j,
+// the prefix parent//j as path.Join cleaned it, what a direct run of id
+// before #2052 that stopped before its first partial-manifest save left
+// there, each file with its body: a copy of a.txt and of b.txt, files a
+// resume then stored again under parent//j (copies); one of
+// wp/uploads/2024/c.txt, which is in an upload root below id's, and gone.txt,
+// a file the source no longer has, which is a copy of none of the upload's
+// files (kept). Each key is HEADed back, with its file's.
+func (e *uploadEmulator) cleanedCopies2126(t *testing.T, parent, id string) (copies, kept []string) {
+	t.Helper()
+	root := parent + "/j/uploads/" + id + "/files/"
+	bodies := map[string]string{"gone.txt": "cargoship-test 2126 gone\n"}
+	for rel, body := range files2126 {
+		bodies[rel] = body
+	}
+	for rel, body := range bodies {
+		_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+			Key: aws.String(root + rel), Body: bytes.NewReader([]byte(body))})
+		require.NoError(t, err)
+		require.True(t, e.stored2126(t, root+rel))
+	}
+	for rel := range files2126 {
+		require.True(t, e.stored2126(t, parent+"//j/uploads/"+id+"/files/"+rel), "%s is stored as typed", rel)
+	}
+	return []string{root + "a.txt", root + "b.txt"}, []string{root + "wp/uploads/2024/c.txt", root + "gone.txt"}
+}
+
+// TestDelete_RemovesTheCopiesAStoppedRunLeftUnderThePrefixCleaned pins
+// #2126 for `cargoship delete`. A resume with #2052 of a direct upload under
+// x//j that a run before it stopped before its first partial-manifest save
+// stores each file again at x//j/uploads/<id>/files/, and keeps the stopped
+// run's copy at x/j/uploads/<id>/files/ (#2125): a store can hold the two
+// keys as one object. The manifest records the file as typed, so nothing
+// named the copy, and delete left it, billed. Delete removes every file of
+// the upload, so it deletes each copy of one there too, under #2088 review
+// H1's binding: not when an upload's manifest is stored in a root it is in.
+// A copy in an upload root below the upload's (#2125 review B1′) is kept and
+// named; an object there that is a copy of none of the upload's files is no
+// concern of the delete.
+func TestDelete_RemovesTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
+	for i, tc := range []struct {
+		name     string
+		manifest bool // an upload's manifest is stored in the root the copies are in
+	}{
+		{name: "no manifest in their root"},
+		{name: "a manifest in their root", manifest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			e.versioned2126(t)
+			parent := fmt.Sprintf("delete-cleaned-2126-%d-%d", i, time.Now().UnixNano())
+			prefix := parent + "//j"
+			src := writeSourceTree(t, files2126)
+			id := e.uploadedIDWith(t, src, prefix, "--force-direct-upload")
+			copies, kept := e.cleanedCopies2126(t, parent, id)
+			if tc.manifest {
+				// manifest.json: the upload's own is manifest.json.gz, whose
+				// body the emulator holds for this key too.
+				e.putObject(t, parent+"/j/uploads/"+id+"/"+manifest.ManifestFileName, "cargoship-test 2126")
+				kept = append(kept, copies...)
+			}
+			stored := len(e.keys(t, prefix)) // the files and the manifest objects as typed
+			url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + id
+
+			out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--dry-run")
+			require.NoError(t, err, out)
+			for _, k := range append(copies, kept...) {
+				require.True(t, e.stored2126(t, k), "a dry run deletes nothing")
+			}
+			if !tc.manifest {
+				for _, k := range copies {
+					assert.Contains(t, out, "s3://"+e.bucket+"/"+k, "the dry run names the copy")
+				}
+			}
+			assert.Contains(t, out, "s3://"+e.bucket+"/"+kept[0], "and the copy it keeps")
+			assert.NotContains(t, out, kept[1], "and nothing that is no copy")
+
+			out, err = runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			for rel := range files2126 {
+				assert.False(t, e.stored2126(t, prefix+"/uploads/"+id+"/files/"+rel), "%s is deleted", rel)
+			}
+			for _, k := range copies {
+				assert.Equal(t, tc.manifest, e.stored2126(t, k), "%s is deleted unless an upload's manifest is in its root", k)
+			}
+			for _, k := range kept {
+				assert.True(t, e.stored2126(t, k), "%s is kept", k)
+			}
+			if tc.manifest {
+				assert.Contains(t, out, "an upload's manifest is stored", "delete says why it keeps the copies")
+				return
+			}
+			assert.Contains(t, out, fmt.Sprintf("Objects deleted:  %d objects", stored+len(copies)), "and counts the copies")
+			assert.Contains(t, out, "in an upload root below this upload's", "delete says why it keeps the nested copy")
+		})
+	}
+}
+
+// TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles is the
+// delete pin's for dataset prune. v1 is the resumed upload; v2 stores a.txt
+// again and reads v1's b.txt. Pruning v1 deletes its a.txt, and the stopped
+// run's copy of it, which nothing named. It keeps v1's b.txt, which v2
+// reads, and the copy of b.txt too: on a store that holds the two keys as
+// one object, deleting it would lose v2's b.txt.
+func TestPrune_RemovesTheCopiesAStoppedRunLeftOfThePrunedVersionsFiles(t *testing.T) {
+	e := newUploadEmulator(t)
+	e.versioned2126(t)
+	ctx := context.Background()
+	parent := fmt.Sprintf("prune-cleaned-2126-%d", time.Now().UnixNano())
+	prefix := parent + "//j"
+	src := writeSourceTree(t, files2126)
+	v1 := e.uploadedIDWith(t, src, prefix, "--force-direct-upload")
+	copies, kept := e.cleanedCopies2126(t, parent, v1)
+	touchFile(t, src, "a.txt", "cargoship-test 2126 a, v2\n", time.Now().Add(time.Minute))
+	out, err := e.upload(t, src, prefix, "--force-direct-upload", "--incremental", "--prev-manifest",
+		e.prevManifestFile(t, prefix, v1))
+	require.NoError(t, err, out)
+	v2 := e.newUploadID(t, prefix, v1)
+	m1, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, v1)
+	require.NoError(t, err)
+	ds, err := manifest.DatasetIDOf(ctx, m1, nil)
+	require.NoError(t, err)
+	args := []string{"prune", "s3://" + e.bucket + "/" + prefix, "--dataset-id", ds, "--keep-last", "1", "--region", testRegion}
+
+	out, err = runOut(t, NewDatasetCmd(), append(args, "--dry-run")...)
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "s3://"+e.bucket+"/"+copies[0], "the dry run names the copy")
+	assert.NotContains(t, out, copies[1], "of a file the kept version reads, it keeps the copy")
+	require.True(t, e.stored2126(t, copies[0]), "a dry run deletes nothing")
+
+	out, err = runOut(t, NewDatasetCmd(), append(args, "--force")...)
+	require.NoError(t, err, out)
+	t.Log(out)
+	assert.False(t, e.stored2126(t, prefix+"/uploads/"+v1+"/files/a.txt"), "v1's a.txt is pruned")
+	assert.False(t, e.stored2126(t, copies[0]), "and the copy of it")
+	for _, k := range append([]string{prefix + "/uploads/" + v1 + "/files/b.txt", copies[1]}, kept...) {
+		assert.True(t, e.stored2126(t, k), "%s is kept", k)
+	}
+	want := map[string]string{"a.txt": "cargoship-test 2126 a, v2\n"}
+	for rel, body := range files2126 {
+		if rel != "a.txt" {
+			want[rel] = body
+		}
+	}
+	assert.Equal(t, want, restoredTree(t, e, prefix, v2), "v2 restores the source")
+}
+
+// TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned is the
+// delete pin's for `lifecycle tag-existing`: it tags the copies as it tags
+// the files they copy, under the same binding, so a lifecycle rule that
+// covers them tiers them as it tiers the files. It left them untagged, in the
+// class they were stored in. --json counts them among the objects it judged
+// and tagged, and names those it keeps.
+func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
+	for i, tc := range []struct {
+		name     string
+		manifest bool // an upload's manifest is stored in the root the copies are in
+	}{
+		{name: "no manifest in their root"},
+		{name: "a manifest in their root", manifest: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			e.versioned2126(t)
+			parent := fmt.Sprintf("tag-cleaned-2126-%d-%d", i, time.Now().UnixNano())
+			prefix := parent + "//j"
+			src := writeSourceTree(t, files2126)
+			id := e.uploadedIDWith(t, src, prefix, "--force-direct-upload")
+			copies, kept := e.cleanedCopies2126(t, parent, id)
+			if tc.manifest {
+				e.putObject(t, parent+"/j/uploads/"+id+"/"+manifest.ManifestFileName, "cargoship-test 2126")
+			}
+
+			out, err := e.tagExisting(t, prefix, "--json")
+			require.NoError(t, err, out)
+			var report map[string]any
+			require.NoError(t, json.Unmarshal([]byte(out), &report), out)
+			for rel := range files2126 {
+				assert.Equal(t, lifecycle.ChunkTagValue, e.tags(t, prefix+"/uploads/"+id+"/files/"+rel)[lifecycle.ChunkTagKey],
+					"%s is tagged", rel)
+			}
+			for _, k := range copies {
+				_, tagged := e.tags(t, k)[lifecycle.ChunkTagKey]
+				assert.Equal(t, !tc.manifest, tagged, "%s is tagged unless an upload's manifest is in its root", k)
+			}
+			for _, k := range kept {
+				assert.NotContains(t, e.tags(t, k), lifecycle.ChunkTagKey, "%s is left untagged", k)
+			}
+			want := map[bool]float64{false: 2, true: 0}[tc.manifest]
+			assert.Equal(t, want, report["cleaned_copies"], "--json counts the copies tagged: %s", out)
+			keptCopies := []any{kept[0]}
+			if tc.manifest {
+				keptCopies = []any{copies[0], copies[1], kept[0]}
+			}
+			named, _ := report["kept_cleaned_copies"].([]any)
+			assert.ElementsMatch(t, keptCopies, named, "and names those kept: %s", out)
+			assert.Equal(t, 3+want, report["objects"], "the copies tagged are objects it judged: %s", out)
+			assert.Equal(t, 3+want, report["tagged"], "and tagged: %s", out)
+		})
+	}
+}
