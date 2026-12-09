@@ -4087,8 +4087,11 @@ type previousManifestResolution struct {
 	// otherwise.
 	identity *manifest.Manifest
 	// legacy reports that identity is the dataset of a chain with unreachable
-	// legacy chunks (#1642), for what a refusal says of it (#1894).
-	legacy bool
+	// legacy chunks (#1642), for what a refusal says of it (#1894), and
+	// legacyClause what of that chain a cycle doesn't build on
+	// (legacyChunksError.chainClause), "" for the "//" chunks.
+	legacy       bool
+	legacyClause string
 	// gone is why identity, the version the manifest cache builds on, can't
 	// be built on (cachedParentCheck.cause), and dropped the newest version
 	// of the dataset drop_encryption leaves (#1641), for what a refusal says
@@ -4172,7 +4175,8 @@ func resolvePreviousManifest(p syncRunParams, fromS3 func() (*manifest.Manifest,
 		// (#1012), which continues the chain's dataset (#1454).
 		var legacy *legacyChunksError
 		if errors.As(err, &legacy) {
-			return previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset, legacy: true}
+			return previousManifestResolution{source: deltaSourceNone, identity: legacy.dataset, legacy: true,
+				legacyClause: legacy.chainClause()}
 		}
 		return previousManifestResolution{source: deltaSourceNone}
 	case errors.As(err, new(*rootedChainError)):

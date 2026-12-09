@@ -294,6 +294,10 @@ version instead.
 			// replacedDataset is the dataset as of replaced, its chain merged,
 			// for the deletion guard (#1639).
 			var replacedDataset *manifest.Manifest
+			// legacyClause says what of replaced's chain a sync doesn't build
+			// on, when that is why it uploads a full version
+			// (legacyChunksError.chainClause); "" otherwise.
+			var legacyClause string
 			// parent is the stored state of the version this sync builds on,
 			// looked at again just before the new version is written (#1506);
 			// nil without one.
@@ -334,6 +338,7 @@ version instead.
 						// a --force version does (#1454), and is guarded as one is
 						// against what it leaves out of it (#1639).
 						replaced, stored, replacedDataset = legacy.chain[0], legacy.chain, legacy.dataset
+						legacyClause = legacy.chainClause()
 					} else {
 						// #1973: the dataset of this directory under another spelling.
 						if w := listedCaseVariant(listed, bucket, prefix, absPath, "sync"); w != "" {
@@ -504,7 +509,7 @@ version instead.
 			if err != nil {
 				return err
 			}
-			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset); err != nil {
+			if err := refuseEmptyForce(ctx, force, absPath, localFiles, replaced, stored, replacedDataset, legacyClause); err != nil {
 				return err
 			}
 			if otherRootsWarning != "" {
@@ -2868,7 +2873,13 @@ func resolveSyncChain(ctx context.Context, s syncManifestStore, latest *manifest
 	}
 	for _, m := range chain {
 		if manifest.HasUnreachableLegacyChunks(m) {
-			return nil, nil, &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
+			legacy := &legacyChunksError{uploadID: m.UploadID, prefix: m.Prefix, chain: chain, dataset: mergedDataset(chain)}
+			if manifest.IsRootedPrefix(m.Prefix) {
+				// #2132: where its chunks are, for what it says.
+				legacy.bucket, legacy.readPrefix = s.bucket, s.prefix
+				legacy.held, legacy.listErr = manifest.HeldRooted(ctx, s.s3, s.bucket, s.prefix, m)
+			}
+			return nil, nil, legacy
 		}
 	}
 	return mergedDataset(chain), chain, nil
@@ -2926,9 +2937,11 @@ func ownRootOfReplaced(dataset *manifest.Manifest, dryRun bool) (own *manifest.M
 // deleted, except on a legacy chain, which a sync doesn't build on, and on a
 // chain of two roots, which it refuses (refuseEmptyOnMixedRoots; #1884
 // review round 3: a --force sync advised it). all is the versions stored,
-// replaced's chain among them.
+// replaced's chain among them. legacyClause is, on a legacy chain, what of it
+// a sync doesn't build on (legacyChunksError.chainClause), "" for the "//"
+// chunks.
 func refuseEmptyForce(ctx context.Context, force bool, root string, local []manifest.FileInfo, replaced *manifest.Manifest,
-	all []*manifest.Manifest, dataset *manifest.Manifest) error {
+	all []*manifest.Manifest, dataset *manifest.Manifest, legacyClause string) error {
 	if dataset == nil {
 		dataset = replaced
 	}
@@ -2948,10 +2961,12 @@ func refuseEmptyForce(ctx context.Context, force bool, root string, local []mani
 		return fmt.Errorf("%s. To record them deleted, run sync without --force, with --allow-empty-source "+
 			"--track-deletes", refusal)
 	}
-	return fmt.Errorf("%s. The dataset's chain has chunks at the \"//\" keys cargoship wrote before #1012, which a sync "+
-		"doesn't build on, so a sync can't record the files deleted either. Check that the source is mounted. If the "+
-		"files are really gone and the backup shouldn't hold them, delete the dataset's versions with `cargoship delete`",
-		refusal)
+	if legacyClause == "" {
+		legacyClause = legacyChunksClause
+	}
+	return fmt.Errorf("%s. The dataset's chain %s, which a sync doesn't build on, so a sync can't record the files "+
+		"deleted either. Check that the source is mounted. If the files are really gone and the backup shouldn't hold "+
+		"them, delete the dataset's versions with `cargoship delete`", refusal, legacyClause)
 }
 
 // refuseEmptyOnMixedRoots refuses a sync of root whose scan, local, is
@@ -2995,6 +3010,8 @@ func deleteVersionsAdvice(dataset *manifest.Manifest) string {
 // chain, which would leave every unchanged file in the new version pointing
 // at them: it uploads a full version instead, which stores every file at the
 // keys cargoship writes now. It wraps errNoPreviousManifest for that reason.
+// A chunked version that records the prefix "/p" is one too, though its
+// chunks aren't at "//" keys (rootedChunks, #2132).
 type legacyChunksError struct {
 	uploadID, prefix string
 	// chain is the chain, newest first, and dataset the dataset it
@@ -3002,13 +3019,52 @@ type legacyChunksError struct {
 	// (#1642).
 	chain   []*manifest.Manifest
 	dataset *manifest.Manifest
+	// For a prefix "/p" (manifest.IsRootedPrefix, #2132): bucket and
+	// readPrefix are where the version was read, and held and listErr are
+	// manifest.HeldRooted's answer for it, which say where its chunks are.
+	bucket, readPrefix string
+	held               bool
+	listErr            error
 }
 
 func (e *legacyChunksError) Error() string {
+	if manifest.IsRootedPrefix(e.prefix) {
+		return fmt.Sprintf("previous version %s %s; a sync doesn't build on a chunked version that records that "+
+			"prefix, so this uploads a full version, which stores every file at the keys cargoship writes now",
+			e.uploadID, e.rootedChunks())
+	}
 	return fmt.Sprintf("previous version %s was written under the prefix %q, before #1012, so its chunks sit at \"//\" "+
 		"keys; a restore reads them there (#1113), but a sync doesn't build on them, so this uploads a full version, "+
 		"which stores every file at the keys cargoship writes now", e.uploadID, e.prefix)
 }
+
+// rootedChunks says, of a version that records the prefix "/p", where its
+// chunks are (#2139 review): not at "//" keys, but under /p/uploads/<id>/,
+// where the listing there failed, or, when nothing of it is there, with its
+// manifest, which was moved or is a copy read from another prefix.
+func (e *legacyChunksError) rootedChunks() string {
+	switch {
+	case e.listErr != nil:
+		return heldRootedClause(e.bucket, e.prefix, e.uploadID, e.listErr) + ", where a restore looks for its chunks first"
+	case e.held:
+		return heldRootedClause(e.bucket, e.prefix, e.uploadID, nil) + ", where a restore reads its chunks"
+	}
+	return fmt.Sprintf("%s, and a restore reads its chunks under s3://%s/%s%s/, with its manifest",
+		rootedPrefixClause(e.bucket, e.prefix), e.bucket, manifest.UploadsPrefix(e.readPrefix), e.uploadID)
+}
+
+// chainClause says what of the chain a sync or a cycle doesn't build on, for
+// the refusal of a full version of an empty source in its place
+// (refuseEmptyForce, emptyFullCause).
+func (e *legacyChunksError) chainClause() string {
+	if manifest.IsRootedPrefix(e.prefix) {
+		return fmt.Sprintf("has a chunked version, upload %s, that %s", e.uploadID, rootedPrefixClause(e.bucket, e.prefix))
+	}
+	return legacyChunksClause
+}
+
+// legacyChunksClause is chainClause for a chain with chunks at the "//" keys.
+const legacyChunksClause = "has chunks at the \"//\" keys cargoship wrote before #1012"
 
 func (e *legacyChunksError) Unwrap() error { return errNoPreviousManifest }
 

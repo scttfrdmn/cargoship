@@ -20,15 +20,21 @@ const strayPrefixRemovalGuide = "https://cargoship.app/guides/resuming#removing-
 // (manifest.HeldRooted): objects of it are under /p/uploads/<id>/, or listErr
 // is the listing there that failed.
 func heldRootedClause(bucket, prefix, id string, listErr error) string {
-	p := manifest.NormalizePrefix(prefix)
-	clause := fmt.Sprintf("records the prefix %q, which a release before v0.44.0 saved for an upload to s3://%s//%s, "+
-		"and `create upload` before v0.45.0 for --prefix /%s (#2132), ", prefix, bucket, p, p)
+	clause := rootedPrefixClause(bucket, prefix) + ", "
 	if listErr != nil {
 		// manifest.HeldRooted's error names the listing.
 		return clause + fmt.Sprintf("and the listing of where that release stored its objects failed (%v), so they "+
 			"may be there", listErr)
 	}
 	return clause + fmt.Sprintf("and objects of it are under s3://%s/%s/uploads/%s/", bucket, prefix, id)
+}
+
+// rootedPrefixClause says where the prefix "/p" (manifest.IsRootedPrefix)
+// that an upload read from bucket records comes from (#2132).
+func rootedPrefixClause(bucket, prefix string) string {
+	p := manifest.NormalizePrefix(prefix)
+	return fmt.Sprintf("records the prefix %q, which a release before v0.44.0 saved for an upload to s3://%s//%s, "+
+		"and `create upload` before v0.45.0 for --prefix /%s (#2132)", prefix, bucket, p, p)
 }
 
 // rootedChainError is guardedChain's refusal to build on a version chain in

@@ -96,6 +96,10 @@ func TestBuildOn_AMovedOrRelocatedRootedVersion(t *testing.T) {
 				// full version of the dataset instead, as main does.
 				parent = ""
 				assert.Contains(t, out, "uploads a full version")
+				// #2139 review: and says where its chunks are.
+				assert.Contains(t, out, "a restore reads its chunks under s3://"+e.bucket+"/"+at+"/uploads/"+v1+
+					"/, with its manifest")
+				assert.NotContains(t, out, `"//" keys`)
 			}
 			assert.Equal(t, parent, m2.PreviousManifestID, "the version it builds on:\n%s", out)
 
@@ -369,6 +373,10 @@ func TestSync_AHeldRootedChunkedVersionGetsAFullVersion(t *testing.T) {
 			out, err := runOut(t, NewSyncCmd(), src, "s3://"+e.bucket+"/x", "--region", testRegion)
 			require.NoError(t, err, "it stores a full version, as before #2132:\n%s", out)
 			assert.Contains(t, out, "uploads a full version")
+			// #2139 review: and says where its chunks are, not at "//" keys.
+			assert.Contains(t, out, "objects of it are under s3://"+e.bucket+"//x/uploads/"+v1+"/, where a restore "+
+				"reads its chunks")
+			assert.NotContains(t, out, `"//" keys`)
 			full := e.newUploadID(t, "x", known...)
 			m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, "x", full)
 			require.NoError(t, err)
