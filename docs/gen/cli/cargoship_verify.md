@@ -6,14 +6,21 @@ Check an upload's manifest; with --deep, re-read and re-hash its stored data
 
 Verify the integrity of a CargoShip upload, at one of three depths.
 
-By default, verify checks the manifest only. It downloads the manifest and runs
-its validation: the version and metadata are present, and the shard counts,
-chunk and file references, file counts and size totals agree. It also reports
-which checksums the manifest records: each chunk's, either for the whole object
-or, for a framed chunk, one per frame, and each file's own. It warns only about
-data --deep would have no checksum to check. It does NOT read the stored data,
-so it can't detect a chunk that is missing, corrupted or replaced in S3. A pass
-means the manifest is consistent, not that the data is intact.
+By default, verify checks the manifest. It downloads the manifest and runs its
+validation: the version and metadata are present, and the shard counts, chunk
+and file references, file counts and size totals agree. It also reports which
+checksums the manifest records: each chunk's, either for the whole object or,
+for a framed chunk, one per frame, and each file's own. It warns only about
+data --deep would have no checksum to check. It does NOT read the stored data.
+For a plaintext manifest it HEADs a few of the data objects it names, up to
+three of a version's, to see how they are stored (see below). When S3 has no
+object at a key it HEADs, nor at any other key a read looks for that object
+at, verify names the key and fails: restore can't read the object. A HEAD S3
+refuses proves nothing, since S3 refuses a HEAD of a missing object to a
+caller without s3:ListBucket, so that check is "not checked". Only --deep
+reads every object, so a pass can't detect every chunk that is missing, nor
+one that is corrupted or replaced in S3. A pass means the manifest is
+consistent, not that the data is intact.
 
 --deep checks the data. It downloads every stored object, recomputes its
 SHA-256 and compares it with the checksums recorded at upload time, then reads
@@ -74,8 +81,10 @@ version that stores none, the version before it's. One stored without the key
 may have replaced an encrypted manifest, so --deep fails. A manifest written
 before v0.44.0 can't be checked this way and gets a warning.
 --trust-plaintext-manifest accepts one you know is genuine. Without --deep,
-verify reads no data, so it can't refuse the manifest; it reads how one data
-object is stored, and warns when --deep would refuse the manifest read.
+verify reads no data, so it can't refuse the manifest. It reads how the data
+is stored, with HEADs of up to three of each version's data objects, from the
+version read down its chain until one is under a KMS key, and warns when
+--deep would refuse the manifest read.
 
 Give several upload URLs and verify checks each of them in turn, all of them
 whatever any one finds, and fails if any does. An upload given twice is
