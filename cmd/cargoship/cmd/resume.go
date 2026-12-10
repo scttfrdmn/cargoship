@@ -78,6 +78,11 @@ Each state file contains upload progress, configuration, and file hashes.
 				fmt.Println("\n✅ This upload already completed — nothing to resume.")
 				return nil
 			}
+			// #2132: a state whose prefix keys the upload's objects where
+			// no reader looks for them, before any write.
+			if err := refuseRootedPrefix(state); err != nil {
+				return err
+			}
 			if err := keepResumedState(cmd.ErrOrStderr(), state); err != nil {
 				return err
 			}
@@ -823,6 +828,10 @@ func judgeResumedVersion(ctx context.Context, warn io.Writer, client *s3.Client,
 	}
 	if err := refuseMixedChain(warn, prev, chain, rule, way); err != nil {
 		return err
+	}
+	// #2151: and the keys its readers would read its chain's objects at.
+	if err := refuseMisreadChain(state.Bucket, state.Prefix, chain, way.full()); err != nil {
+		return fmt.Errorf("upload refused: %w", err)
 	}
 	heads := resumedHeads(ctx, warn, store, prev, state)
 	if err := refuseHeadDowngrade(heads.versions, id, state.KMSKeyID, state.EncryptManifest, way); err != nil {

@@ -297,7 +297,8 @@ func (d *dirNames) opened(dir string, l *dirListing, fi os.FileInfo) string {
 // into that directory (#2093 review, L1). It covers what was at the
 // destination before the restore, and an alias the names alone don't tell
 // (mayAlias). A name of that form that opens something is looked for in its
-// directory's names (of), and one whose directory can't be read is refused.
+// directory's names (of). One whose directory can't be read is refused, as
+// what it opens can't be told (cantTellRefusal, #2119 review).
 func (d *dirNames) aliasedTarget(rel string) error {
 	names := strings.Split(rel, "/")
 	for i, name := range names {
@@ -311,12 +312,30 @@ func (d *dirNames) aliasedTarget(rel string) error {
 		}
 		dir := path.Dir(at)
 		l := d.of(dir)
-		if _, ok := l.names[strings.ToUpper(name)]; ok && l.err == nil {
+		isDir := i < len(names)-1
+		if l.err != nil {
+			return cantTellRefusal(rel, name, isDir, l.err)
+		}
+		if _, ok := l.names[strings.ToUpper(name)]; ok {
 			continue // the file or directory of that name, as any is
 		}
-		return aliasRefusal(rel, name, d.opened(dir, l, fi), i < len(names)-1)
+		return aliasRefusal(rel, name, d.opened(dir, l, fi), isDir)
 	}
 	return nil
+}
+
+// cantTellRefusal is the refusal of a write of rel through name, one of its
+// names in 8.3 form, when whether Windows opens it as another file's short
+// name can't be told, for err: its directory can't be listed (aliasedTarget),
+// or the name can't be looked up (aliasedAtWrite). isDir is whether name is
+// a directory's, as for aliasRefusal (#2119 review, nit).
+func cantTellRefusal(rel, name string, isDir bool, err error) error {
+	if isDir {
+		return fmt.Errorf("refusing to restore %s: can't tell whether Windows opens the directory name %q as the "+
+			"8.3 short name of another directory: %w", rel, name, err)
+	}
+	return fmt.Errorf("refusing to restore %s: can't tell whether Windows opens %q as the 8.3 short name of "+
+		"another file: %w", rel, name, err)
 }
 
 // aliasRefusal is the refusal of a write of rel through name, one of its
@@ -333,12 +352,12 @@ func aliasRefusal(rel, name, opened string, isDir bool) error {
 	}
 	if isDir {
 		return fmt.Errorf("refusing to restore %s: Windows opens the directory name %q as the 8.3 short name of "+
-			"%s in its directory, which the restore would write into; restore it on Linux or macOS, or to a volume "+
-			"that makes no short names", rel, name, other)
+			"%s in its directory, which the restore would write into; restore it to a new or empty directory, or "+
+			"on Linux or macOS", rel, name, other)
 	}
 	return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its "+
-		"directory, which the restore would replace; restore it on Linux or macOS, or to a volume that makes no "+
-		"short names", rel, other)
+		"directory, which the restore would replace; restore it to a new or empty directory, or on Linux or "+
+		"macOS", rel, other)
 }
 
 // aliasedWriteError is a refusal of one file found as it is written

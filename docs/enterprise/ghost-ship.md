@@ -1533,8 +1533,8 @@ line, what it leaves there:
 It names the partial manifest and the first 20 of the other objects, then `, and <n> more`.
 Only the upload's own chunks and files are named. An object the partial manifest records
 at another key, such as another writer's file, is left out of the line and the count, and
-named apart as kept: `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in upload
-<upload-id>'s own root, …` ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)).
+named apart as kept: `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in
+upload <upload-id>'s own root, …` ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)).
 A direct cycle before v0.52.0 under a prefix with an interior `//`, or a `.` or `..`
 segment, stored its files under the prefix cleaned. The line names and counts what a
 stopped cycle left there too, and a warning of its own names the copies kept there

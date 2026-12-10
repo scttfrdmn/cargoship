@@ -125,6 +125,30 @@ report as JSON. The identity needs `s3:ListBucket`, `s3:GetObject`,
 `s3:GetObjectTagging` and `s3:PutObjectTagging` (plus `kms:Decrypt` for
 encrypted manifests); `--dry-run` needs no write access.
 
+A direct upload before v0.52.0 to a prefix with an interior `//`, or a `.` or
+`..` segment, such as `s3://my-bucket/x//y`, stored its files under the prefix
+with those collapsed, `x/y/uploads/<id>/files/`. A resume by v0.52.0 stores
+each file again under `x//y/`, and keeps the stopped run's copy (see
+[Resuming](/guides/resuming)). Since v0.52.0 `tag-existing` tags those copies
+too (#2126). The report counts them on a `cleaned copies:` line, apart from
+the files: `objects`, `tagged`, `already_tagged`, `failed` and `failures` in
+`--json` count the files, as before, and `cleaned_copies`,
+`cleaned_copies_tagged`, `cleaned_copies_already_tagged`,
+`cleaned_copies_failed` and `cleaned_copy_failures` the copies. A copy it
+can't tag fails the run, as a file does. It leaves untagged a
+copy in an upload root that holds an upload's manifest, or in one below its
+upload's own, since it may be another upload's, and lists each under `kept
+copies:` (`kept_cleaned_copies`). A root it can't list is reported under
+`unlisted copies:` (`cleaned_copy_errors`), with its copies left untagged. It
+exits non-zero then, unless S3 denied the listing, as it does for a role whose
+`s3:ListBucket` has an `s3:prefix` condition on the prefix as typed: allow it
+on `x/y/` too to tag them.
+
+A lifecycle rule filters on the prefix as typed, so a template applied to
+`x//y` doesn't reach the copies under `x/y/`, tagged or not: no transition
+moves them, and `compliance-retention` doesn't expire them. `cargoship delete`
+and `cargoship dataset prune` remove them with the upload or version.
+
 An interrupted upload has only a partial manifest, so `tag-existing` skips it.
 Its chunks are tagged once it has been resumed and completed: run
 `tag-existing` again then.
