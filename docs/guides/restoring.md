@@ -638,6 +638,14 @@ marks it failed, as its download would, so `restore jobs clean` removes it.
 For two files at one path, run the restore again, to separate directories or
 without `--flatten`.
 
+Whether the destination ignores case or Unicode normalization, or makes 8.3
+short names, is found by writing a probe file there. When that fails, as on a
+destination that is briefly full or read-only, the restore assumes the
+platform's usual answer: macOS and Windows filesystems ignore case, and a
+Windows volume makes short names. Two files at one path only by such an
+answer don't fail the job. The check leaves it pending and names the probe's
+error, so you can check it again once the destination can be written.
+
 ## Deferred restore jobs
 
 Without `--wait`, a Glacier restore doesn't block for hours. Instead it requests

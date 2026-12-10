@@ -131,7 +131,7 @@ func TestCheckOutputCollisions_SameVersionStillRefused(t *testing.T) {
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
-	if !caseInsensitive(root) {
+	if fold, _ := caseInsensitive(root); !fold {
 		t.Skip("the destination filesystem is case-sensitive")
 	}
 	_, _, err = se.checkOutputCollisions(root, dest, []*FileEntry{&eff.Files[0], &eff.Files[1]})

@@ -85,8 +85,8 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 		{Path: "/src/other.txt"}}}
 	entries := []*FileEntry{&m.Files[0], &m.Files[1], &m.Files[2]}
 	asked := 0
-	probe := func(makes bool) func() bool {
-		return func() bool { asked++; return makes }
+	probe := func(makes bool) func() (bool, error) {
+		return func() (bool, error) { asked++; return makes, nil }
 	}
 	se := NewSelectiveExtractor(m, nil, 0)
 	_, _, err := se.outputCollisions(dest, entries, true, false, probe(true))
@@ -143,8 +143,8 @@ func TestOutputCollisions_TheRestoresOwnTemporaryFiles(t *testing.T) {
 				entries = append(entries, &m.Files[i])
 			}
 			asked := 0
-			probe := func(makes bool) func() bool {
-				return func() bool { asked++; return makes }
+			probe := func(makes bool) func() (bool, error) {
+				return func() (bool, error) { asked++; return makes, nil }
 			}
 			se := NewSelectiveExtractor(m, nil, 0)
 			_, _, err := se.outputCollisions(t.TempDir(), entries, true, false, probe(true))
@@ -219,7 +219,7 @@ func TestAliasedTargets_OnlyWhereShortNamesAre(t *testing.T) {
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
 	entries := []*FileEntry{&m.Files[0], &m.Files[1]}
 	asked := 0
-	probe := func(makes bool) func() bool { return func() bool { asked++; return makes } }
+	probe := func(makes bool) func() (bool, error) { return func() (bool, error) { asked++; return makes, nil } }
 
 	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil), "off Windows")
 	assert.Nil(t, se.aliasedTargets(root, dest, entries[1:], probe(true)), "no name of the form")

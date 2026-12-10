@@ -76,7 +76,7 @@ func TestBatchRestore_CaseOnlyCollision(t *testing.T) {
 	dest := t.TempDir()
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
-	fold := caseInsensitive(root)
+	fold, _ := caseInsensitive(root)
 	_ = root.Close()
 
 	_, err = NewSelectiveExtractor(m, client, 0).

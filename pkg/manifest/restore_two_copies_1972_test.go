@@ -498,7 +498,8 @@ func TestCheckOutputCollisions_TheHintNamesWhatMadeThePairOnePath(t *testing.T) 
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
 	defer func() { _ = root.Close() }()
-	fold, foldNorm := caseInsensitive(root), normalizationInsensitive(root)
+	fold, _ := caseInsensitive(root)
+	foldNorm, _ := normalizationInsensitive(root)
 	const flat, sameCase, sameNorm = "or without --flatten", "ignores case", "ignores Unicode normalization"
 	for _, c := range []struct {
 		name, root, a, b string

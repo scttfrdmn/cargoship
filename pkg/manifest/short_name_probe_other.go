@@ -6,9 +6,9 @@ import "os"
 
 // makesShortNames reports whether the volume under destDir, which root
 // holds, gives a file it creates an 8.3 short name (#2071): false, as only a
-// restore on Windows looks for them.
-func makesShortNames(_ *os.Root, _ string) bool {
-	return false
+// restore on Windows looks for them, and nothing is assumed.
+func makesShortNames(_ *os.Root, _ string) (makes bool, assumed error) {
+	return false, nil
 }
 
 // aliasedAtWrite is the refusal of a write of rel, as its file is

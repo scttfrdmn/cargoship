@@ -73,7 +73,8 @@ an expired retrieval again because the job's download would be refused. Give
 the check of that job the flag the refusal names, such as `--overwrite`, and it
 records the flag with the job and requests the retrieval again. A refusal no
 flag lifts, two files at one path or a selection that names no file, also marks
-the job failed. If the
+the job failed, unless the collision rests on a probe of the destination that
+failed. If the
 job can't be saved, the restore exits `1` instead: nothing records it, so run the
 restore again later. See
 [Deferred restore jobs](/guides/restoring#deferred-restore-jobs).

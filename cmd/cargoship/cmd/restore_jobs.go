@@ -122,6 +122,13 @@ hold). Then the check requests nothing, and marks the job failed, as its
 download would, so 'restore jobs clean' removes it. For two files at one
 path, run the restore again, to separate directories or without --flatten.
 
+Whether the destination ignores case or Unicode normalization, or makes 8.3
+short names, is found by writing a probe file there. When that fails, as on a
+destination briefly full or read-only, the check assumes the platform's usual
+answer. Two files at one path only by such an answer leave the job pending,
+and the check names the probe's error: check it again once the destination
+can be written.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed
 or its download would be refused.`,
@@ -348,7 +355,16 @@ func notPending(job *restore.Job, flags string) string {
 // A refusal no flag lifts beside one a flag lifts, two files at one path
 // and copies of a third, fails too: the download leaves such a job ready
 // for its --keep-copy, and then fails it for the collision.
+//
+// Two files at one path only by an answer assumed because a probe of the
+// destination failed, as it does when the destination is briefly full or
+// read-only, leave the job pending, and it says so (#2128 review): failed,
+// the job would need a new restore, and a retrieval paid for again.
 func failUnliftable(store *restore.Store, j *restore.Job, refused *downloadRefusedError) string {
+	if unprobed(refused.refusal) {
+		return "; that rests on a probe of the destination that failed, so the job stays pending: check it again " +
+			"once the destination can be written"
+	}
 	if !noFlagLifts(refused.refusal) {
 		return ""
 	}
@@ -567,10 +583,19 @@ func flagLiftsRefusal(refusal error) bool {
 // lifts (#2128 review): a selection that names no file of the job's
 // manifest (jobSelectionError), or two of its files that restore to one
 // path at its destination (#908), which a restore to separate directories,
-// or without --flatten, avoids.
+// or without --flatten, avoids. Two files at one path only by an answer
+// assumed because a probe of the destination failed (unprobed) aren't: a
+// check once the destination can be written may find them two paths.
 func noFlagLifts(refusal error) bool {
 	var sel *jobSelectionError
-	return errors.As(refusal, &sel) || errors.Is(refusal, manifest.ErrOutputCollision)
+	return errors.As(refusal, &sel) || errors.Is(refusal, manifest.ErrOutputCollision) && !unprobed(refusal)
+}
+
+// unprobed reports whether refusal is two files at one path only by an
+// answer assumed because a probe of the destination failed
+// (manifest.ErrProbeFailed, #2128 review).
+func unprobed(refusal error) bool {
+	return errors.Is(refusal, manifest.ErrOutputCollision) && errors.Is(refusal, manifest.ErrProbeFailed)
 }
 
 func (e *downloadRefusedError) Unwrap() error { return e.refusal }

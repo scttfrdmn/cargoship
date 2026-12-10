@@ -375,23 +375,32 @@ func TestRecordCheckFlags(t *testing.T) {
 // (#908), alone or beside a refusal a flag lifts. It marks the job failed,
 // as its download would, so `restore jobs clean` removes it, and says so.
 // Any other refusal, one a flag lifts, a context canceled or a destination
-// it couldn't create, leaves the job pending, and adds nothing.
+// it couldn't create, leaves the job pending, and adds nothing. So does two
+// files at one path that rests on a probe of the destination that failed
+// (manifest.ErrProbeFailed), and it says so (#2128 review).
 func TestFailUnliftable(t *testing.T) {
 	const failed = "; no flag lifts that, so the job is marked failed, as its download would be, and " +
 		"'cargoship restore jobs clean' removes it"
+	const unprobed = "; that rests on a probe of the destination that failed, so the job stays pending: check it " +
+		"again once the destination can be written"
 	collided := fmt.Errorf("%w: 1 output path collision(s), so a file would be silently lost", manifest.ErrOutputCollision)
 	twoCopies := fmt.Errorf("%w: … re-run with --keep-copy", manifest.ErrTwoCopies)
+	assumed := fmt.Errorf("%w; %w, so the restore assumed it ignores case: case probe: %w", collided, manifest.ErrProbeFailed,
+		os.ErrPermission)
 	for _, tc := range []struct {
 		name    string
 		refusal error
 		fails   bool
+		said    string // for a job left pending
 	}{
-		{"a refusal a flag lifts", fmt.Errorf("%w: …", manifest.ErrExistingFiles), false},
-		{"a context canceled", context.Canceled, false},
-		{"a destination it couldn't create", fmt.Errorf("create destination directory: %w", os.ErrPermission), false},
-		{"a selection that names no file", &jobSelectionError{err: errors.New(`no file with content hash "h-x" in manifest`)}, true},
-		{"two files at one path", collided, true},
-		{"two files at one path, beside copies of one", errors.Join(twoCopies, collided), true},
+		{"a refusal a flag lifts", fmt.Errorf("%w: …", manifest.ErrExistingFiles), false, ""},
+		{"a context canceled", context.Canceled, false, ""},
+		{"a destination it couldn't create", fmt.Errorf("create destination directory: %w", os.ErrPermission), false, ""},
+		{"a selection that names no file", &jobSelectionError{err: errors.New(`no file with content hash "h-x" in manifest`)}, true, ""},
+		{"two files at one path", collided, true, ""},
+		{"two files at one path, beside copies of one", errors.Join(twoCopies, collided), true, ""},
+		{"two files at one path, on a probe that failed", assumed, false, unprobed},
+		{"two files at one path, on a probe that failed, beside copies of one", errors.Join(twoCopies, assumed), false, unprobed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			job := &restore.Job{ID: "0123456789abcdef", Status: restore.JobStatusPendingGlacier, S3URL: "s3://b/p/uploads/u1"}
@@ -401,7 +410,7 @@ func TestFailUnliftable(t *testing.T) {
 			got, err := store.Load(job.ID)
 			require.NoError(t, err)
 			if !tc.fails {
-				assert.Empty(t, said)
+				assert.Equal(t, tc.said, said)
 				assert.Equal(t, restore.JobStatusPendingGlacier, got.Status, "the job stays pending")
 				assert.Empty(t, got.Error)
 				return

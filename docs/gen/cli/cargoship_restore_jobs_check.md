@@ -31,6 +31,13 @@ hold). Then the check requests nothing, and marks the job failed, as its
 download would, so 'restore jobs clean' removes it. For two files at one
 path, run the restore again, to separate directories or without --flatten.
 
+Whether the destination ignores case or Unicode normalization, or makes 8.3
+short names, is found by writing a probe file there. When that fails, as on a
+destination briefly full or read-only, the check assumes the platform's usual
+answer. Two files at one path only by such an answer leave the job pending,
+and the check names the probe's error: check it again once the destination
+can be written.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed
 or its download would be refused.
