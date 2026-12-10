@@ -1,0 +1,264 @@
+package cmd
+
+// #2135: a scuttle of a prefix path.Join changes, x//y, deletes every object
+// under x//y/, as it says it does. A direct upload before #2052 to s3://b/x//y
+// stored its manifest at x//y/uploads/<id>/ and its files under the prefix
+// as path.Join cleaned it, at x/y/uploads/<id>/files/…, which aren't under
+// x//y/. Scuttle doesn't delete them: the cleaned prefix holds the uploads
+// stored there too (#2088 review, H1), and what it deletes is what it shows
+// and is confirmed. It says they stay stored and billed now, and how to
+// delete them, and the budget store keeps the upload's entry open on them.
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"iter"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/dustin/go-humanize"
+
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// keptCleaned is an upload's root under its prefix as path.Join cleaned it,
+// which a sweep of another prefix leaves (cleanedRootsKept), and what it
+// holds there; or err, the listing of it failing, when what it holds can't
+// be told.
+type keptCleaned struct {
+	upload  uploadAt
+	root    string
+	objects map[string]listedObject
+	err     error
+}
+
+// bytes is what k's objects hold.
+func (k keptCleaned) bytes() int64 {
+	var n int64
+	for _, o := range k.objects {
+		n += o.size
+	}
+	return n
+}
+
+// cleanedRootsKept is, for each upload whose final manifest or control
+// object (isUploadControlObject: a partial manifest, as an interrupted upload
+// leaves) is among keys, those of everything under prefix in bucket, that
+// is stored under a prefix path.Join changes, its root under that prefix as
+// path.Join cleaned it, when the sweep of prefix doesn't hold it too: x/y's
+// uploads/<id>/ for x//y. A root is kept when it holds objects, and no final
+// manifest or control object of its own (that of the upload stored at the
+// cleaned prefix, whose files those are, #2088 review H1), or when its
+// listing fails. Kept roots are sorted by upload.
+func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, bucket, prefix string,
+	keys iter.Seq[string]) []keptCleaned {
+	if prefix == "" {
+		return nil // the whole bucket: every root is swept
+	}
+	uploads := map[uploadAt]bool{}
+	for k := range keys {
+		for _, c := range candidatesOfKey(k) {
+			if isFinalManifestName(c.name) || isUploadControlObject(c.name) {
+				uploads[c.upload] = true
+			}
+		}
+	}
+	var kept []keptCleaned
+	for _, u := range slices.SortedFunc(maps.Keys(uploads), compareUploadAt) {
+		cleaned := manifest.CleanedPrefix(u.prefix)
+		if cleaned == "" || !manifest.IsUploadIDSegment(u.id) {
+			continue
+		}
+		root := manifest.UploadKey(cleaned, u.id, "")
+		if strings.HasPrefix(root, prefix) {
+			continue // swept with the rest
+		}
+		objects, err := listObjectsUnder(ctx, client, bucket, []string{root})
+		if err != nil {
+			kept = append(kept, keptCleaned{upload: u, root: root, err: err})
+			continue
+		}
+		if len(objects) == 0 || holdsOwnManifest(objects, uploadAt{prefix: manifest.NormalizePrefix(cleaned), id: u.id}) {
+			continue
+		}
+		kept = append(kept, keptCleaned{upload: u, root: root, objects: objects})
+	}
+	return kept
+}
+
+// holdsOwnManifest reports whether objects hold a final manifest or control
+// object of upload at, directly in its root.
+func holdsOwnManifest(objects map[string]listedObject, at uploadAt) bool {
+	for k := range objects {
+		for _, c := range candidatesOfKey(k) {
+			if c.upload == at && (isFinalManifestName(c.name) || isUploadControlObject(c.name)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// sweptCleaned is what a sweep's budget record counts of the files kept
+// under the prefix cleaned (listBeforeSweep): cleaned is the files of each
+// upload its manifest records there, all of them (cleanedFileKeys), and
+// excluded why each upload whose files there it can't tell is left out.
+type sweptCleaned struct {
+	cleaned  map[uploadAt]cleanedFiles
+	excluded map[uploadAt]string
+}
+
+// bindKeptCleaned reads, for each root of kept (cleanedRootsKept), the
+// manifest of its upload that before, the sweep's listing, holds, and gives
+// the files it records there, all or none, as a delete counts them (#2110).
+// An upload is excluded when its manifest can't be read, or records a key it
+// can't count (whyUncountable): the objects kept there may be its own, and a
+// record without them would close what is stored, which errs low. One whose
+// root's listing failed is bound as the others are: the record lists that
+// root again after the sweep, and leaves the upload out when that fails too
+// (listCleaned).
+func bindKeptCleaned(ctx context.Context, client reconcileClient, bucket string, before map[string]listedObject,
+	kept []keptCleaned) sweptCleaned {
+	var s sweptCleaned
+	exclude := func(u uploadAt, why string) {
+		if s.excluded == nil {
+			s.excluded = map[uploadAt]string{}
+		}
+		s.excluded[u] = why
+	}
+	for _, k := range kept {
+		u := k.upload
+		held := fmt.Sprintf("its root under the prefix cleaned, %q, holds %s", "s3://"+bucket+"/"+k.root, counted(len(k.objects), "object", "objects"))
+		if k.err != nil {
+			held = fmt.Sprintf("its root under the prefix cleaned, %q, can't be listed (%v), and may hold objects", "s3://"+bucket+"/"+k.root, k.err)
+		}
+		key, ok := plaintextManifestIn(before, u)
+		if !ok {
+			exclude(u, held+", which a direct upload before v0.52.0 stored its files in, and no manifest of it that can be read tells "+
+				"which are its own")
+			continue
+		}
+		m, err := readListedManifest(ctx, client, bucket, key, u.id)
+		if err != nil {
+			exclude(u, fmt.Sprintf("%s, which a direct upload before v0.52.0 stored its files in, and the manifest that tells which are its own "+
+				"can't be read (%v)", held, err))
+			continue
+		}
+		files, bad := cleanedFileKeys(m, u.prefix, u.id, k.root)
+		switch {
+		case bad != "":
+			exclude(u, fmt.Sprintf("%s, and its manifest %q records a file at %q, which %s",
+				held, "s3://"+bucket+"/"+key, bad, whyUncountable(u.prefix, u.id, k.root, bad, m)))
+			continue
+		case len(files) == 0:
+			continue // none of its own there: what is is another's
+		}
+		if s.cleaned == nil {
+			s.cleaned = map[uploadAt]cleanedFiles{}
+		}
+		s.cleaned[u] = cleanedFiles{root: k.root, at: uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(u.prefix)), id: u.id},
+			files: files}
+	}
+	return s
+}
+
+// plaintextManifestIn is the key of upload u's plaintext final manifest that
+// listing holds, in the order the readers look for one (plaintextManifestRank).
+func plaintextManifestIn(listing map[string]listedObject, u uploadAt) (string, bool) {
+	for _, lp := range manifest.UploadsPrefixes(u.prefix) {
+		for _, name := range []string{manifest.ManifestFileNameGZ, manifest.ManifestFileName} {
+			if k := lp + u.id + "/" + name; hasKey(listing, k) {
+				return k, true
+			}
+		}
+	}
+	return "", false
+}
+
+// hasKey reports whether listing holds key.
+func hasKey(listing map[string]listedObject, key string) bool {
+	_, ok := listing[key]
+	return ok
+}
+
+// printKeptCleaned says on w what a scuttle of a prefix leaves stored of
+// kept, its uploads' roots under the prefix cleaned, and the scuttle of each
+// root that deletes it, to run first. #2150 review, M1: the upload's
+// manifest under the prefix is what names its files there. Once the scuttle
+// deletes it, nothing does, and `budget reconcile --apply`, which finds an
+// upload by its location, closes its entry while they stay billed. A scuttle
+// of the root first leaves the manifest, and the scuttle of the prefix then
+// closes the entry itself. One after it records its deletion under the
+// prefix cleaned, which closes no entry recorded at the upload's location
+// (cost.AccrualDeletion.Location), so, with a budget store, it names the
+// reconcile at that location that closes the entry then. #2150 review, N2:
+// each argument is quoted as a shell takes it (shellArg).
+func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
+	if len(kept) == 0 {
+		return
+	}
+	p := func(format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
+	p("⚠️  Stored outside the prefix, so scuttle doesn't delete them: a direct upload before v0.52.0 to a prefix with an\n")
+	p("   interior // or a . or .. segment stored its files under the prefix with those collapsed. Each is billed still:\n")
+	named := false
+	for _, k := range kept {
+		location := cost.UploadLocation(bucket, k.upload.prefix)
+		if k.err != nil {
+			p("   - upload %q (%s): its root s3://%s/%s can't be listed: %v\n", k.upload.id, location, bucket, k.root, k.err)
+			continue
+		}
+		p("   - upload %q (%s): %s (%s) under s3://%s/%s\n", k.upload.id, location,
+			counted(len(k.objects), "object", "objects"), humanize.Bytes(uint64(k.bytes())), bucket, k.root)
+		p("     To delete them, before this scuttle: cargoship scuttle --bucket %s --prefix %s\n", shellArg(bucket), shellArg(k.root))
+		if budget {
+			p("     After it: that scuttle, then cargoship budget reconcile --location %s --apply\n", shellArg(location))
+		}
+		named = true
+	}
+	if named {
+		p("   Scuttle each root first: once this scuttle deletes an upload's manifest, nothing names its files there.\n")
+		if budget {
+			p("   This scuttle then closes each upload's budget entry. Once it deletes a manifest, `cargoship budget reconcile --apply`\n")
+			p("   closes that upload's entry while its files there stay billed: delete them before it.\n")
+		}
+	}
+	p("\n")
+}
+
+// leftStoredLine is what a scuttle's summary says it left stored of kept,
+// or "" when it left nothing there.
+func leftStoredLine(kept []keptCleaned) string {
+	var objects, uploads, unlisted int
+	var size int64
+	for _, k := range kept {
+		if k.err != nil {
+			unlisted++
+			continue
+		}
+		objects += len(k.objects)
+		size += k.bytes()
+		uploads++
+	}
+	var parts []string
+	if uploads > 0 {
+		parts = append(parts, fmt.Sprintf("%s (%s) of %s, under the prefix with its // or . or .. collapsed (see above)",
+			counted(objects, "object", "objects"), humanize.Bytes(uint64(size)), counted(uploads, "upload", "uploads")))
+	}
+	if unlisted > 0 {
+		more := ""
+		if uploads > 0 {
+			more = " more"
+		}
+		parts = append(parts, fmt.Sprintf("%d%s %s root there can't be listed", unlisted, more, plural(unlisted, "upload's", "uploads'")))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// counted is n, then one for n of 1, else many: "1 object", "2 objects".
+func counted(n int, one, many string) string {
+	return fmt.Sprintf("%d %s", n, plural(n, one, many))
+}
