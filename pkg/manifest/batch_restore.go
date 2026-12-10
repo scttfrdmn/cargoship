@@ -258,7 +258,17 @@ type SelectiveExtractor struct {
 	// probe, when set (by a test), stands in for shortNamesProbe in
 	// BatchRestore, so a restore can be pinned on a volume the probe finds
 	// makes no short names, though it keeps the ones it made (#2112 review).
-	probe func(root *os.Root, destDir string) func() bool
+	probe func(root *os.Root, destDir string) func() (bool, error)
+
+	// caseProbe, when set (by a test), stands in for caseInsensitive, so a
+	// collision can be pinned on a destination whose probe fails (#2128
+	// review).
+	caseProbe func(root *os.Root) (bool, error)
+
+	// normProbe, when set (by a test), stands in for
+	// normalizationInsensitive, as caseProbe does for caseInsensitive
+	// (#2128 review).
+	normProbe func(root *os.Root) (bool, error)
 
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
@@ -1048,11 +1058,11 @@ func (se *SelectiveExtractor) aliasedThere(destDir string, entries []*FileEntry)
 // listing for each name of the 8.3 form. A name that opens something not
 // listed under it is an alias whether or not the volume still makes them.
 // Elsewhere it is nil, as shortNamesProbe is, since no restore there asks.
-func assumedShortNames() func() bool {
+func assumedShortNames() func() (bool, error) {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	return func() bool { return true }
+	return func() (bool, error) { return true, nil }
 }
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
@@ -1208,7 +1218,17 @@ type chunkGroup struct {
 	direct bool
 }
 
+// BatchRestore restores the files identified by targets to destDir, as
+// described above (batchRestore).
 func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string, destDir string) (*RestoreStats, error) {
+	return se.batchRestore(ctx, targets, destDir, false)
+}
+
+// batchRestore is BatchRestore. With refusalOnly it makes only the
+// decisions BatchRestore makes before it writes anything, and returns their
+// refusal of the whole restore, if any (RestoreRefusal, #2128).
+func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string, destDir string,
+	refusalOnly bool) (*RestoreStats, error) {
 	stats := &RestoreStats{}
 	if len(targets) == 0 {
 		return stats, nil
@@ -1305,6 +1325,9 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	skip, aliased, err := se.checkExisting(root, destDir, active, aliased)
 	if err != nil {
 		return nil, err
+	}
+	if refusalOnly {
+		return stats, nil // #2128: the restore isn't refused
 	}
 
 	for i, target := range targets {
@@ -1514,6 +1537,24 @@ const maxListedCollisions = 10
 // restore can be retried elsewhere or with --newest-name-wins.
 var ErrSupersededNames = errors.New("refusing to restore")
 
+// ErrOutputCollision is returned (wrapped) when a restore is refused because
+// two of its files restore to one path at the destination (#908): with
+// --flatten, or on a destination that ignores case, Unicode normalization or
+// trailing dots and spaces, or that makes 8.3 short names. Nothing has been
+// written, and no flag lifts it: the restore can be retried to separate
+// directories, or without --flatten (#2128 review).
+var ErrOutputCollision = errors.New("refusing to restore")
+
+// ErrProbeFailed is wrapped, beside ErrOutputCollision, by a collision
+// refusal each of whose collisions rests on an answer the restore assumed
+// about its destination because the probe that asks failed (#2128 review):
+// that it ignores case (caseInsensitive) or Unicode normalization
+// (normalizationInsensitive), as the platform's filesystems do, or that its
+// volume makes 8.3 short names (makesShortNames). The probe writes a file
+// there, so a destination briefly full or read-only fails it. Once it can be
+// written, a restore's probe may answer otherwise, and find no collision.
+var ErrProbeFailed = errors.New("the destination couldn't be probed")
+
 // supersededError is the refusal for superseded, older names mapped to the
 // newer names that would replace them (#1433). An older version's name and a
 // newer version's that differ only in case or normalization are a rename
@@ -1584,26 +1625,139 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 // collisionsProbing is checkOutputCollisions with shortNames, the restore's
 // probe of its volume's 8.3 short names (shortNamesProbe, or a test's
 // SelectiveExtractor.probe). Only step 1 asks it, of a restore that holds a
-// pair of names (#2112 review).
+// pair of names (#2112 review). It probes whether the destination ignores
+// case (caseInsensitive, or a test's SelectiveExtractor.caseProbe) and
+// Unicode normalization. When each collision it refuses holds only by an
+// answer a failed probe assumed, the refusal is a *probeFailedError, which
+// wraps ErrProbeFailed beside ErrOutputCollision (#2128 review).
 func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, entries []*FileEntry,
-	shortNames func() bool) (superseded map[string]string, copies []leftOutCopy, err error) {
-	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root), shortNames)
+	shortNames func() (bool, error)) (superseded map[string]string, copies []leftOutCopy, err error) {
+	probeCase := caseInsensitive
+	if se.caseProbe != nil {
+		probeCase = se.caseProbe
+	}
+	probeNorm := normalizationInsensitive
+	if se.normProbe != nil {
+		probeNorm = se.normProbe
+	}
+	fold, foldErr := probeCase(root)
+	foldNorm, normErr := probeNorm(root)
+	var shortAsked bool
+	var shortErr error // why shortNames assumed the volume makes them
+	asked := shortNames
+	if shortNames != nil {
+		asked = func() (bool, error) {
+			makes, err := shortNames()
+			shortAsked = true
+			if makes && err != nil {
+				shortErr = err
+			}
+			return makes, err
+		}
+	}
+	superseded, copies, err = se.outputCollisions(destDir, entries, fold, foldNorm, asked,
+		assumedAnswers{fold: fold && foldErr != nil, foldNorm: foldNorm && normErr != nil})
+	if !errors.Is(err, ErrOutputCollision) {
+		return superseded, copies, err
+	}
+	// #2128 review: a collision that holds only by an answer assumed because
+	// its probe failed may not hold once the destination can be written, so
+	// a check of a job leaves the job pending for it. They are asked again
+	// with each assumed answer the one that needs no probe: a destination
+	// that keeps case and normalization, and makes no short names. That
+	// asks no probe again: shortNames is used again only as it answered.
+	probeFailed := &probeFailedError{err: err}
+	if fold && foldErr != nil {
+		fold = false
+		probeFailed.assume("it ignores case", foldErr)
+	}
+	if foldNorm && normErr != nil {
+		foldNorm = false
+		probeFailed.assume("it ignores Unicode normalization", normErr)
+	}
+	if shortErr != nil {
+		probeFailed.assume("its volume makes 8.3 short names", shortErr)
+	}
+	if len(probeFailed.probes) == 0 {
+		return nil, nil, err
+	}
+	answered := shortNames
+	if !shortAsked || shortErr != nil {
+		answered = nil
+	}
+	if _, _, definite := se.outputCollisions(destDir, entries, fold, foldNorm, answered, assumedAnswers{}); errors.Is(definite,
+		ErrOutputCollision) {
+		return nil, nil, err // one holds whatever the probes would answer
+	}
+	return nil, nil, probeFailed
+}
+
+// probeFailedError is a collision refusal, err, each of whose collisions
+// holds only by an answer a restore assumed about its destination because
+// the probe that asks failed (ErrProbeFailed, #2128 review): assumed says
+// what, and probes why.
+type probeFailedError struct {
+	err     error // wraps ErrOutputCollision
+	assumed []string
+	probes  []error
+}
+
+// assume records that the restore assumed what, as its probe failed with
+// probe.
+func (e *probeFailedError) assume(what string, probe error) {
+	e.assumed = append(e.assumed, fmt.Sprintf("%s: %v", what, probe))
+	e.probes = append(e.probes, probe)
+}
+
+func (e *probeFailedError) Error() string {
+	return fmt.Sprintf("%v; %v, so the restore assumed %s", e.err, ErrProbeFailed, strings.Join(e.assumed, "; and "))
+}
+
+func (e *probeFailedError) Unwrap() []error {
+	return append([]error{e.err, ErrProbeFailed}, e.probes...)
 }
 
 // shortNamesProbe is whether the volume of destDir, which root holds, makes
 // 8.3 short names (makesShortNames), asked once a restore and only when
-// asked (#2071). It is nil off Windows, where no restore asks.
-func shortNamesProbe(root *os.Root, destDir string) func() bool {
+// asked (#2071), and why the answer is assumed, if it is. It is nil off
+// Windows, where no restore asks.
+func shortNamesProbe(root *os.Root, destDir string) func() (bool, error) {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	var probed, makes bool
-	return func() bool {
+	return askedOnce(func() (bool, error) { return makesShortNames(root, destDir) })
+}
+
+// askedOnce is probe, asked the first time it is asked and only then: its
+// answer, and why the answer is assumed, if it is, every time (#2128
+// review). The second is what lets a collision that rests on an assumed
+// answer be told from one that doesn't (collisionsProbing).
+func askedOnce(probe func() (bool, error)) func() (bool, error) {
+	var probed, yes bool
+	var assumed error
+	return func() (bool, error) {
 		if !probed {
-			probed, makes = true, makesShortNames(root, destDir)
+			probed = true
+			yes, assumed = probe()
 		}
-		return makes
+		return yes, assumed
 	}
+}
+
+// assumedAnswers says which of the answers outputCollisions is given about a
+// destination a restore assumed, as the probe that asks failed (#2128 delta
+// review): that it ignores case (fold), or Unicode normalization
+// (foldNorm). Whether it makes 8.3 short names says so itself, by the error
+// its shortNames returns.
+type assumedAnswers struct{ fold, foldNorm bool }
+
+// ignores says that a destination ignores what, or, when assumed, that it
+// is assumed to.
+func ignores(assumed bool, what string) string {
+	if assumed {
+		return "is assumed to ignore " + what
+	}
+	return "ignores " + what
 }
 
 // aliasedTargets is #2071 step 3 for a restore of entries to destDir, by
@@ -1620,7 +1774,7 @@ func shortNamesProbe(root *os.Root, destDir string) func() bool {
 // policy (checkExisting), which leaves the entries it refuses to it (#2105
 // items 2 and 3).
 func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entries []*FileEntry,
-	shortNames func() bool) map[int]error {
+	shortNames func() (bool, error)) map[int]error {
 	if shortNames == nil {
 		return nil
 	}
@@ -1637,7 +1791,10 @@ func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entr
 			rels[i] = rel
 		}
 	}
-	if len(rels) == 0 || !shortNames() {
+	if len(rels) == 0 {
+		return nil
+	}
+	if makes, _ := shortNames(); !makes {
 		return nil
 	}
 	names := newDirNames(root)
@@ -1652,7 +1809,10 @@ func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entr
 
 // outputCollisions is checkOutputCollisions for a destination that ignores
 // case when fold, and Unicode normalization when foldNorm, and that makes
-// 8.3 short names when shortNames, if set, reports so.
+// 8.3 short names when shortNames, if set, reports so. The error
+// shortNames returns, why its answer is assumed, is collisionsProbing's;
+// assumed says which of fold and foldNorm are, so that the refusal doesn't
+// state them as fact (#2128 delta review).
 //
 // #2017 review round 3: each entry was compared with the first to claim its
 // path on the destination. On one that ignores case, a copy of x.txt was
@@ -1664,8 +1824,8 @@ func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entr
 // it (fileAt), as placesOfCopies finds a file's copies, and the paths are
 // folded only between files. The copies decided are placesOfCopies', so a
 // restore refuses a --keep-copy only as CheckKeepCopies does.
-func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() bool) (superseded map[string]string,
-	copies []leftOutCopy, err error) {
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() (bool, error),
+	assumed assumedAnswers) (superseded map[string]string, copies []leftOutCopy, err error) {
 	type file struct {
 		out   string
 		paths []string // its entries' recorded paths, each once: its copies
@@ -1756,7 +1916,7 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	// #2071: and two names in one directory that a volume making 8.3 short
 	// names opens as one file, by the alias it gives the longer. The volume
 	// is asked only when the names hold such a pair.
-	var byShort bool
+	var byShort, shortAssumed bool
 	if shortNames != nil {
 		outputs := make(map[string]string, len(owner))
 		for _, f := range owner {
@@ -1764,20 +1924,26 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 				outputs[f.paths[0]] = filepath.ToSlash(rel)
 			}
 		}
-		if pairs := shortAliasPairs(outputs); len(pairs) > 0 && shortNames() {
-			byShort = true
-			for _, p := range pairs {
-				n++
-				switch {
-				case len(collisions) >= maxListedCollisions:
-				case p[1].stored == "": // restoreTempName
-					collisions = append(collisions, fmt.Sprintf("%s restores under a name of the restore's own "+
-						"temporary files there, as Windows opens %q as the 8.3 short name of one (%s<hex>.tmp)",
-						p[0].stored, p[0].name, restoreTempPrefix))
-				default:
-					collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
-						"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
-				}
+		var pairs [][2]storedName
+		if pairs = shortAliasPairs(outputs); len(pairs) > 0 {
+			var why error
+			byShort, why = shortNames()
+			shortAssumed = byShort && why != nil // #2128 delta review
+		}
+		if !byShort {
+			pairs = nil
+		}
+		for _, p := range pairs {
+			n++
+			switch {
+			case len(collisions) >= maxListedCollisions:
+			case p[1].stored == "": // restoreTempName
+				collisions = append(collisions, fmt.Sprintf("%s restores under a name of the restore's own "+
+					"temporary files there, as Windows opens %q as the 8.3 short name of one (%s<hex>.tmp)",
+					p[0].stored, p[0].name, restoreTempPrefix))
+			default:
+				collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
+					"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
 			}
 		}
 	}
@@ -1791,21 +1957,27 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		if se.flatten {
 			hint += " or without --flatten"
 		}
+		// #2128 delta review: an answer assumed, as its probe failed, isn't
+		// stated as fact.
 		if byShort {
-			hint += "; the destination volume makes 8.3 short names (Windows): restore on Linux or macOS, or " +
-				"to a volume that makes none"
+			makes := "makes"
+			if shortAssumed {
+				makes = "is assumed to make"
+			}
+			hint += "; the destination volume " + makes + " 8.3 short names (Windows): restore on Linux or macOS, " +
+				"or to a volume that makes none"
 		}
 		if byCase {
-			hint += "; the destination filesystem ignores case"
+			hint += "; the destination filesystem " + ignores(assumed.fold, "case")
 		}
 		if byNorm {
-			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+			hint += "; the destination filesystem " + ignores(assumed.foldNorm, "Unicode normalization (NFC/NFD)")
 		}
 		if byTrim {
 			hint += "; the destination ignores trailing dots and spaces in a name (Windows)"
 		}
-		collided = fmt.Errorf("refusing to restore: %d output path collision(s), so a file would be silently lost (%s): %s",
-			n, hint, strings.Join(collisions, "; "))
+		collided = fmt.Errorf("%w: %d output path collision(s), so a file would be silently lost (%s): %s",
+			ErrOutputCollision, n, hint, strings.Join(collisions, "; "))
 	}
 	return nil, nil, errors.Join(copiesErr, collided)
 }
@@ -1827,40 +1999,41 @@ func outputKey(out string, foldCase, foldNorm bool) string {
 // name's composed (NFC) and decomposed (NFD) forms as one name, by creating a
 // probe under the NFD form and looking it up under the NFC one. macOS's APFS
 // and HFS+ do. If the probe can't be created it assumes the platform default:
-// darwin's filesystems do, others don't.
-func normalizationInsensitive(root *os.Root) bool {
+// darwin's filesystems do, others don't. Then assumed is why (#2128 review).
+func normalizationInsensitive(root *os.Root) (insensitive bool, assumed error) {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
-		return runtime.GOOS == "darwin"
+		return runtime.GOOS == "darwin", fmt.Errorf("normalization probe: %w", err)
 	}
 	base := ".cargoship-norm-probe-" + hex.EncodeToString(suffix[:]) + "-"
 	f, err := root.OpenFile(base+"e\u0301", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) // NFD é
 	if err != nil {
-		return runtime.GOOS == "darwin"
+		return runtime.GOOS == "darwin", fmt.Errorf("normalization probe: %w", err)
 	}
 	_ = f.Close()
 	defer func() { _ = root.Remove(base + "e\u0301") }()
 	_, err = root.Stat(base + "\u00e9") // NFC é
-	return err == nil
+	return err == nil, nil
 }
 
 // caseInsensitive reports whether the filesystem holding root ignores case, by
 // creating a probe file and looking it up under a different case. If the probe
-// can't be created it assumes the platform default.
-func caseInsensitive(root *os.Root) bool {
+// can't be created it assumes the platform default, and assumed is why
+// (#2128 review).
+func caseInsensitive(root *os.Root) (insensitive bool, assumed error) {
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
-		return platformCaseInsensitive()
+		return platformCaseInsensitive(), fmt.Errorf("case probe: %w", err)
 	}
 	name := ".cargoship-case-probe-" + hex.EncodeToString(suffix[:]) + "-Aa"
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return platformCaseInsensitive()
+		return platformCaseInsensitive(), fmt.Errorf("case probe: %w", err)
 	}
 	_ = f.Close()
 	defer func() { _ = root.Remove(name) }()
 	_, err = root.Stat(strings.ToLower(name))
-	return err == nil
+	return err == nil, nil
 }
 
 // platformCaseInsensitive is the usual default: macOS and Windows filesystems

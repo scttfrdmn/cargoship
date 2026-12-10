@@ -408,7 +408,9 @@ the conflicting files are listed. Choose what you want:
 - `--skip-existing` keeps the existing files and restores everything else.
 
 The same flags apply to `download`, `browse` and `restore jobs download`. In
-`cargoship shell`, use `get -f` to replace an existing file.
+`cargoship shell`, use `get -f` to replace an existing file. A restore from
+Glacier makes this check before it requests a retrieval, as described under
+[Refused before any retrieval](#refused-before-any-retrieval).
 
 ### File permissions
 
@@ -466,7 +468,9 @@ for you and reports the estimated cost:
   It compares the **net** retrieval cost, after your
   [contract pricing](/guides/cost/pricing#contract-pricing).
 - `--dry-run` — show the size and estimated cost without requesting a retrieval or
-  restoring anything.
+  restoring anything. It writes nothing at the destination, so it doesn't check
+  what the restore is refused for there
+  (see [Refused before any retrieval](#refused-before-any-retrieval)).
 
 A chunk in INTELLIGENT_TIERING that S3 has moved to one of its opt-in archive
 tiers needs the same retrieval (since v0.51.0; before, restore requested none and
@@ -514,6 +518,8 @@ For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
    Retrieval cost:    $0.0007 USD (Standard tier)
    Data transfer out: $0.0027 USD
                       if the data leaves AWS for the internet; to EC2 in us-east-1 it transfers nothing billable
+   Not checked:       whether two files restore to one path there, or files are already there;
+                      the restore checks both before it requests a retrieval or writes anything
 ```
 
 **Retrieval** is everything S3 bills to get the data back, apart from data
@@ -561,6 +567,92 @@ Glacier Instant Retrieval and the IA classes charge per GB read. Use `--dry-run`
 the bill.
 :::
 
+### Refused before any retrieval
+
+A restore is refused as a whole, before anything is written, when:
+- two files would restore to one path at the destination. This covers names
+  that differ only in case or Unicode normalization on a destination that
+  ignores them, `--flatten`'s basenames, and Windows' 8.3 short names and
+  trailing dots;
+- an older version's name is one the destination can't tell apart from a newer
+  version's file, without `--newest-name-wins`;
+- files are already at the destination, without `--overwrite` or
+  `--skip-existing`.
+
+Since v0.52.0 a restore or `browse` from Glacier, Deep Archive or
+INTELLIGENT_TIERING's archive tiers makes these checks before it requests any
+retrieval, waits on one, or saves a job. It is refused with the same error,
+which adds that no retrieval was requested
+([#2128](https://github.com/scttfrdmn/cargoship/issues/2128)). Before, it
+requested the retrieval, and paid for it (INTELLIGENT_TIERING bills none), and
+was refused only when the files were downloaded, hours later. The checks look
+at the destination the way the restore does: they create the directory if it
+isn't there, and write and remove a few probe files. The probes find out
+whether it ignores case or normalization and, on Windows, when two of the files
+could share an 8.3 short name, whether it makes short names (see
+[Windows 8.3 short names](#windows-8-3-short-names)). They remove a directory
+they created only while it is still that directory, and empty. A restore whose
+chunks can all be read now makes the same checks when it starts.
+
+`--dry-run` writes nothing at the destination, so it doesn't make these checks.
+Its summary says so, under `Not checked`. The restore itself still makes them
+before it requests anything.
+
+A job a restore saves (without `--wait`) records its `--overwrite` or
+`--skip-existing`, and `restore jobs download` applies it, so you don't pass
+the flag again. The download says so when it applies it. A download that
+passes either flag replaces the job's. The download makes the checks again,
+against the destination as it is then. A job saved before v0.52.0 records
+neither, so its download refuses files already there unless you pass one, as
+before.
+
+The job's flag applies only to the job's own directory, the one its restore
+named and checked. A download with `--output` naming another directory applies
+only its own flags there, so it refuses files already there unless you pass
+`--overwrite` or `--skip-existing` to it. The job then names that directory,
+and no longer records the restore's flag.
+
+`restore jobs check` requests a job's retrieval again when a chunk's restored
+copy has expired, which is billed again. Since v0.52.0 it first makes these
+checks, with the settings saved with the job, as its download would. When the
+download would be refused, it requests nothing, says why, and exits `1`.
+
+A refusal a flag lifts leaves the job pending. Check it again once the
+destination allows it, or give the check the flag the refusal names:
+`--overwrite`, `--skip-existing`, `--newest-name-wins` or `--keep-copy`, as in
+`cargoship restore jobs check <job-id> --overwrite`. The check records the
+flag with the job, as the restore records its own, makes the checks with it,
+and requests the retrieval again, and the job's download then applies it.
+These flags need the ID of a pending job. A job a v0.51.1 restore saved into a
+directory that already held some of its files, whose restored copies expired,
+is finished this way. A job saved before v0.43.0 with a relative output
+directory can't be checked with them: its download names a directory with
+`--output`, and applies only its own `--overwrite` or `--skip-existing` there.
+A check of a ready job is told to give the flags to its download, and one of a
+finished job to run the restore again.
+
+No flag lifts two of the job's files restoring to one path at its destination,
+or a selection that names no file of its manifest (a content hash, DVC stage
+or commit it doesn't hold). The check requests nothing for such a job, and
+marks it failed, as its download would, so `restore jobs clean` removes it.
+For two files at one path, run the restore again, to separate directories or
+without `--flatten`.
+
+Whether the destination ignores case or Unicode normalization, or makes 8.3
+short names, is found by writing a probe file there. When that fails, as on a
+destination that is briefly full or read-only, the restore assumes the
+platform's usual answer: macOS and Windows filesystems ignore case, and a
+Windows volume makes short names. Two files at one path only by such an
+answer don't fail the job. The check leaves it pending and names the probe's
+error, so you can check it again once the destination can be written, or run
+the restore again to another destination. A download refused the same way
+leaves a ready job ready, names the probe's error, and says to download it
+again once the destination can be written, or to another destination with
+`--output`. Its retrieval is paid for, and the restored copies expire, so it
+isn't thrown away. Some probes fail on a destination however often they are
+made, such as the short-name probe on some network shares, so another
+destination is the way on.
+
 ## Deferred restore jobs
 
 Without `--wait`, a Glacier restore doesn't block for hours. Instead it requests
@@ -587,11 +679,15 @@ cargoship restore jobs clean --older-than 72h
 
 `restore jobs check` accepts an optional job ID to poll just one job. It exits 0
 when every job it checked is ready (or none is pending), 75 while a job still
-waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked.
+waits on its retrieval, as `restore` exits, and 1 when a job couldn't be checked,
+or its download would be refused (see
+[Refused before any retrieval](#refused-before-any-retrieval)).
 Before v0.51.0 it exited 0 in every case.
 `restore jobs download` takes `--output` to restore somewhere other than the
 directory saved with the job (needed when the job was saved with a relative path
-and you run it from another directory), and `--overwrite` / `--skip-existing`.
+and you run it from another directory), and `--overwrite` / `--skip-existing`,
+which replace the restore's, saved with the job since v0.52.0. The restore's
+applies only to the job's own directory, not to another one `--output` names.
 Its `--cache-gb`, like `restore`'s, is deprecated and has no effect: a restore
 keeps no chunk in memory once its files are written, where before v0.52.0 it kept
 every chunk it read, up to 10 GB by default. A download refused because files exist leaves

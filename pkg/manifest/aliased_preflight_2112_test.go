@@ -24,7 +24,9 @@ func TestAssumedShortNames(t *testing.T) {
 		return
 	}
 	require.NotNil(t, probe)
-	assert.True(t, probe())
+	makes, assumed := probe()
+	assert.True(t, makes)
+	assert.NoError(t, assumed, "no probe failed: it asks none")
 }
 
 // TestUnwritableTargets_AShortNameOfAFileThere pins #2112. A restore fails a
@@ -92,7 +94,9 @@ func TestBatchRestore_AnOldAliasUnderOverwrite(t *testing.T) {
 	aliased := aliasOf(t, dest)
 	se := NewSelectiveExtractor(m, client, 0).SetExisting(ExistingOverwrite)
 	var probed int
-	se.probe = func(*os.Root, string) func() bool { return func() bool { probed++; return false } }
+	se.probe = func(*os.Root, string) func() (bool, error) {
+		return func() (bool, error) { probed++; return false, nil }
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	stats, err := se.BatchRestore(ctx, []string{"/src/other.txt", "/src/LONGFI~1.TXT"}, dest)

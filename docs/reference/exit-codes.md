@@ -68,7 +68,15 @@ esac
 
 `restore jobs download` on a job that is still pending also exits `75`, and so,
 since v0.51.0, does `restore jobs check` while any job it checked still waits; a
-check that fails exits `1`. If the
+check that fails exits `1`, and since v0.52.0 so does one that doesn't request
+an expired retrieval again because the job's download would be refused. Give
+the check of that job the flag the refusal names, such as `--overwrite`, and it
+records the flag with the job and requests the retrieval again. A refusal no
+flag lifts, two files at one path or a selection that names no file, also marks
+the job failed, unless the collision rests on a probe of the destination that
+failed. A `restore jobs download` refused for such a collision exits `1` and
+leaves the job ready, to download again once the destination can be written,
+or to another destination with `--output`. If the
 job can't be saved, the restore exits `1` instead: nothing records it, so run the
 restore again later. See
 [Deferred restore jobs](/guides/restoring#deferred-restore-jobs).

@@ -76,7 +76,7 @@ func TestBatchRestore_CaseOnlyCollision(t *testing.T) {
 	dest := t.TempDir()
 	root, err := os.OpenRoot(dest)
 	require.NoError(t, err)
-	fold := caseInsensitive(root)
+	fold, _ := caseInsensitive(root)
 	_ = root.Close()
 
 	_, err = NewSelectiveExtractor(m, client, 0).
@@ -116,6 +116,10 @@ func TestCheckOutputCollisions_SplitPartsAndLimits(t *testing.T) {
 	}
 	_, _, err = se.checkOutputCollisions(root, dest, many)
 	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrOutputCollision, "#2128 review: a refusal no flag lifts")
+	for _, lifted := range []error{ErrExistingFiles, ErrSupersededNames, ErrTwoCopies, ErrKeepCopy} {
+		assert.NotErrorIs(t, err, lifted)
+	}
 	assert.Contains(t, err.Error(), "14 output path collision(s)")
 	assert.Equal(t, maxListedCollisions, strings.Count(err.Error(), "both restore to"), "the list is capped")
 

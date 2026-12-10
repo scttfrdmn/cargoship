@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -75,37 +76,39 @@ func extendedPath(abs string) string {
 // later make them on the system drive only, by default, and the setting is
 // a volume's. It creates a file with a long name in destDir and asks Windows
 // for its short name. It fails closed: a probe that can't be made or read
-// counts as a volume that makes them.
-func makesShortNames(root *os.Root, destDir string) bool {
+// counts as a volume that makes them, and assumed is why (#2128 review).
+func makesShortNames(root *os.Root, destDir string) (makes bool, assumed error) {
 	var suffix [12]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
-		return true
+		return true, fmt.Errorf("short-name probe: %w", err)
 	}
 	name := restoreTempPrefix + "probe-" + hex.EncodeToString(suffix[:]) + ".tmp"
 	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return true
+		return true, fmt.Errorf("short-name probe: %w", err)
 	}
 	_ = f.Close()
 	defer func() { _ = root.Remove(name) }()
 	abs, err := filepath.Abs(filepath.Join(destDir, name))
 	if err != nil {
-		return true
+		return true, fmt.Errorf("short-name probe: %w", err)
 	}
 	long, err := syscall.UTF16PtrFromString(abs)
 	if err != nil {
-		return true
+		return true, fmt.Errorf("short-name probe: %w", err)
 	}
 	buf := make([]uint16, syscall.MAX_PATH)
 	for {
 		n, err := syscall.GetShortPathName(long, &buf[0], uint32(len(buf)))
 		switch {
-		case err != nil || n == 0:
-			return true
+		case err != nil:
+			return true, fmt.Errorf("short-name probe: GetShortPathName: %w", err)
+		case n == 0:
+			return true, errors.New("short-name probe: GetShortPathName returned no name")
 		case int(n) > len(buf):
 			buf = make([]uint16, n)
 			continue
 		}
-		return !strings.EqualFold(filepath.Base(syscall.UTF16ToString(buf[:n])), name)
+		return !strings.EqualFold(filepath.Base(syscall.UTF16ToString(buf[:n])), name), nil
 	}
 }

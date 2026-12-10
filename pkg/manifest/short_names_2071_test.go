@@ -85,11 +85,11 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 		{Path: "/src/other.txt"}}}
 	entries := []*FileEntry{&m.Files[0], &m.Files[1], &m.Files[2]}
 	asked := 0
-	probe := func(makes bool) func() bool {
-		return func() bool { asked++; return makes }
+	probe := func(makes bool) func() (bool, error) {
+		return func() (bool, error) { asked++; return makes, nil }
 	}
 	se := NewSelectiveExtractor(m, nil, 0)
-	_, _, err := se.outputCollisions(dest, entries, true, false, probe(true))
+	_, _, err := se.outputCollisions(dest, entries, true, false, probe(true), assumedAnswers{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "1 output path collision(s)")
 	assert.Contains(t, err.Error(), `/src/LONGFI~1.TXT and /src/LongFileName.txt restore under one name there, as `+
@@ -98,10 +98,10 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 		"macOS, or to a volume that makes none")
 	assert.Equal(t, 1, asked)
 
-	_, _, err = se.outputCollisions(dest, entries, true, false, probe(false))
+	_, _, err = se.outputCollisions(dest, entries, true, false, probe(false), assumedAnswers{})
 	assert.NoError(t, err, "a volume that makes no short names keeps them apart")
 	asked = 0
-	_, _, err = se.outputCollisions(dest, entries[1:], true, false, probe(true))
+	_, _, err = se.outputCollisions(dest, entries[1:], true, false, probe(true), assumedAnswers{})
 	assert.NoError(t, err)
 	assert.Zero(t, asked, "no pair, no probe")
 }
@@ -143,11 +143,11 @@ func TestOutputCollisions_TheRestoresOwnTemporaryFiles(t *testing.T) {
 				entries = append(entries, &m.Files[i])
 			}
 			asked := 0
-			probe := func(makes bool) func() bool {
-				return func() bool { asked++; return makes }
+			probe := func(makes bool) func() (bool, error) {
+				return func() (bool, error) { asked++; return makes, nil }
 			}
 			se := NewSelectiveExtractor(m, nil, 0)
-			_, _, err := se.outputCollisions(t.TempDir(), entries, true, false, probe(true))
+			_, _, err := se.outputCollisions(t.TempDir(), entries, true, false, probe(true), assumedAnswers{})
 			if c.short == "" {
 				assert.NoError(t, err)
 				assert.Zero(t, asked, "no pair, no probe")
@@ -159,7 +159,7 @@ func TestOutputCollisions_TheRestoresOwnTemporaryFiles(t *testing.T) {
 			assert.Contains(t, err.Error(), "the destination volume makes 8.3 short names (Windows)")
 			assert.Equal(t, 1, asked)
 
-			_, _, err = se.outputCollisions(t.TempDir(), entries, true, false, probe(false))
+			_, _, err = se.outputCollisions(t.TempDir(), entries, true, false, probe(false), assumedAnswers{})
 			assert.NoError(t, err, "a volume that makes no short names gives the temporary files none")
 		})
 	}
@@ -219,7 +219,7 @@ func TestAliasedTargets_OnlyWhereShortNamesAre(t *testing.T) {
 	se := NewSelectiveExtractor(m, &mockS3Client{}, 0)
 	entries := []*FileEntry{&m.Files[0], &m.Files[1]}
 	asked := 0
-	probe := func(makes bool) func() bool { return func() bool { asked++; return makes } }
+	probe := func(makes bool) func() (bool, error) { return func() (bool, error) { asked++; return makes, nil } }
 
 	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil), "off Windows")
 	assert.Nil(t, se.aliasedTargets(root, dest, entries[1:], probe(true)), "no name of the form")

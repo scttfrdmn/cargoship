@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -87,6 +89,7 @@ func newRestoreJobsListCmd() *cobra.Command {
 // newRestoreJobsCheckCmd polls S3 and updates status for pending jobs.
 func newRestoreJobsCheckCmd() *cobra.Command {
 	var jobID string
+	var existing existingFileFlags // #2128 review, Low 2
 
 	cmd := &cobra.Command{
 		Use:   "check [job-id]",
@@ -95,11 +98,48 @@ func newRestoreJobsCheckCmd() *cobra.Command {
 		Long: `Poll S3 for each pending job and mark jobs as 'ready' when all their chunks
 are accessible. If a job ID is given, only that job is checked.
 
+A chunk whose restored copy has expired is requested again, which is billed
+again. Before that, the check makes the checks the job's download would make
+first, with the job's settings: when that download would be refused as a
+whole, nothing is requested.
+
+A refusal a flag lifts leaves the job pending, and names the flag:
+--overwrite or --skip-existing for a file already there, --newest-name-wins
+for an older version's name for a newer version's file, or --keep-copy for
+copies of one file recorded under two spellings of its source root. Give it
+to the check of that job, as in 'cargoship restore jobs check <job-id>
+--overwrite'. The check records it with the job, as the restore records its
+own, makes the checks with it, and requests the retrieval again, and the
+job's download then applies it. These flags need the ID of a pending job. A
+job saved before v0.43.0 with a relative output directory can't be checked
+with them: its download names a directory with --output, and applies only
+its own --overwrite or --skip-existing there.
+
+No flag lifts two of the job's files restoring to one path at its destination
+(with --flatten, or on a filesystem that ignores case), or a selection that
+names no file of its manifest (a content hash, DVC stage or commit it doesn't
+hold). Then the check requests nothing, and marks the job failed, as its
+download would, so 'restore jobs clean' removes it. For two files at one
+path, run the restore again, to separate directories or without --flatten.
+
+Whether the destination ignores case or Unicode normalization, or makes 8.3
+short names, is found by writing a probe file there. When that fails, as on a
+destination briefly full or read-only, the check assumes the platform's usual
+answer. Two files at one path only by such an answer leave the job pending,
+and the check names the probe's error: check it again once the destination
+can be written, or run the restore again to another destination, as some
+probes fail on a destination however often they are made.
+
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
-one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`,
+one is still waiting on its Glacier retrieval, and 1 when a job's check failed
+or its download would be refused.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				jobID = args[0]
+			}
+			given := existing.given()
+			if len(given) > 0 && jobID == "" {
+				return fmt.Errorf("%w: %s is recorded with one job: give its ID", ErrUsage, strings.Join(given, ", "))
 			}
 
 			store, err := restore.NewDefaultStore()
@@ -112,6 +152,11 @@ one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`
 				j, err := store.Load(jobID)
 				if err != nil {
 					return err
+				}
+				if len(given) > 0 {
+					if err := recordCheckFlags(os.Stdout, store, j, existing, given); err != nil {
+						return err
+					}
 				}
 				jobs = []*restore.Job{j}
 			} else {
@@ -146,13 +191,27 @@ one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`
 				s3Client := newS3Client(cfg)
 				gr := s3pkg.NewGlacierRestorer(s3Client, j.RestoreDays)
 
-				// The job's retrieval was approved when it was saved, so a chunk
-				// found frozen again (its restored copy expired) is re-requested.
 				jobTier, tierErr := s3pkg.ParseRestoreTier(j.Tier) // #998: jobs saved before may hold "bulk"
 				if tierErr != nil {
 					jobTier = s3pkg.DefaultRestoreTier
 				}
-				report, err := gr.CheckAndRestore(context.Background(), j.Bucket, j.ChunkKeys, jobTier)
+				kmsClient := newKMSClient(cfg, s3Client, j.Bucket)
+				load := func(ctx context.Context, bucket, prefix, uploadID string, allowRelocated bool) (*manifest.Manifest, error) {
+					m, _, err := loadEffectiveManifestTo(ctx, io.Discard, s3Client, kmsClient, bucket, prefix, uploadID, allowRelocated)
+					return m, err
+				}
+				report, err := requestAgain(context.Background(), os.Stdout, gr, j, jobTier, func() (error, error) {
+					return jobRefusal(context.Background(), j, load)
+				})
+				var refused *downloadRefusedError
+				if errors.As(err, &refused) {
+					// The job stays pending, for a check once the destination
+					// allows it, or one with the flag the refusal names. One
+					// whose refusal no flag lifts fails (failUnliftable).
+					fmt.Printf("  [%s] ⚠️  %v%s\n", j.ID, err, failUnliftable(store, j, refused))
+					failed++
+					continue
+				}
 				if err != nil {
 					fmt.Printf("  [%s] ⚠️  check failed: %v\n", j.ID, err)
 					failed++
@@ -180,7 +239,141 @@ one is still waiting on its Glacier retrieval, and 1 when a job's check failed.`
 	}
 
 	cmd.Flags().StringVar(&jobID, "job-id", "", "Check only this specific job ID")
+	existing.add(cmd)
+	cmd.Flags().Lookup("keep-copy").Usage = checkKeepCopyUsage
 	return cmd
+}
+
+// checkKeepCopyUsage is the help of `restore jobs check --keep-copy` (#2128
+// review, nit). The check records the flag as given: it reads no manifest
+// to validate it until it makes the download's checks, before it requests a
+// retrieval again, and only then.
+const checkKeepCopyUsage = "Recorded with the job as given, for its download, which restores the copy recorded as " +
+	"this path of a file one version records under two spellings of its Windows source root, and leaves the others " +
+	"out. Give the path as recorded or in slash form (c:/data/x.txt). Repeatable, once for each such file. The check " +
+	"doesn't validate it: one that names no such copy refuses the checks it makes before it requests a retrieval " +
+	"again, and the download refuses it as a usage error"
+
+// given is the names of the flags f holds that were given.
+func (f *existingFileFlags) given() []string {
+	var names []string
+	if f.overwrite {
+		names = append(names, "--overwrite")
+	}
+	if f.skip {
+		names = append(names, "--skip-existing")
+	}
+	if f.newestNameWins {
+		names = append(names, "--newest-name-wins")
+	}
+	if len(f.keepCopies) > 0 {
+		names = append(names, "--keep-copy")
+	}
+	return names
+}
+
+// recordInto records f with job, as the restore records its flags (#2128
+// review, Low 2): --overwrite or --skip-existing replaces the job's policy,
+// --newest-name-wins is added, and --keep-copy replaces the job's copies, as
+// the download's do (jobExisting, jobKeepCopies).
+func (f *existingFileFlags) recordInto(job *restore.Job) {
+	if f.overwrite || f.skip {
+		job.Overwrite, job.SkipExisting = f.overwrite, f.skip
+	}
+	if f.newestNameWins {
+		job.NewestNameWins = true
+	}
+	if len(f.keepCopies) > 0 {
+		job.KeepCopies = f.keepCopies
+	}
+}
+
+// recordCheckFlags records run, the flags `restore jobs check` was given
+// (names), with job, saying so on w, so that its check and its download make
+// the checks with them (#2128 review, Low 2). A refusal the download's own
+// flag lifts couldn't be lifted: the check took none, a pending job's
+// download doesn't run, and `restore jobs clean` removes only finished jobs,
+// so the job was stuck. Only a pending job's check asks: another job is a
+// usage error here, before anything is recorded (notPending).
+//
+// A job saved before v0.43.0 with a relative output directory can't be
+// checked with them (jobOutputDir), and its download, which names a
+// directory with --output, applies only its own --overwrite or
+// --skip-existing there (jobOwnOutput), so it says so (#2128 review, nit).
+func recordCheckFlags(w io.Writer, store *restore.Store, job *restore.Job, run existingFileFlags, names []string) error {
+	flags := strings.Join(names, ", ")
+	if job.Status != restore.JobStatusPendingGlacier {
+		return fmt.Errorf("%w: %s", ErrUsage, notPending(job, flags))
+	}
+	run.recordInto(job)
+	if err := store.Save(job); err != nil {
+		return fmt.Errorf("record %s with job %s: %w", flags, job.ID, err)
+	}
+	if filepath.IsAbs(job.OutputDir) {
+		_, _ = fmt.Fprintf(w, "Recorded %s with job %s, for its check and its download.\n", flags, job.ID)
+		return nil
+	}
+	s := fmt.Sprintf("Recorded %s with job %s. It was saved with the relative output directory %q (before v0.43.0), "+
+		"so its check can't make its download's checks, and its download must name a directory with --output",
+		flags, job.ID, job.OutputDir)
+	if run.overwrite || run.skip {
+		own := "--overwrite"
+		if run.skip {
+			own = "--skip-existing"
+		}
+		s += ", where it applies only its own --overwrite or --skip-existing: give it " + own + " too"
+	}
+	_, _ = fmt.Fprintln(w, s+".")
+	return nil
+}
+
+// notPending says where flags, given to the check of job, a job that isn't
+// pending, go instead (#2128 review, nit): only a ready job's download
+// takes them, and a finished job's files are restored again by a restore.
+func notPending(job *restore.Job, flags string) string {
+	switch job.Status {
+	case restore.JobStatusReady:
+		return fmt.Sprintf("job %s is ready, not pending: give %s to 'cargoship restore jobs download %s'", job.ID, flags, job.ID)
+	case restore.JobStatusComplete:
+		return fmt.Sprintf("job %s is complete, not pending: it is downloaded; to restore its files again, "+
+			"run 'cargoship restore' with %s", job.ID, flags)
+	case restore.JobStatusFailed:
+		return fmt.Sprintf("job %s failed, and isn't pending: a failed job isn't downloaded again; run 'cargoship "+
+			"restore' again, with %s, and 'cargoship restore jobs clean' removes this one", job.ID, flags)
+	case restore.JobStatusDownloading:
+		return fmt.Sprintf("job %s is downloading, not pending: its download is running, or was interrupted; "+
+			"if it was interrupted, run 'cargoship restore' again, with %s", job.ID, flags)
+	}
+	return fmt.Sprintf("job %s is %s, not pending: only a pending job's check records %s", job.ID, job.Status, flags)
+}
+
+// failUnliftable marks j failed when refused, its check's refusal, is one no
+// flag lifts (noFlagLifts), as its download would fail it, so that `restore
+// jobs clean` removes it, and says so; for any other refusal it does
+// nothing, and says nothing. That leaves pending a job whose check was
+// canceled, or couldn't create its destination, for a check that can.
+//
+// A refusal no flag lifts beside one a flag lifts, two files at one path
+// and copies of a third, fails too: the download leaves such a job ready
+// for its --keep-copy, and then fails it for the collision.
+//
+// Two files at one path only by an answer assumed because a probe of the
+// destination failed, as it does when the destination is briefly full or
+// read-only, leave the job pending, and it says so (#2128 review): failed,
+// the job would need a new restore, and a retrieval paid for again.
+func failUnliftable(store *restore.Store, j *restore.Job, refused *downloadRefusedError) string {
+	if unprobed(refused.refusal) {
+		return "; that rests on a probe of the destination that failed, so the job stays pending: check it again " +
+			"once the destination can be written, or run the restore again to another destination"
+	}
+	if !noFlagLifts(refused.refusal) {
+		return ""
+	}
+	j.Status, j.Error = restore.JobStatusFailed, refused.refusal.Error()
+	if err := store.Save(j); err != nil {
+		return fmt.Sprintf(" (and the job couldn't be marked failed: %v)", err)
+	}
+	return "; no flag lifts that, so the job is marked failed, as its download would be, and 'cargoship restore jobs clean' removes it"
 }
 
 // restoreJobsCheckOutcome is the result of `restore jobs check` over checked
@@ -210,6 +403,233 @@ func jobKeepCopies(job *restore.Job, run []string) []string {
 	return job.KeepCopies
 }
 
+// jobExisting is the existing-file policy a job's download applies (#2128):
+// this run's --overwrite or --skip-existing, when it passes one, else the
+// one saved with the job, when the download writes to the job's own
+// directory (own, jobOwnOutput); saved is whether it is the job's. The
+// restore refuses a file already at the destination before it pays for a
+// retrieval, so a job is saved only once it was told what to do with one. A
+// job saved before v0.52.0 records neither, so its download refuses such a
+// file unless it passes a flag, as before. Only an edit of a job's file can
+// record both: its download needs a flag of its own.
+//
+// #2128 review, Low 1: the job was told for its own directory alone, the one
+// its restore's pre-flight looked at. A download with --output naming
+// another applied the restore's --overwrite there too, and replaced a file no
+// --overwrite named. There only the download's own flags count, so it
+// refuses such a file unless it passes one.
+func jobExisting(job *restore.Job, run existingFileFlags, own bool) (policy manifest.ExistingFilePolicy, saved bool, err error) {
+	switch {
+	case run.overwrite || run.skip:
+		return run.policy(), false, nil
+	case !own:
+		return manifest.ExistingRefuse, false, nil
+	case job.Overwrite && job.SkipExisting:
+		return manifest.ExistingRefuse, false, fmt.Errorf("%w: job %s records both --overwrite and --skip-existing; "+
+			"pass the one to apply to its download", ErrUsage, job.ID)
+	}
+	s := existingFileFlags{overwrite: job.Overwrite, skip: job.SkipExisting}
+	return s.policy(), job.Overwrite || job.SkipExisting, nil
+}
+
+// jobOwnOutput reports whether dest, where a job's download writes, is the
+// job's own directory, the one saved with it (#2128 review, Low 1). A path
+// that reaches it only through a link, or in another case on a destination
+// that ignores case, isn't: the job's policy isn't applied there, and the
+// download refuses a file there unless it passes a flag of its own.
+func jobOwnOutput(job *restore.Job, dest string) bool {
+	return filepath.IsAbs(job.OutputDir) && filepath.Clean(job.OutputDir) == filepath.Clean(dest)
+}
+
+// savedPolicyLine is what a job's download says when it applies policy, the
+// one saved with the job, to the files already in dir (#2128 review, Low 1).
+func savedPolicyLine(job *restore.Job, policy manifest.ExistingFilePolicy, dir string) string {
+	if policy == manifest.ExistingOverwrite {
+		return fmt.Sprintf("⚠️  Files already in %s are replaced: job %s was saved with --overwrite "+
+			"(pass --skip-existing to keep them).\n", dir, job.ID)
+	}
+	return fmt.Sprintf("Files already in %s are kept: job %s was saved with --skip-existing "+
+		"(pass --overwrite to replace them).\n", dir, job.ID)
+}
+
+// jobTargets is the paths in m that job's download restores: those its
+// restore selected. `restore jobs check` asks for them too (#2128 review),
+// so both target the same files.
+func jobTargets(se *manifest.SelectiveExtractor, m *manifest.Manifest, job *restore.Job) ([]string, error) {
+	sel := job.Selection
+	switch {
+	case sel.Hash != "":
+		entry, ok := manifest.NewManifestQuery(m).FindFileByHash(sel.Hash)
+		if !ok {
+			return nil, fmt.Errorf("no file with content hash %q in manifest", sel.Hash)
+		}
+		return []string{entry.Path}, nil
+	case sel.DVCStage != "":
+		if paths := se.DVCStagePaths(sel.DVCStage); len(paths) > 0 {
+			return paths, nil
+		}
+		return nil, fmt.Errorf("no files found for DVC stage %q", sel.DVCStage)
+	case sel.GitCommit != "":
+		if paths := se.CommitPaths(sel.GitCommit); len(paths) > 0 {
+			return paths, nil
+		}
+		return nil, fmt.Errorf("no files found for git commit %q", sel.GitCommit)
+	case len(sel.FilePaths) > 0:
+		return sel.FilePaths, nil
+	}
+	return nil, fmt.Errorf("no selection criteria in job %s", job.ID)
+}
+
+// jobRefusal is how `restore jobs check` asks, before it requests a job's
+// retrieval again, whether the job's download would be refused as a whole
+// (#2128 review): refusal is that download's error, with the settings saved
+// with the job, against its destination as it is now. As the restore's
+// pre-flight does, it makes the destination if it isn't there, writes and
+// removes probe files, and removes what it made.
+//
+// unchecked is why it couldn't ask: the job's manifest can't be read now, or
+// its destination is unknown (a job saved before v0.43.0, whose download
+// names it with --output), or its file records both policies, which its
+// download's flag settles. Then the retrieval is requested again as before,
+// and the download reads the manifest again, and says why it can't, or
+// makes the checks.
+//
+// #2128 review: a selection that names no file of the manifest it read
+// (jobTargets) is a refusal, a *jobSelectionError: the download fails the
+// same way whatever its flags, so a retrieval requested again is paid for a
+// download that can't run.
+//
+// load reads the manifest, as the download reads it (loadEffectiveManifest).
+func jobRefusal(ctx context.Context, job *restore.Job, load manifestLoader) (refusal, unchecked error) {
+	dest, err := jobOutputDir(job, "")
+	if err != nil {
+		return nil, err
+	}
+	policy, _, err := jobExisting(job, existingFileFlags{}, true)
+	if err != nil {
+		return nil, err
+	}
+	bucket, prefix, uploadID, err := jobUploadLocation(job)
+	if err != nil {
+		return nil, err
+	}
+	m, err := load(ctx, bucket, prefix, uploadID, job.AllowRelocated)
+	if err != nil {
+		return nil, fmt.Errorf("load manifest: %w", err)
+	}
+	// It reads no object: the storage is never asked.
+	se := oneCallExtractor(m, nil).SetBucket(bucket).SetPrefix(prefix).
+		SetFlatten(job.Flatten).
+		SetExisting(policy).
+		SetNewestNameWins(job.NewestNameWins).
+		SetKeepCopies(job.KeepCopies)
+	targets, err := jobTargets(se, m, job)
+	if err != nil {
+		return &jobSelectionError{err: err}, nil
+	}
+	return se.RestoreRefusal(ctx, targets, dest), nil
+}
+
+// jobSelectionError is a job whose selection names no file of its manifest
+// (jobTargets): its download fails the same way whatever flags it is given
+// (#2128 review).
+type jobSelectionError struct{ err error }
+
+func (e *jobSelectionError) Error() string { return e.err.Error() }
+
+func (e *jobSelectionError) Unwrap() error { return e.err }
+
+// manifestLoader reads the effective manifest of upload uploadID under
+// bucket and prefix.
+type manifestLoader func(ctx context.Context, bucket, prefix, uploadID string, allowRelocated bool) (*manifest.Manifest, error)
+
+// downloadRefusedError is requestAgain's refusal (#2128 review): frozen
+// chunks of job were archived again, and not requested again, since its
+// download would be refused with refusal.
+type downloadRefusedError struct {
+	job     string
+	frozen  int
+	refusal error
+}
+
+// Error says what was refused, and, for a refusal a flag lifts
+// (flagLiftsRefusal), that the check of the job takes that flag (#2128
+// review, Low 2).
+func (e *downloadRefusedError) Error() string {
+	s := fmt.Sprintf("%d chunk(s) archived again, not requested again: its download would be refused "+
+		"(no retrieval was requested): %v", e.frozen, e.refusal)
+	if flagLiftsRefusal(e.refusal) {
+		s += fmt.Sprintf("; to lift it, pass the flag it names to `cargoship restore jobs check %s`, which records it "+
+			"with the job, for its download too, and requests the retrieval again", e.job)
+	}
+	return s
+}
+
+// flagLiftsRefusal reports whether refusal, a download's, is one a flag
+// lifts: --overwrite or --skip-existing (#915), --newest-name-wins (#1043),
+// or --keep-copy (#1972), and holds none no flag lifts (noFlagLifts).
+func flagLiftsRefusal(refusal error) bool {
+	if noFlagLifts(refusal) {
+		return false
+	}
+	for _, err := range []error{manifest.ErrExistingFiles, manifest.ErrSupersededNames, manifest.ErrTwoCopies, manifest.ErrKeepCopy} {
+		if errors.Is(refusal, err) {
+			return true
+		}
+	}
+	return false
+}
+
+// noFlagLifts reports whether refusal, a download's, holds one no flag
+// lifts (#2128 review): a selection that names no file of the job's
+// manifest (jobSelectionError), or two of its files that restore to one
+// path at its destination (#908), which a restore to separate directories,
+// or without --flatten, avoids. Two files at one path only by an answer
+// assumed because a probe of the destination failed (unprobed) aren't: a
+// check once the destination can be written may find them two paths.
+func noFlagLifts(refusal error) bool {
+	var sel *jobSelectionError
+	return errors.As(refusal, &sel) || errors.Is(refusal, manifest.ErrOutputCollision) && !unprobed(refusal)
+}
+
+// unprobed reports whether refusal is two files at one path only by an
+// answer assumed because a probe of the destination failed
+// (manifest.ErrProbeFailed, #2128 review).
+func unprobed(refusal error) bool {
+	return errors.Is(refusal, manifest.ErrOutputCollision) && errors.Is(refusal, manifest.ErrProbeFailed)
+}
+
+func (e *downloadRefusedError) Unwrap() error { return e.refusal }
+
+// requestAgain is `restore jobs check`'s look at job j's chunks. The job's
+// retrieval was approved when it was saved, so the retrieval of a chunk
+// found archived again, its restored copy expired, is requested again,
+// which is billed again. #2128 review: it asks first whether the job's
+// download would be refused as a whole (ask, jobRefusal), as the restore
+// that saved the job was asked. When it would, nothing is requested, and
+// the error is a *downloadRefusedError. When ask couldn't tell, it says so
+// on w and requests again, as before.
+func requestAgain(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, j *restore.Job, tier s3pkg.RestoreTier,
+	ask func() (refusal, unchecked error)) (*s3pkg.AccessibilityReport, error) {
+	report, err := gr.Check(ctx, j.Bucket, j.ChunkKeys, tier)
+	if err != nil {
+		return nil, err
+	}
+	if len(report.Frozen) > 0 {
+		refusal, unchecked := ask()
+		if refusal != nil {
+			return nil, &downloadRefusedError{job: j.ID, frozen: len(report.Frozen), refusal: refusal}
+		}
+		if unchecked != nil {
+			_, _ = fmt.Fprintf(w, "  [%s] ⚠️  couldn't check its download before requesting its retrieval again: %v\n", j.ID, unchecked)
+		}
+	}
+	if err := gr.RequestRestore(ctx, j.Bucket, report, tier); err != nil {
+		return nil, err
+	}
+	return report, nil
+}
+
 // newRestoreJobsDownloadCmd downloads files from a ready restore job.
 func newRestoreJobsDownloadCmd() *cobra.Command {
 	var cacheGB int64
@@ -225,6 +645,15 @@ func newRestoreJobsDownloadCmd() *cobra.Command {
 		Long: `Download the files for a restore job whose Glacier restore has completed.
 The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 
+A job saved by 'restore --overwrite' or 'restore --skip-existing' does the same
+with files already at the destination, unless the download passes either flag,
+which replaces it, and says so when it does. That applies to the job's own
+directory only. A download with --output naming another directory applies only
+its own flags, so it refuses files already there unless it passes one; the job
+then names that directory, and no longer records the restore's flag. A job
+saved before v0.52.0 doesn't record them: its download refuses such files
+unless it passes one, and the job stays ready.
+
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the
 flag: its download is refused, and the job stays ready for a run with
@@ -233,7 +662,17 @@ flag: its download is refused, and the job stays ready for a run with
 Likewise a job saved by 'restore --allow-mixed-roots' downloads a version whose
 files don't share one source root. A job saved without it, as every job
 before v0.52.0 was, is refused for such a version, and stays ready for a run
-with --allow-mixed-roots.`,
+with --allow-mixed-roots.
+
+Two files that restore to one path at the destination (with --flatten, or on
+a filesystem that ignores case) fail the job, as nothing written could hold
+both. Whether the destination ignores case or Unicode normalization, or makes
+8.3 short names, is found by writing a probe file there. When that fails, as
+on a destination briefly full or read-only, the download assumes the
+platform's usual answer. Two files at one path only by such an answer leave
+the job ready instead: the error names the probe's, and says to download it
+again once the destination can be written, or to another destination with
+--output, as some probes fail on a destination however often they are made.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
@@ -264,10 +703,23 @@ with --allow-mixed-roots.`,
 			case restore.JobStatusDownloading:
 				return fmt.Errorf("job %s appears to be downloading already (or was interrupted — delete and re-run if stuck)", jobID)
 			}
-
-			if job.OutputDir, err = jobOutputDir(job, outputOverride); err != nil {
+			// #2128: this run's policy, or the job's, before the job is touched.
+			dest, err := jobOutputDir(job, outputOverride)
+			if err != nil {
 				return err
 			}
+			own := jobOwnOutput(job, dest)
+			policy, saved, err := jobExisting(job, existing, own)
+			if err != nil {
+				return err
+			}
+			if !own {
+				// #2128 review, Low 1: the job is saved with this --output, so
+				// the next download writes there with none, and the job's
+				// policy, given for its own directory alone, goes with it.
+				job.Overwrite, job.SkipExisting = false, false
+			}
+			job.OutputDir = dest
 
 			// Mark downloading.
 			job.Status = restore.JobStatusDownloading
@@ -328,44 +780,23 @@ with --allow-mixed-roots.`,
 			se := oneCallExtractor(m, storage).SetBucket(bucket).SetPrefix(actualPrefix).
 				SetVerify(!job.NoVerify).
 				SetFlatten(job.Flatten).
-				SetExisting(existing.policy()).
+				SetExisting(policy).
 				SetNewestNameWins(job.NewestNameWins || existing.newestNameWins). // #1433: the restore's, or this run's
 				SetKeepCopies(jobKeepCopies(job, existing.keepCopies))            // #1972
 
+			if saved {
+				fmt.Print(savedPolicyLine(job, policy, job.OutputDir))
+			}
 			fmt.Printf("🚀 Restoring files to %s…\n", job.OutputDir)
 
 			var stats *manifest.RestoreStats
-			sel := job.Selection
-
-			switch {
-			case sel.Hash != "":
-				stats, err = se.ExtractFileByHash(ctx, sel.Hash, job.OutputDir)
-			case sel.DVCStage != "":
-				stats, err = se.BatchRestoreByDVCStage(ctx, sel.DVCStage, job.OutputDir)
-			case sel.GitCommit != "":
-				stats, err = se.BatchRestoreByCommit(ctx, sel.GitCommit, job.OutputDir)
-			case len(sel.FilePaths) > 0:
-				stats, err = se.BatchRestore(ctx, sel.FilePaths, job.OutputDir)
-			default:
-				err = fmt.Errorf("no selection criteria in job %s", jobID)
+			targets, err := jobTargets(se, m, job) // the files `restore jobs check` asks about (#2128 review)
+			if err == nil {
+				stats, err = se.BatchRestore(ctx, targets, job.OutputDir)
 			}
 
 			if err != nil {
-				if errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
-					errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {
-					// #915: nothing was written; leave the job ready to retry with
-					// --overwrite or --skip-existing (or, #1433,
-					// --newest-name-wins, or, #1972, --keep-copy) rather than
-					// marking it failed. #2017 review round 2: a bad
-					// --keep-copy is a usage error.
-					job.Status = restore.JobStatusReady
-					_ = store.Save(job)
-					return keepCopyUsage(err)
-				}
-				job.Status = restore.JobStatusFailed
-				job.Error = err.Error()
-				_ = store.Save(job)
-				return fmt.Errorf("restore failed: %w", err)
+				return downloadFailed(store, job, err)
 			}
 			for _, n := range storage.Notes() {
 				fmt.Printf("⚠️  %s\n", n)
@@ -483,6 +914,37 @@ func jobUploadLocation(job *restore.Job) (bucket, prefix, uploadID string, err e
 		bucket = job.Bucket
 	}
 	return bucket, prefix, uploadID, nil
+}
+
+// downloadFailed is what job's download does when its restore returns err
+// before it wrote anything or as it fails, and the error the download
+// returns. #915: a refusal a flag lifts writes nothing; the job is left ready
+// to retry with --overwrite or --skip-existing (or, #1433,
+// --newest-name-wins, or, #1972, --keep-copy) rather than marked failed.
+// #2017 review round 2: a bad --keep-copy is a usage error. Anything else
+// marks the job failed.
+//
+// #2128 review: two files at one path only by an answer assumed because a
+// probe of the destination failed (unprobed), as on a destination briefly
+// full or read-only, leave the job ready too, and the error, which names
+// the probe's, says to download it again once the destination can be
+// written, or to another destination (#2128 delta review, nit: some probes
+// always fail, such as GetShortPathName on some shares). The retrieval is paid for, and its restored copies expire, so a
+// failed job would throw away a download that can still be made.
+func downloadFailed(store *restore.Store, job *restore.Job, err error) error {
+	if unprobed(err) {
+		err = fmt.Errorf("%w; download it again once the destination can be written, or to another destination with --output", err)
+	}
+	if unprobed(err) || errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
+		errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {
+		job.Status = restore.JobStatusReady
+		_ = store.Save(job)
+		return keepCopyUsage(err)
+	}
+	job.Status = restore.JobStatusFailed
+	job.Error = err.Error()
+	_ = store.Save(job)
+	return fmt.Errorf("restore failed: %w", err)
 }
 
 // jobOutputDir is where a job's download writes: override if given, else the

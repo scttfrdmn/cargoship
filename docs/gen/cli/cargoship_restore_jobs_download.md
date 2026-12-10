@@ -7,6 +7,15 @@ Download files from a ready restore job
 Download the files for a restore job whose Glacier restore has completed.
 The job must be in 'ready' status (run 'restore jobs check' first if unsure).
 
+A job saved by 'restore --overwrite' or 'restore --skip-existing' does the same
+with files already at the destination, unless the download passes either flag,
+which replaces it, and says so when it does. That applies to the job's own
+directory only. A download with --output naming another directory applies only
+its own flags, so it refuses files already there unless it passes one; the job
+then names that directory, and no longer records the restore's flag. A job
+saved before v0.52.0 doesn't record them: its download refuses such files
+unless it passes one, and the job stays ready.
+
 A job saved by 'restore --allow-relocated' downloads the copied or moved
 upload as that restore read it. A job saved before v0.52.0 doesn't record the
 flag: its download is refused, and the job stays ready for a run with
@@ -16,6 +25,16 @@ Likewise a job saved by 'restore --allow-mixed-roots' downloads a version whose
 files don't share one source root. A job saved without it, as every job
 before v0.52.0 was, is refused for such a version, and stays ready for a run
 with --allow-mixed-roots.
+
+Two files that restore to one path at the destination (with --flatten, or on
+a filesystem that ignores case) fail the job, as nothing written could hold
+both. Whether the destination ignores case or Unicode normalization, or makes
+8.3 short names, is found by writing a probe file there. When that fails, as
+on a destination briefly full or read-only, the download assumes the
+platform's usual answer. Two files at one path only by such an answer leave
+the job ready instead: the error names the probe's, and says to download it
+again once the destination can be written, or to another destination with
+--output, as some probes fail on a destination however often they are made.
 
 ```
 cargoship restore jobs download <job-id> [flags]
