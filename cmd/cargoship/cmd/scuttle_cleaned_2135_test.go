@@ -115,10 +115,10 @@ func TestCleanedRootsKept_FindsTheFilesAScuttleLeavesUnderTheCleanedPrefix(t *te
 // TestPrintKeptCleaned_SaysWhatAScuttleLeavesAndHowToDeleteIt pins #2135's
 // notice: each upload's root under the prefix cleaned that a scuttle leaves,
 // what it holds, and the scuttle that deletes it, to run before this one
-// (#2150 review, M1). With a budget store, it warns that once this scuttle
-// deletes the manifest, a reconcile closes the entry while the files stay
-// billed, and names the reconcile that closes it after the root's scuttle
-// (TestScuttleAdvice_TheRootFirstClosesTheEntry). #2150 review, N2: each
+// (#2150 review, M1). With a budget store, it says that this scuttle then
+// closes the entry, that after it a reconcile keeps the entry open while the
+// root holds objects (#2136), and names the reconcile that closes it after
+// the root's scuttle (TestScuttleAdvice_TheRootFirstClosesTheEntry). #2150 review, N2: each
 // argument is quoted, so a prefix with a space pastes as one.
 func TestPrintKeptCleaned_SaysWhatAScuttleLeavesAndHowToDeleteIt(t *testing.T) {
 	kept := []keptCleaned{
@@ -151,8 +151,11 @@ func TestPrintKeptCleaned_SaysWhatAScuttleLeavesAndHowToDeleteIt(t *testing.T) {
 			assert.Contains(t, got, after)
 			assert.Less(t, strings.Index(got, first), strings.Index(got, after), "the root first, the reconcile after")
 			assert.Contains(t, got, "After it: that scuttle, then cargoship budget reconcile --location 's3://b/my data//y' --apply\n")
-			assert.Contains(t, got, "This scuttle then closes each upload's budget entry. Once it deletes a manifest, "+
-				"`cargoship budget reconcile --apply`\n   closes that upload's entry while its files there stay billed: delete them before it.")
+			// #2136: a reconcile holds the entry while the root holds objects.
+			assert.Contains(t, got, "This scuttle then closes each upload's budget entry. After it, "+
+				"`cargoship budget reconcile --apply` keeps an\n   upload's entry open while its root there holds objects, "+
+				"and closes it once that root's scuttle deletes them.\n")
+			assert.NotContains(t, got, "stay billed", "a reconcile no longer closes the entry while they are stored")
 		})
 	}
 	var out bytes.Buffer
@@ -302,13 +305,22 @@ func TestScuttleRecord_KeepsADirectUploadsEntryOpenOnItsFilesUnderTheCleanedPref
 			assert.Contains(t, errOut, `The budget store doesn't record this deletion of upload "V"`)
 			assert.Contains(t, errOut, `"s3://b/x/y/uploads/V/"`, "it names the root under the prefix cleaned")
 			assert.Contains(t, errOut, tc.warns)
-			if !tc.denied { // listCleaned's warning (#2147 words it)
-				// #2150 review, M1: with V's manifest deleted, a reconcile
-				// finds nothing of V at s3://b/x//y.
-				assert.Contains(t, errOut, "`cargoship budget reconcile --apply` closes it once nothing of the upload is stored under "+
-					"its location, while what is left of it under the prefix cleaned, which no manifest names once the upload's is "+
-					"deleted, stays billed: scuttle that root first.")
+			// #2136: with V's manifest deleted, a reconcile holds V's entry
+			// while its root under x/y holds objects, or S3 denies listing it.
+			if tc.denied { // listCleaned's warning (#2147's)
+				assert.Contains(t, errOut, "Its entries stay open. What is left of it there, which no manifest names once the "+
+					"upload's is deleted, stays billed: remove it. `cargoship budget reconcile --apply` keeps the entries open while "+
+					"that root holds objects, or S3 denies listing it, and closes them once nothing of the upload is stored there or "+
+					"under its location.")
+			} else {
+				assert.Contains(t, errOut, "Its entry stays open as it is. What its root under the prefix cleaned holds, which no "+
+					"manifest names once the upload's is deleted, stays billed: scuttle that root. `cargoship budget reconcile "+
+					"--apply` keeps the entry open while that root holds objects, or S3 denies listing it, and closes it once nothing "+
+					"of the upload is stored there or under its location.")
 			}
+			assert.NotContains(t, errOut, "closes it once nothing of the upload is stored under its location, while",
+				"a reconcile no longer closes the entry while what is left there is stored")
+			assert.NotContains(t, errOut, "closes them once nothing of the upload is stored under its location, while")
 		})
 	}
 }
@@ -325,9 +337,10 @@ func TestScuttleRecord_KeepsADirectUploadsEntryOpenOnItsFilesUnderTheCleanedPref
 //     it closes nothing, as above, and a reconcile at s3://b/x//y then, which
 //     finds none of V stored, closes it.
 //   - A reconcile before the root's scuttle finds nothing of V at
-//     s3://b/x//y either, and closes V's entry as gone while its files are
-//     stored, billed: what the notice warns of. #2136 changes that, as it
-//     does after a prune.
+//     s3://b/x//y either. It closed V's entry as gone while its files were
+//     stored, billed. #2136: it holds the entry, unmeasured, while V's root
+//     under the prefix cleaned holds objects, as it does after a prune, and
+//     names that root. A reconcile after the root's scuttle closes it.
 func TestScuttleAdvice_TheRootFirstClosesTheEntry(t *testing.T) {
 	const (
 		own  = "x//y/uploads/V/manifest.json.gz"
@@ -339,6 +352,10 @@ func TestScuttleAdvice_TheRootFirstClosesTheEntry(t *testing.T) {
 		t.Helper()
 		rep, err := reconcileRun(t, f, reconcileOptions{locations: []string{"s3://b/x//y"}, apply: true})
 		require.NoError(t, err, rep)
+		t.Log(rep)
+		if len(f.objects["b"]) > 0 { // V's files, under x/y
+			assert.Contains(t, rep, heldV2136, "the reconcile holds V's entry, and names its root under the prefix cleaned")
+		}
 	}
 	at := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
@@ -347,10 +364,14 @@ func TestScuttleAdvice_TheRootFirstClosesTheEntry(t *testing.T) {
 		steps []string
 		// stored is how many of V's files are stored after them.
 		stored int
+		// open is whether V's entry is open after them.
+		open bool
 	}{
 		{name: "the root, then x//y, as the notice says", steps: []string{root, "x//y/"}},
 		{name: "x//y, then the root, then a reconcile, as the notice says after it", steps: []string{"x//y/", root, ""}},
-		{name: "x//y, then a reconcile: it closes the entry while V's files are stored", steps: []string{"x//y/", ""}, stored: 2},
+		{name: "x//y, then a reconcile: it holds the entry while V's files are stored", steps: []string{"x//y/", ""}, stored: 2,
+			open: true},
+		{name: "x//y, a reconcile, the root, then a reconcile: that closes it", steps: []string{"x//y/", "", root, ""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reconcileStore(t)
@@ -374,6 +395,10 @@ func TestScuttleAdvice_TheRootFirstClosesTheEntry(t *testing.T) {
 				}
 			}
 			assert.Len(t, f.objects["b"], tc.stored)
+			if tc.open {
+				assert.Len(t, openEntries2135(t, "V"), 1, "V's entry stays open: its files are stored")
+				return
+			}
 			assert.Empty(t, openEntries2135(t, "V"), "V's entry is closed")
 		})
 	}

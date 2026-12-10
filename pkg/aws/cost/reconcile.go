@@ -3962,3 +3962,29 @@ func (m *Manager) ReconcileLocations(project string) []string {
 	}
 	return slices.Sorted(maps.Keys(set))
 }
+
+// ReconcileOpenUploads is the upload IDs of the open entries recorded at
+// location, every project's, each once, sorted: those a listing of location
+// that finds none of their upload closes as gone (#2136). None is for a
+// location that isn't one, or is "".
+func (m *Manager) ReconcileOpenUploads(location string) []string {
+	want, err := canonicalLocation(location)
+	if err != nil || want == "" {
+		return nil
+	}
+	l := m.AccrualLedger()
+	set := map[string]bool{}
+	for _, i := range l.live() {
+		e := &l.Entries[i]
+		if e.UploadID == "" {
+			continue
+		}
+		if _, _, open := e.openSize(); !open {
+			continue
+		}
+		if key, err := canonicalLocation(e.Location); err == nil && key == want {
+			set[e.UploadID] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}

@@ -539,6 +539,9 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 			return fmt.Errorf("list %q%s, so nothing was changed: %w", loc, why, err)
 		}
 		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix, o.stderr)
+		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
+			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
+		}
 		if err != nil {
 			if denied(err) {
 				continue

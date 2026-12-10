@@ -75,15 +75,14 @@ entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
 doesn't refuse. An upload's files it leaves under the collapsed prefix keep
-its entry open on them, but only until a "budget reconcile --apply": with the
-upload's manifest deleted, the reconcile finds nothing of it at its location,
-and closes the entry while those files stay billed. Scuttle their root first,
-and this scuttle closes the entry itself. A scuttle of the root after this
-one records its deletion under the collapsed prefix, not the upload's
-location, so a "budget reconcile --location" of the upload's location after
-it closes the entry. An upload whose files there it can't tell are its own
-(its manifest can't be read or records a key it can't count, or their root
-can't be listed) is left out of the record, with a warning.
+its entry open on them, and a "budget reconcile --apply" keeps it open while
+their root there holds objects. Scuttle their root first, and this scuttle
+closes the entry itself. A scuttle of the root after this one records its
+deletion under the collapsed prefix, not the upload's location, so a "budget
+reconcile --location" of the upload's location after it closes the entry. An
+upload whose files there it can't tell are its own (its manifest can't be
+read or records a key it can't count, or their root can't be listed) is left
+out of the record, with a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

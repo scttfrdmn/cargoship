@@ -396,12 +396,14 @@ func TestDelete_LeavesTheCopiesInARootS3DeniesListing(t *testing.T) {
 // (what) under --yes or --force that S3 denied listing upload id's files/
 // root under parent/j. Once the deletion removes the manifest, nothing names
 // the copies it left there, and `budget reconcile --apply`, which the
-// warnings sent the operator to, closes the entry as gone while they stay
+// warnings sent the operator to, closed the entry as gone while they stayed
 // stored and billed. So the warning names each copy it would have deleted,
 // says nothing names them then, and says what to do first, and how to
 // remove them by hand after, and nothing sends the operator to reconcile
 // before they are. It names none it would keep (unnamed): a nested one, or,
-// for prune, the copy of a file a kept version reads.
+// for prune, the copy of a file a kept version reads. #2136: a reconcile
+// keeps the entry open while their upload's root there holds objects, or S3
+// denies listing it, and the warning says so.
 func (e *uploadEmulator) deniedCopiesSaid2126(t *testing.T, out, parent, id, what string, named, unnamed []string) {
 	t.Helper()
 	for _, k := range named {
@@ -415,6 +417,11 @@ func (e *uploadEmulator) deniedCopiesSaid2126(t *testing.T, out, parent, id, wha
 	assert.Contains(t, out, "aws s3 ls s3://"+e.bucket+"/"+parent+"/j/uploads/"+id+"/", "and how to check their root after")
 	assert.Contains(t, out, "aws s3api delete-object --bucket "+e.bucket+" --key", "and remove them")
 	assert.NotContains(t, out, "reconcile --apply` finds it gone", "reconcile closes the entry while they stay billed")
+	assert.Contains(t, out, "`cargoship budget reconcile --apply` keeps "+map[string]string{"delete": "this upload's",
+		"prune": "the pruned versions'"}[what]+" budget entries open while s3://"+e.bucket+"/"+parent+"/j/uploads/"+id+
+		"/ holds objects, or S3 denies listing it\n",
+		"a reconcile holds the entries until they are removed (#2136)")
+	assert.NotContains(t, out, "while they stay billed", "and doesn't close them while they are stored")
 }
 
 // TestPrune_LeavesTheCopiesInARootS3DeniesListing is the delete pin's for
