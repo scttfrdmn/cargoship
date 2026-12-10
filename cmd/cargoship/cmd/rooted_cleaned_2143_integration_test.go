@@ -22,9 +22,17 @@ import (
 )
 
 // The #2143 pins hold a direct upload to s3://b//x//y as a release before
-// v0.44.0 stored it, with its files under /x/y/uploads/<id>/. Each runs in a
-// versioned bucket, where the emulator finds nothing at x/y/… while /x/y/… is
-// stored (#2142), and checks that it does.
+// v0.44.0 stored it, with its files under /x/y/uploads/<id>/. The emulator
+// stores a body at the key with its leading "/" dropped and its "//"
+// collapsed (#2142), so /x/y/…, x/y/…, /x//y/… and x//y/… share one, and in
+// an unversioned bucket a delete of one spelling deletes the others: a pin
+// that held two of them could pass or fail for that reason. Each pin runs in
+// a versioned bucket, which keeps existence, tags and deletes per exact key,
+// and holds one spelling of each key: rootedCleaned2143 moves each object
+// (read, delete, store again with the same body), and checks that a HEAD of
+// each file's other spelling, and a listing of x/y/ and of the root the
+// manifest isn't in, find nothing. No pin stores two bodies at keys that
+// collapse alike.
 
 // files2143 is the source the #2143 pins upload.
 var files2143 = map[string]string{"a.txt": "cargoship-test 2143 a\n", "d/b.txt": "cargoship-test 2143 b\n"}
@@ -85,10 +93,16 @@ func (e *uploadEmulator) rootedCleaned2143(t *testing.T, id string, resumed bool
 		m.Version = "2.2" // as v0.43.1 wrote it
 	}
 	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+	// The manifest's root as stored, and the other spelling of it, which
+	// holds nothing (#2142).
+	at, other := prefix, recorded
 	if !resumed {
 		e.rootObject(t, manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))
+		at, other = recorded, prefix
 	}
-	require.Empty(t, e.keys(t, "x/y"), "nothing is under the prefix cleaned")
+	require.NotEmpty(t, e.keys(t, at+"/uploads/"+id), "the manifest is under %s", at)
+	require.Empty(t, e.keys(t, other+"/uploads/"+id), "the emulator lists the manifest under %s as under %s (#2142)", at, other)
+	require.Empty(t, e.keys(t, "x/y"), "the emulator lists the files under /x/y as under x/y (#2142)")
 	return stored
 }
 
@@ -238,7 +252,12 @@ func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *tes
 			id := e.uploadedIDWith(t, src, "x//y", "--force-direct-upload")
 			stored := e.rootedCleaned2143(t, id, true)
 			if tc.manifest {
+				// The emulator would store this body where the upload's own
+				// manifest.json under x//y keeps its body (#2142), so the
+				// upload must have none.
+				require.NotContains(t, e.keys(t, "x//y/uploads/"+id), "x//y/uploads/"+id+"/"+manifest.ManifestFileName)
 				e.putObject(t, "/x/y/uploads/"+id+"/"+manifest.ManifestFileName, "cargoship-test 2143")
+				require.Empty(t, e.keys(t, "x/y"), "the emulator lists the manifest under /x/y as under x/y (#2142)")
 			}
 
 			out, err := e.tagExisting(t, "x//y")

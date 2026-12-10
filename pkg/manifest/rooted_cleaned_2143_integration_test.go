@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -25,8 +26,17 @@ import (
 // the slash, where nothing is, and with nothing under /x//y/uploads/<id>/,
 // took the second for a moved manifest. Each read now marks such a manifest
 // held rooted (HeldRooted), and its files resolve where they are, so a
-// read of them finds them. A versioned bucket, so a LIST or GET of /x/… finds
-// nothing at x/… (#2142).
+// read of them finds them.
+//
+// The emulator stores a body at the key with its leading "/" dropped and its
+// "//" collapsed (#2142), and in an unversioned bucket a delete of one
+// spelling deletes the others, so a pin that held two spellings of a key
+// could pass or fail for that reason. This one runs in a versioned bucket,
+// which keeps existence and deletes per exact key, stores one spelling of
+// each key, and checks that a HEAD of the other spelling of the file and of
+// the manifest, and a listing of the root the manifest isn't in, find
+// nothing. The file and the manifest have different names, so their bodies
+// don't collapse to one.
 func TestDownloads_ReadARootedUploadsFilesWherePathJoinStoredThem(t *testing.T) {
 	ctx := context.Background()
 	const id = "20261210-2143"
@@ -57,8 +67,19 @@ func TestDownloads_ReadARootedUploadsFilesWherePathJoinStoredThem(t *testing.T) 
 			require.NoError(t, err)
 			put(tc.manifestKey, gz)
 			put(tc.file, []byte("2143"))
-			_, err = client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(tc.file[1:])})
-			require.True(t, IsNotFound(err), "the emulator must hold nothing at %s: %v", tc.file[1:], err)
+			otherManifest := "/" + tc.manifestKey
+			if tc.manifestKey[0] == '/' {
+				otherManifest = tc.manifestKey[1:]
+			}
+			for _, other := range []string{tc.file[1:], otherManifest} {
+				_, err = client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(other)})
+				require.True(t, IsNotFound(err), "the emulator must hold nothing at %s (#2142): %v", other, err)
+			}
+			otherRoot := otherManifest[:strings.LastIndex(otherManifest, "/")+1] // not path.Dir, which cleans the "//"
+			listed, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
+				Prefix: aws.String(otherRoot)})
+			require.NoError(t, err)
+			require.Empty(t, listed.Contents, "the emulator lists %s under %s (#2142)", tc.manifestKey, otherRoot)
 
 			got, _, err := DownloadFromS3WithOptions(ctx, client, nil, bucket, "x//y", id, tc.opts)
 			require.NoError(t, err)
