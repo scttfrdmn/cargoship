@@ -109,16 +109,31 @@ func TestListReconcileLocation_ListsTheCleanedRootBeforeTheManifest(t *testing.T
 // pins #2123's fallback. S3 denying the listing of the upload's root under
 // the prefix cleaned, as a policy whose s3:ListBucket has an s3:prefix
 // condition does, says nothing of what is there, so the manifest is read, as
-// before #2123: an upload it records no file there of is counted; one it
-// can't read is left unmeasured, and warned of.
+// before #2123: an upload it records no file there of, nor a file a resume
+// may have kept a copy of there, is counted; one it can't read is left
+// unmeasured, and warned of.
+//
+// #2149: a manifest that records a file in its files/ root under the prefix
+// as typed records one a resume may have kept a copy of there (#2125), which
+// reconcile counts now, so its upload is left unmeasured, and warned of, as
+// one whose manifest records a file there is. Only a direct upload from
+// v0.31.0 to v0.43.x, which stored its files at uploads/<id>/<path>, has no
+// such copy.
 func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		unread bool // the manifest has no body: a GET of it answers NoSuchKey
-		want   cost.ListedUpload
-		warns  string
+		// before044 is the upload stored from v0.31.0 to v0.43.x, its file
+		// at x//y/uploads/V/t.txt.
+		before044 bool
+		want      cost.ListedUpload
+		warns     string
 	}{
-		{name: "a manifest that records no file there", want: typedV},
+		{name: "a manifest that records no file there, nor one a copy can be of", before044: true, want: typedV},
+		{name: "a manifest that records a file a copy there can be of",
+			want: cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
+			warns: `warning: S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" ` +
+				`(list "s3://b/x/y/uploads/V/": api error AccessDenied: Access Denied)` + refusedV},
 		{name: "a manifest S3 doesn't serve", unread: true,
 			want: cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
 			warns: `warning: read the manifest "s3://b/x//y/uploads/V/manifest.json.gz": NoSuchKey: The specified key does not exist.` +
@@ -126,6 +141,12 @@ func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, f := typedUploadV()
+			if tc.before044 {
+				const t044 = "x//y/uploads/V/t.txt"
+				f = &fakeBuckets{pageSize: 1000}
+				f.put("b", t044, 5, s3types.ObjectStorageClassStandard, cleanedAt)
+				m.Version, m.Files[0].S3Key = "2.2", t044
+			}
 			f.deniedPrefixes = map[string]bool{"b/x/y/uploads/V/": true}
 			const key = "x//y/uploads/V/manifest.json.gz"
 			if tc.unread {

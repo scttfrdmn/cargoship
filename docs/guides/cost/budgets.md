@@ -1063,15 +1063,31 @@ anything, or S3 denies the listing, reconcile reads the upload's manifest,
 and counts each file the manifest records there (#2095). An upload stored
 since v0.52.0 has nothing there, so its manifest isn't read, and it is
 counted as under any other prefix
-([#2123](https://github.com/scttfrdmn/cargoship/issues/2123)). It counts no
-object there that the manifest doesn't record. It counts all of an upload's files or none, under
+([#2123](https://github.com/scttfrdmn/cargoship/issues/2123)). A resume by
+v0.52.0 of such an upload stores each file again under the location's own
+`uploads/<id>/files/`, and keeps the stopped run's copy of it under the
+prefix cleaned, which the resume booked (#2125). Since v0.52.0 reconcile
+counts those copies too, as `delete` takes them as the upload's: the copy
+of a file the manifest records under the location, at the same path, in
+the upload's root under the prefix cleaned, unless that root holds a
+manifest or the copy is in an upload root below the upload's own. Before,
+it counted none of them, and the resize booked them as deleted while they
+stayed billed
+([#2149](https://github.com/scttfrdmn/cargoship/issues/2149)). It counts no
+other object there. It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a
 manifest, or a key in neither of the upload's roots, or when the upload's
-root there holds a manifest, since that root belongs to another upload
-stored at the cleaned prefix. It counts none either when it can't read the
-manifest, the manifest records another upload ID, or S3 denies listing the
-upload's root there and the manifest records a file there. Each such upload is warned of and left unmeasured
+root there holds a manifest and the manifest records a file there, since
+that root belongs to another upload stored at the cleaned prefix. It counts
+none either when it can't read the manifest, the manifest records another
+upload ID, or S3 denies listing the upload's root there and the manifest
+records a file there, or a file under the location's own
+`uploads/<id>/files/`, which may have a copy there. A role whose
+`s3:ListBucket` has an `s3:prefix` condition on the prefix as typed is
+denied that listing, so each direct upload stored since v0.44.0 under such
+a prefix is left unmeasured, even one stored since v0.52.0 with no copies
+there. That errs high. Each such upload is warned of and left unmeasured
 (`manifest_only`), even its files under the location's own `uploads/`. An
 entry of it recorded under another location, where none of it is stored, is
 left open too (`manifest_only`), naming where it is: it may have been moved
@@ -1823,7 +1839,10 @@ policy that limits `s3:ListBucket` with an `s3:prefix` condition must allow
 that prefix too. When that root holds anything, or S3 denies the listing, it
 reads the upload's manifest, which needs `s3:GetObject` on
 `<prefix>/uploads/*/manifest.json*` (#2123). An upload stored since v0.52.0
-holds nothing there, so either permission is enough to count it. An upload
+holds nothing there, so the listing is enough to count it. With the
+listing denied, the manifest alone can't say so: since v0.52.0 a direct
+upload stored since v0.44.0 is left unmeasured then, as a resume may have
+kept copies of its files there (#2149). An upload
 with files there that reconcile can't list or read is warned of and left
 unmeasured (`manifest_only`), and the run carries on (#2095). Which buckets
 it must list depends on the run:
