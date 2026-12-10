@@ -115,6 +115,51 @@ func TestBuildOn_AMovedOrRelocatedRootedVersion(t *testing.T) {
 	}
 }
 
+// TestRestore_AMovedVersionOnAHeldRootedOne pins M1 of the #2139 review of
+// 413e2134. Version 2 records the prefix "/x" with nothing under
+// /x/uploads/<v2>/, and is built on version 1, which is held rooted. That is
+// splitUpload's layout with no object of the newest version rooted, which a
+// v0.44.0–v0.51.1 resume leaves when the stopped run stored nothing under
+// the rooted root, and a partial `aws s3 mv` of the newest version's root
+// gives. Every read marks a version it finds moved (markMoved), and the
+// merged view took version 2's mark, so it was read unrooted, with no
+// twins: version 1's keys resolved under x/uploads/<v1>/, where they
+// aren't, and restore and `verify --deep` failed. 374d890b read the view
+// rooted, with twins, and restored it. Main fails too.
+func TestRestore_AMovedVersionOnAHeldRootedOne(t *testing.T) {
+	for _, mode := range []string{"chunked", "direct"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newVersionedUploadEmulator(t)
+			want := map[string]string{"old.txt": "cargoship-test 2132 old\n"}
+			src := writeSourceTree(t, want)
+			args := []string{"--direct-upload=" + strconv.FormatBool(mode == "direct")}
+			_, err := e.upload(t, src, "x", args...)
+			require.NoError(t, err)
+			v1 := e.newUploadID(t, "x")
+			prev := e.prevManifestFile(t, "x", v1)
+			want["new.txt"] = "cargoship-test 2132 new\n"
+			touchFile(t, src, "new.txt", want["new.txt"], time.Now().Add(-time.Hour))
+			out, err := e.upload(t, src, "x", append(args, "--incremental", "--prev-manifest", prev)...)
+			require.NoError(t, err, out)
+			v2 := e.newUploadID(t, "x", v1)
+			e.rootUpload(t, "x", v1)   // version 1 held rooted
+			e.unrootUpload(t, "x", v2) // version 2 records "/x", nothing under /x/uploads/<v2>/
+
+			u := "s3://" + e.bucket + "/x/uploads/" + v2
+			out, err = runOut(t, NewVerifyCmd(), u, "--region", testRegion, "--deep")
+			assert.NoError(t, err, "verify --deep:\n%s", out)
+			dest := t.TempDir()
+			out, err = runOut(t, NewRestoreCmd(), u, dest, "--region", testRegion, "--all")
+			require.NoError(t, err, "restore:\n%s", out)
+			for name, body := range want {
+				got, err := os.ReadFile(findRestored(t, dest, name))
+				require.NoError(t, err)
+				assert.Equal(t, body, string(got), name)
+			}
+		})
+	}
+}
+
 // TestDelete_AMovedOrRelocatedRootedUpload pins M1 of the #2139 review of
 // 7f3f385a for delete. An upload that records the prefix "/x", moved to the
 // current layout, is deleted whole; a copy of one read from y is deleted with
