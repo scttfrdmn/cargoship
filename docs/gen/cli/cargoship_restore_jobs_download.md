@@ -26,6 +26,15 @@ files don't share one source root. A job saved without it, as every job
 before v0.52.0 was, is refused for such a version, and stays ready for a run
 with --allow-mixed-roots.
 
+Two files that restore to one path at the destination (with --flatten, or on
+a filesystem that ignores case) fail the job, as nothing written could hold
+both. Whether the destination ignores case or Unicode normalization, or makes
+8.3 short names, is found by writing a probe file there. When that fails, as
+on a destination briefly full or read-only, the download assumes the
+platform's usual answer. Two files at one path only by such an answer leave
+the job ready instead: the error names the probe's, and says to download it
+again once the destination can be written.
+
 ```
 cargoship restore jobs download <job-id> [flags]
 ```

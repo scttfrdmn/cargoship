@@ -661,7 +661,16 @@ flag: its download is refused, and the job stays ready for a run with
 Likewise a job saved by 'restore --allow-mixed-roots' downloads a version whose
 files don't share one source root. A job saved without it, as every job
 before v0.52.0 was, is refused for such a version, and stays ready for a run
-with --allow-mixed-roots.`,
+with --allow-mixed-roots.
+
+Two files that restore to one path at the destination (with --flatten, or on
+a filesystem that ignores case) fail the job, as nothing written could hold
+both. Whether the destination ignores case or Unicode normalization, or makes
+8.3 short names, is found by writing a probe file there. When that fails, as
+on a destination briefly full or read-only, the download assumes the
+platform's usual answer. Two files at one path only by such an answer leave
+the job ready instead: the error names the probe's, and says to download it
+again once the destination can be written.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
@@ -785,21 +794,7 @@ with --allow-mixed-roots.`,
 			}
 
 			if err != nil {
-				if errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
-					errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {
-					// #915: nothing was written; leave the job ready to retry with
-					// --overwrite or --skip-existing (or, #1433,
-					// --newest-name-wins, or, #1972, --keep-copy) rather than
-					// marking it failed. #2017 review round 2: a bad
-					// --keep-copy is a usage error.
-					job.Status = restore.JobStatusReady
-					_ = store.Save(job)
-					return keepCopyUsage(err)
-				}
-				job.Status = restore.JobStatusFailed
-				job.Error = err.Error()
-				_ = store.Save(job)
-				return fmt.Errorf("restore failed: %w", err)
+				return downloadFailed(store, job, err)
 			}
 			for _, n := range storage.Notes() {
 				fmt.Printf("⚠️  %s\n", n)
@@ -917,6 +912,36 @@ func jobUploadLocation(job *restore.Job) (bucket, prefix, uploadID string, err e
 		bucket = job.Bucket
 	}
 	return bucket, prefix, uploadID, nil
+}
+
+// downloadFailed is what job's download does when its restore returns err
+// before it wrote anything or as it fails, and the error the download
+// returns. #915: a refusal a flag lifts writes nothing; the job is left ready
+// to retry with --overwrite or --skip-existing (or, #1433,
+// --newest-name-wins, or, #1972, --keep-copy) rather than marked failed.
+// #2017 review round 2: a bad --keep-copy is a usage error. Anything else
+// marks the job failed.
+//
+// #2128 review: two files at one path only by an answer assumed because a
+// probe of the destination failed (unprobed), as on a destination briefly
+// full or read-only, leave the job ready too, and the error, which names
+// the probe's, says to download it again once the destination can be
+// written. The retrieval is paid for, and its restored copies expire, so a
+// failed job would throw away a download that can still be made.
+func downloadFailed(store *restore.Store, job *restore.Job, err error) error {
+	if unprobed(err) {
+		err = fmt.Errorf("%w; download it again once the destination can be written", err)
+	}
+	if unprobed(err) || errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
+		errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {
+		job.Status = restore.JobStatusReady
+		_ = store.Save(job)
+		return keepCopyUsage(err)
+	}
+	job.Status = restore.JobStatusFailed
+	job.Error = err.Error()
+	_ = store.Save(job)
+	return fmt.Errorf("restore failed: %w", err)
 }
 
 // jobOutputDir is where a job's download writes: override if given, else the
