@@ -31,6 +31,10 @@ type ManifestSource struct {
 	// DownloadOptions.ETag, for a caller that rewrites the manifest on
 	// condition that it is unchanged since (IfUnchanged, #1791).
 	ETag string
+	// Rooted is true for a manifest read under "/p/uploads/", where a release
+	// before v0.44.0 stored an upload to s3://b//p (#2132), with
+	// DownloadOptions.RootedLocation.
+	Rooted bool
 }
 
 // Form describes the manifest's form.
@@ -140,6 +144,15 @@ type DownloadOptions struct {
 	// rewrite of the manifest can be stored only if it is unchanged since this
 	// read (IfUnchanged, #1791).
 	ETag bool
+	// RootedLocation also looks for the manifest under "/p/uploads/<id>/",
+	// where a release before v0.44.0 stored an upload to s3://b//p (#2132):
+	// it kept the slash after the bucket, so it recorded the prefix "/p".
+	// That is looked at last, when there is no manifest at the current or the
+	// legacy location, and ManifestSource.Rooted says the manifest was read
+	// there. A refusal there is reported as that not-found. It is for the
+	// commands that read an upload by its URL and write nothing of it; no
+	// writer looks there, and no lister.
+	RootedLocation bool
 }
 
 // RelocateUploadID makes m, a manifest that records another upload ID, describe
@@ -332,9 +345,11 @@ type ReadChain struct {
 	// its former ancestors' objects.
 	foreign map[string][]string
 	// alts maps each data object the chain names that may be at its
-	// PriorObjectKey, resolved, to the other keys a read looks for it at
-	// (ObjectKeys.Alternates), and resolved maps each such prior key back to
-	// it (#1665). An object a read finds at one is the same object.
+	// PriorObjectKey, or, for a version whose prefix is rooted, at the other
+	// spelling of its key (#2132), resolved, to the other keys a read looks
+	// for it at (ObjectKeys.Alternates), and resolved maps each such prior
+	// key back to it (#1665). An object a read finds at one is the same
+	// object.
 	alts     map[string][]string
 	resolved map[string]string
 }
@@ -391,6 +406,8 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 				if _, taken := rc.resolved[prior]; !taken {
 					rc.resolved[prior] = key
 				}
+			} else if _, rooted := at.rootedTwin(key); rooted {
+				rc.alts[key] = at.Alternates(key) // #2132
 			}
 			// An object under no upload's root is the upload read's, as
 			// versionOf has it.
@@ -438,10 +455,14 @@ func namedObjectKeys(m *Manifest) []string {
 }
 
 // uploadOf returns the upload whose root (uploads/<id>/ below prefix, at the
-// current or the legacy location) holds key; ok is false for a key under no
+// current or the legacy location, or where a release before v0.44.0 stored an
+// upload to s3://b//p, #2132) holds key; ok is false for a key under no
 // upload's root.
 func uploadOf(prefix, key string) (id string, ok bool) {
-	for _, base := range UploadsPrefixes(prefix) {
+	for _, base := range append(UploadsPrefixes(prefix), rootedUploadsPrefix(prefix)) {
+		if base == "" {
+			continue
+		}
 		if rest, under := strings.CutPrefix(key, base); under {
 			if id, _, found := strings.Cut(rest, "/"); found && id != "" {
 				return id, true
@@ -1224,6 +1245,7 @@ func DownloadPlaintextWithOptions(ctx context.Context, s3Client *s3.Client, buck
 	if opts.ETag {
 		src.ETag = etag
 	}
+	markMoved(ctx, s3Client, bucket, prefix, m)
 	return m, src, nil
 }
 

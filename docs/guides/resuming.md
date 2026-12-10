@@ -171,8 +171,10 @@ whole upload:
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
 - An upload whose resume state or partial manifest records a prefix that
-  starts with `/` or ends in `//` keys its objects where no reader looks for
-  them. Releases before v0.44.0 saved such a prefix for an upload to
+  starts with `/` or ends in `//` keys its chunks where `cargoship delete`
+  doesn't remove them. No release before v0.52.0 reads them there, and
+  v0.52.0 reads them only for a prefix such as `/x`, as below.
+  Releases before v0.44.0 saved such a prefix for an upload to
   `s3://b//x` (`/x`) or `s3://b/x///` (`x//`, as they trimmed one trailing
   slash), and `create upload` before v0.45.0 saved its `--prefix` as typed
   (`--prefix /x`, `--prefix x//`). The stopped run stored its chunks under the
@@ -188,8 +190,13 @@ whole upload:
   Before, `cargoship resume` stored its chunks under the prefix as saved, and
   `create upload --resume` stored the ones the partial manifest doesn't record
   under `x/uploads/<upload-id>/`. Either stored the manifest under
-  `x/uploads/<upload-id>/` and reported the upload complete, though it
-  couldn't be restored if it was chunked or its prefix started with `/`.
+  `x/uploads/<upload-id>/` and reported the upload complete, though no
+  release before v0.52.0 could restore it if it was chunked or its prefix
+  started with `/`. v0.52.0 restores one whose prefix is `/x`, with one slash
+  before it and none after
+  ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)). One whose
+  prefix ends in `/`, such as `x//` or `/`, or starts with `//`, still can't
+  be restored.
   `create upload --resume --upload-id` of a
   state v0.43.1 saved stored the whole upload again under
   `x/uploads/<upload-id>/` instead, and removed the state, the last record of

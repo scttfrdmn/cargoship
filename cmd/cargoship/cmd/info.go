@@ -112,7 +112,7 @@ Examples:
 			// reported below, and info then exits non-zero.
 			m, src, chainErr := es.own, es.form, err
 			// #1426: on stderr with --json, whose stdout is the manifest alone.
-			if note := relocatedNote(uploadID, src.RelocatedFrom); json {
+			if note := relocatedNote(uploadID, src.RelocatedFrom) + rootedNote(uploadID, src); json {
 				_, _ = fmt.Fprint(os.Stderr, note)
 				// #1827: as info and list --json say it (#1713). A chain that
 				// can't be resolved doesn't fail --json, which prints the

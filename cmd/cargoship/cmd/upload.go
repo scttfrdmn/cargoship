@@ -972,6 +972,12 @@ Examples:
 				guarded := syncManifestStore{s3: s3Client, kms: readKMS, bucket: bucket, prefix: prefix,
 					parent: parentCheck{trust: trustPlaintext, notes: cmd.ErrOrStderr()}}
 				located := prevManifestLocated(s3Client, bucket, prefix)
+				// #2139 review of 7f3f385a, M1: a --prev-manifest that records
+				// "/p" and was moved to the current layout is planned on as
+				// before #2132, which HeldRooted marks it for. One held rooted
+				// is refused once its chain is judged (guardedChain), so what
+				// this finds of it is left to that.
+				_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, prevLoaded)
 				way := incrementalWay{resumed: resumeUploadID} // #1652 review round 3
 				fetch := guarded.fetcherFor(prevLoaded)
 				plan, err := planIncrementalFrom(ctx, cmd.ErrOrStderr(), prevLoaded, absPath, fetch, func(lctx context.Context, prev *manifest.Manifest) error {
@@ -994,6 +1000,9 @@ Examples:
 				if plan, err = trustChainPlan(ctx, cmd.ErrOrStderr(), plan, absPath, fetch,
 					func(cctx context.Context, p *incrementalPlan) error {
 						if _, err := guarded.guardedChain(cctx, p.prev, chainRole{name: incrementalRole.name}); err != nil {
+							if errors.As(err, new(*rootedChainError)) { // #2139 review H1
+								return fmt.Errorf("upload refused: %w. To back up this source, %s", err, way.full())
+							}
 							return err
 						}
 						return chainSkipsStored(cctx, s3Client, bucket, prefix, p)
@@ -2523,7 +2532,8 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 // only, and the chain was judged only once the scan found changes, so a file
 // whose object an interrupted delete removed was recorded as unchanged, and a
 // run with no changes exited 0 on a chain a restore refuses. A cancelled ctx
-// is returned, not taken for a failed check.
+// is returned, not taken for a failed check, and so is confirm's refusal of a
+// chain with a version held rooted (*rootedChainError, #2132).
 func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, absPath string, fetch manifest.ChainFetcher,
 	confirm func(context.Context, *incrementalPlan) error) (*incrementalPlan, error) {
 	if len(plan.fromChain) == 0 {
@@ -2535,6 +2545,12 @@ func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, abs
 	}
 	if cerr := ctx.Err(); cerr != nil {
 		return nil, fmt.Errorf("check the versions upload %s builds on: %w", plan.prevUploadID, cerr)
+	}
+	// #2139 review of 7f3f385a, L1: a chain with a version held rooted is
+	// refused, whatever the plan; the fallback printed the refusal as a
+	// warning that its files are uploaded again, before the refusal itself.
+	if errors.As(err, new(*rootedChainError)) {
+		return nil, err
 	}
 	_, _ = fmt.Fprint(w, chainFallbackWarning(plan, err))
 	return planOwnFiles(ctx, plan.prev, absPath, fetch)
@@ -3638,6 +3654,9 @@ func judgeIncrementalParent(ctx context.Context, store syncManifestStore, prev *
 	chain, err := store.guardedChain(ctx, prev, way.chain())
 	if err == nil {
 		return chain, nil
+	}
+	if errors.As(err, new(*rootedChainError)) { // #2139 review H1
+		return nil, fmt.Errorf("upload refused: %w. To back up this source, %s", err, way.full())
 	}
 	if ue := (*manifest.UnauthenticatedManifestError)(nil); errors.As(err, &ue) {
 		return nil, fmt.Errorf("upload refused: %w; %s, or %s", err, way.trust(), way.full())

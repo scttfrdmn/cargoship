@@ -155,6 +155,14 @@ func TestEmptyFullCause(t *testing.T) {
 			"would record two roots"},
 		{"legacy chunks", previousManifestResolution{identity: dataset, legacy: true}, false, "the version chain " +
 			"of upload u-1894 has chunks at the \"//\" keys cargoship wrote before #1012"},
+		// #2139 review: a chunked version that records "/p" didn't store its
+		// chunks at "//" keys.
+		{"a chunked version that records /p", previousManifestResolution{identity: dataset, legacy: true,
+			legacyClause: (&legacyChunksError{uploadID: "u-2132", prefix: "/p", bucket: "b", readPrefix: "p",
+				held: true}).chainClause()}, false, "the version chain of upload u-1894 has a chunked version, " +
+			"upload u-2132, that records the prefix \"/p\", which a release before v0.44.0 saved for an upload to " +
+			"s3://b//p, and `create upload` before v0.45.0 for --prefix /p (#2132), which a cycle doesn't build on " +
+			"(#1642)"},
 		{"an entry changed between reads", previousManifestResolution{identity: dataset, note: "cargoship-test 1929"},
 			false, "this source's manifest cache entry, as of upload u-1894, couldn't be used (cargoship-test 1929)"},
 	} {

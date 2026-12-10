@@ -153,6 +153,14 @@ type Manifest struct {
 
 	// Shards - array of shard information
 	Shards []ShardEntry `json:"shards"`
+
+	// readUnrooted is whether the manifest records a rooted prefix "/p"
+	// (IsRootedPrefix) and a listing found none of its objects under
+	// /p/uploads/<id>/ (HeldRooted), so NewObjectKeys reads its keys under p,
+	// as a release before #2132 did. MergeChain copies it from the newest
+	// version, whose prefix the merged view records, only when every version
+	// that records that prefix has it. Not serialized.
+	readUnrooted bool
 }
 
 // VersionInfo holds dataset version and experiment tracking metadata (Issue #172).

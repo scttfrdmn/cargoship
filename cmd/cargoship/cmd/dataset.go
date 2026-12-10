@@ -138,6 +138,13 @@ version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
 partial manifest can't be read; the refusal names the delete that removes it.
 
+A dataset with a version whose manifest records a prefix with a leading
+slash, as a release before v0.44.0 recorded one for s3://BUCKET//PREFIX and
+create upload before v0.45.0 for --prefix /PREFIX, is refused, in a dry run
+too, and nothing is deleted, when objects of that version are under
+/PREFIX/uploads/<id>/ or the listing there fails
+(https://github.com/scttfrdmn/cargoship/issues/2141).
+
 When a budget store exists, what S3 confirms it deleted closes the pruned
 versions' entries in the accrual ledger, and those of the versions an earlier
 prune deleted whose objects it deletes, booking the rest of a storage class's
@@ -242,6 +249,12 @@ records neither, so it only warns.`,
 			}
 			if len(encrypted) > 0 {
 				return encryptedPruneRefusal(bucket, prefix, datasetID, encrypted)
+			}
+			// #2139 review of 7f3f385a, M2: before the plan resolves their
+			// keys, which it does as before #2132 for a version moved to the
+			// current layout (manifest.HeldRooted).
+			if err := refuseRootedPrune(ctx, s3Client, bucket, prefix, datasetID, members); err != nil {
+				return err
 			}
 
 			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch)

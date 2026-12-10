@@ -95,6 +95,13 @@ An upload copied or moved here, whose manifest records another prefix or
 another upload ID, is refused unless --allow-relocated is given. With it, only
 the copy's own objects are deleted, never the original's.
 
+An upload whose manifest records a prefix with a leading slash, as a release
+before v0.44.0 recorded one for s3://BUCKET//PREFIX and create upload before
+v0.45.0 for --prefix /PREFIX, is refused, in a dry run too, and nothing is
+deleted, when objects of it are under /PREFIX/uploads/&lt;id&gt;/ or the listing
+there fails
+(https://github.com/scttfrdmn/cargoship/issues/2141).
+
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,

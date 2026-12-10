@@ -92,10 +92,13 @@ func BuiltOnMisreads(chain []*Manifest, bucket, prefix string) []BuiltOnMisread 
 // copy in another bucket builds on is the copied parent alone, which records
 // the bucket it was copied from, as its copied parents do.
 //
-// It trims a leading slash, as key resolution does today. #2139 refuses to
-// build a version on a chain at a rooted prefix ("/y"); once #2141 lifts
-// that, and resolves a rooted prefix apart from "y", this must tell the two
-// apart too, or the check is skipped on a chain it should read.
+// It trims a leading slash. #2139 refuses to build a version on a chain with
+// a version held rooted (HeldRooted), whose objects are under
+// /y/uploads/<id>/, and reads one moved to the current layout, which records
+// "/y" with nothing there, as y, so the two are one prefix here. Once #2141
+// lets a version be built on a held-rooted chain, which is read apart from
+// y, this must tell the two apart too, or the check is skipped on a chain it
+// should read.
 func recordsAnother(chain []*Manifest, bucket, prefix string) bool {
 	at := strings.Trim(prefix, "/")
 	for _, m := range chain {

@@ -119,8 +119,12 @@ func emptyFullCause(p syncRunParams, prev previousManifestResolution, expiry exp
 			"records %s, so a version built on it would record two roots, which restore and `cargoship dataset prune` "+
 			"refuse (#1803)", dataset.UploadID, dataset.SourcePath, recordedRoot(p.sourcePath)), true
 	case prev.legacy:
-		return fmt.Sprintf("the version chain of upload %s has chunks at the \"//\" keys cargoship wrote before #1012, "+
-			"which a cycle doesn't build on (#1642)", dataset.UploadID), true
+		clause := prev.legacyClause
+		if clause == "" {
+			clause = legacyChunksClause
+		}
+		return fmt.Sprintf("the version chain of upload %s %s, which a cycle doesn't build on (#1642)", dataset.UploadID,
+			clause), true
 	case prev.gone != "":
 		// #1929 review: checkCachedParent's own cause, which names the
 		// versions deleted or the objects lost, or says that the record it

@@ -18,8 +18,11 @@ import (
 // is neither. Releases before v0.44.0 saved one for an upload to
 // s3://BUCKET//PREFIX or s3://BUCKET/PREFIX///, and create upload before
 // v0.45.0 saved its --prefix as typed. A resume of such an upload stored its
-// manifest under the normalized prefix and its chunks where no reader finds
-// them, and reported it complete, though it couldn't be restored.
+// manifest under the normalized prefix and its chunks where no reader found
+// them, and reported it complete, though it couldn't be restored. Since
+// #2139 the readers find the objects of one whose prefix is "/x"
+// (manifest.IsRootedPrefix) under /x/uploads/<id>/, but delete and the
+// listers don't, so a resume of one is still refused (StrayPrefixError).
 func StrayPrefix(prefix string) bool {
 	return !slices.Contains(manifest.UploadsPrefixes(prefix), objectKeyFor(prefix, "uploads/"))
 }
@@ -58,20 +61,33 @@ func (e *StrayPrefixError) Error() string {
 	if e.Source != "" {
 		source = shellWord(e.Source)
 	}
-	return fmt.Sprintf("refusing to resume upload %[1]s: %[2]s records the prefix %[3]q, which starts with \"/\" or "+
-		"ends in \"//\", so the upload's objects are keyed where no reader looks for them (#2132). Releases before "+
-		"v0.44.0 saved such a prefix for an upload to s3://BUCKET//PREFIX or s3://BUCKET/PREFIX///, and `create upload` "+
-		"before v0.45.0 saved its --prefix as typed. The stopped run's objects are %[4]s, and, if a release since "+
-		"v0.44.0 saved its progress, its partial manifest is at %[5]s, or %[6]s with --encrypt-manifest. A resume "+
-		"would store the upload's manifest under %[7]s, where no reader looks for chunks stored under %[8]s, so a "+
-		"chunked upload couldn't be restored. Nothing was written, and any local resume state of it is kept. Start "+
+	manifestAt := manifest.UploadsPrefix(e.Prefix) + e.UploadID + "/"
+	why := "which starts with \"/\" or ends in \"//\", so the upload's objects are keyed where no reader looks for " +
+		"them (#2132). Releases before v0.44.0 saved such a prefix for an upload to s3://BUCKET//PREFIX or " +
+		"s3://BUCKET/PREFIX///, and `create upload` before v0.45.0 saved its --prefix as typed."
+	resumed := fmt.Sprintf("A resume would store the upload's manifest under %s, where no reader looks for chunks "+
+		"stored under %s, so a chunked upload couldn't be restored.", manifestAt, stored)
+	if manifest.IsRootedPrefix(e.Prefix) {
+		// The #2139 review's Q3: since #2139 the readers find what a release
+		// stored under /x/uploads/<id>/ for such a prefix, but delete refuses
+		// an upload with objects there, and the listers don't look (#2141).
+		why = fmt.Sprintf("which starts with \"/\" (#2132). A release before v0.44.0 saved such a prefix for an upload "+
+			"to s3://BUCKET//PREFIX, and `create upload` before v0.45.0 saved its --prefix as typed. The readers find "+
+			"what such a release stored under %s, but `cargoship delete` refuses an upload with objects there, and "+
+			"the commands that list uploads don't look there (#2141).", stored)
+		resumed = fmt.Sprintf("A resume would store the upload's manifest under %s, apart from the objects the stopped "+
+			"run stored under %s, so the upload couldn't be deleted.", manifestAt, stored)
+	}
+	return fmt.Sprintf("refusing to resume upload %[1]s: %[2]s records the prefix %[3]q, %[4]s The stopped run's "+
+		"objects are %[5]s, and, if a release since v0.44.0 saved its progress, its partial manifest is at %[6]s, or "+
+		"%[7]s with --encrypt-manifest. %[8]s Nothing was written, and any local resume state of it is kept. Start "+
 		"the upload again with `cargoship upload %[9]s %[10]s`, then remove its local resume state with "+
 		"`cargoship resume clean %[1]s`. The stopped run's objects stay billed until you remove them, by exactly "+
 		"those keys: see %[11]s",
-		e.UploadID, e.Record, e.Prefix, where,
+		e.UploadID, e.Record, e.Prefix, why, where,
 		manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialManifestFileNameGZ),
 		manifest.UploadKey(e.Prefix, e.UploadID, manifest.PartialEncryptedManifestFileNameGZ),
-		manifest.UploadsPrefix(e.Prefix)+e.UploadID+"/", stored, source, dest, StrayPrefixRemovalGuide)
+		resumed, source, dest, StrayPrefixRemovalGuide)
 }
 
 // RefuseStrayPrefix returns the StrayPrefixError of a resume, to bucket, of
