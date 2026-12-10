@@ -105,7 +105,9 @@ func TestGlacierPreflight_NoRetrievalForAFileThatWillFail(t *testing.T) {
 	se, targets := unwritable2104()
 	refused := []manifest.RefusedTarget{refusal("/src/CON"), refusal("/src/d /f.txt"), refusal("/src/x?y.txt"),
 		refusal(`/src/a\b.txt`)}
-	const named = "file(s) %s: the destination can't create their names, so nothing is requested or fetched for them:\n"
+	// #2112: each line says why, as an 8.3 alias's refusal isn't a name the
+	// destination can't create.
+	const named = "file(s) %s, so nothing is requested or fetched for them:\n"
 
 	for _, tc := range []struct {
 		name               string

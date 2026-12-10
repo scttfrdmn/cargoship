@@ -255,6 +255,11 @@ type SelectiveExtractor struct {
 	// It returns an *aliasedWriteError, or nil.
 	atWrite func(root *os.Root, rel string) error
 
+	// probe, when set (by a test), stands in for shortNamesProbe in
+	// BatchRestore, so a restore can be pinned on a volume the probe finds
+	// makes no short names, though it keeps the ones it made (#2112 review).
+	probe func(root *os.Root, destDir string) func() bool
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -987,25 +992,67 @@ type RefusedTarget struct {
 }
 
 // UnwritableTargets returns each of targets, resolved as BatchRestore resolves
-// them, whose path under destDir the destination can't create, with the
-// refusal BatchRestore fails it with before it fetches anything for it
-// (#2072). Only Windows refuses such names. A restore asks it before it
-// requests a Glacier retrieval, which is paid, so that it requests none of a
-// chunk that only such files need (#2104). A target that names no file is
-// BatchRestore's to report.
+// them, that BatchRestore fails before it fetches anything for it, with the
+// refusal it fails it with: one whose path under destDir the destination
+// can't create (#2072), and one written through a name of the 8.3 alias form
+// that opens another file or directory already there (#2071 step 3,
+// aliasedTargets; #2112). Only Windows refuses either. A restore asks it
+// before it requests a Glacier retrieval, which is paid, so that it requests
+// none of a chunk that only such files need (#2104). The second is asked of
+// the destination as it is then (aliasedThere). A target that names no file
+// is BatchRestore's to report.
 func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
+	entries := make([]*FileEntry, len(targets))
+	for i, target := range targets {
+		entries[i] = se.resolveEntry(target)
+	}
+	aliased := se.aliasedThere(destDir, entries)
 	var refused []RefusedTarget
-	for _, target := range targets {
-		e := se.resolveEntry(target)
+	for i, target := range targets {
+		e := entries[i]
 		if e == nil {
 			continue
 		}
 		var unwritable *unwritableError
 		if _, err := se.restorePath(destDir, e.Path); errors.As(err, &unwritable) {
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
+		} else if err := aliased[i]; err != nil {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
 		}
 	}
 	return refused
+}
+
+// aliasedThere is aliasedTargets of entries under destDir, by index, for a
+// restore's pre-flight (UnwritableTargets, #2112). It is of the destination
+// as it is when asked, and writes nothing there, a dry run's included: a
+// destDir that isn't there holds nothing to alias, so it is opened, not made
+// (destRoot), and one that can't be opened is BatchRestore's to refuse.
+//
+// It doesn't probe the volume (makesShortNames), which writes a file
+// (assumedShortNames).
+func (se *SelectiveExtractor) aliasedThere(destDir string, entries []*FileEntry) map[int]error {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return se.aliasedTargets(root, destDir, entries, assumedShortNames())
+}
+
+// assumedShortNames is step 3's answer, in the pre-flight (aliasedThere) and
+// the restore (BatchRestore), to whether the destination's volume makes 8.3
+// short names: yes, on Windows, without the probe, which writes a file there
+// and finds none on a volume that stopped making them (#2112 review). That
+// costs only the work the probe would spare, an Lstat and a directory
+// listing for each name of the 8.3 form. A name that opens something not
+// listed under it is an alias whether or not the volume still makes them.
+// Elsewhere it is nil, as shortNamesProbe is, since no restore there asks.
+func assumedShortNames() func() bool {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	return func() bool { return true }
 }
 
 // ChunkKeysForDVCStage returns the S3 chunk keys for all files in a DVC stage.
@@ -1209,7 +1256,11 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// the same output path, so one can't silently replace the other. #1043: an
 	// older version's name for a newer version's file is superseded instead.
 	// #1972: of one file under two spellings of the root, one copy is written.
-	shortNames := shortNamesProbe(root, destDir)
+	probe := shortNamesProbe
+	if se.probe != nil {
+		probe = se.probe
+	}
+	shortNames := probe(root, destDir)
 	superseded, copies, err := se.collisionsProbing(root, destDir, entries, shortNames)
 	if err != nil {
 		return nil, err
@@ -1242,10 +1293,15 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 	// 8.3 alias, fails before anything is written for it. #2105 items 2 and
 	// 3: it is decided first, so the existing-file policy doesn't take the
 	// alias for a file of that name: --skip-existing kept it, and the
-	// default refused the restore, naming it.
-	aliased := se.aliasedTargets(root, destDir, active, shortNames)
+	// default refused the restore, naming it. #2112 review: it asks on any
+	// Windows volume, as the pre-flight does (assumedShortNames), and not
+	// the probe, which finds no short names on a volume that stopped making
+	// them but keeps the ones it made. Under --overwrite, such a file was
+	// fetched, from a chunk the pre-flight left out, and failed as a GET.
+	// Step 1 still asks the probe, and only of a restore holding a pair.
+	aliased := se.aliasedTargets(root, destDir, active, assumedShortNames())
 	// #915: decide about files already at the destination before writing any.
-	// It adds the aliases step 3 didn't ask (#2105 review, L2).
+	// It adds any alias step 3 didn't find (#2105 review, L2).
 	skip, aliased, err := se.checkExisting(root, destDir, active, aliased)
 	if err != nil {
 		return nil, err
@@ -1377,12 +1433,13 @@ func (se *SelectiveExtractor) BatchRestore(ctx context.Context, targets []string
 // short name, so no file of their name is there (#2105 items 2 and 3). It
 // returns them too, with the ones it refuses the same way.
 //
-// #2105 review, L2: step 3 asks only a volume the probe finds makes short
+// #2105 review, L2: step 3 asked only a volume the probe found makes short
 // names, but one that stopped making them keeps those it made, and a name of
 // the 8.3 form can open one. So a path that opens something is asked, by the
 // write-time check (writeCheck), whether it opens it through an alias: then
 // it fails with that refusal, rather than being kept, or refused as a file of
-// its name.
+// its name. Step 3 asks on any Windows volume now (#2112 review), and this
+// asks again, as the policy decides, by Windows' own lookup.
 func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entries []*FileEntry,
 	aliased map[int]error) (map[int]bool, map[int]error, error) {
 	if se.existing == ExistingOverwrite {
@@ -1525,8 +1582,9 @@ func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir strin
 }
 
 // collisionsProbing is checkOutputCollisions with shortNames, the restore's
-// probe of its volume's 8.3 short names (shortNamesProbe), which step 3
-// shares (aliasedTargets), so a restore probes once.
+// probe of its volume's 8.3 short names (shortNamesProbe, or a test's
+// SelectiveExtractor.probe). Only step 1 asks it, of a restore that holds a
+// pair of names (#2112 review).
 func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, entries []*FileEntry,
 	shortNames func() bool) (superseded map[string]string, copies []leftOutCopy, err error) {
 	return se.outputCollisions(destDir, entries, caseInsensitive(root), normalizationInsensitive(root), shortNames)
@@ -1553,8 +1611,11 @@ func shortNamesProbe(root *os.Root, destDir string) func() bool {
 // through a name of the 8.3 alias form that opens another file or
 // directory already there. Step 1, the pairs of names in the restore
 // (shortAliasPairs), covers an alias one of its own files gets. Only a
-// restore on Windows, to a volume that makes short names (shortNames), asks,
-// and only of an entry with a name of that form (#2093 review, L2). Each
+// restore on Windows asks, when shortNames reports the volume makes short
+// names, and only of an entry with a name of that form (#2093 review, L2).
+// Its callers pass assumedShortNames, and no probe: what a name opens is
+// compared with its directory's listing, which is exact on any volume, and
+// one that stopped making short names keeps those it made (#2112 review). Each
 // directory it looks in is read once. It runs before the existing-file
 // policy (checkExisting), which leaves the entries it refuses to it (#2105
 // items 2 and 3).
