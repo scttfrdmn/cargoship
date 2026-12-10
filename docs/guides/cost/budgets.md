@@ -1132,9 +1132,12 @@ with its code and the reason:
   until it is allowed, which errs high. Once the root is empty, the next run
   closes the entry as `gone`. A root that holds a final manifest of the
   upload, plain or encrypted, is the upload stored at the prefix cleaned
-  (`s3://b/x/y`). Reconcile judges it there as any copy of the upload, when
-  that location is listed: the entry is a `replica`, and `--adopt
-  --moved-at` books a move to it. That is one more LIST of one page per such
+  (`s3://b/x/y`). When the run lists that location, because an entry is
+  recorded there or `--location` names it, reconcile judges the upload
+  there as any copy of it: the entry is a `replica`, and `--adopt
+  --moved-at` books a move to it. When the run doesn't list it, the entry
+  is held as it is, and the reason names the `--location s3://b/x/y` that
+  judges it. That is one more LIST of one page per such
   upload on each run, and one of its `manifest.` keys when that page holds
   no final manifest and more follow.
 - `not_found`, `ambiguous`: an entry with no location isn't under any

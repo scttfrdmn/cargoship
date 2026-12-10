@@ -243,6 +243,12 @@ func TestBudgetReconcile_ListsTheCleanedRootOfAnUploadWithNoManifest(t *testing.
 // --moved-at books the move, to one entry, which a later run leaves be. The
 // manifest is found on the root's first page, or by a listing of its
 // manifest. keys when that page doesn't hold it.
+//
+// #2153 delta review, L-a: so it is only when the run lists s3://b/x/y.
+// One that doesn't, as a run of every project with no entry recorded there
+// doesn't, closed V's entry as gone while S3 bills V at x/y, which errs
+// low, as on main. It holds the entry, naming the --location that judges
+// it, and a run given it does.
 func TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy(t *testing.T) {
 	written := time.Now().Add(-time.Hour)
 	for _, tc := range []struct {
@@ -265,8 +271,16 @@ func TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy(t *testi
 			f.put("b", "x/y/uploads/V/"+tc.manifest, 9, s3types.ObjectStorageClassStandard, written)
 			recordV2136(t, "s3://b/x//y")
 			recorded := time.Now()
-			o := reconcileOptions{project: "p", locations: []string{"s3://b/x/y"}, apply: true}
+			unlisted, err := reconcileRun(t, f, reconcileOptions{apply: true})
+			require.NoError(t, err, unlisted)
+			t.Log(unlisted)
+			assert.Regexp(t, `manifest_only\s+"V"`, unlisted, "V is held: this run doesn't list x/y")
+			assert.Contains(t, unlisted, `its root under the prefix cleaned, "s3://b/x/y/uploads/V/", holds a final manifest of it, `+
+				`the upload stored at "s3://b/x/y", which this run doesn't list (a run with --location s3://b/x/y judges it there, `+
+				`as a copy or a move)`)
+			assert.Empty(t, entryV2136(t).Closes, "V's entry is open")
 
+			o := reconcileOptions{project: "p", locations: []string{"s3://b/x/y"}, apply: true}
 			out, err := reconcileRun(t, f, o)
 			require.NoError(t, err, out)
 			t.Log(out)

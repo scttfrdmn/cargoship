@@ -540,7 +540,7 @@ func runBudgetReconcile(ctx context.Context, w io.Writer, store string, o reconc
 		}
 		uploads, missing, err := listReconcileLocation(ctx, c, bucket, prefix, o.stderr)
 		if err == nil && !missing && manifest.CleanedPrefix(prefix) != "" { // #2136
-			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), uploads)
+			missing, err = holdCleanedRoots(ctx, c, bucket, prefix, mgr.ReconcileOpenUploads(loc), setOf(locations), uploads)
 		}
 		if err != nil {
 			if denied(err) {

@@ -35,26 +35,29 @@ import (
 // its entries stay open as they are (ReconcileManifestOnly). An empty root
 // leaves the upload as the listing has it, gone when it has none, so an
 // entry held is closed by the first reconcile after the objects there are
-// deleted. So does a root that holds a final manifest of the upload, plain
-// or encrypted: it is the upload stored at the prefix cleaned, which a
-// listing there finds, as a copy (a replica, or a move with --adopt), as
-// before #2136. #2153 review, M1: held, it was found at prefix, so the
-// listing of the prefix cleaned judged it untracked there, a move to it
-// couldn't be booked, and --adopt opened a second entry of it. missing is
-// S3 answering that the bucket doesn't exist; any other failure is an
-// error.
-func holdCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string, open []string,
+// deleted. A root that holds a final manifest of the upload, plain or
+// encrypted, is the upload stored at the prefix cleaned. When listed, the
+// locations this run lists, holds that prefix's, the upload is left as the
+// listing has it too, so that a listing there finds it as a copy (a replica,
+// or a move with --adopt), as before #2136. #2153 review, M1: held, it was
+// found at prefix, so the listing of the prefix cleaned judged it untracked
+// there, a move to it couldn't be booked, and --adopt opened a second entry
+// of it. When listed doesn't, it is held, naming the --location that judges
+// it (#2153 delta review, L-a): left, it was gone, while S3 bills it there.
+// missing is S3 answering that the bucket doesn't exist; any other failure
+// is an error.
+func holdCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix string, open []string, listed map[string]bool,
 	uploads map[string]cost.ListedUpload) (missing bool, err error) {
 	cleaned := manifest.CleanedPrefix(prefix)
 	if cleaned == "" {
 		return false, nil
 	}
-	location := cost.UploadLocation(bucket, prefix)
+	location, cleanedAt := cost.UploadLocation(bucket, prefix), cost.UploadLocation(bucket, cleaned)
 	for _, id := range open {
 		if uploads[id].Manifest || !manifest.IsUploadIDSegment(id) {
 			continue
 		}
-		why, missing, err := whyHeldAtCleanedRoot(ctx, c, bucket, manifest.UploadKey(cleaned, id, ""), cost.UploadLocation(bucket, cleaned))
+		why, missing, err := whyHeldAtCleanedRoot(ctx, c, bucket, manifest.UploadKey(cleaned, id, ""), cleanedAt, listed[cleanedAt])
 		switch {
 		case err != nil:
 			return false, err
@@ -73,13 +76,14 @@ func holdCleanedRoots(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, 
 }
 
 // whyHeldAtCleanedRoot is why an upload whose root under the prefix cleaned
-// (cleanedAt) is root in bucket is held (holdCleanedRoots), or "" when it
-// isn't: root is empty, or holds a final manifest of it. It lists root's
-// first page with an object, and when that page holds no final manifest and
-// more follow, the root's manifest. keys, one page: each final manifest's
-// name begins so, and sorts after the files/ an upload's root holds.
-func whyHeldAtCleanedRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, root, cleanedAt string) (why string, missing bool,
-	err error) {
+// (cleanedAt, which this run lists when listed) is root in bucket is held
+// (holdCleanedRoots), or "" when it isn't: root is empty, or holds a final
+// manifest of it and listed. It lists root's first page with an object, and
+// when that page holds no final manifest and more follow, the root's
+// manifest. keys, one page: each final manifest's name begins so, and sorts
+// after the files/ an upload's root holds.
+func whyHeldAtCleanedRoot(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, root, cleanedAt string, listed bool) (why string,
+	missing bool, err error) {
 	where := "s3://" + bucket + "/" + root
 	denied := func(err error) string {
 		return fmt.Sprintf("S3 denied listing its root under the prefix cleaned, %q (%v)", where, err)
@@ -109,8 +113,12 @@ func whyHeldAtCleanedRoot(ctx context.Context, c s3.ListObjectsV2APIClient, buck
 		}
 		own = finalManifestAmong(root, out.Contents)
 	}
-	if own {
+	switch {
+	case own && listed:
 		return "", false, nil // the upload stored at the prefix cleaned: its listing there judges it
+	case own:
+		return fmt.Sprintf("its root under the prefix cleaned, %q, holds a final manifest of it, the upload stored at %q, which this run "+
+			"doesn't list (a run with --location %s judges it there, as a copy or a move)", where, cleanedAt, shellArg(cleanedAt)), false, nil
 	}
 	return fmt.Sprintf("its root under the prefix cleaned, %q, holds objects but no final manifest, which may be files of it a direct "+
 		"upload before v0.52.0 stored there, or another upload's stored at %q", where, cleanedAt), false, nil
