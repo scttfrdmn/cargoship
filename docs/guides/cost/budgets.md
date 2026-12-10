@@ -964,8 +964,20 @@ stops accruing there:
   the files it stored again, which the resume booked
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
   that keeps one, in an upload root below the upload's own, leaves the
-  entry open on it. They count none of an upload whose files they count
-  none of. In a root S3 denies them listing, they leave the copies, and the
+  entry open on it. They also count what the deletion leaves in the upload's
+  `files/` root there that the resume's sweep keeps and books, by the
+  sweep's own rule ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)).
+  That is any object in an upload root below the upload's own that holds no
+  manifest, which may be another upload's, so the deletion keeps it, and any
+  object that is neither a file the manifest records nor a copy of one, which
+  a resume may have kept and booked. The entry stays open on them, and the
+  command names them: once it removes the manifest, nothing else does. Once
+  you know they are no other upload's, remove them, and `budget reconcile
+  --apply` closes the entry. Nothing in a root that holds a manifest is
+  counted: it is that upload's. When the listing that tells whether such a
+  root holds one fails, the upload goes unrecorded, named, and its entries
+  stay open, as `budget reconcile` holds it. They count none of an upload
+  whose files they count none of. In a root S3 denies them listing, they leave the copies, and the
   deletion lists the upload's root there to count them; when S3 refuses
   that too, the upload goes unrecorded, named, as above. A role whose
   `s3:ListBucket` has an `s3:prefix` condition on the prefix as typed is

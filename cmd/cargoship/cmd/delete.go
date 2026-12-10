@@ -1381,7 +1381,8 @@ func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, found c
 		u := uploadAt{prefix: manifest.NormalizePrefix(prefix), id: m.UploadID}
 		c, ok := out[u]
 		if !ok {
-			c = cleanedFiles{root: root, at: uploadAt{prefix: manifest.NormalizePrefix(at), id: m.UploadID}}
+			c = cleanedFiles{root: root, at: uploadAt{prefix: manifest.NormalizePrefix(at), id: m.UploadID},
+				swept: manifest.CleanedFilesRoot(prefix, m.UploadID)} // #2163
 		}
 		files := maps.Clone(c.files)
 		if files == nil {

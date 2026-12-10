@@ -45,6 +45,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/dustin/go-humanize"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
@@ -515,10 +516,17 @@ func compareUploadAt(a, b uploadAt) int {
 // files their keys. at is the upload at the cleaned prefix whose root that
 // is too, x/y's <id>: the files are another upload's, that one's, when a
 // listing finds its manifest there (#2088 review, H1).
+//
+// #2163: swept is the upload's files/ root there (manifest.CleanedFilesRoot)
+// for a delete's or prune's record, which counts with files what the
+// deletion leaves there that a resume's sweep keeps and books
+// (deletionRecord.sweptKept). It is empty for a sweep's (bindKeptCleaned),
+// whose record counts files alone.
 type cleanedFiles struct {
 	root  string
 	at    uploadAt
 	files map[string]bool
+	swept string
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -542,7 +550,8 @@ func cleanedFilesOf(prefix string, ms ...*manifest.Manifest) map[uploadAt]cleane
 		root := manifest.UploadKey(cleaned, m.UploadID, "")
 		if files, bad := cleanedFileKeys(m, prefix, m.UploadID, root); bad == "" && len(files) > 0 {
 			out[uploadAt{prefix: manifest.NormalizePrefix(prefix), id: m.UploadID}] = cleanedFiles{
-				root: root, at: uploadAt{prefix: manifest.NormalizePrefix(cleaned), id: m.UploadID}, files: files}
+				root: root, at: uploadAt{prefix: manifest.NormalizePrefix(cleaned), id: m.UploadID}, files: files,
+				swept: manifest.CleanedFilesRoot(prefix, m.UploadID)}
 		}
 	}
 	return out
@@ -613,7 +622,9 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
-	owners := newUploadOwners(tracked, r.before, after).withCleaned(r.cleaned)
+	owners := newUploadOwners(tracked, r.before, after)
+	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
+	owners = owners.withCleaned(kept.cleaned)
 	before, left := byUpload(r.before, owners), byUpload(after, owners)
 	var ds []cost.AccrualDeletion
 	for _, u := range r.uploads {
@@ -630,11 +641,143 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 				"denies listing it, and closes it once nothing of the upload is stored there or under its location.\n", u.id, why)
 			continue
 		}
+		if why, ok := kept.unchecked[u]; ok {
+			// #2163: as `budget reconcile` holds an upload whose root there
+			// it can't check (sweptKept in budget_reconcile.go).
+			_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: %s. Its entries stay open as they are. "+
+				"What it left there, which no manifest names once the upload's is deleted, stays billed: remove it once you know it is no "+
+				"other upload's. `cargoship budget reconcile --apply` keeps the entries open while that root holds objects, or S3 denies "+
+				"listing it, and closes them once nothing of the upload is stored there or under its location.\n", u.id, why)
+			continue
+		}
 		if d, ok := accrualDeletionOf(r.bucket, u, r.reason, before[u], left[u], done, owners.files[u]); ok {
 			ds = append(ds, d)
+			kept.name(errW, r.bucket, u, after)
 		}
 	}
 	recordDeletionsWith(ctx, mgr, w, errW, ds)
+}
+
+// leftKept is what a delete's or prune's record counts of what the deletion
+// left in each upload's files/ root under the prefix cleaned
+// (cleanedFiles.swept), by the rule a resume's sweep of that root keeps and
+// books objects by, manifest.CleanedLeftoverOf (#2163). cleaned is the
+// record's cleaned, with kept counted as each upload's files; kept is, by
+// upload, what it counts so, sorted; and unchecked is why each upload is left
+// out of the record, whose root there it can't check.
+type leftKept struct {
+	cleaned   map[uploadAt]cleanedFiles
+	kept      map[uploadAt][]string
+	unchecked map[uploadAt]string
+}
+
+// sweptKept counts, for each upload of r.cleaned with a swept root, those
+// after holds there, other than the files and copies it counts already,
+// that the sweep keeps and books by its rule (#2163): each in an upload root
+// below the upload's own that holds no manifest (keptNested), which may be
+// the file of an upload stored inside files/ whose manifest is under another
+// spelling of its prefix, so the deletion keeps it, as it keeps a nested
+// copy (#2125 review B1′); and each in no such root that is neither a file
+// the manifest records nor a copy of one, which a resume may have kept and
+// booked, or not, as `budget reconcile` can't tell either. Counted without
+// them, the deletion found nothing of the upload left, and closed its entry
+// whole while they stay billed, which errs low. One in a root that holds a
+// manifest is that upload's, and one with a ".", ".." or empty segment, or
+// outside files/, is none the sweep looks at: neither is counted. When the
+// check of a root fails, denied or not, whether what is there is the
+// upload's can't be told, so the upload is left out of the record, its
+// entries open as they are, as reconcile holds it. An upload the budget
+// store has no open entry of, or whose root there holds a manifest of the
+// upload at the cleaned prefix (uploadOwners.withCleaned), isn't checked.
+func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedObject, owners uploadOwners,
+	tracked map[string]bool) leftKept {
+	s := leftKept{cleaned: r.cleaned}
+	var keys []string
+	stored := manifest.NewStoredUploads(r.client, r.bucket)
+	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
+		c := r.cleaned[u]
+		if c.swept == "" || !tracked[u.id] || r.leftOut(u) || owners.manifests[c.at] {
+			continue
+		}
+		if keys == nil {
+			keys = slices.Sorted(maps.Keys(after))
+		}
+		var kept []string
+		why := ""
+		for _, k := range keys {
+			if c.files[k] || !manifest.IsCleanedLeftover(c.swept, k) {
+				continue
+			}
+			fate, err := manifest.CleanedLeftoverOf(ctx, stored, c.swept, k)
+			if err != nil {
+				why = uncheckedLeftover(r.bucket, k, err)
+				break
+			}
+			if fate == manifest.LeftoverNested || fate == manifest.LeftoverFree {
+				kept = append(kept, k)
+			}
+		}
+		switch {
+		case why != "":
+			if s.unchecked == nil {
+				s.unchecked = map[uploadAt]string{}
+			}
+			s.unchecked[u] = why
+		case len(kept) > 0:
+			if s.kept == nil {
+				s.kept, s.cleaned = map[uploadAt][]string{}, maps.Clone(r.cleaned)
+			}
+			files := maps.Clone(c.files)
+			for _, k := range kept {
+				files[k] = true
+			}
+			c.files = files
+			s.cleaned[u], s.kept[u] = c, kept
+		}
+	}
+	return s
+}
+
+// uncheckedLeftover says why the record can't tell whether key, in bucket,
+// which a deletion left in its upload's files/ root under the prefix
+// cleaned, is another upload's: err, the check of its roots for a manifest,
+// failed.
+func uncheckedLeftover(bucket, key string, err error) string {
+	where := "s3://" + bucket + "/" + key
+	if isAccessDenied(err) {
+		return fmt.Sprintf("S3 denied a listing it needs to tell whether %q, which the deletion left in its root under the "+
+			"prefix cleaned, is another upload's (%v)", where, err)
+	}
+	return fmt.Sprintf("checking whether %q, which the deletion left in its root under the prefix cleaned, is another "+
+		"upload's failed: %v", where, err)
+}
+
+// name says on errW what s keeps upload u's entry open on, in bucket, of
+// after (#2163), and how to have it closed. Once the deletion removes the
+// upload's manifest, nothing names those objects.
+func (s leftKept) name(errW io.Writer, bucket string, u uploadAt, after map[string]listedObject) {
+	keys := s.kept[u]
+	if len(keys) == 0 {
+		return
+	}
+	var size int64
+	for _, k := range keys {
+		size += after[k].size
+	}
+	_, _ = fmt.Fprintf(errW, "⚠️  Budget store: upload %q's entry stays open on %s (%s) that the deletion left in s3://%s/%s. "+
+		"A resume of the upload may have kept and booked them, and no manifest names them once the upload's is deleted. "+
+		"One in an upload root below the upload's own may be the file of an upload stored at a prefix inside files/, "+
+		"with its manifest under another spelling of that prefix. Once you know they are no other upload's or tool's, "+
+		"remove them, for example with aws s3 rm (on a versioned bucket, each of their versions), and `cargoship budget "+
+		"reconcile --apply` closes the entry:\n", u.id, counted(len(keys), "object", "objects"), humanize.Bytes(uint64(size)),
+		bucket, s.cleaned[u].swept)
+	for i, k := range keys {
+		if i == maxNamedCopies {
+			_, _ = fmt.Fprintf(errW, "     ... and %d more\n", len(keys)-i)
+			break
+		}
+		_, _ = fmt.Fprintf(errW, "     - s3://%s/%s\n", bucket, k)
+	}
 }
 
 // uploadsWithOpenEntries is the IDs of the uploads l has an open entry of,
