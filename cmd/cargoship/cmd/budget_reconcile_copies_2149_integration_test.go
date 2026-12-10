@@ -23,9 +23,14 @@ import (
 // is stored first, and books its files alone, and the copies are put there
 // after. Reconcile counted the upload's files under x//j alone, found the
 // entry agreed, and left the copies uncounted. It counts the copies of a.txt
-// and b.txt now, as #2147's delete takes them, so it corrects the entry to
-// them, and not the copy nested in an upload root below the upload's own,
-// or gone.txt, a copy of no file of it.
+// and b.txt now, so it corrects the entry to them, and not gone.txt, a copy
+// of no file of it.
+//
+// #2157 review, M1: and the copy of wp/uploads/2024/c.txt, nested in an
+// upload root below the upload's own that holds no manifest. The resume
+// books a copy of its file in any root that holds none (cleanedLeftovers'
+// sharedLeft), so a count without it booked it deleted while it stays
+// billed. #2147's delete keeps a nested copy, and its record counts it.
 func TestBudgetReconcile_CountsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testing.T) {
 	e := newUploadEmulator(t)
 	e.versioned2126(t)
@@ -52,8 +57,9 @@ func TestBudgetReconcile_CountsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *
 	measured := std()
 	require.NotEmpty(t, measured.Closes, "the entry is corrected to the size listed")
 	last := measured.Closes[len(measured.Closes)-1]
-	assert.Equal(t, []int64{booked.PricedBytes() + int64(len(files2126["a.txt"])+len(files2126["b.txt"])), booked.Objects + 2},
-		[]int64{last.RemainingBytes, last.RemainingObjects}, "the files, and the copies of a.txt and b.txt")
+	copied := len(files2126["a.txt"]) + len(files2126["b.txt"]) + len(files2126["wp/uploads/2024/c.txt"])
+	assert.Equal(t, []int64{booked.PricedBytes() + int64(copied), booked.Objects + 3},
+		[]int64{last.RemainingBytes, last.RemainingObjects}, "the files, and the copies of a.txt, b.txt and wp/uploads/2024/c.txt")
 
 	out, err = reconcileCLI(t, "p", "--apply")
 	require.NoError(t, err, out)
