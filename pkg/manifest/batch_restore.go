@@ -265,6 +265,11 @@ type SelectiveExtractor struct {
 	// review).
 	caseProbe func(root *os.Root) (bool, error)
 
+	// normProbe, when set (by a test), stands in for
+	// normalizationInsensitive, as caseProbe does for caseInsensitive
+	// (#2128 review).
+	normProbe func(root *os.Root) (bool, error)
+
 	// errMu guards RestoreStats.Errors, which concurrent chunk groups append to.
 	errMu sync.Mutex
 
@@ -1631,8 +1636,12 @@ func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, e
 	if se.caseProbe != nil {
 		probeCase = se.caseProbe
 	}
+	probeNorm := normalizationInsensitive
+	if se.normProbe != nil {
+		probeNorm = se.normProbe
+	}
 	fold, foldErr := probeCase(root)
-	foldNorm, normErr := normalizationInsensitive(root)
+	foldNorm, normErr := probeNorm(root)
 	var shortAsked bool
 	var shortErr error // why shortNames assumed the volume makes them
 	asked := shortNames

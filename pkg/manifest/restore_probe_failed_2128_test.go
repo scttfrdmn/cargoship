@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -99,4 +100,64 @@ func TestRestoreRefusal_AShortNamePairOnAFailedProbe(t *testing.T) {
 			assert.ErrorContains(t, err, "so the restore assumed its volume makes 8.3 short names: "+failed.Error())
 		})
 	}
+}
+
+// TestRestoreRefusal_ANormalizationPairOnAFailedProbe pins the second
+// pass's normalization answer (#2128 review, delta Low 1): café.txt stored
+// composed (NFC) and decomposed (NFD) are one path only on a destination
+// that ignores normalization. On a probe that failed, as macOS's assumes
+// one does, the pair is refused with ErrProbeFailed. Beside a Foo/foo pair
+// on a case probe that answered, the refusal holds whatever the
+// normalization probe would answer: a collision only.
+func TestRestoreRefusal_ANormalizationPairOnAFailedProbe(t *testing.T) {
+	failed := fmt.Errorf("normalization probe: %w", &fs.PathError{Op: "openat", Path: ".cargoship-norm-probe-0a1b2c3d4e5f-e\u0301",
+		Err: fs.ErrPermission})
+	byNorm := []FileEntry{{Path: "/src/caf\u00e9.txt", Size: 1}, {Path: "/src/cafe\u0301.txt", Size: 1}}
+	byCase := []FileEntry{{Path: "/src/Foo.txt", Size: 1}, {Path: "/src/foo.txt", Size: 1}}
+	for _, tc := range []struct {
+		name    string
+		files   []FileEntry
+		assumed bool
+	}{
+		{"an NFC/NFD pair", byNorm, true},
+		{"an NFC/NFD pair beside a Foo/foo pair the case probe answered", append(append([]FileEntry{}, byNorm...), byCase...), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := refusalCase{files: tc.files}
+			se, targets := c.extractor()
+			se.caseProbe = func(*os.Root) (bool, error) { return true, nil }
+			se.normProbe = func(*os.Root) (bool, error) { return true, failed }
+			err := se.RestoreRefusal(t.Context(), targets, c.destWith(t))
+			require.ErrorIs(t, err, ErrOutputCollision)
+			if !tc.assumed {
+				assert.NotErrorIs(t, err, ErrProbeFailed, "Foo/foo is one path whatever normalization does")
+				return
+			}
+			assert.ErrorIs(t, err, ErrProbeFailed)
+			assert.ErrorIs(t, err, fs.ErrPermission, "the probe's error")
+			assert.ErrorContains(t, err, "so the restore assumed it ignores Unicode normalization: "+failed.Error())
+		})
+	}
+
+	// With the real probes, on macOS, which takes a destination it can't
+	// probe to ignore both case and normalization: a read-only one.
+	t.Run("an NFC/NFD pair on a read-only destination, with the real probes", func(t *testing.T) {
+		if runtime.GOOS != "darwin" {
+			t.Skip("only macOS assumes a destination it can't probe ignores normalization")
+		}
+		if os.Geteuid() == 0 {
+			t.Skip("root writes in a read-only directory")
+		}
+		c := refusalCase{files: byNorm}
+		se, targets := c.extractor()
+		dest := c.destWith(t)
+		require.NoError(t, os.Chmod(dest, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(dest, 0o700) })
+		err := se.RestoreRefusal(t.Context(), targets, dest)
+		require.ErrorIs(t, err, ErrOutputCollision)
+		assert.ErrorIs(t, err, ErrProbeFailed)
+		assert.ErrorIs(t, err, fs.ErrPermission, "the probe's error")
+		assert.ErrorContains(t, err, "so the restore assumed it ignores case: case probe: ")
+		assert.ErrorContains(t, err, "; and it ignores Unicode normalization: normalization probe: ")
+	})
 }
