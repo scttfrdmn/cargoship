@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -23,12 +24,19 @@ import (
 // prefix normalized, and the guide that says how to remove what it stored.
 // A state of any other prefix, a trailing slash, an inner "//" and a ".."
 // included, isn't refused here.
+//
+// Since #2139 the readers find what a release stored under /x/uploads/<id>/
+// for a prefix manifest.IsRootedPrefix accepts, so for one it says that
+// delete and the listers don't (the #2139 review's Q3), not that no reader
+// looks there.
 func TestRefuseRootedPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		prefix                                    string
 		stored, direct, partial, manifestAt, dest string // "" when not refused; direct "" when it is stored
 	}{
 		{"/x", "/x/uploads/u/", "", "x/uploads/u/", "x/uploads/u/", "s3://b/x"},
+		{"/x/y", "/x/y/uploads/u/", "", "x/y/uploads/u/", "x/y/uploads/u/", "s3://b/x/y"},
+		{"/x//y", "/x//y/uploads/u/", "/x/y/uploads/u/", "x//y/uploads/u/", "x//y/uploads/u/", "s3://b/x//y"},
 		{"//x/y", "//x/y/uploads/u/", "/x/y/uploads/u/", "x/y/uploads/u/", "x/y/uploads/u/", "s3://b/x/y"},
 		{"/", "//uploads/u/", "/uploads/u/", "uploads/u/", "uploads/u/", "s3://b"},
 		{"/x/", "/x//uploads/u/", "/x/uploads/u/", "x/uploads/u/", "x/uploads/u/", "s3://b/x"},
@@ -59,8 +67,20 @@ func TestRefuseRootedPrefix(t *testing.T) {
 			}
 			assert.Contains(t, msg, where+", and, if a release since v0.44.0 saved its progress, its partial manifest is at "+
 				tc.partial+"manifest.partial.json.gz, or "+tc.partial+"manifest.partial.encrypted.json.gz with --encrypt-manifest.")
-			assert.Contains(t, msg, "store the upload's manifest under "+tc.manifestAt+", where no reader looks for chunks "+
-				"stored under "+tc.stored+", so a chunked upload couldn't be restored.")
+			if manifest.IsRootedPrefix(tc.prefix) {
+				assert.Contains(t, msg, "records the prefix "+strconv.Quote(tc.prefix)+", which starts with \"/\" (#2132). "+
+					"A release before v0.44.0 saved such a prefix for an upload to s3://BUCKET//PREFIX, and `create "+
+					"upload` before v0.45.0 saved its --prefix as typed. The readers find what such a release stored "+
+					"under "+tc.stored+", but `cargoship delete` refuses an upload with objects there, and the commands "+
+					"that list uploads don't look there (#2141).")
+				assert.Contains(t, msg, "A resume would store the upload's manifest under "+tc.manifestAt+", apart from "+
+					"the objects the stopped run stored under "+tc.stored+", so the upload couldn't be deleted.")
+				assert.NotContains(t, msg, "no reader looks")
+				assert.NotContains(t, msg, "couldn't be restored")
+			} else {
+				assert.Contains(t, msg, "store the upload's manifest under "+tc.manifestAt+", where no reader looks for "+
+					"chunks stored under "+tc.stored+", so a chunked upload couldn't be restored.")
+			}
 			assert.Contains(t, msg, "`cargoship upload '/src' "+tc.dest+"`", "the source is one shell word")
 			assert.Contains(t, msg, "`cargoship resume clean u`")
 			assert.True(t, strings.HasSuffix(msg, "by exactly those keys: see "+pipeline.StrayPrefixRemovalGuide), msg)

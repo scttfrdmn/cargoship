@@ -166,7 +166,17 @@ func (r strayRefusal) assertRefused(t *testing.T, e *uploadEmulator, out string,
 	}
 	assert.ErrorContains(t, err, "its partial manifest is at "+manifest.UploadKey(r.prefix, r.id, manifest.PartialManifestFileNameGZ)+
 		", or "+manifest.UploadKey(r.prefix, r.id, manifest.PartialEncryptedManifestFileNameGZ)+" with --encrypt-manifest")
-	assert.ErrorContains(t, err, "so a chunked upload couldn't be restored")
+	if manifest.IsRootedPrefix(r.prefix) {
+		// The #2139 review's Q3: the readers find a "/x" upload's objects
+		// under /x/uploads/<id>/ since #2139; delete and the listers don't.
+		assert.ErrorContains(t, err, "The readers find what such a release stored under "+root+", but `cargoship "+
+			"delete` refuses an upload with objects there")
+		assert.ErrorContains(t, err, "apart from the objects the stopped run stored under "+root+", so the upload "+
+			"couldn't be deleted")
+		assert.NotContains(t, err.Error(), "no reader looks")
+	} else {
+		assert.ErrorContains(t, err, "so a chunked upload couldn't be restored")
+	}
 	assert.ErrorContains(t, err, "Nothing was written")
 	assert.ErrorContains(t, err, fmt.Sprintf("`cargoship upload %s %s`", shellWord(r.src), dest))
 	assert.ErrorContains(t, err, "`cargoship resume clean "+r.id+"`")

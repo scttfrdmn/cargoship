@@ -8,12 +8,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
-
-// strayPrefixRemovalGuide is the guide section that says how to remove, key
-// by key, the objects an upload stored under a prefix that starts with "/"
-// or ends in "//" (#2132).
-const strayPrefixRemovalGuide = "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix"
 
 // heldRootedClause says why upload id, read from bucket, whose manifest
 // records prefix (manifest.IsRootedPrefix) and the bucket recorded, is held
@@ -127,7 +123,7 @@ func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *man
 		"leave some of them billed, or remove the objects of another copy of the upload stored there (#2141). Nothing "+
 		"was deleted. To remove them by hand, key by key, see %s",
 		m.UploadID, heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, err), bucket,
-		manifest.UploadsPrefix(prefix)+m.UploadID+"/", strayPrefixRemovalGuide)
+		manifest.UploadsPrefix(prefix)+m.UploadID+"/", pipeline.StrayPrefixRemovalGuide)
 }
 
 // refuseRootedPrune refuses a prune of dataset datasetID, read from prefix in
