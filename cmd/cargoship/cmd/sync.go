@@ -3096,9 +3096,14 @@ type legacyChunksError struct {
 
 func (e *legacyChunksError) Error() string {
 	if manifest.IsRootedPrefix(e.prefix) {
-		return fmt.Sprintf("previous version %s %s; a sync doesn't build on a chunked version that records that "+
-			"prefix, so this uploads a full version, which stores every file at the keys cargoship writes now",
-			e.uploadID, e.rootedChunks())
+		// #2139 review of 413e2134: it may be an older version of the chain
+		// than the previous one.
+		which := "previous version " + e.uploadID
+		if len(e.chain) > 0 && e.chain[0].UploadID != e.uploadID {
+			which = fmt.Sprintf("version %s, which previous version %s chains to,", e.uploadID, e.chain[0].UploadID)
+		}
+		return fmt.Sprintf("%s %s; a sync doesn't build on a chunked version that records that prefix, so this "+
+			"uploads a full version, which stores every file at the keys cargoship writes now", which, e.rootedChunks())
 	}
 	return fmt.Sprintf("previous version %s was written under the prefix %q, before #1012, so its chunks sit at \"//\" "+
 		"keys; a restore reads them there (#1113), but a sync doesn't build on them, so this uploads a full version, "+
@@ -3110,14 +3115,27 @@ func (e *legacyChunksError) Error() string {
 // where the listing there failed, or, when nothing of it is there, with its
 // manifest, which was moved or is a copy read from another prefix.
 func (e *legacyChunksError) rootedChunks() string {
+	recorded := e.recordedBucket()
 	switch {
 	case e.listErr != nil:
-		return heldRootedClause(e.bucket, e.prefix, e.uploadID, e.listErr) + ", where a restore looks for its chunks first"
+		return heldRootedClause(e.bucket, recorded, e.prefix, e.uploadID, e.listErr) +
+			", where a restore looks for its chunks first"
 	case e.held:
-		return heldRootedClause(e.bucket, e.prefix, e.uploadID, nil) + ", where a restore reads its chunks"
+		return heldRootedClause(e.bucket, recorded, e.prefix, e.uploadID, nil) + ", where a restore reads its chunks"
 	}
 	return fmt.Sprintf("%s, and a restore reads its chunks under s3://%s/%s%s/, with its manifest",
-		rootedPrefixClause(e.bucket, e.prefix), e.bucket, manifest.UploadsPrefix(e.readPrefix), e.uploadID)
+		rootedPrefixClause(e.bucket, recorded, e.prefix), e.bucket, manifest.UploadsPrefix(e.readPrefix), e.uploadID)
+}
+
+// recordedBucket is the bucket the manifest of the version records
+// (rootedPrefixClause), "" when the chain doesn't hold it.
+func (e *legacyChunksError) recordedBucket() string {
+	for _, m := range e.chain {
+		if m.UploadID == e.uploadID {
+			return m.Bucket
+		}
+	}
+	return ""
 }
 
 // chainClause says what of the chain a sync or a cycle doesn't build on, for
@@ -3125,7 +3143,8 @@ func (e *legacyChunksError) rootedChunks() string {
 // (refuseEmptyForce, emptyFullCause).
 func (e *legacyChunksError) chainClause() string {
 	if manifest.IsRootedPrefix(e.prefix) {
-		return fmt.Sprintf("has a chunked version, upload %s, that %s", e.uploadID, rootedPrefixClause(e.bucket, e.prefix))
+		return fmt.Sprintf("has a chunked version, upload %s, that %s", e.uploadID,
+			rootedPrefixClause(e.bucket, e.recordedBucket(), e.prefix))
 	}
 	return legacyChunksClause
 }

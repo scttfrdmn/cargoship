@@ -16,11 +16,11 @@ import (
 const strayPrefixRemovalGuide = "https://cargoship.app/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix"
 
 // heldRootedClause says why upload id, read from bucket, whose manifest
-// records prefix (manifest.IsRootedPrefix), is held rooted
-// (manifest.HeldRooted): objects of it are under /p/uploads/<id>/, or listErr
-// is the listing there that failed.
-func heldRootedClause(bucket, prefix, id string, listErr error) string {
-	clause := rootedPrefixClause(bucket, prefix) + ", "
+// records prefix (manifest.IsRootedPrefix) and the bucket recorded, is held
+// rooted (manifest.HeldRooted): objects of it are under /p/uploads/<id>/ in
+// bucket, or listErr is the listing there that failed.
+func heldRootedClause(bucket, recorded, prefix, id string, listErr error) string {
+	clause := rootedPrefixClause(bucket, recorded, prefix) + ", "
 	if listErr != nil {
 		// manifest.HeldRooted's error names the listing.
 		return clause + fmt.Sprintf("and the listing of where that release stored its objects failed (%v), so they "+
@@ -30,11 +30,17 @@ func heldRootedClause(bucket, prefix, id string, listErr error) string {
 }
 
 // rootedPrefixClause says where the prefix "/p" (manifest.IsRootedPrefix)
-// that an upload read from bucket records comes from (#2132).
-func rootedPrefixClause(bucket, prefix string) string {
+// that an upload read from bucket records comes from (#2132). recorded is
+// the bucket its manifest records, the one the upload was made to, which a
+// copy read from another bucket doesn't share (#2139 review of 413e2134);
+// "" for bucket.
+func rootedPrefixClause(bucket, recorded, prefix string) string {
+	if recorded == "" {
+		recorded = bucket
+	}
 	p := manifest.NormalizePrefix(prefix)
 	return fmt.Sprintf("records the prefix %q, which a release before v0.44.0 saved for an upload to s3://%s//%s, "+
-		"and `create upload` before v0.45.0 for --prefix /%s (#2132)", prefix, bucket, p, p)
+		"and `create upload` before v0.45.0 for --prefix /%s (#2132)", prefix, recorded, p, p)
 }
 
 // rootedChainError is guardedChain's refusal to build on a version chain in
@@ -52,7 +58,10 @@ func rootedPrefixClause(bucket, prefix string) string {
 // read must not go on past this.
 type rootedChainError struct {
 	bucket, latest, role, uploadID, prefix string
-	listErr                                error
+	// recorded is the bucket the version's manifest records
+	// (rootedPrefixClause).
+	recorded string
+	listErr  error
 }
 
 func (e *rootedChainError) Error() string {
@@ -62,7 +71,7 @@ func (e *rootedChainError) Error() string {
 	}
 	return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is merged "+
 		"under the new version's prefix, where they aren't (#2141). Nothing was written",
-		which, heldRootedClause(e.bucket, e.prefix, e.uploadID, e.listErr))
+		which, heldRootedClause(e.bucket, e.recorded, e.prefix, e.uploadID, e.listErr))
 }
 
 // refuseRootedChain returns a *rootedChainError for the first version of
@@ -78,7 +87,7 @@ func refuseRootedChain(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	for _, m := range chain {
 		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held && refusal == nil {
 			refusal = &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
-				prefix: m.Prefix, listErr: err}
+				prefix: m.Prefix, recorded: m.Bucket, listErr: err}
 		}
 	}
 	return refusal
@@ -117,7 +126,7 @@ func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *man
 	return fmt.Errorf("refusing to delete upload %s: its manifest %s. A delete lists only s3://%s/%s, so it would "+
 		"leave some of them billed, or remove the objects of another copy of the upload stored there (#2141). Nothing "+
 		"was deleted. To remove them by hand, key by key, see %s",
-		m.UploadID, heldRootedClause(bucket, m.Prefix, m.UploadID, err), bucket,
+		m.UploadID, heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, err), bucket,
 		manifest.UploadsPrefix(prefix)+m.UploadID+"/", strayPrefixRemovalGuide)
 }
 
@@ -133,13 +142,15 @@ func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *man
 //
 // #2139 review of 374d890b, prune nit: it names every version held rooted,
 // since one kept refuses the prune as one removed does, and the way forward,
-// #2141, until which no prune of the dataset can run.
+// #2141. #2139 review of 413e2134, N1: until then a prune runs once no
+// version is held rooted, as when its objects are moved to p/uploads/<id>/.
 func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, prefix, datasetID string,
 	members []*manifest.Manifest) error {
 	var held []string
 	for _, m := range members {
 		if h, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); h {
-			held = append(held, fmt.Sprintf("version %s %s", m.UploadID, heldRootedClause(bucket, m.Prefix, m.UploadID, err)))
+			held = append(held, fmt.Sprintf("version %s %s", m.UploadID,
+				heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, err)))
 		}
 	}
 	if len(held) == 0 {
@@ -147,7 +158,8 @@ func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	}
 	return fmt.Errorf("refusing to prune dataset %s, whichever versions --keep-last keeps: its %s. A prune resolves "+
 		"the objects of such a version there, and a kept version built on it under s3://%s/%s, so it would delete objects "+
-		"a kept version, or another copy of the version, reads, and leave others billed. Nothing was deleted. No prune of "+
-		"this dataset can run until https://github.com/scttfrdmn/cargoship/issues/2141 is fixed; keep its versions until then",
+		"a kept version, or another copy of the version, reads, and leave others billed. Nothing was deleted. Until "+
+		"https://github.com/scttfrdmn/cargoship/issues/2141 is fixed, prune refuses this dataset while a version of it has "+
+		"objects there, or the listing there fails; keep its versions until then",
 		datasetID, strings.Join(held, "; its "), bucket, manifest.UploadsPrefix(prefix))
 }
