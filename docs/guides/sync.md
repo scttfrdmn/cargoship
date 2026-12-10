@@ -173,6 +173,33 @@ now a symbolic link has no copies that stand: its files are among those the
 warning says it leaves out. A `ghostship` cycle uploads the same full version,
 and says so in its heartbeat.
 
+### A dataset copied or moved to another prefix
+
+A dataset copied or moved from `x` to `y`, its manifests with it, is a
+dataset a sync to `y` builds on, as `upload --incremental` builds on a
+version there. Each manifest still records the prefix it was written under,
+and its direct files' keys name it (`x/uploads/<id>/files/…`); read from
+`y`, they are read at the copy (`y/uploads/<id>/files/…`). Since v0.52.0 a
+version written at `y` reads each of its parents' files as that parent read
+on its own does. Before, restore and verify of such a version read the
+files it didn't change under `y` with `x` kept, at
+`y/x/uploads/<id>/files/…`, where nothing was written: they failed, and the
+sync or upload that wrote it said nothing. A version written that way
+records only its own files, so it restores now too. A chunked dataset's keys are relative to its
+prefix, so a move to another prefix never affected it. An uploader before
+v0.16.0 recorded each chunk's key with the bucket, though
+(`a/y/uploads/<id>/…`, or a URL naming the bucket), and such a dataset
+copied to another bucket was misread the same way: a version written on the
+copy read its parents' chunks under `y` with the old bucket kept, at
+`y/a/y/uploads/<id>/…`. Since v0.52.0 it reads them at the copy too
+([#2151](https://github.com/scttfrdmn/cargoship/issues/2151)). A sync or an
+incremental upload, resumed or not, also checks, before it writes the
+version, that the version's readers read each of its parents' objects where
+that parent does, and refuses otherwise, saying which. A `ghostship` cycle
+doesn't run that check. A version it writes on such a dataset still reads
+its parents' files at the copy, since restore and verify read every version
+by its parents' own prefixes and buckets.
+
 ## How change detection works
 
 A file is re-uploaded when either
