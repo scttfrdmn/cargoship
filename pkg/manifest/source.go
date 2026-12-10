@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -563,6 +565,9 @@ type ownData struct {
 	// missing (S3 answers 403 for one without s3:ListBucket).
 	denied error
 	err    error // a HEAD that failed otherwise
+	// missing holds each key looked for that S3 has no object at, nor at any
+	// other key a read looks for it at (#2133).
+	missing []string
 }
 
 // NewManifestStorageGuard returns the guard for reading the data of upload
@@ -654,7 +659,9 @@ func (g *ManifestStorageGuard) Notes() []string {
 // read would get, nil when there is none; Notes has what it couldn't prove.
 // A HEAD of a data object that fails is returned as it is, not as a refusal:
 // nothing shows how the data is stored. So, when no data at or below the
-// manifest was found at all, is why the first object looked for wasn't.
+// manifest was found at all, is why the first object looked for wasn't: S3's
+// refusal, or an error that wraps ErrDataObjectMissing when it isn't there.
+// Missing names each object found missing, whatever CheckHead returns.
 func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -672,7 +679,30 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 	if o.denied != nil {
 		return o.denied
 	}
-	return fmt.Errorf("HEAD s3://%s/%s: the data object isn't there", g.bucket, o.key)
+	return fmt.Errorf("HEAD s3://%s/%s: %w", g.bucket, o.key, ErrDataObjectMissing)
+}
+
+// ErrDataObjectMissing is wrapped by CheckHead's error when it found no data
+// object and the first one it looked for isn't there: S3 answered not found,
+// not a refusal, at its key and at every other key a read looks for it at
+// (#2133).
+var ErrDataObjectMissing = errors.New("the data object isn't there")
+
+// Missing returns the keys of the data objects the guard's HEADs found
+// missing: S3 answered not found at the key and at every other key a read
+// looks for the object at (#2133), so a read of it fails. A HEAD S3 refused
+// doesn't count. S3 refuses a HEAD of a missing object to a caller without
+// s3:ListBucket, so the refusal doesn't show that the object is gone. The
+// newest version's keys come first, each version's in the order they were
+// looked for.
+func (g *ManifestStorageGuard) Missing() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var keys []string
+	for _, i := range slices.Sorted(maps.Keys(g.own)) {
+		keys = append(keys, g.own[i].missing...)
+	}
+	return keys
 }
 
 // CheckChain judges the chain as a read of all of its data would, but reads
@@ -980,6 +1010,7 @@ func (g *ManifestStorageGuard) ownOf(ctx context.Context, i int) *ownData {
 			o.enc = ObjectEncryption{Algorithm: string(out.ServerSideEncryption), KMSKeyID: aws.ToString(out.SSEKMSKeyId)}
 			return o
 		case isNotFound(err):
+			o.missing = append(o.missing, key)
 		case isAccessDenied(err):
 			o.denied = err
 			return o

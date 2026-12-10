@@ -36,14 +36,21 @@ func NewVerifyCmd() *cobra.Command {
 		Short: "Check an upload's manifest; with --deep, re-read and re-hash its stored data",
 		Long: `Verify the integrity of a CargoShip upload, at one of three depths.
 
-By default, verify checks the manifest only. It downloads the manifest and runs
-its validation: the version and metadata are present, and the shard counts,
-chunk and file references, file counts and size totals agree. It also reports
-which checksums the manifest records: each chunk's, either for the whole object
-or, for a framed chunk, one per frame, and each file's own. It warns only about
-data --deep would have no checksum to check. It does NOT read the stored data,
-so it can't detect a chunk that is missing, corrupted or replaced in S3. A pass
-means the manifest is consistent, not that the data is intact.
+By default, verify checks the manifest. It downloads the manifest and runs its
+validation: the version and metadata are present, and the shard counts, chunk
+and file references, file counts and size totals agree. It also reports which
+checksums the manifest records: each chunk's, either for the whole object or,
+for a framed chunk, one per frame, and each file's own. It warns only about
+data --deep would have no checksum to check. It does NOT read the stored data.
+For a plaintext manifest it HEADs a few of the data objects it names, up to
+three of a version's, to see how they are stored (see below). When S3 has no
+object at a key it HEADs, nor at any other key a read looks for that object
+at, verify names the key and fails: restore can't read the object. A HEAD S3
+refuses proves nothing, since S3 refuses a HEAD of a missing object to a
+caller without s3:ListBucket, so that check is "not checked". Only --deep
+reads every object, so a pass can't detect every chunk that is missing, nor
+one that is corrupted or replaced in S3. A pass means the manifest is
+consistent, not that the data is intact.
 
 --deep checks the data. It downloads every stored object, recomputes its
 SHA-256 and compares it with the checksums recorded at upload time, then reads
@@ -104,8 +111,10 @@ version that stores none, the version before it's. One stored without the key
 may have replaced an encrypted manifest, so --deep fails. A manifest written
 before v0.44.0 can't be checked this way and gets a warning.
 --trust-plaintext-manifest accepts one you know is genuine. Without --deep,
-verify reads no data, so it can't refuse the manifest; it reads how one data
-object is stored, and warns when --deep would refuse the manifest read.
+verify reads no data, so it can't refuse the manifest. It reads how the data
+is stored, with HEADs of up to three of each version's data objects, from the
+version read down its chain until one is under a KMS key, and warns when
+--deep would refuse the manifest read.
 
 Give several upload URLs and verify checks each of them in turn, all of them
 whatever any one finds, and fails if any does. An upload given twice is
@@ -213,10 +222,11 @@ Exit Codes:
 				// #2017 review round 2: as list says it, on stderr.
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), spelledCopiesNote(uploadID, manifest.CopiesUnderRootSpellings(eff)))
 				readChain := manifest.NewReadChain(prefix, chain, srcs)
+				var missing []string
 				if !deep {
 					// #1581: --deep checks this against every object it reads.
 					storage := manifest.NewManifestStorageGuard(s3Client, bucket, prefix, uploadID).Chain(readChain).Trust(trustPlaintext)
-					warnManifestStorage(ctx, os.Stdout, storage)
+					missing = warnManifestStorage(ctx, os.Stdout, bucket, storage)
 				}
 				fmt.Println()
 
@@ -260,6 +270,15 @@ Exit Codes:
 						fmt.Printf("   Mode: Full validation (all checks)\n\n")
 						validationResult = validator.Validate()
 					}
+				}
+
+				// #2133: a data object a HEAD above found missing can't be
+				// read, however consistent the manifest is.
+				if validationResult.Valid && len(missing) > 0 {
+					fmt.Printf("❌ Validation: FAIL\n\n")
+					fmt.Printf("   The manifest is consistent, but S3 has no object at %d of the keys it names (above), so a restore of what is stored there fails.\n", len(missing))
+					fmt.Printf("   💡 Run with --deep to check every object the manifest names\n\n")
+					return ErrSilent
 				}
 
 				// Display validation results
@@ -669,25 +688,36 @@ func readRefusal(w io.Writer, storage manifestStorageVerdict, verb string, resto
 }
 
 // warnManifestStorage is what verify says about how the manifest it read is
-// stored, without --deep (#1581). It reads no data, so it refuses nothing and
-// leaves the exit code alone, but one HEAD of a data object shows whether
-// --deep would refuse the manifest: the first the manifest names of its own,
-// or when it names none (#1615), the nearest older version's. Only when that
-// object is under a KMS key does a second HEAD read how a plaintext manifest
-// object is stored; an encrypted one takes none (see CheckHead).
-func warnManifestStorage(ctx context.Context, w io.Writer, storage *manifest.ManifestStorageGuard) {
+// stored, without --deep (#1581). It reads no data, so it refuses nothing, but
+// HEADs of data objects show whether --deep would refuse the manifest: up to
+// three of each version's own, from the version read down its chain (#1615),
+// until one is under a KMS key. Only then does a further HEAD read how a
+// plaintext manifest object is stored; an encrypted one takes none (see
+// CheckHead). It names each data object in bucket its HEADs found missing,
+// and returns their keys (#2133): a read of one fails, so verify does. A HEAD
+// S3 refused is "not checked", as before.
+func warnManifestStorage(ctx context.Context, w io.Writer, bucket string, storage *manifest.ManifestStorageGuard) []string {
 	err := storage.CheckHead(ctx)
 	for _, n := range storage.Notes() {
 		_, _ = fmt.Fprintf(w, "⚠️  %s\n", n)
+	}
+	missing := storage.Missing()
+	for _, k := range missing {
+		_, _ = fmt.Fprintf(w, "❌ Data object missing: s3://%s/%s: S3 has no object there, nor at any other key a read looks for it at\n", bucket, k)
 	}
 	switch {
 	case errors.Is(err, manifest.ErrManifestDowngrade):
 		_, _ = fmt.Fprintf(w, "⚠️  The manifest is not trusted: %v\n"+
 			"   verify --deep refuses this manifest, and restore, download, browse and shell read no data through it.\n"+
 			"   💡 %s\n", err, trustPlaintextHint)
+	case errors.Is(err, manifest.ErrDataObjectMissing):
+		// #2140 review: an older version's HEAD may have been refused, so
+		// only the first object looked for is known to be missing.
+		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: no data object it looked for was found (%v)\n", err)
 	case err != nil:
 		_, _ = fmt.Fprintf(w, "   Manifest storage: not checked: %v\n", err)
 	}
+	return missing
 }
 
 // checksumName names m's checksum algorithm for output: "sha256", or

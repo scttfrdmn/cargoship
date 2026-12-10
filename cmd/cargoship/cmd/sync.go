@@ -372,6 +372,13 @@ version instead.
 					if err := parent.checkData(previousManifest); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #2151: nor on a chain whose objects the new version's
+					// readers would read where its versions don't store them,
+					// as a copy of it at another prefix was read.
+					if err := refuseMisreadChain(bucket, prefix, chain,
+						"run `cargoship sync --force` to upload every file as a full version of the dataset"); err != nil {
+						return fmt.Errorf("sync failed: %w", err)
+					}
 					// #1934: a version a run of this sync stored, but lost the
 					// response to its manifest's write, so it recorded nothing.
 					if !dryRun {

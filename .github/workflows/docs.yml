@@ -11,21 +11,37 @@ on:
     # A new release tag ships a new "latest": rebuild so the root tree tracks it.
     tags:
       - 'v*'
+  # Build-only check (#2155): runs the build-pr job below and nothing else, so a
+  # PR that breaks the site fails its own checks. Before, only the push run built
+  # the site, and main's deploy failed for 59 pushes in a row while every PR was
+  # green. No paths filter, for the reason above: a PR that changes only
+  # cmd/cargoship changes the generated CLI reference the site includes.
+  pull_request:
+    branches:
+      - main
   workflow_dispatch:
 
+# The Pages and id-token grants are on the jobs that deploy (build, deploy), so
+# the pull-request job gets neither.
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# Allow one concurrent deployment; don't cancel an in-progress deploy.
+# Allow one concurrent deployment; don't cancel an in-progress deploy. A pull
+# request's run never deploys, so it takes a group of its own per PR, where a
+# newer push cancels the older run. It must not join "pages": a pending run
+# there replaces the pending deploy.
 concurrency:
-  group: "pages"
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.event.pull_request.number) || 'pages' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     outputs:
       release_pending: ${{ steps.refs.outputs.release_pending }}
     steps:
@@ -258,6 +274,11 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    # Skipped whenever build is, so never on a pull request.
     needs: build
     # #898: skip while a release is pending so the tag run deploys this SHA first.
     if: needs.build.outputs.release_pending != 'true'
@@ -265,3 +286,66 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # #2155: build the PR's tree as the dev (main) tree is built once it merges,
+  # with the same CLI-reference check, build and asset check, so a PR that would
+  # fail main's run fails here. It stages, uploads and deploys nothing. The root
+  # tree isn't built here: it is a release tag's tree, which main's run already
+  # built as the dev tree.
+  build-pr:
+    name: Build docs (pull request, no deploy)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing here pushes or fetches, and npm ci runs install scripts.
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+
+      - name: Check CLI reference is in sync (pull request)
+        run: |
+          ./docs/scripts/gen-cli.sh
+          if ! git diff --quiet -- docs/gen/cli; then
+            echo "::error::docs/gen/cli is out of date. Run ./docs/scripts/gen-cli.sh and commit the result."
+            git --no-pager diff --stat -- docs/gen/cli
+            exit 1
+          fi
+
+      - name: Install deps
+        working-directory: docs
+        run: npm ci
+
+      - name: Build docs (as the dev tree)
+        working-directory: docs
+        env:
+          DOCS_BASE: /dev/
+          DOCS_VERSION_LABEL: dev
+        run: npm run build
+
+      - name: Assert the built site contains its static assets
+        run: |
+          missing=0
+          for f in logo-512.png hero.png og-cover.png; do
+            if [ -s "docs/.vitepress/dist/$f" ]; then
+              echo "ok: $f ($(wc -c <"docs/.vitepress/dist/$f") bytes)"
+            else
+              echo "::error::docs/.vitepress/dist/$f is missing or empty; the site references it, so it would 404 in production"
+              missing=1
+            fi
+          done
+          exit $missing

@@ -1115,8 +1115,9 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 	if dryRun {
 		will = "would fail"
 	}
-	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s: the destination can't create their names, so nothing is requested or "+
-		"fetched for them:\n", len(refused), will)
+	// #2112: each line says why, as an 8.3 alias's refusal isn't a name the
+	// destination can't create.
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s, so nothing is requested or fetched for them:\n", len(refused), will)
 	for i, r := range refused {
 		if i == maxListedCopies {
 			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
@@ -1135,8 +1136,9 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 //
 // #2104: the chunks are those run's targets need, but for those only the
 // targets it refuses need. A file whose name the destination can't create
-// fails before anything is fetched for it (#2072), but a restore from
-// Glacier had requested, and paid for, its chunk's retrieval. They are found
+// fails before anything is fetched for it (#2072), as does one an 8.3 alias
+// would write over a file already there (#2071 step 3, #2112), but a restore
+// from Glacier had requested, and paid for, its chunk's retrieval. They are found
 // here, in the one pre-flight restore and browse take, so that neither can
 // request such a chunk (#2108 review, Low 1). They are named on w where the
 // restore won't name them all itself: in a dry run, in one that exits

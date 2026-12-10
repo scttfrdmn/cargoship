@@ -573,15 +573,46 @@ type ObjectKeys struct {
 	// read from (InCleanedPrefix), and ownShaped those of outside that name
 	// an upload's own object (OwnObjectInCleanedPrefix).
 	cleaned, outside, ownShaped map[string]bool
+	// recordedIn maps each key of an entry recorded under another prefix
+	// than recordedPrefix, or in another bucket than bucket, as a merged
+	// chain's older version may be (entryPrefix, #2151), to its own. The
+	// first entry of a key says.
+	recordedIn map[string]entryPrefix
 }
 
 // NewObjectKeys returns where the objects m records are when m is read from
 // readPrefix. It reads m as it is then: an entry added or changed later is
 // resolved as ResolveObjectKeyAt resolves it.
+//
+// #2151: each entry is resolved against the prefix its own version records
+// (entryPrefix), and re-rooted from it at readPrefix, as that version read
+// on its own is. A merged chain takes the newest version's prefix, so a
+// version built on a copy of its parent at another prefix read the parent's
+// file keys, which name the prefix the parent was written under, under the
+// new one: at y/x/uploads/<id>/files/… for a parent written under x and
+// read from y, where nothing was written. And against the bucket its own
+// version records: a key qualified with a bucket, as an uploader before
+// v0.16.0 recorded one, is stripped of that version's bucket, not of the
+// newest's, which a copy of the chain to another bucket records.
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
 		k.rooted = m.Prefix
+	}
+	note := func(key string, in entryPrefix) {
+		if _, seen := k.recordedIn[key]; key == "" || !in.set || seen {
+			return
+		}
+		if k.recordedIn == nil {
+			k.recordedIn = map[string]entryPrefix{}
+		}
+		k.recordedIn[key] = in
+	}
+	for i := range m.Files {
+		note(m.Files[i].S3Key, m.Files[i].recordedIn)
+	}
+	for i := range m.Chunks {
+		note(m.Chunks[i].S3Key, m.Chunks[i].recordedIn)
 	}
 	for i := range m.Files {
 		f := &m.Files[i]
@@ -599,7 +630,7 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 			k.cleaned[f.S3Key] = true
 			if key := k.Key(f.S3Key); key == strings.TrimLeft(f.S3Key, "/") {
 				k.outside[key] = true
-				if ownObjectShaped(cleanedPrefix(m.Prefix), key) { // #2088 review, R2
+				if ownObjectShaped(cleanedPrefix(k.prefixOf(f.S3Key)), key) { // #2088 review, R2
 					k.ownShaped[key] = true
 				}
 			}
@@ -607,14 +638,15 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	}
 	for i := range m.Chunks {
 		c := &m.Chunks[i]
-		if c.S3Key == "" || !mayBeAtPriorKey(c, m.Version, m.Prefix) {
+		rec, bucket := k.recordedAt(c.S3Key)
+		if c.S3Key == "" || !mayBeAtPriorKey(c, m.Version, rec) {
 			continue
 		}
 		if _, ok := k.rootedKey(c.S3Key); ok {
 			continue // where the release that recorded it stored it (#2132)
 		}
 		key := k.Key(c.S3Key)
-		if prior := rerootKey(m.Prefix, readPrefix, resolveBefore1637(m.Prefix, m.Bucket, c.S3Key)); prior != key {
+		if prior := rerootKey(rec, readPrefix, resolveBefore1637(rec, bucket, c.S3Key)); prior != key {
 			if k.prior == nil {
 				k.prior = map[string]string{}
 			}
@@ -661,21 +693,45 @@ func mayBeAtPriorKey(c *ChunkEntry, manifestVersion, recordedPrefix string) bool
 // ResolveObjectKey scoped it under the prefix again, at x//y/x/y/uploads/…,
 // which was never written: such an upload couldn't be restored, verified or
 // deleted.
+//
+// #2151: every key is resolved against the prefix and bucket its entry was
+// recorded under (recordedAt). A rooted view's key is read as stored first
+// (rootedKey, #2132): an older version from another bucket carries its own
+// entry fields while the view is rooted, and resolving it by them first
+// would drop the rooted reading.
 func (k *ObjectKeys) Key(s3Key string) string {
 	if key, ok := k.rootedKey(s3Key); ok {
 		return key
 	}
+	recorded, bucket := k.recordedAt(s3Key)
 	if k.cleaned[s3Key] {
 		key := strings.TrimLeft(s3Key, "/")
-		if rec, at := strings.Trim(k.recordedPrefix, "/"), strings.Trim(k.readPrefix, "/"); rec != at {
+		if rec, at := strings.Trim(recorded, "/"), strings.Trim(k.readPrefix, "/"); rec != at {
 			return joinPrefix(at, strings.TrimPrefix(key, cleanedPrefix(rec)+"/"))
 		}
 		return key
 	}
 	if k.allFull || k.full[s3Key] {
-		return rerootKey(k.recordedPrefix, k.readPrefix, resolveFullKey(k.recordedPrefix, k.bucket, s3Key))
+		return rerootKey(recorded, k.readPrefix, resolveFullKey(recorded, bucket, s3Key))
 	}
-	return ResolveObjectKeyAt(k.recordedPrefix, k.readPrefix, k.bucket, s3Key)
+	return ResolveObjectKeyAt(recorded, k.readPrefix, bucket, s3Key)
+}
+
+// recordedAt returns the prefix and bucket the entry whose key is s3Key was
+// recorded under: its own version's (entryPrefix, #2151), or the
+// manifest's.
+func (k *ObjectKeys) recordedAt(s3Key string) (prefix, bucket string) {
+	if p, ok := k.recordedIn[s3Key]; ok {
+		return p.prefix, p.bucket
+	}
+	return k.recordedPrefix, k.bucket
+}
+
+// prefixOf returns the prefix the entry whose key is s3Key was recorded
+// under (recordedAt).
+func (k *ObjectKeys) prefixOf(s3Key string) string {
+	prefix, _ := k.recordedAt(s3Key)
+	return prefix
 }
 
 // rootedKey returns the key a release before v0.44.0 stored the object s3Key
