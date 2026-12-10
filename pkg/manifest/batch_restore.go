@@ -1655,7 +1655,8 @@ func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, e
 			return makes, err
 		}
 	}
-	superseded, copies, err = se.outputCollisions(destDir, entries, fold, foldNorm, asked)
+	superseded, copies, err = se.outputCollisions(destDir, entries, fold, foldNorm, asked,
+		assumedAnswers{fold: fold && foldErr != nil, foldNorm: foldNorm && normErr != nil})
 	if !errors.Is(err, ErrOutputCollision) {
 		return superseded, copies, err
 	}
@@ -1684,7 +1685,8 @@ func (se *SelectiveExtractor) collisionsProbing(root *os.Root, destDir string, e
 	if !shortAsked || shortErr != nil {
 		answered = nil
 	}
-	if _, _, definite := se.outputCollisions(destDir, entries, fold, foldNorm, answered); errors.Is(definite, ErrOutputCollision) {
+	if _, _, definite := se.outputCollisions(destDir, entries, fold, foldNorm, answered, assumedAnswers{}); errors.Is(definite,
+		ErrOutputCollision) {
 		return nil, nil, err // one holds whatever the probes would answer
 	}
 	return nil, nil, probeFailed
@@ -1742,13 +1744,20 @@ func askedOnce(probe func() (bool, error)) func() (bool, error) {
 	}
 }
 
-// makesShort is shortNames' answer, if it is set.
-func makesShort(shortNames func() (bool, error)) bool {
-	if shortNames == nil {
-		return false
+// assumedAnswers says which of the answers outputCollisions is given about a
+// destination a restore assumed, as the probe that asks failed (#2128 delta
+// review): that it ignores case (fold), or Unicode normalization
+// (foldNorm). Whether it makes 8.3 short names says so itself, by the error
+// its shortNames returns.
+type assumedAnswers struct{ fold, foldNorm bool }
+
+// ignores says that a destination ignores what, or, when assumed, that it
+// is assumed to.
+func ignores(assumed bool, what string) string {
+	if assumed {
+		return "is assumed to ignore " + what
 	}
-	makes, _ := shortNames()
-	return makes
+	return "ignores " + what
 }
 
 // aliasedTargets is #2071 step 3 for a restore of entries to destDir, by
@@ -1801,7 +1810,9 @@ func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entr
 // outputCollisions is checkOutputCollisions for a destination that ignores
 // case when fold, and Unicode normalization when foldNorm, and that makes
 // 8.3 short names when shortNames, if set, reports so. The error
-// shortNames returns, why its answer is assumed, is collisionsProbing's.
+// shortNames returns, why its answer is assumed, is collisionsProbing's;
+// assumed says which of fold and foldNorm are, so that the refusal doesn't
+// state them as fact (#2128 delta review).
 //
 // #2017 review round 3: each entry was compared with the first to claim its
 // path on the destination. On one that ignores case, a copy of x.txt was
@@ -1813,8 +1824,8 @@ func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entr
 // it (fileAt), as placesOfCopies finds a file's copies, and the paths are
 // folded only between files. The copies decided are placesOfCopies', so a
 // restore refuses a --keep-copy only as CheckKeepCopies does.
-func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() (bool, error)) (superseded map[string]string,
-	copies []leftOutCopy, err error) {
+func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() (bool, error),
+	assumed assumedAnswers) (superseded map[string]string, copies []leftOutCopy, err error) {
 	type file struct {
 		out   string
 		paths []string // its entries' recorded paths, each once: its copies
@@ -1905,7 +1916,7 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	// #2071: and two names in one directory that a volume making 8.3 short
 	// names opens as one file, by the alias it gives the longer. The volume
 	// is asked only when the names hold such a pair.
-	var byShort bool
+	var byShort, shortAssumed bool
 	if shortNames != nil {
 		outputs := make(map[string]string, len(owner))
 		for _, f := range owner {
@@ -1913,20 +1924,26 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 				outputs[f.paths[0]] = filepath.ToSlash(rel)
 			}
 		}
-		if pairs := shortAliasPairs(outputs); len(pairs) > 0 && makesShort(shortNames) {
-			byShort = true
-			for _, p := range pairs {
-				n++
-				switch {
-				case len(collisions) >= maxListedCollisions:
-				case p[1].stored == "": // restoreTempName
-					collisions = append(collisions, fmt.Sprintf("%s restores under a name of the restore's own "+
-						"temporary files there, as Windows opens %q as the 8.3 short name of one (%s<hex>.tmp)",
-						p[0].stored, p[0].name, restoreTempPrefix))
-				default:
-					collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
-						"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
-				}
+		var pairs [][2]storedName
+		if pairs = shortAliasPairs(outputs); len(pairs) > 0 {
+			var why error
+			byShort, why = shortNames()
+			shortAssumed = byShort && why != nil // #2128 delta review
+		}
+		if !byShort {
+			pairs = nil
+		}
+		for _, p := range pairs {
+			n++
+			switch {
+			case len(collisions) >= maxListedCollisions:
+			case p[1].stored == "": // restoreTempName
+				collisions = append(collisions, fmt.Sprintf("%s restores under a name of the restore's own "+
+					"temporary files there, as Windows opens %q as the 8.3 short name of one (%s<hex>.tmp)",
+					p[0].stored, p[0].name, restoreTempPrefix))
+			default:
+				collisions = append(collisions, fmt.Sprintf("%s and %s restore under one name there, as Windows "+
+					"opens %q as the 8.3 short name of %q", p[0].stored, p[1].stored, p[0].name, p[1].name))
 			}
 		}
 	}
@@ -1940,15 +1957,21 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		if se.flatten {
 			hint += " or without --flatten"
 		}
+		// #2128 delta review: an answer assumed, as its probe failed, isn't
+		// stated as fact.
 		if byShort {
-			hint += "; the destination volume makes 8.3 short names (Windows): restore on Linux or macOS, or " +
-				"to a volume that makes none"
+			makes := "makes"
+			if shortAssumed {
+				makes = "is assumed to make"
+			}
+			hint += "; the destination volume " + makes + " 8.3 short names (Windows): restore on Linux or macOS, " +
+				"or to a volume that makes none"
 		}
 		if byCase {
-			hint += "; the destination filesystem ignores case"
+			hint += "; the destination filesystem " + ignores(assumed.fold, "case")
 		}
 		if byNorm {
-			hint += "; the destination filesystem ignores Unicode normalization (NFC/NFD)"
+			hint += "; the destination filesystem " + ignores(assumed.foldNorm, "Unicode normalization (NFC/NFD)")
 		}
 		if byTrim {
 			hint += "; the destination ignores trailing dots and spaces in a name (Windows)"

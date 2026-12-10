@@ -644,11 +644,14 @@ destination that is briefly full or read-only, the restore assumes the
 platform's usual answer: macOS and Windows filesystems ignore case, and a
 Windows volume makes short names. Two files at one path only by such an
 answer don't fail the job. The check leaves it pending and names the probe's
-error, so you can check it again once the destination can be written. A
-download refused the same way leaves a ready job ready, names the probe's
-error, and says to download it again once the destination can be written.
-Its retrieval is paid for, and the restored copies expire, so it isn't
-thrown away.
+error, so you can check it again once the destination can be written, or run
+the restore again to another destination. A download refused the same way
+leaves a ready job ready, names the probe's error, and says to download it
+again once the destination can be written, or to another destination with
+`--output`. Its retrieval is paid for, and the restored copies expire, so it
+isn't thrown away. Some probes fail on a destination however often they are
+made, such as the short-name probe on some network shares, so another
+destination is the way on.
 
 ## Deferred restore jobs
 

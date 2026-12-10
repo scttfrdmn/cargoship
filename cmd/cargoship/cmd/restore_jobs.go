@@ -127,7 +127,8 @@ short names, is found by writing a probe file there. When that fails, as on a
 destination briefly full or read-only, the check assumes the platform's usual
 answer. Two files at one path only by such an answer leave the job pending,
 and the check names the probe's error: check it again once the destination
-can be written.
+can be written, or run the restore again to another destination, as some
+probes fail on a destination however often they are made.
 
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed
@@ -363,7 +364,7 @@ func notPending(job *restore.Job, flags string) string {
 func failUnliftable(store *restore.Store, j *restore.Job, refused *downloadRefusedError) string {
 	if unprobed(refused.refusal) {
 		return "; that rests on a probe of the destination that failed, so the job stays pending: check it again " +
-			"once the destination can be written"
+			"once the destination can be written, or run the restore again to another destination"
 	}
 	if !noFlagLifts(refused.refusal) {
 		return ""
@@ -670,7 +671,8 @@ both. Whether the destination ignores case or Unicode normalization, or makes
 on a destination briefly full or read-only, the download assumes the
 platform's usual answer. Two files at one path only by such an answer leave
 the job ready instead: the error names the probe's, and says to download it
-again once the destination can be written.`,
+again once the destination can be written, or to another destination with
+--output, as some probes fail on a destination however often they are made.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			jobID := args[0]
@@ -926,11 +928,12 @@ func jobUploadLocation(job *restore.Job) (bucket, prefix, uploadID string, err e
 // probe of the destination failed (unprobed), as on a destination briefly
 // full or read-only, leave the job ready too, and the error, which names
 // the probe's, says to download it again once the destination can be
-// written. The retrieval is paid for, and its restored copies expire, so a
+// written, or to another destination (#2128 delta review, nit: some probes
+// always fail, such as GetShortPathName on some shares). The retrieval is paid for, and its restored copies expire, so a
 // failed job would throw away a download that can still be made.
 func downloadFailed(store *restore.Store, job *restore.Job, err error) error {
 	if unprobed(err) {
-		err = fmt.Errorf("%w; download it again once the destination can be written", err)
+		err = fmt.Errorf("%w; download it again once the destination can be written, or to another destination with --output", err)
 	}
 	if unprobed(err) || errors.Is(err, manifest.ErrExistingFiles) || errors.Is(err, manifest.ErrSupersededNames) ||
 		errors.Is(err, manifest.ErrTwoCopies) || errors.Is(err, manifest.ErrKeepCopy) {

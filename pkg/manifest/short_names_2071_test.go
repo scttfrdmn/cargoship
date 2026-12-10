@@ -89,7 +89,7 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 		return func() (bool, error) { asked++; return makes, nil }
 	}
 	se := NewSelectiveExtractor(m, nil, 0)
-	_, _, err := se.outputCollisions(dest, entries, true, false, probe(true))
+	_, _, err := se.outputCollisions(dest, entries, true, false, probe(true), assumedAnswers{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "1 output path collision(s)")
 	assert.Contains(t, err.Error(), `/src/LONGFI~1.TXT and /src/LongFileName.txt restore under one name there, as `+
@@ -98,10 +98,10 @@ func TestOutputCollisions_AShortNamePair(t *testing.T) {
 		"macOS, or to a volume that makes none")
 	assert.Equal(t, 1, asked)
 
-	_, _, err = se.outputCollisions(dest, entries, true, false, probe(false))
+	_, _, err = se.outputCollisions(dest, entries, true, false, probe(false), assumedAnswers{})
 	assert.NoError(t, err, "a volume that makes no short names keeps them apart")
 	asked = 0
-	_, _, err = se.outputCollisions(dest, entries[1:], true, false, probe(true))
+	_, _, err = se.outputCollisions(dest, entries[1:], true, false, probe(true), assumedAnswers{})
 	assert.NoError(t, err)
 	assert.Zero(t, asked, "no pair, no probe")
 }
@@ -147,7 +147,7 @@ func TestOutputCollisions_TheRestoresOwnTemporaryFiles(t *testing.T) {
 				return func() (bool, error) { asked++; return makes, nil }
 			}
 			se := NewSelectiveExtractor(m, nil, 0)
-			_, _, err := se.outputCollisions(t.TempDir(), entries, true, false, probe(true))
+			_, _, err := se.outputCollisions(t.TempDir(), entries, true, false, probe(true), assumedAnswers{})
 			if c.short == "" {
 				assert.NoError(t, err)
 				assert.Zero(t, asked, "no pair, no probe")
@@ -159,7 +159,7 @@ func TestOutputCollisions_TheRestoresOwnTemporaryFiles(t *testing.T) {
 			assert.Contains(t, err.Error(), "the destination volume makes 8.3 short names (Windows)")
 			assert.Equal(t, 1, asked)
 
-			_, _, err = se.outputCollisions(t.TempDir(), entries, true, false, probe(false))
+			_, _, err = se.outputCollisions(t.TempDir(), entries, true, false, probe(false), assumedAnswers{})
 			assert.NoError(t, err, "a volume that makes no short names gives the temporary files none")
 		})
 	}

@@ -75,8 +75,8 @@ records the flag with the job and requests the retrieval again. A refusal no
 flag lifts, two files at one path or a selection that names no file, also marks
 the job failed, unless the collision rests on a probe of the destination that
 failed. A `restore jobs download` refused for such a collision exits `1` and
-leaves the job ready, to download again once the destination can be written.
-If the
+leaves the job ready, to download again once the destination can be written,
+or to another destination with `--output`. If the
 job can't be saved, the restore exits `1` instead: nothing records it, so run the
 restore again later. See
 [Deferred restore jobs](/guides/restoring#deferred-restore-jobs).

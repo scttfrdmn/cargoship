@@ -382,7 +382,7 @@ func TestFailUnliftable(t *testing.T) {
 	const failed = "; no flag lifts that, so the job is marked failed, as its download would be, and " +
 		"'cargoship restore jobs clean' removes it"
 	const unprobed = "; that rests on a probe of the destination that failed, so the job stays pending: check it " +
-		"again once the destination can be written"
+		"again once the destination can be written, or run the restore again to another destination"
 	collided := fmt.Errorf("%w: 1 output path collision(s), so a file would be silently lost", manifest.ErrOutputCollision)
 	twoCopies := fmt.Errorf("%w: … re-run with --keep-copy", manifest.ErrTwoCopies)
 	assumed := fmt.Errorf("%w; %w, so the restore assumed it ignores case: case probe: %w", collided, manifest.ErrProbeFailed,

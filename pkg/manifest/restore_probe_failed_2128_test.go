@@ -31,16 +31,18 @@ func TestRestoreRefusal_ACollisionOnAFailedProbe(t *testing.T) {
 		flatten  bool
 		folds    bool
 		probeErr error
-		collides bool // ErrOutputCollision
-		assumed  bool // ErrProbeFailed, and the probe's error
+		collides bool   // ErrOutputCollision
+		assumed  bool   // ErrProbeFailed, and the probe's error
+		hint     string // what the refusal says of the destination's case, if anything
 	}{
-		{"a case pair, on a probe that failed", byCase, false, true, failed, true, true},
-		{"a case pair, on a probe that answered", byCase, false, true, nil, true, false},
-		{"a case pair, on a probe that found case kept", byCase, false, false, nil, false, false},
-		{"a case pair, on a probe that failed and assumed case kept", byCase, false, false, failed, false, false},
-		{"a --flatten pair, on a probe that failed", byFlatten, true, true, failed, true, false},
+		{"a case pair, on a probe that failed", byCase, false, true, failed, true, true,
+			"the destination filesystem is assumed to ignore case"},
+		{"a case pair, on a probe that answered", byCase, false, true, nil, true, false, "the destination filesystem ignores case"},
+		{"a case pair, on a probe that found case kept", byCase, false, false, nil, false, false, ""},
+		{"a case pair, on a probe that failed and assumed case kept", byCase, false, false, failed, false, false, ""},
+		{"a --flatten pair, on a probe that failed", byFlatten, true, true, failed, true, false, ""},
 		{"a case pair beside a --flatten pair, on a probe that failed", append(append([]FileEntry{}, byCase...), byFlatten...),
-			true, true, failed, true, false},
+			true, true, failed, true, false, "the destination filesystem is assumed to ignore case"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := refusalCase{files: tc.files, flatten: tc.flatten}
@@ -56,6 +58,13 @@ func TestRestoreRefusal_ACollisionOnAFailedProbe(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, ErrOutputCollision)
+			// #2128 delta review, nit: an assumed answer isn't stated as fact.
+			if tc.hint != "" {
+				assert.ErrorContains(t, err, "; "+tc.hint+")")
+			} else {
+				assert.NotContains(t, err.Error(), "ignore case")
+				assert.NotContains(t, err.Error(), "ignores case)")
+			}
 			if !tc.assumed {
 				assert.NotErrorIs(t, err, ErrProbeFailed, "the collision holds whatever the destination")
 				return
@@ -92,9 +101,12 @@ func TestRestoreRefusal_AShortNamePairOnAFailedProbe(t *testing.T) {
 			assert.ErrorContains(t, err, "restore under one name there")
 			assert.Equal(t, 1, asked, "the volume is asked once")
 			if probeErr == nil {
+				assert.ErrorContains(t, err, "; the destination volume makes 8.3 short names (Windows)")
 				assert.NotErrorIs(t, err, ErrProbeFailed)
 				return
 			}
+			// #2128 delta review, nit: an assumed answer isn't stated as fact.
+			assert.ErrorContains(t, err, "; the destination volume is assumed to make 8.3 short names (Windows)")
 			assert.ErrorIs(t, err, ErrProbeFailed)
 			assert.ErrorIs(t, err, failed)
 			assert.ErrorContains(t, err, "so the restore assumed its volume makes 8.3 short names: "+failed.Error())
@@ -129,7 +141,11 @@ func TestRestoreRefusal_ANormalizationPairOnAFailedProbe(t *testing.T) {
 			se.normProbe = func(*os.Root) (bool, error) { return true, failed }
 			err := se.RestoreRefusal(t.Context(), targets, c.destWith(t))
 			require.ErrorIs(t, err, ErrOutputCollision)
+			// #2128 delta review, nit: an assumed answer isn't stated as fact.
+			assert.ErrorContains(t, err, "the destination filesystem is assumed to ignore Unicode normalization (NFC/NFD)")
+			assert.NotContains(t, err.Error(), "filesystem ignores Unicode normalization")
 			if !tc.assumed {
+				assert.ErrorContains(t, err, "the destination filesystem ignores case;", "the case probe answered")
 				assert.NotErrorIs(t, err, ErrProbeFailed, "Foo/foo is one path whatever normalization does")
 				return
 			}

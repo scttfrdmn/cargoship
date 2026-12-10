@@ -36,7 +36,8 @@ short names, is found by writing a probe file there. When that fails, as on a
 destination briefly full or read-only, the check assumes the platform's usual
 answer. Two files at one path only by such an answer leave the job pending,
 and the check names the probe's error: check it again once the destination
-can be written.
+can be written, or run the restore again to another destination, as some
+probes fail on a destination however often they are made.
 
 Exit status: 0 when every job checked is ready (or none is pending), 75 when
 one is still waiting on its Glacier retrieval, and 1 when a job's check failed

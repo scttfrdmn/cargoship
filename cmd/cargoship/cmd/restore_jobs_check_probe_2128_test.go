@@ -62,7 +62,7 @@ func TestJobRefusal_ACollisionOnAFailedProbe(t *testing.T) {
 	job.Status = restore.JobStatusDownloading
 	err = downloadFailed(store, job, refusal)
 	assert.ErrorContains(t, err, "permission denied")
-	assert.ErrorContains(t, err, "download it again once the destination can be written")
+	assert.ErrorContains(t, err, "download it again once the destination can be written, or to another destination with --output")
 	got, loadErr := store.Load(job.ID)
 	require.NoError(t, loadErr)
 	assert.Equal(t, restore.JobStatusReady, got.Status, "the download leaves the job ready")
@@ -94,7 +94,7 @@ func TestJobRefusal_ACollisionOnAFailedProbe(t *testing.T) {
 // still make. Two files at one path otherwise, or any other failure, mark it
 // failed.
 func TestDownloadFailed(t *testing.T) {
-	const again = "; download it again once the destination can be written"
+	const again = "; download it again once the destination can be written, or to another destination with --output"
 	collided := fmt.Errorf("%w: 1 output path collision(s), so a file would be silently lost", manifest.ErrOutputCollision)
 	assumed := fmt.Errorf("%w; %w, so the restore assumed it ignores case: case probe: %w", collided, manifest.ErrProbeFailed,
 		os.ErrPermission)
@@ -107,6 +107,8 @@ func TestDownloadFailed(t *testing.T) {
 		hinted bool // says to download it again
 	}{
 		{"files already there", fmt.Errorf("%w: …", manifest.ErrExistingFiles), true, false, false},
+		{"an older version's name for a newer's", fmt.Errorf("%w: …", manifest.ErrSupersededNames), true, false, false},
+		{"copies of one file no --keep-copy chooses", fmt.Errorf("%w: …", manifest.ErrTwoCopies), true, false, false},
 		{"a --keep-copy that names no copy", badKeep, true, true, false},
 		{"two files at one path", collided, false, false, false},
 		{"a manifest it can't read", errors.New("load manifest: access denied"), false, false, false},

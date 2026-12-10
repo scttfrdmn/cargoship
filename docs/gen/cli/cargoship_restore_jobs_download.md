@@ -33,7 +33,8 @@ both. Whether the destination ignores case or Unicode normalization, or makes
 on a destination briefly full or read-only, the download assumes the
 platform's usual answer. Two files at one path only by such an answer leave
 the job ready instead: the error names the probe's, and says to download it
-again once the destination can be written.
+again once the destination can be written, or to another destination with
+--output, as some probes fail on a destination however often they are made.
 
 ```
 cargoship restore jobs download <job-id> [flags]
