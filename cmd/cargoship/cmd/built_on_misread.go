@@ -48,7 +48,7 @@ func (e *misreadChainError) Error() string {
 // the files it doesn't change as stored, at keys nothing was written to, and
 // its restore and verify failed. full is the way to a full version instead.
 func refuseMisreadChain(bucket, prefix string, chain []*manifest.Manifest, full string) error {
-	misreads := manifest.BuiltOnMisreads(chain, prefix)
+	misreads := manifest.BuiltOnMisreads(chain, bucket, prefix)
 	if len(misreads) == 0 {
 		return nil
 	}

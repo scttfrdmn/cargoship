@@ -381,11 +381,11 @@ type FileEntry struct {
 	// while holding older versions' files. Not serialized.
 	cleanedKey bool
 
-	// recordedIn is the prefix the version that recorded this entry records,
-	// when it isn't the one of the manifest the entry is read through
-	// (#2151). MergeChain sets it, as it sets fullKey: the merged view
-	// carries the newest version's prefix while holding older versions'
-	// files. Not serialized.
+	// recordedIn is the prefix and bucket the version that recorded this
+	// entry records, when they aren't those of the manifest the entry is read
+	// through (#2151). MergeChain sets it, as it sets fullKey: the merged
+	// view carries the newest version's prefix and bucket while holding older
+	// versions' files. Not serialized.
 	recordedIn entryPrefix
 
 	// unordered is whether this entry is one of two copies of a file that
@@ -457,32 +457,36 @@ type ChunkEntry struct {
 	// from the manifest it is used through. Not serialized.
 	writerVersion string
 
-	// recordedIn is the prefix the manifest that wrote this chunk records,
-	// when it isn't the one of the manifest c is read through (#2151).
-	// MergeChain sets it, as it sets writerVersion. Not serialized.
+	// recordedIn is the prefix and bucket the manifest that wrote this chunk
+	// records, when they aren't those of the manifest c is read through
+	// (#2151). MergeChain sets it, as it sets writerVersion. Not serialized.
 	recordedIn entryPrefix
 }
 
-// entryPrefix is the prefix (Manifest.Prefix) the manifest that recorded an
-// entry records, where the entry is read through a manifest that records
-// another: a merged chain (MergeChain), which takes the newest version's
-// prefix, holds older versions' entries, whose keys are resolved against
-// their own version's prefix (ObjectKeys). Not set means the entry's own
-// manifest's prefix (#2151). A version copied or moved to another prefix
-// records the one it was written under; #2141 needs the same for a prefix
-// recorded with a leading slash.
+// entryPrefix is the prefix and bucket (Manifest.Prefix, Manifest.Bucket)
+// the manifest that recorded an entry records, where the entry is read
+// through a manifest that records another: a merged chain (MergeChain),
+// which takes the newest version's, holds older versions' entries, whose
+// keys are resolved against their own version's prefix and bucket
+// (ObjectKeys). Not set means the entry's own manifest's (#2151). A version
+// copied or moved to another prefix records the one it was written under,
+// and one copied to another bucket the bucket: a key an uploader before
+// v0.16.0 recorded qualified with it, or as a path-style URL, is stripped of
+// that bucket. #2141 needs the same for a prefix recorded with a leading
+// slash.
 type entryPrefix struct {
-	prefix string
-	set    bool
+	prefix, bucket string
+	set            bool
 }
 
-// recordedUnder returns p, or, when p isn't set and prefix is another than
-// merged, the merged view's, the entry's own manifest's prefix.
-func (p entryPrefix) recordedUnder(prefix, merged string) entryPrefix {
-	if p.set || prefix == merged {
+// recordedUnder returns p, or, when p isn't set and m, the entry's own
+// manifest, records another prefix or bucket than merged, the merged view,
+// m's.
+func (p entryPrefix) recordedUnder(m, merged *Manifest) entryPrefix {
+	if p.set || (m.Prefix == merged.Prefix && m.Bucket == merged.Bucket) {
 		return p
 	}
-	return entryPrefix{prefix: prefix, set: true}
+	return entryPrefix{prefix: m.Prefix, bucket: m.Bucket, set: true}
 }
 
 // WriterVersion returns the format version of the manifest that wrote c: the

@@ -566,9 +566,10 @@ type ObjectKeys struct {
 	// an upload's own object (OwnObjectInCleanedPrefix).
 	cleaned, outside, ownShaped map[string]bool
 	// recordedIn maps each key of an entry recorded under another prefix
-	// than recordedPrefix, as a merged chain's older version may be
-	// (entryPrefix, #2151), to that prefix. The first entry of a key says.
-	recordedIn map[string]string
+	// than recordedPrefix, or in another bucket than bucket, as a merged
+	// chain's older version may be (entryPrefix, #2151), to its own. The
+	// first entry of a key says.
+	recordedIn map[string]entryPrefix
 }
 
 // NewObjectKeys returns where the objects m records are when m is read from
@@ -581,7 +582,10 @@ type ObjectKeys struct {
 // version built on a copy of its parent at another prefix read the parent's
 // file keys, which name the prefix the parent was written under, under the
 // new one: at y/x/uploads/<id>/files/… for a parent written under x and
-// read from y, where nothing was written.
+// read from y, where nothing was written. And against the bucket its own
+// version records: a key qualified with a bucket, as an uploader before
+// v0.16.0 recorded one, is stripped of that version's bucket, not of the
+// newest's, which a copy of the chain to another bucket records.
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
 	note := func(key string, in entryPrefix) {
@@ -589,9 +593,9 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 			return
 		}
 		if k.recordedIn == nil {
-			k.recordedIn = map[string]string{}
+			k.recordedIn = map[string]entryPrefix{}
 		}
-		k.recordedIn[key] = in.prefix
+		k.recordedIn[key] = in
 	}
 	for i := range m.Files {
 		note(m.Files[i].S3Key, m.Files[i].recordedIn)
@@ -623,12 +627,12 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	}
 	for i := range m.Chunks {
 		c := &m.Chunks[i]
-		rec := k.prefixOf(c.S3Key)
+		rec, bucket := k.recordedAt(c.S3Key)
 		if c.S3Key == "" || !mayBeAtPriorKey(c, m.Version, rec) {
 			continue
 		}
 		key := k.Key(c.S3Key)
-		if prior := rerootKey(rec, readPrefix, resolveBefore1637(rec, m.Bucket, c.S3Key)); prior != key {
+		if prior := rerootKey(rec, readPrefix, resolveBefore1637(rec, bucket, c.S3Key)); prior != key {
 			if k.prior == nil {
 				k.prior = map[string]string{}
 			}
@@ -676,10 +680,10 @@ func mayBeAtPriorKey(c *ChunkEntry, manifestVersion, recordedPrefix string) bool
 // which was never written: such an upload couldn't be restored, verified or
 // deleted.
 //
-// #2151: every key is resolved against the prefix its entry was recorded
-// under (prefixOf).
+// #2151: every key is resolved against the prefix and bucket its entry was
+// recorded under (recordedAt).
 func (k *ObjectKeys) Key(s3Key string) string {
-	recorded := k.prefixOf(s3Key)
+	recorded, bucket := k.recordedAt(s3Key)
 	if k.cleaned[s3Key] {
 		key := strings.TrimLeft(s3Key, "/")
 		if rec, at := strings.Trim(recorded, "/"), strings.Trim(k.readPrefix, "/"); rec != at {
@@ -688,18 +692,26 @@ func (k *ObjectKeys) Key(s3Key string) string {
 		return key
 	}
 	if k.allFull || k.full[s3Key] {
-		return rerootKey(recorded, k.readPrefix, resolveFullKey(recorded, k.bucket, s3Key))
+		return rerootKey(recorded, k.readPrefix, resolveFullKey(recorded, bucket, s3Key))
 	}
-	return ResolveObjectKeyAt(recorded, k.readPrefix, k.bucket, s3Key)
+	return ResolveObjectKeyAt(recorded, k.readPrefix, bucket, s3Key)
+}
+
+// recordedAt returns the prefix and bucket the entry whose key is s3Key was
+// recorded under: its own version's (entryPrefix, #2151), or the
+// manifest's.
+func (k *ObjectKeys) recordedAt(s3Key string) (prefix, bucket string) {
+	if p, ok := k.recordedIn[s3Key]; ok {
+		return p.prefix, p.bucket
+	}
+	return k.recordedPrefix, k.bucket
 }
 
 // prefixOf returns the prefix the entry whose key is s3Key was recorded
-// under: its own version's (entryPrefix, #2151), or the manifest's.
+// under (recordedAt).
 func (k *ObjectKeys) prefixOf(s3Key string) string {
-	if p, ok := k.recordedIn[s3Key]; ok {
-		return p
-	}
-	return k.recordedPrefix
+	prefix, _ := k.recordedAt(s3Key)
+	return prefix
 }
 
 // PriorObjectKey returns the key the resolution before #1637 named for the

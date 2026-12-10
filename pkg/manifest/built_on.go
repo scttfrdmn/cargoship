@@ -18,28 +18,30 @@ type BuiltOnMisread struct {
 }
 
 // BuiltOnMisreads returns the objects of chain, the version chain a new
-// version written under prefix builds on, newest first, that the new
-// version's readers would read at another key than a read of the version
-// that records each, from prefix on its own, finds it at, sorted by Key.
+// version written to bucket under prefix builds on, newest first, that the
+// new version's readers would read at another key than a read of the
+// version that records each, from prefix on its own, finds it at, sorted by
+// Key.
 // Restore and verify read a version through the merged view of its chain
 // (MergeChain), so a version whose view reads its parents' objects where
 // they don't is one a writer must not store: it records the files it
 // doesn't change as stored, at keys nothing reads (#2151). Sync and
 // incremental upload judge the version they build on as it is read on its
 // own (#1638); this judges the chain as the new version's readers will.
-// MergeChain carries each entry's own prefix (entryPrefix), so a copy of
-// the chain at prefix reads alike both ways, and nothing is returned.
+// MergeChain carries each entry's own prefix and bucket (entryPrefix), so a
+// copy of the chain at prefix, in this bucket or another, reads alike both
+// ways, and nothing is returned.
 //
 // A chain every version of which records prefix, but for slashes, which
-// key resolution trims, is read by one prefix both ways, so it isn't
-// merged and read twice: on two versions of a million files that cost
-// 2 s and 1.7 GB, for nothing to find (#2151 review, M1).
-func BuiltOnMisreads(chain []*Manifest, prefix string) []BuiltOnMisread {
-	if len(chain) == 0 || chain[0] == nil || !recordsAnother(chain, prefix) {
+// key resolution trims, and bucket is read by one prefix and bucket both
+// ways, so it isn't merged and read twice: on two versions of a million
+// files that cost 2 s and 1.7 GB, for nothing to find (#2151 review, M1).
+func BuiltOnMisreads(chain []*Manifest, bucket, prefix string) []BuiltOnMisread {
+	if len(chain) == 0 || chain[0] == nil || !recordsAnother(chain, bucket, prefix) {
 		return nil
 	}
 	head := chain[0]
-	next := &Manifest{Version: ManifestVersion, Bucket: head.Bucket, Prefix: prefix, SourcePath: head.SourcePath,
+	next := &Manifest{Version: ManifestVersion, Bucket: bucket, Prefix: prefix, SourcePath: head.SourcePath,
 		DatasetID: head.DatasetID, PreviousManifestID: head.UploadID}
 	view := MergeChain(append([]*Manifest{next}, chain...))
 	merged := NewObjectKeys(view, prefix)
@@ -83,12 +85,21 @@ func BuiltOnMisreads(chain []*Manifest, prefix string) []BuiltOnMisread {
 }
 
 // recordsAnother reports whether a version of chain records another prefix
-// than prefix, slashes trimmed: only then can its merged view read an entry
-// by another version's prefix than the newest's (entryPrefix).
-func recordsAnother(chain []*Manifest, prefix string) bool {
+// than prefix, slashes trimmed, or another bucket than bucket, those the new
+// version is written to: only then can the merged view, which takes those of
+// a stub of the new version, read an entry by another version's than its
+// own (entryPrefix). Not chain[0]'s bucket: the chain a first version on a
+// copy in another bucket builds on is the copied parent alone, which records
+// the bucket it was copied from, as its copied parents do.
+//
+// It trims a leading slash, as key resolution does today. #2139 refuses to
+// build a version on a chain at a rooted prefix ("/y"); once #2141 lifts
+// that, and resolves a rooted prefix apart from "y", this must tell the two
+// apart too, or the check is skipped on a chain it should read.
+func recordsAnother(chain []*Manifest, bucket, prefix string) bool {
 	at := strings.Trim(prefix, "/")
 	for _, m := range chain {
-		if m != nil && strings.Trim(m.Prefix, "/") != at {
+		if m != nil && (strings.Trim(m.Prefix, "/") != at || m.Bucket != bucket) {
 			return true
 		}
 	}

@@ -113,11 +113,11 @@ func TestBuiltOnMisreads(t *testing.T) {
 			S3Key: UploadKey("y", v1, "files/old.txt"), Size: 1}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Empty(t, BuiltOnMisreads(chain, "y"))
-			assert.Empty(t, BuiltOnMisreads(chain[1:], "y"), "the parent alone")
+			assert.Empty(t, BuiltOnMisreads(chain, "b", "y"))
+			assert.Empty(t, BuiltOnMisreads(chain[1:], "b", "y"), "the parent alone")
 		})
 	}
-	assert.Nil(t, BuiltOnMisreads(nil, "y"))
+	assert.Nil(t, BuiltOnMisreads(nil, "b", "y"))
 }
 
 // sharedKey2151 is a chain, newest first, of V1, written under p1, whose
@@ -147,7 +147,7 @@ func TestBuiltOnMisreads_ReturnsWhatTheMergedViewMisreads(t *testing.T) {
 	require.NotEqual(t, NewObjectKeys(chain[0], "y").Key(key), NewObjectKeys(chain[1], "y").Key(key),
 		"V2 and V1 read the key apart, each on its own")
 	assert.Equal(t, []BuiltOnMisread{{UploadID: v2, Path: "/src/a.txt", Key: "y/x/uploads/" + v1 + "/files/b.txt",
-		ReadAt: "y/uploads/" + v1 + "/files/b.txt"}}, BuiltOnMisreads(chain, "y"))
+		ReadAt: "y/uploads/" + v1 + "/files/b.txt"}}, BuiltOnMisreads(chain, "b", "y"))
 }
 
 // TestBuiltOnMisreads_SkipsAChainAtThePrefix pins #2151 review, M1: a chain
@@ -164,7 +164,56 @@ func TestBuiltOnMisreads_SkipsAChainAtThePrefix(t *testing.T) {
 		t.Run(p, func(t *testing.T) {
 			chain := sharedKey2151(p, "y", UploadKey("y", v1, "files/b.txt"))
 			chain[1].Files[0].recordedIn = entryPrefix{prefix: "x", set: true}
-			assert.Empty(t, BuiltOnMisreads(chain, "y"))
+			assert.Empty(t, BuiltOnMisreads(chain, "b", "y"))
+		})
+	}
+}
+
+// TestBuiltOnMisreads_ChecksAChainCopiedFromAnotherBucket pins the #2151
+// delta review's L1 for the check: a chain at the prefix whose versions
+// record two buckets is checked, as a key qualified with a bucket is read by
+// the bucket its version records (TestMergeChain_ReadsEachEntryByItsOwnVersionsBucket).
+// V1, of bucket a, and V2, of b, each record a file at the key "a/y/…": the
+// merged view reads it by V1's bucket, and V2 read on its own by b. A chunked
+// V1 copied from a to b, which the merged view reads as V1 does, has none.
+func TestBuiltOnMisreads_ChecksAChainCopiedFromAnotherBucket(t *testing.T) {
+	const v1, v2 = "20261209-0000000000000001", "20261209-0000000000000002"
+	key := "a/" + UploadKey("y", v1, "files/b.txt")
+	shared := sharedKey2151("y", "y", key)
+	shared[1].Bucket = "a"
+	assert.Equal(t, []BuiltOnMisread{{UploadID: v2, Path: "/src/a.txt", Key: "y/a/y/uploads/" + v1 + "/files/b.txt",
+		ReadAt: "y/uploads/" + v1 + "/files/b.txt"}}, BuiltOnMisreads(shared, "b", "y"))
+
+	chunk := "a/y/uploads/" + v1 + "/shard-0/chunk-0.tar.zst"
+	copied := chain2151("y", "y", false, FileEntry{Path: "/src/old.txt", S3Key: chunk, Size: 1}, ChunkEntry{S3Key: chunk})
+	copied[1].Version, copied[1].Bucket = "2.0", "a"
+	assert.Empty(t, BuiltOnMisreads(copied, "b", "y"))
+	assert.Empty(t, BuiltOnMisreads(copied[1:], "b", "y"), "V2 written on V1 in b")
+}
+
+// TestRecordsAnother pins which chains the check reads (#2151 review M1, and
+// the delta review's L1): one a version of which records another prefix than
+// the one the new version is written under, slashes trimmed, or another
+// bucket than the one it is written to. The chain a sync or an incremental
+// upload builds its first version on, on a copy in another bucket, is its
+// parent alone, which records the bucket it was copied from: compared with
+// the chain's newest version, it was skipped.
+func TestRecordsAnother(t *testing.T) {
+	at := func(bucket, prefix string) *Manifest { return &Manifest{Bucket: bucket, Prefix: prefix} }
+	for _, tc := range []struct {
+		name  string
+		chain []*Manifest
+		want  bool
+	}{
+		{name: "one bucket and prefix", chain: []*Manifest{at("b", "y"), at("b", "y")}},
+		{name: "a prefix but for slashes", chain: []*Manifest{at("b", "y/"), at("b", "/y")}},
+		{name: "another prefix", chain: []*Manifest{at("b", "y"), at("b", "x")}, want: true},
+		{name: "a parent in another bucket", chain: []*Manifest{at("b", "y"), at("a", "y")}, want: true},
+		{name: "a chain copied from another bucket", chain: []*Manifest{at("a", "y"), at("a", "y")}, want: true},
+		{name: "a parent alone, copied from another bucket", chain: []*Manifest{at("a", "y")}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, recordsAnother(tc.chain, "b", "y"))
 		})
 	}
 }
