@@ -555,11 +555,23 @@ func LegacySlashedKey(readPrefix, key string) (legacy string, ok bool) {
 //     such a prefix, read from p, is read as stored (rootedKey). Its keys'
 //     other key is the one without the leading slash, and its others' the
 //     one with it (rootedTwin).
+//   - Such a release stored a direct upload's files to s3://b//x//y with
+//     path.Join, which kept the leading slash and collapsed the "//", at
+//     "/x/y/uploads/<id>/…" (rootedCleanedPrefix, #2143). Such a key, which
+//     only the entry that records it can say (cleanedFileKey), is read as
+//     stored too, and its other key is the one without the slash, under the
+//     prefix as path.Join cleaned it.
 type ObjectKeys struct {
 	recordedPrefix, readPrefix, bucket string
 	// rooted is the recorded prefix, "/p", when it is rooted (IsRootedPrefix)
-	// and the manifest is read from p; "" otherwise.
-	rooted string
+	// and the manifest is read from p; "" otherwise. rootedCleaned is that
+	// prefix as path.Join cleaned it into a direct file's key, "/x/y" for
+	// "/x//y" (rootedCleanedPrefix), "" when it cleans to itself.
+	rooted, rootedCleaned string
+	// cleanedTwin maps the key of each file of cleaned that is under
+	// rootedCleaned, or under it without its leading slash, to its other
+	// spelling (rootedTwin, #2143).
+	cleanedTwin map[string]string
 	// allFull is whether every file key is a full key (fullKeys), and full
 	// holds those keys of a merged chain's files that are.
 	allFull bool
@@ -597,7 +609,7 @@ type ObjectKeys struct {
 func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 	k := &ObjectKeys{recordedPrefix: m.Prefix, readPrefix: readPrefix, bucket: m.Bucket, allFull: fullKeys(m)}
 	if IsRootedPrefix(m.Prefix) && !m.readUnrooted && NormalizePrefix(readPrefix) == NormalizePrefix(m.Prefix) {
-		k.rooted = m.Prefix
+		k.rooted, k.rootedCleaned = m.Prefix, rootedCleanedPrefix(m.Prefix)
 	}
 	note := func(key string, in entryPrefix) {
 		if _, seen := k.recordedIn[key]; key == "" || !in.set || seen {
@@ -628,8 +640,22 @@ func NewObjectKeys(m *Manifest, readPrefix string) *ObjectKeys {
 				k.cleaned, k.outside, k.ownShaped = map[string]bool{}, map[string]bool{}, map[string]bool{}
 			}
 			k.cleaned[f.S3Key] = true
-			if key := k.Key(f.S3Key); key == strings.TrimLeft(f.S3Key, "/") {
+			key, rc := k.Key(f.S3Key), k.rootedCleaned
+			switch {
+			case rc != "" && strings.HasPrefix(key, rc+"/"):
+				// #2143: read as stored, rooted (rootedKey). The root is
+				// in the uploads/ tree of the upload a release before
+				// v0.44.0 stored for s3://b//x/y, as H1 has it of x/y's.
+				k.noteCleanedTwin(key, key[1:])
 				k.outside[key] = true
+				if ownObjectShaped(rc, key) {
+					k.ownShaped[key] = true
+				}
+			case key == strings.TrimLeft(f.S3Key, "/"):
+				k.outside[key] = true
+				if rc != "" && strings.HasPrefix(key, rc[1:]+"/") {
+					k.noteCleanedTwin(key, "/"+key) // #2143
+				}
 				if ownObjectShaped(cleanedPrefix(k.prefixOf(f.S3Key)), key) { // #2088 review, R2
 					k.ownShaped[key] = true
 				}
@@ -742,6 +768,12 @@ func (k *ObjectKeys) prefixOf(s3Key string) string {
 // a manifest whose prefix isn't rooted. ResolveObjectKey drops the leading
 // slash, which names another object: such an upload couldn't be restored,
 // verified or deleted.
+//
+// #2143: so did such a release record a direct file's key for s3://b//x//y
+// as it stored it, under the prefix path.Join cleaned, "/x/y/" (rootedCleaned).
+// The key was read without the slash, as a file a direct upload before
+// #2052 stored under x/y (cleanedFileKey), where nothing was written. Only
+// an entry that records such a key, s3Key among cleaned, is read there.
 func (k *ObjectKeys) rootedKey(s3Key string) (key string, ok bool) {
 	switch {
 	case k.rooted == "":
@@ -750,8 +782,20 @@ func (k *ObjectKeys) rootedKey(s3Key string) (key string, ok bool) {
 		return k.rooted + "/" + s3Key, true
 	case strings.HasPrefix(s3Key, k.rooted+"/") && !strings.HasPrefix(s3Key, k.rooted+"//"):
 		return s3Key, true
+	case k.rootedCleaned != "" && k.cleaned[s3Key] && strings.HasPrefix(s3Key, k.rootedCleaned+"/"):
+		return s3Key, true
 	}
 	return "", false
+}
+
+// noteCleanedTwin records twin as the other spelling of key, a direct file's
+// key in the prefix path.Join cleaned, of a manifest whose prefix is rooted
+// (cleanedTwin, #2143).
+func (k *ObjectKeys) noteCleanedTwin(key, twin string) {
+	if k.cleanedTwin == nil {
+		k.cleanedTwin = map[string]string{}
+	}
+	k.cleanedTwin[key] = twin
 }
 
 // rootedTwin returns the other spelling of key, an object key of a manifest
@@ -760,9 +804,16 @@ func (k *ObjectKeys) rootedKey(s3Key string) (key string, ok bool) {
 // as a balance or a resume does, is at the key without the slash, and a key
 // a relocated read re-roots names it without one. ok is false for a key
 // under neither, and for a manifest whose prefix isn't rooted.
+//
+// #2143: a direct file's key in the prefix path.Join cleaned has its other
+// spelling there, "x/y/…" for "/x/y/…" and "/x/y/…" for "x/y/…", under
+// "/x//y" (cleanedTwin).
 func (k *ObjectKeys) rootedTwin(key string) (twin string, ok bool) {
 	if k.rooted == "" {
 		return "", false
+	}
+	if t, found := k.cleanedTwin[key]; found {
+		return t, true
 	}
 	if rest, found := strings.CutPrefix(key, k.rooted+"/"); found && rest != "" {
 		return k.rooted[1:] + "/" + rest, true
@@ -794,6 +845,11 @@ func (k *ObjectKeys) PriorObjectKey(key string) (prior string, ok bool) {
 // is stored in that root (StoredUploads.Holding), as they act on a chunk's
 // PriorObjectKey. A real upload's root there holds only its files: its
 // manifest is under the prefix as typed.
+//
+// #2143: so is a file's key that a release before v0.44.0 stored under that
+// prefix rooted, "/x/y/uploads/<id>/…" for a manifest that records "/x//y",
+// read from x//y (rootedKey): the root it is in is in the uploads/ tree of
+// the upload such a release stored for s3://b//x/y.
 func (k *ObjectKeys) InCleanedPrefix(key string) bool {
 	return k.outside[key]
 }
@@ -921,6 +977,13 @@ func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput,
 // under the prefix "uploads", the prior key of "uploads/uploads/<id>/…" is
 // "uploads/<id>/…", where the same upload copied to the bucket root stores its
 // objects.
+//
+// #2143: for a key with a leading slash, also the roots a release before
+// v0.44.0 stored a manifest in with that slash, which are neither:
+// "/x/y/uploads/<id>/", for an upload to s3://b//x/y, and
+// "/x/y//uploads/<id>/", for one to s3://b//x/y//, which recorded the prefix
+// "/x/y/" (it trimmed one trailing slash). Each is the root of a file such
+// a release stored for s3://b//x//y (ObjectKeys.InCleanedPrefix).
 func UploadRootsOf(key string) []string {
 	var roots []string
 	for i := len(key) - len(uploadsDir); i >= 0; i-- {
@@ -931,7 +994,14 @@ func UploadRootsOf(key string) []string {
 		if !ok || id == "" || name == "" {
 			continue
 		}
-		for _, up := range UploadsPrefixes(key[:i]) {
+		bases := UploadsPrefixes(key[:i])
+		if strings.HasPrefix(key, "/") {
+			bases = append(bases, key[:i]+uploadsDir)
+			if p := strings.TrimSuffix(key[:i], "/"); NormalizePrefix(p) != "" {
+				bases = append(bases, p+"//"+uploadsDir)
+			}
+		}
+		for _, up := range bases {
 			if root := up + id + "/"; !slices.Contains(roots, root) {
 				roots = append(roots, root)
 			}

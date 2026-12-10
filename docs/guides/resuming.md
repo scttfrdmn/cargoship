@@ -194,7 +194,15 @@ whole upload:
   release before v0.52.0 could restore it if it was chunked or its prefix
   started with `/`. v0.52.0 restores one whose prefix is `/x`, with one slash
   before it and none after
-  ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)). One whose
+  ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)), and a direct
+  one whose prefix has a `//` or a `.` or `..` segment, such as `/x//y`, whose
+  files that resume stored under the prefix as `path.Join` collapsed it, at
+  `/x/y/uploads/<upload-id>/files/`. `cargoship delete` and `dataset prune`
+  refuse such an upload while objects of it are there, and so does a
+  `scuttle` of `x//y`. For `/x/..`, which `path.Join` joined to the bucket root,
+  the files are under `/uploads/<upload-id>/files/`. Those aren't read, and
+  `delete` and `dataset prune` refuse the upload while objects are there
+  ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)). One whose
   prefix ends in `/`, such as `x//` or `/`, or starts with `//`, still can't
   be restored.
   `create upload --resume --upload-id` of a
@@ -1200,8 +1208,8 @@ stopped run's objects can be, in bucket `b`:
   partial manifest a release before v0.44.0 saved;
 - for a direct upload, when the prefix has a `//` that `path.Join`
   collapses, under the collapsed root, such as `x/uploads/<upload-id>/` for
-  `x//` or `/uploads/<upload-id>/` for `/`. Releases before v0.52.0 keyed a
-  direct upload's files that way;
+  `x//`, `/uploads/<upload-id>/` for `/`, or `/x/y/uploads/<upload-id>/` for
+  `/x//y`. Releases before v0.52.0 keyed a direct upload's files that way;
 - the partial manifest a release since v0.44.0 saved, at
   `x/uploads/<upload-id>/manifest.partial.json.gz`, or
   `manifest.partial.encrypted.json.gz` with `--encrypt-manifest`.

@@ -68,6 +68,12 @@ each such upload's root there, what it holds, and the scuttle of that root
 that deletes it. Run that first: the upload's manifest under the prefix is
 what names those files, and once scuttle deletes it, nothing does.
 
+A direct upload a release before v0.44.0 made to such a prefix with the
+slash after the bucket kept (s3://b//x//y), and a v0.44.0-v0.51.1 resume of
+one, stored its files under /x/y/uploads/<id>/. While that root holds
+objects, scuttle refuses, in a dry run too, naming the root and the scuttle
+of it to run first, and deletes nothing.
+
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
 storage class's minimum storage duration for data deleted before it ends. An
@@ -153,13 +159,20 @@ Examples:
 			}
 			// #2135: what a direct upload before #2052 stored under the
 			// prefix with its // or . or .. collapsed, which isn't under it.
-			kept := cleanedRootsKept(ctx, s3Client, bucket, prefix, func(yield func(string) bool) {
+			listed := func(yield func(string) bool) {
 				for _, o := range allObjects {
 					if !yield(aws.ToString(o.Key)) {
 						return
 					}
 				}
-			})
+			}
+			kept := cleanedRootsKept(ctx, s3Client, bucket, prefix, listed)
+			// #2161 review: and what a release before v0.44.0 stored of a
+			// direct upload to s3://b//x//y under /x/y/uploads/<id>/, which
+			// it refuses to leave, in a dry run too.
+			if err := refuseRootedCleanedSweep(ctx, s3Client, bucket, prefix, listed); err != nil {
+				return err
+			}
 
 			// Show what will be deleted
 			fmt.Printf("\n🚨 NUCLEAR DELETION WARNING 🚨\n\n")

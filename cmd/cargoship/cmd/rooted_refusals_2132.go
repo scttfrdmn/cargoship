@@ -16,11 +16,23 @@ import (
 // rooted (manifest.HeldRooted): objects of it are under /p/uploads/<id>/ in
 // bucket, or listErr is the listing there that failed.
 func heldRootedClause(bucket, recorded, prefix, id string, listErr error) string {
+	return heldRootedClauseAt(bucket, recorded, prefix, id, "", listErr)
+}
+
+// heldRootedClauseAt is heldRootedClause for upload id held rooted at root
+// (manifest.HeldRootedAt), "" for /p/uploads/<id>/. #2143: when root is the
+// one such a release stored a direct upload's files in under the prefix
+// path.Join cleaned, /x/y/uploads/<id>/ for "/x//y", it names that root.
+func heldRootedClauseAt(bucket, recorded, prefix, id, root string, listErr error) string {
 	clause := rootedPrefixClause(bucket, recorded, prefix) + ", "
 	if listErr != nil {
 		// manifest.HeldRooted's error names the listing.
 		return clause + fmt.Sprintf("and the listing of where that release stored its objects failed (%v), so they "+
 			"may be there", listErr)
+	}
+	if own := prefix + "/uploads/" + id + "/"; root != "" && root != own {
+		return clause + fmt.Sprintf("and objects of it are under s3://%s/%s, where that release stored a direct upload's "+
+			"files, under the prefix with its // or . or .. collapsed (#2143)", bucket, root)
 	}
 	return clause + fmt.Sprintf("and objects of it are under s3://%s/%s/uploads/%s/", bucket, prefix, id)
 }
@@ -55,9 +67,10 @@ func rootedPrefixClause(bucket, recorded, prefix string) string {
 type rootedChainError struct {
 	bucket, latest, role, uploadID, prefix string
 	// recorded is the bucket the version's manifest records
-	// (rootedPrefixClause).
-	recorded string
-	listErr  error
+	// (rootedPrefixClause), and root the root it is held rooted at
+	// (manifest.HeldRootedAt).
+	recorded, root string
+	listErr        error
 }
 
 func (e *rootedChainError) Error() string {
@@ -67,7 +80,7 @@ func (e *rootedChainError) Error() string {
 	}
 	return fmt.Sprintf("%s %s. A version built on its chain wouldn't restore the files they hold: the chain is merged "+
 		"under the new version's prefix, where they aren't (#2141). Nothing was written",
-		which, heldRootedClause(e.bucket, e.recorded, e.prefix, e.uploadID, e.listErr))
+		which, heldRootedClauseAt(e.bucket, e.recorded, e.prefix, e.uploadID, e.root, e.listErr))
 }
 
 // refuseRootedChain returns a *rootedChainError for the first version of
@@ -81,9 +94,9 @@ func refuseRootedChain(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	chain []*manifest.Manifest, latest *manifest.Manifest, role chainRole) error {
 	var refusal error
 	for _, m := range chain {
-		if held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); held && refusal == nil {
+		if root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m); root != "" && refusal == nil {
 			refusal = &rootedChainError{bucket: bucket, latest: latest.UploadID, role: role.name, uploadID: m.UploadID,
-				prefix: m.Prefix, recorded: m.Bucket, listErr: err}
+				prefix: m.Prefix, recorded: m.Bucket, root: root, listErr: err}
 		}
 	}
 	return refusal
@@ -114,15 +127,24 @@ func hasUnreachableLegacyChunks(chain []*manifest.Manifest) bool {
 // objects by hand. nil for any other manifest: one moved to
 // p/uploads/<id>/ is deleted as it was before #2132 (#2139 review of
 // 7f3f385a, M1).
+//
+// #2143: and one whose prefix path.Join changes, "/x//y", while objects are
+// under /x/y/uploads/<id>/, where such a release stored a direct upload's
+// files, or /uploads/<id>/ for "/x/..", which path.Join joined to the
+// bucket root (manifest.RootedCleanedRoot, #2161 review). A v0.44.0–v0.51.1
+// resume of such an upload stored its manifest under x//y/uploads/<id>/,
+// with nothing under /x//y/uploads/<id>/, so it was taken for a moved one:
+// its files were read under x/y/uploads/<id>/, where they aren't, and a
+// delete removed the manifest, left them billed, and exited 0.
 func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix string) error {
-	held, err := manifest.HeldRooted(ctx, c, bucket, prefix, m)
-	if !held {
+	root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m)
+	if root == "" {
 		return nil
 	}
 	return fmt.Errorf("refusing to delete upload %s: its manifest %s. A delete lists only s3://%s/%s, so it would "+
 		"leave some of them billed, or remove the objects of another copy of the upload stored there (#2141). Nothing "+
 		"was deleted. To remove them by hand, key by key, see %s",
-		m.UploadID, heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, err), bucket,
+		m.UploadID, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, err), bucket,
 		manifest.UploadsPrefix(prefix)+m.UploadID+"/", pipeline.StrayPrefixRemovalGuide)
 }
 
@@ -144,9 +166,9 @@ func refuseRootedPrune(ctx context.Context, c s3.ListObjectsV2APIClient, bucket,
 	members []*manifest.Manifest) error {
 	var held []string
 	for _, m := range members {
-		if h, err := manifest.HeldRooted(ctx, c, bucket, prefix, m); h {
+		if root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m); root != "" {
 			held = append(held, fmt.Sprintf("version %s %s", m.UploadID,
-				heldRootedClause(bucket, m.Bucket, m.Prefix, m.UploadID, err)))
+				heldRootedClauseAt(bucket, m.Bucket, m.Prefix, m.UploadID, root, err)))
 		}
 	}
 	if len(held) == 0 {
