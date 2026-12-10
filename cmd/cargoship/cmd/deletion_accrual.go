@@ -471,9 +471,13 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 			r.unlisted[root] = true
 			for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
 				if r.cleaned[u].root == root {
+					// #2147 review, R1: reconcile judges an upload gone by
+					// its location, and reads the prefix cleaned only
+					// through its manifest, which the deletion removes.
 					_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing its root under the prefix cleaned, "+
-						"where a direct upload before v0.52.0 stored its files, failed: %v. What it deletes of the upload accrues there until "+
-						"`cargoship budget reconcile --apply` finds it gone.\n", u.id, err)
+						"where a direct upload before v0.52.0 stored its files, failed: %v. Its entries stay open. `cargoship budget reconcile "+
+						"--apply` closes them once nothing of the upload is stored under its location, while what is left of it under the "+
+						"prefix cleaned, which no manifest names once the upload's is deleted, stays billed: remove that first.\n", u.id, err)
 				}
 			}
 			continue
