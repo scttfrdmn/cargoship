@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -51,13 +52,64 @@ func CleanedPrefix(prefix string) string {
 // below the root, in no upload root that holds an upload's manifest
 // (StoredUploads.Holding). A resume deletes there the copy of a file the
 // source no longer has (#1959, #2113), and its sweep deletes a file, or
-// aborts a multipart upload, that a stopped run left there (#2111).
+// aborts a multipart upload, that a stopped run left there (#2111). The copy
+// there of a file the resume stored again it keeps; delete, prune and
+// lifecycle take it with the file (CleanedCopyKey, #2126).
 func CleanedFilesRoot(prefix, uploadID string) string {
 	c := cleanedPrefix(prefix)
 	if c == "" || !IsUploadIDSegment(uploadID) {
 		return ""
 	}
 	return c + "/" + uploadsDir + uploadID + "/" + directFilesDir
+}
+
+// CleanedCopyKey returns the key a direct upload before #2052 stored the
+// file at whose key under prefix as typed is key: the same path in the
+// upload's files/ root under the prefix as path.Join cleaned it
+// (CleanedFilesRoot), x/j/uploads/<id>/files/a.txt for
+// x//j/uploads/<id>/files/a.txt (#2126). ok is false when key is no direct
+// file's in an upload's files/ root under prefix, when its path there has a
+// ".", ".." or empty segment, which a store that maps keys onto a filesystem
+// can take for another object's, and when prefix has no other cleaned form.
+//
+// A resume with #2052 of a direct upload such a release stopped before its
+// first partial-manifest save stores each file again as typed, and keeps the
+// stopped run's copy there, as a store can hold the two keys as one object
+// (#2125). The manifest records the file as typed, so no entry names the
+// copy. Delete, prune and lifecycle take it with its file, under #2088
+// review H1's binding: they act on it only when no upload's manifest is
+// stored in a root it is in (StoredUploads.Holding). nested is whether it is
+// in an upload root below the upload's own there (UploadRootsOf): the root
+// of another upload, stored at a prefix inside the upload's files/ with its
+// manifest under another spelling of that prefix, which nothing listed from
+// the copy finds (#2125 review B1′). They never act on one of those.
+func CleanedCopyKey(prefix, key string) (copyKey string, nested, ok bool) {
+	id, name, found := UploadIDFromKey(UploadsPrefix(prefix), key)
+	if !found {
+		return "", false, false
+	}
+	rel, file := strings.CutPrefix(name, directFilesDir)
+	root := CleanedFilesRoot(prefix, id)
+	if !file || root == "" || !plainPath(rel) {
+		return "", false, false
+	}
+	copyKey = root + rel
+	upload := strings.TrimSuffix(root, directFilesDir)
+	nested = slices.ContainsFunc(UploadRootsOf(copyKey), func(r string) bool {
+		return len(r) > len(upload) && strings.HasPrefix(r, upload)
+	})
+	return copyKey, nested, true
+}
+
+// plainPath reports whether rel, a key below a root, has no ".", ".." or
+// empty segment.
+func plainPath(rel string) bool {
+	for seg := range strings.SplitSeq(rel, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // cleanedFileKey reports whether f, an entry of m, records the key the direct
