@@ -798,12 +798,16 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 // #2160: so is any other object the resume's sweep of the upload's files/
 // root there keeps and books in such a root (keptNested). The sweep's rule
 // decides what it keeps, and reconcile counts by the same rule
-// (sweptKept, manifest.CleanedLeftoverOf), so the two can't drift. An
-// object there that the sweep deletes when it can check its roots, and that
-// is still stored, may be one a resume that couldn't check them, or couldn't
-// delete it, kept and booked (keptUnchecked), which no listing tells apart
-// from one no resume booked: the upload is refused, which errs high. So is
-// one whose check S3 denies reconcile.
+// (sweptKept, manifest.CleanedLeftoverOf), so the two can't drift. Any
+// other object in files/ there, neither a file the manifest records nor a
+// copy of one, in no upload root that holds a manifest, may be one a resume
+// kept and booked: one that couldn't check its roots, or delete it
+// (keptUnchecked), or a ghostship cycle, whose role deletes nothing. It may
+// as well be one no resume booked: a resume sweeps only what a stopped run
+// left before its cutoff, and nothing when its listing fails, and no v0.52.0
+// resume may have run on the upload at all. No listing tells these apart, so
+// the upload is refused, its entry left as booked, with a warning that says
+// how to remove such objects. So is one whose check S3 denies reconcile.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
 	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
@@ -898,6 +902,9 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			return false, err
 		case why != "":
 			refuse(why, id)
+			if r := kept.remedy(); r != "" && warn != nil {
+				_, _ = fmt.Fprintf(warn, "  %s\n", r)
+			}
 			continue
 		}
 		uploads[id] = u
@@ -914,17 +921,16 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 // but in a root that holds a manifest, another upload's. It counts no other
 // object there. A file the manifest records there is counted apart
 // (addCleanedFiles), and stray is the first other object there in no root
-// that holds a manifest, one the sweep deletes when it can check its roots:
-// still stored, it was kept and booked by a resume that couldn't check
-// them, or delete it (keptUnchecked), or a resume never swept it, and a
-// listing doesn't tell which. err is the first check that failed; no object
-// is counted after it.
+// that holds a manifest, and strays how many there are: a resume may have
+// kept and booked each, or not (addCleanedFiles), and a listing doesn't tell
+// which. err is the first check that failed; no object is counted after it.
 type sweptKept struct {
 	stored *manifest.StoredUploads
 	root   string
 	copies map[string]bool
 
 	stray, failed string
+	strays        int
 	err           error
 }
 
@@ -944,8 +950,11 @@ func (k *sweptKept) counts(ctx context.Context, o s3types.Object) bool {
 		k.failed, k.err = key, err
 	case fate == manifest.LeftoverNested || fate == manifest.LeftoverFree && copied:
 		return true
-	case fate == manifest.LeftoverFree && k.stray == "":
-		k.stray = key
+	case fate == manifest.LeftoverFree:
+		if k.strays == 0 {
+			k.stray = key
+		}
+		k.strays++
 	}
 	return false
 }
@@ -966,13 +975,35 @@ func (k *sweptKept) why(bucket string) (string, error) {
 	case k.err != nil:
 		return "", fmt.Errorf("list the roots of %q, to tell whether another upload's manifest is stored there: %w",
 			"s3://"+bucket+"/"+k.failed, k.err)
-	case k.stray != "":
-		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, no file the manifest records or copy of "+
-			"one, in no upload root that holds a manifest: a resume deletes such an object a stopped run left, and keeps "+
-			"and books it only when it can't check its roots or delete it, which a listing doesn't tell",
-			"s3://"+bucket+"/"+k.stray), nil
+	case k.strays == 1:
+		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q, which is neither a file the manifest "+
+			"records nor a copy of one, in no upload root that holds a manifest: a resume may have kept and booked it, so "+
+			"reconcile can't tell what the entry counts", "s3://"+bucket+"/"+k.stray), nil
+	case k.strays > 1:
+		return fmt.Sprintf("the upload's root under the prefix cleaned holds %q and %d more %s, which are neither files "+
+			"the manifest records nor copies of them, in no upload root that holds a manifest: a resume may have kept and "+
+			"booked them, so reconcile can't tell what the entry counts", "s3://"+bucket+"/"+k.stray, k.strays-1,
+			plural(k.strays-1, "object", "objects")), nil
 	}
 	return "", nil
+}
+
+// remedy says, after why's warning of the strays k found, how to have the
+// upload measured, or is empty when k found none, or a check failed, which
+// why's warning names instead. A ghostship cycle keeps such objects, as its
+// writer's role deletes nothing (Pipeline.reportUnnamed).
+func (k *sweptKept) remedy() string {
+	switch {
+	case k.err != nil || k.strays == 0:
+		return ""
+	case k.strays == 1:
+		return "If it isn't another tool's object, remove it, for example with aws s3 rm, and the next run measures the " +
+			"upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object until a role " +
+			"with s3:DeleteObject removes it."
+	}
+	return "If they aren't another tool's objects, remove them, for example with aws s3 rm, and the next run measures the " +
+		"upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects until a role with " +
+		"s3:DeleteObject removes them."
 }
 
 // cleanedCopyKeys maps the keys in root, upload m's root under prefix as

@@ -53,11 +53,12 @@ func (e *uploadEmulator) saveInterruptedState2160(t *testing.T, src, prefix, upl
 //
 // When S3 denied the resume the check of old.jpg's root for a manifest, the
 // resume kept and booked both files (keptUnchecked). Reconcile can check that
-// root, but gone.txt, which a resume that can check deletes, is still
-// stored, so the root is one a resume couldn't check, or delete in. It holds
-// the upload (manifest_only), with a warning naming gone.txt, and leaves the
-// entry as the resume booked it. Once gone.txt is deleted, it counts old.jpg
-// and the files, and books gone.txt's deletion.
+// root, but gone.txt, neither a file the manifest records nor a copy of one,
+// is still stored, and a resume may have kept and booked it, or not. It
+// holds the upload (manifest_only), with a warning naming gone.txt and how
+// to remove it, and leaves the entry as the resume booked it. Once gone.txt
+// is deleted, it counts old.jpg and the files, and books gone.txt's
+// deletion.
 func TestBudgetReconcile_CountsWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	const nestedBody, goneBody = "cargoship-test 2160 nested\n", "cargoship-test 2160 gone\n"
 	for i, tc := range []struct {
@@ -138,7 +139,11 @@ func TestBudgetReconcile_CountsWhatAResumeKeptUnderThePrefixCleaned(t *testing.T
 				return
 			}
 			assert.Contains(t, out, `manifest_only "`+id+`"`)
-			assert.Contains(t, out, `"s3://`+e.bucket+"/"+gone+`"`, "the warning names gone.txt")
+			assert.Contains(t, out, `"s3://`+e.bucket+"/"+gone+`", which is neither a file the manifest records nor a copy of one`,
+				"the warning names gone.txt")
+			assert.Contains(t, out, "a resume may have kept and booked it, so reconcile can't tell what the entry counts")
+			assert.Contains(t, out, "If it isn't another tool's object, remove it, for example with aws s3 rm, and the next run "+
+				"measures the upload; until then each run leaves the entry as booked.")
 
 			_, err = e.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(gone)})
 			require.NoError(t, err)

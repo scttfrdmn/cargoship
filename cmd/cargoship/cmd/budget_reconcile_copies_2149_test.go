@@ -82,9 +82,10 @@ func TestListReconcileLocation_CountsTheCopiesAResumeKept(t *testing.T) {
 		{name: "the copy of a file the resume stored again", stored: map[string]int64{"files/a.txt": 10},
 			want: standard(40, 3)},
 		{name: "the copies of both", stored: map[string]int64{"files/a.txt": 10, "files/b.txt": 20}, want: standard(60, 4)},
-		// #2160: one the sweep deletes when it can, which holds the upload.
+		// #2160: one a resume may have kept and booked, or not, which holds
+		// the upload.
 		{name: "an object there that is no file's copy", stored: map[string]int64{"files/c.txt": 40},
-			warns: `warning: the upload's root under the prefix cleaned holds "s3://b/x/y/uploads/V/files/c.txt", ` + strayV + refusedV},
+			warns: strayV("x/y/uploads/V/files/c.txt", "")},
 		{name: "a copy in a root another upload's manifest is in",
 			stored: map[string]int64{"files/a.txt": 10, "manifest.json.gz": 1}, want: standard(30, 2)},
 		{name: "a copy in a root a partial manifest is in",

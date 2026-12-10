@@ -27,13 +27,27 @@ var cleanedAt = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 const refusedV = `, so reconcile counts none of upload "V"'s data, and leaves any entry of it unmeasured (manifest_only): ` +
 	`a direct upload before v0.52.0 may have stored files of it under "x/y", and a count without them would book them as deleted` + "\n"
 
-// strayV is how reconcile's warning of upload V goes on when its root under
-// the prefix cleaned holds an object in its files/ root that a resume's sweep
-// deletes when it can (#2160): one that is no file the manifest records
-// there, nor a copy of one, in no upload root that holds a manifest.
-const strayV = `no file the manifest records or copy of one, in no upload root that holds a manifest: a resume deletes ` +
-	`such an object a stopped run left, and keeps and books it only when it can't check its roots or delete it, which a ` +
-	`listing doesn't tell`
+// strayV is how reconcile warns of upload V, under x//y, whose root under the
+// prefix cleaned holds key, in its files/ root, and more objects there, more
+// ("" for none), each neither a file the manifest records nor a copy of one,
+// in no upload root that holds a manifest (#2160). A resume may have kept and
+// booked them, or not, so the warning claims neither, and says what to do.
+func strayV(key, more string) string {
+	if more == "" {
+		return `warning: the upload's root under the prefix cleaned holds "s3://b/` + key + `", which is neither a file the ` +
+			`manifest records nor a copy of one, in no upload root that holds a manifest: a resume may have kept and booked ` +
+			`it, so reconcile can't tell what the entry counts` + refusedV +
+			`  If it isn't another tool's object, remove it, for example with aws s3 rm, and the next run measures the ` +
+			`upload; until then each run leaves the entry as booked. A ghostship cycle keeps such an object until a role ` +
+			`with s3:DeleteObject removes it.` + "\n"
+	}
+	return `warning: the upload's root under the prefix cleaned holds "s3://b/` + key + `" and ` + more + `, which are ` +
+		`neither files the manifest records nor copies of them, in no upload root that holds a manifest: a resume may ` +
+		`have kept and booked them, so reconcile can't tell what the entry counts` + refusedV +
+		`  If they aren't another tool's objects, remove them, for example with aws s3 rm, and the next run measures the ` +
+		`upload; until then each run leaves the entry as booked. A ghostship cycle keeps such objects until a role with ` +
+		`s3:DeleteObject removes them.` + "\n"
+}
 
 // unmeasuredXY is why the listing counts none of an upload's data under
 // x//y that it can't count whole (cost.ListedUpload.Unmeasured), which the
@@ -100,11 +114,10 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		{name: "an entry recorded in neither of the upload's roots", recorded: "x//y/elsewhere/b.txt",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x//y/elsewhere/b.txt", ` +
 				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"` + refusedV},
-		// #2160: a resume's sweep deletes such an object, and books it only
-		// when it couldn't check its roots or delete it, so the upload is
-		// held.
+		// #2160: a resume may have kept and booked such an object, or not,
+		// so the upload is held.
 		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40},
-			warns: `warning: the upload's root under the prefix cleaned holds "s3://b/x/y/uploads/V/files/c.txt", ` + strayV + refusedV},
+			warns: strayV("x/y/uploads/V/files/c.txt", "")},
 		{name: "an object beside files/ that no entry records", besides: map[string]int64{"x/y/uploads/V/c.txt": 40}, want: own},
 		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +

@@ -41,12 +41,14 @@ func (f slowDownAt2160) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2I
 // holds a manifest, or with a ".", ".." or empty segment, unbooked.
 // Reconcile counted there only the files the manifest records and their
 // copies (#2149), so a resize booked a kept object deleted while it stays
-// billed. It counts it now, by that rule. An object the sweep deletes when it
-// can check its roots, and that is still stored, may be one a resume kept
-// and booked because it couldn't (keptUnchecked), or couldn't delete it:
-// the upload is held, as one is when S3 denies reconcile the check. Any other
-// failure of the check stops the run. An upload with nothing kept there is
-// counted as before.
+// billed. It counts it now, by that rule. Any other object in files/ there,
+// neither a file the manifest records nor a copy of one, may be one a resume
+// kept and booked (keptUnchecked, or a ghostship cycle's), or one no resume
+// booked: the upload is held, its entry left as booked, with a warning that
+// names the first such object, counts the rest, and says how to remove them,
+// as one is held when S3 denies reconcile the check. Any other failure of the
+// check stops the run. An upload with nothing kept there is counted as
+// before.
 func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *testing.T) {
 	standard := func(bytes, objects int64) map[string]cost.ListedClass {
 		return map[string]cost.ListedClass{"STANDARD": {Bytes: bytes, Objects: objects, Oldest: cleanedAt, Newest: cleanedAt}}
@@ -74,7 +76,11 @@ func TestListReconcileLocation_CountsWhatAResumeKeptUnderThePrefixCleaned(t *tes
 		{name: "an object with a . segment there", stored: map[string]int64{"files/./f.txt": 3}, want: standard(30, 2)},
 		{name: "an object beside files/", stored: map[string]int64{"g.txt": 3}, want: standard(30, 2)},
 		{name: "an object the sweep deletes", stored: map[string]int64{"files/gone.txt": 9, nested: 7},
-			warns: `warning: the upload's root under the prefix cleaned holds "s3://b/x/y/uploads/V/files/gone.txt", ` + strayV + refusedV},
+			warns: strayV("x/y/uploads/V/files/gone.txt", "")},
+		{name: "two such objects", stored: map[string]int64{"files/gone.txt": 9, "files/left.txt": 4, nested: 7},
+			warns: strayV("x/y/uploads/V/files/gone.txt", "1 more object")},
+		{name: "three such objects", stored: map[string]int64{"files/gone.txt": 9, "files/left.txt": 4, "files/z/y.txt": 2},
+			warns: strayV("x/y/uploads/V/files/gone.txt", "2 more objects")},
 		{name: "an object in a root below the upload's own S3 denies checking", stored: map[string]int64{nestedHeld: 5},
 			denied: "files/d/uploads/B/manifest.",
 			warns: `warning: S3 denied a listing reconcile needs to tell whether the object ` +
