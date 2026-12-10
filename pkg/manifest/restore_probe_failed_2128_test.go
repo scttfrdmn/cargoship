@@ -161,3 +161,37 @@ func TestRestoreRefusal_ANormalizationPairOnAFailedProbe(t *testing.T) {
 		assert.ErrorContains(t, err, "; and it ignores Unicode normalization: normalization probe: ")
 	})
 }
+
+// TestAskedOnce pins the short-name probe's wrapping (shortNamesProbe,
+// #2128 delta review, Low 2): asked once, it keeps its answer and why it is
+// assumed, every time it is asked, and so carries the assumption into the
+// restore's second pass, where an 8.3 pair it alone makes one path is
+// refused with ErrProbeFailed. Dropping why left the pair a collision only.
+func TestAskedOnce(t *testing.T) {
+	failed := errors.New("short-name probe: GetShortPathName: The request is not supported")
+	asked := 0
+	probe := askedOnce(func() (bool, error) { asked++; return true, failed })
+	for range 2 {
+		makes, assumed := probe()
+		assert.True(t, makes)
+		assert.ErrorIs(t, assumed, failed)
+	}
+	assert.Equal(t, 1, asked, "asked once")
+
+	m := &Manifest{SourcePath: "/src", Files: []FileEntry{{Path: "/src/LongFileName.txt"}, {Path: "/src/LONGFI~1.TXT"}}}
+	entries := []*FileEntry{&m.Files[0], &m.Files[1]}
+	se := NewSelectiveExtractor(m, nil, 0)
+	se.caseProbe = func(*os.Root) (bool, error) { return true, nil }
+	se.normProbe = func(*os.Root) (bool, error) { return false, nil }
+	dest := t.TempDir()
+	root, err := os.OpenRoot(dest)
+	require.NoError(t, err)
+	defer func() { _ = root.Close() }()
+	_, _, err = se.collisionsProbing(root, dest, entries, askedOnce(func() (bool, error) { return true, failed }))
+	require.ErrorIs(t, err, ErrOutputCollision)
+	assert.ErrorIs(t, err, ErrProbeFailed, "the assumption reaches the second pass")
+	assert.ErrorIs(t, err, failed)
+	_, _, err = se.collisionsProbing(root, dest, entries, askedOnce(func() (bool, error) { return true, nil }))
+	require.ErrorIs(t, err, ErrOutputCollision)
+	assert.NotErrorIs(t, err, ErrProbeFailed, "a probe that answered")
+}

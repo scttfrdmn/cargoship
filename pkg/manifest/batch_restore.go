@@ -1723,14 +1723,22 @@ func shortNamesProbe(root *os.Root, destDir string) func() (bool, error) {
 	if runtime.GOOS != "windows" {
 		return nil
 	}
-	var probed, makes bool
+	return askedOnce(func() (bool, error) { return makesShortNames(root, destDir) })
+}
+
+// askedOnce is probe, asked the first time it is asked and only then: its
+// answer, and why the answer is assumed, if it is, every time (#2128
+// review). The second is what lets a collision that rests on an assumed
+// answer be told from one that doesn't (collisionsProbing).
+func askedOnce(probe func() (bool, error)) func() (bool, error) {
+	var probed, yes bool
 	var assumed error
 	return func() (bool, error) {
 		if !probed {
 			probed = true
-			makes, assumed = makesShortNames(root, destDir)
+			yes, assumed = probe()
 		}
-		return makes, assumed
+		return yes, assumed
 	}
 }
 
