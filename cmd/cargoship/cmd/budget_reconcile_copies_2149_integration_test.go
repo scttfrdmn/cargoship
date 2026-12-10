@@ -23,8 +23,9 @@ import (
 // is stored first, and books its files alone, and the copies are put there
 // after. Reconcile counted the upload's files under x//j alone, found the
 // entry agreed, and left the copies uncounted. It counts the copies of a.txt
-// and b.txt now, so it corrects the entry to them, and not gone.txt, a copy
-// of no file of it.
+// and b.txt now, so it corrects the entry to them. gone.txt, a copy of no
+// file of it, which the resume deletes, is deleted first: one still stored
+// holds the upload (#2160).
 //
 // #2157 review, M1: and the copy of wp/uploads/2024/c.txt, nested in an
 // upload root below the upload's own that holds no manifest. The resume
@@ -49,6 +50,10 @@ func TestBudgetReconcile_CountsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *
 	copies, kept := e.cleanedCopies2126(t, parent, id)
 	require.Len(t, copies, 2)
 	require.Len(t, kept, 2)
+	// #2160: the resume deletes gone.txt, which is in no upload root below
+	// the upload's own. One still stored is one a resume couldn't check the
+	// roots of, or delete, and booked, so reconcile holds the upload on it.
+	e.deleteKeys(t, kept[1])
 
 	out, err := reconcileCLI(t, "p", "--apply")
 	require.NoError(t, err, out)

@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"path"
-	"slices"
 	"strings"
 )
 
@@ -94,11 +93,7 @@ func CleanedCopyKey(prefix, key string) (copyKey string, nested, ok bool) {
 		return "", false, false
 	}
 	copyKey = root + rel
-	upload := strings.TrimSuffix(root, directFilesDir)
-	nested = slices.ContainsFunc(UploadRootsOf(copyKey), func(r string) bool {
-		return len(r) > len(upload) && strings.HasPrefix(r, upload)
-	})
-	return copyKey, nested, true
+	return copyKey, InUploadRootBelow(strings.TrimSuffix(root, directFilesDir), copyKey), true
 }
 
 // plainPath reports whether rel, a key below a root, has no ".", ".." or

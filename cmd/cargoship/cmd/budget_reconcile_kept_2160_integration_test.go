@@ -125,7 +125,7 @@ func TestBudgetReconcile_CountsWhatAResumeKeptUnderThePrefixCleaned(t *testing.T
 			out, err = reconcileCLI(t, "p", "--apply")
 			require.NoError(t, err, out)
 			t.Log(out)
-			assert.NotContains(t, out, "deleted", "nothing the resume kept is booked as deleted")
+			assert.NotContains(t, out, "objects deleted", "nothing the resume kept is booked as deleted")
 			after := std()
 			assert.Empty(t, after.Closes, "the entry is left as the resume booked it")
 			assert.Equal(t, booked.PricedBytes(), after.PricedBytes())

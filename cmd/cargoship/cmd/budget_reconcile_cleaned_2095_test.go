@@ -27,6 +27,14 @@ var cleanedAt = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 const refusedV = `, so reconcile counts none of upload "V"'s data, and leaves any entry of it unmeasured (manifest_only): ` +
 	`a direct upload before v0.52.0 may have stored files of it under "x/y", and a count without them would book them as deleted` + "\n"
 
+// strayV is how reconcile's warning of upload V goes on when its root under
+// the prefix cleaned holds an object in its files/ root that a resume's sweep
+// deletes when it can (#2160): one that is no file the manifest records
+// there, nor a copy of one, in no upload root that holds a manifest.
+const strayV = `no file the manifest records or copy of one, in no upload root that holds a manifest: a resume deletes ` +
+	`such an object a stopped run left, and keeps and books it only when it can't check its roots or delete it, which a ` +
+	`listing doesn't tell`
+
 // unmeasuredXY is why the listing counts none of an upload's data under
 // x//y that it can't count whole (cost.ListedUpload.Unmeasured), which the
 // report gives as its entry's reason.
@@ -60,7 +68,11 @@ func storeBody2095(f *fakeBuckets, key string, body []byte) {
 // it records there, as #2088 reads one (manifest.ObjectKeys): only a key of
 // the entry's own, and none in a root another upload's manifest is in, whose
 // ID and paths a manifest under x//y can claim (#2088 review, H1). An object
-// there that no entry records isn't counted. #2106 review, Medium: an upload
+// there that no entry records isn't counted. #2160: one in the upload's
+// files/ root there holds the upload, as a resume's sweep deletes such an
+// object, and books it only when it couldn't check its roots or delete it;
+// one beside files/, which the sweep doesn't look at, still isn't counted.
+// #2106 review, Medium: an upload
 // that records a key shaped like an upload's own (#2088 review, R2) has none
 // of its files there counted, and is warned of: a count of some of them
 // books the rest deleted.
@@ -88,7 +100,12 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 		{name: "an entry recorded in neither of the upload's roots", recorded: "x//y/elsewhere/b.txt",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x//y/elsewhere/b.txt", ` +
 				`which is in neither of the upload's roots, "x//y/uploads/V/" and "x/y/uploads/V/"` + refusedV},
-		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40}, want: own},
+		// #2160: a resume's sweep deletes such an object, and books it only
+		// when it couldn't check its roots or delete it, so the upload is
+		// held.
+		{name: "an object there that no entry records", besides: map[string]int64{"x/y/uploads/V/files/c.txt": 40},
+			warns: `warning: the upload's root under the prefix cleaned holds "s3://b/x/y/uploads/V/files/c.txt", ` + strayV + refusedV},
+		{name: "an object beside files/ that no entry records", besides: map[string]int64{"x/y/uploads/V/c.txt": 40}, want: own},
 		{name: "an entry naming a chunk of the root", claims: "shard-0/chunk-0.tar.zst",
 			warns: `warning: the manifest "s3://b/x//y/uploads/V/manifest.json.gz" records a file at "x/y/uploads/V/shard-0/chunk-0.tar.zst", ` +
 				`which is shaped like an upload's own object, a chunk's or a manifest's` + refusedV},
