@@ -144,7 +144,10 @@ before v0.44.0 recorded one for s3://BUCKET//PREFIX and create upload before
 v0.45.0 for --prefix /PREFIX, is refused, in a dry run too, and nothing is
 deleted, when objects of it are under /PREFIX/uploads/<id>/ or the listing
 there fails
-(https://github.com/scttfrdmn/cargoship/issues/2141).
+(https://github.com/scttfrdmn/cargoship/issues/2141). So is one whose
+PREFIX has a // or a . or .. segment while objects are under that prefix with
+them collapsed, where such a release stored a direct upload's files
+(/X/Y/uploads/<id>/ for /X//Y).
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
