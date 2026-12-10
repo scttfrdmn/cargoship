@@ -136,7 +136,8 @@ func TestListReconcileLocation_CountsADirectUploadsFilesUnderTheCleanedPrefix(t 
 // its entry unmeasured (manifest_only), even where its root under the
 // prefix as typed holds some (#2106 review round 2, Low 1). None stops the
 // run; and a manifest of the upload's own that does read is counted beside
-// them.
+// them. Each upload's root under the prefix cleaned holds a file, so its
+// manifest is read (#2123).
 func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured(t *testing.T) {
 	m, files := claimsUploadV()
 	f := &fakeBuckets{pageSize: 1000}
@@ -149,6 +150,11 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured(t *t
 	storeBody2095(f, "x//y/uploads/B/manifest.json", []byte("{not a manifest"))
 	other, _ := claimsUploadV()
 	storeManifest2095(t, f, "x//y/uploads/C/manifest.json.gz", other) // records V
+	// #2123: each holds a file under the prefix cleaned, so its manifest is
+	// read: one whose root there holds nothing is counted without it.
+	for _, id := range []string{"A", "B", "C"} {
+		f.put("b", "x/y/uploads/"+id+"/files/a.txt", 1, s3types.ObjectStorageClassStandard, cleanedAt)
+	}
 
 	var warned bytes.Buffer
 	got, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", &warned)
@@ -177,7 +183,8 @@ func TestListReconcileLocation_AManifestItCantReadLeavesItsUploadUnmeasured(t *t
 // once, the compressed one where both are stored, as the readers do; and
 // under any other prefix, and of an encrypted manifest, which only a chunked
 // upload stores (--encrypt-manifest refuses direct mode), nothing: such a
-// listing makes no GET.
+// listing makes no GET. The upload's files are under the prefix cleaned,
+// where #2123 lists them before it reads a manifest.
 func TestListReconcileLocation_ReadsWhatItReadsAtOnePrefix(t *testing.T) {
 	for _, tc := range []struct {
 		prefix string
@@ -189,9 +196,12 @@ func TestListReconcileLocation_ReadsWhatItReadsAtOnePrefix(t *testing.T) {
 		{"x/..", nil}, // the bucket root, #2095 item 4
 	} {
 		t.Run(tc.prefix, func(t *testing.T) {
-			m, _ := claimsUploadV()
+			m, files := claimsUploadV()
 			m.Prefix = tc.prefix
 			f := &fakeBuckets{pageSize: 1000}
+			for _, k := range files {
+				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
 			storeManifest2095(t, f, manifest.UploadKey(tc.prefix, "V", manifest.ManifestFileNameGZ), m)
 			storeManifest2095(t, f, manifest.UploadKey(tc.prefix, "V", manifest.ManifestFileName), m)
 			storeBody2095(f, manifest.UploadKey(tc.prefix, "E", manifest.EncryptedManifestFileNameGZ), []byte("sealed"))
@@ -260,7 +270,8 @@ func TestBudgetReconcile_CountsAllOfAnUploadsCleanedFilesOrNone(t *testing.T) {
 // review, Low: under a prefix path.Join changes, reconcile read every
 // upload's manifest, a chunked upload's too, which can run to tens of MB on
 // each run, and never records a file under the cleaned prefix. One whose
-// root holds a chunk, a plain one or a balance's, is read no more.
+// root holds a chunk, a plain one or a balance's, is read no more, and its
+// root under the cleaned prefix isn't listed (#2123).
 func TestListReconcileLocation_ReadsNoChunkedUploadsManifest(t *testing.T) {
 	f := &fakeBuckets{pageSize: 1000}
 	for id, chunk := range map[string]string{"C": "shard-0/chunk-0.tar.zst", "R": "shard-1/chunk-rebalance-3.tar.zst"} {
@@ -269,11 +280,21 @@ func TestListReconcileLocation_ReadsNoChunkedUploadsManifest(t *testing.T) {
 		storeManifest2095(t, f, manifest.UploadKey("x//y", id, manifest.ManifestFileNameGZ), m)
 		f.put("b", manifest.UploadKey("x//y", id, chunk), 9, s3types.ObjectStorageClassStandard, cleanedAt)
 	}
-	m, _ := claimsUploadV()
+	m, files := claimsUploadV()
 	storeManifest2095(t, f, manifest.UploadKey("x//y", "V", manifest.ManifestFileNameGZ), m)
+	for _, k := range files { // under the prefix cleaned, where #2123 lists them first
+		f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+	}
 	_, _, err := listReconcileLocation(context.Background(), f, "b", "x//y", nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"x//y/uploads/V/manifest.json.gz"}, f.got, "the direct upload's alone")
+	// #2137 review, Medium: C's and R's roots under the prefix cleaned hold
+	// nothing, so #2123's listing of them, first, reads neither manifest
+	// whether they are chunked or not. A chunked upload's root there isn't
+	// listed either: each would cost a LIST on every run, and one S3 denies
+	// falls back to the GET of a manifest that can run to tens of MB.
+	assert.NotContains(t, f.listed, "b/x/y/uploads/C/", "the chunked upload's root under the prefix cleaned isn't listed")
+	assert.NotContains(t, f.listed, "b/x/y/uploads/R/", "the rebalanced upload's root under the prefix cleaned isn't listed")
 }
 
 // TestBudgetReconcile_LeavesAnUploadItCantCountWholeUnmeasured pins #2106's

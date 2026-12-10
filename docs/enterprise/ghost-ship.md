@@ -518,6 +518,10 @@ as before it expired, when both of these hold:
   version, and its heartbeat says the store gives no ETags. That is once per balance or
   compaction per writer. Before, the listing's empty ETag was taken for the one recorded,
   so a manifest written over the balance's was built on, and the dataset didn't restore.
+  Where such a role's store gives no times in its listings either, the check at the
+  cycle's manifest write can't tell a manifest of that size written over the version the
+  cycle builds on, and the heartbeat says so
+  ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 
   [#1997](https://github.com/scttfrdmn/cargoship/issues/1997) tracks a mark a balance would
   leave for a listing to see, which would remove the first three. The last two are about
@@ -1531,6 +1535,17 @@ Only the upload's own chunks and files are named. An object the partial manifest
 at another key, such as another writer's file, is left out of the line and the count, and
 named apart as kept: `⚠️  Kept s3://<bucket>/<key>, …: it isn't a chunk or file in upload
 <upload-id>'s own root, …` ([#2113](https://github.com/scttfrdmn/cargoship/issues/2113)).
+A direct cycle before v0.52.0 under a prefix with an interior `//`, or a `.` or `..`
+segment, stored its files under the prefix cleaned. The line names and counts what a
+stopped cycle left there too, and a warning of its own names the copies kept there
+([Resuming](/guides/resuming), [#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
+An object in an upload root below the cycle's own that holds no manifest is left out of the
+line and named in a warning of its own, `⚠️  Kept …: each is in an upload root below this
+upload's that holds no manifest. …`, and counted: it may be the object of an upload stored
+at a prefix inside the cycle's `files/`, whose manifest is under another spelling of that
+prefix. Or it may be the cycle's own, a stopped cycle's file from under a source directory
+named `uploads/` (`wp-content/uploads/2024/05/`): if no upload is stored at that prefix,
+delete it with an operator role.
 Delete the named objects with an operator role, for example `aws s3 rm s3://<bucket>/<key>`, between
 cycles. A cycle that builds on this version checks that none of the objects under it is
 gone while the cycle runs. So one deleted meanwhile makes that cycle fail, loudly: `the

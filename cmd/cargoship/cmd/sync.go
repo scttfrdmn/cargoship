@@ -1214,6 +1214,15 @@ type syncParent struct {
 	// (sizeHeadless).
 	heads, headless map[string]string
 	headed          bool
+	// warn is where the check at the write warns of each final manifest of
+	// headless that a manifest of its size written over it can't be told
+	// from, as a listing gives no time it was last modified (untoldUnlisted,
+	// #2111), naming p's version as version; a nil warn drops the warning.
+	// told holds the keys warned of, each once, as a resume warns of them
+	// before the write.
+	warn    io.Writer
+	version string
+	told    map[string]bool
 }
 
 // snapshotSyncParent records the stored state of upload uploadID, the version
@@ -1474,6 +1483,56 @@ func (p *syncParent) etagsListedSince(now map[string]string) {
 		}
 		now[k] = ""
 	}
+}
+
+// etagsDroppedSince judges each object the snapshot holds an ETag of that
+// now, a listing at the resume or the write, gives none for, as a store's
+// listing does once a proxy that drops them is put in front of it (#2111).
+// compare took each for a rewrite, and refused the version as one a
+// `dataset prune` compacted, though nothing was rewritten, and a resume so
+// on every run. A final manifest is read again by a HEAD, one request a
+// key, made only on such a store: the ETag held, quotes aside, is it
+// unchanged, and another is a rewrite since the snapshot, which goes into
+// now for compare to see. A key gone by the HEAD is left as listed, which
+// compare sees as a change, as it did. A HEAD that fails, or that gives no
+// ETag either, can't show it unchanged, so it is an error, which for the
+// second says that the store stopped reporting them. Any other object is
+// judged as a listing that gives no ETags lists it, unchanged, as
+// etagsListedSince judges one listed the other way. Call it after
+// headUnlisted, which HEADs only a manifest the snapshot holds with "". The
+// snapshot holds a read's ETag of one its listing gave "" for when a HEAD
+// after the read found it rewritten or gone (holdUnlisted); a HEAD now
+// judges that one by the read's.
+func (p *syncParent) etagsDroppedSince(ctx context.Context, now map[string]string) error {
+	order := manifest.ManifestReadOrder(p.prefix, p.uploadID)
+	for _, k := range slices.Sorted(maps.Keys(p.objects)) {
+		was := p.objects[k]
+		if cur, ok := now[k]; !ok || cur != "" || was == "" {
+			continue
+		}
+		if !slices.Contains(order, k) {
+			now[k] = was
+			continue
+		}
+		head, err := p.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(p.bucket), Key: aws.String(k)})
+		switch {
+		case manifest.IsNotFound(err): // left as listed
+		case err != nil:
+			return fmt.Errorf("read the ETag of s3://%s/%s, its manifest, which its listing gave none for, though one "+
+				"was given of it when the snapshot of it was taken: %w", p.bucket, k, err)
+		case aws.ToString(head.ETag) == "":
+			return fmt.Errorf("the store reports no ETags now: the listing of the objects of upload %s gave none, nor did "+
+				"a HEAD of s3://%s/%s, its manifest, though one was given of it when the snapshot of it was taken, so a "+
+				"rewrite of the manifest since can't be detected. S3 reports one for every object; an endpoint in front "+
+				"of it that drops ETags, as a proxy or an S3-compatible store may, has to pass them on",
+				p.uploadID, p.bucket, k)
+		case strings.Trim(aws.ToString(head.ETag), `"`) == strings.Trim(was, `"`):
+			now[k] = was
+		default:
+			now[k] = aws.ToString(head.ETag)
+		}
+	}
+	return nil
 }
 
 // unshownUnchangedError is headUnlisted's failure, as verify returns it: the
@@ -2334,21 +2393,29 @@ func hasFinalManifest(objects map[string]string) bool {
 // no ETag at all is compared by size (sizeHeadless). #2101 review: and by
 // the time it is listed as last modified (modifiedHeadless), and a store that
 // lists ETags since the snapshot's listing gave none isn't taken for a
-// rewrite (etagsListedSince).
+// rewrite (etagsListedSince). #2111: nor one that lists none since it gave
+// them (etagsDroppedSince), and a manifest a rewrite of at its size can't be
+// told of is warned of (tell), as a resume warns of it.
 func (p *syncParent) verify(ctx context.Context) error {
 	now, modified, sizes, err := uploadRootListingSized(ctx, p.client, p.bucket, p.prefix, p.uploadID)
 	if err != nil {
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: err}
 	}
-	if err := p.headUnlisted(ctx, now); err != nil { // #2026
+	err = p.headUnlisted(ctx, now) // #2026
+	if err == nil {
+		err = p.etagsDroppedSince(ctx, now)
+	}
+	if err != nil {
 		return &parentChangedError{uploadID: p.uploadID, what: "couldn't be checked", err: &unshownUnchangedError{err}}
 	}
 	p.etagsListedSince(now)
+	untold := p.untoldUnlisted(now, sizes, modified)
 	p.sizeHeadless(now, sizes)
 	p.modifiedHeadless(now, modified)
 	if changed := p.compare(now); changed != nil {
 		return changed
 	}
+	p.tell(untold, modified)
 	return nil
 }
 

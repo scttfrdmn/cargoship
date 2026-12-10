@@ -1,15 +1,20 @@
 # Verifying integrity
 
 `cargoship verify` checks an upload at three depths, described under "Three
-levels" below. Plain `verify` and `--quick` read only the manifest. Only
-`--deep` reads the data:
+levels" below. Plain `verify` and `--quick` read only the manifest, and HEAD a
+few data objects. Only `--deep` reads the data:
 
-- **Plain `verify` checks the manifest only.** It downloads the manifest
+- **Plain `verify` checks the manifest.** It downloads the manifest
   (its size grows with the number of files) and confirms it is internally consistent: shard counts, file counts
   and size totals agree, and no metadata is missing or malformed. It doesn't
-  download or hash any stored data, so it can't tell you whether a chunk in S3
-  is missing, corrupted or replaced. A pass means the manifest is consistent,
-  not that the data is intact.
+  download or hash any stored data. For a plaintext manifest it HEADs up to
+  three of each version's data objects, to see how they are stored. When S3
+  has no object at one of those keys, nor at any other key a read looks for
+  it at, `verify` names the key and fails, since a restore of it fails
+  ([#2133](https://github.com/scttfrdmn/cargoship/issues/2133)). It can't tell
+  you whether any other chunk in S3 is missing, nor whether one is corrupted
+  or replaced. A pass means the manifest is consistent, not that the data is
+  intact.
 - **`verify --deep` checks the data.** It re-downloads the stored objects and
   re-hashes them against the checksums recorded at upload time. This is the only
   check that proves the bytes in S3 are the bytes you uploaded.
@@ -30,10 +35,14 @@ manifest alone and confirms they still hold:
 - shard counts, chunk and file references, file counts and byte totals agree,
 - no metadata entries are missing or malformed,
 - which checksums the manifest records. It warns when it records none, because
-  then `--deep` has nothing to check the data against.
+  then `--deep` has nothing to check the data against,
+- for a plaintext manifest, that the few data objects it HEADs are there (see
+  [A plaintext manifest beside KMS-encrypted data](#a-plaintext-manifest-beside-kms-encrypted-data)
+  below).
 
 It doesn't compare any checksum with stored data. Because it reads only the
-manifest, it finishes in seconds even for a multi-terabyte upload. For a version
+manifest and a few object heads, it finishes in seconds even for a
+multi-terabyte upload. For a version
 written by `sync`, it checks the manifest of each version in the chain, and
 `--deep` verifies the merged dataset that version restores.
 
@@ -301,11 +310,21 @@ still can't. A version linked to one that records another dataset is refused as
 well, whatever its manifest's form.
 
 Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
-They read how one data object of the version read is stored (one HEAD request,
-and a second for the manifest object only when that data is under a KMS key) and
-warn when `--deep` would refuse it. For a version that stores no data of its
-own, that object is the version before it's. The exit code still reports only
-the manifest's consistency. Only `--deep` checks the older versions' manifests.
+They read how the data is stored, with HEAD requests, and warn when `--deep`
+would refuse the manifest. From the version read down its chain, they HEAD
+each version's first data object, or, when S3 has no object there, each of up
+to three of its objects, until one is there. They stop at the first one stored
+under a KMS key, and only then HEAD the manifest object too. A version that
+stores no data of its own takes no HEAD. The exit code reports the
+manifest's consistency, and, since v0.52.0, each data object those HEADs found
+missing: S3 answered not found at its key and at every other key a read looks
+for it at, so `verify` prints `❌ Data object missing: s3://…` and fails
+([#2133](https://github.com/scttfrdmn/cargoship/issues/2133)). Before, it said
+`Manifest storage: not checked: HEAD s3://…` and passed. A
+HEAD S3 refuses doesn't show that the object is gone, since S3 refuses a HEAD
+of a missing object to a reader without `s3:ListBucket`, so it is still
+`Manifest storage: not checked`, and the exit code is left alone. Only `--deep`
+checks the older versions' manifests, and every data object.
 
 A manifest written before v0.44.0 was stored under the bucket's default
 encryption, so it can't be checked this way, and gets a warning instead. If you

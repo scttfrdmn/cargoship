@@ -699,6 +699,24 @@ sees one of the same size written over it too, or an older one made current
 again in a versioned bucket. Only on a store whose listings
 give no times either does it warn that such a manifest can't be told from it
 ([#2081](https://github.com/scttfrdmn/cargoship/issues/2081)).
+An `upload --incremental` whose role may not read the manifest checks the
+version's data objects against the `--prev-manifest` file instead, and on such
+a store it now holds the manifest the same way: by the ETag a HEAD gives, or,
+where the role may not HEAD it either, by its size and the time the listing
+gives as its last modified, which the check at the write compares. A HEAD
+that shows the manifest rewritten since the upload listed it refuses the
+upload before it stores anything. Before, nothing of the manifest was held,
+and one written over it while the upload ran wasn't seen
+([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)). Where the
+listing gives no time, the check at the write of an upload, a resume or a
+`ghostship` cycle warns that a manifest of the size the version's had,
+written over it, can't be told from it, as a resume warns; a cycle's
+heartbeat carries the warning. A store that stops listing ETags after the
+version was listed, as when a proxy that drops them is put in front of S3,
+isn't taken for a rewrite of every object: the check HEADs the manifest and
+compares its ETag with the one listed then, and refuses a HEAD that gives
+none as a store that reports no ETags now. Before, the version was refused as
+one a `dataset prune` compacted, though nothing was rewritten.
 The next run builds on the dataset as it is then. A [`ghostship`](/enterprise/ghost-ship)
 writer that diffs against its local manifest cache can't read its manifests, but
 since v0.51.0 it lists the version it builds on the same way, and uploads a full
