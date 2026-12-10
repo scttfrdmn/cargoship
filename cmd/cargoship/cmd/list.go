@@ -116,6 +116,7 @@ JSON output (--json):
 				return err
 			}
 			_, _ = fmt.Fprint(progress, relocatedNote(uploadID, es.relocatedFrom))
+			_, _ = fmt.Fprint(progress, rootedNote(uploadID, es.form))   // #2132
 			_, _ = fmt.Fprint(progress, es.mixedRoots.warning(uploadID)) // #1713
 			// #2017 review round 2: a file under two spellings of the root,
 			// and what a restore does with it, said before a restore refuses.

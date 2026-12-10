@@ -1292,6 +1292,12 @@ func findCreateResume(ctx context.Context, warn io.Writer, client *s3.Client, bu
 			return nil, fmt.Errorf("refusing to resume: %w; resuming it would add this run's files to it. "+
 				"Resume it with the source and destination it was started with, or start a new upload", err)
 		}
+		// #2132 review: v0.44.0 and v0.44.1 stored the partial manifest of
+		// an upload of --prefix /x under x/uploads/<id>/, its chunks under
+		// /x/uploads/<id>/.
+		if err := pipeline.RefuseStrayPrefix(m, bucket, "its partial manifest"); err != nil {
+			return nil, err
+		}
 	}
 	return &createResumeFound{id: id, local: local, partial: m}, nil
 }
@@ -1729,7 +1735,9 @@ func createResumeAsked(cmd *cobra.Command, local *resume.UploadState, enc encryp
 // saved (#1624 review). One of another source than source, or to another
 // bucket or prefix, is refused as pipeline.ResumeTargetMismatch refuses a
 // partial manifest of one (#1435); one that can't be read is an error, not
-// "no state".
+// "no state". So is one whose prefix is a pipeline.StrayPrefix (#2132
+// review): that check compares normalized prefixes, so a state saved with
+// "/x" or "x//" was kept and resumed under x.
 func localResumeState(id, source, bucket, prefix string) (*resume.UploadState, error) {
 	st, err := resume.LoadState(id)
 	switch {
@@ -1744,6 +1752,9 @@ func localResumeState(id, source, bucket, prefix string) (*resume.UploadState, e
 	if err := pipeline.ResumeTargetMismatch(recorded, source, bucket, prefix); err != nil {
 		return nil, fmt.Errorf("refusing to resume: %w, as its local resume state records; resuming it would add this "+
 			"run's files to it. Resume it with the source and destination it was started with, or start a new upload", err)
+	}
+	if err := pipeline.RefuseStrayPrefix(recorded, bucket, "its local resume state"); err != nil {
+		return nil, err
 	}
 	return st, nil
 }

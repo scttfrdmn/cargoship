@@ -620,7 +620,10 @@ func allFilePaths(m *manifest.Manifest) []string {
 // upload ID is refused without it (see downloadUploadManifest).
 func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, actualPrefix, uploadID string,
 	allowRelocated bool) (*manifest.Manifest, effectiveSource, error) {
-	m, src, err := downloadUploadManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, allowRelocated)
+	// #2132: these commands write nothing of the upload, so they read one a
+	// release before v0.44.0 stored for s3://b//p, under /p/.
+	m, src, err := readUploadManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID,
+		manifest.DownloadOptions{AllowRelocated: allowRelocated, RootedLocation: true})
 	if err != nil {
 		return nil, effectiveSource{}, fmt.Errorf("failed to load manifest: %w", err)
 	}
@@ -632,7 +635,8 @@ func resolveEffectiveManifest(ctx context.Context, s3Client *s3.Client, kmsClien
 		return m, es, nil
 	}
 	fetch := func(ctx context.Context, prevID string) (*manifest.Manifest, error) {
-		pm, psrc, err := manifest.DownloadFromS3WithSource(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID)
+		pm, psrc, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, actualPrefix, prevID,
+			manifest.DownloadOptions{RootedLocation: true})
 		if err == nil {
 			srcs[prevID] = psrc
 		}
@@ -791,8 +795,14 @@ func (es effectiveSource) readGuard(c manifest.S3ObjectReader, bucket, prefix, u
 // re-rooted at uploadID, and src.RelocatedFrom names the recorded ID.
 func downloadUploadManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
 	allowRelocated bool) (*manifest.Manifest, manifest.ManifestSource, error) {
-	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID,
-		manifest.DownloadOptions{AllowRelocated: allowRelocated})
+	return readUploadManifest(ctx, s3Client, kmsClient, bucket, prefix, uploadID, manifest.DownloadOptions{AllowRelocated: allowRelocated})
+}
+
+// readUploadManifest is downloadUploadManifest with opts, for a reader that
+// also reads an upload under the location opts.RootedLocation names (#2132).
+func readUploadManifest(ctx context.Context, s3Client *s3.Client, kmsClient *kms.Client, bucket, prefix, uploadID string,
+	opts manifest.DownloadOptions) (*manifest.Manifest, manifest.ManifestSource, error) {
+	m, src, err := manifest.DownloadFromS3WithOptions(ctx, s3Client, kmsClient, bucket, prefix, uploadID, opts)
 	if errors.Is(err, manifest.ErrUploadIDMismatch) {
 		return nil, src, fmt.Errorf("%w; re-run with --allow-relocated to read it as upload %s, from its own objects under uploads/%s/",
 			err, uploadID, uploadID)
@@ -809,6 +819,23 @@ func relocatedNote(uploadID, from string) string {
 	}
 	return fmt.Sprintf("⚠️  Upload %s's manifest records upload ID %s: it was copied or moved from that upload (--allow-relocated).\n"+
 		"   Its objects are read under uploads/%s/, not upload %s's.\n", uploadID, from, uploadID, from)
+}
+
+// rootedNote says where upload uploadID is stored when its manifest src was
+// read under "/p/uploads/", where a release before v0.44.0 stored an upload to
+// s3://b//p (#2132); "" otherwise. Its objects are read there, as that release
+// stored them, though the location named before the read is the current one.
+func rootedNote(uploadID string, src manifest.ManifestSource) string {
+	if !src.Rooted {
+		return ""
+	}
+	// #2139 review L2: cut as stored. path.Dir cleans "//", so a /x//y
+	// upload was said to be under /x/y/.
+	root := src.Key[:max(strings.LastIndex(src.Key, "/"), 0)]
+	prefix := strings.TrimSuffix(root, "/uploads/"+uploadID)
+	return fmt.Sprintf("ℹ️  Upload %s is stored under s3://%s/%s/, where a release before v0.44.0 stored an upload to "+
+		"s3://%s/%s: it kept the slash after the bucket (#2132). It is read there.\n", uploadID, src.Bucket, root,
+		src.Bucket, prefix)
 }
 
 // addAllowRelocatedFlag adds --allow-relocated, for a command that reads an
@@ -845,6 +872,7 @@ func loadEffectiveManifestTo(ctx context.Context, w io.Writer, s3Client *s3.Clie
 		return nil, es, err
 	}
 	_, _ = fmt.Fprint(w, relocatedNote(uploadID, es.relocatedFrom))
+	_, _ = fmt.Fprint(w, rootedNote(uploadID, es.form))
 	_, _ = fmt.Fprint(w, es.mixedRoots.warning(uploadID))
 	if es.chained {
 		_, _ = fmt.Fprintf(w, "🔗 Resolved incremental version chain: %d files across the full dataset\n\n", m.TotalFiles)
@@ -1087,8 +1115,9 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 	if dryRun {
 		will = "would fail"
 	}
-	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s: the destination can't create their names, so nothing is requested or "+
-		"fetched for them:\n", len(refused), will)
+	// #2112: each line says why, as an 8.3 alias's refusal isn't a name the
+	// destination can't create.
+	_, _ = fmt.Fprintf(w, "⚠️  %d file(s) %s, so nothing is requested or fetched for them:\n", len(refused), will)
 	for i, r := range refused {
 		if i == maxListedCopies {
 			_, _ = fmt.Fprintf(w, "     and %d more\n", len(refused)-i)
@@ -1107,8 +1136,9 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 //
 // #2104: the chunks are those run's targets need, but for those only the
 // targets it refuses need. A file whose name the destination can't create
-// fails before anything is fetched for it (#2072), but a restore from
-// Glacier had requested, and paid for, its chunk's retrieval. They are found
+// fails before anything is fetched for it (#2072), as does one an 8.3 alias
+// would write over a file already there (#2071 step 3, #2112), but a restore
+// from Glacier had requested, and paid for, its chunk's retrieval. They are found
 // here, in the one pre-flight restore and browse take, so that neither can
 // request such a chunk (#2108 review, Low 1). They are named on w where the
 // restore won't name them all itself: in a dry run, in one that exits

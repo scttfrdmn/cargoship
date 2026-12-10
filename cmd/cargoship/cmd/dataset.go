@@ -138,6 +138,13 @@ version prune would remove, or names an object it would delete, stops the
 prune, in a dry run too: resume it, or delete it, first. So does one whose
 partial manifest can't be read; the refusal names the delete that removes it.
 
+A dataset with a version whose manifest records a prefix with a leading
+slash, as a release before v0.44.0 recorded one for s3://BUCKET//PREFIX and
+create upload before v0.45.0 for --prefix /PREFIX, is refused, in a dry run
+too, and nothing is deleted, when objects of that version are under
+/PREFIX/uploads/<id>/ or the listing there fails
+(https://github.com/scttfrdmn/cargoship/issues/2141).
+
 When a budget store exists, what S3 confirms it deleted closes the pruned
 versions' entries in the accrual ledger, and those of the versions an earlier
 prune deleted whose objects it deletes, booking the rest of a storage class's
@@ -243,6 +250,12 @@ records neither, so it only warns.`,
 			if len(encrypted) > 0 {
 				return encryptedPruneRefusal(bucket, prefix, datasetID, encrypted)
 			}
+			// #2139 review of 7f3f385a, M2: before the plan resolves their
+			// keys, which it does as before #2132 for a version moved to the
+			// current layout (manifest.HeldRooted).
+			if err := refuseRootedPrune(ctx, s3Client, bucket, prefix, datasetID, members); err != nil {
+				return err
+			}
 
 			plan, err := manifest.PlanKeepLast(ctx, members, keepLast, fetch)
 			if err != nil {
@@ -300,6 +313,31 @@ records neither, so it only warns.`,
 			deletionKeys := pruneDeletionKeys(prefix, plan)
 			priors := plan.PrunablePriorKeys()
 			ownObjects := plan.PrunableOwnObjectKeys() // #2088 review, R2
+			// #2126: and the copies of the pruned files a resume kept under
+			// the prefix cleaned, of those it may list, in a dry run too.
+			// The budget store's record counts every copy of the pruned
+			// versions' files, those it keeps too, asked in the same roots.
+			allCopies := plan.PrunableCleanedCopies()
+			every := maps.Clone(allCopies)
+			for _, m := range plan.Prune {
+				maps.Copy(every, uploadCleanedCopies(m, prefix))
+			}
+			found, err := listableCopies(ctx, s3Client, bucket, prefix, every)
+			if err != nil {
+				return fmt.Errorf("unable to list the copies of the pruned versions' files under the prefix with its // or . "+
+					"or .. collapsed, so nothing was changed: %w", err)
+			}
+			copies := map[string]bool{}
+			for c, nested := range allCopies {
+				if _, ok := found.listable[c]; ok {
+					copies[c] = nested
+				}
+			}
+			deletionKeys = slices.DeleteFunc(deletionKeys, func(k string) bool {
+				_, c := allCopies[k]
+				_, ok := copies[k]
+				return c && !ok
+			})
 
 			_, _ = fmt.Fprintf(out, "Dataset %s: keep %d newest, prune %d older version(s).\n", datasetID, len(plan.Keep), len(plan.Prune))
 			_, _ = fmt.Fprintf(out, "  Keep:  %s\n", versionLabels(plan.Keep))
@@ -320,8 +358,8 @@ records neither, so it only warns.`,
 			// #1637: an object a balance before #1637 wrote is at its prior
 			// key, and is deleted there; it is one of the data objects.
 			atPrior := ""
-			if len(priors) > 0 {
-				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", len(priors))
+			if n := len(priors) - len(allCopies); n > 0 {
+				atPrior = fmt.Sprintf(" (%d may be at an earlier release's key)", n)
 			}
 			_, _ = fmt.Fprintf(out, "  Delete: %d data object(s)%s + %d pruned manifest(s).\n", len(plan.PrunableObjectKeys()), atPrior, len(plan.Prune))
 			// #1981 review, F4: and the chunks a balance of a pruned version
@@ -340,6 +378,27 @@ records neither, so it only warns.`,
 			if err := interruptedRefusal(ctx, s3Client, kmsClient, bucket, prefix, plan, all, deletionKeys); err != nil {
 				return err
 			}
+			// #2126: and the copies of the pruned files that a resume kept
+			// under the prefix cleaned, those stored, named in a dry run too.
+			// Each it keeps is said once, here.
+			// #2147 review, R1: naming each it would delete: not the copy of
+			// a file a kept version reads (allCopies) or another manifest
+			// names (keysNotNamedBy), nor a nested one, which it keeps.
+			deniedTaken := map[string]bool{}
+			for c, nested := range found.denied {
+				if _, taken := allCopies[c]; taken {
+					deniedTaken[c] = nested
+				}
+			}
+			warnUnlistedCopies(cmd.ErrOrStderr(), bucket, prefix, found.deniedRoots,
+				keysNotNamedBy(unnested(deniedTaken), all, plan.Prune, prefix), "the pruned versions'", "prune", "manifests")
+			said, copiesStored, err := pruneCleanedCopies(ctx, out, s3Client, bucket, prefix, copies, priors, ownObjects)
+			if err != nil {
+				return err
+			}
+			unsaid := func(kept []string) []string {
+				return slices.DeleteFunc(slices.Clone(kept), func(k string) bool { return said[k] })
+			}
 
 			if dryRun {
 				_, _ = fmt.Fprintln(out, "\n🔍 Dry run — nothing deleted.")
@@ -349,18 +408,24 @@ records neither, so it only warns.`,
 			// delete does (#1310). Most deletion keys are names a version may
 			// have used (each manifest's other forms, the pre-#1012
 			// locations), so counting them reported 10 objects deleted for a
-			// version that held 2.
-			present, _, err := existingObjects(ctx, s3Client, bucket, prefix, deletionKeys, priors)
+			// version that held 2. #2147 review, nit: the copies were
+			// listed for what it says of them, so their root isn't again.
+			rest := slices.DeleteFunc(slices.Clone(deletionKeys), func(k string) bool {
+				_, c := copies[k]
+				return c
+			})
+			present, _, err := existingObjects(ctx, s3Client, bucket, prefix, rest, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of the pruned versions, so nothing was changed: %w", err)
 			}
+			maps.Copy(present, copiesStored)
 			// #1637: an object at an earlier release's key is deleted only
 			// when it can't be another upload's.
 			deletionKeys, keptPriors, err := deletablePriors(ctx, manifest.NewStoredUploads(s3Client, bucket), present.only(deletionKeys), priors, ownObjects, present)
 			if err != nil {
 				return fmt.Errorf("unable to check the objects of the pruned versions, so nothing was changed: %w", err)
 			}
-			printKeptPriors(out, keptPriors)
+			printCleanedCopies(out, bucket, copies, nil, unsaid(keptPriors), "them", "its version's")
 			if !force {
 				_, _ = fmt.Fprintf(out, "\n⚠️  This permanently deletes %d objects. Type 'yes' to confirm: ", len(deletionKeys))
 				reader := bufio.NewReader(os.Stdin)
@@ -437,7 +502,7 @@ records neither, so it only warns.`,
 			if err != nil {
 				return fmt.Errorf("unable to re-check the objects of the pruned versions, so nothing was deleted: %w", err)
 			}
-			printKeptPriors(out, keptNow)
+			printCleanedCopies(out, bucket, copies, nil, unsaid(keptNow), "them", "its version's")
 			// #1473: what S3 confirms deleted closes the pruned versions'
 			// accrual entries, from listings of their roots made just before
 			// and after the deletion. A version some of whose data a kept
@@ -449,9 +514,11 @@ records neither, so it only warns.`,
 				pruned = append(pruned, uploadAt{prefix: prefix, id: m.UploadID})
 			}
 			// #2110: and the files a direct upload before #2052 stored under
-			// the prefix cleaned, which it deletes there (#2088).
+			// the prefix cleaned, which it deletes there (#2088). #2126: and
+			// the copies of their files a resume kept there, those it leaves
+			// in a root S3 denies it listing too (#2147 review, M1).
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys,
-				cleanedFilesOf(prefix, plan.Prune...))
+				withCleanedCopies(cleanedFilesOf(prefix, plan.Prune...), prefix, found, plan.Prune...))
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.
@@ -539,6 +606,39 @@ func pruneDeletionKeys(prefix string, plan *manifest.PrunePlan) []string {
 		add(prior)
 	}
 	return append(keys, prunedManifestKeys(prefix, plan)...)
+}
+
+// pruneCleanedCopies says which of copies, the copies of the pruned versions'
+// files that a resume kept where a direct upload before #2052 stored them
+// (manifest.PrunePlan.PrunableCleanedCopies, #2126), are stored, and of those
+// which the prune deletes and which it keeps, and why (deletablePriors, with
+// priors and own as the plan gives them). It returns those it keeps, which
+// it has said, and those stored, with their sizes, which the prune counts
+// as its existingObjects would: #2147 review, nit, it listed their root
+// again. A copy is one of the plan's deletion keys, as a prior key, so what
+// it says is what the prune does: the checks before the deletes may keep
+// more, and say them.
+func pruneCleanedCopies(ctx context.Context, out io.Writer, client s3.ListObjectsV2APIClient, bucket, prefix string,
+	copies map[string]bool, priors map[string][]string, own map[string]bool) (said map[string]bool, stored existingSet, err error) {
+	if len(copies) == 0 {
+		return nil, nil, nil
+	}
+	keys := slices.Sorted(maps.Keys(copies))
+	found, _, err := existingObjects(ctx, client, bucket, prefix, keys, priors)
+	if err != nil {
+		return nil, nil, fmt.Errorf("unable to list the copies of the pruned versions' files under the prefix with its // or . or .. "+
+			"collapsed, so nothing was changed: %w", err)
+	}
+	deleting, kept, err := deletablePriors(ctx, manifest.NewStoredUploads(client, bucket), found.only(keys), priors, own, found)
+	if err != nil {
+		return nil, nil, fmt.Errorf("unable to check the copies of the pruned versions' files, so nothing was changed: %w", err)
+	}
+	printCleanedCopies(out, bucket, copies, deleting, kept, "them", "its version's")
+	said = make(map[string]bool, len(kept))
+	for _, k := range kept {
+		said[k] = true
+	}
+	return said, found, nil
 }
 
 // unnamedBalanceChunks returns, sorted, the chunks a balance wrote

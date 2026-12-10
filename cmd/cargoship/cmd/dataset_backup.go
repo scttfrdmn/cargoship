@@ -126,6 +126,9 @@ func pendingBackupsOf(ctx context.Context, s3Client *s3.Client, bucket, prefix, 
 			return nil, err
 		}
 		if m != nil {
+			// #2139 review of 374d890b, H1: marked as the manifest package's
+			// reads mark one moved from a rooted prefix.
+			_, _ = manifest.HeldRooted(ctx, s3Client, bucket, prefix, m)
 			out = append(out, pendingBackup{m: m, key: key, stored: aws.ToTime(head.LastModified)})
 		}
 	}

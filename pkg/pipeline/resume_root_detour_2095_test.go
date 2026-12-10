@@ -2,7 +2,6 @@ package pipeline
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -59,7 +58,7 @@ func TestDirectFileStored_AKeyStoredBeforeTheFixAtARootDetour(t *testing.T) {
 				assert.Equal(t, tc.want, got, "skip-existing %v", skip)
 			}
 			read := manifest.NewObjectKeys(recorded, tc.prefix).Key(tc.recorded)
-			assert.Equal(t, tc.want, read == strings.TrimLeft(tc.recorded, "/"),
+			assert.Equal(t, tc.want, read == tc.recorded,
 				"the readers read the file at %s; the resume skips it only if that is the key its entry records", read)
 		})
 	}

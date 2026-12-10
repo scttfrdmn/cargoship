@@ -815,6 +815,9 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			refuse(err.Error(), id)
 			continue
 		}
+		// #2139 review of 374d890b, H1: one moved from a rooted prefix reads
+		// its keys where they are, as the manifest package's reads mark it.
+		_, _ = manifest.HeldRooted(ctx, c, bucket, prefix, m)
 		files, bad := cleanedFileKeys(m, prefix, id, root)
 		switch {
 		case bad != "":

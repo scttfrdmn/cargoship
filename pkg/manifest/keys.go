@@ -1,6 +1,13 @@
 package manifest
 
-import "strings"
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
 
 // Encrypted final-manifest object names (--encrypt-manifest, #163).
 const (
@@ -46,6 +53,77 @@ func legacyUploadsPrefix(prefix string) string {
 // #1012 stay visible.
 func UploadsPrefixes(prefix string) []string {
 	return []string{UploadsPrefix(prefix), legacyUploadsPrefix(prefix)}
+}
+
+// rootedUploadsPrefix is where a release before v0.44.0 stored the uploads of
+// s3://b//p: "/p/uploads/" (#2132). It kept the slash after the bucket, so it
+// recorded the prefix "/p" (IsRootedPrefix) and built every key of the
+// upload from it, its manifests, chunks and direct files alike. It is "" at a
+// bucket root, which no release stored that way: it trimmed the one slash
+// "s3://b//" leaves.
+//
+// No lister walks it, as they walk UploadsPrefixes: a read of one upload by
+// its URL looks there last (DownloadOptions.RootedLocation).
+func rootedUploadsPrefix(prefix string) string {
+	if p := NormalizePrefix(prefix); p != "" {
+		return "/" + p + "/uploads/"
+	}
+	return ""
+}
+
+// IsRootedPrefix reports whether prefix is "/p", the prefix a release before
+// v0.44.0 recorded for an upload to s3://b//p, and stored it under
+// (rootedUploadsPrefix, #2132).
+func IsRootedPrefix(prefix string) bool {
+	p := NormalizePrefix(prefix)
+	return p != "" && prefix == "/"+p
+}
+
+// HeldRooted reports whether m, read from readPrefix in bucket, is held
+// rooted (#2132): it records the prefix "/p" (IsRootedPrefix), it is read from
+// p, as NewObjectKeys roots it, and an object of it is under
+// /p/uploads/<id>/, where a release before v0.44.0 stored an upload to
+// s3://b//p. A LIST of one key there decides the last, for such a manifest
+// only. One that fails, S3's refusal included, holds m rooted and returns its
+// error: the objects may be there.
+//
+// #2139 review of 7f3f385a, M1: a manifest that records "/p" with nothing
+// under /p/uploads/<id>/ was moved, as `aws s3 mv --recursive s3://b//p/
+// s3://b/p/` moves it, so its objects are at the keys without the slash.
+// HeldRooted marks such a manifest, and NewObjectKeys then reads it as a
+// release before #2132 did, under p. So the commands that refuse an upload
+// held rooted (#2141) delete, prune and build on a moved one as they did.
+func HeldRooted(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) (bool, error) {
+	if m == nil || m.readUnrooted || !IsRootedPrefix(m.Prefix) || NormalizePrefix(readPrefix) != NormalizePrefix(m.Prefix) {
+		return false, nil
+	}
+	root := rootedUploadsPrefix(m.Prefix) + m.UploadID + "/"
+	out, err := c.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+		MaxKeys: aws.Int32(1)})
+	if err != nil {
+		return true, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+	}
+	if len(out.Contents) > 0 {
+		return true, nil
+	}
+	m.readUnrooted = true
+	return false, nil
+}
+
+// markMoved runs HeldRooted on m, read from readPrefix in bucket with c, for
+// its mark. #2139 review of 374d890b, H1: the mark is on the object
+// HeldRooted is given, so a manifest read afresh after a refusal judged
+// another copy wasn't marked. Its keys resolved under /p/uploads/<id>/, and a
+// check that looks only under the version's own root, as #1746's of the
+// version an incremental builds on, skipped them all. Every read of a
+// manifest from S3 in this package calls it, so none returns a moved
+// manifest unmarked. A listing that fails leaves m held rooted, which a
+// refusal then names, and the readers read its keys under /p/uploads/<id>/
+// with the other spelling as the alternate. A nil c reads nothing.
+func markMoved(ctx context.Context, c *s3.Client, bucket, readPrefix string, m *Manifest) {
+	if c != nil {
+		_, _ = HeldRooted(ctx, c, bucket, readPrefix, m)
+	}
 }
 
 // uploadKeyCandidates returns the keys object name of upload uploadID may have,

@@ -323,7 +323,9 @@ func TestNoteGroupFailure_CountsEachRefusalAlone(t *testing.T) {
 // write-time refusal: each wraps what it refuses with, and a chunk's
 // refusals read as each one, then what failed the rest, if anything.
 func TestAliasRefusal_AndItsErrors(t *testing.T) {
-	const tail = "; restore it on Linux or macOS, or to a volume that makes no short names"
+	// A volume that makes no short names can keep the ones it made, so the
+	// remedy is a destination with nothing there to alias (#2116 review, nit).
+	const tail = "; restore it to a new or empty directory, or on Linux or macOS"
 	for _, tc := range []struct {
 		name, rel, alias, opened string
 		isDir                    bool

@@ -67,11 +67,17 @@ type fixtureManifest struct {
 	Version string `json:"version"` // CargoShip release that wrote it
 	Layout  string `json:"layout"`  // "direct" or "chunked"
 	// Set names an extra set ("chain", "compacted", "balanced", "encrypted",
-	// "encrypted-direct"); empty for the plain layouts.
+	// "encrypted-direct", "rooted-direct", "rooted-chunked", "rooted-chain");
+	// empty for the plain layouts.
 	Set         string `json:"set,omitempty"`
 	UploadID    string `json:"upload_id"`    // the upload to read: the only one, or a chain's head
-	Prefix      string `json:"prefix"`       // S3 prefix under the bucket
+	Prefix      string `json:"prefix"`       // S3 prefix under the bucket, as the release recorded it
 	ManifestKey string `json:"manifest_key"` // key of that upload's own manifest
+	// KeyPrefix starts the key of every object in the set: an object's key
+	// is KeyPrefix and then its path under objects/. It is "/" for a rooted
+	// set (rootedSet, #2132), whose keys start with a slash that a file path
+	// can't hold, and empty otherwise.
+	KeyPrefix string `json:"key_prefix,omitempty"`
 	// UploadIDs is every upload the release wrote, oldest first, including any
 	// its prune then removed. Absent from fixtures older than #2007.
 	UploadIDs []string `json:"upload_ids,omitempty"`
@@ -415,12 +421,14 @@ func fixtureS3Client() *s3.Client {
 }
 
 // restoreObjectTree uploads a captured tree back into bucket under its original
-// keys, so current code sees byte-for-byte what the old release wrote.
+// keys, so current code sees byte-for-byte what the old release wrote. A key
+// is the fixture's KeyPrefix and then the object's path in the tree.
 func restoreObjectTree(t *testing.T, bucket, dir string) {
 	t.Helper()
 	ctx := context.Background()
 	client := fixtureS3Client()
 	root := filepath.Join(dir, "objects")
+	keyPrefix := loadFixtureManifest(t, dir).KeyPrefix
 
 	count := 0
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
@@ -440,7 +448,7 @@ func restoreObjectTree(t *testing.T, bucket, dir string) {
 		}
 		_, putErr := client.PutObject(ctx, &s3.PutObjectInput{
 			Bucket: aws.String(bucket),
-			Key:    aws.String(filepath.ToSlash(rel)),
+			Key:    aws.String(keyPrefix + filepath.ToSlash(rel)),
 			Body:   bytes.NewReader(data),
 		})
 		if putErr != nil {

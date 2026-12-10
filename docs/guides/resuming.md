@@ -132,8 +132,8 @@ whole upload:
 - Anything S3 dates from the second the resume started on stays, so another
   run of the same upload keeps what it writes.
 - It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
-  multipart uploads (<size> of parts) that a stopped run left under upload
-  <upload-id>, which no manifest names`.
+  multipart uploads (<size> of parts) that a stopped run left under
+  upload <upload-id>, which no manifest names`.
 - What S3 refuses to delete or abort stays billed. The resume still completes
   and names each one on stderr (`⚠️  Could not delete s3://<bucket>/<key>,
   which a stopped run stored and no manifest names: …`, or `⚠️  Could not
@@ -170,13 +170,50 @@ whole upload:
   them for a stopped run's. On S3, which keeps `p//uploads/<upload-id>/`
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
+- An upload whose resume state or partial manifest records a prefix that
+  starts with `/` or ends in `//` keys its chunks where `cargoship delete`
+  doesn't remove them. No release before v0.52.0 reads them there, and
+  v0.52.0 reads them only for a prefix such as `/x`, as below.
+  Releases before v0.44.0 saved such a prefix for an upload to
+  `s3://b//x` (`/x`) or `s3://b/x///` (`x//`, as they trimmed one trailing
+  slash), and `create upload` before v0.45.0 saved its `--prefix` as typed
+  (`--prefix /x`, `--prefix x//`). The stopped run stored its chunks under the
+  prefix as saved, such as `/x/uploads/<upload-id>/` or
+  `x///uploads/<upload-id>/`. A direct run stored its files under the prefix
+  with each `//` collapsed, such as `x/uploads/<upload-id>/` for `x//`. If
+  v0.44.0 or later saved its progress, its partial manifest is at
+  `x/uploads/<upload-id>/manifest.partial.json.gz`, or
+  `manifest.partial.encrypted.json.gz` with `--encrypt-manifest`.
+  Since v0.52.0 `cargoship resume` and `create upload --resume`, with or
+  without `--upload-id`, refuse such an upload, exit `1`, before writing
+  anything ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
+  Before, `cargoship resume` stored its chunks under the prefix as saved, and
+  `create upload --resume` stored the ones the partial manifest doesn't record
+  under `x/uploads/<upload-id>/`. Either stored the manifest under
+  `x/uploads/<upload-id>/` and reported the upload complete, though no
+  release before v0.52.0 could restore it if it was chunked or its prefix
+  started with `/`. v0.52.0 restores one whose prefix is `/x`, with one slash
+  before it and none after
+  ([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)). One whose
+  prefix ends in `/`, such as `x//` or `/`, or starts with `//`, still can't
+  be restored.
+  `create upload --resume --upload-id` of a
+  state v0.43.1 saved stored the whole upload again under
+  `x/uploads/<upload-id>/` instead, and removed the state, the last record of
+  the stopped run's objects. (`upload --resume` never matches such a state:
+  it starts a new upload.) Start the upload again with
+  `cargoship upload <source> s3://b/x`, then remove the state with
+  `cargoship resume clean <upload-id>`. The stopped run's objects stay billed
+  until you remove them, as
+  [Removing what a stopped run stored under a stray prefix](#removing-what-a-stopped-run-stored-under-a-stray-prefix)
+  describes. The refusal names each place they can be.
 - Before v0.52.0 a direct upload to a prefix that cleans to the bucket root
   (`s3://b/x/..`), which the commands that write an upload refuse since
   v0.52.0, stored its files at the bucket root's
   `uploads/<upload-id>/files/…`, apart from its manifest under
   `x/../uploads/<upload-id>/`. Nothing tells such a file from a bucket-root
-  upload's, so restore and `verify` don't read it there. `cargoship resume
-  <upload-id>`, on the host that started the upload, still finishes it from
+  upload's, so restore and `verify` don't read it there.
+  `cargoship resume <upload-id>`, on the host that started the upload, still finishes it from
   its local state, and stores each file that run stored again, under
   `x/../uploads/<upload-id>/files/…`, so the upload restores whole. The first
   run's copies stay at the bucket root, billed. The resume deletes only the
@@ -226,12 +263,38 @@ whole upload:
   keeps the stopped run's copy of each file the resume stored again, under
   `x//y/uploads/<upload-id>/files/`. The two keys are one with their slashes
   collapsed, and a store can hold them as one object, so deleting the copy
-  could delete the resume's file. It names those copies on stderr, `⚠️  Kept
-  <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
+  could delete the resume's file. It names those copies on stderr,
+  `⚠️  Kept <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
   … each has the key, its slashes collapsed, of a file this upload stores in
   …`, and the budget counts them. S3 keeps the two keys apart, so there each
   copy is a second one, billed. Delete them with `aws s3 rm` once you know
-  your store keeps the keys apart, as S3 does. If the root can't be listed,
+  your store keeps the keys apart, as S3 does. Since v0.52.0 `cargoship
+  delete` removes them with the upload, and `cargoship dataset prune` with
+  each version it prunes. Their dry runs list them. Each removes a copy only
+  when no upload's manifest is stored in an upload root its key is in, as for
+  any object at an earlier release's key. A file and its copy may be one
+  object, so they go or stay together. `delete` refuses an upload another
+  upload's manifest depends on, as it always has; with `--allow-dependents`
+  it removes each copy with its file. `dataset prune` never removes the copy
+  of a file another upload's manifest names, or that a version it keeps
+  reads. Each keeps a copy in an upload root below
+  `x/y/uploads/<upload-id>/`, as the sweep does, and names what it keeps
+  ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). Where S3
+  denies listing `x/y/uploads/<upload-id>/files/`, as it does a role whose
+  `s3:ListBucket` has an `s3:prefix` condition on `x//y`, it leaves the
+  copies, with a warning on stderr, and deletes the rest. The warning names
+  each copy it would have removed, since once the manifest is gone nothing
+  names them: answer no at the prompt, allow `s3:ListBucket` on `x/y/`, and
+  run it again. After a `--yes` or `--force`, check that
+  `x/y/uploads/<upload-id>/` holds no `manifest…` object, then remove them
+  by hand, as for [the copies at the bucket
+  root](#copies-at-the-bucket-root-from-before-v0-52-0). With a budget
+  store, it doesn't record that upload's deletion, and says so: remove the
+  copies before `budget reconcile --apply`, which closes its entries while
+  they stay billed (see [Budgets](/guides/cost/budgets)). A lifecycle
+  rule on `x//y` doesn't reach them (see [Lifecycle
+  policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
+  If the root can't be listed,
   the resume warns and the files stay. If the root's manifests can't be
   listed, the files are kept, named, and counted. A cycle's resume names and
   counts what it would delete there, in its one line (below).
@@ -532,8 +595,8 @@ may have stored`.
     class it was started in if that was warmer. Only the objects an upload
     stored count, not its manifests, which are always in `STANDARD`.
     `create upload` takes no `--auto-tier`, and only the local state records an
-    `--auto-tier` upload's tiers, so resume one with `cargoship resume
-    <upload-id>` on the host that started it, or start a new upload.
+    `--auto-tier` upload's tiers, so resume one with
+    `cargoship resume <upload-id>` on the host that started it, or start a new upload.
   - With nothing stored yet, the rest goes to `--storage-class`'s class.
   - If the listing fails (no `s3:ListBucket`), the resume exits `1`, unless
     `--storage-class` names the class. Then it goes on in that class and warns
@@ -1123,6 +1186,75 @@ To remove them, for each upload ID:
    `aws s3api delete-object --bucket b --key <key> --version-id <version-id>`
    deletes one. A lifecycle rule with `NoncurrentVersionExpiration` expires
    them instead.
+
+### Removing what a stopped run stored under a stray prefix
+
+`cargoship resume` and `create upload --resume` refuse an upload whose prefix
+starts with `/` or ends in `//`
+([#2132](https://github.com/scttfrdmn/cargoship/issues/2132), see
+[What a resume keeps](#what-a-resume-keeps)). The refusal names where the
+stopped run's objects can be, in bucket `b`:
+
+- under the prefix as saved, such as `/x/uploads/<upload-id>/` for `/x`, or
+  `x///uploads/<upload-id>/` for `x//`: a chunked run's chunks, and a
+  partial manifest a release before v0.44.0 saved;
+- for a direct upload, when the prefix has a `//` that `path.Join`
+  collapses, under the collapsed root, such as `x/uploads/<upload-id>/` for
+  `x//` or `/uploads/<upload-id>/` for `/`. Releases before v0.52.0 keyed a
+  direct upload's files that way;
+- the partial manifest a release since v0.44.0 saved, at
+  `x/uploads/<upload-id>/manifest.partial.json.gz`, or
+  `manifest.partial.encrypted.json.gz` with `--encrypt-manifest`.
+
+`cargoship delete` doesn't look for them there. Remove them with
+`aws s3api`, which sends each key exactly as given. For each root the
+refusal names, copied from the message as printed:
+
+```bash
+# 1. List the root, one key per line.
+aws s3api list-objects-v2 --bucket b --prefix '/x/uploads/<upload-id>/' --query 'Contents[].[Key]' --output text
+# 2. If that lists manifest.json.gz or manifest.encrypted.json.gz, STOP:
+#    that root holds a stored upload. Delete nothing under it.
+# 3. Delete exactly the keys it listed, each as printed.
+aws s3api delete-object --bucket b --key '/x/uploads/<upload-id>/shard-0/chunk-0.tar.zst'
+# 4. Abort each multipart upload the stopped run left under the root.
+aws s3api list-multipart-uploads --bucket b --prefix '/x/uploads/<upload-id>/' --query 'Uploads[].[Key,UploadId]' --output text
+aws s3api abort-multipart-upload --bucket b --key '<Key>' --upload-id '<UploadId>'
+```
+
+Delete a partial manifest the refusal names by its own key, the same way.
+
+- **A final manifest means stop.** A root that holds `manifest.json.gz` or
+  `manifest.encrypted.json.gz` belongs to a completed upload. A direct
+  upload's collapsed root can be `x/uploads/<upload-id>/`, where an upload
+  under `x` keeps everything. For example, after a v0.43.1 direct run to
+  `s3://b/x///` stopped, a `create upload --resume --upload-id` of it by a
+  release before v0.52.0 stored the whole upload again there, with a final
+  manifest.
+- `--output text` prints each key as stored, one per line, and `None` when
+  there is none. The default JSON output escapes a key that holds `"`, `\` or
+  a control character. A delete of the escaped key matches nothing, though S3
+  still answers it with success, so the object stays billed. `--output text`
+  also overrides an `output` of `table` or `yaml` in your AWS CLI config.
+- Write each key inside single quotes, as above. Write each `'` in a key as
+  `'\''`.
+- On a bucket with S3 Versioning, `delete-object` without `--version-id`
+  only writes a delete marker, and the object's versions stay billed until
+  you delete each by its version ID, after the same check:
+
+  ```bash
+  aws s3api list-object-versions --bucket b --prefix '<root>' --query 'Versions[].[Key,VersionId]' --output text
+  # If that lists manifest.json.gz or manifest.encrypted.json.gz, STOP:
+  # that root holds a stored upload. Delete nothing under it.
+  aws s3api delete-object --bucket b --key '<Key>' --version-id '<VersionId>'
+  ```
+
+- Under Git Bash or MSYS on Windows, set `MSYS_NO_PATHCONV=1` for each
+  command. MSYS rewrites an argument that starts with `/`, such as
+  `--prefix '/x/uploads/<upload-id>/'`, into a Windows path.
+- `aws s3 rm --recursive` isn't given here. In AWS CLI v2 it can pick the
+  CRT transfer client, and how that client sends a key that starts with or
+  holds `//` hasn't been checked.
 
 ## Starting fresh
 

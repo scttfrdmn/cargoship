@@ -42,10 +42,11 @@ cd "$REPO_ROOT" || exit 1
 # the current manifest v2.0 writer, so it is the oldest archive shape the format
 # spec still promises to read. From v0.19.0 on, one release per format or layout
 # change (#2007): v0.24.0 format 2.1 (frames), v0.30.0 encrypted manifests bound
-# to their upload (#568), v0.31.0 format 2.2 and the first compaction, v0.44.0
-# direct objects under files/ (#1020) and a working balance, and v0.51.1 format
-# 2.3, the newest.
-DEFAULT_VERSIONS=(v0.14.0 v0.15.0 v0.16.1 v0.17.1 v0.18.0 v0.24.0 v0.30.0 v0.31.0 v0.44.0 v0.51.1)
+# to their upload (#568), v0.31.0 format 2.2 and the first compaction, v0.43.1
+# the last that stored an upload to s3://b//x under /x/ (#2132), v0.44.0 direct
+# objects under files/ (#1020) and a working balance, and v0.51.1 format 2.3,
+# the newest.
+DEFAULT_VERSIONS=(v0.14.0 v0.15.0 v0.16.1 v0.17.1 v0.18.0 v0.24.0 v0.30.0 v0.31.0 v0.43.1 v0.44.0 v0.51.1)
 
 if [ "$#" -gt 0 ]; then
   VERSIONS=("$@")

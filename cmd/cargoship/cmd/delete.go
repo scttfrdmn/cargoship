@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -138,6 +139,13 @@ An upload copied or moved here, whose manifest records another prefix or
 another upload ID, is refused unless --allow-relocated is given. With it, only
 the copy's own objects are deleted, never the original's.
 
+An upload whose manifest records a prefix with a leading slash, as a release
+before v0.44.0 recorded one for s3://BUCKET//PREFIX and create upload before
+v0.45.0 for --prefix /PREFIX, is refused, in a dry run too, and nothing is
+deleted, when objects of it are under /PREFIX/uploads/<id>/ or the listing
+there fails
+(https://github.com/scttfrdmn/cargoship/issues/2141).
+
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
 of the checks: --allow-dependents and --allow-unreadable each override one,
@@ -220,6 +228,14 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download manifest from S3: %w", err)
 			}
+			// #2139 review M1, L1: a manifest that records the prefix "/p"
+			// can have objects under /p/uploads/<id>/, which this delete
+			// doesn't list (#2141). Review of 7f3f385a, M1: one moved to the
+			// current layout is deleted as before, so this runs before any
+			// of its keys are built.
+			if err := refuseRootedDelete(ctx, s3Client, m, bucket, prefix); err != nil {
+				return err
+			}
 			// #1616: a run that stopped while storing a chunk left its
 			// multipart upload open under uploads/<id>/, and S3 bills its
 			// parts until it is aborted. listOrphanState listed them already.
@@ -282,6 +298,27 @@ Examples:
 			// when it can't be another upload's.
 			priors := uploadPriorKeys(m, prefix)
 			ownObjects := uploadOwnObjectKeys(m, prefix) // #2088 review, R2
+			// #2126: and the copies of its files a resume kept under the
+			// prefix cleaned, of those it may list. #1534: none of an
+			// interrupted upload's, which takes only what is under its roots.
+			var allCopies map[string]bool
+			if interrupted == nil && orphan == nil {
+				allCopies = uploadCleanedCopies(m, prefix)
+			}
+			found, err := listableCopies(ctx, s3Client, bucket, prefix, allCopies)
+			if err != nil {
+				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
+			}
+			copies := found.listable
+			keysToDelete = slices.DeleteFunc(keysToDelete, func(k string) bool {
+				_, c := allCopies[k]
+				_, ok := copies[k]
+				return c && !ok
+			})
+			// #2147 review, R1: naming each it would delete, a nested one
+			// being kept anyway.
+			warnUnlistedCopies(cmd.ErrOrStderr(), bucket, prefix, found.deniedRoots, unnested(found.denied), "this upload's",
+				"delete", "manifest")
 			present, listed, err := existingObjects(ctx, s3Client, bucket, prefix, keysToDelete, priors)
 			if err != nil {
 				return fmt.Errorf("unable to list the objects of upload %s, so nothing was deleted: %w", m.UploadID, err)
@@ -382,7 +419,7 @@ Examples:
 					"aborted with it (S3 bills their parts until they are)\n", n, uploadID, orphanQuietPeriod)
 			}
 			printKept(uploadID, kept, keptBy)
-			printKeptPriors(os.Stdout, keptPriors)
+			printCleanedCopies(os.Stdout, bucket, copies, dataKeys, keptPriors, "it", "this upload's")
 			if !m.CreatedAt.IsZero() { // an unreadable partial manifest records none (#1714)
 				fmt.Printf("   Created:          %s (%s)\n", // #1254: humanize.Time says "ago"
 					m.CreatedAt.Format(time.RFC3339),
@@ -602,9 +639,11 @@ Examples:
 			// the uploads whose objects its manifest names, as a compacted
 			// one names its former ancestors' (#1941 review, F2).
 			// #2110: and of the files a direct upload before #2052 stored
-			// under the prefix cleaned, which it deletes there (#2088).
+			// under the prefix cleaned, which it deletes there (#2088). #2126:
+			// and the copies of its files a resume kept there, those it
+			// leaves in a root S3 denies it listing too (#2147 review, M1).
 			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.CloseDelete, []uploadAt{{prefix: prefix, id: uploadID}}, objectKeys,
-				cleanedFilesOf(prefix, m))
+				withCleanedCopies(cleanedFilesOf(prefix, m), prefix, found, m))
 			var confirmed []string
 			defer func() { rec.record(ctx, os.Stdout, cmd.ErrOrStderr(), confirmed) }()
 
@@ -652,7 +691,7 @@ Examples:
 			fmt.Printf("   Duration:         %s\n", duration.Round(time.Millisecond))
 			fmt.Printf("   Upload ID:        %s\n", uploadID)
 			printKept(uploadID, kept, keptBy)
-			printKeptPriors(os.Stdout, keptPriors)
+			printCleanedCopies(os.Stdout, bucket, copies, nil, keptPriors, "it", "this upload's")
 
 			if left > 0 {
 				fmt.Printf("   The manifest was kept, so re-running this delete retries the rest.\n")
@@ -722,12 +761,46 @@ type s3DeleteObjectsAPI = manifest.DeleteAPI
 // reporting them deleted, and could delete an unrelated object at the bucket
 // root with the same key. Resolving them against the prefix recorded in the
 // manifest made a delete of a copy at a new prefix remove the ORIGINAL's objects.
+//
+// #2126: then the copy of each direct file a resume kept where a direct upload
+// before #2052 stored it, under the prefix as path.Join cleaned it
+// (uploadCleanedCopies). The manifest records the file as typed, so nothing
+// named the copy, and a delete left it, billed.
 func uploadObjectKeys(m *manifest.Manifest, readPrefix string) []string {
 	var keys []string
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		keys = append(keys, g...)
 	}
-	return keys
+	return append(keys, slices.Sorted(maps.Keys(uploadCleanedCopies(m, readPrefix)))...)
+}
+
+// uploadCleanedCopies maps the manifest.CleanedCopyKey of each of m's direct
+// files, read from readPrefix, to whether that key is in an upload root below
+// the upload's own there (#2126): where a direct upload before #2052 stored
+// the file, and a resume with #2052 kept that run's copy of it, which a store
+// can hold as one object with the file (#2125). A key that is one of m's
+// objects' own is no copy. A delete removes every file of the upload, so it
+// deletes their copies too, as objects at a prior key: only when no upload's
+// manifest is stored in a root the copy is in (uploadPriorKeys, #2088 review
+// H1), and never a nested one (uploadOwnObjectKeys, #2125 review B1′).
+func uploadCleanedCopies(m *manifest.Manifest, readPrefix string) map[string]bool {
+	if len(m.Chunks) > 0 {
+		return nil
+	}
+	groups := uploadObjectKeyGroups(m, readPrefix)
+	own := map[string]bool{}
+	for _, g := range groups {
+		for _, k := range g {
+			own[k] = true
+		}
+	}
+	copies := map[string]bool{}
+	for _, g := range groups {
+		if c, nested, ok := manifest.CleanedCopyKey(readPrefix, g[0]); ok && !own[c] {
+			copies[c] = nested
+		}
+	}
+	return copies
 }
 
 // uploadObjectKeyGroups is uploadObjectKeys with each data object's keys
@@ -783,7 +856,8 @@ func uploadObjectKeyGroups(m *manifest.Manifest, readPrefix string) [][]string {
 // a direct upload before #2052 stored its files (ObjectKeys.InCleanedPrefix),
 // to the group's other keys, which a direct file has none of. Its root is in
 // another dataset's uploads/ tree, so its object, as one at a prior key, is
-// deleted only when no upload is stored in that root (deletablePriors).
+// deleted only when no upload is stored in that root (deletablePriors). So is
+// each of m's uploadCleanedCopies, which has no other key either (#2126).
 func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]string {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	priors := map[string][]string{}
@@ -795,6 +869,9 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 			priors[g[0]] = slices.Clone(g[1:])
 		}
 	}
+	for c := range uploadCleanedCopies(m, readPrefix) {
+		priors[c] = nil
+	}
 	return priors
 }
 
@@ -802,13 +879,20 @@ func uploadPriorKeys(m *manifest.Manifest, readPrefix string) map[string][]strin
 // prefix as path.Join cleaned it that is shaped like an upload's own object, a
 // chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix, #2088 review
 // R2). deletablePriors keeps them, whatever their root holds: one may be the
-// object of an upload stored there that has no manifest yet (#1691).
+// object of an upload stored there that has no manifest yet (#1691). So it
+// keeps each of m's uploadCleanedCopies in an upload root below the upload's
+// own there, which may be another upload's (#2125 review B1′).
 func uploadOwnObjectKeys(m *manifest.Manifest, readPrefix string) map[string]bool {
 	at := manifest.NewObjectKeys(m, readPrefix)
 	own := map[string]bool{}
 	for _, g := range uploadObjectKeyGroups(m, readPrefix) {
 		if at.OwnObjectInCleanedPrefix(g[0]) {
 			own[g[0]] = true
+		}
+	}
+	for c, nested := range uploadCleanedCopies(m, readPrefix) {
+		if nested {
+			own[c] = true
 		}
 	}
 	return own
@@ -880,6 +964,62 @@ func printKeptPriors(w io.Writer, kept []string) {
 	}
 }
 
+// printCleanedCopies says which of deleting, what delete or prune is to
+// delete, are copies (#2126) of the files it deletes, copies maps each to whether it
+// is nested (uploadCleanedCopies, manifest.PrunePlan.PrunableCleanedCopies),
+// and which of kept, the objects at an earlier release's keys it keeps, are,
+// and why it keeps them; then the rest of kept, as printKeptPriors does. with
+// is what the copies go with ("it", the upload, or "them", the pruned
+// versions), and whose the upload whose root a nested one is below.
+func printCleanedCopies(w io.Writer, bucket string, copies map[string]bool, deleting, kept []string, with, whose string) {
+	var deleted, nested, held, rest []string
+	for _, k := range deleting {
+		if _, ok := copies[k]; ok {
+			deleted = append(deleted, k)
+		}
+	}
+	for _, k := range kept {
+		switch n, ok := copies[k]; {
+		case !ok:
+			rest = append(rest, k)
+		case n:
+			nested = append(nested, k)
+		default:
+			held = append(held, k)
+		}
+	}
+	list := func(keys []string) {
+		for i, k := range keys {
+			if i == 10 {
+				_, _ = fmt.Fprintf(w, "     ... and %d more\n", len(keys)-10)
+				break
+			}
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+		}
+	}
+	// #2147 review, nit: deleting is said before the deletes, and in a dry
+	// run, so as what is to go.
+	if n := len(deleted); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Copies:           %d %s of the files where a direct upload before v0.52.0 stored them, under the prefix "+
+			"with its // or . or .. collapsed, which a resume kept; to be deleted with %s\n", n, plural(n, "copy", "copies"), with)
+		list(deleted)
+	}
+	if n := len(nested); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there, each in an upload root below %s, so it may be "+
+			"another upload's: one stored at a prefix inside the files/ folder, with its manifest under another spelling of "+
+			"that prefix, which S3 keys apart. Or it is a copy of a file of %s, from under a source directory named "+
+			"uploads/, as in wp-content/uploads/2024/05/: if no upload is stored at that prefix, you can delete it\n",
+			n, plural(n, "copy", "copies"), whose, whose)
+		list(nested)
+	}
+	if n := len(held); n > 0 {
+		_, _ = fmt.Fprintf(w, "   Kept:             %d %s of the files there; not deleted, since an upload's manifest is stored in an "+
+			"upload root each is in, so it may be that upload's\n", n, plural(n, "copy", "copies"))
+		list(held)
+	}
+	printKeptPriors(w, rest)
+}
+
 // resolveAt resolves an entry's object key with at, where the manifest's
 // objects are; an empty key stays empty.
 func resolveAt(at *manifest.ObjectKeys, key string) string {
@@ -935,11 +1075,15 @@ type s3ListObjectsAPI interface {
 // upload's keys cost a LIST request per 1,000 objects, not a request each. So
 // is a chunk's prior key (#1637), one of priors' keys (uploadPriorKeys), in
 // the root its chunks share (chunkRootOf): inside another upload root, or in
-// a bucket named "uploads", "<prefix>/<id>/". Any other key is looked for by
-// a LIST with the key as its prefix, even one named like a chunk, such as a
-// direct upload's file before v0.31.0, which would otherwise page through its
-// whole directory (#1691). Listing needs s3:ListBucket, as delete's guard
-// already does; a HEAD of a missing key without it returns 403, not 404.
+// a bucket named "uploads", "<prefix>/<id>/". So is one in an upload's
+// files/ root under the prefix as path.Join cleaned it (cleanedFilesRootOf):
+// a direct file a release before #2052 stored there (#2088), or a copy of
+// one a resume kept (#2126), in one LIST of that root. Any other key is
+// looked for by a LIST with the key as its prefix, even one named like a
+// chunk, such as a direct upload's file before v0.31.0, which would
+// otherwise page through its whole directory (#1691). Listing needs
+// s3:ListBucket, as delete's guard already does; a HEAD of a missing key
+// without it returns 403, not 404.
 //
 // listed is every object those upload LISTs found, named in keys or not, so
 // delete can see what else is under the upload (#1432).
@@ -955,7 +1099,9 @@ func existingObjects(ctx context.Context, client s3ListObjectsAPI, bucket, prefi
 		want[k] = true
 		root, ok := uploadRootOf(prefix, k)
 		if _, prior := priors[k]; !ok && prior {
-			root, ok = chunkRootOf(k)
+			if root, ok = chunkRootOf(k); !ok {
+				root, ok = cleanedFilesRootOf(prefix, k)
+			}
 		}
 		switch {
 		case !ok:
@@ -1085,6 +1231,217 @@ func uploadRootOf(prefix, key string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// cleanedFilesRootOf returns the files/ root under prefix as path.Join
+// cleaned it (manifest.CleanedFilesRoot) that key is in, and whether it is
+// in one: x/j/uploads/<id>/files/ for x/j/uploads/<id>/files/a.txt under
+// x//j.
+func cleanedFilesRootOf(prefix, key string) (string, bool) {
+	c := manifest.CleanedPrefix(prefix)
+	if c == "" {
+		return "", false
+	}
+	id, name, ok := manifest.UploadIDFromKey(manifest.UploadsPrefix(c), key)
+	if !ok || !strings.HasPrefix(name, "files/") {
+		return "", false
+	}
+	root := manifest.CleanedFilesRoot(prefix, id)
+	return root, root != ""
+}
+
+// cleanedCopies is what listableCopies finds of the copies of an upload's
+// files that a resume may have kept under the prefix as path.Join cleaned it
+// (#2126). Each map takes a copy's key to whether it is nested
+// (uploadCleanedCopies).
+type cleanedCopies struct {
+	// listable is those in a root that holds an object: the copies a delete
+	// or prune looks for.
+	listable map[string]bool
+	// denied is those in a root S3 denied listing, which it leaves, and
+	// deniedRoots maps each such root to why.
+	denied      map[string]bool
+	deniedRoots map[string]string
+}
+
+// unnested returns the keys of copies that aren't nested, sorted: those a
+// delete or prune takes when it may list them (uploadCleanedCopies).
+func unnested(copies map[string]bool) []string {
+	var keys []string
+	for k, nested := range copies {
+		if !nested {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+// listableCopies returns what it finds of copies, keys of the copies of an
+// upload's files a resume may have kept under prefix as path.Join cleaned it
+// (#2126): those in a files/ root there (cleanedFilesRootOf) that holds an
+// object may be stored, asked once each with a one-key LIST. A delete or
+// prune of an upload stored since v0.52.0 never listed there, and a role
+// whose s3:ListBucket has an s3:prefix condition on the prefix as typed may
+// not. So the copies in a root S3 denies listing are returned apart, with
+// the root and why, for the caller to leave them and say so, rather than
+// refuse what it did before, and for the budget store's record to count
+// (withCleanedCopies). Any other error is returned.
+func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix string,
+	copies map[string]bool) (cleanedCopies, error) {
+	found := cleanedCopies{listable: map[string]bool{}}
+	stored, deniedRoot := map[string]bool{}, map[string]bool{}
+	for _, c := range slices.Sorted(maps.Keys(copies)) {
+		root, ok := cleanedFilesRootOf(prefix, c)
+		if !ok {
+			continue
+		}
+		holds, asked := stored[root]
+		if !asked {
+			out, err := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+				MaxKeys: aws.Int32(1)})
+			switch {
+			case isAccessDenied(err):
+				deniedRoot[root] = true
+				if found.deniedRoots == nil {
+					found.deniedRoots = map[string]string{}
+				}
+				found.deniedRoots[root] = err.Error()
+			case err != nil:
+				return cleanedCopies{}, fmt.Errorf("list s3://%s/%s: %w", bucket, root, err)
+			default:
+				holds = len(out.Contents) > 0
+			}
+			stored[root] = holds
+		}
+		switch {
+		case holds:
+			found.listable[c] = copies[c]
+		case deniedRoot[root]:
+			if found.denied == nil {
+				found.denied = map[string]bool{}
+			}
+			found.denied[c] = copies[c]
+		}
+	}
+	return found, nil
+}
+
+// withCleanedCopies is cleaned, the files of ms, the manifests of uploads
+// read from prefix, that a deletion counts under prefix as path.Join cleaned
+// it (cleanedFilesOf, #2131), with the copies of their files a resume kept
+// there, among found's (listableCopies), counted with them (#2126). The
+// resume booked them (#2125), and a delete or prune takes them now, but for
+// a nested one and, prune, the copy of a file a kept version reads, which it
+// keeps. Counted without them, a deletion that kept one found nothing of the
+// upload left, and closed its entry whole, which errs low. They are counted
+// as cleanedFilesOf counts the files: none of an upload with a key it can't
+// count (cleanedFileKeys), and none in a root a listing finds a manifest in
+// (uploadOwners.withCleaned), where the deletion keeps them (#2088 review
+// H1) and the resume booked none. A copy in a root that holds nothing isn't
+// among found's, so the deletion doesn't list a root it didn't before for
+// an upload with no copy.
+//
+// #2147 review, M1: a copy in a root S3 denied listing is counted too, and
+// left: the record lists its upload's root there, and leaves the upload out
+// when S3 denies that (deletionRecord.listCleaned), saying the budget store
+// doesn't record the deletion, as for a root of its files it can't list.
+// Left out of the count, the deletion found nothing of the upload left, and
+// closed its entry whole while the copies stay stored and billed. So a role
+// denied there leaves out every direct upload under such a prefix, those
+// stored since v0.52.0 too, which have no copy: their entries accrue until
+// `cargoship budget reconcile --apply`, which errs high.
+func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, found cleanedCopies,
+	ms ...*manifest.Manifest) map[uploadAt]cleanedFiles {
+	at := manifest.CleanedPrefix(prefix)
+	copies := maps.Clone(found.listable)
+	if copies == nil {
+		copies = map[string]bool{}
+	}
+	maps.Copy(copies, found.denied)
+	if at == "" || len(copies) == 0 {
+		return cleaned
+	}
+	out := maps.Clone(cleaned)
+	if out == nil {
+		out = map[uploadAt]cleanedFiles{}
+	}
+	for _, m := range ms {
+		if m == nil || !manifest.IsUploadIDSegment(m.UploadID) {
+			continue
+		}
+		root := manifest.UploadKey(at, m.UploadID, "")
+		if _, bad := cleanedFileKeys(m, prefix, m.UploadID, root); bad != "" {
+			continue
+		}
+		u := uploadAt{prefix: manifest.NormalizePrefix(prefix), id: m.UploadID}
+		c, ok := out[u]
+		if !ok {
+			c = cleanedFiles{root: root, at: uploadAt{prefix: manifest.NormalizePrefix(at), id: m.UploadID}}
+		}
+		files := maps.Clone(c.files)
+		if files == nil {
+			files = map[string]bool{}
+		}
+		for k := range uploadCleanedCopies(m, prefix) {
+			if _, counted := copies[k]; counted {
+				files[k] = true
+			}
+		}
+		if len(files) > 0 {
+			c.files = files
+			out[u] = c
+		}
+	}
+	return out
+}
+
+// maxNamedCopies is how many copies warnUnlistedCopies names in a root.
+const maxNamedCopies = 10
+
+// warnUnlistedCopies says on w that the copies of whose files in roots, the
+// roots under prefix listableCopies found S3 denies listing, each with why,
+// are left, billed (#2126). #2147 review, R1: it names named, those of them
+// the deletion would have deleted (what, "delete" or "prune"). Once it
+// removes the manifests (manifests, of whose) that record their files,
+// nothing names them, and `cargoship budget reconcile --apply`, which judges
+// an upload gone by its location, closes its entries while they stay billed.
+// So it says what to do before the deletion goes on, and how to remove them
+// after: the warning is said before the prompt, and --yes or --force
+// doesn't stop there.
+func warnUnlistedCopies(w io.Writer, bucket, prefix string, roots map[string]string, named []string, whose, what, manifests string) {
+	byRoot := map[string][]string{}
+	for _, k := range named {
+		if root, ok := cleanedFilesRootOf(prefix, k); ok {
+			byRoot[root] = append(byRoot[root], k)
+		}
+	}
+	for _, root := range slices.Sorted(maps.Keys(roots)) {
+		_, _ = fmt.Fprintf(w, "⚠️  S3 denied listing s3://%s/%s (%s), where a direct upload before v0.52.0 stored %s files under "+
+			"the prefix with its // or . or .. collapsed, so any copies of them a resume kept there are left, billed.",
+			bucket, root, roots[root], whose)
+		keys := byRoot[root]
+		if len(keys) == 0 {
+			_, _ = fmt.Fprintf(w, " Allow s3:ListBucket on that prefix to delete them with %s files\n", whose)
+			continue
+		}
+		slices.Sort(keys)
+		_, _ = fmt.Fprintf(w, " Once this %s removes %s %s, nothing names them. It would delete these, where stored:\n",
+			what, whose, manifests)
+		for i, k := range keys {
+			if i == maxNamedCopies {
+				_, _ = fmt.Fprintf(w, "     ... and %d more, each at its file's path under s3://%s/%s\n", len(keys)-i, bucket, root)
+				break
+			}
+			_, _ = fmt.Fprintf(w, "     - s3://%s/%s\n", bucket, k)
+		}
+		_, _ = fmt.Fprintf(w, "   To delete them with %s files, answer no, allow s3:ListBucket on that prefix, and run the %s again. "+
+			"If it goes on, check that `aws s3 ls s3://%s/%s` lists no manifest… object, which would make them another "+
+			"upload's, then remove each that is stored with `aws s3api delete-object --bucket %s --key <key>`, and on a "+
+			"versioned bucket each of its versions (see Resuming, \"Copies at the bucket root from before v0.52.0\"). "+
+			"Remove them before `cargoship budget reconcile --apply`, which closes %s budget entries while they stay "+
+			"billed\n", whose, what, bucket, strings.TrimSuffix(root, "files/"), bucket, whose)
+	}
 }
 
 // chunkRootOf returns "<root>/" for a chunk key "<root>/shard-<n>/chunk-<name>",
@@ -1263,6 +1620,11 @@ func unionIDs(a, b []string) []string {
 // version an earlier aborted prune compacted, or a dataset that one split) is
 // never deleted with the versions being pruned. An object is named at every
 // key a read may find it at (manifest.ObjectKeys, #1637).
+//
+// #2126: and a direct file's copy that a resume kept under the prefix as
+// path.Join cleaned it (manifest.CleanedCopyKey) is named with the file. A
+// store can hold the two keys as one object, so deleting the copy of a file
+// another manifest reads could delete that file.
 func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix string) []string {
 	skip := make(map[string]bool, len(except))
 	for _, m := range except {
@@ -1278,6 +1640,9 @@ func keysNotNamedBy(keys []string, all, except []*manifest.Manifest, readPrefix 
 			named[k] = true
 			for _, alt := range at.Alternates(k) {
 				named[alt] = true
+			}
+			if c, _, ok := manifest.CleanedCopyKey(readPrefix, k); ok {
+				named[c] = true
 			}
 		}
 	}

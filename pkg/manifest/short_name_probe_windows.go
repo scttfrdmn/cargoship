@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,9 +23,8 @@ import (
 // which one it found. It is asked just before the rename, so another process
 // can still make such a file in between; a name that opens nothing, or
 // itself, is written. A name it can't look up is refused. The existing-file
-// policy asks it too, of a path that opens something, for a volume that
-// stopped making short names but keeps old ones, which aliasedTargets
-// doesn't ask (checkExisting, #2105 review, L2).
+// policy asks it too, of a path that opens something (checkExisting, #2105
+// review, L2).
 func aliasedAtWrite(root *os.Root, rel string) error {
 	if !hasAliasForm(rel) {
 		return nil
@@ -55,8 +53,7 @@ func aliasedAtWrite(root *os.Root, rel string) error {
 				}
 			}
 		}
-		return &aliasedWriteError{fmt.Errorf("refusing to restore %s: can't tell whether Windows opens %q as "+
-			"the 8.3 short name of another file: %w", rel, name, err)}
+		return &aliasedWriteError{cantTellRefusal(rel, name, i < len(names)-1, err)}
 	}
 	return nil
 }

@@ -333,7 +333,8 @@ func (p *PrunePlan) PrunableObjectKeys() []string {
 // prune deletes it there too, but only when the object is at none of its
 // other keys: then the object at the prior key is another one, such as the
 // same upload's copy at the bucket root. Each direct file's key in the prefix
-// as path.Join cleaned it (ObjectKeys.InCleanedPrefix) maps to no other key.
+// as path.Join cleaned it (ObjectKeys.InCleanedPrefix) maps to no other key,
+// and so does each of PrunableCleanedCopies (#2126).
 func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
 	out := map[string][]string{}
 	for _, m := range p.Prune {
@@ -361,6 +362,9 @@ func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
 			out[prior] = others
 		}
 	}
+	for c := range p.PrunableCleanedCopies() {
+		out[c] = nil
+	}
 	return out
 }
 
@@ -368,7 +372,9 @@ func (p *PrunePlan) PrunablePriorKeys() map[string][]string {
 // file's key in the prefix as path.Join cleaned it shaped like an upload's
 // own object, a chunk's or a manifest's (ObjectKeys.OwnObjectInCleanedPrefix,
 // #2088 review R2). A prune keeps it, whatever its root holds: it may be the
-// object of an upload stored there that has no manifest yet (#1691).
+// object of an upload stored there that has no manifest yet (#1691). So it
+// keeps each of PrunableCleanedCopies in an upload root below its version's
+// there (#2125 review B1′).
 func (p *PrunePlan) PrunableOwnObjectKeys() map[string]bool {
 	out := map[string]bool{}
 	for _, m := range p.Prune {
@@ -376,6 +382,38 @@ func (p *PrunePlan) PrunableOwnObjectKeys() map[string]bool {
 		for _, key := range objectKeysOf(m) {
 			if key != "" && !p.KeepObjectKeys[key] && keys.OwnObjectInCleanedPrefix(key) {
 				out[key] = true
+			}
+		}
+	}
+	for c, nested := range p.PrunableCleanedCopies() {
+		if nested {
+			out[c] = true
+		}
+	}
+	return out
+}
+
+// PrunableCleanedCopies maps the CleanedCopyKey of each direct file of a
+// pruned version that PrunableObjectKeys holds, where a direct upload before
+// #2052 stored a copy of it that a resume kept (#2126), to whether that key
+// is in an upload root below its version's there. A prune deletes the copy
+// with the file, as one at a prior key, when no upload's manifest is stored
+// in a root it is in, and keeps a nested one. It takes no copy of a file a
+// kept version references: a store can hold the two keys as one object, so
+// deleting the copy could delete the file the kept version reads. Nor one a
+// kept version references itself.
+func (p *PrunePlan) PrunableCleanedCopies() map[string]bool {
+	out := map[string]bool{}
+	for _, m := range p.Prune {
+		if len(m.Chunks) > 0 {
+			continue
+		}
+		for _, key := range objectKeysOf(m) {
+			if key == "" || p.KeepObjectKeys[key] {
+				continue
+			}
+			if c, nested, ok := CleanedCopyKey(m.Prefix, key); ok && !p.KeepObjectKeys[c] {
+				out[c] = nested
 			}
 		}
 	}
