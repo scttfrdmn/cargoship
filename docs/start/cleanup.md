@@ -105,6 +105,12 @@ of that root that deletes it
 ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). Run that scuttle
 first: the upload's manifest under the prefix is what names those files, and once
 scuttle deletes it, nothing does.
+
+A direct upload that a release before v0.44.0 made to such a prefix with the slash
+after the bucket kept (`s3://b//x//y`), and a v0.44.0 – v0.51.x resume of one, stored
+its files under `/x/y/uploads/<id>/`. While that root holds objects, scuttle
+refuses, in a dry run too, and deletes nothing. It names the root and the scuttle of
+it to run first ([#2143](https://github.com/scttfrdmn/cargoship/issues/2143)).
 :::
 
 Other commands also remove data. `dataset prune`, `balance --execute` and

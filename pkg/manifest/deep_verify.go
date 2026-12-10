@@ -978,10 +978,12 @@ func getStoredObject(ctx context.Context, c S3Downloader, in *s3.GetObjectInput,
 // "uploads/<id>/…", where the same upload copied to the bucket root stores its
 // objects.
 //
-// #2143: for a key with a leading slash, also the root as key spells it,
-// which is neither: "/x/y/uploads/<id>/", where a release before v0.44.0
-// stored an upload to s3://b//x/y, for a file such a release stored for
-// s3://b//x//y (ObjectKeys.InCleanedPrefix).
+// #2143: for a key with a leading slash, also the roots a release before
+// v0.44.0 stored a manifest in with that slash, which are neither:
+// "/x/y/uploads/<id>/", for an upload to s3://b//x/y, and
+// "/x/y//uploads/<id>/", for one to s3://b//x/y//, which recorded the prefix
+// "/x/y/" (it trimmed one trailing slash). Each is the root of a file such
+// a release stored for s3://b//x//y (ObjectKeys.InCleanedPrefix).
 func UploadRootsOf(key string) []string {
 	var roots []string
 	for i := len(key) - len(uploadsDir); i >= 0; i-- {
@@ -995,6 +997,9 @@ func UploadRootsOf(key string) []string {
 		bases := UploadsPrefixes(key[:i])
 		if strings.HasPrefix(key, "/") {
 			bases = append(bases, key[:i]+uploadsDir)
+			if p := strings.TrimSuffix(key[:i], "/"); NormalizePrefix(p) != "" {
+				bases = append(bases, p+"//"+uploadsDir)
+			}
 		}
 		for _, up := range bases {
 			if root := up + id + "/"; !slices.Contains(roots, root) {

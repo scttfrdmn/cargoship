@@ -196,6 +196,32 @@ func TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsRefused(t *tes
 	}
 }
 
+// TestDelete_ARootedDirectUploadIsRefusedWhenTheListingOfItsCollapsedRootIsDenied
+// is TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsRefused
+// with S3 denying the second listing HeldRooted makes, of
+// /x/y/uploads/<id>/ (#2161 review). The files may be there, so a delete
+// refuses, naming the listing that failed, and deletes nothing: taken for
+// a moved upload, it would delete the manifest and leave them billed.
+func TestDelete_ARootedDirectUploadIsRefusedWhenTheListingOfItsCollapsedRootIsDenied(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "x//y", "--force-direct-upload")
+	e.rootedCleaned2143(t, id, true)
+	before := e.state2143(t)
+	root := "/x/y/uploads/" + id + "/"
+	useEndpoint(t, denyingListOf(t, root))
+
+	out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/x//y/uploads/"+id, "--region", testRegion, "--yes")
+	require.Error(t, err, "delete went on past a listing of %s S3 denied:\n%s", root, out)
+	t.Log(err)
+	assert.Equal(t, ExitError, ExitCode(err))
+	assert.Contains(t, err.Error(), "refusing to delete upload "+id)
+	assert.Contains(t, err.Error(), "the listing of where that release stored its objects failed")
+	assert.Contains(t, err.Error(), "s3://"+e.bucket+"/"+root)
+	assert.Contains(t, err.Error(), "AccessDenied")
+	assert.Contains(t, err.Error(), "Nothing was deleted")
+	assert.Equal(t, before, e.state2143(t), "nothing was deleted")
+}
+
 // TestPrune_ADatasetWithARootedDirectVersionWhoseFilesPathJoinStoredApart
 // is TestDelete_ARootedDirectUploadWhoseFilesPathJoinStoredApartIsRefused
 // for dataset prune (#2143). Version 1, laid out so, holds old.txt alone,
@@ -272,5 +298,123 @@ func TestTagExisting_TagsARootedDirectUploadsFilesWherePathJoinStoredThem(t *tes
 				assert.Equal(t, !tc.manifest, tagged, "%s is tagged unless an upload's manifest is in its root", k)
 			}
 		})
+	}
+}
+
+// TestScuttle_RefusesWhileARootedDirectUploadsFilesAreUnderTheRootPathJoinCollapsed
+// pins the #2161 review's scuttle finding. A scuttle of x//y lists only
+// x//y/ and, for a direct upload before #2052, x/y/uploads/<id>/
+// (cleanedRootsKept, #2135). A v0.44.0–v0.51.1 resume of a state v0.43.1
+// saved for s3://b//x//y leaves the files under /x/y/uploads/<id>/files/,
+// which is neither, so a scuttle deleted the manifest, named nothing it left,
+// closed the upload's budget entry, and exited 0, with the files billed and
+// no manifest naming them. It refuses now, in a dry run too, before it asks
+// to confirm, naming the root and the scuttle that deletes it, and deletes
+// nothing: the entry stays open as it was.
+func TestScuttle_RefusesWhileARootedDirectUploadsFilesAreUnderTheRootPathJoinCollapsed(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	deletionStore(t)
+	id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "x//y", "--force-direct-upload", "--project", "p")
+	e.rootedCleaned2143(t, id, true)
+	open := openEntriesOf(t, id)
+	require.NotEmpty(t, open, "the upload is billed")
+	before := e.state2143(t)
+	root := "/x/y/uploads/" + id + "/"
+
+	for _, mode := range []string{"--dry-run", "--force"} {
+		out, err := runOut(t, NewScuttleCmd(), "--bucket", e.bucket, "--prefix", "x//y", mode, "--region", testRegion)
+		require.Error(t, err, "scuttle %s went on, naming nothing of the files under %s it leaves billed:\n%s", mode, root, out)
+		t.Log(err)
+		assert.Equal(t, ExitError, ExitCode(err), mode)
+		assert.Contains(t, err.Error(), "refusing to scuttle s3://"+e.bucket+"/x//y/", mode)
+		assert.Contains(t, err.Error(), "upload "+id+", whose manifest records the prefix \"/x//y\"", mode)
+		assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"/"+root, mode)
+		assert.Contains(t, err.Error(), "cargoship scuttle --bucket "+e.bucket+" --prefix "+root, mode)
+		assert.Contains(t, err.Error(), "Nothing was deleted", mode)
+		assert.NotContains(t, out, "Scuttling", mode)
+		assert.Equal(t, before, e.state2143(t), "scuttle %s deleted nothing", mode)
+		assert.Equal(t, open, openEntriesOf(t, id), "scuttle %s closed no entry", mode)
+	}
+}
+
+// rootJoined2161 lays direct upload id, which this build stored under z,
+// out as a v0.44.0–v0.51.1 resume of a state v0.43.1 saved for s3://b//x/..
+// leaves it, and returns the keys of its files (#2161 review). v0.43.1
+// recorded the prefix "/x/.." (parseS3Destination in git show
+// v0.43.1:cmd/cargoship/cmd/upload.go), and the resume keyed each file
+// path.Join(prefix, "uploads", id, "files", path) (git show
+// v0.44.0:pkg/pipeline/direct_uploader.go), which joins "/x/.." to the bucket
+// root: /uploads/<id>/files/<path>. It stored the manifest under the prefix
+// trimmed, at x/../uploads/<id>/, with nothing under /x/../uploads/<id>/.
+//
+// The emulator stores a body at the key with its "/" and ".." resolved
+// (#2142), so the manifest's body and the files' are at uploads/<id>/…,
+// apart by name. The bucket is versioned, so a HEAD of uploads/<id>/… finds
+// nothing, as checked.
+func (e *uploadEmulator) rootJoined2161(t *testing.T, id string) []string {
+	t.Helper()
+	ctx := context.Background()
+	const prefix, recorded = "z", "/x/.."
+	m, err := manifest.DownloadFromS3(ctx, e.s3, e.bucket, prefix, id)
+	require.NoError(t, err)
+	require.True(t, m.IsDirectUpload())
+	files := manifest.UploadKey(prefix, id, "files/")
+	var stored []string
+	for i := range m.Files {
+		f := &m.Files[i]
+		rel, ok := strings.CutPrefix(f.S3Key, files)
+		require.True(t, ok, "this build stores %s under %s", f.S3Key, files)
+		key := path.Join(recorded, "uploads", id, "files", rel)
+		body := e.objectBody(t, f.S3Key)
+		e.deleteKeys(t, f.S3Key)
+		_, err := e.s3.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key),
+			Body: bytes.NewReader(body)})
+		require.NoError(t, err)
+		_, err = e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key[1:])})
+		require.True(t, manifest.IsNotFound(err), "the emulator serves %s from %s (#2142): %v", key[1:], key, err)
+		f.S3Key = key
+		stored = append(stored, key)
+	}
+	e.deleteKeys(t, manifest.UploadKey(prefix, id, manifest.ManifestFileNameGZ))
+	m.Prefix = recorded
+	require.NoError(t, m.UploadToS3(ctx, e.s3, true))
+	require.Empty(t, e.keys(t, prefix), "nothing is left under z")
+	require.NotEmpty(t, e.keys(t, "x/../uploads/"+id), "the manifest is under x/../uploads/<id>/")
+	require.Empty(t, e.keys(t, "/x/../uploads/"+id), "nothing is under /x/../uploads/<id>/")
+	require.Empty(t, e.keys(t, "uploads/"+id), "the emulator lists the files under /uploads/ as under uploads/ (#2142)")
+	return stored
+}
+
+// TestDelete_ARootedDirectUploadPathJoinJoinedToTheBucketRootIsRefused pins
+// the #2161 review's "/x/.." finding. path.Join joins that prefix to the
+// bucket root, so the files of such a resume are under /uploads/<id>/, a root
+// HeldRooted didn't list (rootedCleanedPrefix is "" there): the upload was
+// taken for a moved one, and a delete said the files were "Already gone",
+// deleted the manifest, left them billed, and exited 0. It refuses now while
+// that root holds objects, as for "/x//y", naming it, and deletes nothing.
+func TestDelete_ARootedDirectUploadPathJoinJoinedToTheBucketRootIsRefused(t *testing.T) {
+	e := newVersionedUploadEmulator(t)
+	id := e.uploadedIDWith(t, writeSourceTree(t, files2143), "z", "--force-direct-upload")
+	stored := e.rootJoined2161(t, id)
+	state := func() []string {
+		var keys []string
+		for _, p := range []string{"x/..", "/x/..", "uploads", "/uploads"} {
+			keys = append(keys, e.keys(t, p)...)
+		}
+		return keys
+	}
+	before := state()
+	require.Subset(t, before, stored)
+
+	for _, url := range []string{"s3://" + e.bucket + "/x/../uploads/" + id, "s3://" + e.bucket + "//x/../uploads/" + id} {
+		out, err := runOut(t, NewDeleteCmd(), url, "--region", testRegion, "--yes")
+		require.Error(t, err, "delete %s left the files billed and exited 0:\n%s", url, out)
+		t.Log(err)
+		assert.Equal(t, ExitError, ExitCode(err), url)
+		assert.Contains(t, err.Error(), "refusing to delete upload "+id, url)
+		assert.Contains(t, err.Error(), `records the prefix "/x/.."`, url)
+		assert.Contains(t, err.Error(), "objects of it are under s3://"+e.bucket+"//uploads/"+id+"/", url)
+		assert.Contains(t, err.Error(), "Nothing was deleted", url)
+		assert.Equal(t, before, state(), "delete %s deleted nothing", url)
 	}
 }

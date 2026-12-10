@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/dustin/go-humanize"
 
@@ -88,6 +89,107 @@ func cleanedRootsKept(ctx context.Context, client s3.ListObjectsV2APIClient, buc
 		kept = append(kept, keptCleaned{upload: u, root: root, objects: objects})
 	}
 	return kept
+}
+
+// refuseRootedCleanedSweep refuses a scuttle of prefix in bucket, before
+// anything is deleted, while an upload whose final manifest or control
+// object is among keys, everything under prefix, may hold files outside it
+// in the root a release before v0.44.0 stored a direct upload's files in for
+// s3://b//p, when path.Join changes p (manifest.RootedCleanedRoot, #2143):
+// /x/y/uploads/<id>/ for x//y.
+//
+// #2161 review: a v0.44.0–v0.51.1 resume of a state v0.43.1 saved for
+// s3://b//x//y left the manifest under x//y/uploads/<id>/, recording
+// "/x//y", and the files under /x/y/uploads/<id>/files/, which neither the
+// sweep nor cleanedRootsKept lists. A scuttle of x//y deleted the manifest,
+// named nothing it left, closed the upload's budget entry, and exited 0,
+// with the files billed and nothing naming them. It refuses such an upload,
+// as delete and dataset prune do (#2141), rather than naming the root and
+// keeping the entry open as for x/y/uploads/<id>/ (#2135, #2150): `budget
+// reconcile` keeps an entry open only on what x/y/uploads/<id>/ holds
+// (holdCleanedRoots), so it would close the entry as gone while the files
+// there stayed billed. The way forward is to scuttle that root first.
+//
+// The root is listed for each upload whose prefix path.Join changes. One
+// whose manifest can be read and records another prefix than "/p" isn't
+// refused: what is there is another upload's. One whose manifest can't be
+// read, or has no final manifest under prefix, is, while the root holds
+// objects or S3 refuses the listing: nothing tells whose they are.
+func refuseRootedCleanedSweep(ctx context.Context, client reconcileClient, bucket, prefix string, keys iter.Seq[string]) error {
+	if prefix == "" {
+		return nil // the whole bucket: every root is swept
+	}
+	listing := map[string]listedObject{}
+	uploads := map[uploadAt]bool{}
+	for k := range keys {
+		listing[k] = listedObject{}
+		for _, c := range candidatesOfKey(k) {
+			if isFinalManifestName(c.name) || isUploadControlObject(c.name) {
+				uploads[c.upload] = true
+			}
+		}
+	}
+	var held, roots []string
+	for _, u := range slices.SortedFunc(maps.Keys(uploads), compareUploadAt) {
+		rooted := "/" + u.prefix
+		root := manifest.RootedCleanedRoot(rooted, u.id)
+		if u.prefix == "" || root == "" || strings.HasPrefix(root, prefix) {
+			continue
+		}
+		out, listErr := client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(root),
+			MaxKeys: aws.Int32(1)})
+		if listErr == nil && len(out.Contents) == 0 {
+			continue
+		}
+		if listErr != nil {
+			listErr = fmt.Errorf("list s3://%s/%s: %w", bucket, root, listErr)
+		}
+		var (
+			why string
+			m   *manifest.Manifest
+			err error
+		)
+		key, ok := plaintextManifestIn(listing, u)
+		if ok {
+			m, err = readListedManifest(ctx, client, bucket, key, u.id)
+		}
+		switch {
+		case !ok:
+			why = fmt.Sprintf("upload %s, of which no final manifest under the prefix can be read to tell whether it records the "+
+				"prefix %q, %s", u.id, rooted, unreadRootedFiles(bucket, rooted, root, listErr))
+		case err != nil:
+			why = fmt.Sprintf("upload %s, whose manifest %q can't be read to tell whether it records the prefix %q (%v), %s", u.id,
+				"s3://"+bucket+"/"+key, rooted, err, unreadRootedFiles(bucket, rooted, root, listErr))
+		case manifest.IsRootedPrefix(m.Prefix) && manifest.NormalizePrefix(m.Prefix) == u.prefix:
+			why = fmt.Sprintf("upload %s, whose manifest %s", u.id, heldRootedClauseAt(bucket, m.Bucket, m.Prefix, u.id, root, listErr))
+		default:
+			continue // another prefix than "/p": what is there is another upload's
+		}
+		held, roots = append(held, why), append(roots, root)
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	var first []string
+	for _, r := range roots {
+		first = append(first, "cargoship scuttle --bucket "+shellArg(bucket)+" --prefix "+shellArg(r))
+	}
+	return fmt.Errorf("refusing to scuttle s3://%s/%s: %s. Scuttle deletes only what is under the prefix, so it would delete the "+
+		"manifest that names them, leave them billed, and close the upload's budget entry (#2141, #2143). Nothing was deleted. "+
+		"Scuttle that root first, then this prefix: %s", bucket, prefix, strings.Join(held, "; "), strings.Join(first, "; "))
+}
+
+// unreadRootedFiles says, for refuseRootedCleanedSweep, of an upload whose
+// manifest can't tell whether it records rooted, the prefix "/p", what root,
+// manifest.RootedCleanedRoot of it, holds: objects, or listErr, the listing
+// of it that failed.
+func unreadRootedFiles(bucket, rooted, root string, listErr error) string {
+	if listErr != nil {
+		return fmt.Sprintf("and the listing of s3://%s/%s, where a release before v0.44.0 stored a direct upload's files for "+
+			"s3://%s/%s, failed (%v), so they may be there", bucket, root, bucket, rooted, listErr)
+	}
+	return fmt.Sprintf("and objects are under s3://%s/%s, where a release before v0.44.0 stored a direct upload's files for "+
+		"s3://%s/%s, under the prefix with its // or . or .. collapsed (#2143)", bucket, root, bucket, rooted)
 }
 
 // holdsOwnManifest reports whether objects hold a final manifest or control

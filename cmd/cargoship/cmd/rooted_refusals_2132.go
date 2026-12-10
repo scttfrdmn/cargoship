@@ -128,12 +128,14 @@ func hasUnreachableLegacyChunks(chain []*manifest.Manifest) bool {
 // p/uploads/<id>/ is deleted as it was before #2132 (#2139 review of
 // 7f3f385a, M1).
 //
-// #2143: and one whose prefix path.Join cleans, "/x//y", while objects are
+// #2143: and one whose prefix path.Join changes, "/x//y", while objects are
 // under /x/y/uploads/<id>/, where such a release stored a direct upload's
-// files. Its manifest is under /x//y/uploads/<id>/ alone, or under
-// x//y/uploads/<id>/ after a v0.44.0–v0.51.1 resume, so it was taken for a
-// moved one: its files were read under x/y/uploads/<id>/, where they
-// aren't, and a delete removed the manifest, left them billed, and exited 0.
+// files, or /uploads/<id>/ for "/x/..", which path.Join joined to the
+// bucket root (manifest.RootedCleanedRoot, #2161 review). A v0.44.0–v0.51.1
+// resume of such an upload stored its manifest under x//y/uploads/<id>/,
+// with nothing under /x//y/uploads/<id>/, so it was taken for a moved one:
+// its files were read under x/y/uploads/<id>/, where they aren't, and a
+// delete removed the manifest, left them billed, and exited 0.
 func refuseRootedDelete(ctx context.Context, c s3.ListObjectsV2APIClient, m *manifest.Manifest, bucket, prefix string) error {
 	root, err := manifest.HeldRootedAt(ctx, c, bucket, prefix, m)
 	if root == "" {

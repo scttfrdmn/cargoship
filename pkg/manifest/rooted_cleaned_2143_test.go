@@ -87,6 +87,7 @@ func TestHeldRooted_TheRootPathJoinCleaned(t *testing.T) {
 	denied := errors.New("AccessDenied")
 	for _, tc := range []struct {
 		name, recorded string
+		file           string // the file's key, when it isn't file
 		objects        []string
 		err            error
 		root           string
@@ -101,10 +102,23 @@ func TestHeldRooted_TheRootPathJoinCleaned(t *testing.T) {
 			"x/y/uploads/u/files/a.txt"}, asked: []string{"/x//y/uploads/u/", "/x/y/uploads/u/"}, key: "x/y/uploads/u/files/a.txt"},
 		{name: "a prefix path.Join leaves", recorded: "/x/y", objects: []string{file}, root: "/x/y/uploads/u/",
 			asked: []string{"/x/y/uploads/u/"}},
+		// #2161 review: path.Join joined "/x/.." to the bucket root, so such
+		// a release stored the files under /uploads/<id>/. Taken for a moved
+		// manifest, a delete of a resume's said "Already gone" and exited 0.
+		{name: "a prefix path.Join joins to the bucket root", recorded: "/x/..", file: "/uploads/u/files/a.txt",
+			objects: []string{"x/../uploads/u/manifest.json.gz", "/uploads/u/files/a.txt"}, root: "/uploads/u/",
+			asked: []string{"/x/../uploads/u/", "/uploads/u/"}},
+		{name: "a prefix path.Join joins to the bucket root, moved", recorded: "/x/..", file: "/uploads/u/files/a.txt",
+			objects: []string{"x/../uploads/u/manifest.json.gz", "uploads/u/files/a.txt"},
+			asked:   []string{"/x/../uploads/u/", "/uploads/u/"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			f := file
+			if tc.file != "" {
+				f = tc.file
+			}
 			m := &Manifest{Version: ManifestVersion, UploadID: "u", Bucket: "b", Prefix: tc.recorded, SourcePath: "/src",
-				Files: []FileEntry{{Path: "/src/a.txt", S3Key: file}}}
+				Files: []FileEntry{{Path: "/src/a.txt", S3Key: f}}}
 			l := &rootedLister{objects: tc.objects, err: tc.err}
 			read := NormalizePrefix(tc.recorded)
 			root, err := HeldRootedAt(context.Background(), l, "b", read, m)
@@ -112,7 +126,7 @@ func TestHeldRooted_TheRootPathJoinCleaned(t *testing.T) {
 			assert.Equal(t, tc.root, root)
 			assert.Equal(t, tc.asked, l.asked)
 			if tc.key != "" {
-				assert.Equal(t, tc.key, NewObjectKeys(m, read).Key(file))
+				assert.Equal(t, tc.key, NewObjectKeys(m, read).Key(f))
 			}
 		})
 	}
@@ -146,9 +160,34 @@ func (l *failingSecondLister) ListObjectsV2(ctx context.Context, in *s3.ListObje
 }
 
 // TestUploadRootsOf_ARootedKey: StoredUploads.Holding checks a key with a
-// leading slash in its root as spelled too (#2143), where a release before
-// v0.44.0 stored the manifest of an upload to s3://b//x/y.
+// leading slash in the roots a release before v0.44.0 stored a manifest in
+// with that slash too (#2143): /x/y/uploads/<id>/, for an upload to
+// s3://b//x/y, and /x/y//uploads/<id>/, for one to s3://b//x/y//, which
+// recorded "/x/y/" (#2161 review).
 func TestUploadRootsOf_ARootedKey(t *testing.T) {
-	assert.Equal(t, []string{"x/y/uploads/u/", "x/y//uploads/u/", "/x/y/uploads/u/"}, UploadRootsOf("/x/y/uploads/u/files/a.txt"))
+	assert.Equal(t, []string{"x/y/uploads/u/", "x/y//uploads/u/", "/x/y/uploads/u/", "/x/y//uploads/u/"},
+		UploadRootsOf("/x/y/uploads/u/files/a.txt"))
+	assert.Equal(t, []string{"uploads/u/", "/uploads/u/"}, UploadRootsOf("/uploads/u/files/a.txt"), "at the bucket root")
 	assert.Equal(t, []string{"x/y/uploads/u/", "x/y//uploads/u/"}, UploadRootsOf("x/y/uploads/u/files/a.txt"), "as before")
+}
+
+// TestRootedCleanedRoot: the root a release before v0.44.0 stored a direct
+// upload's files in for a rooted prefix path.Join changes is that join's
+// (#2143), the bucket root's /uploads/<id>/ for one it joins there (#2161
+// review), and "" for any other prefix.
+func TestRootedCleanedRoot(t *testing.T) {
+	for _, tc := range []struct{ prefix, id, want string }{
+		{"/x//y", "u", "/x/y/uploads/u/"},
+		{"/x/./y", "u", "/x/y/uploads/u/"},
+		{"/x/../y", "u", "/y/uploads/u/"},
+		{"/x/..", "u", "/uploads/u/"},
+		{"/x/../..", "u", "/uploads/u/"},
+		{"/x/y", "u", ""},   // path.Join leaves it
+		{"x//y", "u", ""},   // not rooted
+		{"/x//y/", "u", ""}, // not rooted: IsRootedPrefix
+		{"/x//y", "a/b", ""},
+		{"/x//y", "..", ""},
+	} {
+		assert.Equal(t, tc.want, RootedCleanedRoot(tc.prefix, tc.id), "%q %q", tc.prefix, tc.id)
+	}
 }

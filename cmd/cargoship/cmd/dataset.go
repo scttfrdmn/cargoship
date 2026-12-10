@@ -146,7 +146,7 @@ too, and nothing is deleted, when objects of that version are under
 (https://github.com/scttfrdmn/cargoship/issues/2141). So is one whose PREFIX
 has a // or a . or .. segment while objects are under that prefix with them
 collapsed, where such a release stored a direct upload's files
-(/X/Y/uploads/<id>/ for /X//Y).
+(/X/Y/uploads/<id>/ for /X//Y, and /uploads/<id>/ for /X/..).
 
 When a budget store exists, what S3 confirms it deleted closes the pruned
 versions' entries in the accrual ledger, and those of the versions an earlier

@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -85,16 +86,40 @@ func rootedCleanedPrefix(prefix string) string {
 	return ""
 }
 
+// RootedCleanedRoot returns the root a release before v0.44.0 stored the
+// files of direct upload uploadID in, for a manifest that records the prefix
+// "/p" (IsRootedPrefix), when path.Join changes p (#2143). That release keyed
+// each file path.Join(prefix, "uploads", id, path), so this is that join of
+// the root: /x/y/uploads/<id>/ for "/x//y", /y/uploads/<id>/ for "/x/../y",
+// and /uploads/<id>/ for "/x/..", which it joined to the bucket root. It is
+// "" for any other prefix, and for an upload ID that isn't one key segment.
+//
+// HeldRootedAt lists it (rootedRoots), so delete, dataset prune and the
+// commands that build on a version refuse such an upload while it holds
+// objects. The readers read a file there only when path.Join cleans p to
+// another prefix (rootedCleanedPrefix): /uploads/<id>/ is the bucket root's
+// root before #1012 too, and nothing tells such a file from a bucket-root
+// upload's (cleanedPrefix), so a read of one under "/x/.." still fails.
+func RootedCleanedRoot(prefix, uploadID string) string {
+	if !IsRootedPrefix(prefix) || !IsUploadIDSegment(uploadID) {
+		return ""
+	}
+	if root := path.Join(prefix, uploadsDir, uploadID) + "/"; root != rootedUploadsPrefix(prefix)+uploadID+"/" {
+		return root
+	}
+	return ""
+}
+
 // rootedRoots returns the roots a release before v0.44.0 stored objects of
 // upload m in, for a manifest that records the prefix "/p"
 // (IsRootedPrefix): /p/uploads/<id>/ (rootedUploadsPrefix), then, when
-// path.Join cleans p, the root it stored a direct upload's files in under
-// the prefix it cleaned, /x/y/uploads/<id>/ for "/x//y"
-// (rootedCleanedPrefix, #2143).
+// path.Join changes p, the root it stored a direct upload's files in under
+// the prefix it joined, /x/y/uploads/<id>/ for "/x//y" and /uploads/<id>/
+// for "/x/.." (RootedCleanedRoot, #2143).
 func rootedRoots(m *Manifest) []string {
 	roots := []string{rootedUploadsPrefix(m.Prefix) + m.UploadID + "/"}
-	if rc := rootedCleanedPrefix(m.Prefix); rc != "" && IsUploadIDSegment(m.UploadID) {
-		roots = append(roots, rc+"/"+uploadsDir+m.UploadID+"/")
+	if r := RootedCleanedRoot(m.Prefix, m.UploadID); r != "" {
+		roots = append(roots, r)
 	}
 	return roots
 }
@@ -122,14 +147,14 @@ func IsRootedPrefix(prefix string) bool {
 // release before #2132 did, under p. So the commands that refuse an upload
 // held rooted (#2141) delete, prune and build on a moved one as they did.
 //
-// #2143: when path.Join cleans p, as it cleans "x//y", m is held rooted too
+// #2143: when path.Join changes p, as it cleans "x//y", m is held rooted too
 // while an object is under the root that release stored a direct upload's
-// files in, /x/y/uploads/<id>/ (rootedRoots). It stored only the manifest
-// under /x//y/uploads/<id>/, and a v0.44.0–v0.51.1 resume stored it under
-// x//y/uploads/<id>/, so nothing was there. Such a manifest was taken for a
-// moved one, its files were read under x/y/uploads/<id>/, where they
-// aren't, and a delete removed its manifest, left the files billed, and
-// exited 0.
+// files in, /x/y/uploads/<id>/, or /uploads/<id>/ for "/x/.."
+// (RootedCleanedRoot). A v0.44.0–v0.51.1 resume of such an upload stored
+// its manifest under x//y/uploads/<id>/, with nothing under
+// /x//y/uploads/<id>/, so it was taken for a moved one: its files were read
+// under x/y/uploads/<id>/, where they aren't, and a delete removed its
+// manifest, left the files billed, and exited 0.
 func HeldRooted(ctx context.Context, c s3.ListObjectsV2APIClient, bucket, readPrefix string, m *Manifest) (bool, error) {
 	root, err := HeldRootedAt(ctx, c, bucket, readPrefix, m)
 	return root != "", err

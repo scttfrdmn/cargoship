@@ -103,7 +103,7 @@ there fails
 (https://github.com/scttfrdmn/cargoship/issues/2141). So is one whose
 PREFIX has a // or a . or .. segment while objects are under that prefix with
 them collapsed, where such a release stored a direct upload's files
-(/X/Y/uploads/&lt;id&gt;/ for /X//Y).
+(/X/Y/uploads/&lt;id&gt;/ for /X//Y, and /uploads/&lt;id&gt;/ for /X/..).
 
 Use --dry-run to preview what would be deleted without actually deleting.
 Use --yes to skip the confirmation prompt (for automation). It overrides none
