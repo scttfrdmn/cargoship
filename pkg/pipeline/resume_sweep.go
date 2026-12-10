@@ -348,25 +348,23 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 	return left, partials, seen, failed, err
 }
 
-// unheld splits objs, what the sweep would take for a stopped run's, by
-// whether an upload's manifest is stored in a root each is in, key giving an
-// object's key (#2125 review B1, #2088 review H1): free, those in no such
-// root, which the sweep may take; nested, those in a root below own that
-// holds none; and unchecked, those whose roots it couldn't check, with the
-// error. The rest, each in a root that holds one, are left out, as that
-// upload's. own is the upload root, or roots, the objects were listed under:
-// the upload's own (sweepRoots), which hold its manifest, or, under the
-// prefix cleaned, the one its files/ root is in, x/y/uploads/<id>/. A root
-// below one of them is that of another upload stored at a prefix inside
-// files/, …/files/sub/uploads/B/. With every, each root of a key is asked
-// about (StoredUploads.Holding), and one of own that holds a manifest holds
-// the key, as under the prefix cleaned, which no manifest of this upload's is
-// stored in. Else only a key in a root below own asks, and only such a root
-// holds it: a key in none is free, and asks nothing. Holding was asked of the
-// first key's roots alone under the prefix cleaned, and of none under the
-// upload's own root, so the sweep deleted B's manifest and chunks. A check
-// that fails returns every key one was asked of as unchecked, and no more are
-// asked, so a root that can't be listed is listed once.
+// unheld splits objs, what the sweep would take for a stopped run's under
+// own, the upload's own root, or roots, they were listed under (sweepRoots),
+// key giving an object's key (#2125 review B1, #2088 review H1): free, those
+// in no upload root below own, which the sweep may take; nested, those in a
+// root below own that holds no upload's manifest; and unchecked, those whose
+// roots it couldn't check, with the error. The rest, each in a root below own
+// that holds one, are left out, as that upload's. A root below own is that of
+// another upload stored at a prefix inside files/, …/files/sub/uploads/B/
+// (manifest.InUploadRootBelow). own holds the upload's manifest, so only a
+// key in a root below it asks (StoredUploads.Holding), and only such a root
+// holds it: a key in none is free, and asks nothing. Holding was asked of
+// none under the upload's own root, so the sweep deleted B's manifest and
+// chunks. A check that fails returns every key one was asked of as
+// unchecked, and no more are asked, so a root that can't be listed is
+// listed once. Under the prefix cleaned, which holds no manifest of this
+// upload's, each root of a key asks, by the rule `budget reconcile` counts
+// what the sweep keeps by (cleanedUnheld, #2160).
 //
 // #2125 review B1′: a key in a root below own that holds no manifest isn't
 // free. The upload stored there may have stored its manifest under another
@@ -377,24 +375,25 @@ func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2AP
 // at x//y/uploads/u/files/s/uploads/B/. Many prefixes clean to one key, so no
 // check of them all is complete. It is returned as nested, for the caller to
 // keep, name and count.
-func unheld[T any](ctx context.Context, stored *manifest.StoredUploads, objs []T, key func(T) string, own []string,
-	every bool) (free, nested, unchecked []T, err error) {
+func unheld[T any](ctx context.Context, stored *manifest.StoredUploads, objs []T, key func(T) string, own []string) (
+	free, nested, unchecked []T, err error) {
 	below := func(root string) bool {
 		return slices.ContainsFunc(own, func(o string) bool { return len(root) > len(o) && strings.HasPrefix(root, o) })
 	}
-	inside := func(o T) bool { return slices.ContainsFunc(manifest.UploadRootsOf(key(o)), below) }
-	asks := func(o T) bool { return every || inside(o) }
+	inside := func(o T) bool {
+		return slices.ContainsFunc(own, func(r string) bool { return manifest.InUploadRootBelow(r, key(o)) })
+	}
 	held := map[string]bool{}
 	for _, o := range objs {
-		if !asks(o) {
+		if !inside(o) {
 			continue
 		}
 		root, err := stored.Holding(ctx, key(o))
 		if err != nil {
-			return slices.DeleteFunc(slices.Clone(objs), asks), nil, slices.DeleteFunc(slices.Clone(objs),
-				func(o T) bool { return !asks(o) }), err
+			return slices.DeleteFunc(slices.Clone(objs), inside), nil, slices.DeleteFunc(slices.Clone(objs),
+				func(o T) bool { return !inside(o) }), err
 		}
-		held[key(o)] = root != "" && (every || below(root))
+		held[key(o)] = root != "" && below(root)
 	}
 	for _, o := range objs {
 		switch {
@@ -408,7 +407,32 @@ func unheld[T any](ctx context.Context, stored *manifest.StoredUploads, objs []T
 	return free, nested, nil, nil
 }
 
-// sweptKey is a sweptObject's key, for unheld.
+// cleanedUnheld is unheld for objs in root, the files/ root under the prefix
+// cleaned (manifest.CleanedFilesRoot), which holds no manifest of this
+// upload's: each is sorted by manifest.CleanedLeftoverOf, which asks of every
+// root of its key, the rule `budget reconcile` counts what the sweep keeps by
+// (#2160). free is those the sweep may take, and nested those in an upload
+// root below the upload's own there that holds no manifest, which it keeps,
+// names and counts (keptNested). Those in a root that holds one are left
+// out, as that upload's. A check that fails returns every one of objs as
+// unchecked, with its error, and no more are asked.
+func cleanedUnheld[T any](ctx context.Context, stored *manifest.StoredUploads, root string, objs []T, key func(T) string) (
+	free, nested, unchecked []T, err error) {
+	for _, o := range objs {
+		fate, err := manifest.CleanedLeftoverOf(ctx, stored, root, key(o))
+		switch fate {
+		case manifest.LeftoverUnchecked:
+			return nil, nil, slices.Clone(objs), err
+		case manifest.LeftoverNested:
+			nested = append(nested, o)
+		case manifest.LeftoverFree:
+			free = append(free, o)
+		}
+	}
+	return free, nested, nil, nil
+}
+
+// sweptKey is a sweptObject's key, for unheld and cleanedUnheld.
 func sweptKey(o sweptObject) string { return o.key }
 
 // cleanedLeftovers lists root, the files/ root a direct upload before #2052
@@ -423,15 +447,16 @@ func sweptKey(o sweptObject) string { return o.key }
 // the dataset stored at the cleaned prefix, so a file there is taken for the
 // upload's only under #2088 review H1's binding, as `cargoship delete` and
 // deleteReplaced (replacedCleaned) take one: a key with no ".", ".." or
-// empty segment below the root (plainSegments), in no upload root that holds
-// an upload's manifest, each key's roots asked about (unheld). A file in a
-// root that holds one is left, as that upload's. One in a root below the
-// root's upload root that holds none is returned as nested, of those shared
-// doesn't hold, for cleanedLeft to keep (#2125 review B1′). A check that
-// fails returns them all as unchecked, with its error; a listing that fails
-// returns its error alone. A prefix that cleans to the bucket root has no
-// such root: the copies there are left, as #2095 documents
-// (cleanedFilesRoot).
+// empty segment below the root (manifest.IsCleanedLeftover), in no upload
+// root that holds an upload's manifest, each key's roots asked about
+// (cleanedUnheld). A file in a root that holds one is left, as that upload's.
+// One in a root below the root's upload root that holds none is returned as
+// nested, of those shared doesn't hold, for cleanedLeft to keep (#2125
+// review B1′). A check that fails returns them all as unchecked, with its
+// error; a listing that fails returns its error alone. `budget reconcile`
+// counts what this keeps by the same rule, manifest.CleanedLeftoverOf
+// (#2160). A prefix that cleans to the bucket root has no such root: the
+// copies there are left, as #2095 documents (cleanedFilesRoot).
 func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2APIClient, root string, cutoff time.Time,
 	kept, shared map[string]bool) (left, sharedLeft, nested, unchecked []sweptObject, err error) {
 	if root == "" {
@@ -446,8 +471,7 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 		}
 		for _, o := range page.Contents {
 			key := aws.ToString(o.Key)
-			rel, under := strings.CutPrefix(key, root)
-			if !under || !plainSegments(rel) || kept[key] || o.LastModified == nil || !o.LastModified.Before(cutoff) {
+			if !manifest.IsCleanedLeftover(root, key) || kept[key] || o.LastModified == nil || !o.LastModified.Before(cutoff) {
 				continue
 			}
 			obj := sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)}
@@ -462,8 +486,7 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 	if len(all) == 0 {
 		return nil, nil, nil, nil, nil
 	}
-	free, inside, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), all, sweptKey,
-		[]string{strings.TrimSuffix(root, DirectFilesSegment+"/")}, true)
+	free, inside, unchecked, err := cleanedUnheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), root, all, sweptKey)
 	if err != nil {
 		return nil, nil, nil, unchecked, err
 	}
@@ -599,8 +622,7 @@ func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 // it couldn't check (keptUnchecked); who is "run" or "cycle".
 func (p *Pipeline) ownUnheld(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, left []sweptObject,
 	who string) []sweptObject {
-	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), left, sweptKey,
-		roots, false)
+	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), left, sweptKey, roots)
 	where := fmt.Sprintf("a stopped %s left under s3://%s/%s, which no manifest names", who, p.config.S3Bucket, roots[0])
 	p.keptNested(nested, where, "object", "objects")
 	p.keptUnchecked(unchecked, err, where, "object", "objects")
@@ -792,13 +814,12 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 			for _, u := range page.Uploads {
 				// A server can ignore the listing's Prefix, as the emulator does
 				// (#1715), so only one under base is taken.
-				id := aws.ToString(u.UploadId)
-				rel, under := strings.CutPrefix(aws.ToString(u.Key), base)
-				if !under || u.Initiated == nil || !u.Initiated.Before(cutoff) || seen[id] {
+				id, key := aws.ToString(u.UploadId), aws.ToString(u.Key)
+				if !strings.HasPrefix(key, base) || u.Initiated == nil || !u.Initiated.Before(cutoff) || seen[id] {
 					continue
 				}
 				if base == cleaned {
-					if plainSegments(rel) {
+					if manifest.IsCleanedLeftover(cleaned, key) {
 						seen[id] = true
 						cleanedOpen = append(cleanedOpen, u)
 					}
@@ -817,9 +838,8 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 	why := map[string]error{} // by upload ID: why its roots couldn't be checked
 	// #2125 review B1′ keeps an object in a root below that holds no
 	// manifest; an upload there is aborted as before.
-	open, ownNested, ownUnchecked, ownErr := unheld(ctx, holders, open, uploadKey, roots, false)
-	cleanedOpen, cleanedNested, cleanedUnchecked, cleanedErr := unheld(ctx, holders, cleanedOpen, uploadKey,
-		[]string{strings.TrimSuffix(cleaned, DirectFilesSegment+"/")}, true)
+	open, ownNested, ownUnchecked, ownErr := unheld(ctx, holders, open, uploadKey, roots)
+	cleanedOpen, cleanedNested, cleanedUnchecked, cleanedErr := cleanedUnheld(ctx, holders, cleaned, cleanedOpen, uploadKey)
 	open, cleanedOpen = append(open, ownNested...), append(cleanedOpen, cleanedNested...)
 	for _, u := range ownUnchecked {
 		why[aws.ToString(u.UploadId)] = ownErr

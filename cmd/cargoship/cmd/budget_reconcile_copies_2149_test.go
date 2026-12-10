@@ -49,10 +49,11 @@ func resumed2149(t *testing.T, f *fakeBuckets, at time.Time, sizes map[string]in
 // prefix cleaned found no file of it to count there, and left the copies
 // out: the resize booked them deleted while they stay billed. It counts
 // them now, as the resume booked them: a copy of a file the upload stores
-// (manifest.CleanedCopyKey), in a root no manifest is in. An object there
-// that is no file's copy isn't counted, and an upload whose root there S3
-// denies listing, which may hold copies, is left unmeasured, as one whose
-// manifest records a file there is.
+// (manifest.CleanedCopyKey), in a root no manifest is in. An upload whose
+// root there S3 denies listing, which may hold copies, is left unmeasured,
+// as one whose manifest records a file there is. #2160: so is one whose root
+// there holds an object that is no file's copy, which the resume deletes
+// when it can check its roots.
 //
 // #2157 review, M1: a copy nested in an upload root below the upload's own
 // was left out, as #2147's delete keeps it. The resume books a copy of its
@@ -81,7 +82,10 @@ func TestListReconcileLocation_CountsTheCopiesAResumeKept(t *testing.T) {
 		{name: "the copy of a file the resume stored again", stored: map[string]int64{"files/a.txt": 10},
 			want: standard(40, 3)},
 		{name: "the copies of both", stored: map[string]int64{"files/a.txt": 10, "files/b.txt": 20}, want: standard(60, 4)},
-		{name: "an object there that is no file's copy", stored: map[string]int64{"files/c.txt": 40}, want: standard(30, 2)},
+		// #2160: one a resume may have kept and booked, or not, which holds
+		// the upload.
+		{name: "an object there that is no file's copy", stored: map[string]int64{"files/c.txt": 40},
+			warns: strayV("x/y/uploads/V/files/c.txt", "")},
 		{name: "a copy in a root another upload's manifest is in",
 			stored: map[string]int64{"files/a.txt": 10, "manifest.json.gz": 1}, want: standard(30, 2)},
 		{name: "a copy in a root a partial manifest is in",

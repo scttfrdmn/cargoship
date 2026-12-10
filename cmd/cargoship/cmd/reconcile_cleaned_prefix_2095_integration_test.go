@@ -25,7 +25,10 @@ import (
 // found the manifest with nothing else, and left the entry unmeasured
 // (manifest_only), on every run. It counts the files the manifest records
 // there now, and finds the ledger in step, as for an upload stored since the
-// fix; an object in that root that no entry records isn't counted.
+// fix; an object in that root that no entry records isn't counted. #2160:
+// it is planted beside files/, where a resume's sweep doesn't look. One in
+// files/, which the sweep deletes when it can check its roots, holds the
+// upload (TestBudgetReconcile_CountsWhatAResumeKeptUnderThePrefixCleaned).
 func TestBudgetReconcile_MeasuresADirectUploadStoredBeforeTheFix2052(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
@@ -35,7 +38,7 @@ func TestBudgetReconcile_MeasuresADirectUploadStoredBeforeTheFix2052(t *testing.
 	src := writeSourceTree(t, files2052)
 	id := e.uploadedIDWith(t, src, prefix, "--force-direct-upload", "--project", "p")
 	e.asBeforeTheFix2052(t, prefix, id)
-	planted := manifest.UploadKey(top+"/y", id, "files/planted.txt")
+	planted := manifest.UploadKey(top+"/y", id, "planted.txt")
 	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(planted),
 		Body: bytes.NewReader([]byte(strings.Repeat("x", 1000)))})
 	require.NoError(t, err)

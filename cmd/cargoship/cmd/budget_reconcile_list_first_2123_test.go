@@ -289,7 +289,9 @@ func TestListReconcileLocation_HoldsOnePageOfTheCleanedRoot(t *testing.T) {
 			if tc.empty {
 				r.emptyFirst = root
 			}
-			for _, k := range append(files, root+"files/c.txt") { // c.txt is an object there no entry records
+			// g.txt is an object there no entry records, beside files/, where
+			// a resume's sweep doesn't look, so it holds nothing (#2160).
+			for _, k := range append(files, root+"g.txt") {
 				r.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
 			}
 			if tc.another {

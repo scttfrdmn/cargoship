@@ -1104,8 +1104,27 @@ the prefix cleaned, unless that root holds a manifest. A copy in an upload
 root below the upload's own, as a file from under a source directory named
 `uploads/` is, counts when that root holds no manifest either
 ([#2149](https://github.com/scttfrdmn/cargoship/issues/2149)). `delete`
-keeps such a copy, so its entry stays open on it. Reconcile counts no other
-object there. It counts all of an upload's files or none, under
+keeps such a copy, so its entry stays open on it. The resume's sweep of the
+upload's `files/` root there also keeps and books any other object a stopped
+run left in such a nested root that holds no manifest: it may be the file of
+an upload stored inside `files/` whose manifest is under another spelling of
+its prefix. Reconcile counts those too, by the sweep's own rule
+([#2160](https://github.com/scttfrdmn/cargoship/issues/2160)). It counts no
+other object there: not one in a root that holds a manifest, which is that
+upload's, nor one with a `.`, `..` or empty segment, nor one outside
+`files/`. Any other object in `files/` there, neither a file the manifest
+records nor a copy of one, in no upload root that holds a manifest, may be
+one a resume kept and booked: because S3 denied it the check of its roots,
+or the delete, or because a `ghostship` cycle keeps such objects until a
+role with `s3:DeleteObject` removes them. It may as well be one no resume
+booked: a resume sweeps only what a stopped run left before it began, and
+nothing when its listing fails, and an upload no v0.52.0 resume ran on was
+never swept. A listing can't tell these apart, so reconcile can't tell what
+the entry counts. It leaves that upload unmeasured (`manifest_only`), its
+entry as booked, with a warning naming the first such object and how many
+more there are. If they aren't another tool's objects, remove them, for
+example with `aws s3 rm`, and the next run measures the upload.
+It counts all of an upload's files or none, under
 either root, since a file it passed over would be booked as deleted. It
 counts none when the manifest records a key shaped like a chunk or a
 manifest, or a key in neither of the upload's roots, or when the upload's
@@ -1115,7 +1134,8 @@ none either when it can't read the manifest, the manifest records another
 upload ID, or S3 denies listing the upload's root there and the manifest
 records a file there, or a file under the location's own
 `uploads/<id>/files/`, which may have a copy there, or when S3 denies a
-listing that tells whether a nested copy's root holds a manifest. A role
+listing that tells whether the root of a nested copy, or of another nested
+object, holds a manifest. A role
 whose `s3:ListBucket` has an `s3:prefix` condition on the prefix as typed is
 denied the listing of the upload's root there, so each direct upload under
 such a prefix is left unmeasured, whichever release stored it, even one
@@ -1189,7 +1209,11 @@ with its code and the reason:
   `<prefix>/<path>`, outside it, so reconcile can't tell whether they are
   still there. Or, under a prefix with an interior `//`, or a `.` or `..`
   segment, reconcile can't count all of a direct upload's files, so it
-  counts none of them. A warning says why, and so does the reason.
+  counts none of them. That includes one whose root under the prefix
+  cleaned holds an object that is neither a file the manifest records nor
+  a copy of one, which a resume may have kept and booked, or not
+  ([#2160](https://github.com/scttfrdmn/cargoship/issues/2160)): the entry
+  is left as booked. A warning says why, and so does the reason.
   Or, under such a prefix, an open entry's upload has no manifest stored at
   the entry's location, as after a `delete`, a `dataset prune` or a
   `scuttle` that deleted it and left files of it under the prefix cleaned,
