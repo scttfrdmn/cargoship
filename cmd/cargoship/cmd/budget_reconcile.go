@@ -780,15 +780,17 @@ func plaintextManifestRank(li int, name string) (rank int, ok bool) {
 //
 // #2149: it counts too the copies a resume with #2052 kept there of the
 // files it stored again under prefix (cleanedCopyKeys), which the resume
-// booked (#2125), as #2147's delete takes them as the upload's. The
-// manifest records those files under prefix, so it recorded none there, and
-// the upload was counted without them: the resize booked them deleted while
-// they stay billed. Any direct upload's manifest that records a file in its
-// files/ root under prefix records one such a copy may be of, so S3 denying
-// the listing of the root refuses it, as it refuses one that records a file
-// there. A root that holds a manifest holds another upload's files, which
-// the delete keeps, so the copies there aren't counted, and the upload,
-// whose manifest records no file there, is counted without them.
+// booked (#2125). The manifest records those files under prefix, so it
+// recorded none there, and the upload was counted without them: the resize
+// booked them deleted while they stay billed. Any direct upload's manifest
+// that records a file in its files/ root under prefix records one such a
+// copy may be of, so S3 denying the listing of the root refuses it, as it
+// refuses one that records a file there. A root that holds a manifest holds
+// another upload's files, so the copies there aren't counted, and the
+// upload, whose manifest records no file there, is counted without them.
+// #2157 review, M1: a copy nested in an upload root below the upload's own
+// is counted too when its own root holds no manifest, as the resume books it
+// (countNestedCopies), though #2147's delete keeps it.
 func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cleaned string,
 	uploads map[string]cost.ListedUpload, manifests map[string]listedPlaintextManifest, warn io.Writer) (missing bool, err error) {
 	stored := manifest.NewStoredUploads(c, bucket)
@@ -854,10 +856,16 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 			continue // #2149: the copies are that upload's, and a delete keeps them
 		}
 		u := uploads[id]
+		var inner []s3types.Object // nested copies, counted once their roots are asked of
 		count := func(o s3types.Object) {
-			if k := aws.ToString(o.Key); files[k] || copies[k] {
+			k := aws.ToString(o.Key)
+			nested, copied := copies[k]
+			switch {
+			case files[k] || copied && !nested:
 				addListedData(&u, o)
 				noteListed(&u, o)
+			case copied:
+				inner = append(inner, o)
 			}
 		}
 		for _, o := range first {
@@ -873,27 +881,61 @@ func addCleanedFiles(ctx context.Context, c reconcileClient, bucket, prefix, cle
 		case missing:
 			return true, nil
 		}
+		why, err := countNestedCopies(ctx, stored, bucket, inner, &u)
+		switch {
+		case err != nil:
+			return false, err
+		case why != "":
+			refuse(why, id)
+			continue
+		}
 		uploads[id] = u
 	}
 	return false, nil
 }
 
-// cleanedCopyKeys returns the keys in root, upload m's root under prefix as
+// cleanedCopyKeys maps the keys in root, upload m's root under prefix as
 // path.Join cleaned it, of the copies of m's files that a resume with #2052
-// of a direct upload before it kept there (#2125), that #2147's delete takes
-// as the upload's (uploadCleanedCopies): each a copy, by its path, of a file
-// m stores under prefix as typed, and not nested in an upload root below
-// the upload's own (#2125 review B1′). addCleanedFiles counts them, as it
-// counts the files m records there, except in a root that holds a manifest:
-// another upload's, whose files they are, which the delete keeps.
+// of a direct upload before it kept there (#2125), to whether each is nested
+// in an upload root below the upload's own (uploadCleanedCopies): each a
+// copy, by its path, of a file m stores under prefix as typed.
+// addCleanedFiles counts them, as it counts the files m records there,
+// except in a root that holds a manifest, another upload's, whose files they
+// are, as the resume books them (cleanedLeftovers' sharedLeft).
 func cleanedCopyKeys(m *manifest.Manifest, prefix, root string) map[string]bool {
 	copies := map[string]bool{}
 	for c, nested := range uploadCleanedCopies(m, prefix) {
-		if !nested && strings.HasPrefix(c, root) {
-			copies[c] = true
+		if strings.HasPrefix(c, root) {
+			copies[c] = nested
 		}
 	}
 	return copies
+}
+
+// countNestedCopies counts into u each of inner, the copies addCleanedFiles
+// listed that are nested in an upload root below the upload's own
+// (cleanedCopyKeys), whose roots hold no manifest (stored.Holding), as the
+// resume booked them (#2157 review, M1). One in a root that holds one is
+// that upload's. It returns why the upload can't be counted when S3 denies
+// asking of a root, and any other failure as err.
+func countNestedCopies(ctx context.Context, stored *manifest.StoredUploads, bucket string, inner []s3types.Object,
+	u *cost.ListedUpload) (why string, err error) {
+	for _, o := range inner {
+		k := aws.ToString(o.Key)
+		held, err := stored.Holding(ctx, k)
+		switch {
+		case isAccessDenied(err):
+			return fmt.Sprintf("S3 denied a listing reconcile needs to tell whether the copy %q is another upload's, in an "+
+				"upload root below the upload's own under the prefix cleaned (%v)", "s3://"+bucket+"/"+k, err), nil
+		case err != nil:
+			return "", fmt.Errorf("list the roots of %q, to tell whether another upload's manifest is stored there: %w",
+				"s3://"+bucket+"/"+k, err)
+		case held == "":
+			addListedData(u, o)
+			noteListed(u, o)
+		}
+	}
+	return "", nil
 }
 
 // cleanedFileKeys returns the keys m, upload id's manifest read from prefix,

@@ -116,20 +116,24 @@ func TestListReconcileLocation_ListsTheCleanedRootBeforeTheManifest(t *testing.T
 // #2149: a manifest that records a file in its files/ root under the prefix
 // as typed records one a resume may have kept a copy of there (#2125), which
 // reconcile counts now, so its upload is left unmeasured, and warned of, as
-// one whose manifest records a file there is. Only a direct upload from
-// v0.31.0 to v0.43.x, which stored its files at uploads/<id>/<path>, has no
-// such copy.
+// one whose manifest records a file there is. So every direct upload under
+// such a prefix is: one whose manifest records its files under the prefix
+// cleaned, as each before #2052 does, already was. Only a manifest that
+// records no file there, nor one a copy can be of, is counted, and no
+// release writes one: the first row is synthetic, a file at
+// x//y/uploads/V/t.txt, outside the files/ root a copy is taken from
+// (manifest.CleanedCopyKey). It pins that the hold is of the copies.
 func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		unread bool // the manifest has no body: a GET of it answers NoSuchKey
-		// before044 is the upload stored from v0.31.0 to v0.43.x, its file
-		// at x//y/uploads/V/t.txt.
-		before044 bool
-		want      cost.ListedUpload
-		warns     string
+		// outside is the upload's file at x//y/uploads/V/t.txt, outside its
+		// files/ root, as no release stores one.
+		outside bool
+		want    cost.ListedUpload
+		warns   string
 	}{
-		{name: "a manifest that records no file there, nor one a copy can be of", before044: true, want: typedV},
+		{name: "a manifest that records no file a copy can be of, which no release writes", outside: true, want: typedV},
 		{name: "a manifest that records a file a copy there can be of",
 			want: cost.ListedUpload{Manifest: true, Newest: cleanedAt, Unmeasured: unmeasuredXY},
 			warns: `warning: S3 denied listing the upload's root under the prefix cleaned, "s3://b/x/y/uploads/V/" ` +
@@ -141,11 +145,11 @@ func TestListReconcileLocation_ADeniedListingOfTheCleanedRootReadsTheManifest(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, f := typedUploadV()
-			if tc.before044 {
-				const t044 = "x//y/uploads/V/t.txt"
+			if tc.outside {
+				const outside = "x//y/uploads/V/t.txt"
 				f = &fakeBuckets{pageSize: 1000}
-				f.put("b", t044, 5, s3types.ObjectStorageClassStandard, cleanedAt)
-				m.Version, m.Files[0].S3Key = "2.2", t044
+				f.put("b", outside, 5, s3types.ObjectStorageClassStandard, cleanedAt)
+				m.Files[0].S3Key = outside
 			}
 			f.deniedPrefixes = map[string]bool{"b/x/y/uploads/V/": true}
 			const key = "x//y/uploads/V/manifest.json.gz"
