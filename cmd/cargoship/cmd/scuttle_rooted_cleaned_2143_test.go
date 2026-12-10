@@ -1,0 +1,103 @@
+package cmd
+
+import (
+	"context"
+	"maps"
+	"testing"
+
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
+
+// TestRefuseRootedCleanedSweep pins the #2161 review's scuttle refusal at
+// function level, on a stub lister: the emulator stores x//y/k and x/y/k at
+// one path (#2142). A sweep of a prefix path.Join changes refuses while the
+// root a release before v0.44.0 stored a direct upload's files in for
+// s3://b//<prefix> (manifest.RootedCleanedRoot) holds objects or can't be
+// listed, unless the upload's manifest, read, records another prefix than
+// the rooted one: what is there is then another upload's. One whose final
+// manifest can't be read, or isn't under the prefix, is refused: nothing
+// tells whose they are. A sweep that holds that root too, or of the whole
+// bucket, isn't refused.
+func TestRefuseRootedCleanedSweep(t *testing.T) {
+	const root = "/x/y/uploads/V/"
+	manifestOf := func(prefix string) []byte {
+		t.Helper()
+		m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: prefix, SourcePath: "/src",
+			TotalFiles: 1, Files: []manifest.FileEntry{{Path: "/src/a.txt", S3Key: root + "files/a.txt", Size: 1}}}
+		data, err := m.ToJSON()
+		require.NoError(t, err)
+		return data
+	}
+	for _, tc := range []struct {
+		name   string
+		sweep  string
+		stored []string
+		bodies map[string][]byte
+		denied string // a prefix S3 denies listing
+		want   []string
+		gets   bool // whether a manifest is read
+	}{
+		{name: "a resume of a v0.43.1 upload to s3://b//x//y", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}, gets: true,
+			want: []string{"refusing to scuttle s3://b/x//y/: upload V, whose manifest records the prefix \"/x//y\"",
+				"objects of it are under s3://b//x/y/uploads/V/", "Nothing was deleted",
+				"cargoship scuttle --bucket b --prefix /x/y/uploads/V/"}},
+		{name: "nothing under that root", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}},
+		{name: "an upload that records x//y: another's objects there", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("x//y")}, gets: true},
+		{name: "a manifest that can't be read", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}, gets: true,
+			want: []string{"upload V, whose manifest \"s3://b/x//y/uploads/V/manifest.json\" can't be read to tell whether it " +
+				"records the prefix \"/x//y\"", "and objects are under s3://b//x/y/uploads/V/"}},
+		{name: "a partial manifest alone", sweep: "x//y/",
+			stored: []string{"x//y/uploads/V/manifest.partial.json.gz", root + "files/a.txt"},
+			want: []string{"upload V, of which no final manifest under the prefix can be read to tell whether it records the " +
+				"prefix \"/x//y\""}},
+		{name: "S3 denies listing that root", sweep: "x//y/", denied: "b/" + root,
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"},
+			bodies: map[string][]byte{"x//y/uploads/V/manifest.json": manifestOf("/x//y")}, gets: true,
+			want: []string{"and the listing of where that release stored its objects failed", "AccessDenied"}},
+		{name: "a prefix path.Join joins to the bucket root", sweep: "x/../",
+			stored: []string{"x/../uploads/V/manifest.json", "/uploads/V/files/a.txt"},
+			bodies: map[string][]byte{"x/../uploads/V/manifest.json": manifestOf("/x/..")}, gets: true,
+			want: []string{"upload V, whose manifest records the prefix \"/x/..\"", "objects of it are under s3://b//uploads/V/",
+				"cargoship scuttle --bucket b --prefix /uploads/V/"}},
+		{name: "a sweep that holds that root too", sweep: "/",
+			stored: []string{"/x//y/uploads/V/manifest.json", root + "files/a.txt"}},
+		{name: "the whole bucket", sweep: "",
+			stored: []string{"x//y/uploads/V/manifest.json", root + "files/a.txt"}},
+		{name: "a prefix path.Join leaves", sweep: "x/y/",
+			stored: []string{"x/y/uploads/V/manifest.json", root + "files/a.txt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeBuckets{deniedPrefixes: map[string]bool{}, bodies: map[string]map[string][]byte{"b": tc.bodies}}
+			for _, k := range tc.stored {
+				f.put("b", k, 1, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			ctx := context.Background()
+			before, err := listObjectsUnder(ctx, f, "b", []string{tc.sweep})
+			require.NoError(t, err)
+			if tc.denied != "" {
+				f.deniedPrefixes[tc.denied] = true
+			}
+			err = refuseRootedCleanedSweep(ctx, f, "b", tc.sweep, maps.Keys(before))
+			if tc.want == nil {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				for _, w := range tc.want {
+					assert.Contains(t, err.Error(), w)
+				}
+			}
+			assert.Equal(t, tc.gets, len(f.got) > 0, "manifests read: %v", f.got)
+		})
+	}
+}
