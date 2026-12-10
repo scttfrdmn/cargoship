@@ -171,8 +171,9 @@ whole upload:
   apart from `p/uploads/<upload-id>/`, it sweeps both
   ([#2049](https://github.com/scttfrdmn/cargoship/issues/2049)).
 - An upload whose resume state or partial manifest records a prefix that
-  starts with `/` or ends in `//` keys its chunks where no release before
-  v0.52.0 reads them, and where `cargoship delete` doesn't remove them.
+  starts with `/` or ends in `//` keys its chunks where `cargoship delete`
+  doesn't remove them. No release before v0.52.0 reads them there, and
+  v0.52.0 reads them only for a prefix such as `/x`, as below.
   Releases before v0.44.0 saved such a prefix for an upload to
   `s3://b//x` (`/x`) or `s3://b/x///` (`x//`, as they trimmed one trailing
   slash), and `create upload` before v0.45.0 saved its `--prefix` as typed
