@@ -195,20 +195,27 @@ Don't delete or tag an object found at `at` unless `at == key` or it is the
 bucket).Holding(ctx, at)` returns `""`, which means no upload's manifest is
 stored in the upload folder `at` is in.
 
-A version chain merged by `MergeChain` carries the prefix each entry's own
-version records, so `NewObjectKeys` of the merged view resolves each entry as
-that version, read on its own, resolves it (#2151). A version written on a
-copy of its parent at another prefix reads the parent's files at the copy.
-The merged view keeps each entry's prefix in memory only, as it keeps which
-of its files' keys are full keys (see `UnrecordableFullKeys`). A merged view
-written out, with `ToJSON` or `UploadToS3`, and read back records only the
-newest version's prefix. It then reads an older version's file keys under
-that prefix, as a merged view did before #2151, so merge the chain again
-from its versions instead of storing the merged manifest.
-`BuiltOnMisreads(chain, prefix)` returns the objects of a chain that a version
-written on it under `prefix` would read at other keys than their own versions
-do; sync and incremental upload refuse to write such a version. A chain every
-version of which records `prefix`, but for slashes, has none, and isn't read.
+A version chain merged by `MergeChain` carries the prefix and bucket each
+entry's own version records, so `NewObjectKeys` of the merged view resolves
+each entry as that version, read on its own, resolves it (#2151). A version
+written on a copy of its parent at another prefix reads the parent's files at
+the copy. A version written on a copy in another bucket strips a chunk key
+that an uploader before v0.16.0 recorded qualified with the parent's bucket,
+or as a path-style URL of it, of that bucket. The merged view keeps each
+entry's prefix and bucket in memory only, as it keeps which of its files'
+keys are full keys (see `UnrecordableFullKeys`). A merged view written out,
+with `ToJSON` or `UploadToS3`, and read back records only the newest
+version's. It then reads an older version's keys by those, as a merged view
+did before #2151, so merge the chain again from its versions instead of
+storing the merged manifest. CargoShip's one known exception is `ghostship`'s
+manifest cache, which stores the merged view of a fleet writer's chain.
+Fleet prefixes aren't copied in normal use, and restore and verify merge the
+chain from the stored manifests.
+`BuiltOnMisreads(chain, bucket, prefix)` returns the objects of a chain that a
+version written to `bucket` under `prefix` would read at other keys than
+their own versions do; sync and incremental upload refuse to write such a
+version. A chain every version of which records `prefix`, but for slashes,
+and `bucket` isn't checked: it has none.
 
 For an archive read from another prefix than the one its manifest records (a
 copy or a move), pass that prefix as `NewObjectKeys`' `readPrefix`: `Key` and
