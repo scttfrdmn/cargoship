@@ -138,8 +138,8 @@ changed source or not, until the state was removed, so a retry or cron loop
 around `upload --resume` never ended, and stored none of the source's changes
 ([#1786](https://github.com/scttfrdmn/cargoship/pull/1786)). If the
 completed upload's manifest, or the versions it builds on, can't be read, the
-run exits `1`: whether the source changed can't be told. `cargoship resume
-<upload-id>` names its upload, and never starts another, so it says "already
+run exits `1`: whether the source changed can't be told.
+`cargoship resume <upload-id>` names its upload, and never starts another, so it says "already
 completed" without comparing.
 
 Nothing is done only under the encryption, storage class and tiers the upload

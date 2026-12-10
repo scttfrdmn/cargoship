@@ -132,8 +132,8 @@ whole upload:
 - Anything S3 dates from the second the resume started on stays, so another
   run of the same upload keeps what it writes.
 - It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
-  multipart uploads (<size> of parts) that a stopped run left under upload
-  <upload-id>, which no manifest names`.
+  multipart uploads (<size> of parts) that a stopped run left under
+  upload <upload-id>, which no manifest names`.
 - What S3 refuses to delete or abort stays billed. The resume still completes
   and names each one on stderr (`⚠️  Could not delete s3://<bucket>/<key>,
   which a stopped run stored and no manifest names: …`, or `⚠️  Could not
@@ -205,8 +205,8 @@ whole upload:
   v0.52.0, stored its files at the bucket root's
   `uploads/<upload-id>/files/…`, apart from its manifest under
   `x/../uploads/<upload-id>/`. Nothing tells such a file from a bucket-root
-  upload's, so restore and `verify` don't read it there. `cargoship resume
-  <upload-id>`, on the host that started the upload, still finishes it from
+  upload's, so restore and `verify` don't read it there.
+  `cargoship resume <upload-id>`, on the host that started the upload, still finishes it from
   its local state, and stores each file that run stored again, under
   `x/../uploads/<upload-id>/files/…`, so the upload restores whole. The first
   run's copies stay at the bucket root, billed. The resume deletes only the
@@ -256,8 +256,8 @@ whole upload:
   keeps the stopped run's copy of each file the resume stored again, under
   `x//y/uploads/<upload-id>/files/`. The two keys are one with their slashes
   collapsed, and a store can hold them as one object, so deleting the copy
-  could delete the resume's file. It names those copies on stderr, `⚠️  Kept
-  <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
+  could delete the resume's file. It names those copies on stderr,
+  `⚠️  Kept <n> files (<size>) a stopped run left in s3://<bucket>/x/y/uploads/<upload-id>/files/,
   … each has the key, its slashes collapsed, of a file this upload stores in
   …`, and the budget counts them. S3 keeps the two keys apart, so there each
   copy is a second one, billed. Delete them with `aws s3 rm` once you know
@@ -562,8 +562,8 @@ may have stored`.
     class it was started in if that was warmer. Only the objects an upload
     stored count, not its manifests, which are always in `STANDARD`.
     `create upload` takes no `--auto-tier`, and only the local state records an
-    `--auto-tier` upload's tiers, so resume one with `cargoship resume
-    <upload-id>` on the host that started it, or start a new upload.
+    `--auto-tier` upload's tiers, so resume one with
+    `cargoship resume <upload-id>` on the host that started it, or start a new upload.
   - With nothing stored yet, the rest goes to `--storage-class`'s class.
   - If the listing fails (no `s3:ListBucket`), the resume exits `1`, unless
     `--storage-class` names the class. Then it goes on in that class and warns

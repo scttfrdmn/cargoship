@@ -1038,6 +1038,11 @@ Examples:
 						if err := refuseMixedChain(cmd.ErrOrStderr(), plan.prev, chain, mixedRootsRuleOf(allowMixedRoots), way); err != nil {
 							return err
 						}
+						// #2151: nor one whose objects the new version's readers
+						// would read where its versions don't store them.
+						if err := refuseMisreadChain(bucket, prefix, chain, way.full()); err != nil {
+							return fmt.Errorf("upload refused: %w", err)
+						}
 					}
 					// #1746: nor one an interrupted delete left without its data, as
 					// sync refuses since #1638. #1761 review round 2: judged by the
