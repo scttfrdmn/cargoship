@@ -453,6 +453,15 @@ func MergeChain(chain []*Manifest) *Manifest {
 	}
 
 	eff := *newest // copy top-level metadata from the newest manifest
+	// #2139 review of 413e2134, M1: the view is read unrooted only when every
+	// version that records its rooted prefix was found moved. One that
+	// wasn't may be held rooted, and the rooted reading, with its twins,
+	// finds both layouts.
+	for _, m := range chain {
+		if IsRootedPrefix(m.Prefix) && NormalizePrefix(m.Prefix) == NormalizePrefix(newest.Prefix) && !m.readUnrooted {
+			eff.readUnrooted = false
+		}
+	}
 	// #1940: a check of balanced files vouches for the manifest it marks,
 	// and the merged one holds the older versions' entries too.
 	eff.RebalanceCheck = nil
