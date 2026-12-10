@@ -189,14 +189,15 @@ func hasKey(listing map[string]listedObject, key string) bool {
 // kept, its uploads' roots under the prefix cleaned, and the scuttle of each
 // root that deletes it, to run first. #2150 review, M1: the upload's
 // manifest under the prefix is what names its files there. Once the scuttle
-// deletes it, nothing does, and `budget reconcile --apply`, which finds an
-// upload by its location, closes its entry while they stay billed. A scuttle
-// of the root first leaves the manifest, and the scuttle of the prefix then
-// closes the entry itself. One after it records its deletion under the
-// prefix cleaned, which closes no entry recorded at the upload's location
-// (cost.AccrualDeletion.Location), so, with a budget store, it names the
-// reconcile at that location that closes the entry then. #2150 review, N2:
-// each argument is quoted as a shell takes it (shellArg).
+// deletes it, nothing does. A scuttle of the root first leaves the manifest,
+// and the scuttle of the prefix then closes the entry itself. One after it
+// records its deletion under the prefix cleaned, which closes no entry
+// recorded at the upload's location (cost.AccrualDeletion.Location), so,
+// with a budget store, it names the reconcile at that location that closes
+// the entry then. Until then `budget reconcile --apply` keeps the entry
+// open, unmeasured, while the root holds objects (holdCleanedRoots, #2136),
+// where it closed the entry as gone while they stayed billed. #2150 review,
+// N2: each argument is quoted as a shell takes it (shellArg).
 func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget bool) {
 	if len(kept) == 0 {
 		return
@@ -222,8 +223,8 @@ func printKeptCleaned(w io.Writer, bucket string, kept []keptCleaned, budget boo
 	if named {
 		p("   Scuttle each root first: once this scuttle deletes an upload's manifest, nothing names its files there.\n")
 		if budget {
-			p("   This scuttle then closes each upload's budget entry. Once it deletes a manifest, `cargoship budget reconcile --apply`\n")
-			p("   closes that upload's entry while its files there stay billed: delete them before it.\n")
+			p("   This scuttle then closes each upload's budget entry. After it, `cargoship budget reconcile --apply` keeps an\n")
+			p("   upload's entry open while its root there holds objects, and closes it once that root's scuttle deletes them.\n")
 		}
 	}
 	p("\n")

@@ -954,11 +954,12 @@ stops accruing there:
   `uploads/<id>/`. That root needs `s3:ListBucket` on the prefix cleaned
   (see [Reconcile permissions](#reconcile-permissions)). When S3 refuses the
   listing, only that upload goes unrecorded: the command names it, and its
-  entries stay open. `budget reconcile --apply` judges an upload gone by its
-  location, and reads the prefix cleaned only through the upload's manifest,
-  which the deletion removed. So it closes the entries once nothing of the
-  upload is stored under its location, while what is left of it under the
-  prefix cleaned stays billed, which errs low: remove that first.
+  entries stay open. What is left of it under the prefix cleaned, which no
+  manifest names once the deletion removes the upload's, stays billed until
+  you remove it. `budget reconcile --apply` keeps the entries open while the
+  upload's root there holds objects, or S3 denies listing it, and closes them
+  once nothing of the upload is stored there or under its location (see
+  `manifest_only`, under [Reconciling](#reconciling-the-ledger-with-s3)).
   They count with those files the copies a resume by v0.52.0 kept there of
   the files it stored again, which the resume booked
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
@@ -970,12 +971,13 @@ stops accruing there:
   `s3:ListBucket` has an `s3:prefix` condition on the prefix as typed is
   refused both, so each direct upload under such a prefix goes unrecorded,
   one stored since v0.52.0, which has no copies, too, and its entries stay
-  open, which errs high. The warning names the copies the deletion would
-  have removed: once it removes the manifest, nothing else does. Answer no
-  at the prompt, allow `s3:ListBucket` on the prefix cleaned, and run it
-  again. After a `--yes` or `--force`, remove them by hand, as the warning
-  says, before `budget reconcile --apply`, which closes the entries while
-  they stay billed.
+  open, which errs high, until a `budget reconcile --apply` that S3 lets list
+  the prefix cleaned. The warning names the copies the deletion would have
+  removed: once it removes the manifest, nothing else does. Answer no at the
+  prompt, allow `s3:ListBucket` on the prefix cleaned, and run it again.
+  After a `--yes` or `--force`, remove them by hand, as the warning says:
+  `budget reconcile --apply` keeps the entries open until their root there
+  holds nothing.
 - `scuttle` deletes only under its prefix, so it leaves such an upload's
   files under the prefix cleaned. It names each upload's root there, what it
   holds and the scuttle of that root that deletes it, before it asks to
@@ -984,14 +986,15 @@ stops accruing there:
   ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). When its
   manifest can't be read, records a key it can't count, or that root can't
   be listed, the upload goes unrecorded, and scuttle names it. Either way
-  the entry stays open only until a `budget reconcile --apply`. Scuttle
-  deletes the upload's manifest, which is what names those files, so the
-  reconcile finds nothing of the upload at its location and closes the
-  entry while they stay billed, which errs low. So scuttle the root first,
-  as scuttle's line says: the scuttle of the prefix then closes the entry
-  itself. After it, scuttle the root, then run `budget reconcile --location
-  s3://b/x//y --apply`. A scuttle of the root records its deletion under the
-  prefix cleaned, where the entry isn't (below), so it doesn't close it.
+  the entry stays open, and `budget reconcile --apply` keeps it open while
+  that root holds objects (`manifest_only`, under
+  [Reconciling](#reconciling-the-ledger-with-s3)). Scuttle deletes the
+  upload's manifest, which is what names those files, so scuttle the root
+  first, as scuttle's line says: the scuttle of the prefix then closes the
+  entry itself. After it, scuttle the root, then run `budget reconcile
+  --location s3://b/x//y --apply`. A scuttle of the root records its
+  deletion under the prefix cleaned, where the entry isn't (below), so it
+  doesn't close it.
 - An entry is matched by its upload ID and its location. One recorded under
   another location stands for another copy, and is left. An entry recorded
   with no location, as uploads were before v0.52.0, is matched by its upload
@@ -1170,8 +1173,9 @@ with its code and the reason:
   segment, reconcile can't count all of a direct upload's files, so it
   counts none of them. A warning says why, and so does the reason.
   Or, under such a prefix, an open entry's upload has no manifest stored at
-  the entry's location, as after a `dataset prune` or a `scuttle` that
-  deleted it and left files of it under the prefix cleaned, and the
+  the entry's location, as after a `delete`, a `dataset prune` or a
+  `scuttle` that deleted it and left files of it under the prefix cleaned,
+  or copies a resume kept there, and the
   upload's root there holds objects but no final manifest, or S3 denies
   listing it ([#2136](https://github.com/scttfrdmn/cargoship/issues/2136)).
   With no manifest to name its files, reconcile can't tell which objects

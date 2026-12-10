@@ -476,13 +476,16 @@ func (r *deletionRecord) listCleaned(ctx context.Context, errW io.Writer, object
 			r.unlisted[root] = true
 			for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
 				if r.cleaned[u].root == root {
-					// #2147 review, R1: reconcile judges an upload gone by
-					// its location, and reads the prefix cleaned only
-					// through its manifest, which the deletion removes.
+					// #2147 review, R1: what is left of the upload there
+					// is named by its manifest alone, which the deletion
+					// removes. #2136: reconcile holds the entries while
+					// that root holds objects, or S3 denies listing it
+					// (holdCleanedRoots).
 					_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing its root under the prefix cleaned, "+
-						"where a direct upload before v0.52.0 stored its files, failed: %v. Its entries stay open. `cargoship budget reconcile "+
-						"--apply` closes them once nothing of the upload is stored under its location, while what is left of it under the "+
-						"prefix cleaned, which no manifest names once the upload's is deleted, stays billed: remove that first.\n", u.id, err)
+						"where a direct upload before v0.52.0 stored its files, failed: %v. Its entries stay open. What is left of it there, "+
+						"which no manifest names once the upload's is deleted, stays billed: remove it. `cargoship budget reconcile --apply` "+
+						"keeps the entries open while that root holds objects, or S3 denies listing it, and closes them once nothing of the "+
+						"upload is stored there or under its location.\n", u.id, err)
 				}
 			}
 			continue
@@ -618,12 +621,13 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 			continue
 		}
 		if why, ok := r.excluded[u]; ok {
-			// #2150 review, M1: reconcile finds an upload by its location,
-			// and the prefix cleaned only through its manifest, deleted here.
+			// #2150 review, M1: what the root holds is named by the
+			// upload's manifest alone, deleted here. #2136: reconcile holds
+			// the entry while that root holds objects (holdCleanedRoots).
 			_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: %s. Its entry stays open as it is. "+
-				"`cargoship budget reconcile --apply` closes it once nothing of the upload is stored under its location, while what "+
-				"is left of it under the prefix cleaned, which no manifest names once the upload's is deleted, stays billed: scuttle "+
-				"that root first.\n", u.id, why)
+				"What its root under the prefix cleaned holds, which no manifest names once the upload's is deleted, stays billed: "+
+				"scuttle that root. `cargoship budget reconcile --apply` keeps the entry open while that root holds objects, or S3 "+
+				"denies listing it, and closes it once nothing of the upload is stored there or under its location.\n", u.id, why)
 			continue
 		}
 		if d, ok := accrualDeletionOf(r.bucket, u, r.reason, before[u], left[u], done, owners.files[u]); ok {

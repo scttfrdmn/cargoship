@@ -318,3 +318,51 @@ func TestBudgetReconcile_JudgesTheUploadStoredAtTheCleanedPrefixAsACopy(t *testi
 		})
 	}
 }
+
+// TestBudgetReconcile_LeavesARootedUploadToItsListing checks #2136 against
+// #2139's rooted uploads (#2132). V's manifest at x//y/uploads/V/ records the
+// prefix "/x//y", as a v0.44.0–v0.51.1 resume of a state saved for
+// s3://b//x//y stores it, and its chunk is under /x//y/uploads/V/, where that
+// release stored it. V is held rooted (manifest.HeldRooted), so delete
+// refuses it, and its manifest stays. holdCleanedRoots judges only an upload
+// with no final manifest at the location, so it leaves V to the listing of
+// s3://b/x//y, which finds its manifest and none of its data there: V's
+// entry is left as it is (manifest_only), not closed as gone, whether V's
+// root under the prefix cleaned holds objects or not. When it does,
+// addCleanedFiles reads V's manifest, which #2139 marks there, and counts
+// nothing of it.
+func TestBudgetReconcile_LeavesARootedUploadToItsListing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleaned map[string]int64 // stored in V's root under the prefix cleaned
+	}{
+		{name: "its root under the prefix cleaned empty"},
+		{name: "objects in its root under the prefix cleaned", cleaned: map[string]int64{fileA2136: 10}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reconcileStore(t)
+			f := &fakeBuckets{pageSize: 1}
+			m := &manifest.Manifest{Version: manifest.ManifestVersion, UploadID: "V", Bucket: "b", Prefix: "/x//y", SourcePath: "/src",
+				Chunks: []manifest.ChunkEntry{{S3Key: "uploads/V/shard-0/chunk-0.tar.zst", CompressedSize: 30}}}
+			storeManifest2095(t, f, ownV2136, m)
+			f.put("b", "/x//y/uploads/V/shard-0/chunk-0.tar.zst", 30, s3types.ObjectStorageClassStandard, cleanedAt)
+			for k, n := range tc.cleaned {
+				f.put("b", k, n, s3types.ObjectStorageClassStandard, cleanedAt)
+			}
+			recordV2136(t, "s3://b/x//y")
+			require.ErrorContains(t, refuseRootedDelete(context.Background(), f, m, "b", "x//y"), "refusing to delete upload V",
+				"#2139's refusal applies")
+			f.listed = nil
+
+			out, err := reconcileRun(t, f, reconcileOptions{apply: true})
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.Regexp(t, `manifest_only\s+"V"`, out)
+			assert.NotRegexp(t, `gone\s+"V"`, out)
+			assert.NotContains(t, out, "no manifest of it is stored under", "holdCleanedRoots leaves V to its listing")
+			assert.Empty(t, entryV2136(t).Closes, "V's entry is left as it is")
+			assert.Equal(t, tc.cleaned != nil, slices.Contains(f.listed, "b//x//y/uploads/V/"),
+				"#2139 marks V's manifest when addCleanedFiles reads it: %v", f.listed)
+		})
+	}
+}

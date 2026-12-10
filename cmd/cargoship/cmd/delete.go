@@ -1349,8 +1349,9 @@ func listableCopies(ctx context.Context, client s3ListObjectsAPI, bucket, prefix
 // Left out of the count, the deletion found nothing of the upload left, and
 // closed its entry whole while the copies stay stored and billed. So a role
 // denied there leaves out every direct upload under such a prefix, those
-// stored since v0.52.0 too, which have no copy: their entries accrue until
-// `cargoship budget reconcile --apply`, which errs high.
+// stored since v0.52.0 too, which have no copy: their entries accrue until a
+// `cargoship budget reconcile --apply` that S3 lets list their roots there
+// (holdCleanedRoots, #2136), which errs high.
 func withCleanedCopies(cleaned map[uploadAt]cleanedFiles, prefix string, found cleanedCopies,
 	ms ...*manifest.Manifest) map[uploadAt]cleanedFiles {
 	at := manifest.CleanedPrefix(prefix)
@@ -1404,11 +1405,12 @@ const maxNamedCopies = 10
 // are left, billed (#2126). #2147 review, R1: it names named, those of them
 // the deletion would have deleted (what, "delete" or "prune"). Once it
 // removes the manifests (manifests, of whose) that record their files,
-// nothing names them, and `cargoship budget reconcile --apply`, which judges
-// an upload gone by its location, closes its entries while they stay billed.
-// So it says what to do before the deletion goes on, and how to remove them
-// after: the warning is said before the prompt, and --yes or --force
-// doesn't stop there.
+// nothing names them. So it says what to do before the deletion goes on, and
+// how to remove them after: the warning is said before the prompt, and --yes
+// or --force doesn't stop there. `cargoship budget reconcile --apply` closed
+// the entries as gone while they stayed billed. #2136: it keeps them open
+// while the upload's root there holds objects, or S3 denies listing it
+// (holdCleanedRoots), and the warning says so.
 func warnUnlistedCopies(w io.Writer, bucket, prefix string, roots map[string]string, named []string, whose, what, manifests string) {
 	byRoot := map[string][]string{}
 	for _, k := range named {
@@ -1439,8 +1441,9 @@ func warnUnlistedCopies(w io.Writer, bucket, prefix string, roots map[string]str
 			"If it goes on, check that `aws s3 ls s3://%s/%s` lists no manifest… object, which would make them another "+
 			"upload's, then remove each that is stored with `aws s3api delete-object --bucket %s --key <key>`, and on a "+
 			"versioned bucket each of its versions (see Resuming, \"Copies at the bucket root from before v0.52.0\"). "+
-			"Remove them before `cargoship budget reconcile --apply`, which closes %s budget entries while they stay "+
-			"billed\n", whose, what, bucket, strings.TrimSuffix(root, "files/"), bucket, whose)
+			"`cargoship budget reconcile --apply` keeps %s budget entries open while s3://%s/%s holds objects, or S3 denies "+
+			"listing it\n", whose, what, bucket, strings.TrimSuffix(root, "files/"), bucket, whose, bucket,
+			strings.TrimSuffix(root, "files/"))
 	}
 }
 

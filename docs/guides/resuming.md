@@ -289,9 +289,9 @@ whole upload:
   `x/y/uploads/<upload-id>/` holds no `manifest…` object, then remove them
   by hand, as for [the copies at the bucket
   root](#copies-at-the-bucket-root-from-before-v0-52-0). With a budget
-  store, it doesn't record that upload's deletion, and says so: remove the
-  copies before `budget reconcile --apply`, which closes its entries while
-  they stay billed (see [Budgets](/guides/cost/budgets)). A lifecycle
+  store, it doesn't record that upload's deletion, and says so, and `budget
+  reconcile --apply` keeps its entries open while that root holds objects,
+  or S3 denies listing it (see [Budgets](/guides/cost/budgets)). A lifecycle
   rule on `x//y` doesn't reach them (see [Lifecycle
   policies](/guides/cost/lifecycle#tagging-data-that-s-already-uploaded)).
   If the root can't be listed,
