@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime/debug"
 	"runtime/pprof"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -267,13 +268,35 @@ func newJSONLoggerOpts() log.Options {
 	return logOpts
 }
 
+// setupLogging installs a logger over w as slog's default. w is written
+// under logWrites (lockedWriter, #2129).
 func setupLogging(w io.Writer) {
 	if w == nil {
 		panic("must set writer")
 	}
 
-	logger = slog.New(log.NewWithOptions(w, newLoggerOpts()))
+	logger = slog.New(log.NewWithOptions(lockedWriter{w}, newLoggerOpts()))
 	slog.SetDefault(logger)
+}
+
+// logWrites serializes the writes of every logger setupLogging installs,
+// and of each logger derived from one (#2129). charmbracelet/log's With
+// gives the logger it derives its own lock but the writer of the one it
+// came from, so two derived loggers, as two cost Managers' are, wrote to
+// it at once: harmless to stderr, an *os.File, but a data race on a
+// bytes.Buffer, a command's err writer in a test. It is one lock for every
+// install, not one each, since the root's logger (errWriter) and a command's
+// pre-run's write to one err writer too.
+var logWrites sync.Mutex
+
+// lockedWriter is w with each Write made under logWrites (#2129).
+type lockedWriter struct{ w io.Writer }
+
+// Write writes p to w, holding logWrites.
+func (l lockedWriter) Write(p []byte) (int, error) {
+	logWrites.Lock()
+	defer logWrites.Unlock()
+	return l.w.Write(p)
 }
 
 // uint64ToInt64 converts uint64 to int64 safely, checking for overflow

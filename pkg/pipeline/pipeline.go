@@ -1501,7 +1501,17 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 	all := p.replacedObjects()
 	left, unchecked := p.ownReplaced(ctx, client, all)
 	keys := slices.Sorted(maps.Keys(left))
-	classes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	classes, sizes, gone := p.replacedClasses(ctx, client, append(slices.Clone(keys), slices.Sorted(maps.Keys(unchecked))...))
+	// #2115 review: what S3 stores of each is what its HEAD read, exactly;
+	// the size its entry records, or an estimate, only where it read none.
+	for key, n := range sizes {
+		for _, objects := range []map[string]replacedObject{all, left} {
+			if o, ok := objects[key]; ok {
+				o.stored, o.estimated = n, false
+				objects[key] = o
+			}
+		}
+	}
 	p.noteUnchecked(all, unchecked, gone, func(key string, o replacedObject) { p.noteUndeletedIn(classes[key], o.total()) })
 	deleted := 0
 	warn := func(key, why string) {
@@ -1536,7 +1546,7 @@ func (p *Pipeline) deleteReplaced(ctx context.Context) {
 				// #2056 review round 2 (N1): S3 doesn't hold it, so it was
 				// billed for nothing, and is booked as neither.
 			case confirmed[key]:
-				p.noteReplacedDeleted(classes[key], left[key].bytes)
+				p.noteReplacedDeleted(classes[key], left[key].total())
 				deleted++
 			case err != nil:
 				warn(key, manifest.DeleteCause(err).Error())

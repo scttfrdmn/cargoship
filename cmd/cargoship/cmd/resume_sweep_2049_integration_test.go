@@ -34,6 +34,8 @@ import (
 // the sweep's deletions before #2043: the record counted only what the
 // manifest names. The record counts the replaced chunk now, and a deletion
 // closes it, booking the rest of the minimum, as `cargoship delete` does.
+// #2110 item 3: it closes what S3 stored of the chunk, which its entry
+// records, not its files' bytes, which it closed before.
 func TestResume_AReplacedChunkBooksItsEarlyDeletion(t *testing.T) {
 	e := newUploadEmulator(t)
 	useBudgetStore(t)
@@ -69,6 +71,10 @@ func TestResume_AReplacedChunkBooksItsEarlyDeletion(t *testing.T) {
 	later := time.Now().Add(time.Hour)
 	require.NoError(t, os.Chtimes(path, later, later))
 	key := manifest.NormalizePrefix(prefix) + "/" + replaced.S3Key
+	head, err := e.s3.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(e.bucket), Key: aws.String(key)})
+	require.NoError(t, err, "the stored chunk, before the resume replaces it")
+	stored := aws.ToInt64(head.ContentLength)
+	require.NotEqual(t, chunkBytes, stored, "its files compress, so what S3 stores of it isn't their bytes")
 
 	out, err := resumeOut(t, id)
 	require.NoError(t, err, out)
@@ -86,7 +92,7 @@ func TestResume_AReplacedChunkBooksItsEarlyDeletion(t *testing.T) {
 	c := en.Closes[0]
 	assert.False(t, c.Whole)
 	assert.Equal(t, cost.CloseDelete, c.Reason)
-	assert.Equal(t, chunkBytes, c.StoredBytes, "the replaced chunk's bytes")
+	assert.Equal(t, stored, c.StoredBytes, "what S3 stored of the replaced chunk, not its files' bytes (#2110 item 3)")
 	assert.Equal(t, int64(1), c.Objects, "the replaced chunk")
 	booked := en.Cost(en.Start, en.Start.AddDate(1, 0, 0))
 	assert.Positive(t, booked.EarlyDeletion.ListCost, "GLACIER_IR deleted at once books the rest of its 90 days")

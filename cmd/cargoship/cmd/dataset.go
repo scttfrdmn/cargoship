@@ -461,7 +461,10 @@ records neither, so it only warns.`,
 			for _, m := range plan.Prune {
 				pruned = append(pruned, uploadAt{prefix: prefix, id: m.UploadID})
 			}
-			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys)
+			// #2110: and the files a direct upload before #2052 stored under
+			// the prefix cleaned, which it deletes there (#2088).
+			rec := listBeforeDeletion(ctx, cmd.ErrOrStderr(), s3Client, bucket, cost.ClosePrune, pruned, deletionKeys,
+				cleanedFilesOf(prefix, plan.Prune...))
 			deleted, confirmed, err := deleteS3ObjectsConfirmed(ctx, s3Client, bucket, deletionKeys)
 			// #2015: and when a delete failed, or its answer didn't confirm
 			// it, it doesn't say the versions are pruned.

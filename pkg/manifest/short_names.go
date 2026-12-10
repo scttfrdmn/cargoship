@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -313,22 +314,50 @@ func (d *dirNames) aliasedTarget(rel string) error {
 		if _, ok := l.names[strings.ToUpper(name)]; ok && l.err == nil {
 			continue // the file or directory of that name, as any is
 		}
-		isDir := i < len(names)-1
-		other := "another file"
-		if isDir {
-			other = "another directory"
-		}
-		if n := d.opened(dir, l, fi); n != "" {
-			other = fmt.Sprintf("%q", n)
-		}
-		if isDir {
-			return fmt.Errorf("refusing to restore %s: Windows opens the directory name %q as the 8.3 short name of "+
-				"%s in its directory, which the restore would write into; restore it on Linux or macOS, or to a volume "+
-				"that makes no short names", rel, name, other)
-		}
-		return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its "+
-			"directory, which the restore would replace; restore it on Linux or macOS, or to a volume that makes no "+
-			"short names", rel, other)
+		return aliasRefusal(rel, name, d.opened(dir, l, fi), i < len(names)-1)
 	}
 	return nil
+}
+
+// aliasRefusal is the refusal of a write of rel through name, one of its
+// names, which Windows opens as the 8.3 short name of opened, another name
+// in its directory, or of a file or directory it can't name when opened is
+// "". isDir is whether name is a directory's (aliasedTarget).
+func aliasRefusal(rel, name, opened string, isDir bool) error {
+	other := "another file"
+	if isDir {
+		other = "another directory"
+	}
+	if opened != "" {
+		other = fmt.Sprintf("%q", opened)
+	}
+	if isDir {
+		return fmt.Errorf("refusing to restore %s: Windows opens the directory name %q as the 8.3 short name of "+
+			"%s in its directory, which the restore would write into; restore it on Linux or macOS, or to a volume "+
+			"that makes no short names", rel, name, other)
+	}
+	return fmt.Errorf("refusing to restore %s: Windows opens that name as the 8.3 short name of %s in its "+
+		"directory, which the restore would replace; restore it on Linux or macOS, or to a volume that makes no "+
+		"short names", rel, other)
+}
+
+// aliasedWriteError is a refusal of one file found as it is written
+// (aliasedAtWrite, #2105 item 4): only that file fails, and the rest of its
+// chunk is written.
+type aliasedWriteError struct{ error }
+
+// Unwrap returns the refusal.
+func (e *aliasedWriteError) Unwrap() error { return e.error }
+
+// writeRefusals are the files of a chunk refused one by one as they were
+// written (aliasedWriteError), and rest, what failed the chunk's other
+// files that weren't restored, if anything. noteGroupFailure counts each.
+type writeRefusals struct {
+	refused []error
+	rest    error
+}
+
+// Error is each refusal, then rest if there is one, a line each.
+func (w *writeRefusals) Error() string {
+	return errors.Join(append(append([]error(nil), w.refused...), w.rest)...).Error()
 }

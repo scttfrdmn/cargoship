@@ -1264,13 +1264,31 @@ func (b *accrualBook) setGlobalPeriod(p *config.BudgetPeriod) error {
 // from the view (the ledger's global_period): with a ledger that can't be
 // read, the window is unknown.
 func (b *accrualBook) windowOf(p *config.BudgetPeriod, project string, global bool) (*BudgetWindowStatus, *pricelist.Amount) {
+	return b.windowAfter(p, project, global, time.Time{})
+}
+
+// windowAfter is windowOf on the store's clock, or, when the clock isn't
+// past after, the window that holds after, totalled just past it (#2122). A
+// window is totalled over [its start, now), so one totalled to now doesn't
+// hold what was booked at now, or later. BudgetOverruns judges each window
+// it judges for bookings in the one that holds the latest, totalled just
+// past it: a read in the instant of a deletion, as one right after it gets
+// on a clock that moves in steps (Windows'), or after the clock stepped
+// back, judged the window without the charge it was judging. The window is
+// after's, not the one just past it, which for a booking in a window's last
+// nanosecond is the next (review N1). A zero after is windowOf's now.
+func (b *accrualBook) windowAfter(p *config.BudgetPeriod, project string, global bool, after time.Time) (*BudgetWindowStatus, *pricelist.Amount) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.storeNowLocked()
+	at, to := now, now
+	if !after.IsZero() && !now.After(after) {
+		at, to = after, after.Add(time.Nanosecond)
+	}
 	if global {
 		p = b.view.GlobalPeriod
 	}
-	w, unsupported := WindowOf(p, now)
+	w, unsupported := WindowOf(p, at)
 	problem := b.problem
 	if b.store == nil {
 		problem = nil
@@ -1283,7 +1301,7 @@ func (b *accrualBook) windowOf(p *config.BudgetPeriod, project string, global bo
 		status.Unavailable = problem.Error()
 		return status, nil
 	}
-	accrued := b.view.accruedIn(w, project, global, now)
+	accrued := b.view.accruedIn(w, project, global, to)
 	return status, &accrued
 }
 

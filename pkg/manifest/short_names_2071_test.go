@@ -221,12 +221,14 @@ func TestAliasedTargets_OnlyWhereShortNamesAre(t *testing.T) {
 	asked := 0
 	probe := func(makes bool) func() bool { return func() bool { asked++; return makes } }
 
-	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil, nil), "off Windows")
-	assert.Nil(t, se.aliasedTargets(root, dest, entries[1:], nil, probe(true)), "no name of the form")
+	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil), "off Windows")
+	assert.Nil(t, se.aliasedTargets(root, dest, entries[1:], probe(true)), "no name of the form")
 	assert.Zero(t, asked, "and no probe")
-	assert.Nil(t, se.aliasedTargets(root, dest, entries, map[int]bool{0: true}, probe(true)), "one skipped")
+	// #2105: it runs before the existing-file policy, so no entry is
+	// skipped yet; a target the manifest doesn't hold has no entry.
+	assert.Nil(t, se.aliasedTargets(root, dest, []*FileEntry{nil, &m.Files[1]}, probe(true)), "no entry")
 	assert.Zero(t, asked)
-	assert.Nil(t, se.aliasedTargets(root, dest, entries, nil, probe(false)), "a volume that makes none")
+	assert.Nil(t, se.aliasedTargets(root, dest, entries, probe(false)), "a volume that makes none")
 	assert.Equal(t, 1, asked)
 	if runtime.GOOS != "windows" {
 		assert.Nil(t, shortNamesProbe(root, dest), "only Windows probes")

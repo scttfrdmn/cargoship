@@ -226,15 +226,10 @@ func pinAccrualClock(t *testing.T, m *Manager, at time.Time) (tick func()) {
 	t.Helper()
 	var now atomic.Int64
 	now.Store(at.UnixNano())
-	clock := func() time.Time { return time.Unix(0, now.Load()).UTC() }
-	b := m.accrual
-	s, ok := b.store.(*localAccrualStore)
-	require.True(t, ok, "a local accrual store")
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	require.IsType(t, &localAccrualStore{}, m.accrualBook().store, "a local accrual store")
 	// One clock for both, so no skew: the load as m was made measured the
-	// wall clock's, which would put every time off by it.
-	b.clock, s.clock, b.skew = clock, clock, 0
+	// wall clock's, which would put every time off by it (SetAccrualClock).
+	m.SetAccrualClock(func() time.Time { return time.Unix(0, now.Load()).UTC() })
 	return func() { now.Add(int64(time.Second)) }
 }
 

@@ -112,6 +112,13 @@ type DeletedClass struct {
 	DeletedObjects   int64 `json:"deleted_objects"`
 	RemainingBytes   int64 `json:"remaining_bytes"`
 	RemainingObjects int64 `json:"remaining_objects"`
+	// Raw is the bytes being the data's raw bytes, not what S3 stores of
+	// it: a resume's, of a class it recorded on its raw size, which nothing
+	// measured (#2115 review). The close is then in raw bytes
+	// (AccrualClose.Raw), and leaves its entry on the size it was on. A
+	// listing's sizes can't be raw, so a deletion that gives Raw names no
+	// balance chunks.
+	Raw bool `json:"raw,omitempty"`
 }
 
 // DeletionCode says what a deletion did to an entry, or why it left it.
@@ -164,6 +171,12 @@ type DeletionClose struct {
 	// EarlyDeletion is the rest of the class's minimum storage duration the
 	// close books, if the data was deleted before it ended.
 	EarlyDeletion pricelist.Amount `json:"early_deletion,omitzero"`
+
+	// chargedAt is when the ledger dates EarlyDeletion: the close's time, or
+	// its entry's start or where it accrues from, when either is later
+	// (timeline). An entry dated by this host's clock can start after a
+	// deletion the store's clock dates (#2122 review).
+	chargedAt time.Time
 }
 
 // DeletionSkip is an open entry of the upload a deletion left open, and why.
@@ -226,6 +239,8 @@ func (d AccrualDeletion) validate() (string, map[string]DeletedClass, error) {
 			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s has a negative size", d.UploadID, class)
 		case c.DeletedBytes <= 0 && c.DeletedObjects <= 0:
 			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s: nothing deleted", d.UploadID, class)
+		case c.Raw && len(d.Chunks) > 0:
+			return "", nil, fmt.Errorf("record the deletion of upload %q: class %s: a deletion in raw bytes names no balance chunks", d.UploadID, class)
 		}
 		classes[class] = c
 	}
@@ -287,9 +302,12 @@ func (e *AccrualEntry) openedSince(at time.Time) bool {
 // open of it beyond what c leaves, in each dimension, with what c leaves no
 // more than what is open; for one on its raw size, which nothing has measured
 // yet, c as given. none is true when nothing of e is beyond what c leaves:
-// a reconcile or another deletion already closed it (#1913 review).
+// a reconcile or another deletion already closed it (#1913 review). A
+// deletion in raw bytes (Raw) is c as given too: its sizes can't be compared
+// with what is open of a measured entry, so its close takes its share
+// (AccrualClose.split).
 func (e *AccrualEntry) deletedOf(c DeletedClass) (d DeletedClass, none bool) {
-	if !e.measured() {
+	if !e.measured() || c.Raw {
 		return c, false
 	}
 	bytes, objects, _ := e.openSize()
@@ -428,6 +446,7 @@ func planDeletion(l AccrualLedger, d AccrualDeletion, at time.Time) (AccrualLedg
 		default:
 			closeEntry(e, d, loc, at, AccrualClose{
 				StoredBytes: c.DeletedBytes, Objects: c.DeletedObjects, RemainingBytes: c.RemainingBytes, RemainingObjects: c.RemainingObjects,
+				Raw: c.Raw,
 			}, &rep, DeletionClose{
 				Code: DeletionPartial, DeletedBytes: c.DeletedBytes, DeletedObjects: c.DeletedObjects,
 				RemainingBytes: c.RemainingBytes, RemainingObjects: c.RemainingObjects,
@@ -487,7 +506,15 @@ func closeEntry(e *AccrualEntry, d AccrualDeletion, loc string, at time.Time, c 
 	c.At, c.Reason, c.By = at, d.Reason, d.By
 	e.Closes = append(e.Closes, c)
 	e.dropRepricingsPastClose()
-	after := e.earlyDeletionBooked()
+	var after pricelist.Amount
+	ch.chargedAt = at
+	_, charges := e.timeline()
+	for _, x := range charges {
+		after = after.Plus(x.amount)
+		if x.close == c.ID {
+			ch.chargedAt = x.at
+		}
+	}
 	ch.Project, ch.UploadID, ch.Class, ch.EntryID, ch.CloseID = e.Project, e.UploadID, e.listedClass(), e.ID, c.ID
 	ch.EarlyDeletion = pricelist.NewAmount(after.ListCost-before.ListCost, after.NetCost-before.NetCost)
 	rep.Closed = append(rep.Closed, ch)
@@ -550,7 +577,7 @@ type BudgetOverrun struct {
 	// Booked is what was booked in its window.
 	Booked pricelist.Amount
 	// Accrued is what its window has accrued, Booked included, as `budget
-	// status` gives it.
+	// status` gives it just after the latest booking (#2122).
 	Accrued pricelist.Amount
 	// Crossed is Booked taking it over: the window had accrued no more than
 	// the limit without it.
@@ -558,11 +585,29 @@ type BudgetOverrun struct {
 }
 
 // Booking is an amount just booked in the accrual ledger for a project, at
-// the store's time, such as a deletion's early deletion.
+// the time the ledger dates it, such as a deletion's early deletion.
 type Booking struct {
 	Project string
 	At      time.Time
 	Amount  pricelist.Amount
+}
+
+// EarlyDeletionBookings is the early deletion r booked, by project, for
+// BudgetOverruns, each at the time the ledger dates it: the deletion's, or
+// its entry's start when that is later (#2122 review). Dated at the
+// deletion's, a charge on an entry that started after it was outside the
+// window judged for it. A close r doesn't hold that time of, as one read
+// from JSON, is at the deletion's.
+func (r DeletionReport) EarlyDeletionBookings() []Booking {
+	out := make([]Booking, 0, len(r.Closed))
+	for _, c := range r.Closed {
+		at := c.chargedAt
+		if at.IsZero() {
+			at = r.At
+		}
+		out = append(out, Booking{Project: c.Project, At: at, Amount: c.EarlyDeletion})
+	}
+	return out
 }
 
 // BudgetOverruns is the cost budgets that bookings leave over their limits.
@@ -571,30 +616,39 @@ type Booking struct {
 // one, with every project's. Only what was booked in the budget's window
 // counts, as only that is in its window's total: a fixed window that has
 // ended, or hasn't started, holds none of it, and isn't judged (#1941 review
-// r3). A budget without a cost limit, or booked nothing in its window, isn't
-// judged. It refuses nothing: a caller warns of them (#1941 review, Q1), and
-// the budget gate refuses the uploads after (#1475).
+// r3). Each window is the one that holds the latest booking, totalled just
+// past it, or the one that holds now, to now, when that is later, so it
+// holds the bookings it judges (#2122). A booking is at the time the ledger
+// dates it (DeletionReport.EarlyDeletionBookings). A budget without a cost
+// limit, or booked nothing in its window, isn't judged. It refuses
+// nothing: a caller warns of them (#1941 review, Q1), and the budget gate
+// refuses the uploads after (#1475).
 func (m *Manager) BudgetOverruns(bookings []Booking) []BudgetOverrun {
 	projects := map[string]bool{}
+	var latest time.Time
 	for _, b := range bookings {
 		projects[b.Project] = true
+		if b.At.After(latest) {
+			latest = b.At
+		}
 	}
+	book := m.accrualBook()
 	var out []BudgetOverrun
 	for _, p := range slices.Sorted(maps.Keys(projects)) {
-		if pb, ok := m.ProjectBudget(p); !ok || pb.MaxBudget <= 0 {
+		pb, ok := m.ProjectBudget(p)
+		if !ok || pb.MaxBudget <= 0 {
 			continue
 		}
-		st, err := m.GetProjectBudgetStatus(p)
-		if err != nil {
-			continue
-		}
-		if o, over := overrunOf(p, st, bookedIn(st.Window, bookings, p)); over {
+		// #2122: the window as budget status gives it (GetProjectBudgetStatus),
+		// totalled just past the bookings, so it holds them (windowAfter).
+		w, accrued := book.windowAfter(pb.BudgetPeriod, p, false, latest)
+		if o, over := overrunOf(p, pb.MaxBudget, accrued, bookedIn(w, bookings, p)); over {
 			out = append(out, o)
 		}
 	}
-	if len(projects) > 0 {
-		st := m.GetGlobalTeamBudgetStatus()
-		if o, over := overrunOf("", st, bookedIn(st.Window, bookings, "")); over {
+	if gb := m.config.GlobalBudget; len(projects) > 0 && gb != nil && gb.MaxBudget > 0 {
+		w, accrued := book.windowAfter(nil, "", true, latest) // GetGlobalTeamBudgetStatus's
+		if o, over := overrunOf("", gb.MaxBudget, accrued, bookedIn(w, bookings, "")); over {
 			out = append(out, o)
 		}
 	}
@@ -626,15 +680,16 @@ func (w *BudgetWindowStatus) holds(t time.Time) bool {
 	return w.Start <= day && day <= w.End
 }
 
-// overrunOf is st's budget, project's, as an overrun of booked, what was
-// booked in its window, and whether it is one: booked something, and its
-// window's accrued total over its cost limit.
-func overrunOf(project string, st *BudgetStatus, booked pricelist.Amount) (BudgetOverrun, bool) {
-	if booked.NetCost <= 0 || st.MaxBudget <= 0 || st.WindowAccrued == nil || st.WindowAccrued.NetCost <= st.MaxBudget {
+// overrunOf is project's budget, of cost limit limit, whose window has
+// accrued accrued (nil when that can't be said), as an overrun of booked,
+// what was booked in its window, and whether it is one: booked something,
+// and its window's accrued total over its cost limit.
+func overrunOf(project string, limit float64, accrued *pricelist.Amount, booked pricelist.Amount) (BudgetOverrun, bool) {
+	if booked.NetCost <= 0 || limit <= 0 || accrued == nil || accrued.NetCost <= limit {
 		return BudgetOverrun{}, false
 	}
 	return BudgetOverrun{
-		Project: project, Limit: st.MaxBudget, Booked: booked, Accrued: *st.WindowAccrued,
-		Crossed: st.WindowAccrued.NetCost-booked.NetCost <= st.MaxBudget,
+		Project: project, Limit: limit, Booked: booked, Accrued: *accrued,
+		Crossed: accrued.NetCost-booked.NetCost <= limit,
 	}, true
 }

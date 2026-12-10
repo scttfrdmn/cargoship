@@ -133,7 +133,11 @@ func TestDeleteReplaced_DeletesOnlyTheUploadsOwnObjects(t *testing.T) {
 			_, held := store.class(at)
 			if !tc.kept {
 				assert.False(t, held, "the upload's own object is deleted")
-				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10}},
+				// Booked at what S3 stores of it (#2110 item 3): a file's size; a
+				// chunk's files' bytes, an estimate, since its entry proves no
+				// size and the store's HEAD answers none (#2115 review).
+				want := ClassTotal{Objects: 1, Bytes: 10, Stored: 10, Estimated: tc.chunk}
+				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: want},
 					p.replacedDeleted, "and booked deleted")
 				assert.NotContains(t, stderr, "Kept")
 				assert.Contains(t, stdout, "🧹 Deleted 1 stored object this resume left out of the manifest")
@@ -217,7 +221,7 @@ func TestDeleteReplaced_AFileUnderThePrefixCleaned(t *testing.T) {
 			}
 			if !tc.kept {
 				assert.False(t, stays, "the file is deleted where the run before #2052 stored it")
-				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10}},
+				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}},
 					p.replacedDeleted)
 				assert.NotContains(t, stderr, "Kept")
 				return
@@ -315,7 +319,7 @@ func TestDeleteReplaced_AFileAtTheBucketRootUnderARootDetour(t *testing.T) {
 			}
 			if !tc.kept {
 				assert.False(t, stays, "the copy is deleted where the run before #2052 stored it")
-				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10}},
+				assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 1, Bytes: 10, Stored: 10}},
 					p.replacedDeleted)
 				assert.NotContains(t, stderr, "Kept")
 				return
