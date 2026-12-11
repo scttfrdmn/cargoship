@@ -1776,7 +1776,7 @@ Examples:
 	cmd.Flags().StringVar(&writerID, "writer-id", "", "Writer identity for fleet isolation: objects go under writers/<id>/. 'auto' derives a stable per-host id; empty = single-writer layout (default)")
 
 	// Issue #108: Deduplication flag
-	cmd.Flags().Bool("enable-dedup", false, "Enable cross-shard file deduplication (10-30% space savings for redundant datasets)")
+	cmd.Flags().Bool("enable-dedup", false, "Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once")
 	cmd.Flags().Bool("no-file-checksums", false, "Disable per-file content checksums (faster uploads, but 'verify --deep' can't confirm per-file integrity)")
 
 	// Issue #119: Resume configuration

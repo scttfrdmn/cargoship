@@ -14,7 +14,7 @@ import (
 
 // FileDeduplicationIndex provides cross-shard file deduplication for uploads.
 // It maintains a global hash table to detect duplicate files across all shards,
-// enabling 10-30% space savings for redundant datasets.
+// so a file whose content another file in the upload has is stored once.
 //
 // Issue #108: Cross-Shard Deduplication
 type FileDeduplicationIndex struct {
