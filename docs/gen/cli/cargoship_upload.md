@@ -87,7 +87,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
       --dvc-output-dir string            Directory to write .dvc files (default: source directory)
       --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
-      --enable-dedup                     Enable cross-shard file deduplication (10-30% space savings for redundant datasets)
+      --enable-dedup                     Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once
       --encrypt-manifest                 Encrypt manifest with KMS envelope encryption (requires --kms-key-id)
       --fail-on string                   With --check-access, abort if the worst finding is at least this severe: none, unknown, warn, critical (warn/critical do NOT trip on checks that couldn't be evaluated — use 'unknown' to also fail when a check was denied) (default "none")
       --force-direct-upload              Force direct upload regardless of thresholds (for benchmarking)
