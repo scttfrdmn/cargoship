@@ -723,7 +723,12 @@ What each one checks, and records once it has stored its data:
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
 
 Without `--project`, only the global ceiling applies. Each of these takes
-`--ignore-budget` to skip the check.
+`--ignore-budget` to skip the check. It skips only the check: what the
+command stores is still recorded, as the table says, unless the store can't
+be loaded, which a warning then says. Before v0.52.0 `ghostship run
+--ignore-budget` recorded no cycle at all, so with a budget store the writer's
+quota and spend left out every cycle it ran
+([#2171](https://github.com/scttfrdmn/cargoship/issues/2171)).
 
 ### The accrual ledger
 
