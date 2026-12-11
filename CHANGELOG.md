@@ -24,7 +24,7 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   - A cost budget is enforced on its window's projected total (#1475). A budget set before v0.52.0
     is a lifetime window that counts stored data a month ahead, so one with months of stored data
     can now refuse uploads. Check it with `budget status`, then give it a window (`budget set
-    --period monthly -- PROJECT`) or raise `--cost`.
+    PROJECT --period monthly`) or raise `--cost`.
   - Every machine that shares an S3 budget store needs `s3:GetObject` and `s3:PutObject` on the
     store's `accrual/*`, and `s3:ListBucket` on its bucket (#1472, #1475). Without them, the gate
     refuses uploads under a cost budget, and `delete`, `dataset prune`, `scuttle` and `balance
@@ -38,6 +38,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   - Recorded storage is priced on the bytes S3 stores (#1702), and the gate adds a chunked upload's
     archive overhead (#1970), so it can refuse an upload of many small files it let through before.
     Run `budget reconcile --location s3://BUCKET/PREFIX --apply` to measure older records.
+  - A `ghostship run --ignore-budget` before v0.52.0 recorded no cycle (#2171). To count those
+    cycles, run `budget reconcile <writer-id> --location s3://BUCKET/PREFIX/writers/<writer-id>
+    --adopt --apply`.
   - The alerts that follow each run are now sent (#1679). A threshold of 0 means no threshold alert,
     and the webhook's threshold fields are percents (#1609).
 - **Prefixes with `//`, `.` or `..`:**
@@ -465,6 +468,12 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   channel, so a stale-writer alert no longer silences an over-budget critical for 24 hours, and it
   is kept per host and store in the data directory. A budget reports its worst cost alert and its
   worst volume alert.
+- **`ghostship run --ignore-budget` records each cycle** (#2171). The flag skips only the per-writer
+  budget check, as its help says, but the agent also recorded no cycle, so with a budget store the
+  writer's spend and volume left out every cycle it ran. With a budget store, each cycle is now
+  recorded under the writer id, as `sync --ignore-budget` records its sync. When the store can't be
+  loaded, the flag still doesn't refuse the run, and the agent warns once that no cycle's cost is
+  recorded.
 - **Each S3 budget store keeps a local copy of its own** (#1776), under `budget-mirrors/` in the
   data directory. Every S3 store used the default local store's file, and each save replaced it
   whole: budgets, the global budget, alert channels and recorded spend. One store's budgets could be
