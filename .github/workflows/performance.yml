@@ -30,7 +30,7 @@ on:
     - cron: '0 0 * * 1'
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   # #881 acceptance: on a long, lossy path, BBR set per socket through cargoship's
