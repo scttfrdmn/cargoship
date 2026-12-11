@@ -984,8 +984,9 @@ stops accruing there:
   size, the deletion being what is open less what is left, and records none
   of it when the object is at least as large as the entry. The reconcile
   that closes the entry once the object is gone books the rest: the
-  deletion is booked late, and errs high until then. Nothing in a root that
-  holds a manifest is counted: it is that upload's. Nor is an object with a
+  deletion is booked late, and errs high until then. Of the objects the
+  manifest doesn't record there, nothing in a root that holds a manifest is
+  counted: it is that upload's. Nor is an object with a
   `.` or `..` segment in its key, which no sweep keeps. When the listing that tells whether such a
   root holds one fails, the upload goes unrecorded, named, and its entries
   stay open, as `budget reconcile` holds it. They count none of an upload
@@ -1015,10 +1016,17 @@ stops accruing there:
   ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). Such a
   resume stores the files again under the prefix as typed, so its manifest
   records none under the prefix cleaned, and scuttle counted none of what
-  it kept there: it closed the entry whole while they stayed billed. The
-  record names what it keeps the entry open on, but the copies, and what
-  else the root holds, which it doesn't count, such as an object in an
+  it kept there: it closed the entry whole while they stayed billed. It
+  counts what is left there so for an upload no resume touched too: one
+  whose files there are gone, while the root still holds such an object,
+  keeps its entry open as it is, with no close, as `budget reconcile`
+  holds it while the root holds anything, which errs high until the root
+  is empty. When the entry stays open on an object other than a copy, the
+  record names those objects, then what else the root holds that it
+  doesn't count, such as an object the manifest doesn't record in an
   upload root that holds a manifest, a copy included: that upload's. When
+  it stays open on copies alone, the record names nothing, and scuttle's
+  own notice names the root and what it holds. When
   its manifest can't be read, records a key it can't count, that root
   can't be listed, or the listing that tells whether an upload root there
   holds a manifest fails, the upload goes unrecorded, and scuttle names

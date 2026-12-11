@@ -82,12 +82,12 @@ names it once the upload's manifest is deleted. With a budget store, the upload'
 entry stays open on the copies they keep, and on what else a resume's sweep keeps
 and books there: an object in an upload root below the upload's own that holds no
 manifest, and one that is neither a file the manifest records nor a copy of one.
-An object in an upload root that holds a manifest, a copy included, is that
-upload's, and one with a `.` or `..` segment in its key is none a sweep keeps, so
-neither of those is counted
+Of what the manifest doesn't record there, an object in an upload root that holds a
+manifest, a copy included, is that upload's, and one with a `.` or `..` segment in
+its key is none a sweep keeps, so neither of those is counted
 ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). The
-command names what the entry stays open on, and what else the upload's root there,
-`x/y/uploads/<id>/`, holds
+command names what the entry stays open on, and, when that is more than copies,
+what else the upload's root there, `x/y/uploads/<id>/`, holds that it doesn't count
 ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)). Remove them once you
 know they are no other upload's: `budget reconcile --apply` closes the entry once
 nothing is left in that root. A `scuttle` of `x//y` deletes nothing there, and the

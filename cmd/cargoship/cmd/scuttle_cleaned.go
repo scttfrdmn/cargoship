@@ -236,7 +236,13 @@ type sweptCleaned struct {
 // is bound now with the copies of its files there (cleanedCopyKeys) and that
 // root (cleanedFiles.swept), as a delete binds one (withCleanedCopies), so
 // that the record counts what is left there as a delete's does
-// (deletionRecord.sweptKept). The sweep deletes nothing there.
+// (deletionRecord.sweptKept). The sweep deletes nothing there. #2165 review,
+// N1: so is one no resume touched, a direct upload before #2052 whose
+// manifest records its files there. When they are gone while its files/
+// root holds an object the sweep's rule counts, the record counts that
+// object left, and, with none of the upload's data deleted, records nothing:
+// the entry stays open as it is, as `budget reconcile` holds it while the
+// root holds anything (holdCleanedRoots), which errs high. It closed whole.
 func bindKeptCleaned(ctx context.Context, client reconcileClient, bucket string, before map[string]listedObject,
 	kept []keptCleaned) sweptCleaned {
 	var s sweptCleaned
