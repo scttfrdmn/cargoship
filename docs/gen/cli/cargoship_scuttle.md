@@ -57,10 +57,14 @@ its entry open on them, and a "budget reconcile --apply" keeps it open while
 their root there holds objects. Scuttle their root first, and this scuttle
 closes the entry itself. A scuttle of the root after this one records its
 deletion under the collapsed prefix, not the upload's location, so a "budget
-reconcile --location" of the upload's location after it closes the entry. An
-upload whose files there it can't tell are its own (its manifest can't be
-read or records a key it can't count, or their root can't be listed) is left
-out of the record, with a warning.
+reconcile --location" of the upload's location after it closes the entry. A
+v0.52.0 resume of such an upload stores its files again under the prefix, and
+keeps copies of them and other objects in that root, which it books: they
+keep the entry open the same way, and the record names those that aren't
+copies. An upload whose files there it can't tell are its own (its manifest
+can't be read or records a key it can't count, their root can't be listed,
+or the check of an upload root there for a manifest fails) is left out of
+the record, with a warning.
 
 Examples:
   # Scuttle all data in a bucket (with triple confirmation)

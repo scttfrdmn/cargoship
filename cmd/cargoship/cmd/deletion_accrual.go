@@ -520,13 +520,20 @@ func compareUploadAt(a, b uploadAt) int {
 // #2163: swept is the upload's files/ root there (manifest.CleanedFilesRoot)
 // for a delete's or prune's record, which counts with files what the
 // deletion leaves there that a resume's sweep keeps and books
-// (deletionRecord.sweptKept). It is empty for a sweep's (bindKeptCleaned),
-// whose record counts files alone.
+// (deletionRecord.sweptKept). #2165: and for a scuttle's (bindKeptCleaned).
+//
+// copies is those of files that are copies a resume kept of the upload's
+// files, not files its manifest records (withCleanedCopies,
+// bindKeptCleaned). #2165, also noted: the record counts one left only in
+// no upload root that holds a manifest, as the resume books it
+// (manifest.CleanedLeftoverOf), and `budget reconcile` counts it
+// (cleanedCopyKeys): one in such a root is that upload's (sweptKept).
 type cleanedFiles struct {
-	root  string
-	at    uploadAt
-	files map[string]bool
-	swept string
+	root   string
+	at     uploadAt
+	files  map[string]bool
+	swept  string
+	copies map[string]bool
 }
 
 // cleanedFilesOf is, by upload, the files each of ms, the manifests of
@@ -699,11 +706,20 @@ type leftKept struct {
 // entries open as they are, as reconcile holds it. An upload the budget
 // store has no open entry of, or whose root there holds a manifest of the
 // upload at the cleaned prefix (uploadOwners.withCleaned), isn't checked.
+//
+// #2165: a scuttle's record binds the upload's files/ root there too
+// (bindKeptCleaned). Also noted there: each copy of the upload's files it
+// counts (cleanedFiles.copies) is checked by the same rule, and dropped in a
+// root that holds a manifest, that upload's, which the resume didn't book
+// (cleanedLeftovers), and `budget reconcile` doesn't count (sweptKept in
+// budget_reconcile.go). Counted, it kept the entry open on another upload's
+// object, which errs high.
 func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedObject, owners uploadOwners,
 	tracked map[string]bool) leftKept {
 	s := leftKept{cleaned: r.cleaned}
 	var keys []string
 	stored := manifest.NewStoredUploads(r.client, r.bucket)
+	cloned := false
 	for _, u := range slices.SortedFunc(maps.Keys(r.cleaned), compareUploadAt) {
 		c := r.cleaned[u]
 		if c.swept == "" || !tracked[u.id] || r.leftOut(u) || owners.manifests[c.at] {
@@ -712,19 +728,25 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 		if keys == nil {
 			keys = slices.Sorted(maps.Keys(after))
 		}
-		var kept []string
+		var kept, held []string
 		why := ""
 		for _, k := range keys {
-			if c.files[k] || !manifest.IsCleanedLeftover(c.swept, k) {
+			if c.files[k] && !c.copies[k] || !manifest.IsCleanedLeftover(c.swept, k) {
 				continue
 			}
 			fate, err := manifest.CleanedLeftoverOf(ctx, stored, c.swept, k)
-			if err != nil {
+			switch {
+			case err != nil:
 				why = uncheckedLeftover(r.bucket, k, err)
-				break
-			}
-			if fate == manifest.LeftoverNested || fate == manifest.LeftoverFree {
+			case c.copies[k]:
+				if fate == manifest.LeftoverHeld {
+					held = append(held, k) // #2165, also noted: that upload's, which the resume didn't book
+				}
+			case fate == manifest.LeftoverNested || fate == manifest.LeftoverFree:
 				kept = append(kept, k)
+			}
+			if why != "" {
+				break
 			}
 		}
 		switch {
@@ -733,16 +755,26 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 				s.unchecked = map[uploadAt]string{}
 			}
 			s.unchecked[u] = why
-		case len(kept) > 0:
-			if s.kept == nil {
-				s.kept, s.others, s.cleaned = map[uploadAt][]string{}, map[uploadAt][]string{}, maps.Clone(r.cleaned)
+		case len(kept) > 0 || len(held) > 0:
+			if !cloned {
+				s.cleaned, cloned = maps.Clone(r.cleaned), true
 			}
 			files := maps.Clone(c.files)
+			for _, k := range held {
+				delete(files, k)
+			}
 			for _, k := range kept {
 				files[k] = true
 			}
 			c.files = files
-			s.cleaned[u], s.kept[u] = c, kept
+			s.cleaned[u] = c
+			if len(kept) == 0 {
+				continue
+			}
+			if s.kept == nil {
+				s.kept, s.others = map[uploadAt][]string{}, map[uploadAt][]string{}
+			}
+			s.kept[u] = kept
 			for _, k := range keys {
 				if strings.HasPrefix(k, c.root) && !files[k] {
 					s.others[u] = append(s.others[u], k)
