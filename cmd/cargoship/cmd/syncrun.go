@@ -62,7 +62,11 @@ type syncRunParams struct {
 	force           bool
 	dryRun          bool
 	projectID       string        // #629: cost/cap attribution key (ghostship: the writer id)
-	costMgr         *cost.Manager // #629: pre-write cap gate; nil = enforcement off
+	costMgr         *cost.Manager // #629: pre-write cap gate, and the record of each cycle; nil = neither
+	// ignoreBudget is --ignore-budget (#2171): costMgr records each cycle,
+	// but doesn't gate it, as `sync --ignore-budget` records but checks
+	// nothing.
+	ignoreBudget bool
 	// #990: the signed config's s3_config.kms_key_id and encrypt_manifest. The
 	// KMS client also decrypts an encrypted predecessor read from S3.
 	enc syncEncryption
@@ -649,7 +653,8 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
 	// configured volume quota / cost budget, before any bytes move. #1294: the
 	// changed files are one object each when the pipeline stores them directly.
-	if p.costMgr != nil {
+	// #2171: --ignore-budget skips it, and still records the cycle below.
+	if p.costMgr != nil && !p.ignoreBudget {
 		var deltaBytes int64
 		for _, f := range delta.GetChangedFiles() {
 			deltaBytes += f.Size
