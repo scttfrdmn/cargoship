@@ -696,6 +696,7 @@ version instead.
 				enc:              enc,            // #990
 				cleanupOnFailure: true,           // #1563
 				chunkFlags:       chunkFlags,     // #1647
+				projectID:        projectID,      // #1897
 				// #1798 review round 1: an incremental keeps its dataset's mode.
 				parentMode: parentTransferMode(previousManifest),
 			})
@@ -914,6 +915,11 @@ type syncPipelineParams struct {
 	// the deletions out again guards them the same way (#1959 review round 2).
 	allowEmptySource bool
 	maxDeletePercent int
+	// projectID is the project the cycle's cost is recorded under, which its
+	// resume state records (#1897), so `cargoship resume` of an interrupted
+	// cycle gates and records the upload under it: sync's --project, and a
+	// ghostship cycle's writer id. "" records none.
+	projectID string
 }
 
 // syncEncryption is how a sync stores a version (#990): data objects SSE-KMS
@@ -1056,6 +1062,10 @@ func newSyncPipelineConfig(p syncPipelineParams) *pipeline.PipelineConfig {
 	if p.ghostship {
 		cfg.SyncCycle = resume.CycleGhostship
 	}
+	// #1897: a cycle's state recorded no project, so a resume of an
+	// interrupted one gated on the global ceiling alone, and recorded the
+	// upload under no project.
+	cfg.ProjectID = p.projectID
 
 	// #990: sync used to set no KMS field, so every sync and ghostship version
 	// was stored under the bucket's default encryption.

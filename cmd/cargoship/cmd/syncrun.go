@@ -621,6 +621,14 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	pp := ghostshipPipelineParams(p, includeFiles, syncType, previousUploadID, delta.Deleted, datasetID, versionOrdinal)
 	pp.replaces = replaces
 	pp.parentMode = parentTransferMode(previousManifest) // #1798 review round 1: kept
+	// #1897: the state names the writer, the cycle's project, so a `cargoship
+	// resume` of an interrupted cycle gates and records under it. Only when a
+	// budget store exists, as the cycle records its cost (below): an agent
+	// with no budget doesn't start one, and a resume records under a project
+	// its state names whether a store exists or not.
+	if budgetStoreExists() {
+		pp.projectID = p.projectID
+	}
 	// The run said what the chunk-only flags do before any cycle; a cycle on a
 	// direct dataset says how its version differs (#1798 review rounds 1, 2):
 	// a note that its chunk-only flags wait for a full version, or a warning

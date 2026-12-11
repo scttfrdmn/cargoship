@@ -635,6 +635,11 @@ or DVC flags, and doesn't auto-select the shard count.
 The size checked is the new and changed files, and a run that would exceed a limit is
 refused before anything is uploaded. The global ceiling (`budget set --global`)
 applies with or without `--project`. `--ignore-budget` skips the check.
+The sync's resume state records `--project`, so a `cargoship resume` of an
+interrupted sync is checked against, and recorded under, the same project.
+Before v0.52.0 it was checked against the global ceiling alone, and recorded
+under no project
+([#1897](https://github.com/scttfrdmn/cargoship/issues/1897)).
 
 ## When a sync fails
 
