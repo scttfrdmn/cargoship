@@ -28,7 +28,7 @@ on:
 
 env:
   # The exact patch every workflow pins (see test.yml).
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 defaults:
   run:
