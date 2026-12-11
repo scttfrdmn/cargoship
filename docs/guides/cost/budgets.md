@@ -719,7 +719,7 @@ What each one checks, and records once it has stored its data:
 | `create upload --project P` | `P`, then the global ceiling | all the `SOURCE_DIR`s together, before the first | each directory's upload, under the same rule as `upload` |
 | `migrate --project P` | `P`, then the global ceiling | the files extracted from the archive | under the same rule as `upload` |
 | `sync --project P` | `P`, then the global ceiling | the new and changed files | with `--project`, or whenever a budget store exists |
-| `resume ID` | the upload's own `--project`, then the global ceiling | what is left to upload | the whole upload, under the same rule as `sync` |
+| `resume ID` | the project the upload's state records (its `--project`; a `ghostship run` cycle's writer id, when a budget store exists), then the global ceiling | what is left to upload | the whole upload, under the same rule as `sync` |
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
 
 Without `--project`, only the global ceiling applies. Each of these takes

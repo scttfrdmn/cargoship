@@ -2069,9 +2069,9 @@ func keptOnResume(state *resume.UploadState, asked resumeAsked) (resumeKept, err
 // is recorded once, whole, by the run that completes it (#991, #1438), so a
 // resume under another project, or none, recorded all of it there. A
 // --project that names another exits 2. A state that records none can't be
-// told apart: an upload started without --project, one a `create upload`
-// saved before it recorded it, or a `sync` cycle's, which records none until
-// #1897. So the flag's is taken.
+// told apart: an upload started without --project, one a `create upload` or
+// a sync cycle saved before it recorded it (#1897), or a ghostship cycle's on
+// an agent with no budget store. So the flag's is taken.
 func resumeProject(state *resume.UploadState, project string, projectSet bool, restart string) (string, error) {
 	if state.Settings == nil || state.Settings.ProjectID == "" {
 		return project, nil

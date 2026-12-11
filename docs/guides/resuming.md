@@ -654,11 +654,25 @@ may have stored`.
   - an upload started without `--project`;
   - a resume without the local state (`create upload --resume` on another
     host);
-  - a state that `create upload` saved before v0.52.0, which didn't record it;
-  - a `sync` cycle's state, which records no project yet
-    ([#1897](https://github.com/scttfrdmn/cargoship/issues/1897)). So
-    `cargoship resume` of an interrupted `sync --project P` records under no
-    project.
+  - a state that `create upload`, `sync` or a `ghostship run` cycle saved
+    before v0.52.0, which didn't record it;
+  - a `ghostship run` cycle's state on an agent with no budget store, as
+    below.
+
+  Since v0.52.0 a sync cycle's state records its project as well
+  ([#1897](https://github.com/scttfrdmn/cargoship/issues/1897)), so
+  `cargoship resume` of an interrupted cycle checks the budget of, and records
+  the upload under, the project the cycle records its cost under:
+  - `sync --project P`'s, `P`;
+  - a `ghostship run` cycle's, its writer id, when a budget store exists. A
+    cycle records its cost only into a store that exists, so an agent with no
+    budget doesn't start one. Its state then records no project, and the
+    resume, finding no store either, records nothing.
+
+  Before v0.52.0 a cycle's state recorded none, so `cargoship resume` of an
+  interrupted `sync --project P` or ghostship cycle checked only the global
+  ceiling, and recorded the upload under no project, where the project's or
+  the writer's budget didn't count it.
 
   The `--tag` values follow the project. A resume of a state that records a
   project records the cost with the `--tag` values the upload was started
