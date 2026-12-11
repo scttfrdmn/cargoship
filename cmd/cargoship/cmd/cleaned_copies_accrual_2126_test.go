@@ -70,6 +70,12 @@ func TestDeletionRecord_CountsTheCopiesAResumeKeptUnderTheCleanedPrefix(t *testi
 		{name: "a root that holds another upload's manifest", reason: cost.CloseDelete,
 			besides: map[string]int64{"x/j/uploads/U/manifest.json.gz": 9},
 			deletes: []string{a, b, c, own}, deleted: []string{a, b, c, own}, want: &cost.AccrualClose{Whole: true}},
+		// #2165, also noted: the nested copy is in an upload root below U's
+		// that holds a manifest, that upload's: the delete keeps it, and the
+		// resume didn't book it (cleanedLeftovers).
+		{name: "a nested copy in a root that holds a manifest", reason: cost.CloseDelete,
+			besides: map[string]int64{"x/j/uploads/U/files/wp/uploads/2024/manifest.json.gz": 9},
+			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own}, want: &cost.AccrualClose{Whole: true}},
 		{name: "a manifest that records a key it can't count", reason: cost.CloseDelete, records: "x/j/uploads/U/shard-0/chunk-0.tar.zst",
 			deletes: []string{a, b, c, ca, cb, own}, deleted: []string{a, b, c, ca, cb, own}, want: &cost.AccrualClose{Whole: true}},
 		{name: "a root that holds none of them", reason: cost.CloseDelete, copies: "none",

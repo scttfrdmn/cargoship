@@ -964,7 +964,9 @@ stops accruing there:
   the files it stored again, which the resume booked
   ([#2126](https://github.com/scttfrdmn/cargoship/issues/2126)). So a delete
   that keeps one, in an upload root below the upload's own, leaves the
-  entry open on it. They also count what the deletion leaves in the upload's
+  entry open on it, unless that root holds a manifest: the copy is then
+  that upload's, which the resume didn't book, and isn't counted
+  ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). They also count what the deletion leaves in the upload's
   `files/` root there that the resume's sweep keeps and books, by the
   sweep's own rule ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)).
   That is any object in an upload root below the upload's own that holds no
@@ -982,8 +984,9 @@ stops accruing there:
   size, the deletion being what is open less what is left, and records none
   of it when the object is at least as large as the entry. The reconcile
   that closes the entry once the object is gone books the rest: the
-  deletion is booked late, and errs high until then. Nothing in a root that
-  holds a manifest is counted: it is that upload's. Nor is an object with a
+  deletion is booked late, and errs high until then. Of the objects the
+  manifest doesn't record there, nothing in a root that holds a manifest is
+  counted: it is that upload's. Nor is an object with a
   `.` or `..` segment in its key, which no sweep keeps. When the listing that tells whether such a
   root holds one fails, the upload goes unrecorded, named, and its entries
   stay open, as `budget reconcile` holds it. They count none of an upload
@@ -1005,9 +1008,29 @@ stops accruing there:
   holds and the scuttle of that root that deletes it, before it asks to
   confirm, in a dry run, and in its summary (`Left stored:`). The upload's
   entry stays open on those files, counted as `delete` counts them
-  ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). When its
-  manifest can't be read, records a key it can't count, or that root can't
-  be listed, the upload goes unrecorded, and scuttle names it. Either way
+  ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). It stays
+  open, too, on what a resume of the upload by v0.52.0 kept there, counted
+  as `delete` counts it: the copies of the upload's files, an object in an
+  upload root below the upload's own that holds no manifest, and one that
+  is neither a file the manifest records nor a copy of one
+  ([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). Such a
+  resume stores the files again under the prefix as typed, so its manifest
+  records none under the prefix cleaned, and scuttle counted none of what
+  it kept there: it closed the entry whole while they stayed billed. It
+  counts what is left there so for an upload no resume touched too: one
+  whose files there are gone, while the root still holds such an object,
+  keeps its entry open as it is, with no close, as `budget reconcile`
+  holds it while the root holds anything, which errs high until the root
+  is empty. When the entry stays open on an object other than a copy, the
+  record names those objects, then what else the root holds that it
+  doesn't count, such as an object the manifest doesn't record in an
+  upload root that holds a manifest, a copy included: that upload's. When
+  it stays open on copies alone, the record names nothing, and scuttle's
+  own notice names the root and what it holds. When
+  its manifest can't be read, records a key it can't count, that root
+  can't be listed, or the listing that tells whether an upload root there
+  holds a manifest fails, the upload goes unrecorded, and scuttle names
+  it. Either way
   the entry stays open, and `budget reconcile --apply` keeps it open while
   that root holds objects (`manifest_only`, under
   [Reconciling](#reconciling-the-ledger-with-s3)). Scuttle deletes the

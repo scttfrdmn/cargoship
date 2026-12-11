@@ -82,14 +82,17 @@ names it once the upload's manifest is deleted. With a budget store, the upload'
 entry stays open on the copies they keep, and on what else a resume's sweep keeps
 and books there: an object in an upload root below the upload's own that holds no
 manifest, and one that is neither a file the manifest records nor a copy of one.
-Of the rest, an object in an upload root that holds a manifest is that upload's,
-and one with a `.` or `..` segment in its key is none a sweep keeps, so neither of
-those is counted. The
-command names what the entry stays open on, and what else the upload's root there,
-`x/y/uploads/<id>/`, holds
+Of what the manifest doesn't record there, an object in an upload root that holds a
+manifest, a copy included, is that upload's, and one with a `.` or `..` segment in
+its key is none a sweep keeps, so neither of those is counted
+([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)). The
+command names what the entry stays open on, and, when that is more than copies,
+what else the upload's root there, `x/y/uploads/<id>/`, holds that it doesn't count
 ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)). Remove them once you
 know they are no other upload's: `budget reconcile --apply` closes the entry once
-nothing is left in that root.
+nothing is left in that root. A `scuttle` of `x//y` deletes nothing there, and the
+entry stays open on what the resume kept there the same way, so scuttle that root,
+as `scuttle` says, and reconcile.
 
 An upload under a fleet writer's prefix, `writers/<id>/`, may be the version that
 writer's next cycle builds on. When the writer's heartbeat there checked in within the
@@ -124,7 +127,10 @@ them, and says so before it asks, naming each upload's root there and the scuttl
 of that root that deletes it
 ([#2135](https://github.com/scttfrdmn/cargoship/issues/2135)). Run that scuttle
 first: the upload's manifest under the prefix is what names those files, and once
-scuttle deletes it, nothing does.
+scuttle deletes it, nothing does. The same goes for what a v0.52.0 resume of such
+an upload kept there, the copies of its files and the objects its sweep keeps: with
+a budget store, the upload's entry stays open on them
+([#2165](https://github.com/scttfrdmn/cargoship/issues/2165)).
 
 A direct upload that a release before v0.44.0 made to such a prefix with the slash
 after the bucket kept (`s3://b//x//y`), and a v0.44.0 – v0.51.x resume of one, stored

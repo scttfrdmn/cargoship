@@ -207,7 +207,8 @@ func holdsOwnManifest(objects map[string]listedObject, at uploadAt) bool {
 
 // sweptCleaned is what a sweep's budget record counts of the files kept
 // under the prefix cleaned (listBeforeSweep): cleaned is the files of each
-// upload its manifest records there, all of them (cleanedFileKeys), and
+// upload its manifest records there, all of them (cleanedFileKeys), with the
+// copies of its files a resume kept there (#2165), and
 // excluded why each upload whose files there it can't tell is left out.
 type sweptCleaned struct {
 	cleaned  map[uploadAt]cleanedFiles
@@ -216,13 +217,32 @@ type sweptCleaned struct {
 
 // bindKeptCleaned reads, for each root of kept (cleanedRootsKept), the
 // manifest of its upload that before, the sweep's listing, holds, and gives
-// the files it records there, all or none, as a delete counts them (#2110).
+// the files it records there, all or none, as a delete counts them (#2110),
+// with the copies of its files there.
 // An upload is excluded when its manifest can't be read, or records a key it
 // can't count (whyUncountable): the objects kept there may be its own, and a
 // record without them would close what is stored, which errs low. One whose
 // root's listing failed is bound as the others are: the record lists that
 // root again after the sweep, and leaves the upload out when that fails too
 // (listCleaned).
+//
+// #2165: a resume with #2052 of a direct upload before it stores the files
+// again under the prefix as typed, so its manifest records none there. It
+// keeps the stopped run's copies of them there, and the objects its sweep of
+// the upload's files/ root there keeps by its rule (manifest.CleanedLeftoverOf,
+// #2111, #2125), and books them. Such an upload was skipped, as one with
+// none of its own there, so the record found nothing of it left, and closed
+// its entry whole while they stay billed, which errs low. Each direct upload
+// is bound now with the copies of its files there (cleanedCopyKeys) and that
+// root (cleanedFiles.swept), as a delete binds one (withCleanedCopies), so
+// that the record counts what is left there as a delete's does
+// (deletionRecord.sweptKept). The sweep deletes nothing there. #2165 review,
+// N1: so is one no resume touched, a direct upload before #2052 whose
+// manifest records its files there. When they are gone while its files/
+// root holds an object the sweep's rule counts, the record counts that
+// object left, and, with none of the upload's data deleted, records nothing:
+// the entry stays open as it is, as `budget reconcile` holds it while the
+// root holds anything (holdCleanedRoots), which errs high. It closed whole.
 func bindKeptCleaned(ctx context.Context, client reconcileClient, bucket string, before map[string]listedObject,
 	kept []keptCleaned) sweptCleaned {
 	var s sweptCleaned
@@ -251,19 +271,25 @@ func bindKeptCleaned(ctx context.Context, client reconcileClient, bucket string,
 			continue
 		}
 		files, bad := cleanedFileKeys(m, u.prefix, u.id, k.root)
-		switch {
-		case bad != "":
+		if bad != "" {
 			exclude(u, fmt.Sprintf("%s, and its manifest %q records a file at %q, which %s",
 				held, "s3://"+bucket+"/"+key, bad, whyUncountable(u.prefix, u.id, k.root, bad, m)))
 			continue
-		case len(files) == 0:
-			continue // none of its own there: what is is another's
+		}
+		if len(files) == 0 && len(m.Chunks) > 0 {
+			continue // none of its own there, and none of a chunked upload's copies (uploadCleanedCopies), as for a delete
+		}
+		// #2165: with the copies of its files a resume kept there, which it
+		// booked (#2126), as a delete counts them (withCleanedCopies).
+		copies := map[string]bool{}
+		for c := range cleanedCopyKeys(m, u.prefix, k.root) {
+			files[c], copies[c] = true, true
 		}
 		if s.cleaned == nil {
 			s.cleaned = map[uploadAt]cleanedFiles{}
 		}
 		s.cleaned[u] = cleanedFiles{root: k.root, at: uploadAt{prefix: manifest.NormalizePrefix(manifest.CleanedPrefix(u.prefix)), id: u.id},
-			files: files}
+			files: files, swept: manifest.CleanedFilesRoot(u.prefix, u.id), copies: copies}
 	}
 	return s
 }
