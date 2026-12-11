@@ -275,7 +275,13 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 // the nested copy, which is still stored and billed, found nothing of the
 // upload left, and closed its entry whole, which errs low. It counts the
 // copies it looks for with those files, so the entry stays open on that
-// one.
+// one. #2163: and on gone.txt, which is neither a file the manifest records
+// nor a copy of one, as the rule of a resume's sweep counts it
+// (manifest.CleanedLeftoverOf): a resume may keep and book such an object.
+// Here none ran, and nothing booked it, so the close records the deletion
+// short by its size, deleted being what is open less what is left
+// (AccrualEntry.deletedOf), and a reconcile books the rest once it is gone,
+// which errs high (#2163 review, N2).
 func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	e := newUploadEmulator(t)
 	e.versioned2126(t)
@@ -291,13 +297,17 @@ func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	require.NoError(t, err, out)
 	t.Log(out)
 	require.True(t, e.stored2126(t, kept[0]), "the nested copy is kept")
+	require.True(t, e.stored2126(t, kept[1]), "and gone.txt")
 	entries := accrualEntryOf(t, id)
 	require.Len(t, entries, 1)
 	require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
 	c := entries[0].Closes[0]
 	assert.False(t, c.Whole, "the copy it keeps is still stored")
-	assert.Equal(t, []int64{int64(len(files2126["wp/uploads/2024/c.txt"])), 1}, []int64{c.RemainingBytes, c.RemainingObjects},
-		"what is left is the nested copy")
+	assert.Equal(t, []int64{int64(len(files2126["wp/uploads/2024/c.txt"]) + len("cargoship-test 2126 gone\n")), 2},
+		[]int64{c.RemainingBytes, c.RemainingObjects}, "what is left is the nested copy, and gone.txt (#2163)")
+	assert.Contains(t, out, fmt.Sprintf("Budget store: upload %q's entry stays open on 1 object", id),
+		"the record names gone.txt alone: delete names the nested copy it keeps")
+	assert.Contains(t, out, "     - s3://"+e.bucket+"/"+kept[1]+"\n", "the record names gone.txt")
 	assert.Len(t, openEntriesOf(t, id), 1, "and accrues")
 }
 
