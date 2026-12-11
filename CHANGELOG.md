@@ -65,7 +65,9 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   - Plain `verify` exits 1 when a data object is missing (#2133).
   - `verify --deep` can now fail a version that `balance --execute` moved files out of after a
     `dataset prune`, before v0.52.0 (#1930, #1940). Run it before any further prune, delete or
-    balance of such a dataset, and repair with `balance --repair`.
+    balance of such a dataset. To repair it, run `cargoship balance
+    s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair` to see the repair, then the same command with
+    `--execute`.
   - `restore` refuses a version whose chain was uploaded from two source directories, unless
     `--allow-mixed-roots` is given (#1713). It refuses a file that one version records, with
     different bytes, under two spellings of a Windows root until `--keep-copy` chooses one (#1972).
@@ -452,7 +454,8 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   - `verify --deep` checks the files that a `balance --execute` before v0.52.0 moved out of a
     compacted version (#1940), which could hold another version's bytes and still pass (#1930). A
     file whose bytes differ is `MISBALANCED`, and one nothing vouches for is `UNRESOLVED`. Both exit
-    1, and `balance --repair` repairs them.
+    1, and to repair them, run `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair` to
+    see the repair, then the same command with `--execute`.
 - **Old chunk keys** (#1656). An archive from before v0.16.0, whose chunk keys are path-style URLs,
   restores and verifies when the bucket is named like the prefix's first segment.
 - **An endpoint that ignores HTTP `Range`** sends each framed chunk once, not once per frame
