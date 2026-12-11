@@ -13,8 +13,90 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
+
+// TestDelete_ThenReconcileClosesTheEntryOnceTheRootIsEmpty pins the #2163
+// review's probe end to end. A resume keeps and books old.jpg under the
+// prefix cleaned, and a delete keeps it, so the record keeps the entry open
+// on it, 27 B in 1 object. With no manifest left to name what is there,
+// `budget reconcile --apply` holds the entry (manifest_only) while the
+// upload's root there, x/j/uploads/<id>/, holds anything (holdCleanedRoots,
+// #2136), and closes it as gone once nothing is left there, with no flapping
+// between. N1: that root can hold what the record doesn't count, as an
+// object beside files/, which keeps the entry held after old.jpg is removed.
+// So the record says what a reconcile needs, an empty root, not that one
+// closes the entry once old.jpg is gone, and names what else is there.
+func TestDelete_ThenReconcileClosesTheEntryOnceTheRootIsEmpty(t *testing.T) {
+	for i, tc := range []struct {
+		name string
+		side bool // the upload's root there holds side.txt, beside files/
+	}{
+		{name: "nothing else in the root"},
+		{name: "an object beside files/", side: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newUploadEmulator(t)
+			deletionStore(t)
+			parent := fmt.Sprintf("delete-reconcile-2163-%d-%d", i, time.Now().UnixNano())
+			src := writeSourceTree(t, files2163)
+			id, nested := e.resumedKeeping2163(t, src, parent, false)
+			root := parent + "/j/uploads/" + id + "/"
+			side := root + "side.txt"
+			if tc.side {
+				e.putObject(t, side, "cargoship-test 2163 side\n")
+			}
+
+			out, err := runOut(t, NewDeleteCmd(), "s3://"+e.bucket+"/"+parent+"//j/uploads/"+id, "--region", testRegion, "--yes")
+			require.NoError(t, err, out)
+			t.Log(out)
+			entries := accrualEntryOf(t, id)
+			require.Len(t, entries, 1)
+			require.Len(t, entries[0].Closes, 1, "%+v", entries[0].Closes)
+			c := entries[0].Closes[0]
+			require.False(t, c.Whole, "old.jpg is still stored")
+			require.Equal(t, []int64{int64(len(nestedBody2163)), 1}, []int64{c.RemainingBytes, c.RemainingObjects}, "what is left is old.jpg")
+			assert.Contains(t, out, "   `cargoship budget reconcile --apply` keeps the entry open while s3://"+e.bucket+"/"+root+
+				" holds any object, and closes it once nothing is left there.\n", "the record says what a reconcile needs")
+			if tc.side {
+				assert.Contains(t, out, "   That root also holds 1 object that the record doesn't count as this upload's",
+					"and what else holds the entry")
+				assert.Contains(t, out, "     - s3://"+e.bucket+"/"+side+"\n", "naming it")
+			} else {
+				assert.NotContains(t, out, "That root also holds")
+			}
+
+			held := func(why string) {
+				t.Helper()
+				out, err := reconcileCLI(t, "p", "--apply")
+				require.NoError(t, err, out)
+				t.Log(out)
+				assert.Contains(t, out, `manifest_only "`+id+`"`, why)
+				assert.Len(t, openEntriesOf(t, id), 1, "the entry stays open: %s", why)
+				assert.Len(t, accrualEntryOf(t, id)[0].Closes, 1, "as the delete left it: %s", why)
+			}
+			held("old.jpg is in the root")
+			held("and a second run holds it the same")
+			e.deleteKeys(t, nested)
+			if tc.side {
+				held("side.txt is in the root still (#2163 review, N1)")
+				e.deleteKeys(t, side)
+			}
+			out, err = reconcileCLI(t, "p", "--apply")
+			require.NoError(t, err, out)
+			t.Log(out)
+			assert.Contains(t, out, "gone", out)
+			assert.Empty(t, openEntriesOf(t, id), "nothing is left in the root: the entry is closed")
+			closes := accrualEntryOf(t, id)[0].Closes
+			require.Len(t, closes, 2, "%+v", closes)
+			assert.Equal(t, cost.CloseReconcile, closes[1].Reason, "by the reconcile")
+			out, err = reconcileCLI(t, "p", "--apply")
+			require.NoError(t, err, out)
+			assert.Len(t, accrualEntryOf(t, id)[0].Closes, 2, "and a later run changes nothing")
+		})
+	}
+}
 
 // files2163 is the source the #2163 pins resume.
 var files2163 = map[string]string{"a.txt": "cargoship-test 2163 a\n", "b.txt": "cargoship-test 2163 b\n"}

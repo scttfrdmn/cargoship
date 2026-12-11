@@ -276,8 +276,12 @@ func TestTagExisting_TagsTheCopiesAStoppedRunLeftUnderThePrefixCleaned(t *testin
 // upload left, and closed its entry whole, which errs low. It counts the
 // copies it looks for with those files, so the entry stays open on that
 // one. #2163: and on gone.txt, which is neither a file the manifest records
-// nor a copy of one, so a resume may have kept and booked it, by the rule of
-// the resume's sweep (manifest.CleanedLeftoverOf).
+// nor a copy of one, as the rule of a resume's sweep counts it
+// (manifest.CleanedLeftoverOf): a resume may keep and book such an object.
+// Here none ran, and nothing booked it, so the close records the deletion
+// short by its size, deleted being what is open less what is left
+// (AccrualEntry.deletedOf), and a reconcile books the rest once it is gone,
+// which errs high (#2163 review, N2).
 func TestDelete_KeepsTheEntryOpenOnTheCopyItKeeps(t *testing.T) {
 	e := newUploadEmulator(t)
 	e.versioned2126(t)

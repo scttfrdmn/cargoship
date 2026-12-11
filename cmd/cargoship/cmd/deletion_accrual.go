@@ -664,10 +664,15 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 // books objects by, manifest.CleanedLeftoverOf (#2163). cleaned is the
 // record's cleaned, with kept counted as each upload's files; kept is, by
 // upload, what it counts so, sorted; and unchecked is why each upload is left
-// out of the record, whose root there it can't check.
+// out of the record, whose root there it can't check. others is, for each
+// upload of kept, what else its root there (cleanedFiles.root) holds that the
+// record doesn't count as its own, sorted: `budget reconcile` keeps the
+// entry open while that root holds anything (holdCleanedRoots), so removing
+// kept alone may not let it close (#2163 review, N1).
 type leftKept struct {
 	cleaned   map[uploadAt]cleanedFiles
 	kept      map[uploadAt][]string
+	others    map[uploadAt][]string
 	unchecked map[uploadAt]string
 }
 
@@ -681,7 +686,12 @@ type leftKept struct {
 // the manifest records nor a copy of one, which a resume may have kept and
 // booked, or not, as `budget reconcile` can't tell either. Counted without
 // them, the deletion found nothing of the upload left, and closed its entry
-// whole while they stay billed, which errs low. One in a root that holds a
+// whole while they stay billed, which errs low. #2163 review, N2: one no
+// resume booked is counted as left all the same, so the close records the
+// deletion short by its size, deleted being what is open less what is left
+// (AccrualEntry.deletedOf), and none of it when it is at least as large as
+// the entry; the reconcile that closes the entry once it is gone books the
+// rest, which errs high meanwhile. One in a root that holds a
 // manifest is that upload's, and one with a ".", ".." or empty segment, or
 // outside files/, is none the sweep looks at: neither is counted. When the
 // check of a root fails, denied or not, whether what is there is the
@@ -725,7 +735,7 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 			s.unchecked[u] = why
 		case len(kept) > 0:
 			if s.kept == nil {
-				s.kept, s.cleaned = map[uploadAt][]string{}, maps.Clone(r.cleaned)
+				s.kept, s.others, s.cleaned = map[uploadAt][]string{}, map[uploadAt][]string{}, maps.Clone(r.cleaned)
 			}
 			files := maps.Clone(c.files)
 			for _, k := range kept {
@@ -733,6 +743,11 @@ func (r *deletionRecord) sweptKept(ctx context.Context, after map[string]listedO
 			}
 			c.files = files
 			s.cleaned[u], s.kept[u] = c, kept
+			for _, k := range keys {
+				if strings.HasPrefix(k, c.root) && !files[k] {
+					s.others[u] = append(s.others[u], k)
+				}
+			}
 		}
 	}
 	return s
@@ -754,7 +769,12 @@ func uncheckedLeftover(bucket, key string, err error) string {
 
 // name says on errW what s keeps upload u's entry open on, in bucket, of
 // after (#2163), and how to have it closed. Once the deletion removes the
-// upload's manifest, nothing names those objects.
+// upload's manifest, nothing names those objects. #2163 review, N1:
+// `budget reconcile --apply` closes the entry once the upload's root there
+// holds nothing (holdCleanedRoots), not once they alone are gone, so it says
+// so, and names what else is there (others), which the record doesn't
+// count. One may be another upload's, whose manifest is in that root: while
+// it is, the entry stays open, which errs high.
 func (s leftKept) name(errW io.Writer, bucket string, u uploadAt, after map[string]listedObject) {
 	keys := s.kept[u]
 	if len(keys) == 0 {
@@ -764,19 +784,30 @@ func (s leftKept) name(errW io.Writer, bucket string, u uploadAt, after map[stri
 	for _, k := range keys {
 		size += after[k].size
 	}
+	list := func(keys []string) {
+		for i, k := range keys {
+			if i == maxNamedCopies {
+				_, _ = fmt.Fprintf(errW, "     ... and %d more\n", len(keys)-i)
+				break
+			}
+			_, _ = fmt.Fprintf(errW, "     - s3://%s/%s\n", bucket, k)
+		}
+	}
+	c := s.cleaned[u]
 	_, _ = fmt.Fprintf(errW, "⚠️  Budget store: upload %q's entry stays open on %s (%s) that the deletion left in s3://%s/%s. "+
 		"A resume of the upload may have kept and booked them, and no manifest names them once the upload's is deleted. "+
 		"One in an upload root below the upload's own may be the file of an upload stored at a prefix inside files/, "+
 		"with its manifest under another spelling of that prefix. Once you know they are no other upload's or tool's, "+
-		"remove them, for example with aws s3 rm (on a versioned bucket, each of their versions), and `cargoship budget "+
-		"reconcile --apply` closes the entry:\n", u.id, counted(len(keys), "object", "objects"), humanize.Bytes(uint64(size)),
-		bucket, s.cleaned[u].swept)
-	for i, k := range keys {
-		if i == maxNamedCopies {
-			_, _ = fmt.Fprintf(errW, "     ... and %d more\n", len(keys)-i)
-			break
-		}
-		_, _ = fmt.Fprintf(errW, "     - s3://%s/%s\n", bucket, k)
+		"remove them, for example with aws s3 rm (on a versioned bucket, each of their versions):\n", u.id,
+		counted(len(keys), "object", "objects"), humanize.Bytes(uint64(size)), bucket, c.swept)
+	list(keys)
+	_, _ = fmt.Fprintf(errW, "   `cargoship budget reconcile --apply` keeps the entry open while s3://%s/%s holds any object, and "+
+		"closes it once nothing is left there.\n", bucket, c.root)
+	if others := s.others[u]; len(others) > 0 {
+		_, _ = fmt.Fprintf(errW, "   That root also holds %s that the record doesn't count as this upload's, so the entry stays open "+
+			"until they are gone too. While another upload's manifest is in that root, it stays open, which errs high:\n",
+			counted(len(others), "object", "objects"))
+		list(others)
 	}
 }
 

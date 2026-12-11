@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,7 +59,10 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 		slow   string // one it fails a listing of with SlowDown
 		want   *cost.AccrualClose
 		named  []string // what the record says the entry stays open on
-		warns  string   // what it says when it leaves U out (want nil)
+		// others is what else it names in U's root there, which it doesn't
+		// count, and which the resume didn't book (#2163 review, N1).
+		others []string
+		warns  string // what it says when it leaves U out (want nil)
 	}{
 		{name: "nothing kept there", reason: cost.CloseDelete, want: whole},
 		{name: "an object in an upload root below the upload's own that holds no manifest", reason: cost.CloseDelete,
@@ -75,6 +79,13 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 			stored: map[string]int64{root + "d/uploads/B/x.txt": 5, root + "d/uploads/B/manifest.json.gz": 1}, want: whole},
 		{name: "an object with a . segment there, and one beside files/", reason: cost.CloseDelete,
 			stored: map[string]int64{root + "./f.txt": 3, "x/j/uploads/U/g.txt": 3}, want: whole},
+		// #2163 review, N1: reconcile holds the entry while anything is in
+		// the root, so the record names what it doesn't count there too.
+		{name: "a nested object, and objects there it doesn't count", reason: cost.CloseDelete,
+			stored: map[string]int64{nested: 7, "x/j/uploads/U/g.txt": 3, root + "d/uploads/B/x.txt": 5,
+				root + "d/uploads/B/manifest.json.gz": 1},
+			want: left(30, 2, 7, 1), named: []string{nested},
+			others: []string{root + "d/uploads/B/manifest.json.gz", root + "d/uploads/B/x.txt", "x/j/uploads/U/g.txt"}},
 		{name: "a check of its root S3 denies", reason: cost.CloseDelete, stored: map[string]int64{nested: 7}, denied: check,
 			warns: `⚠️  The budget store doesn't record this deletion of upload "U": S3 denied a listing it needs to tell ` +
 				`whether "s3://b/` + nested + `", which the deletion left in its root under the prefix cleaned, is another ` +
@@ -98,7 +109,7 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 				if k == root+"a.txt" {
 					deletes = append(deletes, k)
 				}
-				if !strings.HasSuffix(k, manifest.ManifestFileNameGZ) {
+				if !strings.HasSuffix(k, manifest.ManifestFileNameGZ) && !slices.Contains(tc.others, k) {
 					booked, objects = booked+n, objects+1
 				}
 			}
@@ -146,6 +157,23 @@ func TestDeletionRecord_KeepsTheEntryOpenOnWhatAResumeKeptUnderThePrefixCleaned(
 			assert.Contains(t, errW.String(), `⚠️  Budget store: upload "U"'s entry stays open on `+
 				counted(len(tc.named), "object", "objects")+" ", "the record says what it keeps the entry open on")
 			for _, k := range tc.named {
+				assert.Contains(t, errW.String(), "     - s3://b/"+k+"\n", "and names %s", k)
+			}
+			// #2163 review, N1: removing them isn't enough while anything
+			// else is in the upload's root there, which reconcile holds the
+			// entry on.
+			assert.Contains(t, errW.String(), "(on a versioned bucket, each of their versions):\n",
+				"the record says how to remove them, not that a reconcile then closes the entry")
+			assert.Contains(t, errW.String(), "   `cargoship budget reconcile --apply` keeps the entry open while s3://b/x/j/uploads/U/ "+
+				"holds any object, and closes it once nothing is left there.\n", "and what a reconcile needs to close it")
+			if len(tc.others) == 0 {
+				assert.NotContains(t, errW.String(), "That root also holds", "nothing else is in the root")
+				return
+			}
+			assert.Contains(t, errW.String(), "   That root also holds "+counted(len(tc.others), "object", "objects")+
+				" that the record doesn't count as this upload's, so the entry stays open until they are gone too. While "+
+				"another upload's manifest is in that root, it stays open, which errs high:\n", "it says what else holds the entry")
+			for _, k := range tc.others {
 				assert.Contains(t, errW.String(), "     - s3://b/"+k+"\n", "and names %s", k)
 			}
 		})

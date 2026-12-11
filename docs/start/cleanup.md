@@ -74,12 +74,22 @@ grants.
 Under a prefix with an interior `//`, or a `.` or `..` segment (`s3://b/x//y`), a
 v0.52.0 resume of a direct upload stopped by an earlier release can keep objects
 under the prefix with those collapsed (`x/y/uploads/<id>/files/`). `delete` and
-`dataset prune` remove the copies of the upload's files there, and keep the rest:
-an object in an upload root below the upload's own may be another upload's. They
-stay billed, and nothing names them once the upload's manifest is deleted. With a
-budget store, the upload's entry stays open on them, and the command names them
+`dataset prune` remove the copies of the upload's files there, except a copy in an
+upload root below the upload's own, which may be another upload's, and, for a
+prune, a copy a version it keeps reads. They keep the rest: anything that is no
+copy of a file the manifest records. What they keep stays billed, and nothing
+names it once the upload's manifest is deleted. With a budget store, the upload's
+entry stays open on the copies they keep, and on what else a resume's sweep keeps
+and books there: an object in an upload root below the upload's own that holds no
+manifest, and one that is neither a file the manifest records nor a copy of one.
+Of the rest, an object in an upload root that holds a manifest is that upload's,
+and one with a `.` or `..` segment in its key is none a sweep keeps, so neither of
+those is counted. The
+command names what the entry stays open on, and what else the upload's root there,
+`x/y/uploads/<id>/`, holds
 ([#2163](https://github.com/scttfrdmn/cargoship/issues/2163)). Remove them once you
-know they are no other upload's.
+know they are no other upload's: `budget reconcile --apply` closes the entry once
+nothing is left in that root.
 
 An upload under a fleet writer's prefix, `writers/<id>/`, may be the version that
 writer's next cycle builds on. When the writer's heartbeat there checked in within the

@@ -970,11 +970,21 @@ stops accruing there:
   That is any object in an upload root below the upload's own that holds no
   manifest, which may be another upload's, so the deletion keeps it, and any
   object that is neither a file the manifest records nor a copy of one, which
-  a resume may have kept and booked. The entry stays open on them, and the
-  command names them: once it removes the manifest, nothing else does. Once
-  you know they are no other upload's, remove them, and `budget reconcile
-  --apply` closes the entry. Nothing in a root that holds a manifest is
-  counted: it is that upload's. When the listing that tells whether such a
+  a resume may have kept and booked, or not. The entry stays open on them,
+  and the command names them: once it removes the manifest, nothing else
+  does. Once you know they are no other upload's, remove them. `budget
+  reconcile --apply` keeps the entry open while the upload's root there,
+  `x/y/uploads/<id>/`, holds any object, and closes it once nothing is left
+  there, so the command names too what else that root holds, which it
+  doesn't count. While another upload's manifest is in that root, the entry
+  stays open, which errs high. An object no resume booked is counted as left
+  all the same, so the close records the deletion of the files short by its
+  size, the deletion being what is open less what is left, and records none
+  of it when the object is at least as large as the entry. The reconcile
+  that closes the entry once the object is gone books the rest: the
+  deletion is booked late, and errs high until then. Nothing in a root that
+  holds a manifest is counted: it is that upload's. Nor is an object with a
+  `.` or `..` segment in its key, which no sweep keeps. When the listing that tells whether such a
   root holds one fails, the upload goes unrecorded, named, and its entries
   stay open, as `budget reconcile` holds it. They count none of an upload
   whose files they count none of. In a root S3 denies them listing, they leave the copies, and the
