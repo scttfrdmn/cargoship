@@ -148,10 +148,9 @@ lower it. So either:
   or move the local file aside) and set the budgets again. A new store has no
   recorded spend, so it counts nothing of what is already stored.
 
-## Next release (unreleased)
+## v0.52.0
 
-These changes are on `main` and ship in the next release. Each row says what
-changed from v0.51.1, the last release.
+Each row says what changed from v0.51.1.
 
 ::: warning Upgrade notes
 - **Budgets: grant the accrual ledger's permissions before you upgrade a machine
@@ -694,7 +693,7 @@ were written; read them with these corrections (#1660).
   source): in v0.51.x a single-source `ghostship run SOURCE_DIR S3_URL` has no
   flag for an empty source or a large deletion. Such an agent has to move to
   a config and set `allow_empty_source` or `max_delete_percent` on the watch
-  path. From the next release it takes `--allow-empty-source` and
+  path. From v0.52.0 it takes `--allow-empty-source` and
   `--max-delete-percent` ([Fleet](#fleet), #1632).
 - **v0.51.0, the #1460 row** (a config boolean that isn't `true` or `false`):
   it stops every *other* command with exit `2`. `cargoship config --validate`
