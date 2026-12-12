@@ -213,7 +213,10 @@ func TestResume_StoredBytesCountTheChunksItSkipped(t *testing.T) {
 	RequireChunkedUpload(&first)
 	p, err := NewPipeline(&first)
 	require.NoError(t, err)
-	interruptAfterFirst(t, p, hold, src)
+	// Wait for the first chunk to be recorded, not only for the second to be
+	// held: on real S3 the first one's PUT can still be in flight, and an
+	// interrupt then stores nothing for the resume to skip (#2178).
+	interruptAfterFirstRecorded(t, p, hold, src)
 
 	cfg := resumeConfig(t, base, uploadID)
 	cfg.S3Client = f.plain
