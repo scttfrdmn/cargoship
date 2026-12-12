@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-12
+
 The fixes from audit 4 (#1603), and budgets that follow what S3 bills (#1444). A budget store now
 keeps an accrual ledger: stored data accrues month by month, a deletion closes what it deleted and
 books any early-deletion charge, each budget has a window, and the gate refuses an upload that would
