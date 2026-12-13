@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.2] - 2026-12-13
+
+The product code is identical to v0.52.0 and v0.52.1. This release exists so that the current
+version carries a passing real-AWS verification report. Before the tag, the real-AWS suite was run
+on `main`.
+
+### Fixed
+- **v0.52.1's real-AWS lane failed on a test, not on CargoShip** (#2182). The 20-file corpus
+  round-tripped byte-identical, and 55 of 56 suites passed.
+  `TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash` failed because of clock skew:
+  - A resume sweeps an unnamed object only if S3 dates it before the second the resume started,
+    by the host's clock.
+  - The test waited only until the next second of the runner's clock.
+  - With S3's clock ahead, S3 dated the stopped run's copy to the resume's second, and the sweep
+    rightly kept it.
+
+  The test now also waits past S3's date of that copy. **No product code changed.** The failed
+  report stays attached to the v0.52.1 release, and its row in the verification table is kept.
+
 ## [0.52.1] - 2026-12-13
 
 Identical product code to v0.52.0. It is released so that the current version carries a passing
