@@ -23,9 +23,24 @@ current release; where earlier releases differ, the page says so.
 | Files that can't be read | **The upload fails** | For example, permission denied. It exits 1 and writes no final manifest. |
 | Names that aren't valid UTF-8 | **The upload fails** | Each one is named on stderr, and the run writes no final manifest (since v0.44.0). Storing such names losslessly is tracked in [#1049](https://github.com/scttfrdmn/cargoship/issues/1049). |
 
-CargoShip doesn't snapshot your filesystem. A file that is being written while it
-is uploaded can be captured part-way through. For data that changes during a
-backup, upload from a filesystem snapshot, or pause the writers.
+CargoShip doesn't snapshot your filesystem. It stats each open file again once
+it has read it, and a file that changed during the read isn't stored as read:
+
+- A file uploaded as its own object is sent again when its size or modification
+  time changed ([#1015](https://github.com/scttfrdmn/cargoship/issues/1015)).
+- A file archived in a chunk is checked for its size, its modification time and,
+  except on Windows, its status change time
+  ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)). In a chunk of
+  three or more files it is read again, up to three reads in all. A file in a
+  chunk of one or two files is streamed into the chunk as it is read, so it
+  can't be read again: its chunk fails, and the upload exits 1. Before v0.53.0
+  a file rewritten in place while a chunk read it, such as a database or a VM
+  image, could be stored torn, and `verify --deep` passed it.
+
+A change within the file system's timestamp resolution isn't seen, nor, on
+Windows, a same-size rewrite whose writer sets the modification time back. For
+data that changes during a backup, upload from a filesystem snapshot, or pause
+the writers.
 
 ### Symbolic links
 

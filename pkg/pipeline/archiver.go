@@ -7,6 +7,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -291,6 +292,10 @@ type ArchiverStage struct {
 	// warnedSize holds the paths warnChangedSize has warned of (#1820).
 	warnedSize sync.Map
 
+	// readHook, when set, wraps the reader the parallel path reads a source
+	// file's bytes through, so a test can rewrite the file mid-read (#2200).
+	readHook func(path string, r io.Reader) io.Reader
+
 	// Atomic counters
 	jobsProcessed        int64
 	jobsFailed           int64
@@ -546,18 +551,14 @@ func (s *ArchiverStage) Stop() error {
 }
 
 // getMmapReader gets or creates a memory-mapped reader for a file (Phase 5)
-// Returns the reader, the mapped file's info and true if mmap was used, or nils
-// and false if the file is too small.
+// Returns the reader, the mapped file and true if mmap was used, or nils and
+// false if the file is too small. The caller stats the file around its read
+// (#2200), and releases the reader.
 // Issue #34 Phase 2.1: Now uses LRU cache with automatic eviction
-func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string) (*ioutils.MmapReader, os.FileInfo, bool, error) {
+func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string) (*ioutils.MmapReader, *os.File, bool, error) {
 	// Try to load from cache first
 	if reader, file, ok := s.mmapCache.Get(path); ok {
-		info, err := file.Stat()
-		if err != nil {
-			s.releaseMmapReader(path)
-			return nil, nil, false, err
-		}
-		return reader, info, true, nil
+		return reader, file, true, nil
 	}
 
 	// Open through a root anchored at the source dir (CSH-SEC-001): a path
@@ -572,11 +573,6 @@ func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string)
 		_ = file.Close()
 		return nil, nil, false, nil // Too small or not regular file
 	}
-	info, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, nil, false, err
-	}
 
 	// Create mmap reader
 	reader, err := ioutils.NewMmapReader(file)
@@ -588,7 +584,7 @@ func (s *ArchiverStage) getMmapReader(ctx context.Context, path, scanned string)
 	// Store in cache (handles LRU eviction if needed)
 	s.mmapCache.Put(path, reader, file)
 
-	return reader, info, true, nil
+	return reader, file, true, nil
 }
 
 // readContainedFile reads a whole source file through openContainedSourceFile,
@@ -606,10 +602,96 @@ func (s *ArchiverStage) readContainedFile(ctx context.Context, path, scanned str
 	// Sized from the open file, as os.ReadFile does; ReadAll grows the buffer if
 	// the file has grown since.
 	buf := bytes.NewBuffer(make([]byte, 0, info.Size()+bytes.MinRead))
-	if _, err := buf.ReadFrom(f); err != nil {
+	if _, err := buf.ReadFrom(s.hookRead(path, f)); err != nil {
+		return nil, nil, err
+	}
+	if err := checkUnchanged(path, f, info); err != nil { // #2200
 		return nil, nil, err
 	}
 	return buf.Bytes(), info, nil
+}
+
+// maxArchiveReads bounds the reads of a whole file that changes while the
+// parallel path reads it (#2200).
+const maxArchiveReads = 3
+
+// readUnchangedFile is readContainedFile for a whole file, read again while it
+// changes during the read, up to maxArchiveReads times in all (#2200). The
+// parallel path holds a file's bytes in memory until it writes them to the
+// tar, so it can take another read; the streaming path can't (see
+// addFileToArchiveWithMetadata). Each read opens the file afresh, so it is
+// checked against the scan's identity again (#1711).
+func (s *ArchiverStage) readUnchangedFile(ctx context.Context, path, scanned string) ([]byte, os.FileInfo, error) {
+	for reads := 1; ; reads++ {
+		data, info, err := s.readContainedFile(ctx, path, scanned)
+		var changed *changedWhileReadError
+		if !errors.As(err, &changed) {
+			return data, info, err
+		}
+		if reads == maxArchiveReads {
+			changed.reads = reads
+			return nil, nil, changed
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+}
+
+// changedWhileReadError reports a source file that changed while the archiver
+// read it (#2200): a stat of the open file after the read differs from the one
+// before it, which the tar header and the manifest describe the bytes by.
+type changedWhileReadError struct {
+	path          string
+	before, after os.FileInfo
+	reads         int // set when the file was read more than once
+}
+
+func (e *changedWhileReadError) Error() string {
+	each := ""
+	if e.reads > 1 {
+		each = fmt.Sprintf(", on each of its %d reads", e.reads)
+	}
+	return fmt.Sprintf("%s changed while it was being archived%s (%s, became %s); upload it again",
+		e.path, each, describeStat(e.before), describeStat(e.after))
+}
+
+// describeStat is info's size and times, as changedWhileReadError says them.
+func describeStat(info os.FileInfo) string {
+	s := fmt.Sprintf("%d bytes, modified %s", info.Size(), info.ModTime().Format(time.RFC3339Nano))
+	if c := statusChangeTime(info); !c.IsZero() {
+		s += ", status changed " + c.Format(time.RFC3339Nano)
+	}
+	return s
+}
+
+// checkUnchanged stats f, a source file just read, and returns a
+// *changedWhileReadError when it differs from before, its stat from before the
+// read, in size, modification time or (but on Windows) status change time
+// (#2200). A file rewritten in place while it was read, as a database or a VM
+// image is, otherwise had its torn bytes stored, recorded with the old
+// modification time and, with per-file checksums, the torn bytes' checksum, so
+// `verify --deep` passed it. Direct mode checks its PUTs the same way (#1015),
+// and GNU tar its reads ("file changed as we read it"). A change finer than
+// the file system's time granularity can go unseen.
+func checkUnchanged(path string, f *os.File, before os.FileInfo) error {
+	after, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat %s after reading it: %w", path, err)
+	}
+	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) ||
+		!statusChangeTime(after).Equal(statusChangeTime(before)) {
+		return &changedWhileReadError{path: path, before: before, after: after}
+	}
+	return nil
+}
+
+// hookRead is r, wrapped by readHook when a test set it.
+func (s *ArchiverStage) hookRead(path string, r io.Reader) io.Reader {
+	if s.readHook == nil {
+		return r
+	}
+	return s.readHook(path, r)
 }
 
 // releaseMmapReader decrements reference count (Phase 5)
@@ -1059,7 +1141,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 				// Phase 5 Optimized: Use mmap for split files to enable zero-copy sharing
 				if fd.File.TotalParts > 1 {
 					// Try to use mmap for large files (shared across all parts)
-					mmapReader, info, usedMmap, err := s.getMmapReader(ctx, fd.Path, scannedID(fd.File))
+					mmapReader, mapped, usedMmap, err := s.getMmapReader(ctx, fd.Path, scannedID(fd.File))
 					if err != nil {
 						fd.Err = fmt.Errorf("failed to open file: %w", err)
 						close(fd.Done)
@@ -1067,6 +1149,13 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 					}
 
 					if usedMmap {
+						info, err := mapped.Stat()
+						if err != nil {
+							fd.Err = fmt.Errorf("failed to stat file: %w", err)
+							s.releaseMmapReader(fd.Path)
+							close(fd.Done)
+							continue
+						}
 						fd.Info = info
 						// Use mmap - read directly from mapped memory at offset
 						offset := fd.File.Offset
@@ -1075,19 +1164,32 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 							length = fd.File.Size
 						}
 
-						// ReadAt from mmap (zero-copy from OS perspective)
+						// ReadAt from mmap (zero-copy from OS perspective): one
+						// ReadAt through the section, wrapped by readHook when a
+						// test set it.
 						partData := make([]byte, length)
-						n, err := mmapReader.ReadAt(partData, offset)
-						if err != nil && err != io.EOF {
+						n, err := io.ReadFull(s.hookRead(fd.Path, io.NewSectionReader(mmapReader, offset, length)), partData)
+						if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
 							fd.Err = fmt.Errorf("failed to read from mmap: %w", err)
 							s.releaseMmapReader(fd.Path)
 							close(fd.Done)
 							continue
 						}
-						fd.Data = partData[:n]
+						// #2200: the mapping shows the file as it is, so a
+						// part read while the file was rewritten is torn. It
+						// fails rather than being read again: the file's other
+						// parts are read at other times.
+						err = checkUnchanged(fd.Path, mapped, info)
 						s.releaseMmapReader(fd.Path)
+						if err != nil {
+							fd.Err = err
+							close(fd.Done)
+							continue
+						}
+						fd.Data = partData[:n]
 					} else {
-						// File too small for mmap - use regular read
+						// File too small for mmap - use regular read. #2200: a
+						// part whose file changed during the read fails, as above.
 						data, info, err := s.readContainedFile(ctx, fd.Path, scannedID(fd.File))
 						if err != nil {
 							fd.Err = fmt.Errorf("failed to read file: %w", err)
@@ -1119,8 +1221,10 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 						fd.Data = partData
 					}
 				} else {
-					// Not a split file - read entire file normally
-					data, info, err := s.readContainedFile(ctx, fd.Path, scannedID(fd.File))
+					// Not a split file - read entire file normally. #2200: and
+					// again, a bounded number of times, while it changes during
+					// the read.
+					data, info, err := s.readUnchangedFile(ctx, fd.Path, scannedID(fd.File))
 					if err != nil {
 						fd.Err = fmt.Errorf("failed to read file: %w", err)
 					} else {
@@ -1253,7 +1357,6 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 		}
 	} else {
 		length = info.Size()
-		noteArchivedSize(job, file, length, info.ModTime())
 	}
 
 	// Create tar header
@@ -1330,6 +1433,18 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	if copied != length {
 		return 0, fmt.Errorf("%s changed while being archived: copied %d of %d bytes; upload it again", file.Path, copied, length)
 	}
+	// #2200: a file rewritten in place while it was copied (the same size, or
+	// grown) was stored torn, with the old modification time and the torn
+	// bytes' checksum. Its bytes are in the tar stream, which can't be rewound
+	// (an uploader may have sent them already), and a second member of the
+	// same name wouldn't help: restore and `verify --deep` take a name's first
+	// member (#1046). So the chunk fails, as for a file that shrank (#910), and
+	// the next run archives the file again. Recorded only after the check, the
+	// size, modification time and checksum describe bytes that were stored.
+	if err := checkUnchanged(file.Path, f, info); err != nil {
+		return 0, err
+	}
+	noteArchivedSize(job, file, length, info.ModTime()) // #910; a split part keeps the scan's
 	if hasher != nil {
 		hasher.record(job, file)
 	}
