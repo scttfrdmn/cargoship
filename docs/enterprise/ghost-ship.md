@@ -863,6 +863,86 @@ fleet uses the writer name, delete it with
 `cargoship scuttle --bucket BUCKET --prefix writers/<id>`.
 :::
 
+### Moving a fleet to a new base
+
+Since v0.52.0 `ghostship init`, `sign-config --config-url`, `iam-policy` and
+`ghostship run` refuse a fleet base with a `fleet` segment that has another segment after
+it, or `*`, `?` or `$`, with exit `2`
+([#1610](https://github.com/scttfrdmn/cargoship/issues/1610),
+[#1613](https://github.com/scttfrdmn/cargoship/issues/1613)), so an agent on such a base
+stops when it restarts on v0.52.0. Move such a fleet before you upgrade its agents.
+`ghostship scuttle --purge-data` still takes the old base.
+
+A writer's IAM identity, `cargoship-writer-<id>`, is named by its writer ID alone and is
+account-wide: it doesn't depend on the base. So `ghostship init --mint` with a writer ID
+that already has one refuses ("already exists"), and `ghostship scuttle <id>` deletes it
+whichever base it was made for, including when a bundle for the new base uses it. Pick
+one of these two orders.
+
+**Keeping the writer IDs.** A signed-config agent, the one `init`'s bundle runs, keeps its
+data at `writers/<id>/` in the bucket root whatever its base
+([#958](https://github.com/scttfrdmn/cargoship/issues/958)). Only its config moves, so its
+next cycle builds on its last version as before. For each writer:
+
+1. Emit its policy for the new base, with the flags its policy was made with
+   (`--kms-key-arn`, `--region`):
+   `cargoship ghostship iam-policy s3://BUCKET/NEWBASE --writer-id ID --write-only -o ID-policy.json`.
+2. Sign its config for the new base, with its watch paths and `s3_config` unchanged, and
+   upload the two objects there:
+
+   ```bash
+   cargoship ghostship sign-config ID.yaml --key ./keys/config-signing-private.pem \
+     --config-url s3://BUCKET/NEWBASE
+   aws s3 cp ID.yaml     s3://BUCKET/NEWBASE/fleet/ID/config.yaml
+   aws s3 cp ID.yaml.sig s3://BUCKET/NEWBASE/fleet/ID/config.yaml.sig
+   ```
+
+3. Put the new policy in place of the one attached. For a writer made with `--mint`, that
+   is a new default version of its managed policy:
+   `aws iam create-policy-version --policy-arn arn:aws:iam::ACCOUNT:policy/cargoship/cargoship-writer-ID --policy-document file://ID-policy.json --set-as-default`.
+   IAM keeps at most five versions of a policy, so delete its oldest non-default version
+   first if it has five. The identity, and the `aws-credentials` in the writer's bundle,
+   stay as they are. Until the next step, the agent can't read its old config, so it keeps
+   running the config it last adopted and reports a `config_error`.
+4. Point the agent at the new base: in the bundle's `compose.yaml`, change the value after
+   `--config-url` to `s3://BUCKET/NEWBASE`, keep the `cargoship-state` volume, and run
+   `docker compose up -d`. The agent keeps its saved config per control location, so at the
+   new base it starts as on a first start, and adopts the config if it verifies.
+5. Remove the old base's two config objects:
+   `aws s3 rm s3://BUCKET/OLDBASE/fleet/ID/config.yaml` and
+   `aws s3 rm s3://BUCKET/OLDBASE/fleet/ID/config.yaml.sig`.
+
+**Don't run `ghostship scuttle ID`** for a writer that keeps its ID: it deletes
+`cargoship-writer-ID`, which the moved writer still runs as, and the agent stops backing up.
+
+**With new writer IDs.** For each writer:
+
+1. Provision the new writer under the new base:
+   `cargoship ghostship init s3://BUCKET/NEWBASE --writer-id NEWID --public-key ./keys/config-signing-public.pem --out ./NEWID --mint`
+   (or without `--mint`, attaching its `iam-policy.json` to a new identity yourself).
+2. Give its `config.yaml` the old writer's watch paths, sign it with
+   `--config-url s3://BUCKET/NEWBASE`, and upload it to `s3://BUCKET/NEWBASE/fleet/NEWID/`,
+   as the bundle's README says.
+3. On the box, stop the old agent and start the new one:
+   `docker compose -f ./OLDID/compose.yaml down`, then
+   `docker compose -f ./NEWID/compose.yaml up -d`. Its data goes to `writers/NEWID/`, so its
+   first cycle uploads everything.
+4. Revoke the old writer and remove its config:
+   `cargoship ghostship scuttle OLDID --purge-data s3://BUCKET/OLDBASE --yes`. Its backups at
+   `writers/OLDID/` in the bucket root stay, and can still be restored: the purge reports a
+   signed-config agent's data rather than deleting it. `fleet status` and `fleet monitor`
+   keep listing `OLDID` with its last heartbeat until you delete them, with
+   `cargoship scuttle --bucket BUCKET --prefix writers/OLDID`, once you no longer need them.
+
+**An agent run as `ghostship run SOURCE_DIR S3_URL`** writes under `S3_URL/writers/<id>/`,
+so its data prefix moves with the base, and its first cycle at the new base uploads
+everything, whether or not it keeps its ID. To keep the ID, emit its policy with
+`ghostship iam-policy s3://BUCKET/NEWBASE --writer-id ID --data-under-base`, and the other
+flags its policy was made with, put it in place
+as in step 3 above, and restart the agent with the new `S3_URL`. Delete the old base's copy
+with `cargoship scuttle --bucket BUCKET --prefix OLDBASE/writers/ID` once you no longer need
+it, not with `ghostship scuttle`.
+
 ## Deployment
 
 The recommended path is the bundle `cargoship ghostship init` emits (see

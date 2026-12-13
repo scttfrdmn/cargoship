@@ -126,6 +126,8 @@ Add these only if you use the matching features:
   and say so on stderr; `restore` and `browse` wait at most 10 seconds for it.
   See [How CargoShip prices](/guides/cost/pricing).
 - **CloudWatch alerts** — `cloudwatch:PutMetricData`.
+- **An S3 budget store** — read and write on its objects, the accrual ledger's
+  included; see [An S3 budget store](#an-s3-budget-store) below.
 
 ::: tip Least privilege
 Scope `Resource` to the exact bucket and prefix you archive into rather than
@@ -141,6 +143,43 @@ Keep `s3:ListBucket` on the prefix. Besides listing uploads, a new upload uses i
 to check that no upload already has its ID before it writes; without it that
 check is skipped.
 :::
+
+### An S3 budget store
+
+A [budget store](/guides/cost/budgets#where-budgets-are-stored) on S3
+(`cost_control.budget_store_location: s3://BUCKET/PREFIX`, or
+`CARGOSHIP_BUDGET_STORE`) is read and written with the same credentials as the
+command's other requests, on every machine that shares it. The policy above
+covers a store in `my-bucket`. For a store in another bucket, or a policy scoped
+to a prefix, add these statements, here for `s3://my-admin-bucket/budgets`:
+
+```json
+{
+  "Sid": "CargoShipBudgetStoreList",
+  "Effect": "Allow",
+  "Action": "s3:ListBucket",
+  "Resource": "arn:aws:s3:::my-admin-bucket"
+},
+{
+  "Sid": "CargoShipBudgetStoreObjects",
+  "Effect": "Allow",
+  "Action": ["s3:GetObject", "s3:PutObject"],
+  "Resource": [
+    "arn:aws:s3:::my-admin-bucket/budgets/global.json",
+    "arn:aws:s3:::my-admin-bucket/budgets/projects/*",
+    "arn:aws:s3:::my-admin-bucket/budgets/accrual/*"
+  ]
+}
+```
+
+- **`accrual/*` is the accrual ledger**, new in v0.52.0. Without it, every upload
+  under a cost budget is refused, and every command that loads the store warns,
+  naming the object. A policy written for v0.51 grants only `global.json` and
+  `projects/*`.
+- **`budget remove`** also needs `s3:DeleteObject` on `projects/*`: it deletes
+  the project's object.
+- **`budget reconcile`** lists your data's prefixes too; see
+  [Reconcile permissions](/guides/cost/budgets#reconcile-permissions).
 
 ## Verify access
 
