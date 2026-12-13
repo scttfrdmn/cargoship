@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // SupersededDifference is how an older version's name and a newer one can
@@ -35,6 +38,43 @@ func rootName(destDir, out string) string {
 		return out
 	}
 	return filepath.Join(destDir, name)
+}
+
+// procLCMapStringEx is kernel32's LCMapStringEx, which upcase asks.
+var procLCMapStringEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringEx")
+
+// lcmapUppercase is LCMapStringEx's LCMAP_UPPERCASE: without
+// LCMAP_LINGUISTIC_CASING, by "file system rules" (winnls.h).
+const lcmapUppercase = 0x00000200
+
+// upcase is name as a destination that ignores case but not Unicode
+// normalization compares it (upcases, #2192): on Windows, an NTFS, ReFS or
+// exFAT volume. NTFS upcases each UTF-16 code unit of a name by its volume's
+// $UpCase table, which format copies from the system's table, so it is that
+// table, which LCMapStringEx upcases by for LOCALE_NAME_INVARIANT without
+// LCMAP_LINGUISTIC_CASING ("file system rules", Microsoft's LCMapStringEx
+// reference). It isn't Unicode's mapping. The table, unchanged since Windows
+// 8.1 (dfir.ru, "Playing with case-insensitive file names", 2021), leaves
+// letters as they are that Unicode upcases (212 in the BMP, per that
+// source), and Windows 7 stopped upcasing ς (ntfs-3g's
+// ntfs_upcase_table_build). A volume formatted by Vista or earlier keeps its
+// older table, which this doesn't know. Where the system can't be asked,
+// it is Unicode's simple uppercase mapping (simpleUpcase).
+// TestOutputKey_FoldsAsTheDestinationDoes measures foldPairs on the volume
+// the test runs on.
+func upcase(name string) string {
+	src, err := windows.UTF16FromString(name)
+	if err != nil || len(src) < 2 || procLCMapStringEx.Find() != nil {
+		return simpleUpcase(name)
+	}
+	invariant := []uint16{0} // LOCALE_NAME_INVARIANT, ""
+	dst := make([]uint16, len(src))
+	n, _, _ := procLCMapStringEx.Call(uintptr(unsafe.Pointer(&invariant[0])), lcmapUppercase,
+		uintptr(unsafe.Pointer(&src[0])), uintptr(len(src)), uintptr(unsafe.Pointer(&dst[0])), uintptr(len(dst)), 0, 0, 0)
+	if n != uintptr(len(src)) {
+		return simpleUpcase(name)
+	}
+	return windows.UTF16ToString(dst)
 }
 
 // unwritableName is why Windows can't create out, the path under destDir a
