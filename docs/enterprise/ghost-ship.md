@@ -223,8 +223,20 @@ system links such as macOS's `/tmp` → `/private/tmp`. A `..` after a link clim
 of the directory the link points to, as the OS reads it, so since v0.52.0 the agent
 treats `/volume1/share/../secret` as reached through `share` too
 ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)); `validate-config` and
-`sign-config` refuse such a path outright. The error then names the link and the
-directory the path resolves to:
+`sign-config` refuse such a path outright.
+
+On Windows a **junction** or a **volume mount point** on the path is a link too
+([#2205](https://github.com/scttfrdmn/cargoship/issues/2205)). Any user who can write
+the parent directory can make a junction (`mklink /J`, no privilege needed), and
+before v0.53.0 one wasn't seen, so the agent followed it without the key and never
+pinned it. A volume mount point counts as well: it is the same kind of reparse point,
+so the agent can't tell it from a junction, and a junction can name a volume too. To
+watch a mounted volume without the key, watch it by its drive letter. The refusal
+then says `is a junction, mount point or other reparse point to D`, or `resolves to D
+through the junction, mount point or other reparse point L`. A followed junction is
+pinned, and refused once it is repointed, as a symbolic link is.
+
+The error then names the link and the directory the path resolves to:
 
 ```text
 watch path /volume1/share/docs resolves to /volume2/share/docs through the symbolic link /volume1/share, and ghostship follows a symlinked watch path only when its config sets follow_root_symlink: true on it (#1359). ...
