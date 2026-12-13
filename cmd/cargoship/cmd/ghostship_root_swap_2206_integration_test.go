@@ -97,7 +97,7 @@ func TestGhostshipRun_AParentSwappedForALinkAfterTheCheckIsRefused(t *testing.T)
 		"the other directory's files must not be backed up")
 	assert.Empty(t, e.keys(t, prefix+"/uploads"), "nothing may be stored") // keys adds the "/"
 	require.Error(t, err, "a parent swapped for a link after the check must be refused")
-	assert.Contains(t, err.Error(), "watch path "+docs+" is now reached through the symbolic link "+share+
+	assert.Contains(t, err.Error(), "watch path "+docs+" is now reached through the link "+share+
 		", which it wasn't when this cycle checked it, so the cycle stopped before the scan (#2206)")
 
 	st, found, err := fleet.ReadWriterStatus(context.Background(), e.s3, e.bucket, prefix)
