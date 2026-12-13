@@ -52,6 +52,26 @@ func (f *modeFixture) allKeys(t *testing.T, prefix string) []string {
 	return keys
 }
 
+// lastModified is S3's LastModified of the one object under prefix whose key
+// ends in suffix.
+func (f *modeFixture) lastModified(t *testing.T, prefix, suffix string) time.Time {
+	t.Helper()
+	var at time.Time
+	pages := s3.NewListObjectsV2Paginator(f.plain, &s3.ListObjectsV2Input{Bucket: aws.String(f.bucket), Prefix: aws.String(prefix)})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(f.ctx)
+		require.NoError(t, err)
+		for _, o := range page.Contents {
+			if strings.HasSuffix(aws.ToString(o.Key), suffix) {
+				require.True(t, at.IsZero(), "one object under %s ends in %s", prefix, suffix)
+				at = aws.ToTime(o.LastModified)
+			}
+		}
+	}
+	require.False(t, at.IsZero(), "an object under %s ends in %s, with a LastModified", prefix, suffix)
+	return at
+}
+
 // TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash pins #2052.
 // s3://b/x//y gives the prefix x//y, and the upload's manifests are keyed
 // under x//y/uploads/<id>/, the root a resume sweeps (#2043). The direct
@@ -118,8 +138,14 @@ func TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash(t *testing.T) {
 	// stores no copy of it, and the stopped run's is named by no manifest.
 	require.NoError(t, os.Remove(filepath.Join(src, "d00000.dat")))
 	// S3 dates an object to the second, and the sweep takes one from the
-	// second the resume started on for the resume's own.
-	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond)))
+	// second the resume started on, by this host's clock, for the resume's
+	// own. So the resume starts in a later second than S3 dated the stopped
+	// run's copy to, whatever the skew between the two clocks (#2182).
+	wait := time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond))
+	if s3Wait := time.Until(f.lastModified(t, top+"/", "/d00000.dat").Truncate(time.Second).Add(1100 * time.Millisecond)); s3Wait > wait {
+		wait = s3Wait
+	}
+	time.Sleep(wait)
 
 	cfg := resumeConfig(t, base, uploadID)
 	cfg.S3Client = f.client(http.DefaultTransport)
