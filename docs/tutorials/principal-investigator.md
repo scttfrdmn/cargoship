@@ -90,9 +90,16 @@ Forecasting tells you where things are heading; a budget with an alert threshold
 makes the system tell *you*. Your lab manager sets these per grant:
 
 ```bash
-cargoship budget set nsf-grant --cost 90000 --volume 20000 --cost-alert 0.8
+cargoship budget set nsf-grant --cost 90000 --volume 20000 --cost-alert 0.8 \
+  --period fixed --start 2026-09-01 --end 2029-08-31
 cargoship budget status nsf-grant
 ```
+
+`--period fixed` with the award's first and last days (UTC, both counted) makes
+the $90k a cap on the whole award. A new budget counts its cost per calendar
+month (UTC) unless you pass `--period`, so without it the same command would
+allow $90k a month; use `--period yearly` for an annual allocation. The volume
+quota has no window: it always counts everything recorded for the project.
 
 At 80% of the cost ceiling, alerts fire. Wire them to email or Slack so a
 threshold breach reaches you without anyone checking a dashboard — see
@@ -140,7 +147,8 @@ supports that decision is what you've already seen:
 
 - Your visibility rests on consistent `--project` tags (lab manager's job).
 - `cost projects` weekly; `forecast` / `burnrate` / `exhaustion` for flagged grants.
-- Budgets with `--cost-alert` plus [alerts](/guides/cost/alerts) push warnings to you.
+- Budgets over the grant's dates (`--period fixed`) with `--cost-alert`, plus
+  [alerts](/guides/cost/alerts), push warnings to you.
 - `cost report --grant --agency --format compliance` produces renewal-ready output.
 - Reallocation is a manual `budget set` decision, informed by the cost views.
 

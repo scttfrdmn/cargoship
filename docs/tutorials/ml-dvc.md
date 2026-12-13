@@ -73,14 +73,22 @@ CargoShip's budget system can treat your DVC cache as a project so its spend is
 visible separately from direct uploads:
 
 ```bash
-cargoship budget set my_research_data --cost 500
+cargoship budget set my_research_data --cost 500 --period monthly   # $500 a calendar month (UTC)
 
 dvc remote modify myremote project_id my_research_data
 dvc remote modify myremote enable_budget_check true
 ```
 
+A new budget counts its cost per calendar month (UTC) unless you pass `--period`
+(`yearly`, or `fixed` with `--start` and `--end` for a grant's dates); the volume
+quota has no window and counts everything recorded for the project.
+
 With `enable_budget_check true`, the plugin checks the project budget before each
-push and raises `DVCBudgetExceededError` if you're over. Every DVC upload is
+push and raises `DVCBudgetExceededError` if you're over. That check of its own
+compares the project's recorded spend since its first record with the limit,
+not the budget's window, so on a monthly budget it can refuse a push that
+CargoShip's own budget check would allow
+([Budget integration](/guides/dvc/plugin#budget-integration)). Every DVC upload is
 auto-tagged `dvc_cache=true` and `dvc_operation=push|pull`, so you can separate
 DVC from direct spend:
 
