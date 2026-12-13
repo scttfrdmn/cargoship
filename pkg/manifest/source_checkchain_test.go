@@ -76,6 +76,17 @@ func TestManifestStorageGuard_CheckChain(t *testing.T) {
 		{name: "trusted on request",
 			chain: []chainVersion{{id: "v1", manifest: at(sses3, recent), data: data(k1)}},
 			trust: true, wantNote: "trusted on request", wantHeads: -1},
+		// #2194: the next sync of a dataset whose HEAD is a deletion-only
+		// version written after a key rotation. It names no data, so its
+		// manifest is judged as stored, one HEAD.
+		{name: "a deletion-only HEAD after a key change",
+			chain: []chainVersion{{id: "v2", manifest: at(k2, recent), claim: k2.KMSKeyID},
+				{id: "v1", manifest: at(k1, recent), data: data(k1), claim: k1.KMSKeyID}},
+			wantHeads: 3},
+		{name: "a planted HEAD that names no data, records a key and isn't under one",
+			chain: []chainVersion{{id: "v2", manifest: at(sses3, recent), claim: k2.KMSKeyID},
+				{id: "v1", manifest: at(k1, recent), data: data(k1), claim: k1.KMSKeyID}},
+			wantRefus: "v2", wantHeads: -1},
 
 		// A write-only writer: S3 denies a HEAD of its data. Each version's
 		// data takes 2 HEADs, its key and its legacy one (#1105), and the

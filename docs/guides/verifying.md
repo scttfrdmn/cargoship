@@ -309,6 +309,17 @@ version that names them is checked against their key, so a planted manifest
 still can't. A version linked to one that records another dataset is refused as
 well, whatever its manifest's form.
 
+A version that names no data at all and records a KMS key for its data is
+checked against how its own manifest is stored, not against the data before it
+([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)). It is trusted when
+its manifest is stored under a KMS key, as a writer that can't see the data
+trusts one. A deletion-only sync after a key change writes such a version: its
+manifest records the new key and is stored under it, and the data before it is
+under the old key. Before, it was checked against that old key and refused, and
+every reader and every later sync refused the dataset. A manifest that names no
+data and is stored under the bucket's SSE-S3 default, or that records no KMS key,
+is still checked against the data before it.
+
 Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
 They read how the data is stored, with HEAD requests, and warn when `--deep`
 would refuse the manifest. From the version read down its chain, they HEAD
