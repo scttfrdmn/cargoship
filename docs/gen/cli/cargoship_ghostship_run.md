@@ -27,7 +27,8 @@ A watch path that is a symbolic link, or has one in a directory above it, is
 refused unless the config sets 'follow_root_symlink: true' on it. The agent then
 backs up the directory the path resolves to, pins it (in the baseline, with
 --config-url), and refuses the path once it resolves anywhere else. A SOURCE_DIR
-reached through a link is always refused.
+reached through a link is always refused. On Windows a junction or a volume
+mount point is a link here too.
 
 With --config-url, the config is PULLED from BASE/fleet/&lt;id&gt;/config.yaml and must
 verify against the ed25519 --public-key (the agent bakes only the public key). An

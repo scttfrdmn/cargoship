@@ -56,6 +56,7 @@ var (
 // when any directory above it is (#1417): /x/share/docs, where share is a
 // link, reads wherever share points, exactly as a link at docs would. Each
 // component of the absolute path is checked, so a link anywhere in it counts.
+// On Windows a junction or a mount point is a link too (linkInPath, #2205).
 //
 //   - A path reached through no link is backed up as it is, unless it is
 //     pinned: a followed link that became a directory is refused like a link
@@ -71,7 +72,8 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	if _, lerr := os.Lstat(path); lerr != nil {
 		return path, false, nil
 	}
-	link := linkInPath(path)
+	found := firstLink(path, osLinks.lstat)
+	link := found.path
 	if link == "" {
 		if follow && pinned != "" {
 			return "", false, fmt.Errorf("watch path %s is no longer reached through a symbolic link, but this writer "+
@@ -86,13 +88,14 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 	// made absolute first, so a link in the working directory is resolved
 	// too; made absolute after, through $PWD, the pin kept that link, and a
 	// link repointed since matched it.
-	resolved, rerr := filepath.EvalSymlinks(underWorkingDir(path))
+	// #2205: through a junction too, which EvalSymlinks doesn't follow.
+	resolved, rerr := resolveRoot(path, osLinks)
 	// what says how path reaches the directory it resolves to (to).
 	what := func(to string) string {
 		if link == path || link == absPath(path) {
-			return "is a symbolic link to " + to
+			return "is " + linkKind(found.mode) + " to " + to
 		}
-		return fmt.Sprintf("resolves to %s through the symbolic link %s", to, link)
+		return fmt.Sprintf("resolves to %s through the %s %s", to, linkNoun(found.mode), link)
 	}
 	if !follow {
 		to := resolved
@@ -127,7 +130,7 @@ func watchRoot(path string, follow bool, pinned string, hints rootLinkHints) (di
 // link, the working directory's included, as watchRoot resolves a path; ""
 // when it names none.
 func resolvedPin(pinned string) string {
-	dir, err := filepath.EvalSymlinks(underWorkingDir(pinned))
+	dir, err := resolveRoot(pinned, osLinks)
 	if err != nil {
 		return ""
 	}
@@ -161,21 +164,118 @@ func absPath(path string) string {
 }
 
 // linkInPath returns the first component of path, made absolute, that is a
-// symbolic link: path itself, or a directory above it (#1417). It returns ""
-// when no component is one, or when one can't be read (the scan then names
-// the path, #705). Each component is checked with Lstat, rather than
-// comparing the path with filepath.EvalSymlinks', which on Windows also
-// rewrites a short (8.3) name or a component's case without any link.
+// link: path itself, or a directory above it (#1417). It returns "" when no
+// component is one, or when one can't be read (the scan then names the path,
+// #705). Each component is checked with Lstat, rather than comparing the path
+// with filepath.EvalSymlinks', which on Windows also rewrites a short (8.3)
+// name or a component's case without any link.
+//
+// #2205: a link is what dvc status takes for one (linkOnPath, #1829): a
+// symbolic link, or on Windows a junction or a mount point, which Lstat gives
+// ModeIrregular without ModeDir since Go 1.23. The OS follows either, and a
+// junction needs no privilege to make (mklink /J), so with only ModeSymlink a
+// junction above the watch path reopened #1417's escape. A volume mount point
+// counts too: it has a junction's reparse tag, so Lstat can't tell the two
+// apart, and a junction any user makes can name a volume as well. A OneDrive
+// folder, ModeDir with ModeIrregular, is a directory, not a link.
 //
 // #1614: the components are taken as written, not cleaned as text first. The
 // OS resolves a ".." after a link from the link's target, so /x/link/../secret
 // cleaned to /x/secret, where no link was found, while the scan read
 // wherever link/.. resolves. A ".." here comes before any link, so it is the
 // parent the OS takes too.
-func linkInPath(path string) string {
+func linkInPath(path string) string { return firstLink(path, os.Lstat).path }
+
+// linkReader reads the links on a path: os.Lstat and os.Readlink, but in a
+// test.
+type linkReader struct {
+	lstat    func(string) (fs.FileInfo, error)
+	readlink func(string) (string, error)
+}
+
+// osLinks reads links with package os.
+var osLinks = linkReader{lstat: os.Lstat, readlink: os.Readlink}
+
+// maxRootLinks is how many links followLinks follows on one path before it
+// gives up, as filepath.EvalSymlinks does.
+const maxRootLinks = 255
+
+// resolveRoot is the directory path resolves to, through every link on it,
+// made absolute first (underWorkingDir): what watchRoot follows a watch path
+// to, and pins. It is filepath.EvalSymlinks' result when no link is left in
+// that. #2205: on Windows EvalSymlinks follows a symbolic link, but not a
+// junction or a mount point, which Lstat gives ModeIrregular: it takes one in
+// a parent for a file, and fails with "not a directory", and leaves one at
+// the end of the path as it is, so the junction itself was the pin. Then
+// each link is replaced by its target in turn (followLinks). A path neither
+// resolves gives EvalSymlinks' error.
+func resolveRoot(path string, links linkReader) (string, error) {
+	p := underWorkingDir(path)
+	resolved, err := filepath.EvalSymlinks(p)
+	if err == nil && firstLink(resolved, links.lstat).path == "" {
+		return resolved, nil
+	}
+	followed, ferr := followLinks(p, links)
+	switch {
+	case ferr == nil:
+		return followed, nil
+	case err != nil:
+		return "", err
+	}
+	return "", ferr
+}
+
+// followLinks is p, an absolute path, with the first link on it (firstLink)
+// replaced by its target, again until no link is left, and then given to
+// filepath.EvalSymlinks, which cleans it and, on Windows, gives each name its
+// case and the long form of a short (8.3) one, as for a path with no
+// junction. A relative target is read from the link's directory, and one
+// rooted on a drive (\data) from the link's drive.
+func followLinks(p string, links linkReader) (string, error) {
+	sep := string(filepath.Separator)
+	for range maxRootLinks {
+		l := firstLink(p, links.lstat)
+		if l.path == "" {
+			return filepath.EvalSymlinks(p)
+		}
+		target, err := links.readlink(l.path)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case filepath.IsAbs(target):
+		case filepath.VolumeName(target) == "" && target != "" && os.IsPathSeparator(target[0]):
+			target = filepath.VolumeName(l.path) + target
+		default:
+			target = filepath.Dir(l.path) + sep + target
+		}
+		p = target
+		if l.rest != "" {
+			p += sep + l.rest
+		}
+	}
+	return "", fmt.Errorf("more than %d links on the path", maxRootLinks)
+}
+
+// linkNoun is linkKind without its article: "symbolic link", or "junction,
+// mount point or other reparse point".
+func linkNoun(mode fs.FileMode) string { return strings.TrimPrefix(linkKind(mode), "a ") }
+
+// rootLink is the first link on a path (firstLink): the component that is
+// one, made absolute, its type bits, as lstat gives them, and what of the path
+// follows it, as written. Its path is "" when there is none.
+type rootLink struct {
+	path string
+	mode fs.FileMode
+	rest string
+}
+
+// firstLink is linkInPath's walk, with each component read by lstat (os.Lstat
+// but in a test), and what it found.
+func firstLink(path string, lstat func(string) (fs.FileInfo, error)) rootLink {
 	abs, err := absAsWritten(path)
 	if err != nil {
-		return ""
+		return rootLink{}
 	}
 	vol := filepath.VolumeName(abs)
 	cur := vol + string(filepath.Separator)
@@ -183,7 +283,8 @@ func linkInPath(path string) string {
 	// low byte of any rune, so a component such as Яндекс (Я is U+042F) was
 	// split at "/" and Lstat failed, which hid a link after it.
 	isSep := func(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
-	for _, part := range strings.FieldsFunc(abs[len(vol):], isSep) {
+	parts := strings.FieldsFunc(abs[len(vol):], isSep)
+	for i, part := range parts {
 		switch part {
 		case ".":
 			continue
@@ -192,15 +293,15 @@ func linkInPath(path string) string {
 			continue
 		}
 		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
+		info, err := lstat(cur)
 		if err != nil {
-			return ""
+			return rootLink{}
 		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			return cur
+		if linkOnPath(info.Mode()) {
+			return rootLink{path: cur, mode: info.Mode(), rest: strings.Join(parts[i+1:], string(filepath.Separator))}
 		}
 	}
-	return ""
+	return rootLink{}
 }
 
 // cacheKeyPathAsWritten is the source path an agent before v0.52.0 keyed the
