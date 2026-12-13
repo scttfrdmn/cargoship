@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -73,6 +74,14 @@ func upcase(name string) string {
 		uintptr(unsafe.Pointer(&src[0])), uintptr(len(src)), uintptr(unsafe.Pointer(&dst[0])), uintptr(len(dst)), 0, 0, 0)
 	if n != uintptr(len(src)) {
 		return simpleUpcase(name)
+	}
+	// NTFS maps each code unit by its table, which maps no surrogate, so a
+	// character outside the BMP keeps its case there, though LCMapStringEx
+	// upcases it (𐐨 to 𐐀): two names on windows-latest's NTFS.
+	for i, u := range src {
+		if utf16.IsSurrogate(rune(u)) {
+			dst[i] = u
+		}
 	}
 	return windows.UTF16ToString(dst)
 }
