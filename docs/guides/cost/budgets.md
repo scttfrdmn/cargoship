@@ -45,8 +45,9 @@ exposed under two names. Use whichever reads better in your workflow.
 ## Quick start
 
 ```bash
-# Set a $5000 cost budget and a 2000 GB volume quota for a project
-cargoship budget set genomics-2026 --cost 5000 --volume 2000
+# Set a $5000 cost budget for a grant's year, and a 2000 GB volume quota
+cargoship budget set genomics-2026 --cost 5000 --volume 2000 \
+  --period fixed --start 2026-07-01 --end 2027-06-30
 
 # Check where it stands
 cargoship budget status genomics-2026
@@ -54,6 +55,11 @@ cargoship budget status genomics-2026
 # Upload against it — the budget is checked before the upload runs
 cargoship upload ./dataset s3://research-data/genomics/ --project genomics-2026
 ```
+
+A new budget counts its cost per calendar month (UTC) unless you pass
+`--period`, so give a grant its dates, as here, or `--period yearly` for an
+annual allocation ([Budget windows](#budget-windows)). The volume quota has no
+window: it always counts everything recorded for the project.
 
 If the upload would push the project over either limit, it's refused with an
 error that shows the limit, the current figure, what this run adds, the projected
@@ -187,14 +193,15 @@ Every limit that applies is checked, and an upload must fit all of them:
 
 1. **Project budget**: if the upload's `--project` has a budget, its cost and
    volume limits are checked.
-2. **Global budget**: an org-wide ceiling on total spend and volume across all
-   projects. It's checked for every upload, whether or not the project has its
-   own budget. Once a budget store exists (after the first `budget set`), every
-   completed upload and sync counts toward it, with or without `--project`. Set
-   it with `--global`:
+2. **Global budget**: an org-wide ceiling on spend, in its window, and on
+   volume across all projects. It's checked for every upload, whether or not
+   the project has its own budget. Once a budget store exists (after the first
+   `budget set`), every completed upload and sync counts toward it, with or
+   without `--project`. Set it with `--global`; like a project's, a new global
+   budget's window is monthly unless you pass `--period`:
 
 ```bash
-cargoship budget set --global --cost 10000 --volume 5000
+cargoship budget set --global --cost 10000 --volume 5000 --period monthly   # $10000 a calendar month, 5000 GB in all
 cargoship budget status --global
 ```
 
@@ -232,12 +239,13 @@ you leave out keeps its value; the defaults apply to a new budget. To remove a
 limit on purpose, set it to `0` (unlimited).
 
 ```bash
-# Custom alert thresholds — warn earlier on a risky grant
+# Custom alert thresholds — warn earlier on a risky grant, over its dates
 cargoship budget set clinical-2026 --cost 25000 --volume 15000 \
-  --cost-alert 0.90 --volume-alert 0.85
+  --cost-alert 0.90 --volume-alert 0.85 \
+  --period fixed --start 2026-07-01 --end 2027-06-30
 
-# Raise a budget when more funds are approved (the volume quota and
-# alert thresholds above are kept)
+# Raise a budget when more funds are approved (the volume quota, alert
+# thresholds and window above are kept)
 cargoship budget set clinical-2026 --cost 30000
 
 # Remove all limits (make unlimited)
@@ -2192,12 +2200,12 @@ an S3 store; `--apply` needs its `accrual/*` permissions above.
 
 ## Common patterns
 
-**Per-grant tracking.** Give each grant its own project and budget, then check
-status for quarterly reporting:
+**Per-grant tracking.** Give each grant its own project and budget, over the
+grant's budget period, then check status for quarterly reporting:
 
 ```bash
-cargoship budget set nih-r01-genomics --cost 10000 --volume 5000
-cargoship budget set nih-r01-imaging  --cost 5000  --volume 2000
+cargoship budget set nih-r01-genomics --cost 10000 --volume 5000 --period fixed --start 2026-04-01 --end 2027-03-31
+cargoship budget set nih-r01-imaging  --cost 5000  --volume 2000 --period fixed --start 2026-04-01 --end 2027-03-31
 cargoship budget status nih-r01-genomics --json | jq '.budget_used'
 ```
 
@@ -2214,7 +2222,8 @@ done
 project warns early and blocks before any overage:
 
 ```bash
-cargoship budget set clinical-trial --cost 25000 --cost-alert 0.90
+cargoship budget set clinical-trial --cost 25000 --cost-alert 0.90 \
+  --period fixed --start 2026-01-01 --end 2028-12-31
 ```
 
 When an upload is blocked, your options are to raise the budget (if funds

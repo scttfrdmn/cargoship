@@ -74,13 +74,17 @@ conservatively. See
 ## Step 1 — Set a budget per project
 
 ```bash
-cargoship budget set nih-r01 --cost 2000 --volume 500
-cargoship budget set nsf-grant --cost 1200 --volume 300
-cargoship budget set industry --cost 800 --volume 200
+cargoship budget set nih-r01 --cost 2000 --volume 500 --period fixed --start 2026-04-01 --end 2027-03-31
+cargoship budget set nsf-grant --cost 1200 --volume 300 --period fixed --start 2026-09-01 --end 2029-08-31
+cargoship budget set industry --cost 800 --volume 200 --period yearly
 ```
 
-`--cost` is a USD ceiling, `--volume` a GB ceiling — a budget can enforce either
-or both. Alert thresholds default to 80% (cost) and 75% (volume); tune with
+Each grant's budget covers its own dates (`--period fixed`, both days counted,
+UTC), and the industry contract an annual allocation (`--period yearly`, the
+calendar year). A new budget counts its cost per calendar month (UTC) unless you
+pass `--period`, so leave it out only for a monthly cap. `--cost` is a USD
+ceiling on that window's cost, `--volume` a GB ceiling on everything recorded
+for the project, which has no window — a budget can enforce either or both. Alert thresholds default to 80% (cost) and 75% (volume); tune with
 `--cost-alert` / `--volume-alert`. See [Budgets & volume quotas](/guides/cost/budgets).
 
 Check any project at any time:
@@ -193,7 +197,8 @@ experimental projections of the recorded history; use them as a rough guide.
 - One stable **project ID per grant**; everyone passes `--project` and `--tag user=`.
 - One shared budget store (`cost_control.budget_store_location`) on every machine,
   and your contract pricing under `cost_control.pricing` if you have one.
-- Set `budget set <id> --cost --volume` with alert thresholds.
+- Set `budget set <id> --cost --volume --period` with alert thresholds: a
+  grant's dates (`--period fixed --start --end`), not the monthly default.
 - `estimate` big uploads and check `budget status` before running them.
 - `--enable-dedup` plus a single shared-reference prefix kills duplicate-file waste.
 - `cost report` / `cost projects` for accounting; `forecast` / `burnrate` /

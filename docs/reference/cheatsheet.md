@@ -107,7 +107,9 @@ cargoship resume clean --completed
 ## Budget & cost
 
 ```bash
-cargoship budget set genomics-2026 --cost 1000 --volume 500   # USD / GB; 0 = unlimited
+cargoship budget set genomics-2026 --cost 1000 --volume 500 --period yearly   # USD a calendar year / GB in all; 0 = unlimited
+cargoship budget set nsf-grant --cost 90000 --period fixed --start 2026-09-01 --end 2029-08-31   # a grant's dates
+# Without --period a new budget's cost is counted per calendar month (UTC)
 cargoship budget status genomics-2026
 cargoship budget status --global                              # the org-wide ceiling
 cargoship cost projects

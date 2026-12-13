@@ -163,11 +163,14 @@ unattended, sharing one bucket → **a ghostship fleet**.
 Scheduled backups run without you watching, so set the guardrails once:
 
 ```bash
-cargoship budget set my-project --cost 100 --volume 500   # $100 / 500 GB
+cargoship budget set my-project --cost 100 --volume 500 --period monthly   # $100 a calendar month / 500 GB in all
 cargoship budget status my-project
 cargoship budget status --global                          # the org-wide ceiling
 ```
 
+A new budget counts its cost per calendar month (UTC) unless you pass `--period`
+(`yearly`, or `fixed` with `--start` and `--end` for a grant's dates); the volume
+quota has no window and counts everything recorded for the project.
 Pass the same project to the scheduled job (`cargoship sync ... --project my-project`).
 `upload`, `sync`, `create upload`, `migrate`, `resume` and `ghostship run` refuse a run that would exceed a
 configured quota *before* moving bytes, and record what each run stored. A global

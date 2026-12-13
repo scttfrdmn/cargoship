@@ -103,16 +103,25 @@ CargoShip records an estimated cost per project and refuses uploads that would
 exceed a budget. Set a budget, then point the remote at that project:
 
 ```bash
-cargoship budget set my_research_data --cost 500
+cargoship budget set my_research_data --cost 500 --period monthly   # $500 a calendar month (UTC)
 dvc remote modify myremote project_id my_research_data
 dvc remote modify myremote enable_budget_check true
 ```
 
+A new budget counts its cost per calendar month (UTC) unless you pass `--period`
+(`yearly`, or `fixed` with `--start` and `--end`); see
+[Budget windows](/guides/cost/budgets#budget-windows).
+
 With `project_id` set, every `cargoship upload` the plugin runs passes
-`--project`, so CargoShip itself refuses an upload that would exceed the budget.
+`--project`, so CargoShip itself refuses an upload that would exceed the budget
+in its window.
 `enable_budget_check` adds a check of its own first: the plugin reads
-`cargoship budget status PROJECT --json` and, if the project is over budget, raises
-`DVCBudgetExceededError`. With `project_id`
+`cargoship budget status PROJECT --json` and, if the project is over budget, or
+its `current_spend` plus the push's estimate is over `max_budget`, raises
+`DVCBudgetExceededError`. `current_spend` is the project's recorded spend since
+its first record, not the window's, so on a monthly, quarterly or yearly budget
+this check can refuse a push that CargoShip's own would allow; leave
+`enable_budget_check` off to rely on CargoShip's. With `project_id`
 set, the cost records of DVC uploads are tagged `dvc_cache=true`,
 `dvc_operation=push|pull` and `dvc_project=PROJECT`, so you can separate DVC
 spend from direct uploads. Without a project there are no cost records to tag,
