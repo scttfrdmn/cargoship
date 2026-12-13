@@ -272,6 +272,9 @@ Exit Codes:
 					}
 				}
 
+				// #2195: nor can a file other files of the dataset are under.
+				manifest.CheckPathTypes(validationResult, m)
+
 				// #2133: a data object a HEAD above found missing can't be
 				// read, however consistent the manifest is.
 				if validationResult.Valid && len(missing) > 0 {

@@ -313,6 +313,19 @@ still records a version, one that uploads nothing. Before v0.44.0 such a run
 recorded nothing, so the latest version still restored the deleted files.
 :::
 
+A path that changes between a file and a directory is replaced, with or without
+`--track-deletes` ([#2195](https://github.com/scttfrdmn/cargoship/issues/2195)).
+A file at `d` where a directory was hides the files the dataset held under
+`d/`. Files under `data/` where a file was hide the file `data`. When the newer
+version was made, those entries weren't in the source. Before, a sync without
+`--track-deletes`, which is also the `ghostship run` default, left the old
+entries in the dataset beside the new ones. A restore of the latest version then
+failed with `file exists` and brought the stale files back, while `verify
+--deep` passed. A restore of the older version with `--version` restores it as
+it was. `verify` now also fails a version that holds a file and other files
+under it, as one a `dataset prune` compacted from such a chain may. Run `sync
+--force` to upload the source as a full version.
+
 A file the previous version holds that is now a symbolic link or a special file
 (a FIFO, a socket, a device) isn't recorded deleted. Sync stores regular files
 only and never follows a link, so the new version records nothing at that path,

@@ -373,9 +373,20 @@ func MergeChain(chain []*Manifest) *Manifest {
 	// #1826: a Windows writer's version whose root is the newest version's
 	// but for case keys its paths by the newest version's spelling of the
 	// root (mergeKeys).
+	//
+	// #2195: a path that was a directory in one version and a file in a
+	// newer one, or the reverse, is decided at its own path, so the newest
+	// mention of it won there, and the older entries at the paths above or
+	// below it stayed: a sync without --track-deletes records no tombstones
+	// for them. The dataset held a file at d beside files under d/, and a
+	// restore failed. A version's stored file at a path now hides the older
+	// versions' entries at the paths above and below it (typedPaths): when
+	// that version was written, the place was a file, so no file was under
+	// it, and the places above it were directories.
 	key, folds := mergeKeys(chain)
 	fileByPath := make(map[string][]FileEntry)
 	decided := make(map[string]bool)
+	var newer typedPaths // the stored files of the versions newer than mm
 	for depth, mm := range chain {
 		// #1982 review round 2: each path's key, once.
 		keys := make([]string, len(mm.Files))
@@ -404,6 +415,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 		if folds != nil && folds[depth] {
 			spelled = spellingsKept(mm, keys)
 		}
+		win := windowsVersion(mm) // #2195: a `\` of its paths is a separator too
 		for i, f := range mm.Files {
 			// #902: an entry with no S3Key was never stored (a failed run's manifest
 			// recorded it anyway). Letting it win would hide an older version's
@@ -420,7 +432,7 @@ func MergeChain(chain []*Manifest) *Manifest {
 				}
 				part.spelling = s // two copies of one place, each kept whole
 			}
-			if (decided[k] && !won[k]) || taken[part] {
+			if (decided[k] && !won[k]) || taken[part] || newer.hides(placeKey(win, k)) {
 				continue
 			}
 			decided[k], won[k], taken[part] = true, true, true
@@ -432,6 +444,13 @@ func MergeChain(chain []*Manifest) *Manifest {
 			// drop.
 			f.recordedIn = f.recordedIn.recordedUnder(mm, newest)
 			fileByPath[k] = append(fileByPath[k], f)
+		}
+		// #2195: after its own files, which can't hide each other: one scan
+		// can't find a file both at a path and under it.
+		for i := range mm.Files {
+			if mm.Files[i].S3Key != "" {
+				newer.add(placeKey(win, keys[i]))
+			}
 		}
 	}
 
@@ -516,6 +535,130 @@ func MergeChain(chain []*Manifest) *Manifest {
 type partOf struct {
 	key, spelling string
 	part          int
+}
+
+// typedPaths is what the versions of a chain MergeChain has merged so far,
+// the newer ones, say of the type of each place (#2195): the places they
+// store a file at, which were files then, and the directories above those,
+// which were directories. Places are compared by placeKey. The zero value
+// holds none.
+type typedPaths struct {
+	files, dirs map[string]bool
+}
+
+// add records a stored file at place k.
+func (t *typedPaths) add(k string) {
+	if t.files == nil {
+		t.files, t.dirs = map[string]bool{}, map[string]bool{}
+	}
+	t.files[k] = true
+	for d := parentPlace(k); d != ""; d = parentPlace(d) {
+		if t.dirs[d] {
+			break // and every directory above it
+		}
+		t.dirs[d] = true
+	}
+}
+
+// hides reports whether an older version's file at place k is no longer in
+// the dataset: a newer version stores a file under k, so k was a directory
+// since, or at a place above k, so k's directory was a file.
+func (t *typedPaths) hides(k string) bool {
+	if t.files == nil {
+		return false
+	}
+	if t.dirs[k] {
+		return true
+	}
+	for d := parentPlace(k); d != ""; d = parentPlace(d) {
+		if t.files[d] {
+			return true
+		}
+	}
+	return false
+}
+
+// parentPlace returns the directory place k is in, a slash-form key, or ""
+// at the top: above "/a" and "a" there is none that a version stores a file
+// at.
+func parentPlace(k string) string {
+	i := strings.LastIndex(k, "/")
+	if i <= 0 {
+		return ""
+	}
+	return k[:i]
+}
+
+// placeKey is k, the key of a path a version records (mergeKeys), as typed
+// places compare it: in slash form, with a Windows writer's `\` a separator
+// too (windowsVersion). A macOS or Linux name may hold a `\`, so another
+// version's isn't split there.
+func placeKey(win bool, k string) string {
+	return slashed(win, k)
+}
+
+// PathTypeCollision is a file of a manifest that other files of it are
+// under (PathTypeCollisions): Path, as recorded, Files the files under it,
+// and Under the first of those in path order.
+type PathTypeCollision struct {
+	Path, Under string
+	Files       int
+}
+
+// PathTypeCollisions returns, in path order, each file m holds that other
+// files of it are under (#2195). No scan finds a file both at a path and
+// under it, and a restore of both fails: one of them is written where the
+// other is. A merge of a chain hides an older version's entry at a place a
+// newer version stores a file above or below (MergeChain), so m holds such
+// a pair only when one version does, as a version a `dataset prune`
+// compacted from a chain merged before #2195 may. A split file is one file.
+func PathTypeCollisions(m *Manifest) []PathTypeCollision {
+	if m == nil {
+		return nil
+	}
+	win := windowsVersion(m)
+	paths := make(map[string]string, len(m.Files)) // place -> the path recorded
+	for i := range m.Files {
+		if f := &m.Files[i]; f.S3Key != "" {
+			k := placeKey(win, filepath.ToSlash(f.Path))
+			if _, seen := paths[k]; !seen {
+				paths[k] = f.Path
+			}
+		}
+	}
+	under := make(map[string][]string) // a file's place -> the places of the files under it
+	for k := range paths {
+		for d := parentPlace(k); d != ""; d = parentPlace(d) {
+			if _, file := paths[d]; file {
+				under[d] = append(under[d], k)
+			}
+		}
+	}
+	var out []PathTypeCollision
+	for d, ks := range under {
+		out = append(out, PathTypeCollision{Path: paths[d], Under: paths[slices.Min(ks)], Files: len(ks)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// CheckPathTypes adds to res an error for each file of m, a dataset, that
+// other files of it are under (PathTypeCollisions, #2195), and records the
+// "path-types" check. verify passed such a dataset, and a restore of it
+// failed.
+func CheckPathTypes(res *ValidationResult, m *Manifest) {
+	cs := PathTypeCollisions(m)
+	for _, c := range cs {
+		res.AddError(fmt.Sprintf("file[%s].type", c.Path), "a file no other file is under", c.Under,
+			fmt.Sprintf("File %s is also the directory of %d other file(s) (%s among them), so a restore of them fails: "+
+				"no scan finds a file at a path and under it. A version a `cargoship dataset prune` compacted from a "+
+				"chain merged before #2195 can hold them so. `cargoship sync --force` of the source uploads it as a "+
+				"full version", c.Path, c.Files, c.Under))
+	}
+	if res.Checks == nil {
+		res.Checks = map[string]bool{}
+	}
+	res.Checks["path-types"] = len(cs) == 0
 }
 
 // mergeKeys returns how MergeChain keys path p of chain[depth]: in slash
