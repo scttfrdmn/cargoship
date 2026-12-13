@@ -2206,8 +2206,19 @@ grant's budget period, then check status for quarterly reporting:
 ```bash
 cargoship budget set nih-r01-genomics --cost 10000 --volume 5000 --period fixed --start 2026-04-01 --end 2027-03-31
 cargoship budget set nih-r01-imaging  --cost 5000  --volume 2000 --period fixed --start 2026-04-01 --end 2027-03-31
-cargoship budget status nih-r01-genomics --json | jq '.budget_used'
+cargoship budget status nih-r01-genomics --json \
+  | jq '{window: .window.type, start: .window.start, end: .window.end, accrued: .window_accrued.net_cost, limit: .max_budget}'
 ```
+
+Report `window_accrued` against `max_budget`, not `budget_used`: `budget_used`
+is the cumulative recorded spend over the limit, the cost section's figure,
+which isn't what the gate enforces
+([#1478](https://github.com/scttfrdmn/cargoship/issues/1478) moves it to the
+ledger). `window_accrued` is the first term of the gate's figure, not all of
+it: the gate adds the data stored now kept to the window's end, and the run
+([The budget gate](#the-budget-gate)). `budget status` doesn't show that
+total; only a refusal states it. Alerts (`--cost-alert`) are judged on the
+cumulative recorded spend too, so they don't warn of a window refusal.
 
 **Cost-center allocation.** One project per business unit, scripted monthly
 review:
@@ -2238,10 +2249,18 @@ window starts afresh with the next one; a fixed or lifetime window doesn't
 alerting:
 
 ```bash
-BUDGET_USED=$(cargoship budget status proj1 --json | jq '.budget_used')
+ACCRUED=$(cargoship budget status proj1 --json | jq -e '.window_accrued.net_cost') &&
 aws cloudwatch put-metric-data --namespace CargoShip/Budget \
-  --metric-name BudgetUsed --value "$BUDGET_USED" --dimensions Project=proj1
+  --metric-name WindowAccrued --value "$ACCRUED" --dimensions Project=proj1
 ```
+
+Alarm on it against the budget's limit (`max_budget`), knowing it understates
+what the gate refuses on, as [Common patterns](#common-patterns) says. `jq -e`
+fails, and nothing is pushed, when `window_accrued` is absent because the
+accrual ledger can't be read. Until
+[#1478](https://github.com/scttfrdmn/cargoship/issues/1478), `budget_used` is
+the cumulative recorded spend, so a metric of it measures something the gate
+doesn't enforce.
 
 For built-in notification channels (email, Slack, webhook, CloudWatch), use
 [Alerts & notifications](/guides/cost/alerts) instead of rolling your own.
@@ -2281,9 +2300,16 @@ are never recorded. Programmatic access to the same checks
   alerts for high-risk projects.
 - **Set a global budget** (`budget set --global`) so uploads without a project
   budget still hit a ceiling.
-- **Watch `Projected in 30d`, not just current usage** — the burn-rate projection
-  catches trouble before you hit the wall.
-- **Wire `--json` status into your monitoring** for a single pane of glass.
+- **Watch the Window line for the cost budget**, not the cost section: until
+  [#1478](https://github.com/scttfrdmn/cargoship/issues/1478) the cost
+  section, its `Projected in 30d` included, is the cumulative recorded spend,
+  which the gate doesn't enforce. For the volume quota, `Projected in 30d` is
+  the trajectory of what is enforced, so it does catch trouble early.
+- **Wire `window_accrued` from `--json` status into your monitoring**
+  ([Exporting for external monitoring](#exporting-for-external-monitoring)).
+- **Reconcile the accrual ledger regularly**
+  ([Reconciling the ledger with S3](#reconciling-the-ledger-with-s3)), so the
+  window also counts data deleted, or moved to another class, outside cargoship.
 :::
 
 ## See also

@@ -11,6 +11,16 @@ Flag tables below are generated from the CLI and kept in sync by a drift check.
 exposed in two places.
 :::
 
+::: info Two kinds of spend
+The `cost` commands report each upload's recorded estimate: one month's
+storage and its requests, recorded once. A cost budget is enforced on the
+accrual ledger instead, over the budget's window (a calendar month in UTC
+unless `budget set --period` says otherwise), and `budget reconcile` keeps that
+ledger in step with S3. See
+[Budgets and the ledger in five minutes](/guides/cost/management) and
+[The accrual ledger](/guides/cost/budgets#the-accrual-ledger).
+:::
+
 [[toc]]
 
 <!-- @include: ../../gen/cli/cargoship_estimate.md -->

@@ -156,11 +156,22 @@ before you run them:
   you might still want to resume.
 - `restore --overwrite` replaces local files.
 
-::: info Deleting doesn't lower recorded spend
-CargoShip's [budgets](/guides/cost/budgets) record each upload's cost when it
-completes, and deleting the upload doesn't take it back. Once a budget store
-exists (after your first `budget set`), every upload counts toward the global
-ceiling, with or without `--project`, test uploads included. See
+::: info What deleting does to a budget
+With a budget store, `delete`, `dataset prune`, `scuttle` and
+`ghostship scuttle --purge-data` close the deleted data's entries in the
+[accrual ledger](/guides/cost/budgets#deleting-data-closes-its-entries) and
+print a `Budget store:` line. Deleted data stops accruing in a cost budget's
+[window](/guides/cost/budgets#budget-windows). Data deleted before its storage
+class's minimum storage duration (30 days for STANDARD_IA and ONEZONE_IA, 90
+for GLACIER_IR and GLACIER, 180 for DEEP_ARCHIVE) books the rest of that
+minimum as an early deletion, as S3 bills it. So deleting young GLACIER or
+DEEP_ARCHIVE data can make the window's total go *up*.
+
+Deleting doesn't lower the volume quota, or the recorded spend that the
+`cost` reports and `budget status`'s totals give: they count every upload
+recorded. Once a budget store exists (after your first `budget set`), every
+upload counts toward the global ceiling, with or without `--project`, test
+uploads included. See
 [Recorded spend is wrong](/reference/recovery#recorded-spend-is-wrong).
 :::
 

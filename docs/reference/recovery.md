@@ -99,6 +99,36 @@ resumes one without retyping the source and destination. See
   than 5 minutes old, since the upload may still be running. See
   [Deleting an interrupted upload](/guides/resuming#deleting-an-interrupted-upload).
 
+### A resume is refused
+
+Since v0.52.0 a resume checks what it would complete before it uploads
+anything: the version an `--incremental` upload builds on, against the
+[snapshot](/reference/glossary#parent-snapshot) the upload saved of it; the
+dataset's version numbers; the version chain; the upload's encryption; and
+its [source root](/reference/glossary#source-root). A refusal before the
+resume writes anything keeps the local state, and the message says why and
+what to run.
+
+1. **Read the message.** It names the check and the way on. Exit `2` is a
+   usage error, such as a version number another upload took, or a weaker
+   encryption than the version it builds on; exit `1` is a version that
+   changed, was deleted, or can't be read.
+2. **When the version it builds on changed or is gone,** the interrupted
+   upload can't be completed. Delete what it stored
+   (`cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then
+   without `--dry-run`) and its state (`cargoship resume clean <upload-id>`).
+   Then run the sync again, let a fleet agent run its next cycle, or
+   `upload --incremental` with the dataset's current manifest as
+   `--prev-manifest`, whichever the message names.
+3. **When a check couldn't run** (a `503 SlowDown`, a timeout), nothing was
+   deleted and the state is kept: run the resume again.
+4. **When a listing is denied,** grant the permission the message names, then
+   run the resume again.
+
+See [What a resume keeps](/guides/resuming#what-a-resume-keeps) for each
+check, and [Troubleshooting](/reference/troubleshooting#uploads) for the
+messages.
+
 ### "already completed": nothing to resume
 
 ```
@@ -464,12 +494,16 @@ manifest key (or remove the delete marker over the encrypted manifest), then run
 `verify --deep` again. Rotate the credentials that wrote it, and review who can
 write to the bucket. See the [security model](/project/security#plaintext-manifests-over-kms-encrypted-data).
 
-In v0.51, `sync`, a `ghostship` cycle and `upload --incremental` don't make this
-check, so they can build a new version on such a manifest, and a restore of that
-version is then refused, naming it. This is changing:
-[#1629](https://github.com/scttfrdmn/cargoship/issues/1629) and
-[#1652](https://github.com/scttfrdmn/cargoship/issues/1652) make them refuse it
-too.
+`sync`, `upload --incremental` and a `ghostship` cycle make the same check of
+the version chain they build on, and refuse such a manifest too: `sync` and
+`upload --incremental` exit `1`, and a cycle fails with the refusal as the
+source's `last_error`
+([#1629](https://github.com/scttfrdmn/cargoship/issues/1629),
+[#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). For a genuine
+manifest, pass `sync` or `upload --incremental` `--trust-plaintext-manifest`.
+Otherwise store a full version that doesn't build on it: `sync --force`, an
+`upload` without `--incremental`, or, for a fleet writer, the full-version
+command its refusal names.
 
 ### A chunk fails verification / looks damaged
 
@@ -479,12 +513,40 @@ cargoship verify s3://my-bucket/archives/uploads/<upload-id> --deep
 
 Plain `verify` checks only the manifest. `--deep` downloads the stored objects,
 re-hashes them, and exits `1` on any mismatch. A completed upload can't be
-repaired in place. If it is damaged:
+repaired in place, except for the files an old balance moved (next scenario).
+If it is damaged:
 
 1. Upload the source again. That creates a new upload ID.
 2. Run `verify --deep` on the new upload.
 3. Delete the damaged one with `cargoship delete s3://my-bucket/archives/uploads/<old-id> --dry-run`,
    then without `--dry-run`.
+
+### When `verify --deep` reports MISBALANCED
+
+```
+❌ Balanced files FAIL
+```
+
+with files listed as `MISBALANCED` or `UNRESOLVED` under
+`🔎 Files a balance before v0.52.0 moved`. A `balance --execute` of v0.31.0 to
+v0.51.1, run after `dataset prune` compacted the version, stored another
+version's bytes under those files' names
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)).
+
+1. **Change nothing yet.** Don't prune, delete or balance the version: each can
+   remove the chunks the repair points back at.
+2. **See the repair:** `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair`,
+   the command the output names, is a dry run. It shows each MISBALANCED file it
+   would point back at its original chunk, which still holds its own bytes, and
+   each it can't repair.
+3. **Store it:** the same command with `--execute`, then `verify --deep` again.
+4. **A file it can't repair:** if the source still holds it, `sync --force`
+   stores a full version with its own bytes. On a versioned bucket, the
+   manifest's noncurrent version from before the balance names the original
+   chunks, as a last resort.
+
+See [Files an old balance moved](/guides/verifying#files-an-old-balance-moved) and
+[Repairing what an older balance moved](/guides/inspecting#repairing-what-an-older-balance-moved-repair-since-v0-52-0).
 
 ### Expired or rotated credentials mid-run
 
@@ -616,6 +678,30 @@ no override. Since v0.52.0 prune also reads interrupted uploads' partial manifes
 be read and the upload is abandoned, run the `cargoship delete … --allow-unreadable`
 the refusal names: it deletes every object under that upload's `uploads/<id>/`. Then
 prune again. See [Destructive operations](/reference/commands/destructive).
+
+### `dataset prune` exits 1 and leaves a `.pre-compact.bak`
+
+When another command, such as a `balance`, rewrites a version while
+`dataset prune` compacts the chain, or prune can't check its compaction
+afterwards, prune deletes nothing and exits `1`. It may leave the compacted
+manifest and its backup, `uploads/<id>/manifest.json.gz.pre-compact.bak`,
+beside it. Since v0.52.0 the error says which case it is.
+
+1. **Keep the `.pre-compact.bak`.** It may be the only manifest of the version
+   as it was before the compaction.
+2. **Do what the error says.** Most often that is to run the prune again. When
+   it names the backup to store as the version's manifest again, first check
+   that the manifest there is still the compaction, with the
+   `aws s3api head-object` command and the ETag (or SHA-256) the error gives:
+   a `balance` of the version may have stored its own manifest there since,
+   and the backup would replace it. When the error says a balance's manifest
+   stands, don't store the backup over it.
+3. **Run `verify --deep` on the version.** If it fails, don't prune the dataset
+   or delete the version until it is repaired
+   ([When `verify --deep` reports MISBALANCED](#when-verify-deep-reports-misbalanced)).
+
+See [Datasets and versions](/guides/inspecting#datasets-and-versions) for how
+`dataset prune` checks a compaction.
 
 ### Delete or prune: a delete isn't confirmed
 
@@ -841,7 +927,16 @@ See [live pricing](/guides/cost/estimate#live-pricing).
 
 CargoShip has no command that reprices or deletes a spend record: `budget remove`
 removes a project's limits and keeps its spend, and deleting an upload doesn't
-lower it. What you can correct, and how:
+lower it. The records give `budget status`'s totals, the `cost` reports and the
+volume quota. Since v0.52.0 a cost budget is enforced on its
+[window](/guides/cost/budgets#budget-windows) instead, from the accrual ledger,
+and that you can correct: deleting data closes its entries, so it stops
+counting from then (with the rest of any minimum storage duration);
+`budget reconcile --apply` brings the ledger in line with what S3 stores; and
+`budget entry reattribute`, with the entry's upload, class and location,
+`--to` and `--at`, makes an entry's data another project's from that time
+([Changing an accrual entry by hand](/guides/cost/budgets#changing-an-accrual-entry-by-hand)).
+What you can correct in the records, and how:
 
 - **DEEP_ARCHIVE spend recorded by v0.14.0–v0.48.0** may be 21 times too high.
   Find the records and choose a fix as
@@ -849,16 +944,47 @@ lower it. What you can correct, and how:
   describes.
 - **A test upload counted toward the global ceiling.** Once a budget store exists,
   every completed upload and sync is recorded, with or without `--project`, and
-  counts toward `budget set --global`. Raise the ceiling by the test's spend. To
+  counts toward `budget set --global`. Delete the test upload with
+  `cargoship delete`, which closes its ledger entries, or raise the ceiling by
+  the test's spend. To
   keep later tests out of it, run them with `CARGOSHIP_BUDGET_STORE` pointing at a
   scratch file that doesn't exist: with no store there, nothing is recorded.
-- **Spend recorded under the wrong project** can't be moved. Raise the limits of
-  the project that holds it.
+- **Spend recorded under the wrong project** can't be moved in the records, so
+  the project that holds it keeps its volume, and its totals. Move its cost in
+  the ledger with `budget entry reattribute`, or raise that project's limits.
 - **Spend recorded before you set contract pricing** stays at list price: each
   record keeps the prices it was recorded at.
 
 Starting a new store (a new `cost_control.budget_store_location`) clears every
 record, and every total with them.
+
+### A fleet writer refuses a full version: fewer files than its cycles found
+
+```
+refusing to upload a full version of …: its scan found N files, M fewer than the K this writer's cycles found at …
+```
+
+A ghostship cycle uploads a full version when it can't build on its last
+version: its expired manifest cache entry couldn't be re-validated, or the
+version it cached was deleted. Since v0.52.0 that full version is checked
+against the writer's [`.lastscan` anchor](/reference/glossary#lastscan-anchor),
+the count of files its cycles found, and refused when it would leave out more
+than the watch path's `max_delete_percent` (50% by default)
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). A share that is
+half mounted looks the same as files deleted.
+
+1. **Check the source.** Is the watch path fully mounted into the container,
+   read-only, at the path the config names?
+2. **If the files really are gone,** reset the count once by deleting the record
+   the error names. In the container that `ghostship init`'s `compose.yaml`
+   runs, from the directory that holds `compose.yaml`:
+   `docker compose exec ghostship rm '/home/cargoship/.cargoship/manifest-cache/<hash>.lastscan'`.
+   The next cycle uploads the full version and records the count it finds. Or
+   raise the watch path's `max_delete_percent` (`100` turns the check off), bump
+   `version` and re-sign the config. When deleting the record wouldn't help, the
+   refusal doesn't name it, and says to raise the cap for one cycle instead.
+
+See [A full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count).
 
 ### A fleet agent refuses its config
 

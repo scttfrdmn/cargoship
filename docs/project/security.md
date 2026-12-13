@@ -82,14 +82,19 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   what authenticates the contents.
 - **Which commands refuse** (exit `1`): `restore` (and so a `dvc pull`), `restore jobs download`,
   `download`, `browse`, the archive shell's
-  `get`, `cat` and `head`, and `verify --deep`. **Which warn:** plain `verify` and
-  `verify --quick`, whose exit code doesn't change. In v0.51, `sync`,
-  `ghostship run` and `upload --incremental` don't check the previous version
-  they build on. This is changing
+  `get`, `cat` and `head`, and `verify --deep`. So do the commands that build a
+  new version on an earlier one, when that version's chain holds such a
+  manifest: `sync`, which writes nothing; `upload --incremental`; and a
+  `ghostship run` cycle, which fails with the refusal as the source's
+  `last_error`
   ([#1629](https://github.com/scttfrdmn/cargoship/issues/1629),
-  [#1652](https://github.com/scttfrdmn/cargoship/issues/1652)).
-- **The override.** Each refusing command takes `--trust-plaintext-manifest`, to
-  read the manifest once you've found out how it got there. See
+  [#1652](https://github.com/scttfrdmn/cargoship/issues/1652)). **Which warn:**
+  plain `verify` and `verify --quick`, whose exit code doesn't change.
+- **The override.** Each refusing command but a `ghostship run` cycle takes
+  `--trust-plaintext-manifest`, to read the manifest once you've found out how it
+  got there; `sync --force` and an `upload` without `--incremental` store a full
+  version that doesn't build on it, and a refused cycle names the full-version
+  command that does the same for its watch path. See
   [A restore refuses the manifest as not trusted](/reference/recovery#a-restore-refuses-the-manifest-as-not-trusted).
   The DVC remote can't pass it (see [the DVC plugin](/guides/dvc/plugin#a-plaintext-manifest-is-refused)).
 

@@ -1326,6 +1326,42 @@ docker compose -f ./lab-nas-1/compose.yaml ps
 docker compose -f ./lab-nas-1/compose.yaml logs --tail 20
 ```
 
+## Budgets for a fleet
+
+A writer's budget project is its writer ID. Each cycle is checked against that
+project's budget and the global budget, and recorded under that project, in the
+budget store the agent loads
+([#629](https://github.com/scttfrdmn/cargoship/issues/629)).
+
+- **Where an agent's store is.** An agent finds its store as every
+  budget-checked command does: `CARGOSHIP_BUDGET_STORE`, else
+  `cost_control.budget_store_location` in its config file, else the local
+  default, `~/.cargoship/budgets.json`. In the container that `init`'s
+  `compose.yaml` runs, that default is in the `cargoship-state` volume: a store
+  of the box's own, which a `budget set` on the control machine never reaches.
+  So by default no budget you set on the control machine caps a writer.
+- **To cap writers from the control machine,** point every agent at one S3
+  store, and set each writer's budget there. In each bundle's `compose.yaml`,
+  add `environment:` with `- CARGOSHIP_BUDGET_STORE=s3://BUCKET/budgets` to the
+  `ghostship` service, and on the control machine, with the same store, run
+  `cargoship budget set <writer-id> --cost … --period …`.
+- **Grant each writer's identity the store first.** The write-only policy grants
+  nothing there. Add `s3:ListBucket` on the store's bucket, and `s3:GetObject`
+  and `s3:PutObject` on its `global.json`, `projects/*` and `accrual/*` (see
+  [the accrual ledger](/guides/cost/budgets#the-accrual-ledger)). An agent whose
+  store exists but can't be loaded refuses to run, and one that can't use the
+  ledger has every cycle under a cost budget refused. Weigh the cap against
+  what it costs the write-only design: a writer that can write the store can
+  rewrite every budget and record in it, other writers' included.
+- **What a refused cycle looks like.** The cycle uploads nothing, and the
+  source's `last_error` is the refusal (`project budget exceeded: project
+  "<writer-id>"'s … window, …`). `fleet status` shows the writer `HEALTHY NO`
+  with it under LAST ERROR, and `fleet monitor` alerts once the source has gone
+  `--threshold` without a successful backup. Each cycle tries again: a monthly,
+  quarterly or yearly window starts afresh in the next one. Raise the budget,
+  give it another window, or run the agent with `--ignore-budget`, which skips
+  the check but still records each cycle.
+
 ## Retention, lifecycle & immutability
 
 The agent is **write-only and delete-free** — its IAM policy grants no `s3:DeleteObject`.
