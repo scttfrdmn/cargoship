@@ -74,7 +74,7 @@ func TestRenderFleetTable_ShowsAWarning(t *testing.T) {
 	cmd := NewFleetCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	require.NoError(t, renderFleetTable(cmd, "s3://b/p", statuses, nil, now))
+	require.NoError(t, renderFleetTable(cmd, "s3://b/p", statuses, nil, now, fleet.DefaultStaleThreshold))
 	rows := fleetTableCells(t, out.String())
 	require.Len(t, rows, 2, out.String())
 	assert.Equal(t, "yes", rows[1][6], "a warning doesn't make the writer unhealthy")

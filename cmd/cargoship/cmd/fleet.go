@@ -41,7 +41,10 @@ need any agent's write identity. See 'cargoship ghostship' for the agent side.`,
 }
 
 func newFleetStatusCmd() *cobra.Command {
-	var asJSON bool
+	var (
+		asJSON    bool
+		threshold time.Duration
+	)
 	cmd := &cobra.Command{
 		Use:   "status S3_URL",
 		Short: "Show the last-known status of every writer in a fleet",
@@ -74,6 +77,11 @@ AGE is from the earlier of the heartbeat's updated_at, on the writer's clock,
 and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
 ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
 "stored_at" is when S3 stored the heartbeat.
+
+A writer whose AGE is over --threshold (default 2h), or over twice the cycle
+its heartbeat reports when that is longer, is stale, as 'fleet monitor' judges
+it: HEALTHY "NO (stale)", whatever its last heartbeat says (#2207). In --json,
+"stale" is true for it, and false for a writer that checked in on time.
 
 A cycle that fails keeps what it stored, since a writer can't delete, and its
 local resume state, which HELD counts: 'cargoship resume' can finish it. The
@@ -112,6 +120,9 @@ Examples:
   cargoship fleet status s3://backups/nas --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if threshold <= 0 { // as fleet monitor's (#1650)
+				return fmt.Errorf("%w: --threshold must be positive, got %s", ErrUsage, threshold)
+			}
 			bucket, prefix, err := parseFleetURL(args[0]) // #1118, #1611: the normalized prefix the agents write under
 			if err != nil {
 				return fleetURLUsage(fmt.Sprintf("S3 target %q", args[0]), err) // #1309
@@ -131,13 +142,14 @@ Examples:
 				return fmt.Errorf("list writer statuses: %w", err)
 			}
 
+			now := time.Now()
 			if asJSON {
 				enc := json.NewEncoder(cmd.OutOrStdout())
 				enc.SetIndent("", "  ")
-				if err := enc.Encode(fleetStatusRows(statuses, silent)); err != nil {
+				if err := enc.Encode(fleetStatusRows(statuses, silent, now, threshold)); err != nil {
 					return err
 				}
-			} else if err := renderFleetTable(cmd, args[0], statuses, silent, time.Now()); err != nil {
+			} else if err := renderFleetTable(cmd, args[0], statuses, silent, now, threshold); err != nil {
 				return err
 			}
 			writeEmptyFleetHint(cmd, asJSON, bucket, prefix, len(statuses)+len(silent), unreadable != nil)
@@ -150,6 +162,8 @@ Examples:
 	cmd.Flags().String("region", "", regionFlagUsage)
 	cmd.Flags().String("profile", "", "AWS profile for the S3 target")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Emit the fleet status as JSON")
+	cmd.Flags().DurationVar(&threshold, "threshold", fleet.DefaultStaleThreshold,
+		"Age since last check-in after which a writer is stale (HEALTHY NO (stale)), or twice the cycle its heartbeat reports when that is longer, as for fleet monitor")
 	return cmd
 }
 
@@ -177,6 +191,10 @@ type fleetStatusRow struct {
 	// HeartbeatStoredAt is when S3 stored the heartbeat, its LastModified
 	// (#1418): updated_at is on the writer's clock, this is on S3's.
 	HeartbeatStoredAt *time.Time `json:"stored_at,omitempty"`
+	// Stale reports whether the writer has gone longer than the stale
+	// threshold without checking in, as fleet monitor judges it (#2207). It
+	// is set for each writer whose heartbeat was read.
+	Stale *bool `json:"stale,omitempty"`
 	// Heartbeat is "missing", "unparseable" or "wrong_writer_id" for a writer
 	// with no usable heartbeat.
 	Heartbeat string `json:"heartbeat,omitempty"`
@@ -192,12 +210,14 @@ type fleetStatusRow struct {
 	ListError string `json:"list_error,omitempty"`
 }
 
-// fleetStatusRows returns the --json rows: the heartbeats, then the writers
-// with no usable one.
-func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter) []fleetStatusRow {
+// fleetStatusRows returns the --json rows: the heartbeats, each stale or not
+// as of now against threshold (#2207), then the writers with no usable one.
+func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter, now time.Time,
+	threshold time.Duration) []fleetStatusRow {
 	rows := make([]fleetStatusRow, 0, len(statuses)+len(silent))
 	for _, st := range statuses {
-		row := fleetStatusRow{WriterStatus: st}
+		stale := st.Stale(now, threshold)
+		row := fleetStatusRow{WriterStatus: st, Stale: &stale}
 		if !st.StoredAt.IsZero() {
 			stored := st.StoredAt
 			row.HeartbeatStoredAt = &stored
@@ -667,8 +687,10 @@ func renderLockStatus(cmd *cobra.Command, report fleet.ImmutabilityReport) {
 
 // renderFleetTable prints a one-row-per-writer table: the heartbeats, then the
 // writers with no usable one (#1342). now is injectable so the age column is
-// deterministic in tests.
-func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.WriterStatus, silent []fleet.SilentWriter, now time.Time) error {
+// deterministic in tests. A writer stale against threshold is HEALTHY NO
+// (stale) (#2207).
+func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
+	now time.Time, threshold time.Duration) error {
 	out := cmd.OutOrStdout()
 	if len(statuses) == 0 && len(silent) == 0 {
 		_, _ = fmt.Fprintf(out, "No writers have reported under %s.\n", target)
@@ -679,7 +701,7 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	for _, st := range statuses {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
 			orDash(st.WriterID), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
-			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), healthLabel(st.Healthy()), len(st.Sources),
+			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), writerHealthLabel(st, now, threshold), len(st.Sources),
 			countLabel(st.Unfinished()), countLabel(st.HeldStates()), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
@@ -748,6 +770,16 @@ func writeEmptyFleetHint(cmd *cobra.Command, asJSON bool, bucket, prefix string,
 		w = cmd.ErrOrStderr()
 	}
 	_, _ = fmt.Fprint(w, hint)
+}
+
+// writerHealthLabel is fleet status's HEALTHY for a writer whose heartbeat
+// was read: "NO (stale)" for one stale as fleet monitor judges it against
+// threshold, whatever that heartbeat says (#2207), else what it says.
+func writerHealthLabel(st fleet.WriterStatus, now time.Time, threshold time.Duration) string {
+	if st.Stale(now, threshold) {
+		return healthLabel(false) + " (stale)"
+	}
+	return healthLabel(st.Healthy())
 }
 
 func healthLabel(ok bool) string {

@@ -226,6 +226,7 @@ var numericFlags = map[string]numericFlag{
 	"fleet monitor --interval":     {args: []string{"fleet", "monitor", "s3://b/p", "--interval", "-1m"}, want: "--interval must be positive"},
 	"fleet monitor --min-interval": {args: []string{"fleet", "monitor", "s3://b/p", "--min-interval", "-1m"}, want: "--min-interval must be positive"},
 	"fleet monitor --threshold":    {args: []string{"fleet", "monitor", "s3://b/p", "--once", "--threshold", "0s"}, want: "--threshold must be positive"},
+	"fleet status --threshold":     {args: []string{"fleet", "status", "s3://b/p", "--threshold", "0s"}, want: "--threshold must be positive"}, // #2207
 	"ghostship run --compression-level": {args: []string{"ghostship", "run", "SRC", "s3://b/p", "--writer-id", "w1",
 		"--compression-level", "99"}, want: "--compression-level must be 0 (content-aware) or 1-22"},
 	"ghostship run --interval": {args: []string{"ghostship", "run", "SRC", "s3://b/p", "--interval", "-1m"}, want: "--interval must be positive"},

@@ -46,7 +46,7 @@ func TestRenderFleetTable_ConfigErrorIsUnhealthy(t *testing.T) {
 		WriterID: "nas-1", Hostname: "nas-1", ConfigVersion: 4, UpdatedAt: now.Add(-time.Minute),
 		ConfigError: "refusing config version 3: below version 4, the one this writer runs (a rollback)",
 		Sources:     []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: now.Add(-time.Minute)}},
-	}}, nil, now)
+	}}, nil, now, fleet.DefaultStaleThreshold)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestRenderFleetTable_ShowsTheInstance(t *testing.T) {
 	err := renderFleetTable(cmd, "s3://b", []fleet.WriterStatus{{
 		WriterID: "nas-1", Hostname: "nas-1", InstanceID: "6f1c2a9e-0d4b-4c1e-9a7f-3b2d1e0c9f8a", UpdatedAt: now,
 		Sources: []fleet.SourceStatus{{Path: "/data", OK: true}},
-	}}, nil, now)
+	}}, nil, now, fleet.DefaultStaleThreshold)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestFleetOutput_WriterTextIsPrintable(t *testing.T) {
 	cmd := NewFleetCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := renderFleetTable(cmd, "s3://b", []fleet.WriterStatus{failing, configOnly, warnOnly}, nil, now); err != nil {
+	if err := renderFleetTable(cmd, "s3://b", []fleet.WriterStatus{failing, configOnly, warnOnly}, nil, now, fleet.DefaultStaleThreshold); err != nil {
 		t.Fatal(err)
 	}
 	if r := unprintable(out.String()); r != -1 {

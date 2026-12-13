@@ -34,6 +34,11 @@ and when S3 stored it, on S3's (#1418). A writer whose clock ran more than 5m
 ahead of S3's is HEALTHY NO, with the skew as its LAST ERROR. In --json,
 "stored_at" is when S3 stored the heartbeat.
 
+A writer whose AGE is over --threshold (default 2h), or over twice the cycle
+its heartbeat reports when that is longer, is stale, as 'fleet monitor' judges
+it: HEALTHY "NO (stale)", whatever its last heartbeat says (#2207). In --json,
+"stale" is true for it, and false for a writer that checked in on time.
+
 A cycle that fails keeps what it stored, since a writer can't delete, and its
 local resume state, which HELD counts: 'cargoship resume' can finish it. The
 agent never resumes it. Once a later cycle of the same watch path completes,
@@ -77,10 +82,11 @@ cargoship fleet status S3_URL [flags]
 ### Options
 
 ```
-  -h, --help             help for status
-      --json             Emit the fleet status as JSON
-      --profile string   AWS profile for the S3 target
-      --region string    AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+  -h, --help                 help for status
+      --json                 Emit the fleet status as JSON
+      --profile string       AWS profile for the S3 target
+      --region string        AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --threshold duration   Age since last check-in after which a writer is stale (HEALTHY NO (stale)), or twice the cycle its heartbeat reports when that is longer, as for fleet monitor (default 2h0m0s)
 ```
 
 ### Options inherited from parent commands

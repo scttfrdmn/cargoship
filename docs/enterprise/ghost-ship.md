@@ -1264,6 +1264,15 @@ and when S3 stored it, on S3's, so a writer whose clock runs ahead can't look fr
 it stops. A writer whose clock ran more than 5 minutes ahead of S3's is `HEALTHY NO`, with
 the skew as its last error; `--json` has `stored_at`, when S3 stored the heartbeat.
 
+A writer that hasn't checked in for longer than `--threshold` (default `2h`), or for
+twice the cycle its heartbeat reports when that is longer, is **stale**, as `fleet
+monitor` judges it. `fleet status` shows it `HEALTHY NO (stale)`, whatever its last
+heartbeat says, and `--json` has `"stale": true` for it (`false` for a writer that
+checked in on time). The dashboard's fleet view judges it against the default
+threshold. Before v0.53.0 a writer whose last heartbeat was 30 days old showed
+`HEALTHY yes` while `fleet monitor` alerted on it as stale
+([#2207](https://github.com/scttfrdmn/cargoship/issues/2207)).
+
 A writer with objects under `writers/<id>/` but no usable heartbeat (no `status.json`, or
 one that doesn't parse or names another writer) is listed after the others as `HEALTHY NO`,
 with the reason, how old its newest object is, and whether it has finished a backup. In
