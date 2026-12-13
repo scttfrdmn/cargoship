@@ -61,8 +61,13 @@ const lcmapUppercase = 0x00000200
 // ntfs_upcase_table_build). A volume formatted by Vista or earlier keeps its
 // older table, which this doesn't know. Where the system can't be asked,
 // it is Unicode's simple uppercase mapping (simpleUpcase).
+//
+// Measured on windows-latest's NTFS (#2192): ſ and s, ς and σ, µ and μ, ı
+// and I, İ and i, the Kelvin sign and k, ẞ and ß, ǅ and ǆ, and 𐐨 and 𐐀 are
+// two names; é and É, ᾳ and ᾼ, and ⓐ and Ⓐ are one. LCMapStringEx gave
+// the same answer for every pair but the last, a pair outside the BMP.
 // TestOutputKey_FoldsAsTheDestinationDoes measures foldPairs on the volume
-// the test runs on.
+// the test runs on, and TestCheckOutputCollisions_UpcasesAsNTFS pins them.
 func upcase(name string) string {
 	src, err := windows.UTF16FromString(name)
 	if err != nil || len(src) < 2 || procLCMapStringEx.Find() != nil {

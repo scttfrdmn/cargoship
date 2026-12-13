@@ -21,9 +21,11 @@ func rootName(_, out string) string {
 // table its formatter wrote, which only Windows can ask
 // (output_name_windows.go), so here it is Unicode's simple uppercase mapping
 // (simpleUpcase), a guess. Windows' tables leave some letters that mapping
-// upcases as they are, ſ among them (sameButCase, #1826 review round 2), so
-// a restore of ſ.txt and s.txt is refused on such a volume, where both could
-// be written.
+// upcases as they are, ſ, ς, ı and µ among them (measured on windows-latest's
+// NTFS, #2192; sameButCase, #1826 review round 2), so a restore of ſ.txt and
+// s.txt is refused on such a volume, where both could be written. Each
+// measured pair that volume opened as one file this maps to one key too: on
+// those pairs the guess refuses more than it must and merges nothing.
 func upcase(name string) string {
 	return simpleUpcase(name)
 }

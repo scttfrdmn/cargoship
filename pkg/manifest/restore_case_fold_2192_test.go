@@ -210,6 +210,53 @@ func TestCheckOutputCollisions_UpcasesOffWindows(t *testing.T) {
 	}
 }
 
+// TestCheckOutputCollisions_UpcasesAsNTFS pins the fold of an NTFS
+// destination on Windows (upcase) to what windows-latest's NTFS was measured
+// to do (#2192). It keeps ſ.txt and s.txt, and ς.txt and σ.txt, apart, so
+// both restore, as APFS doesn't. It keeps İ.txt and i.txt, the Kelvin sign
+// and k, ẞ and ß, ǅ and ǆ, and 𐐀 and 𐐨 apart too, which strings.ToLower
+// folded to one key and refused. TestOutputKey_FoldsAsTheDestinationDoes
+// asks the volume itself.
+func TestCheckOutputCollisions_UpcasesAsNTFS(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows can ask its upcase table")
+	}
+	cases := []struct {
+		name, a, b string
+		one        bool // windows-latest's NTFS opened them as one file
+	}{
+		{"long s", "ſ", "s", false},
+		{"final sigma", "ς", "σ", false},
+		{"micro sign", "µ", "Μ", false},
+		{"dotless i", "ı", "I", false},
+		{"capital I with dot", "İ", "i", false},
+		{"Kelvin sign", "\u212a", "k", false},
+		{"capital sharp s", "ẞ", "ß", false},
+		{"titlecase dz", "ǅ", "ǆ", false},
+		{"Deseret, outside the BMP", "\U00010400", "\U00010428", false},
+		{"e acute", "é", "É", true},
+		{"alpha with ypogegrammeni", "ᾳ", "ᾼ", true},
+		{"circled a", "ⓐ", "Ⓐ", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := "/src/"+tc.a+".txt", "/src/"+tc.b+".txt"
+			m := &Manifest{SourcePath: "/src", Files: []FileEntry{{Path: a}, {Path: b}}}
+			dest := t.TempDir()
+			root, err := os.OpenRoot(dest)
+			require.NoError(t, err)
+			defer func() { _ = root.Close() }()
+			_, _, err = destFoldsAs(m, nil, false).checkOutputCollisions(root, dest, []*FileEntry{&m.Files[0], &m.Files[1]})
+			if tc.one {
+				require.ErrorIs(t, err, ErrOutputCollision, "%q and %q are one file on NTFS", tc.a, tc.b)
+				assert.Contains(t, err.Error(), "ignores case")
+			} else {
+				assert.NoError(t, err, "NTFS keeps %q and %q apart, so both restore", tc.a, tc.b)
+			}
+		})
+	}
+}
+
 // TestBatchRestore_FoldedNamesOnTheDestination pins #2192 end to end, on the
 // filesystem the test runs on: a restore of ſ.txt and s.txt, or of ς.txt
 // and σ.txt, is refused, writing nothing, where the destination opens the
