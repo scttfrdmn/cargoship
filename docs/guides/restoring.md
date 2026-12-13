@@ -189,6 +189,21 @@ names below ([#2112](https://github.com/scttfrdmn/cargoship/issues/2112)).
 That check looks at the destination as it is when the retrieval is
 requested.
 
+The same goes, on any platform, for a file whose path the destination refuses
+to write through ([#2193](https://github.com/scttfrdmn/cargoship/issues/2193)).
+That is one under a name in its path that is a regular file or a symbolic link
+there (`data` for `data/a.txt`), or, under `--overwrite`, one whose own path
+holds a symbolic link or a directory. A restore never writes through a link,
+and can't replace a directory with a file. Without `--overwrite`, anything
+already at a file's path is handled by the existing-file policy, as below.
+Since v0.53.0 the restore fails each such file before it fetches anything for
+it, with the reason (`refusing to restore under data: path component is a
+symlink`), and a restore from Glacier or Deep Archive requests no retrieval of
+a chunk that only such files need. Before, the Glacier pre-flight passed them.
+The restore then requested the chunk's retrieval and failed the files once the
+chunk arrived, along with the files stored after them in that chunk. A directory
+at a file's path failed only after the whole file had been written.
+
 A version can hold one file twice, under two spellings of a Windows source root
 (`C:\Data\x.txt` and `c:\data\x.txt`), as a v0.51.1 `dataset prune` compacted a
 chain whose root changed case
