@@ -80,7 +80,9 @@ writers/<id>/, where 'fleet status' and 'fleet monitor' never look.
 
 With a config file, each entry in 'watch_paths' is backed up as its own source under
 one writer prefix (writers/<id>/). 'archival_rules' are ignored in sync mode (they
-belong to the legacy per-file model).
+belong to the legacy per-file model). A config file isn't signed or verified, so
+--public-key and --config-baseline-dir, which only --config-url reads, are refused
+with it (#2208), and --strict is refused with SOURCE_DIR S3_URL.
 
 A watch path that is a symbolic link, or has one in a directory above it, is
 refused unless the config sets 'follow_root_symlink: true' on it. The agent then
@@ -141,6 +143,30 @@ Examples:
 				}
 			} else if maxDeletePercent < 1 || maxDeletePercent > 100 {
 				return fmt.Errorf("%w: --max-delete-percent must be 1-100, got %d", ErrUsage, maxDeletePercent)
+			}
+			// #2208: only --config-url reads --public-key and
+			// --config-baseline-dir, so `--config FILE --public-key X` ran the
+			// file unverified, while whoever passed the key believed its
+			// signature was checked. A local file isn't signed: a signature is
+			// bound to the config's place under BASE/fleet/<id>/ (#1027), and a
+			// file has none. Each is refused, not accepted and skipped. So is
+			// --strict with SOURCE_DIR S3_URL: it checks a config's keys, and
+			// there is no config.
+			if configURL == "" {
+				if err := flagsApplyOnly(cmd, "with --config-url, whose pulled config is verified against it: a --config "+
+					"file isn't signed, so nothing would be verified (#2208)", askingFlags(cmd, "public-key")...); err != nil {
+					return err
+				}
+				if err := flagsApplyOnly(cmd, "with --config-url: only a pulled config is checked against this writer's "+
+					"baseline (#2208)", askingFlags(cmd, "config-baseline-dir")...); err != nil {
+					return err
+				}
+				if configPath == "" {
+					if err := flagsApplyOnly(cmd, "with --config or --config-url: SOURCE_DIR S3_URL has no config for it to "+
+						"check (#2208)", askingFlags(cmd, "strict")...); err != nil {
+						return err
+					}
+				}
 			}
 			// #1650: time.NewTicker panicked on a non-positive one after the
 			// first cycle. --once runs one cycle, so its --interval is never
@@ -912,9 +938,9 @@ Examples:
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&configPath, "config", "", "Ghostship config file (fleet mode); backs up each watch_paths entry")
+	cmd.Flags().StringVar(&configPath, "config", "", "Ghostship config file (fleet mode); backs up each watch_paths entry. It isn't signed or verified: keep it writable only by the agent's owner, or use --config-url")
 	cmd.Flags().StringVar(&configURL, "config-url", "", "Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key")
-	cmd.Flags().StringVar(&publicKeyPath, "public-key", "", "PEM ed25519 public key the pulled config must verify against (required with --config-url)")
+	cmd.Flags().StringVar(&publicKeyPath, "public-key", "", "PEM ed25519 public key the pulled config must verify against (required with --config-url, and refused without it)")
 	cmd.Flags().DurationVar(&interval, "interval", time.Hour,
 		"How often to run a backup cycle when the config sets no scan_interval (one below 1m runs every minute); given, it overrides scan_interval, with a warning in the log and the heartbeat")
 	cmd.Flags().DurationVar(&minInterval, "min-interval", minScanInterval,
@@ -948,7 +974,7 @@ Examples:
 	cmd.Flags().StringVar(&manifestCacheDir, "manifest-cache-dir", "",
 		"Directory for the local manifest cache (default ~/.cargoship/manifest-cache)")
 	cmd.Flags().StringVar(&baselineDir, "config-baseline-dir", "",
-		"Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
+		"With --config-url: directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)")
 	cmd.Flags().BoolVar(&strict, "strict", false,
 		"Refuse a config (--config or --config-url) with a key no config field reads, or with a key the agent doesn't implement (include_patterns, min_age or recursive on a watch path, or a legacy-daemon setting), instead of warning about it")
 	return cmd

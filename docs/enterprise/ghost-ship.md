@@ -930,6 +930,15 @@ bad rollout is visible fleet-wide, and refuses a changed config under a version 
 already adopted. Verification is fail-closed: an unsigned, wrong-key,
 or tampered config is refused and nothing is backed up.
 
+**A local `--config` file isn't verified.** Only `--config-url` pulls a signed config,
+so only it reads `--public-key` and `--config-baseline-dir`. Since v0.53.0 (#2208),
+`ghostship run --config FILE` refuses both with exit `2`, as `SOURCE_DIR S3_URL` does.
+It used to accept a key it never checked, so a run looked verified when it wasn't. A
+signature is bound to the config's control location (below), and a local file has none
+to check. `--strict` is refused with `SOURCE_DIR S3_URL`, which has no config for it to
+check. Keep a `--config` file writable only by the agent's owner, or move the writer to
+`--config-url`.
+
 **Bound to one writer.** `sign-config --config-url s3://BUCKET/BASE` signs the writer id
 (`--writer-id`, else the config's `writer_id`, else its `id`) and the control location
 `s3://BUCKET/BASE/fleet/<id>` together with the config bytes. An agent verifies against
