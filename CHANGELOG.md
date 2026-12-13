@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.52.1] - 2026-12-13
+
+Identical product code to v0.52.0. It is released so that the current version carries a passing
+real-AWS verification report.
+
+### Fixed
+- **v0.52.0's real-AWS lane failed on a test, not on CargoShip** (#2178). The 20-file corpus
+  round-tripped byte-identical, and 55 of 56 suites passed. `TestResume_StoredBytesCountTheChunksItSkipped`,
+  new in v0.52.0, interrupted its first run as soon as a second chunk request was held. It did not
+  wait for the first chunk's PUT to finish, which on real S3 can still be in flight. The interrupt
+  then stored nothing, and the resume rightly started fresh and skipped nothing. The test now waits
+  until the first chunk is recorded. **No product code changed.** The failed report stays attached
+  to the v0.52.0 release, and its row in the verification table is kept.
+
 ## [0.52.0] - 2026-12-12
 
 The fixes from audit 4 (#1603), and budgets that follow what S3 bills (#1444). A budget store now
