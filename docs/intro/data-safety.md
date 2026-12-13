@@ -31,9 +31,10 @@ it has read it, and a file that changed during the read isn't stored as read:
 - A file archived in a chunk is checked for its size, its modification time and,
   except on Windows, its status change time
   ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)). In a chunk of
-  three or more files it is read again, up to three reads in all. A file in a
-  chunk of one or two files is streamed into the chunk as it is read, so it
-  can't be read again: its chunk fails, and the upload exits 1. Before v0.53.0
+  three or more files it is read again, up to three reads in all; one that
+  changes during each of them fails its chunk. A file in a chunk of one or two
+  files is streamed into the chunk as it is read, so it can't be read again:
+  its chunk fails. Either way the upload exits 1. Before v0.53.0
   a file rewritten in place while a chunk read it, such as a database or a VM
   image, could be stored torn, and `verify --deep` passed it.
 
