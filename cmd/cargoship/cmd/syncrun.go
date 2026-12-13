@@ -296,6 +296,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		if err := parent.checkData(previousManifest); err != nil {
 			return nil, fleetDataLost(p, err)
 		}
+		// #2196: and one whose dataset reads other uploads' objects that are gone.
+		if err := parent.checkChainData(ctx, previousManifest,
+			fleetForceSync(p, "to upload every file as a full version of the dataset")); err != nil {
+			return nil, err
+		}
 	case previousManifest != nil && deltaSource == deltaSourceCache:
 		cp, err := checkCachedParent(ctx, p, previousManifest, prev.recorded, prev.rewritten)
 		if err != nil {
