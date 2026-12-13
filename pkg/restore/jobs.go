@@ -76,6 +76,12 @@ type Job struct {
 	// A job saved before v0.52.0 doesn't record it, so its download of such a
 	// version is refused unless that download passes the flag.
 	AllowMixedRoots bool `json:"allow_mixed_roots,omitempty"`
+	// TrustPlaintext repeats the restore's --trust-plaintext-manifest (#1560,
+	// #2214): a plaintext manifest over data under a KMS key is read. A job
+	// saved before v0.53.0 doesn't record it, so its download refuses such a
+	// manifest, and leaves the job ready, unless that download passes the
+	// flag.
+	TrustPlaintext bool `json:"trust_plaintext_manifest,omitempty"`
 	// Overwrite and SkipExisting repeat the restore's --overwrite and
 	// --skip-existing (#2128): what its download does with a file already
 	// at the destination. A download that passes either flag replaces them.
