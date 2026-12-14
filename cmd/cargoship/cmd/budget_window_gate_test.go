@@ -196,7 +196,7 @@ func TestGate_RefusesOnALedgerItCantUse(t *testing.T) {
 		doc  string
 		says []string
 	}{
-		"a newer format": {`{"format": 2}`, []string{"a newer cargoship wrote the accrual ledger", "upgrade cargoship"}},
+		"a newer format": {`{"format": 3}`, []string{"a newer cargoship wrote the accrual ledger", "upgrade cargoship"}},
 		"unparseable":    {`{"format": 1, "entries": [`, []string{"the accrual ledger is corrupt", "cargoship will not overwrite it"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -236,7 +236,7 @@ func TestGate_DoesntRefuseWithNoCostLimitOnALedgerItCantUse(t *testing.T) {
 			store, sibling := gateStore(t)
 			set(t, store)
 			require.NoError(t, os.MkdirAll(filepath.Dir(sibling), 0o700))
-			require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 2}`), 0o600))
+			require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 3}`), 0o600))
 			assert.NoError(t, gate(t, store, "p", cargoconfig.StorageClassStandard, 0.001, 1))
 		})
 	}
@@ -245,7 +245,7 @@ func TestGate_DoesntRefuseWithNoCostLimitOnALedgerItCantUse(t *testing.T) {
 		gb := 1.0
 		_, err := gateManager(t, store).UpdateProjectBudget("p", cost.BudgetLimitsUpdate{MaxVolumeGB: &gb})
 		require.NoError(t, err)
-		require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 2}`), 0o600))
+		require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 3}`), 0o600))
 		var over *cost.VolumeQuotaExceededError
 		assert.True(t, errors.As(gate(t, store, "p", cargoconfig.StorageClassStandard, 2, 1), &over))
 	})
