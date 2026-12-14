@@ -40,22 +40,22 @@ only. --allow-mixed-roots downloads them anyway.
 
 Examples:
   # Download all files from an upload
-  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./restored
 
   # Download files matching a pattern
-  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./logs \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./logs \
     --pattern "*.log"
 
   # Download specific files
-  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./reports \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./reports \
     --files "data/report.csv,data/summary.csv"
 
   # Download specific shards only
-  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./restored \
     --shard-ids 0,2,4
 
   # Dry run to see what would be downloaded
-  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored \
+  cargoship download s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./restored \
     --pattern "*.csv" --dry-run
 
 

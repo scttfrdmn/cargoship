@@ -14,17 +14,17 @@ If your first upload was just a test, here's how to remove it — safely.
 touching anything:
 
 ```bash
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --dry-run
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --dry-run
 ```
 
 ## Delete one upload
 
 ```bash
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718
 ```
 
 The flag form names the same upload:
-`cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3d4`.
+`cargoship delete --bucket my-bucket --prefix archives --upload-id 20260721-a1b2c3d4e5f60718`.
 
 This removes the chunks (or, for a small upload, the per-file objects) and the
 manifest of that one upload ID, after a confirmation prompt. It also removes

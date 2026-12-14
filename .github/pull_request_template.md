@@ -86,6 +86,20 @@ go test -race ./...
 **Migration Guide:**
 
 
+## Upgrading note
+
+<!--
+One row per change a user can notice: a new refusal, a new exit code, output
+that moves between stdout and stderr, a changed column or default, a new IAM
+permission. Say what changed and what the reader does about it ("Nothing" is
+a valid answer). Don't edit docs/start/upgrading.md in this PR: the maintainer
+folds these rows into it. Write "None" if nothing is visible to users.
+-->
+
+| Change | What to do |
+|--------|------------|
+|        |            |
+
 ## Screenshots/Logs
 
 <!-- If applicable, add screenshots or log output to demonstrate changes -->
@@ -109,6 +123,10 @@ go test -race ./...
 ### Documentation
 
 - [ ] I have updated the documentation accordingly
+- [ ] I have filled in the Upgrading note above (or written "None")
+- [ ] Each new refusal or error has a row in `docs/reference/troubleshooting.md`
+- [ ] A change that can leave data stranded (in S3, in a local store, or unrestorable) has a scenario in `docs/reference/recovery.md`
+- [ ] After any cobra command, flag or help-text change, I ran `bash docs/scripts/gen-cli.sh` and committed `docs/gen/cli`
 - [ ] I have updated the CHANGELOG.md (if applicable)
 - [ ] I have added/updated code comments
 - [ ] I have updated relevant README files

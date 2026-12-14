@@ -55,7 +55,7 @@ if err != nil {
 }
 s3Client := s3.NewFromConfig(cfg)
 
-m, err := manifest.DownloadFromS3(ctx, s3Client, "my-bucket", "production", "20260721-a1b2c3d4")
+m, err := manifest.DownloadFromS3(ctx, s3Client, "my-bucket", "production", "20260721-a1b2c3d4e5f60718")
 if err != nil {
 	return err
 }
@@ -72,7 +72,7 @@ download:
 ```go
 kmsClient := kms.NewFromConfig(cfg)
 m, err := manifest.DownloadFromS3WithDecryption(
-	ctx, s3Client, kmsClient, "my-bucket", "production", "20260721-a1b2c3d4")
+	ctx, s3Client, kmsClient, "my-bucket", "production", "20260721-a1b2c3d4e5f60718")
 ```
 
 See [Encryption](/reference/format/encryption) for the envelope flow.

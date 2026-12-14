@@ -24,7 +24,7 @@ v0.51.0, only a mistyped top-level command did. Under a group such as `cost`,
 ## In scripts
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --deep
 case $? in
   0) echo "verified" ;;
   1) echo "verification failed or could not run — investigate, maybe retry" ; exit 1 ;;
@@ -51,6 +51,13 @@ files, or a `sync` whose previous manifest can't be read, fails the same way on
 every retry. Read the message before retrying; the
 [recovery runbook](/reference/recovery) covers each one.
 
+An upload that left files out because they changed while it read them also
+exits `1` (since v0.53.0, see [Notes](#notes)), but it completed and stored its
+manifest. The loop above retries it, and with nothing left to resume the retry
+is a new upload of the whole tree, under a new ID. To tell the two apart, run
+it with `--json`: such a run prints `skipped_files`, with the upload's
+`upload_id`.
+
 ## Pending restores (`75`)
 
 Without `--wait`, a restore whose chunks are still archived requests their
@@ -58,7 +65,7 @@ retrieval, saves a restore job and exits `75` (`EX_TEMPFAIL` in `sysexits.h`,
 "try again later"). Nothing was written. Finish it once the retrieval is done:
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --all --json > status.json
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./out --all --json > status.json
 case $? in
   0)  echo "restored" ;;
   75) echo "retrieval requested, job $(jq -r .job_id status.json)" ;;  # later: restore jobs download <id>

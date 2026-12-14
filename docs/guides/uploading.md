@@ -22,8 +22,9 @@ Only regular files are stored: symbolic links (which aren't followed), FIFOs,
 sockets, devices and empty directories aren't. Each skipped link or special file
 is named on stderr, and a source that holds nothing else fails with "nothing to
 upload" (exit `1`). The source path itself may be a symbolic link to a directory
-(since v0.48.0): it is followed, as `find -H` does, and the upload reads the
-directory it points to. The links inside that directory are still skipped. The
+(since v0.48.0), or on Windows a junction or a volume mount point (since v0.53.0,
+[#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). It is followed,
+as `find -H` does, and the upload reads the directory it points to. The links inside that directory are still skipped. The
 manifest records the directory as `source_path` and the link as `source_link`.
 A source link that doesn't resolve, or points at a file, fails with exit `1` and
 names its target. See
@@ -413,10 +414,10 @@ cargoship upload ./my-data s3://my-bucket/archives/ --json
 
 ```json
 {
-  "upload_id": "20261201-544576f6",
+  "upload_id": "20261201-544576f6b3d80e29",
   "bucket": "my-bucket",
   "prefix": "archives",
-  "manifest_key": "archives/uploads/20261201-544576f6/manifest.json.gz",
+  "manifest_key": "archives/uploads/20261201-544576f6b3d80e29/manifest.json.gz",
   "files": 2,
   "bytes": 13,
   "chunks": 0,

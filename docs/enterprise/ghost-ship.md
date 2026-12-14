@@ -106,8 +106,8 @@ segment: with the base `writers`, every writer's control prefix, `writers/fleet/
 would sit inside the data prefix of the writer named `fleet`, which that writer can write.
 No command takes a base with a `.` or `..` segment (`s3://BUCKET/.`, `s3://BUCKET/a/..`)
 ([#1611](https://github.com/scttfrdmn/cargoship/issues/1611)): S3 keys are literal, but
-the fleet's prefixes would resolve it, so `scuttle --purge-data s3://BUCKET/.` named the
-bucket root. Give the base without one; for the bucket root, where the `fleet`
+the fleet's prefixes would resolve it, so `ghostship scuttle <id> --purge-data s3://BUCKET/.`
+named the bucket root. Give the base without one; for the bucket root, where the `fleet`
 commands take one, give `s3://BUCKET`.
 
 `fleet status` and `fleet monitor` take a writer's id from its key,
@@ -120,7 +120,7 @@ stale, as for one that doesn't parse.
 Like a `writers` segment, a `fleet` segment with another after it is refused in the
 fleet base ([#1610](https://github.com/scttfrdmn/cargoship/issues/1610)):
 `s3://BUCKET/nas/fleet/w1` is fleet `nas`'s control prefix for writer `w1`, which
-`scuttle w1 --purge-data s3://BUCKET/nas` cleans, so a fleet there would sit under
+`ghostship scuttle w1 --purge-data s3://BUCKET/nas` cleans, so a fleet there would sit under
 another fleet's writer. A base that ends in `fleet`, such as `s3://BUCKET/corp/fleet`,
 is no writer's control prefix and is accepted. A base with `*`, `?` or `$` is refused
 too ([#1613](https://github.com/scttfrdmn/cargoship/issues/1613)): the base goes into the
@@ -811,7 +811,7 @@ is refused before anything is changed, the IAM identity included, and exits `1` 
 to 10 of them ([#1699](https://github.com/scttfrdmn/cargoship/issues/1699)). Such objects
 may be the data and configs of a fleet nested at a base under the writer's data prefix,
 which `ghostship` refuses since [#1424](https://github.com/scttfrdmn/cargoship/issues/1424)
-but earlier releases accepted. Run `scuttle <id>` without `--purge-data` to revoke the
+but earlier releases accepted. Run `ghostship scuttle <id>` without `--purge-data` to revoke the
 identity alone. If the objects are the writer's own, a backed-up directory named `writers`
 or `fleet`, delete them with `cargoship scuttle --bucket BUCKET --prefix <BASE>/writers/<id>`
 after checking, then re-run the purge for the config. A purge that fails after deleting

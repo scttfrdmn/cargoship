@@ -274,6 +274,28 @@ before investing significant effort.
 - **Documentation updated** - If applicable
 - **Conventional commits** - Clean commit history
 
+### Definition of done
+
+A change a user can notice isn't done until the docs that readers search for it
+say so too:
+
+- **Upgrading note.** Fill in the `## Upgrading note` section of the pull
+  request description with one row per change a user can notice: a new refusal,
+  a new exit code, output that moves between stdout and stderr, a changed column
+  or default, or a new IAM permission. Each row says what changed and what to
+  do about it. Don't edit `docs/start/upgrading.md` in the pull request; the
+  maintainer folds the rows into it.
+- **A troubleshooting row for every new refusal.** Add the symptom (the message
+  the user sees), the cause and the fix to `docs/reference/troubleshooting.md`,
+  and link to the detail rather than repeating it.
+- **A recovery scenario if it can strand data.** If the change can leave objects
+  billed in S3, a local store unreadable or a file unrestorable, add the steps to
+  get out of it to `docs/reference/recovery.md`.
+- **Regenerated CLI reference.** After any cobra command, flag or help-text
+  change, run `bash docs/scripts/gen-cli.sh` and commit `docs/gen/cli`. CI fails a
+  pull request whose generated reference is out of date. A new subcommand also
+  needs an `@include` of its generated page in `docs/reference/commands/`.
+
 ### Review Process
 
 1. **Automated checks** - CI must pass

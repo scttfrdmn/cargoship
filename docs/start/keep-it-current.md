@@ -74,7 +74,7 @@ dataset instead:
 ```bash
 cargoship dataset list s3://my-bucket/archives          # dataset IDs and version counts
 cargoship restore s3://my-bucket/archives ./restored-v3 --all \
-  --dataset-id 20260721-a1b2c3d4 --version 3
+  --dataset-id 20260721-a1b2c3d4e5f60718 --version 3
 ```
 
 `--as-of YYYY-MM-DD` instead of `--version` restores the newest version made on or
