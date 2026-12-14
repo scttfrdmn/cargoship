@@ -32,6 +32,31 @@ func (m *Manager) NotifyUnhealthyWriter(ctx context.Context, writerID, detail st
 	return m.notifier.SendAlert(ctx, alert)
 }
 
+// NotifyWarnedWriter sends a stale-writer alert, of warning severity, for a
+// ghostship fleet writer that checks in and is healthy, but whose last cycle
+// warned (#2327): it worked around a problem without failing, such as files
+// it left out because they changed while it read them (#1766). Such a writer
+// is amber: fleet status shows it HEALTHY yes, with the warning. detail is the
+// warning, for each source that has one. It is delivered like
+// NotifyStaleWriter's alerts, with a cooldown of its own (#1605).
+// StaleSeconds is threshold, what the writer is judged on, so an alarm on
+// WriterStaleSeconds that catches an unhealthy writer catches this too.
+func (m *Manager) NotifyWarnedWriter(ctx context.Context, writerID, detail string, threshold time.Duration) error {
+	alert := &BudgetAlert{
+		ID:           fmt.Sprintf("warned-%s-%d", writerID, time.Now().Unix()),
+		Timestamp:    time.Now(),
+		Type:         AlertTypeStaleWriter,
+		Severity:     SeverityWarning,
+		ProjectID:    writerID,
+		Description:  fmt.Sprintf("writer %q checks in and is healthy, but its last cycle warned: %s", writerID, detail),
+		StaleSeconds: threshold.Seconds(),
+		Recommendation: "Act on the warning. The next cycle stores files that one left out because they changed while it read " +
+			"them, unless they change on every cycle: back those up from a filesystem snapshot. The agent's log has the cycle.",
+		condition: conditionWarnedWriter,
+	}
+	return m.notifier.SendAlert(ctx, alert)
+}
+
 // NotifyUnreadableWriter sends a stale-writer alert for a ghostship fleet
 // writer whose heartbeat exists but couldn't be read (#2304): the monitor's
 // identity has no s3:GetObject on it, or, for a fleet with a KMS key, no

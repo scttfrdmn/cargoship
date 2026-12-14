@@ -1313,7 +1313,7 @@ signed-config agents, point the commands at the bucket root:
 ```bash
 cargoship fleet status  s3://my-bucket                # last check-in and health, per writer
 cargoship fleet status  s3://my-bucket --json         # also delta_source
-cargoship fleet monitor s3://my-bucket --once         # alert on stale or unhealthy writers, or none at all
+cargoship fleet monitor s3://my-bucket --once         # alert on stale, unhealthy or warned writers, or none
 ```
 
 The table shows each writer's host, its instance (`INSTANCE`, the start of the id an agent
@@ -1332,7 +1332,8 @@ such as a terminal escape, dropped; `--json` has it as written. Where each
 cycle's delta came from (`delta_source`) is only in `--json`. So is each source's `head_upload_id`, the
 version its next cycle builds on. A cycle that worked around a problem without failing
 leaves a `warning`, which the table shows as the last error (`warning: …`) while the writer
-stays healthy and `fleet monitor` logs: the version the cache names was deleted, so the cycle
+stays healthy (amber), and which `fleet monitor` alerts on (see
+[below](#what-fleet-monitor-alerts-on)): the version the cache names was deleted, so the cycle
 uploaded a full version, or the agent couldn't list its own prefix to check
 ([#1561](https://github.com/scttfrdmn/cargoship/issues/1561)). Since v0.52.0 a writer that
 can't read its manifests also warns when a cycle starts a new dataset of a watch path. It
@@ -1390,7 +1391,7 @@ can't be read, usually for lack of `kms:Decrypt`, is reported after the others, 
 can't check, so the writer could stop unnoticed. It alerts too on a pass whose listing of
 the writers fails, such as for lack of `s3:ListBucket`, and that pass still checks the
 budgets. Each pass logs `fleet check complete` with how many writers it found, and how many
-were stale, unhealthy and unreadable. Before v0.54.0 `fleet monitor` run as a daemon only
+were stale, unhealthy, unreadable and warned. Before v0.54.0 `fleet monitor` run as a daemon only
 logged both cases, every pass, and sent no alert
 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)).
 
@@ -1457,14 +1458,32 @@ A pass that finds **no writer at all** fails and alerts too: the URL is usually 
 Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config
 agents report. Pass `--allow-empty` for a fleet whose agents haven't reported yet.
 
-`fleet monitor` fires a stale-writer alert (and evaluates budgets) through the channels you
-configure with `cargoship alerts`; run it on a schedule from the control machine. The
-unhealthy-writer, unreadable-heartbeat, failed-listing and empty-fleet alerts are
-stale-writer alerts too, so the same channels and a `WriterStaleSeconds` alarm catch them.
-The alert secrets must be in its environment
+### What fleet monitor alerts on
+
+Each condition alerts at most once per cooldown window (24 hours) for each writer, or for
+the fleet:
+
+| Condition | When |
+|---|---|
+| Stale | The writer hasn't checked in within `--threshold`, or twice its cycle when that is longer; or it has data but no usable heartbeat, and isn't a new writer in its first backup. `fleet status` shows it `HEALTHY NO (stale)` or `HEALTHY NO`. |
+| Unhealthy | It checks in on time, but reports a `config_error`, a source with no successful backup within `--threshold`, no sources, or a clock ahead of S3's; or, without `--once`, two agents run as it. `fleet status` shows it `HEALTHY NO`. |
+| Warned | It checks in and isn't unhealthy, but a source's last cycle warned: amber, `HEALTHY yes` with `warning: …` in `fleet status`. A busy share whose files change while a cycle reads them produces this one, as a cycle that left files out. Before v0.54.0 the monitor only logged it ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)). |
+| Unreadable | Its heartbeat exists, but the monitor can't read it (`s3:GetObject`, or `kms:Decrypt` on the fleet key). Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
+| Listing failed | The listing of `writers/` failed, so no writer can be checked. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
+| Empty fleet | No writer was found, unless `--allow-empty` is passed. |
+
+It logs, and doesn't alert on: a source that failed its last cycle but succeeded within
+`--threshold` (degraded), a writer's `config_warning`, and a source's `note`.
+
+`fleet monitor` fires these alerts (and evaluates budgets) through the channels you
+configure with `cargoship alerts`; run it on a schedule from the control machine. All of
+them are stale-writer alerts, so the same channels and a `WriterStaleSeconds` alarm catch
+them; a warned writer's has severity `warning`, the others `critical`. The alert secrets
+must be in its environment
 (see [environment variables](/reference/environment-variables)). With `--once` it exits 1
-when a writer is stale, unhealthy or unreadable, the writers can't be listed, no writer is
-found, or an alert or budget check fails. On the box itself, use Compose:
+when it finds any of them, or an alert or budget check fails. Give `fleet status
+--threshold` the monitor's `--threshold`, so its `HEALTHY NO (stale)` matches what the
+monitor alerts on. On the box itself, use Compose:
 
 ```bash
 docker compose -f ./lab-nas-1/compose.yaml ps

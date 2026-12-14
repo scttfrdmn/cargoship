@@ -108,9 +108,9 @@ type BudgetAlert struct {
 	ActionRequired bool   `json:"action_required"`
 
 	// condition tells apart alerts that share a Type, for the cooldown: fleet
-	// monitor's stale, silent, unhealthy and unreadable writer, empty fleet
-	// and failed listing alerts are all stale_writer (#1605, #2304). It isn't
-	// sent, so the wire format is unchanged.
+	// monitor's stale, silent, unhealthy, unreadable and warned writer, empty
+	// fleet and failed listing alerts are all stale_writer (#1605, #2304,
+	// #2327). It isn't sent, so the wire format is unchanged.
 	condition string
 
 	// scope is which global budget a global alert is about, for its cooldown
@@ -241,6 +241,7 @@ const (
 	conditionEmptyFleet       = "empty_fleet"
 	conditionUnreadableWriter = "unreadable"  // #2304
 	conditionFleetListFailed  = "list_failed" // #2304
+	conditionWarnedWriter     = "warned"      // #2327
 )
 
 // alertScope is what an alert is about, for its cooldown (#1605): "fleet:"

@@ -260,7 +260,7 @@ commands there:
 ```bash
 cargoship fleet status  s3://backups                # every writer: host, release, config version, age, health
 cargoship fleet status  s3://backups --json         # also delta_source, each source's upload_id
-cargoship fleet monitor s3://backups --once         # alert on stale or unhealthy writers, or none at all
+cargoship fleet monitor s3://backups --once         # alert on stale, unhealthy or warned writers, or none
 cargoship dashboard     s3://backups                # TUI; press 6 for the 🚢 Fleet tab
 ```
 
@@ -268,11 +268,24 @@ Once the agent has finished its first backup, `fleet status` shows a row for it:
 
 ```
 WRITER     HOST       INSTANCE  VERSION  CONFIG  AGE  HEALTHY  SOURCES  UNFINISHED  HELD  LAST ERROR
-lab-nas-1  lab-nas-1  6f1c2a9e  0.52.0   v1      2m   yes      2        0           0     -
+lab-nas-1  lab-nas-1  6f1c2a9e  0.54.0   v1      2m   yes      2        0           0     -
 ```
 
 - **VERSION** is the cargoship release the agent runs, so an agent that missed an
   upgrade stands out.
+- **HEALTHY** is `yes`; `NO`, with the reason as its **LAST ERROR**; or `NO (stale)`
+  for a writer that hasn't checked in within `--threshold` (default `2h`, or twice
+  its cycle when that is longer), whatever its last heartbeat says. That is how
+  `fleet monitor` judges it, so give `fleet status --threshold` the `--threshold` you
+  give the monitor.
+- A writer can be `yes` with a **warning** as its LAST ERROR (`warning: …`): amber.
+  Its last cycle worked around a problem without failing. On a busy share the usual
+  one is `warning: this cycle left out N files that vanished, were replaced or
+  changed while they were read (…)`: the cycle stored every other file, and the next
+  one stores those as they are then. Files that change on every cycle are never
+  stored, so back them up from a snapshot (see
+  [What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload)).
+  `fleet monitor` alerts on a warning.
 - **CONFIG** is the config `version` it runs (`-` for an agent with no versioned
   config). After a rollout, every writer should show the new version; one that
   doesn't refused it, and shows `HEALTHY NO` with the reason as its **LAST ERROR**
@@ -302,17 +315,20 @@ you configure with `cargoship alerts`; run it on a schedule from the control mac
 Since v0.51.0 it also alerts on a writer that checks in on time but is **unhealthy**
 (a refused config, a source with no recent successful backup, no sources, or a clock
 running ahead of S3's), and on a pass that finds **no writers at all**, unless you pass
-`--allow-empty`. Since v0.54.0 it alerts on a writer whose heartbeat it **can't read**
-(for a KMS fleet, usually no `kms:Decrypt`) and on a pass whose **listing of the
-writers fails**, since it can't check those writers. All are sent as stale-writer
-alerts. With `--once` it exits 1 when a writer is stale, unhealthy or unreadable, the
+`--allow-empty`. Since v0.54.0 it alerts on a writer whose last cycle **warned**
+(amber, such as one that left files out), on a writer whose heartbeat it **can't
+read** (for a KMS fleet, usually no `kms:Decrypt`), and on a pass whose **listing of
+the writers fails**, since it can't check those writers. All are sent as stale-writer
+alerts, each at most once a day per writer; see
+[What fleet monitor alerts on](/enterprise/ghost-ship#what-fleet-monitor-alerts-on).
+With `--once` it exits 1 when a writer is stale, unhealthy, unreadable or warned, the
 writers can't be listed, no writer is found, or an alert or budget check fails, so cron
 or a CI job can report it.
 
 `fleet status` exits 1 only when a heartbeat exists but can't be read, which for a KMS
-fleet usually means the reading identity lacks `kms:Decrypt`. An unhealthy writer
-(`HEALTHY NO`) doesn't change its exit code; use `fleet monitor --once` for a check that
-fails on one. A writer with data but no heartbeat, or one that doesn't parse, is listed
+fleet usually means the reading identity lacks `kms:Decrypt`. An unhealthy or stale
+writer (`HEALTHY NO`), or one that warned, doesn't change its exit code; use `fleet
+monitor --once` for a check that fails on one. A writer with data but no heartbeat, or one that doesn't parse, is listed
 as unhealthy and counts as stale, except a new writer still in its first backup (see
 [Monitoring](/enterprise/ghost-ship#monitoring)). The alert secrets (`CARGOSHIP_SMTP_PASSWORD`,
 `CARGOSHIP_SLACK_WEBHOOK_URL`, `CARGOSHIP_WEBHOOK_URL`) must be in that job's

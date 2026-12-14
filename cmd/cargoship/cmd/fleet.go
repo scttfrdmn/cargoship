@@ -65,7 +65,8 @@ no sources, its last config pull was refused (a config_error: it runs the last
 config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
 first that applies of: the clock skew, a failing source's error ("source PATH
 failed" when it left none), the refused config pull, a source's warning
-("warning: ...", for a writer that is still healthy), and a source's note
+("warning: ...", for a writer that is still healthy, such as a cycle that left
+files out, which 'fleet monitor' alerts on), and a source's note
 ("note: ..."). A note is a standing condition that needs no action now, such
 as a manifest cache entry written before v0.52.0 that records no chain, until
 it expires: it never makes a writer HEALTHY NO, and 'fleet monitor' doesn't
@@ -323,6 +324,14 @@ checked too, and alerted on as unhealthy (#1420), when:
 A source that failed its last cycle but succeeded within the threshold is
 logged as degraded, not alerted on.
 
+A writer that isn't unhealthy, but whose last cycle warned, is alerted on as
+warned (#2327): a source's cycle worked around a problem without failing, such
+as files it left out because they vanished or changed while it read them
+(#1766), which the next cycle stores unless they change again. 'fleet status'
+shows such a writer HEALTHY yes, with the warning as its LAST ERROR (amber). A
+writer's config_warning (#1612), which says why it doesn't cycle on the
+interval it was given, is logged, not alerted on, and so is a source's note.
+
 Without --once, the monitor remembers the instance_id each writer's heartbeat
 carries, which an agent draws each time it starts (#1613). A new one is logged
 as a restart. One that comes back after another is two agents running as one
@@ -351,7 +360,7 @@ The monitor can't check a writer it can't read, so it alerts on that too
   - a pass whose listing of the writers fails, such as with no s3:ListBucket.
     Such a pass still checks the budgets.
 Each pass logs "fleet check complete" with how many writers it found, and how
-many were stale, unhealthy and unreadable.
+many were stale, unhealthy, unreadable and warned.
 
 Alerts are de-duplicated by the alert cooldown: a writer alerts at most once per
 cooldown window for each condition. The cooldown is kept in a file in this host's
@@ -359,8 +368,8 @@ data directory, so --once runs from cron share it; it is per host or container, 
 one whose data directory isn't kept starts each run with none. With no alert channel
 configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
-exits 1 when a writer is stale, unhealthy or unreadable, the writers can't be
-listed, no writer is found, or an alert or budget check fails.
+exits 1 when a writer is stale, unhealthy, unreadable or warned, the writers
+can't be listed, no writer is found, or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
@@ -511,12 +520,30 @@ Examples:
 						}
 						continue
 					}
-					if !st.Healthy() {
+					degraded := !st.Healthy()
+					if degraded {
 						logger.Warn("writer degraded: a source failed its last cycle, but succeeded within the threshold",
 							"writer_id", st.WriterID, "age", humanizeAge(age), "err", firstSourceError(st.Sources))
+					}
+					// #2327: a cycle that worked around a problem without failing,
+					// such as one that left files out (#1766), is amber, and is
+					// alerted on. It was only logged, so a writer whose cycles
+					// left the same files out each time never backed them up,
+					// and nothing said so.
+					if ws := sourceWarnings(st.Sources); len(ws) > 0 {
+						pass.warned++
+						logger.Warn("writer warned: its last cycle worked around a problem without failing", "writer_id", st.WriterID,
+							"age", humanizeAge(age), "detail", healthyWriterWarning(st))
+						if aErr := mgr.NotifyWarnedWriter(ctx, st.WriterID, strings.Join(ws, "; "), limit); aErr != nil {
+							pass.alertFailures++
+							logger.Error("failed to send warned-writer alert", "writer_id", st.WriterID, "err", aErr)
+						}
 						continue
 					}
-					if w := healthyWriterWarning(st); w != "" { // #1561, #1612: a healthy writer's warnings
+					if degraded {
+						continue
+					}
+					if w := healthyWriterWarning(st); w != "" { // #1612: a config_warning is logged, not alerted on
 						logger.Warn("writer ok, but its last cycle warned", "writer_id", st.WriterID, "age", humanizeAge(age), "detail", w)
 						continue
 					}
@@ -559,7 +586,7 @@ Examples:
 					}
 				}
 				logger.Info("fleet check complete", "writers", pass.writers, "stale", pass.stale, "unhealthy", pass.unhealthy,
-					"unreadable", pass.unreadable)
+					"unreadable", pass.unreadable, "warned", pass.warned)
 				// #1045: --once is for cron, and it exited 0 whatever it found. A
 				// pass that found a stale or unhealthy writer, or none, or
 				// couldn't alert, fails. (The interval loop logs and carries on.)

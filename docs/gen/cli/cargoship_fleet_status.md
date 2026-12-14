@@ -21,7 +21,8 @@ no sources, its last config pull was refused (a config_error: it runs the last
 config it adopted), or its clock ran ahead of S3's (below). LAST ERROR is the
 first that applies of: the clock skew, a failing source's error ("source PATH
 failed" when it left none), the refused config pull, a source's warning
-("warning: ...", for a writer that is still healthy), and a source's note
+("warning: ...", for a writer that is still healthy, such as a cycle that left
+files out, which 'fleet monitor' alerts on), and a source's note
 ("note: ..."). A note is a standing condition that needs no action now, such
 as a manifest cache entry written before v0.52.0 that records no chain, until
 it expires: it never makes a writer HEALTHY NO, and 'fleet monitor' doesn't
