@@ -13,11 +13,11 @@ require (
 	// NOTE: transfermanager is still pre-1.0 (v0.x) — watch for breaking changes on bump.
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.6.2
 	github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.0
-	github.com/aws/aws-sdk-go-v2/service/iam v1.69.0
+	github.com/aws/aws-sdk-go-v2/service/iam v1.70.0
 	github.com/aws/aws-sdk-go-v2/service/kms v1.63.0
 	github.com/aws/aws-sdk-go-v2/service/pricing v1.51.0
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.117.1
-	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0
+	github.com/aws/aws-sdk-go-v2/service/sts v1.55.0
 	github.com/aws/smithy-go v1.28.11
 	github.com/charmbracelet/bubbles v1.0.1
 	github.com/charmbracelet/bubbletea v1.3.11
