@@ -99,3 +99,19 @@ func TestIgnoredFlags_2213StillAccepted(t *testing.T) {
 		})
 	}
 }
+
+// TestUpload_DVCOutputDirNeedsGenerateDVCFiles pins #2213: --dvc-output-dir
+// without --generate-dvc-files was accepted, and the upload ran with it
+// ignored. It is now a usage error, refused before anything is read; with
+// --generate-dvc-files it is still taken.
+func TestUpload_DVCOutputDirNeedsGenerateDVCFiles(t *testing.T) {
+	src := ignoredFlagsEnv(t)
+	out, err := runRootAll(t, "upload", src, "s3://b/p", "--ignore-budget", "--dvc-output-dir", "/nonexistent/dir")
+	require.Error(t, err, "accepted:\n%s", out)
+	assert.Equal(t, ExitUsage, ExitCode(err), "exit code for %v", err)
+	assert.Contains(t, err.Error(), "--dvc-output-dir applies only with --generate-dvc-files")
+
+	out, err = runRootAll(t, "upload", src, "s3://b/p", "--ignore-budget", "--generate-dvc-files", "--dvc-output-dir", t.TempDir())
+	require.Error(t, err, "the endpoint is dead:\n%s", out)
+	assert.NotEqual(t, ExitUsage, ExitCode(err), "refused: %v", err)
+}

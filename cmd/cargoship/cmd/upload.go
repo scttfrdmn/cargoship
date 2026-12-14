@@ -405,6 +405,13 @@ Examples:
 					return err
 				}
 			}
+			// #2213: --dvc-output-dir is where --generate-dvc-files writes
+			// the .dvc files; without it, the directory was ignored.
+			if !generateDVCFiles {
+				if err := flagsApplyOnly(cmd, "with --generate-dvc-files", "dvc-output-dir"); err != nil {
+					return err
+				}
+			}
 			uploadTagMap, err := parseUploadTags(uploadTags) // Issue #183
 			if err != nil {
 				return err
@@ -1585,6 +1592,11 @@ Examples:
 				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil)
 			}
 
+			// #2213: a DVC step that was asked for and failed fails the run
+			// (exit 1) once the rest is done, with the upload kept. It only
+			// warned, and the upload exited 0.
+			var dvcFailed error
+
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
 			// by parsing dvc.yaml, then re-upload the manifest to S3 so that
 			// cargoship dvc stages / restore --dvc-stage work correctly.
@@ -1603,6 +1615,7 @@ Examples:
 					if rerr := rewriteFinalManifest(ctx, cmd.ErrOrStderr(), s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
+						dvcFailed = fmt.Errorf("--dvc-auto failed: the stage annotations weren't stored: %w", rerr)
 					} else if !quiet {
 						fmt.Println("📋 DVC stage annotations written to manifest")
 					}
@@ -1625,6 +1638,7 @@ Examples:
 					if dvcErr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC file generation failed: %v\n", dvcErr)
+						dvcFailed = errors.Join(dvcFailed, fmt.Errorf("--generate-dvc-files failed: %w", dvcErr))
 					} else if !quiet {
 						fmt.Printf("📄 DVC files generated: %d .dvc files → %s\n", n, outDir)
 						if dvcKept > 0 {
@@ -1632,8 +1646,11 @@ Examples:
 						}
 						fmt.Println()
 					}
-				} else if !quiet {
-					fmt.Println("⚠️  DVC file generation skipped: manifest not available")
+				} else {
+					if !quiet {
+						fmt.Println("⚠️  DVC file generation skipped: manifest not available")
+					}
+					dvcFailed = errors.Join(dvcFailed, errors.New("--generate-dvc-files failed: the manifest isn't available"))
 				}
 			}
 
@@ -1692,6 +1709,9 @@ Examples:
 			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
 			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
+			if dvcFailed != nil { // #2213
+				return fmt.Errorf("upload %s is stored (s3://%s/%s), but %w", result.UploadID, bucket, prefix, dvcFailed)
+			}
 			return nil
 		},
 	}
@@ -1807,10 +1827,10 @@ Examples:
 			"was run with")
 
 	// Issue #180: DVC .dvc file generation
-	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
+	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1")
 	cmd.Flags().String("dvc-cache-dir", "", "Has no effect (deprecated)")
 	_ = cmd.Flags().MarkDeprecated("dvc-cache-dir", dvcCacheDirDeprecation)
-	cmd.Flags().StringVar(&dvcOutputDir, "dvc-output-dir", "", "Directory to write .dvc files (default: source directory)")
+	cmd.Flags().StringVar(&dvcOutputDir, "dvc-output-dir", "", "Directory to write .dvc files (default: source directory); only with --generate-dvc-files")
 
 	// Issue #183: DVC budget integration
 	cmd.Flags().StringVar(&dvcProject, "project", "", "Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)")
@@ -1822,7 +1842,7 @@ Examples:
 	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest")
 
 	// v0.13.0: DVC stage auto-discovery
-	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name")
+	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1")
 
 	return cmd
 }
