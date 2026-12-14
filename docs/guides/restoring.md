@@ -722,7 +722,12 @@ the job in place, so you can run it again with one of those flags. A job saved b
 Before v0.52.0 the job didn't record the flag, so its download was refused, with
 a hint to use `--allow-relocated`, which `restore jobs download` didn't have, and
 the job was marked failed. Such a job is now refused and left ready; run
-`restore jobs download JOB_ID --allow-relocated`. See the
+`restore jobs download JOB_ID --allow-relocated`. Since v0.53.0 a job saved by
+`restore --trust-plaintext-manifest` records that flag too, and its download
+reads the plaintext manifest the restore was told to trust
+([#2214](https://github.com/scttfrdmn/cargoship/issues/2214)). A job saved
+before then doesn't record it. Its download refuses the manifest again and
+leaves the job ready, so pass `--trust-plaintext-manifest` to the download. See the
 [command reference](/reference/commands/inspect) for the complete `restore jobs`
 flags.
 
