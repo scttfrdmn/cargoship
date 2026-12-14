@@ -485,7 +485,11 @@ came from:
    `--kms-key-id` changed, was refused this way by v0.52.x, naming the old key
    as the data's and the new one as the manifest's. That was a false refusal
    ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)), and a release
-   with the fix reads it without the flag.
+   with the fix reads it without the flag. A plaintext version over an encrypted
+   one, refused as stored under another key than the encrypted version's data
+   ([#2232](https://github.com/scttfrdmn/cargoship/issues/2232)), is genuine only
+   if an `upload --incremental` without `--encrypt-manifest`, by a CargoShip
+   older than v0.52.0, wrote it after the key changed.
 
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see

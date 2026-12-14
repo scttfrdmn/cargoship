@@ -32,8 +32,11 @@ func buildChain(vs []chainVersion) (*storageFakeS3, *ReadChain) {
 	f := &storageFakeS3{objects: map[string]storedObject{}}
 	var ms []*Manifest
 	srcs := map[string]ManifestSource{}
-	for _, v := range vs {
+	for i, v := range vs {
 		m := &Manifest{UploadID: v.id, Prefix: "p"}
+		if i+1 < len(vs) {
+			m.PreviousManifestID = vs[i+1].id // as ResolveChain resolves it
+		}
 		if v.claim != "" {
 			m.Encryption = &EncryptionMetadata{DataKMSKeyID: v.claim}
 		}

@@ -325,6 +325,19 @@ every reader and every later sync refused the dataset. A manifest that names no
 data and is stored under the bucket's SSE-S3 default, or that records no KMS key,
 is still checked against the data before it.
 
+A plaintext version that builds on a version whose manifest is encrypted is
+checked against that version's data, not against its own
+([#2232](https://github.com/scttfrdmn/cargoship/issues/2232)). Its own data, or
+its manifest, stored under some KMS key shows only that its writer could use
+that key, and anyone who may write to the bucket may use the AWS managed
+`aws/s3` key. No CargoShip writer stores such a version since v0.52.0, so one
+stored under another key than the encrypted version's data is refused. One
+written before the v0.52.0 release gets a warning instead: an
+`upload --incremental` without `--encrypt-manifest` after a key change stored
+it that way. No version is trusted for the objects of an encrypted version it
+names, since a prune can't compact an encrypted chain. A writer that can't see
+the data checks such a version by the key the encrypted version records.
+
 Plain `verify` and `--quick` read no data, so they can't refuse the manifest.
 They read how the data is stored, with HEAD requests, and warn when `--deep`
 would refuse the manifest. From the version read down its chain, they HEAD
