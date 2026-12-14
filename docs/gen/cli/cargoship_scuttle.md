@@ -48,7 +48,10 @@ of it to run first, and deletes nothing.
 
 When a budget store exists, what S3 confirms it deleted closes the accrual
 ledger's entries of the uploads under the prefix, booking the rest of a
-storage class's minimum storage duration for data deleted before it ends. An
+storage class's minimum storage duration for data deleted before it ends. A
+prefix inside an upload's root (&lt;prefix&gt;/uploads/&lt;id&gt;/files/sub/) deletes
+part of the upload: scuttle lists the rest of its root after the deletion,
+and the entry stays open on what is left there. An
 entry recorded with no location, as before v0.52.0, is closed by its upload
 ID, unless the upload is also recorded under another location. If that early
 deletion takes or keeps a cost budget over its limit, scuttle warns; it
