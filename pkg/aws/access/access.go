@@ -112,6 +112,11 @@ type KMSAPI interface {
 	GetKeyPolicy(context.Context, *kms.GetKeyPolicyInput, ...func(*kms.Options)) (*kms.GetKeyPolicyOutput, error)
 }
 
+// ErrUnreachable is the error Check returns, wrapped, with no report, when it
+// can't reach the bucket at all (#2209): S3 says there is no such bucket, or
+// refuses the credentials, or none of the checks gets an answer from S3.
+var ErrUnreachable = errors.New("can't reach the bucket")
+
 // Checker runs the posture checks against one bucket. S3 is required; STS and
 // KMS are optional (nil disables the caller-identity and KMS-key checks).
 type Checker struct {
@@ -125,8 +130,9 @@ type Checker struct {
 
 // Check runs every posture check and returns the assembled report. It never
 // returns an error for a check that merely lacks permission — that surfaces as
-// an "unknown" finding. A non-nil error is reserved for a caller that wants to
-// treat total failure as fatal; today Check always returns nil.
+// an "unknown" finding. When it can't reach the bucket at all it returns no
+// report and an error wrapping ErrUnreachable (#2209): a report of a bucket
+// that isn't there, every check unknown, read as a report produced.
 func (c *Checker) Check(ctx context.Context, bucket, prefix string) (*Report, error) {
 	r := &Report{Bucket: bucket, Prefix: prefix}
 
@@ -137,16 +143,119 @@ func (c *Checker) Check(ctx context.Context, bucket, prefix string) (*Report, er
 		}
 	}
 
+	// The checks go through reach, which keeps what S3's answers say about
+	// whether the bucket can be reached at all.
+	reach := &reachS3{S3PolicyAPI: c.S3}
+	cc := *c
+	cc.S3 = reach
 	r.Findings = append(r.Findings,
-		c.checkPublicAccessBlock(ctx, bucket),
-		c.checkPolicyStatus(ctx, bucket),
-		c.checkBucketPolicy(ctx, bucket),
-		c.checkBucketACL(ctx, bucket),
-		c.checkOwnership(ctx, bucket),
+		cc.checkPublicAccessBlock(ctx, bucket),
+		cc.checkPolicyStatus(ctx, bucket),
+		cc.checkBucketPolicy(ctx, bucket),
+		cc.checkBucketACL(ctx, bucket),
+		cc.checkOwnership(ctx, bucket),
 	)
-	r.Findings = append(r.Findings, c.checkKMS(ctx, bucket))
+	r.Findings = append(r.Findings, cc.checkKMS(ctx, bucket))
 
+	if err := reach.unreachable(); err != nil {
+		return nil, fmt.Errorf("%w s3://%s: %w", ErrUnreachable, bucket, err)
+	}
 	return r, nil
+}
+
+// unreachableCodes are the S3 error codes that say no request for the bucket
+// can succeed: it doesn't exist, or S3 refuses the credentials, or the
+// request went to another region's endpoint. AccessDenied isn't one: S3
+// denies an action, not the bucket, and the finding names the permission.
+var unreachableCodes = map[string]bool{
+	"NoSuchBucket":                 true,
+	"InvalidAccessKeyId":           true,
+	"SignatureDoesNotMatch":        true,
+	"ExpiredToken":                 true,
+	"InvalidToken":                 true,
+	"TokenRefreshRequired":         true,
+	"PermanentRedirect":            true,
+	"AuthorizationHeaderMalformed": true,
+}
+
+// reachS3 passes each S3 call through, and keeps what the answers say about
+// whether the bucket can be reached at all (#2209).
+type reachS3 struct {
+	S3PolicyAPI
+	calls, unanswered int   // the calls made, and those S3 never answered
+	refused           error // the first answer that says no request can succeed
+	lastUnanswered    error
+}
+
+// note records the error of one call.
+func (r *reachS3) note(err error) {
+	r.calls++
+	if err == nil {
+		return
+	}
+	code := apiErrCode(err)
+	switch {
+	case code == "":
+		// No API error: S3 never answered (no credentials, no network).
+		r.unanswered++
+		r.lastUnanswered = err
+	case unreachableCodes[code] && r.refused == nil:
+		r.refused = err
+	}
+}
+
+// unreachable returns why the bucket can't be reached, or nil if it can: S3
+// refused a call outright, or answered none of them.
+func (r *reachS3) unreachable() error {
+	if r.refused != nil {
+		return r.refused
+	}
+	if r.calls > 0 && r.unanswered == r.calls {
+		return r.lastUnanswered
+	}
+	return nil
+}
+
+// GetPublicAccessBlock calls S3 and notes the error.
+func (r *reachS3) GetPublicAccessBlock(ctx context.Context, in *s3.GetPublicAccessBlockInput, opts ...func(*s3.Options)) (*s3.GetPublicAccessBlockOutput, error) {
+	out, err := r.S3PolicyAPI.GetPublicAccessBlock(ctx, in, opts...)
+	r.note(err)
+	return out, err
+}
+
+// GetBucketPolicyStatus calls S3 and notes the error.
+func (r *reachS3) GetBucketPolicyStatus(ctx context.Context, in *s3.GetBucketPolicyStatusInput, opts ...func(*s3.Options)) (*s3.GetBucketPolicyStatusOutput, error) {
+	out, err := r.S3PolicyAPI.GetBucketPolicyStatus(ctx, in, opts...)
+	r.note(err)
+	return out, err
+}
+
+// GetBucketPolicy calls S3 and notes the error.
+func (r *reachS3) GetBucketPolicy(ctx context.Context, in *s3.GetBucketPolicyInput, opts ...func(*s3.Options)) (*s3.GetBucketPolicyOutput, error) {
+	out, err := r.S3PolicyAPI.GetBucketPolicy(ctx, in, opts...)
+	r.note(err)
+	return out, err
+}
+
+// GetBucketAcl calls S3 and notes the error.
+func (r *reachS3) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput, opts ...func(*s3.Options)) (*s3.GetBucketAclOutput, error) {
+	out, err := r.S3PolicyAPI.GetBucketAcl(ctx, in, opts...)
+	r.note(err)
+	return out, err
+}
+
+// GetBucketOwnershipControls calls S3 and notes the error.
+func (r *reachS3) GetBucketOwnershipControls(ctx context.Context, in *s3.GetBucketOwnershipControlsInput, opts ...func(*s3.Options)) (*s3.GetBucketOwnershipControlsOutput, error) {
+	out, err := r.S3PolicyAPI.GetBucketOwnershipControls(ctx, in, opts...)
+	r.note(err)
+	return out, err
+}
+
+// GetBucketEncryption calls S3 and notes the error.
+func (r *reachS3) GetBucketEncryption(ctx context.Context, in *s3.GetBucketEncryptionInput, opts ...func(*s3.Options)) (*s3.GetBucketEncryptionOutput, error) {
+	out, err := r.S3PolicyAPI.GetBucketEncryption(ctx, in, opts...)
+	r.note(err)
+	return out, err
 }
 
 // apiErrCode extracts the AWS API error code (e.g. "AccessDenied") from err,
