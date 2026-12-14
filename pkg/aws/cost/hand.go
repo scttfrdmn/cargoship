@@ -853,7 +853,7 @@ func handTarget(l AccrualLedger, req HandRequest, key, class string, at time.Tim
 		for _, i := range open {
 			e := &l.Entries[i]
 			bytes, objects, _ := e.openSize()
-			each = append(each, fmt.Sprintf("%q (%d bytes in %d objects, recorded %s)", e.ID, bytes, objects, e.Start.UTC().Format(time.RFC3339)))
+			each = append(each, fmt.Sprintf("%q (%d bytes in %d objects, recorded %s)", e.ID, bytes, objects, e.recordedAt().UTC().Format(time.RFC3339)))
 		}
 		return 0, refuseHand("%d open entries of project %q match %s: %s; name one with --entry ID", len(open), req.Project, sel, strings.Join(each, ", "))
 	case len(matched) > 0:
@@ -900,8 +900,8 @@ func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
 	case req.Op == HandReattribute && e.Provisional != nil:
 		return refuseHand("entry %q is a provisional adoption, priced as the AWS Price List couldn't price it: the first save the Price List "+
 			"prices it for re-prices it from its start, so it can't be continued in another project until then", e.ID)
-	case at.Before(e.Start):
-		return refuseHand("--at %s is before entry %q was recorded (%s)", at.Format(time.RFC3339), e.ID, e.Start.UTC().Format(time.RFC3339))
+	case at.Before(e.recordedAt()): // #2199: a resume's, its record
+		return refuseHand("--at %s is before entry %q was recorded (%s)", at.Format(time.RFC3339), e.ID, e.recordedAt().UTC().Format(time.RFC3339))
 	case at.Before(e.settledSince()):
 		return refuseHand("--at %s is before entry %q took its data over from entry %q (%s)", at.Format(time.RFC3339), e.ID, e.Hand.Entry,
 			e.settledSince().UTC().Format(time.RFC3339))
@@ -919,12 +919,13 @@ func handTimeFits(e *AccrualEntry, req HandRequest, at time.Time) error {
 }
 
 // continuation is x's continuation in req.To from at (HandReattribute),
-// with id: x's Start and minimum, so its minimum still counts from the
-// upload; its upload, location, class, region and cohort; what it stores at
-// at, on x's basis (stored bytes where x was measured, raw bytes where x
-// was priced on them, so it is priced, and reconciled, as x was); the rate
-// in force at at, and x's re-pricings after it; accruing from at, and
-// booking no requests, which x booked.
+// with id: x's Start and minimum, and the record of x's resume (Resumed,
+// #2199), so its minimum still counts from the upload's record; its upload,
+// location, class, region and cohort; what it stores at at, on x's basis
+// (stored bytes where x was measured, raw bytes where x was priced on them,
+// so it is priced, and reconciled, as x was); the rate in force at at, and
+// x's re-pricings after it; accruing from at, and booking no requests,
+// which x booked.
 func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time) AccrualEntry {
 	bytes, objects, _ := x.openSize()
 	y := AccrualEntry{
@@ -939,6 +940,11 @@ func continuation(x AccrualEntry, req HandRequest, id string, at, now time.Time)
 		y.StoredBytes = bytes
 	} else {
 		y.RawBytes = bytes
+	}
+	if r := x.Resumed; r != nil {
+		// #2199: its minimum counts from x's record, at or before at
+		// (handTimeFits), and it stores at at what it stores from then.
+		y.Resumed = &AccrualResumed{At: r.At, StoredBytes: y.PricedBytes(), Objects: objects}
 	}
 	if x.Chunks != nil {
 		c := *x.Chunks

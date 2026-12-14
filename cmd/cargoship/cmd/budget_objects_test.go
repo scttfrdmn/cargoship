@@ -92,17 +92,26 @@ func TestBudgetGate_CountsDirectUploadObjects(t *testing.T) {
 }
 
 // projectedLoads is what p's window projects at p.At for project with loads
-// in class, each priced on its own as the gate prices it (NewUploadOf).
+// in class, each priced on its own as the gate prices it (NewUploadOf), and
+// a resume's stored part from when it was stored (#2199).
 func projectedLoads(t *testing.T, mgr *cost.Manager, class cargoconfig.StorageClass, p cost.Projection, project string, loads ...budgetLoad) cost.Projection {
 	t.Helper()
 	var uploads []cost.NewUpload
-	for _, l := range loads {
+	var price func(l budgetLoad)
+	price = func(l budgetLoad) {
 		bytes := l.pricedBytes() // #1970: with the archive's allowance, as the gate prices it
 		est, err := mgr.EstimateOperationCost(context.Background(), "upload", float64(bytes)/(1<<30), l.objects, class, "us-east-1")
 		require.NoError(t, err)
 		u, err := cost.NewUploadOf(class, bytes, est)
 		require.NoError(t, err)
+		u.StoredSince = l.since
 		uploads = append(uploads, u)
+		if l.stored != nil {
+			price(*l.stored)
+		}
+	}
+	for _, l := range loads {
+		price(l)
 	}
 	got, err := mgr.AccrualLedger().ProjectWindow(p.Window, project, false, p.At, uploads...)
 	require.NoError(t, err)

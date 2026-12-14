@@ -759,7 +759,7 @@ func (e *AccrualEntry) measured() bool {
 // or the listing of a partial close or a re-pricing, which a reconcile
 // writes only where it lists the data (resize, repriced).
 func (e *AccrualEntry) lastSeen() time.Time {
-	seen := e.Start.UTC()
+	seen := e.recordedAt().UTC() // #2199: a resume's, at its record
 	for _, c := range e.Closes {
 		if !c.Whole && c.At.After(seen) {
 			seen = c.At.UTC()
@@ -780,7 +780,7 @@ func (e *AccrualEntry) lastSeen() time.Time {
 // re-pricing, or a correction that found less, saw nothing new written
 // (#1979 review, round 3).
 func (e *AccrualEntry) written() time.Time {
-	at := e.Start.UTC()
+	at := e.recordedAt().UTC() // #2199: a resume's, at its record
 	bytes, objects, measured := e.PricedBytes(), e.Objects, e.StoredBytes > 0
 	for _, c := range e.orderedCloses() {
 		_, _, leftBytes, leftObjects, ok := c.split(bytes, objects)
@@ -797,7 +797,7 @@ func (e *AccrualEntry) written() time.Time {
 
 // recentAt reports whether e was recorded, or closed, at or after cutoff.
 func (e *AccrualEntry) recentAt(cutoff time.Time) bool {
-	return !e.Start.Before(cutoff) || e.closedSince(cutoff)
+	return !e.recordedAt().Before(cutoff) || e.closedSince(cutoff) // #2199: a resume's, at its record
 }
 
 // closedSince reports whether e has a close, whole or partial, at or after
@@ -2081,7 +2081,7 @@ func boundNote(bounds map[string]*moveBound) string {
 type movePlan struct {
 	classes     map[string][]string
 	replica     string
-	latestStart time.Time // the latest Start of the entries the move closes
+	latestStart time.Time // the latest record (recordedAt) of the entries the move closes
 	written     time.Time // the latest their data was written, as the ledger knows it (written)
 	waits       *moveWait
 }
@@ -2582,7 +2582,7 @@ func (p *reconcilePlan) unmovable(upload string, moves []*reconcileMove, project
 		entries = append(entries, i)
 	}
 	for _, i := range entries {
-		plan.latestStart = latest(plan.latestStart, p.out.Entries[i].Start)
+		plan.latestStart = latest(plan.latestStart, p.out.Entries[i].recordedAt())
 		plan.written = latest(plan.written, p.out.Entries[i].written())
 	}
 	plan.replica = p.replicaOf(upload, entries, plan.classes)
@@ -3019,7 +3019,7 @@ func (p *reconcilePlan) closedReplicaOf(li int, upload string, entries []int) *c
 		}
 		written, closedAt = latest(written, e.written()), latest(closedAt, end)
 		cr.closedBy[e.Project] = latest(cr.closedBy[e.Project], end)
-		cr.startBy[e.Project] = latest(cr.startBy[e.Project], e.Start.UTC())
+		cr.startBy[e.Project] = latest(cr.startBy[e.Project], e.recordedAt().UTC())
 		from[loc], projects[e.Project] = true, true
 		in(inClass, e)
 	}

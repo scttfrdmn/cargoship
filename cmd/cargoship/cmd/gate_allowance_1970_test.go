@@ -58,8 +58,11 @@ func TestResumeGateLoad(t *testing.T) {
 
 	gone := state(true)
 	gone.CompletedFiles, gone.CompletedBytes = 5, 4<<30 // more than the scan found: nothing left
+	got := resumeGateLoad(ctx, gone)
+	require.NotNil(t, got.stored, "#2199: what the interrupted runs stored is gated too (TestResumeGateLoad_CountsWhatTheInterruptedRunsStored)")
+	got.stored = nil
 	assert.Equal(t, budgetLoad{members: pipeline.ArchiveMembers{LongestName: resumeMembers(src, scanned, nil, 0).LongestName,
-		FrameSize: pipeline.DefaultFrameSize}}, resumeGateLoad(ctx, gone))
+		FrameSize: pipeline.DefaultFrameSize}}, got)
 
 	// Q4: the source grew since the interruption, by 5 files of 4 bytes.
 	grown := t.TempDir()

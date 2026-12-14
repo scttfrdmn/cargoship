@@ -64,7 +64,8 @@ func TestResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		// gate's, within the small part a moment adds.
 		now := cost.Projection{Window: cost.Window{Type: cost.WindowLifetime}, At: time.Now()}
 		// #1970: with the archive's allowance for the files left.
-		load := budgetLoad{sizeGB: gb, members: resumeGateMembers(t, state)}
+		// #2199: and what the interrupted run stored, from its start.
+		load := budgetLoad{sizeGB: gb, members: resumeGateMembers(t, state), stored: resumeGateStored(t, state)}
 		standard := gatedCost(t, mgr, cargoconfig.StorageClassStandard, now, project, load)
 		worst := dearestGated(t, mgr, autoTierClasses(selector), now, project, load)
 		require.Less(t, standard, worst)

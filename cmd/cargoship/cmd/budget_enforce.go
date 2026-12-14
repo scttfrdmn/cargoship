@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"strings"
+	"time"
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
@@ -124,6 +125,9 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 	var sizeGB float64
 	for _, l := range loads {
 		sizeGB += l.sizeGB
+		if l.stored != nil {
+			sizeGB += l.stored.sizeGB // #2199: the resume's record counts it
+		}
 	}
 	if err := mgr.CheckProjectVolumeQuota(projectID, sizeGB); err != nil {
 		return refuseUnenforceable(err)
@@ -140,10 +144,11 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 	}
 	priced := make([][]cost.NewUpload, 0, len(loads))
 	var unpriced []string
-	for _, l := range loads {
-		// #1443: in each class the load's objects can land in; the gate
-		// prices it at the dearest in the window. #1970: on its raw bytes
-		// and the archive's allowance.
+	// price is l in each class its objects can land in (#1443): the gate
+	// prices it at the dearest in the window. #1970: on its raw bytes and
+	// the archive's allowance. #2199: what a resume's interrupted runs
+	// stored is priced from when the first run started (since).
+	price := func(l budgetLoad) error {
 		bytes := l.pricedBytes()
 		var alts []cost.NewUpload
 		for _, class := range l.storageClasses(sc) {
@@ -162,10 +167,22 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 				unpriced = append(unpriced, fmt.Sprintf("%.2f GiB in %s (%v)", l.sizeGB, class, err))
 				continue
 			}
+			u.StoredSince = l.since
 			alts = append(alts, u)
 		}
 		if len(alts) > 0 {
 			priced = append(priced, alts)
+		}
+		return nil
+	}
+	for _, l := range loads {
+		if err := price(l); err != nil {
+			return err
+		}
+		if l.stored != nil {
+			if err := price(*l.stored); err != nil {
+				return err
+			}
 		}
 	}
 	if len(unpriced) > 0 && mgr.WindowBudgetsApply(projectID) {
@@ -213,6 +230,17 @@ type budgetLoad struct {
 	// (pricedBytes). Zero for a direct upload, which stores each file as
 	// it is.
 	members pipeline.ArchiveMembers
+	// stored is, for a resume, what its interrupted runs stored, which no
+	// record counts yet (#2199): the resume's record counts the whole
+	// upload, so the gate counts it too, in the volume quota, and in a cost
+	// budget's window from since. Gated on what is left alone, the stored
+	// part was booked without ever being checked against the budget. nil
+	// for any other load.
+	stored *budgetLoad
+	// since is, for a stored load, when its data was first stored: the
+	// upload's first run's start. Zero for data yet to store, or when the
+	// state doesn't say, which projects it from now.
+	since time.Time
 }
 
 // pricedBytes is the size the gate prices l's storage on: its raw bytes,

@@ -63,6 +63,15 @@ type NewUpload struct {
 	Rate AccrualRate
 	// OneTime is its requests.
 	OneTime pricelist.Amount
+	// StoredSince is, for what a resumed upload's interrupted runs stored,
+	// which no record counts yet, when its first run started (#2199): zero
+	// for data the operation is yet to store. Its storage is projected from
+	// then, or the window's start when that is later, as the resume's record
+	// books it (AccrualEntry.Resumed), and its minimum storage duration and
+	// requests from the projection's time. It must be before the
+	// projection's time to count; one that isn't projects as data yet to
+	// store.
+	StoredSince time.Time
 }
 
 // Projection is a budget window's projected total at At, by term, each in
@@ -101,7 +110,10 @@ type Projection struct {
 	// calendar window, a delete at At books more, the rest of the minimum
 	// past End too, as S3 bills early deletion.
 	ExistingCommitted pricelist.Amount
-	// New is the new upload's storage in [At, NewEnd).
+	// New is the new upload's storage in [At, NewEnd), and, for what a
+	// resume's interrupted runs stored, which no record counts yet
+	// (NewUpload.StoredSince, #2199), from then, or the window's Start when
+	// that is later.
 	New pricelist.Amount
 	// NewCommitted is the part of New a delete can't avoid: to its
 	// minimum's end or NewEnd, whichever is first.
@@ -198,6 +210,12 @@ type projectedUpload struct {
 // projected is u's part of a projection of w at at, whose existing data is
 // projected to end: to end, or, for a lifetime window, to end or its
 // minimum storage duration's end, whichever is later.
+//
+// #2199: an upload stored before at (StoredSince), which no record counts
+// yet, is projected as the resume's record books it: stored from then, its
+// minimum and requests from at. Its storage before at in w, from w's start
+// or StoredSince, whichever is later, is in its cost, and its committed
+// part, since a delete can't undo it.
 func (u NewUpload) projected(w Window, at, end time.Time) (projectedUpload, error) {
 	n, err := u.entry(at)
 	if err != nil {
@@ -206,7 +224,21 @@ func (u NewUpload) projected(w Window, at, end time.Time) (projectedUpload, erro
 	if w.End.IsZero() {
 		end = latest(end, n.minimumEnd())
 	}
-	return projectedUpload{end: end, cost: n.Cost(at, end), committed: n.committed(at, end)}, nil
+	from := at
+	if since := u.StoredSince.UTC(); !since.IsZero() && since.Before(at) {
+		n.Resumed = &AccrualResumed{At: at, StoredBytes: n.PricedBytes(), Objects: n.Objects}
+		n.Start, n.AccrueFrom = since, since
+		// A window that starts after at is projected from at, as any
+		// upload is, erring high.
+		if s := latest(since, w.Start.UTC()); s.Before(at) {
+			from = s
+		}
+	}
+	committed := n.committed(at, end)
+	if from.Before(at) {
+		committed = committed.Plus(n.Cost(from, at).Storage)
+	}
+	return projectedUpload{end: end, cost: n.Cost(from, end), committed: committed}, nil
 }
 
 // projectionEnd is where a projection of w at at runs to: w's End, or a
