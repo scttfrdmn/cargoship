@@ -93,8 +93,14 @@ path relative to the upload's source. Each records the file's MD5 (the hash DVC
 compares), its size, and the CargoShip object that holds it. The output
 directory can be given as the second argument or with `--output-dir` (default
 `dvc-files`). `cargoship upload --generate-dvc-files` writes the same sidecars
-straight after an upload. The `--cache-dir` and `--dvc-cache-dir` flags those
-two commands used to list are deprecated: they never had an effect.
+straight after an upload, into `--dvc-output-dir` (default: the source
+directory). Since v0.53.0, `--dvc-output-dir` without `--generate-dvc-files`
+is a usage error (exit 2), and a `--generate-dvc-files` or `--dvc-auto` step
+that fails makes the upload exit 1. The upload is kept, and the error names it
+("upload ID is stored ..., but --generate-dvc-files failed: ..."). Before, the
+step only warned, and the upload exited 0. The `--cache-dir` and
+`--dvc-cache-dir` flags those two commands used to list are deprecated: they
+never had an effect.
 
 Since v0.52.0, a Windows writer's version is laid out as `restore` lays it out,
 on any OS. Each `\` in its paths is read as a separator, and an absolute path's

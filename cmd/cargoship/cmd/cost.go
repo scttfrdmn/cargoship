@@ -80,7 +80,7 @@ Examples:
 	}
 
 	// Global flags
-	cmd.PersistentFlags().StringVarP(&region, "region", "r", "", "AWS region (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1; cost upload: else the bucket's region)")
+	cmd.PersistentFlags().StringVarP(&region, "region", "r", "", "AWS region (default: AWS_REGION / profile, else the config file's aws.region, else us-east-1; cost upload: else the bucket's region); not for cost budget or cost history, which read no prices")
 	cmd.PersistentFlags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
 
 	// Estimate subcommand
@@ -190,6 +190,9 @@ Examples:
 	// - list: List all configured project budgets
 	// - remove: Remove project budget configuration
 	budgetCmd := NewBudgetCmd()
+	// #2213: no budget subcommand reads cost's --region (reconcile has its
+	// own), so `cost budget list --region nowhere-9` took it and ignored it.
+	refuseInheritedRegion(budgetCmd)
 
 	// Pricing subcommand
 	pricingCmd := &cobra.Command{
@@ -635,11 +638,34 @@ Examples:
 		},
 	}
 	historyCmd.Flags().Int("limit", 20, "Maximum number of records to show (0 = all)")
+	refuseInheritedRegion(historyCmd) // #2213
 
 	// Add subcommands
 	cmd.AddCommand(estimateCmd, uploadCmd, budgetCmd, pricingCmd, reportCmd, projectsCmd, projectCmd, forecastCmd, burnrateCmd, exhaustionCmd, benchmarkCmd, summaryCmd, historyCmd)
 
 	return cmd
+}
+
+// refuseInheritedRegion makes c, and each command under it that runs, refuse
+// cost's --region as a usage error (#2213): they read no prices and no
+// bucket, so `cost history --region bogus-1` exited 0 with the region
+// ignored. A command with a --region of its own, as budget reconcile has,
+// keeps it: its own flag hides cost's.
+func refuseInheritedRegion(c *cobra.Command) {
+	for _, sub := range c.Commands() {
+		refuseInheritedRegion(sub)
+	}
+	run := c.RunE
+	if run == nil {
+		return
+	}
+	c.RunE = func(cmd *cobra.Command, args []string) error {
+		if f := cmd.InheritedFlags().Lookup("region"); f != nil && f.Changed {
+			return fmt.Errorf("%w: --region doesn't apply to %s, which reads no prices and no bucket; drop it",
+				ErrUsage, cmd.CommandPath())
+		}
+		return run(cmd, args)
+	}
 }
 
 // runCostEstimate prints the estimate for storing sizeStr as objects data
