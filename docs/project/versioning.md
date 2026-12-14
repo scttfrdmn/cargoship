@@ -62,8 +62,9 @@ is given where one is practical.
 
 ## Dependency pinning
 
-For production, pin an exact version and test before upgrading rather than tracking
-`latest`:
+For production (see [Using it in production today](/project/maturity#using-it-in-production-today)
+for what that means while CargoShip is in `v0.x`), pin an exact version and test
+before upgrading rather than tracking `latest`:
 
 ```
 require github.com/scttfrdmn/cargoship vX.Y.Z   // the exact release you tested
