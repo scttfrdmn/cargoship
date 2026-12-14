@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,9 +61,8 @@ func (s *budgetStore) writeAccrual(t *testing.T, name, body string) {
 }
 
 // storedAccrual is every entry s's accrual ledger holds, parsed from its
-// objects by id, failing t on an id stored twice, or on an object not of
-// format 1, or of format 2 but for one that holds an entry's small objects
-// or resumed runs (#2306).
+// objects by id, failing t on an id stored twice, or on an object not of the
+// format its entries take (wantFormat, #2306).
 func (s *budgetStore) storedAccrual(t *testing.T) map[string]cost.AccrualEntry {
 	t.Helper()
 	out := map[string]cost.AccrualEntry{}
@@ -78,10 +76,10 @@ func (s *budgetStore) storedAccrual(t *testing.T) map[string]cost.AccrualEntry {
 		}
 		require.NoError(t, json.Unmarshal(data, &doc), k)
 		format := 1
-		if slices.ContainsFunc(doc.Entries, func(e cost.AccrualEntry) bool { return e.Small != nil || e.Resumed != nil }) {
-			format = 2
+		for _, e := range doc.Entries {
+			format = max(format, wantFormat(e))
 		}
-		assert.Equal(t, format, doc.Format, k)
+		require.Equal(t, format, doc.Format, k)
 		for _, e := range doc.Entries {
 			_, dup := out[e.ID]
 			require.False(t, dup, "entry %s is stored twice", e.ID)

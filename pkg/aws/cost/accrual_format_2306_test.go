@@ -3,8 +3,12 @@ package cost
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // #2306: v0.53.0 added two optional fields to the accrual entries,
@@ -19,8 +24,9 @@ import (
 // v0.52.x reads a format-1 document, and a save of its rewrites the document
 // without either field, for good: v0.53.0 then bills those entries on their
 // average object size, and a resumed upload's from its record, both erring
-// low. A document that holds either field is format 2 now, which v0.52.x
-// refuses (errAccrualNewerFormat), so it fails closed instead.
+// low. A document that holds an entry it would bill low without them is
+// format 2 now (AccrualEntry.format), which v0.52.x refuses
+// (errAccrualNewerFormat), so it fails closed instead.
 
 // formatOf is the "format" of the accrual document data.
 func formatOf(t *testing.T, data []byte) int {
@@ -57,11 +63,11 @@ func asV053Wrote(data []byte) []byte {
 }
 
 // TestAccrualFormat_SmallObjectsOrResumedAreFormat2 pins #2306: a document
-// that holds an entry's small objects or resumed runs is written in format
-// 2, which v0.52.x and v0.53.0 refuse rather than erase them. One that holds
-// neither stays format 1, which every release since v0.52.0 reads, as it
-// loses nothing there: a local store's file, and an S3 store's meta.json
-// and each shard, by what each holds.
+// that holds a STANDARD_IA entry's small objects, or a resumed upload's
+// entry, is written in format 2, which v0.52.x and v0.53.0 refuse rather
+// than erase them. One that holds neither stays format 1, which every
+// release since v0.52.0 reads, as it loses nothing there: a local store's
+// file, and an S3 store's meta.json and each shard, by what each holds.
 func TestAccrualFormat_SmallObjectsOrResumedAreFormat2(t *testing.T) {
 	l := formatLedger(t)
 
@@ -161,3 +167,213 @@ func TestAccrualFormat_ReadsWhatV053WroteAndProtectsIt(t *testing.T) {
 		}
 	})
 }
+
+// TestAccrualFormat_OnlyWhatAnOlderBuildWouldBillLow pins the review of
+// #2306's fix: an entry makes its document format 2 only where a build of
+// format 1, dropping Resumed and Small, would bill it low (AccrualEntry.format).
+// sync records an empty Small for every upload, and most uploads are
+// STANDARD's, so counting any Small turned nearly every ledger to format 2
+// and locked v0.52.x and v0.53.0 agents out of it for no bill's sake.
+func TestAccrualFormat_OnlyWhatAnOlderBuildWouldBillLow(t *testing.T) {
+	start := day(2027, 1, 1)
+	mixed := append(sizesOf(40, 4<<10), sizesOf(4, 1<<20)...)
+	large := sizesOf(10, 1<<20)
+	entry := func(class config.StorageClass, sizes []int64, small *pricingfallback.SmallObjects) AccrualEntry {
+		e := minEntry("e", "p", class, sumOf(sizes), int64(len(sizes)), start)
+		e.Small = small
+		return e
+	}
+	of := func(sizes []int64) *pricingfallback.SmallObjects {
+		s := pricingfallback.SmallObjectsOf(sizes...)
+		return &s
+	}
+	resumed := resumedEntry(config.StorageClassStandard, gib, 10, gib/2, 5, start, start.Add(10*24*time.Hour))
+	for _, tt := range []struct {
+		name string
+		e    AccrualEntry
+		want int
+	}{
+		{"neither field", entry(config.StorageClassStandardIA, mixed, nil), 1},
+		{"STANDARD, with small objects", entry(config.StorageClassStandard, mixed, of(mixed)), 1},
+		{"a sync's empty Small, STANDARD", entry(config.StorageClassStandard, large, &pricingfallback.SmallObjects{}), 1},
+		{"INTELLIGENT_TIERING, with small objects", entry(config.StorageClassIntelligentTiering, mixed, of(mixed)), 1},
+		{"GLACIER, with small objects", entry(config.StorageClassGlacier, mixed, of(mixed)), 1},
+		{"DEEP_ARCHIVE, with small objects", entry(config.StorageClassDeepArchive, mixed, of(mixed)), 1},
+		{"STANDARD_IA, with a small object", entry(config.StorageClassStandardIA, mixed, of(mixed)), 2},
+		{"ONEZONE_IA, with a small object", entry(config.StorageClassOneZoneIA, mixed, of(mixed)), 2},
+		{"GLACIER_IR, with a small object", entry(config.StorageClassGlacierIR, mixed, of(mixed)), 2},
+		// Not the review's format 1: see TestAccrualFormat_Format1BillsNoLower's
+		// listing that found more objects.
+		{"STANDARD_IA, with no small objects", entry(config.StorageClassStandardIA, large, of(large)), 2},
+		{"resumed", resumed, 2},
+	} {
+		require.NoError(t, tt.e.Validate(), tt.name)
+		assert.Equal(t, tt.want, tt.e.format(), tt.name)
+		data, err := encodeAccrualDoc([]AccrualEntry{tt.e}, nil)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, formatOf(t, data), "%s: the document", tt.name)
+	}
+}
+
+// TestAccrualFormat_Format1BillsNoLower checks AccrualEntry.format against
+// the pricing it stands on: an entry it leaves in format 1 costs no less,
+// in any window, without its Small, which a build of format 1 drops. Each
+// class, with small objects and without, whole, after a delete of part of
+// it, and after a listing that found more objects than it records. The one
+// case that bills lower without Small is the reason a Small with no small
+// objects still makes a STANDARD_IA, ONEZONE_IA or GLACIER_IR entry format
+// 2: there, each object the listing found beyond the entry's count is billed
+// at the 128 KB minimum with Small (SmallObjects.Bound), and at the average
+// size without it.
+func TestAccrualFormat_Format1BillsNoLower(t *testing.T) {
+	start := day(2027, 1, 1)
+	at := start.Add(20 * 24 * time.Hour)
+	windows := [][2]time.Time{{start, at}, {at, start.AddDate(0, 2, 0)}, {start, start.AddDate(0, 7, 0)}}
+	total := func(e AccrualEntry, w [2]time.Time) float64 {
+		c := e.Cost(w[0], w[1]).Total()
+		return c.ListCost + c.NetCost
+	}
+	lowerWithout := map[string]bool{}
+	for _, class := range []config.StorageClass{
+		config.StorageClassStandard, config.StorageClassIntelligentTiering, config.StorageClassStandardIA,
+		config.StorageClassOneZoneIA, config.StorageClassGlacierIR, config.StorageClassGlacier, config.StorageClassDeepArchive,
+	} {
+		for name, sizes := range map[string][]int64{
+			"small objects":    append(sizesOf(40, 4<<10), sizesOf(4, 1<<20)...),
+			"no small objects": sizesOf(10, 1<<20),
+		} {
+			n, b := int64(len(sizes)), sumOf(sizes)
+			for scenario, closes := range map[string][]AccrualClose{
+				"whole": nil,
+				"part deleted": {{ID: "c", At: at, Reason: CloseDelete, StoredBytes: b / 2, Objects: n / 2,
+					RemainingBytes: b - b/2, RemainingObjects: n - n/2}},
+				"more objects listed": {{ID: "c", At: at, Reason: CloseReconcile, RemainingBytes: b, RemainingObjects: 2 * n}},
+			} {
+				e := minEntry("e", "p", class, b, n, start)
+				s := pricingfallback.SmallObjectsOf(sizes...)
+				e.Small, e.Closes = &s, closes
+				require.NoError(t, e.Validate())
+				dropped := e
+				dropped.Small = nil
+				for _, w := range windows {
+					with, without := total(e, w), total(dropped, w)
+					if without < with-1e-15 {
+						lowerWithout[string(class)+", "+name+", "+scenario] = true
+						assert.Equal(t, 2, e.format(), "%s, %s, %s: billed lower without Small, %g < %g, so format 2", class, name, scenario, without, with)
+					}
+				}
+			}
+		}
+	}
+	for _, class := range []config.StorageClass{config.StorageClassStandardIA, config.StorageClassOneZoneIA, config.StorageClassGlacierIR} {
+		assert.True(t, lowerWithout[string(class)+", no small objects, more objects listed"],
+			"%s: a listing that found more objects bills them at the minimum only with Small, so an empty Small is format 2", class)
+	}
+}
+
+// accrualJSONFields is every JSON field of t and of each struct type its
+// fields hold, as type.field, walking pointers, slices and maps. A type that
+// marshals itself (time.Time) is a value, not walked.
+func accrualJSONFields(t reflect.Type, seen map[reflect.Type]bool, out map[string]bool) {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
+		t = t.Elem()
+	}
+	marshaler := reflect.TypeFor[json.Marshaler]()
+	if t.Kind() != reflect.Struct || seen[t] || t.Implements(marshaler) || reflect.PointerTo(t).Implements(marshaler) {
+		return
+	}
+	seen[t] = true
+	for f := range t.Fields() {
+		if !f.IsExported() {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		switch {
+		case name == "-":
+			continue
+		case name == "" && f.Anonymous:
+			accrualJSONFields(f.Type, seen, out)
+			continue
+		case name == "":
+			name = f.Name
+		}
+		out[t.Name()+"."+name] = true
+		accrualJSONFields(f.Type, seen, out)
+	}
+}
+
+// TestAccrualFormat_EveryFieldHasAFormatDecision guards against #2306 again:
+// v0.53.0 added two fields to the entries without a format decision, and a
+// v0.52.x save erased them. Each field an accrual document can hold, at any
+// depth, is listed here. A field added to any of these types fails this test
+// until someone decides what a build that doesn't know it does with it. A
+// build of format 1 drops it when it rewrites the document. If it would then
+// bill an entry low, or misread the document, bump the format for the
+// documents that hold it (AccrualEntry.format, docFormat, accrualFormat),
+// and add a compat case (tests/compat, ledgerReleases); then add it here.
+func TestAccrualFormat_EveryFieldHasAFormatDecision(t *testing.T) {
+	got := map[string]bool{}
+	accrualJSONFields(reflect.TypeFor[accrualDoc](), map[reflect.Type]bool{}, got)
+	want := map[string]bool{}
+	for _, f := range strings.Fields(accrualDocFields) {
+		want[f] = true
+	}
+	for _, f := range slices.Sorted(maps.Keys(got)) {
+		assert.True(t, want[f], "accrual document field %s has no format decision: see this test's comment, docFormat and #2306", f)
+	}
+	for _, f := range slices.Sorted(maps.Keys(want)) {
+		assert.True(t, got[f], "field %s is listed, but no accrual document holds it: remove it from the list", f)
+	}
+}
+
+// accrualDocFields is every field an accrual document holds, each with its
+// format decision made: the fields of format 1, and format 2's (#2306),
+// AccrualEntry.resumed, small_objects and theirs.
+const accrualDocFields = `
+accrualDoc.closing accrualDoc.digests accrualDoc.entries accrualDoc.format
+accrualDoc.global_period accrualDoc.mirror_of accrualDoc.reattributing
+accrualDoc.sightings
+AccrualEntry.accrue_from AccrualEntry.chunks AccrualEntry.class
+AccrualEntry.closes AccrualEntry.hand AccrualEntry.id AccrualEntry.left
+AccrualEntry.location AccrualEntry.min_days AccrualEntry.objects
+AccrualEntry.one_time AccrualEntry.origin AccrualEntry.project
+AccrualEntry.provisional AccrualEntry.rate AccrualEntry.raw_bytes
+AccrualEntry.recorded_class AccrualEntry.region AccrualEntry.repricings
+AccrualEntry.resumed AccrualEntry.small_objects AccrualEntry.start
+AccrualEntry.stored_bytes AccrualEntry.upload_id
+AccrualClose.at AccrualClose.by AccrualClose.hand AccrualClose.id
+AccrualClose.objects AccrualClose.raw AccrualClose.reason
+AccrualClose.remaining_bytes AccrualClose.remaining_objects
+AccrualClose.settled AccrualClose.settled_from AccrualClose.stored_bytes
+AccrualClose.whole
+AccrualClosing.at AccrualClosing.close AccrualClosing.entry
+AccrualClosing.project
+AccrualCost.early_deletion AccrualCost.requests AccrualCost.storage
+AccrualDigest.carried AccrualDigest.carried_peak AccrualDigest.days
+AccrualDigest.dropped AccrualDigest.settled_through
+AccrualDropped.id AccrualDropped.origin AccrualDropped.raw_bytes
+AccrualDropped.start
+AccrualHand.at AccrualHand.entry AccrualHand.from AccrualHand.note
+AccrualHand.op
+AccrualProvisional.recorded_list
+AccrualRate.discounts AccrualRate.list AccrualRate.monitoring_list
+AccrualRate.monitoring_net AccrualRate.net AccrualRate.priced_at
+AccrualRate.source AccrualRate.standard_list AccrualRate.standard_net
+AccrualRate.verified_on
+AccrualReattributing.continuation AccrualReattributing.entry
+AccrualReattributing.from AccrualReattributing.project
+AccrualReattributing.to
+AccrualRepricing.at AccrualRepricing.id AccrualRepricing.rate
+AccrualResumed.at AccrualResumed.objects AccrualResumed.stored_bytes
+AccrualSeen.bytes AccrualSeen.first AccrualSeen.last AccrualSeen.records
+AccrualSighting.at AccrualSighting.class AccrualSighting.location
+AccrualSighting.upload_id
+Amount.list_cost Amount.net_cost Amount.savings
+BudgetPeriod.alert_threshold BudgetPeriod.enable_rollover
+BudgetPeriod.end_date BudgetPeriod.fiscal_year_start_month
+BudgetPeriod.grant_name BudgetPeriod.max_budget BudgetPeriod.max_volume_gb
+BudgetPeriod.start_date BudgetPeriod.type
+BudgetPeriod.volume_alert_threshold
+ChunkRange.from ChunkRange.to
+SmallObjects.bytes SmallObjects.objects
+`

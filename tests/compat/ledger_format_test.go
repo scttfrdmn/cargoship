@@ -18,6 +18,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
+// wantFormat is the format of the accrual document e makes (#2306): 2 for
+// a resumed upload's entry, or one that records its small objects in a class
+// that bills each object under 128 KB at 128 KB, which a build of format 1
+// would bill low without them; 1 for any other.
+func wantFormat(e cost.AccrualEntry) int {
+	if e.Resumed != nil || e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes {
+		return 2
+	}
+	return 1
+}
+
 // corrections is, by entry id, what each of entries records of its small
 // objects (#2198) and of its interrupted runs (#2199), as JSON, for the
 // entries that record either.
@@ -108,6 +119,39 @@ func TestLedgerReleaseFailsClosedOnSmallObjectsOrResumed(t *testing.T) {
 					}
 					assert.Equal(t, 2, adopted, "this build's save adopts the release's two records, once each")
 					assert.Len(t, stored, len(s.records(t)), "one entry a record")
+				})
+			}
+		})
+	}
+}
+
+// TestLedgerReleaseSharesAStandardLedger: where no entry is one a build of
+// format 1 would bill low without what it doesn't know, the ledger stays
+// format 1, and the releases that read it keep sharing it (#2306's review).
+// This build's CLI upload, of STANDARD, records its small objects, which
+// bill nothing in STANDARD. Each release then uploads under the cost
+// budget, unrefused, and its save adopts nothing of this build's and erases
+// nothing a bill depends on.
+func TestLedgerReleaseSharesAStandardLedger(t *testing.T) {
+	for _, version := range ledgerReleases {
+		t.Run(version, func(t *testing.T) {
+			old := releasedBinary(t, version)
+			for _, kind := range []string{"local", "s3"} {
+				t.Run(kind, func(t *testing.T) {
+					s := newBudgetStore(t, kind)
+					s.run(t, currentBin, "budget", "set", "p", "--cost", "1000", "--volume", "1000")
+					s.upload(t, currentBin, "p")
+					stored := s.storedAccrual(t) // each object of format 1, or it fails
+					require.Len(t, stored, 1)
+					for _, e := range stored {
+						require.NotNil(t, e.Small, "this build's upload recorded its small objects, or the case tests nothing")
+						require.Equal(t, config.StorageClassStandard, e.Class)
+					}
+
+					out := s.upload(t, old, "p")
+					assert.NotContains(t, out, "a newer cargoship wrote the accrual ledger", "%s reads the ledger", binName(old))
+					assert.Len(t, s.storedAccrual(t), 2, "%s's save stored its own entry beside this build's", binName(old))
+					assert.Len(t, s.records(t), 2)
 				})
 			}
 		})

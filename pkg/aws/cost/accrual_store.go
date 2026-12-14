@@ -21,10 +21,11 @@ package cost
 //     written, so the mirror is still served only for that location, and
 //     never saved from.
 //
-// Every document carries its "format": 1, or 2 for one that holds an
-// entry's small objects or resumed runs (docFormat, #2306). A document of a
-// format above accrualFormat was written by a newer cargoship, and this one
-// neither reads nor writes it (R4).
+// Every document carries its "format": 1, or 2 for one that holds an entry
+// a build of format 1 would bill low once it had dropped what it doesn't
+// know (docFormat, #2306). A document of a format above accrualFormat was
+// written by a newer cargoship, and this one neither reads nor writes it
+// (R4).
 
 import (
 	"bytes"
@@ -60,12 +61,14 @@ const (
 	// that binary then refuses them (errAccrualNewerFormat), as v0.52.0 and
 	// later do, instead of rewriting them without what it doesn't know.
 	//   - 1: every document through v0.53.0.
-	//   - 2: one that holds an entry's small objects (AccrualEntry.Small,
-	//     #2198) or resumed runs (Resumed, #2199). v0.53.0 added them, and
-	//     wrote them in format 1, so any save by a v0.52.x binary rewrote
-	//     such a document without them, for good (#2306): each such entry
-	//     was then billed on its average object size, and a resumed upload's
-	//     from its record, both erring low.
+	//   - 2: one that holds an entry whose resumed runs (AccrualEntry.Resumed,
+	//     #2199), or whose small objects in a class with a 128 KB minimum
+	//     (Small, #2198), a build of format 1 would bill low without
+	//     (AccrualEntry.format). v0.53.0 added both fields, and wrote them in
+	//     format 1, so any save by a v0.52.x binary rewrote such a document
+	//     without them, for good (#2306): each such entry was then billed on
+	//     its average object size, and a resumed upload's from its record,
+	//     both erring low.
 	accrualFormat = 2
 
 	// accrualShards is how many shard objects an S3 store's ledger has.
@@ -125,7 +128,7 @@ func decodeAccrualDoc(data []byte) (accrualDoc, error) {
 	case probe.Format == nil || *probe.Format < 1:
 		return accrualDoc{}, errors.New(`it has no "format"`)
 	case *probe.Format > accrualFormat:
-		return accrualDoc{}, fmt.Errorf("%w: format %d, and this cargoship reads format %d", errAccrualNewerFormat, *probe.Format, accrualFormat)
+		return accrualDoc{}, fmt.Errorf("%w: format %d, and this cargoship reads formats 1 to %d", errAccrualNewerFormat, *probe.Format, accrualFormat)
 	}
 	var d accrualDoc
 	if err := json.Unmarshal(data, &d); err != nil {
@@ -154,21 +157,22 @@ func encodeDoc(d accrualDoc) ([]byte, error) {
 	return json.MarshalIndent(d, "", "  ")
 }
 
-// docFormat is the format d is written in: the oldest that holds what it
-// holds. A binary of an older format reads every document it would lose
-// nothing of, and refuses the rest, rather than erase what they hold (#2306).
-// So a store that holds none of a newer format's fields is shared with the
-// binaries of the older one, and a document that holds them is protected
-// from them as soon as it is written, including one v0.53.0 wrote in format
-// 1: the next save writes it again, though nothing else in it changed.
-// meta.json holds no entries, so it is format 1.
+// docFormat is the format d is written in: the oldest that holds each of
+// its entries (AccrualEntry.format). A binary of an older format reads every
+// document whose entries it would bill as high or higher without what it
+// doesn't know, and refuses the rest, rather than erase what they hold and
+// bill them low (#2306). So a store whose entries are all format 1's, as a
+// STANDARD upload's that records its small objects is, is still shared with
+// the binaries of format 1, and a document that holds one of format 2's is
+// protected from them as soon as it is written, including one v0.53.0 wrote
+// in format 1: the next save writes it again, though nothing else in it
+// changed. meta.json holds no entries, so it is format 1.
 func docFormat(d accrualDoc) int {
-	for _, e := range d.Entries {
-		if e.Small != nil || e.Resumed != nil {
-			return 2
-		}
+	format := 1
+	for i := range d.Entries {
+		format = max(format, d.Entries[i].format())
 	}
-	return 1
+	return format
 }
 
 // accrualRead is one read of the accrual ledger.
