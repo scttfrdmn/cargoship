@@ -50,7 +50,8 @@ func skippedIn(t *testing.T, prefix, recorded string, objects []types.Object) (t
 	stage := &DirectUploaderStage{config: &DirectUploaderConfig{
 		Prefix: prefix, UploadID: "u", SourcePath: "/src",
 		Stored: func(ctx context.Context, f chunking.File, key string) (bool, error) {
-			return p.directFileStored(ctx, f, key, &fakeHead{size: 3}, "b") // #2201: the object is there
+			// #2201, #2270: a listing shows the object there.
+			return p.directFileStored(ctx, f, key, &writeOnlyS3{sizes: map[string]int64{recorded: 3}}, "b")
 		},
 		StoredClass: p.storedFileClass,
 	}}

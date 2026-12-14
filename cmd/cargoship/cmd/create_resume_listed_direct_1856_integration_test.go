@@ -27,6 +27,12 @@ import (
 // those keys were made before the upload's final manifest was written: those
 // that judge how it stores its files. The resume's sweep (#2004) lists them
 // once more after that write, for what a stopped run left, and judges no mode.
+//
+// #2270: the resume's check of the stored objects it skips lists them too,
+// for their keys and sizes, and judges no mode either, so it isn't counted.
+// It alone asks for the keys URL-encoded. It is refused only where every
+// listing is (n < 0), as a policy that denies s3:ListBucket refuses it, and
+// then checks each object with a HEAD.
 func failModeListings(t *testing.T, prefix, id string, n int, status int, code string) *atomic.Int64 {
 	t.Helper()
 	var listed, all atomic.Int64
@@ -40,11 +46,18 @@ func failModeListings(t *testing.T, prefix, id string, n int, status int, code s
 		if r.Method != http.MethodGet || q.Get("list-type") != "2" || q.Get("prefix") != base {
 			return false
 		}
-		if !written.Load() {
-			listed.Add(1)
-		}
-		if i := all.Add(1); n >= 0 && i > int64(n) {
-			return false
+		switch {
+		case q.Get("encoding-type") == "url": // the stored-object check's
+			if n >= 0 {
+				return false
+			}
+		default:
+			if !written.Load() {
+				listed.Add(1)
+			}
+			if i := all.Add(1); n >= 0 && i > int64(n) {
+				return false
+			}
 		}
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(status)
