@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -32,6 +34,14 @@ func accessDenied() error {
 		Err:      &smithy.GenericAPIError{Code: "AccessDenied", Message: "Access Denied"}}}
 }
 
+// slowDown is the error the SDK returns for a request S3 still answers 503
+// SlowDown after the SDK's retries.
+func slowDown() error {
+	return &awshttp.ResponseError{ResponseError: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusServiceUnavailable}},
+		Err:      &smithy.GenericAPIError{Code: "SlowDown", Message: "Please reduce your request rate."}}}
+}
+
 // writeOnlyS3 is the S3 a --write-only fleet writer's role sees
 // (fleet.WriterIAMPolicy, #1610). The role may s3:GetObject its manifests
 // alone, so a HeadObject of a chunk or a direct file is refused, 403
@@ -40,10 +50,14 @@ func accessDenied() error {
 // Prefix in order, pageSize at a time (1,000 for 0), and URL-encoded, saying
 // so, when the request asks for that and urlEncoded is set. With readable,
 // it is a role that may read the data: a HEAD answers from sizes, 404 for a
-// key it doesn't hold.
+// key it doesn't hold. The first failLists listings fail, 503 SlowDown, as
+// one that outlasts the SDK's retries does, and with block, each listing
+// waits for it to be closed, or for its context to end.
 type writeOnlyS3 struct {
 	sizes      map[string]int64 // the objects stored, by key
 	listErr    error            // every listing's answer, when set
+	failLists  int
+	block      chan struct{}
 	pageSize   int
 	urlEncoded bool
 	readable   bool
@@ -67,16 +81,29 @@ func (f *writeOnlyS3) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ..
 	return &s3.HeadObjectOutput{ContentLength: aws.Int64(n)}, nil
 }
 
-func (f *writeOnlyS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input,
+func (f *writeOnlyS3) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input,
 	_ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	prefix, after := aws.ToString(in.Prefix), aws.ToString(in.ContinuationToken)
+	f.mu.Lock()
 	if after == "" {
 		f.listed = append(f.listed, prefix)
 	}
+	f.mu.Unlock()
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.listErr != nil {
 		return nil, f.listErr
+	}
+	if f.failLists > 0 {
+		f.failLists--
+		return nil, slowDown()
 	}
 	var keys []string
 	for k := range f.sizes {
@@ -158,7 +185,7 @@ func TestAlreadyStored_AWriteOnlyWritersResume(t *testing.T) {
 		{name: "the listing fails", state: recordedState, s3: &writeOnlyS3{listErr: accessDenied()}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(tc.state())}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: quickRelists(newResumeIndex(tc.state()))}
 			got, err := p.alreadyStored(context.Background(), job, tc.s3, "bkt", "pfx")
 			if tc.wantErr {
 				require.Error(t, err, "a chunk the resume can't check isn't skipped")
@@ -267,7 +294,7 @@ func TestDirectFileStored_AWriteOnlyWritersResume(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
-				resumeIdx: newResumeIndex(directStoredState())}
+				resumeIdx: quickRelists(newResumeIndex(directStoredState()))}
 			got, err := p.directFileStored(context.Background(), a, key, tc.s3, "bkt")
 			if tc.wantErr {
 				require.Error(t, err, "a file the resume can't check isn't skipped")
@@ -327,22 +354,30 @@ func TestDirectFileStored_ListsEachRootOnce(t *testing.T) {
 	}
 }
 
+// quickRelists has the check of ix list a root again at once, where it
+// waits a second and more, so a test of a listing that fails doesn't wait.
+func quickRelists(ix *resumeIndex) *resumeIndex {
+	ix.listed.retryDelay = time.Nanosecond
+	return ix
+}
+
 // TestStoredSize_AListingThatFailsFallsBackToAHead: where the listing of the
 // upload's root fails, each object the resume would skip is HEADed, as the
 // check did before #2270, so a role or a store that answers a HEAD and not
 // that listing resumes as it did (#1896's resume past a refused listing, for
-// one). The listing isn't tried again for each object. A HEAD that is
-// refused too fails the check (TestAlreadyStored_AWriteOnlyWritersResume).
+// one). A HEAD that is refused too fails the check
+// (TestAlreadyStored_AWriteOnlyWritersResume). #2270 review: the listing is
+// made storedListAttempts times first, and not again for each object; the
+// fallback is warned of once.
 func TestStoredSize_AListingThatFailsFallsBackToAHead(t *testing.T) {
 	const key, other = "pfx/uploads/u/shard-0/chunk-3.tar.zst", "pfx/uploads/u/shard-1/chunk-7.tar.zst"
-	chunk3 := &Job{Chunk: chunking.Chunk{Files: files(chunking.File{Path: "a", Size: 1, ModTime: t0},
-		chunking.File{Path: "b", Size: 2, ModTime: t0})}}
-	chunk7 := &Job{Chunk: chunking.Chunk{Files: files(chunking.File{Path: "c", Size: 3, ModTime: t0})}}
+	jobs := chunkJobs()
 	recorded7 := func() *manifest.Manifest {
 		m := recordedState()
 		m.Chunks[1].Checksum = "sha256:y"
 		return m
 	}
+	root := []string{"pfx/uploads/u/", "pfx/uploads/u/", "pfx/uploads/u/"}
 	for _, tc := range []struct {
 		name         string
 		sizes        map[string]int64
@@ -354,35 +389,254 @@ func TestStoredSize_AListingThatFailsFallsBackToAHead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s3 := &writeOnlyS3{sizes: tc.sizes, listErr: errors.New("cargoship-test 2270: listing refused"), readable: true}
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recorded7())}
-			for _, c := range []struct {
-				job  *Job
-				want bool
-			}{{chunk3, tc.want3}, {chunk7, tc.want7}} {
-				got, err := p.alreadyStored(context.Background(), c.job, s3, "bkt", "pfx")
-				require.NoError(t, err, "a HEAD checks what the listing couldn't")
-				assert.Equal(t, c.want, got)
-			}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: quickRelists(newResumeIndex(recorded7()))}
+			warned := captureStderr(t, func() {
+				for _, c := range []struct {
+					job  *Job
+					want bool
+				}{{jobs[0], tc.want3}, {jobs[1], tc.want7}} {
+					got, err := p.alreadyStored(context.Background(), c.job, s3, "bkt", "pfx")
+					require.NoError(t, err, "a HEAD checks what the listing couldn't")
+					assert.Equal(t, c.want, got)
+				}
+			})
 			heads, listed := s3.state()
 			assert.Equal(t, 2, heads, "a HEAD of each")
-			assert.Equal(t, []string{"pfx/uploads/u/"}, listed, "the root, tried once")
+			assert.Equal(t, root, listed, "the root, tried storedListAttempts times, and not again for the second chunk")
+			assert.Equal(t, 1, strings.Count(warned, "Could not list what the upload stored"), warned)
+			assert.Contains(t, warned, "listing refused", "the warning names the listing's error")
 		})
 	}
 
 	t.Run("direct", func(t *testing.T) {
 		s3 := &writeOnlyS3{sizes: map[string]int64{"pfx/uploads/u/files/a": 1}, listErr: errors.New("refused"), readable: true}
 		p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
-			resumeIdx: newResumeIndex(directStoredState())}
-		got, err := p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0},
-			"pfx/uploads/u/files/a", s3, "bkt")
-		require.NoError(t, err)
-		assert.True(t, got, "stored, as its HEAD shows")
-		got, err = p.directFileStored(context.Background(), chunking.File{Path: "/src/b", Size: 2, ModTime: t0},
-			"pfx/uploads/u/files/b", s3, "bkt")
-		require.NoError(t, err)
-		assert.False(t, got, "gone, as its HEAD shows: sent again")
+			resumeIdx: quickRelists(newResumeIndex(directStoredState()))}
+		captureStderr(t, func() {
+			got, err := p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0},
+				"pfx/uploads/u/files/a", s3, "bkt")
+			require.NoError(t, err)
+			assert.True(t, got, "stored, as its HEAD shows")
+			got, err = p.directFileStored(context.Background(), chunking.File{Path: "/src/b", Size: 2, ModTime: t0},
+				"pfx/uploads/u/files/b", s3, "bkt")
+			require.NoError(t, err)
+			assert.False(t, got, "gone, as its HEAD shows: sent again")
+		})
 		heads, listed := s3.state()
 		assert.Equal(t, 2, heads)
-		assert.Equal(t, []string{"pfx/uploads/u/"}, listed)
+		assert.Equal(t, root, listed)
+	})
+
+	t.Run("one warning a resume, of each root it couldn't list", func(t *testing.T) {
+		s3 := &writeOnlyS3{sizes: map[string]int64{"a/uploads/u/files/x": 1, "b/uploads/u/files/x": 1},
+			listErr: errors.New("refused"), readable: true}
+		ix := quickRelists(newResumeIndex(&manifest.Manifest{}))
+		warned := captureStderr(t, func() {
+			for range 2 {
+				for _, r := range []string{"a/uploads/u/", "b/uploads/u/"} {
+					n, ok, err := ix.storedSize(context.Background(), s3, "bkt", r, r+"files/x")
+					require.NoError(t, err)
+					assert.True(t, ok)
+					assert.Equal(t, int64(1), n)
+				}
+			}
+		})
+		heads, listed := s3.state()
+		assert.Equal(t, 4, heads)
+		assert.Len(t, listed, 2*storedListAttempts, "each root, storedListAttempts times")
+		assert.Equal(t, 1, strings.Count(warned, "Could not list what the upload stored"), warned)
+	})
+}
+
+// TestDirectFileStored_AClientThatOnlyHEADs: the pipeline's S3 client is an
+// interface{}, and the direct check took it only where it could list, so a
+// client that could HEAD and not list checked nothing, and every stored file
+// was sent again (#2270 review). It HEADs each file, as before #2270.
+func TestDirectFileStored_AClientThatOnlyHEADs(t *testing.T) {
+	p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
+		resumeIdx: newResumeIndex(directStoredState())}
+	head := &fakeHead{size: 1}
+	got, err := p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0},
+		"pfx/uploads/u/files/a", head, "bkt")
+	require.NoError(t, err)
+	assert.True(t, got, "stored, as its HEAD shows")
+	assert.Equal(t, []string{"pfx/uploads/u/files/a"}, head.keys)
+
+	head = &fakeHead{err: accessDenied()}
+	_, err = p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0},
+		"pfx/uploads/u/files/a", head, "bkt")
+	require.Error(t, err, "a HEAD that fails fails the check, as before")
+	assert.Contains(t, err.Error(), "check stored file pfx/uploads/u/files/a")
+	assert.NotContains(t, err.Error(), "list", "nothing was listed")
+}
+
+// chunkJobs are the jobs of the two chunks recordedState records stored:
+// chunk 3, a and b, and chunk 7, c.
+func chunkJobs() []*Job {
+	return []*Job{
+		{Chunk: chunking.Chunk{Files: files(chunking.File{Path: "a", Size: 1, ModTime: t0}, chunking.File{Path: "b", Size: 2, ModTime: t0})}},
+		{Chunk: chunking.Chunk{Files: files(chunking.File{Path: "c", Size: 3, ModTime: t0})}},
+	}
+}
+
+// TestStoredListings_AListingThatFailsOnceIsMadeAgain pins the #2270 review.
+// The check made its listing once a resume, and kept a failure for every
+// check after it: one 503 SlowDown that outlasted the SDK's retries sent
+// each to the HEAD a --write-only writer's role is refused, and the resume
+// failed as #2270 did. A listing that fails is made again, by the check that
+// made it, while the checks of the root's other objects wait for it.
+func TestStoredListings_AListingThatFailsOnceIsMadeAgain(t *testing.T) {
+	t.Run("chunks", func(t *testing.T) {
+		s3 := &writeOnlyS3{failLists: 1, sizes: map[string]int64{
+			"pfx/uploads/u/shard-0/chunk-3.tar.zst": 100, "pfx/uploads/u/shard-1/chunk-7.tar.zst": 50}}
+		p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recordedState())}
+		jobs := chunkJobs()
+		var wg sync.WaitGroup
+		got := make([]bool, 16)
+		errs := make([]error, 16)
+		for i := range got {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got[i], errs[i] = p.alreadyStored(context.Background(), jobs[i%2], s3, "bkt", "pfx")
+			}()
+		}
+		wg.Wait()
+		for i := range got {
+			require.NoError(t, errs[i], "check %d: a listing that failed once must not fail the resume", i)
+			assert.True(t, got[i], "check %d", i)
+		}
+		heads, listed := s3.state()
+		assert.Zero(t, heads, "no HEAD, which the writer's role is denied")
+		assert.Equal(t, []string{"pfx/uploads/u/", "pfx/uploads/u/"}, listed, "listed again after its failure, and not after that")
+	})
+
+	t.Run("direct", func(t *testing.T) {
+		s3 := &writeOnlyS3{failLists: 1, sizes: map[string]int64{"pfx/uploads/u/files/a": 1, "pfx/uploads/u/files/b": 2}}
+		p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
+			resumeIdx: newResumeIndex(directStoredState())}
+		for _, f := range []chunking.File{{Path: "/src/a", Size: 1, ModTime: t0}, {Path: "/src/b", Size: 2, ModTime: t0}} {
+			got, err := p.directFileStored(context.Background(), f, "pfx/uploads/u/files/"+path.Base(f.Path), s3, "bkt")
+			require.NoError(t, err, "a listing that failed once must not fail the resume")
+			assert.True(t, got, f.Path)
+		}
+		heads, listed := s3.state()
+		assert.Zero(t, heads, "no HEAD, which the writer's role is denied")
+		assert.Equal(t, []string{"pfx/uploads/u/", "pfx/uploads/u/"}, listed)
+	})
+}
+
+// TestStoredListings_AWaiterKeepsItsOwnContext: a check that waits for the
+// listing another check is making returns when its own context ends, with
+// that context's error (#2270 review). It waited in a sync.Once, bound to
+// the context of the check that listed.
+func TestStoredListings_AWaiterKeepsItsOwnContext(t *testing.T) {
+	block := make(chan struct{})
+	s3 := &writeOnlyS3{block: block, sizes: map[string]int64{
+		"pfx/uploads/u/shard-0/chunk-3.tar.zst": 100, "pfx/uploads/u/shard-1/chunk-7.tar.zst": 50}}
+	p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recordedState())}
+	jobs := chunkJobs()
+	first := make(chan error, 1)
+	go func() {
+		_, err := p.alreadyStored(context.Background(), jobs[0], s3, "bkt", "pfx")
+		first <- err
+	}()
+	require.Eventually(t, func() bool {
+		_, listed := s3.state()
+		return len(listed) == 1
+	}, 5*time.Second, time.Millisecond, "the first check lists the root")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	waiter := make(chan error, 1)
+	go func() {
+		_, err := p.alreadyStored(ctx, jobs[1], s3, "bkt", "pfx")
+		waiter <- err
+	}()
+	select {
+	case err := <-waiter:
+		require.ErrorIs(t, err, context.Canceled, "a check whose context ended returns its context's error")
+	case <-time.After(5 * time.Second):
+		close(block)
+		t.Fatalf("a check waiting for another's listing ignored the end of its own context (then: %v, %v)", <-first, <-waiter)
+	}
+	close(block)
+	require.NoError(t, <-first)
+	heads, listed := s3.state()
+	assert.Zero(t, heads)
+	assert.Equal(t, []string{"pfx/uploads/u/"}, listed)
+}
+
+// TestStoredListings_AListingItsContextEndedIsMadeAgain: a listing that
+// fails because the context of the check making it ended isn't a failure
+// of the listing. It isn't warned of, and isn't kept: the next check lists
+// the root again (#2270 review). It was kept, so every check after it fell
+// back to a HEAD, which a --write-only writer's role is refused.
+func TestStoredListings_AListingItsContextEndedIsMadeAgain(t *testing.T) {
+	block := make(chan struct{})
+	s3 := &writeOnlyS3{block: block, sizes: map[string]int64{"pfx/uploads/u/shard-0/chunk-3.tar.zst": 100}}
+	p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recordedState())}
+	job := chunkJobs()[0]
+	ctx, cancel := context.WithCancel(context.Background())
+	var err error
+	warned := captureStderr(t, func() {
+		done := make(chan error, 1)
+		go func() {
+			_, err := p.alreadyStored(ctx, job, s3, "bkt", "pfx")
+			done <- err
+		}()
+		require.Eventually(t, func() bool {
+			_, listed := s3.state()
+			return len(listed) == 1
+		}, 5*time.Second, time.Millisecond)
+		cancel()
+		err = <-done
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, warned, "a check whose context ended has nothing to warn of")
+	heads, _ := s3.state()
+	assert.Zero(t, heads, "nor anything to HEAD")
+
+	close(block)
+	got, err := p.alreadyStored(context.Background(), job, s3, "bkt", "pfx")
+	require.NoError(t, err, "the next check lists the root again")
+	assert.True(t, got)
+	heads, listed := s3.state()
+	assert.Zero(t, heads)
+	assert.Equal(t, []string{"pfx/uploads/u/", "pfx/uploads/u/"}, listed)
+}
+
+// TestDirectListRoot_TheUploadsRootOfTheRecordedKey: where this run's key
+// doesn't give the root a direct file's recorded key is under, the check
+// lists the uploads/<id>/ of the recorded key, as it does a chunk's, and
+// HEADs a file whose recorded key has none (#2270 review). It listed the
+// file's own directory, one listing for each directory of the upload, each
+// under the upload's root.
+func TestDirectListRoot_TheUploadsRootOfTheRecordedKey(t *testing.T) {
+	p := &Pipeline{config: &PipelineConfig{S3Prefix: "pfx", UploadID: "u"}}
+	for _, tc := range []struct{ name, recorded, key, root string }{
+		{"this run's key", "pfx/uploads/u/files/d/a", "pfx/uploads/u/files/d/a", "pfx/uploads/u/"},
+		{"another root", "q/uploads/u/files/d/a", "q/uploads/u/files/d/a", "q/uploads/u/"},
+		{"another upload's root in the file's path", "q/uploads/u/files/uploads/u/a", "q/uploads/u/files/uploads/u/a", "q/uploads/u/"},
+		{"no uploads/<id>/", "q/files/d/a", "q/files/d/a", ""},
+		{"another ID's", "q/uploads/uu/files/a", "q/uploads/uu/files/a", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.root, p.directListRoot(tc.recorded, tc.key))
+		})
+	}
+
+	t.Run("a file with no root is HEADed", func(t *testing.T) {
+		mode := uint32(0o640)
+		s3 := &writeOnlyS3{sizes: map[string]int64{"q/files/a": 1}, readable: true}
+		p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: "pfx", UploadID: "u"},
+			resumeIdx: newResumeIndex(&manifest.Manifest{Files: []manifest.FileEntry{
+				{Path: "/src/a", Size: 1, ModTime: t0, S3Key: "q/files/a", Mode: &mode}}})}
+		got, err := p.directFileStored(context.Background(), chunking.File{Path: "/src/a", Size: 1, ModTime: t0}, "q/files/a", s3, "bkt")
+		require.NoError(t, err)
+		assert.True(t, got)
+		heads, listed := s3.state()
+		assert.Equal(t, 1, heads)
+		assert.Empty(t, listed, "a listing of the file's directory alone, one for each, is no cheaper than its HEAD")
 	})
 }

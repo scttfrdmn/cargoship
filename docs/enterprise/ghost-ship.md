@@ -1577,9 +1577,10 @@ Before it skips a chunk or file the cycle stored, the resume checks that S3 stil
 at its recorded size, in one listing of the cycle's `uploads/<upload-id>/`, which the
 writer's role may make. It reads no chunk or file, so a `--write-only` role resumes too
 ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201),
-[#2270](https://github.com/scttfrdmn/cargoship/issues/2270)). If that listing fails, the
-resume falls back to a HEAD of each object, which a `--write-only` role is refused, and
-fails without skipping anything unchecked: run it again.
+[#2270](https://github.com/scttfrdmn/cargoship/issues/2270)). A listing that fails is made
+again, up to three times. If it fails all three, the resume falls back to a HEAD of each
+object, which a `--write-only` role is refused, and fails without skipping anything
+unchecked: run it again.
 `resume list` shows the states the agent holds, with each one's upload ID. Restart the
 agent with `start`: the service has `restart: unless-stopped`, so a stopped agent stays
 stopped.

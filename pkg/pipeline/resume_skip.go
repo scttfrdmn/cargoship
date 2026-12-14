@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -28,7 +30,8 @@ type headObjectAPI interface {
 
 // storedObjectsAPI is the S3 calls the resume skip check makes; *s3.Client
 // satisfies it. It lists the upload's root, and HEADs an object only where
-// that listing failed (#2270: resumeIndex.storedSize).
+// that listing failed, or there is no root to list (#2270:
+// resumeIndex.storedSize).
 type storedObjectsAPI interface {
 	listObjectsAPI
 	headObjectAPI
@@ -163,9 +166,10 @@ func (ix *resumeIndex) storedChunkFor(files []chunking.File) (manifest.ChunkEntr
 // of a failed cycle, the recovery the fleet guide gives, failed on the first
 // stored chunk. The role may list its own prefix. The listing is made once,
 // one request per 1,000 objects, where the HEADs were one per chunk. A chunk
-// it doesn't list, or lists at another size, is sent again. Where the
-// listing fails, the chunk is HEADed as before (storedSize), and a HEAD that
-// fails too fails the check.
+// it doesn't list, or lists at another size, is sent again. A listing that
+// fails is made again, up to storedListAttempts times; where it still
+// fails, the chunk is HEADed as before (storedSize), and a HEAD that fails
+// too fails the check.
 func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client storedObjectsAPI, bucket, prefix string) (bool, error) {
 	if p == nil || p.config == nil || !p.config.ResumeMode {
 		return false, nil
@@ -211,17 +215,33 @@ func chunkListRoot(prefix, rel string) string {
 // (#2270): the upload's uploads/<id>/ as recorded has it. That is key's
 // root, or, for the key a release before #2052 gave the file
 // (storedAtKey), that root cleaned, with the leading slash of a prefix a
-// resume state before #1012 carries. A key with no such root is listed
-// under its own directory.
+// resume state before #1012 carries.
+//
+// #2270 review: where key doesn't give it, the root is recorded's first
+// uploads/<id>/, as a chunk's is (chunkListRoot), and "" where recorded
+// has none: such a file is HEADed (storedSize). The file's own directory
+// was listed, one listing for each directory of the upload.
 func (p *Pipeline) directListRoot(recorded, key string) string {
-	if id := p.config.UploadID; id != "" {
-		if rel, ok := strings.CutPrefix(key, manifest.UploadKey(p.config.S3Prefix, id, "")); ok && rel != "" {
-			if root, ok := strings.CutSuffix(recorded, rel); ok && strings.HasSuffix(root, "/") {
-				return root
-			}
+	id := p.config.UploadID
+	if id == "" {
+		return ""
+	}
+	if rel, ok := strings.CutPrefix(key, manifest.UploadKey(p.config.S3Prefix, id, "")); ok && rel != "" {
+		if root, ok := strings.CutSuffix(recorded, rel); ok && strings.HasSuffix(root, "/") {
+			return root
 		}
 	}
-	return keyDir(recorded)
+	seg := "uploads/" + id + "/"
+	for i := 0; ; {
+		j := strings.Index(recorded[i:], seg)
+		if j < 0 {
+			return ""
+		}
+		if i += j; i == 0 || recorded[i-1] == '/' {
+			return recorded[:i+len(seg)]
+		}
+		i++
+	}
 }
 
 // keyDir returns key up to its last "/", or key itself when it has none, so
@@ -240,10 +260,22 @@ func keyDir(key string) string {
 // or a store that answers a HEAD and not a listing of the upload, as a proxy
 // that refuses the listing does, resumes as it did. A HEAD that fails too,
 // for any reason but a 404, is the check's error, which names both.
-func (ix *resumeIndex) storedSize(ctx context.Context, client storedObjectsAPI, bucket, root, key string) (int64, bool, error) {
-	size, listed, err := ix.listed.size(ctx, client, bucket, root, key)
-	if err == nil {
-		return size, listed, nil
+//
+// #2270 review: so is a client that can't list (and the S3 client always
+// can), and a root of "", which says there is no root to list. A check whose
+// context ends returns that context's error, and HEADs nothing.
+func (ix *resumeIndex) storedSize(ctx context.Context, client headObjectAPI, bucket, root, key string) (int64, bool, error) {
+	var err error
+	if lister, ok := client.(listObjectsAPI); ok && root != "" {
+		var size int64
+		var listed bool
+		size, listed, err = ix.listed.size(ctx, lister, bucket, root, key)
+		if err == nil {
+			return size, listed, nil
+		}
+		if endedBy(ctx, err) {
+			return 0, false, err
+		}
 	}
 	out, herr := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	switch {
@@ -251,26 +283,59 @@ func (ix *resumeIndex) storedSize(ctx context.Context, client storedObjectsAPI, 
 		return aws.ToInt64(out.ContentLength), true, nil
 	case isNoSuchKeyErr(herr):
 		return 0, false, nil
+	case err == nil:
+		return 0, false, herr
 	}
 	return 0, false, fmt.Errorf("%w; and a HEAD of it failed: %w", err, herr)
 }
 
+// endedBy reports whether err is the end of ctx, the check's own, and not a
+// failure of S3's.
+func endedBy(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, context.Canceled)
+}
+
+// storedListAttempts is how many times the skip check lists a root before
+// it HEADs each object under it instead (#2270 review).
+const storedListAttempts = 3
+
+// storedListRetryDelay is how long the skip check waits before it lists a
+// root again, times the failures so far: the SDK has retried each listing,
+// with its own backoff, before it fails.
+const storedListRetryDelay = time.Second
+
 // storedListings is what the skip check of a resume has listed of the
 // objects S3 holds under the upload it resumes (#2270). Each root is listed
 // once, by the first check of an object under it, which the checks made
-// meanwhile wait for. A listing that fails is warned of, once, and each
-// check of its root falls back to a HEAD (storedSize).
+// meanwhile wait for.
+//
+// #2270 review: only a listing that succeeds is kept. It was made in a
+// sync.Once, bound to the context of the check that made it, and a failure
+// was kept for the resume: one 503 SlowDown that outlasted the SDK's
+// retries sent every check after it to a HEAD, which a --write-only
+// writer's role is refused, and the resume failed as #2270 did. A listing
+// that fails is made again, by the check that made it, up to
+// storedListAttempts times a root, and only then is each check of the root
+// sent to a HEAD, warned of once a resume. One the check's context ended
+// isn't a failure, and the next check makes it again. A check waiting for
+// another's listing returns when its own context ends.
 type storedListings struct {
-	mu    sync.Mutex
-	roots map[string]*storedListing // by bucket and root
+	mu     sync.Mutex
+	roots  map[string]*storedListing // by bucket and root
+	warned bool
+
+	// retryDelay is storedListRetryDelay where 0; a test sets it.
+	retryDelay time.Duration
 }
 
 // storedListing is one root's listing: the size of each object under it,
-// by key, or the error it failed with.
+// by key, once a listing succeeds. turn is held by the one check that lists
+// the root, or reads what it listed, at a time, and guards the rest.
 type storedListing struct {
-	once  sync.Once
-	sizes map[string]int64
-	err   error
+	turn     chan struct{}
+	sizes    map[string]int64
+	failures int
+	err      error // the last failure's
 }
 
 // size returns the size S3 lists the object at key at, from the listing of
@@ -283,22 +348,63 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 	id := bucket + "/" + root // a bucket's name holds no "/"
 	l := s.roots[id]
 	if l == nil {
-		l = &storedListing{}
+		l = &storedListing{turn: make(chan struct{}, 1)}
 		s.roots[id] = l
 	}
+	delay := s.retryDelay
 	s.mu.Unlock()
-	l.once.Do(func() {
-		l.sizes, l.err = listStoredSizes(ctx, client, bucket, root)
-		if l.err != nil {
-			fmt.Fprintf(os.Stderr, "⚠️  Could not list what the upload stored, to check the objects this resume skips "+
-				"(%v). It checks each with a HEAD instead, which needs s3:GetObject on the object\n", l.err)
+	if delay == 0 {
+		delay = storedListRetryDelay
+	}
+
+	select {
+	case l.turn <- struct{}{}:
+	case <-ctx.Done():
+		return 0, false, ctx.Err()
+	}
+	defer func() { <-l.turn }()
+	for l.sizes == nil && l.failures < storedListAttempts {
+		if l.failures > 0 {
+			t := time.NewTimer(time.Duration(l.failures) * delay)
+			select {
+			case <-t.C:
+			case <-ctx.Done():
+				t.Stop()
+				return 0, false, ctx.Err()
+			}
 		}
-	})
-	if l.err != nil {
+		sizes, err := listStoredSizes(ctx, client, bucket, root)
+		if err == nil {
+			l.sizes = sizes
+			break
+		}
+		if endedBy(ctx, err) {
+			return 0, false, err // not the listing's failure: the next check makes it again
+		}
+		l.failures++
+		l.err = err
+		if l.failures == storedListAttempts {
+			s.warn(err)
+		}
+	}
+	if l.sizes == nil {
 		return 0, false, l.err
 	}
 	n, ok := l.sizes[key]
 	return n, ok, nil
+}
+
+// warn says, once a resume, that a listing failed each time it was made, so
+// the check HEADs each object under its root.
+func (s *storedListings) warn(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.warned {
+		return
+	}
+	s.warned = true
+	fmt.Fprintf(os.Stderr, "⚠️  Could not list what the upload stored, to check the objects this resume skips "+
+		"(%v, %d times). It checks each with a HEAD instead, which needs s3:GetObject on the object\n", err, storedListAttempts)
 }
 
 // listStoredSizes lists the size of each object under root in bucket, by
@@ -307,6 +413,12 @@ func (s *storedListings) size(ctx context.Context, client listObjectsAPI, bucket
 // SDK's XML decoder refuses the whole page, so one such direct file would
 // fail every resume of its upload. They are decoded where S3 says it
 // encoded them; a store that ignores the request lists them as they are.
+//
+// #2270 review: a key S3 says it encoded that doesn't decode is left out,
+// so the object the check looks for is one the listing doesn't match, and
+// is stored again. It failed the listing, and with it the check of every
+// object under the root. url.QueryUnescape decodes it, as S3 encodes a
+// space as "+".
 func listStoredSizes(ctx context.Context, client listObjectsAPI, bucket, root string) (map[string]int64, error) {
 	sizes := map[string]int64{}
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket),
@@ -320,7 +432,7 @@ func listStoredSizes(ctx context.Context, client listObjectsAPI, bucket, root st
 			key := aws.ToString(o.Key)
 			if page.EncodingType == types.EncodingTypeUrl {
 				if key, err = url.QueryUnescape(key); err != nil {
-					return nil, fmt.Errorf("list s3://%s/%s: decode key %q: %w", bucket, root, aws.ToString(o.Key), err)
+					continue // matches no key the check looks up
 				}
 			}
 			sizes[key] = aws.ToInt64(o.Size)
@@ -403,7 +515,10 @@ func cleansToRoot(prefix string) bool {
 // listing of the upload's root (directListRoot), as alreadyStored checks a
 // chunk: a --write-only fleet writer's policy denies a GetObject of
 // uploads/*/files/* outright, so a HEAD of each file failed the resume.
-func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key string, client storedObjectsAPI, bucket string) (bool, error) {
+// #2270 review: client is a headObjectAPI, as the pipeline's S3 client is
+// an interface{}: one that can't list, as a test's double can't, HEADs the
+// file as before, where one that can't HEAD either sends it again.
+func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key string, client headObjectAPI, bucket string) (bool, error) {
 	if p == nil || p.config == nil || !p.config.ResumeMode {
 		return false, nil
 	}

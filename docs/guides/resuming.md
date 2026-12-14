@@ -127,13 +127,19 @@ lists `p//uploads/<upload-id>/`, where its chunks are, and a direct upload
 stored before v0.52.0 under a prefix with an interior `//`, or a `.` or `..`
 segment, lists the root under the prefix cleaned, where its files are.
 
-A listing that fails is warned of once, `⚠️  Could not list what the upload
-stored, to check the objects this resume skips (…)`, and the resume checks
-each object it would skip with one `HeadObject` instead, which needs
-`s3:GetObject` on it. A HEAD that fails too, for any reason but a `404`,
-fails the resume (exit `1`, `check stored chunk …` or `check stored file …`,
-naming both errors) rather than skip an object it couldn't check. So a
-`--write-only` role's resume fails where the listing does: run it again.
+A listing that fails, a `503 SlowDown` still failing after the SDK's
+retries for one, is made again, up to three times a root, a second and then
+two apart. Only one that fails all three is warned of, once a resume,
+`⚠️  Could not list what the upload stored, to check the objects this resume
+skips (…, 3 times)`, and the resume then checks each object it would skip
+with one `HeadObject` instead, which needs `s3:GetObject` on it. A HEAD that
+fails too, for any reason but a `404`, fails the resume (exit `1`,
+`check stored chunk …` or `check stored file …`, naming both errors) rather
+than skip an object it couldn't check. So a `--write-only` role's resume
+fails only where every listing does: run it again. A key in the listing
+that can't be decoded matches no object, so the object it names, if any, is
+stored again. A direct file recorded at a key with no `uploads/<upload-id>/`
+in it is checked with a HEAD alone.
 
 Such a run can also leave objects under the upload that no manifest names: a
 chunk, or in direct mode a file's object, stored after the last save, and the

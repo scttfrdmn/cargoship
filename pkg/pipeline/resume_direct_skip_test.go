@@ -73,7 +73,7 @@ func TestDirectFileStored(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume, S3Prefix: "pfx", UploadID: "u"}}
 			if tc.resume {
-				p.resumeIdx = newResumeIndex(directStoredState())
+				p.resumeIdx = quickRelists(newResumeIndex(directStoredState()))
 			}
 			var client storedObjectsAPI = tc.s3
 			if tc.noClient {

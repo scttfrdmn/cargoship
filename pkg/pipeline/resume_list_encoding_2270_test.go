@@ -66,15 +66,21 @@ func TestListStoredSizes_DecodesWhatS3Encoded(t *testing.T) {
 		})
 	}
 
+	// #2270 review: a key that can't be decoded failed the whole listing, so
+	// the check of every object under the root fell back to a HEAD, which a
+	// --write-only writer's role is refused. It is left out, as an object
+	// the listing doesn't match: the object it names, if any, is stored again.
 	t.Run("a key that isn't URL-encoded where S3 says it is", func(t *testing.T) {
 		client := xmlS3(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/xml")
 			_, _ = fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>bkt</Name>`+
 				`<EncodingType>url</EncodingType><IsTruncated>false</IsTruncated>`+
-				`<Contents><Key>pfx/uploads/u/files/a%zz</Key><Size>5</Size></Contents></ListBucketResult>`)
+				`<Contents><Key>pfx/uploads/u/files/a%zz</Key><Size>5</Size></Contents>`+
+				`<Contents><Key>pfx/uploads/u/files/b+c</Key><Size>6</Size></Contents></ListBucketResult>`)
 		})
-		_, err := listStoredSizes(context.Background(), client, "bkt", "pfx/uploads/u/")
-		require.Error(t, err, "a key that can't be decoded can't be looked up: the listing fails, as the check then does")
-		assert.Contains(t, err.Error(), "list s3://bkt/pfx/uploads/u/")
+		sizes, err := listStoredSizes(context.Background(), client, "bkt", "pfx/uploads/u/")
+		require.NoError(t, err, "one key that can't be decoded must not fail the listing of the rest")
+		assert.Equal(t, map[string]int64{"pfx/uploads/u/files/b c": 6}, sizes,
+			"the key that can't be decoded matches nothing, and the others are listed")
 	})
 }

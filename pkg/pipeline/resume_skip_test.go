@@ -137,7 +137,7 @@ func TestAlreadyStored(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume}}
 			if tc.resume {
-				p.resumeIdx = newResumeIndex(tc.state())
+				p.resumeIdx = quickRelists(newResumeIndex(tc.state()))
 			}
 			var client storedObjectsAPI = tc.s3
 			if tc.noClient {
