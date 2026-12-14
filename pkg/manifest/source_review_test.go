@@ -41,8 +41,11 @@ func sampledChain(vs []sampledVersion) (*storageFakeS3, *ReadChain) {
 	f := &storageFakeS3{objects: map[string]storedObject{}, headErr: map[string]error{}}
 	var ms []*Manifest
 	srcs := map[string]ManifestSource{}
-	for _, v := range vs {
+	for i, v := range vs {
 		m := &Manifest{UploadID: v.id, Prefix: "p"}
+		if i+1 < len(vs) {
+			m.PreviousManifestID = vs[i+1].id // as ResolveChain resolves it
+		}
 		for n, c := range v.chunks {
 			m.Chunks = append(m.Chunks, ChunkEntry{S3Key: chunkN(v.id, n)})
 			if c == nil {

@@ -73,21 +73,51 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   leaves behind when they replace an encrypted manifest with a plaintext one, say
   one that leaves files out. A manifest written before the v0.44.0 release gets a
   warning instead, since CargoShip stored them that way then.
+- **A plaintext version over an encrypted one.** Since
+  [#2232](https://github.com/scttfrdmn/cargoship/issues/2232) a plaintext
+  version that builds on a version whose manifest is encrypted is judged against
+  that version's data, the dataset's key, not against its own data. No CargoShip
+  writer stores such a version: `sync` refuses to since v0.46.0, and
+  `upload --incremental` and `resume` since v0.52.0. So one stored under another
+  KMS key is refused, whatever key that is, and so is one that names an
+  encrypted version's objects. One stored under the dataset's key is accepted.
+  One written under another key before the v0.52.0 release gets a warning
+  instead, since an `upload --incremental` without `--encrypt-manifest` after a
+  key change stored it that way then.
 - **What it can't detect.** Anyone allowed `kms:GenerateDataKey` on the key, which
   storing an object under it takes, can write a plaintext manifest the check
   accepts. Each fleet writer is allowed that for its own prefix, so a compromised
   writer can replace its own manifests with ones that pass. Data that isn't under a
   KMS key leaves nothing to check against. The check shows only that a plaintext
   manifest was written by someone who may use the key; an encrypted manifest is
-  what authenticates the contents. A dataset's key may change between versions.
-  So the check accepts a version whose plaintext manifest is stored under the
-  same KMS key as its own data, whichever key that is. Since
+  what authenticates the contents.
+
+  A dataset's key may change between versions, and in a dataset without
+  `--encrypt-manifest` nothing shows which key is the dataset's. So there the
+  check accepts a version whose plaintext manifest is stored under the same KMS
+  key as its own data, whichever key that is. Since
   [#2194](https://github.com/scttfrdmn/cargoship/issues/2194) it also accepts a
   version that names no data, as a deletion-only sync writes one, when its
   manifest is stored under a KMS key and records one. Either way, anyone who may
   store objects in the bucket under some KMS key can write a manifest the check
-  accepts. The AWS managed `aws/s3` key lets any principal of the account that
-  may write to the bucket do that.
+  accepts there, say one that tombstones files. The AWS managed `aws/s3` key
+  lets any principal of the account that may write to the bucket do that, and a
+  key of the writer's own works too. In a dataset with `--encrypt-manifest` that
+  is refused, as above, except for:
+  - a planted version that builds on none, which names only data of its own;
+  - a version that builds on a plaintext one written before v0.52.0 over an
+    encrypted one, which got the warning above. Above that version the dataset
+    is judged as one without `--encrypt-manifest`.
+
+  Neither plain `verify` nor `sync`'s check of the chain it builds on refuses a
+  planted version that names an encrypted version's objects, as a compacted
+  version names its ancestors'. `verify --deep` and every read do.
+
+  A bucket policy that lets writers store objects only under your key (a deny of
+  `s3:PutObject` on the `s3:x-amz-server-side-encryption-aws-kms-key-id`
+  condition key) keeps them from storing a manifest under another key, and the
+  check then holds for any dataset in the bucket. Test it against every writer
+  of the bucket first: it refuses a write that doesn't name the key.
 - **Which commands refuse** (exit `1`): `restore` (and so a `dvc pull`), `restore jobs download`,
   `download`, `browse`, the archive shell's
   `get`, `cat` and `head`, and `verify --deep`. So do the commands that build a

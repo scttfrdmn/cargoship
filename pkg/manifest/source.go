@@ -244,6 +244,14 @@ func (e ObjectEncryption) String() string {
 // the bucket's default encryption.
 var kmsManifestsSince = time.Date(2026, 11, 30, 6, 0, 0, 0, time.UTC)
 
+// plaintextOverEncryptedSince is when every CargoShip writer that builds a
+// version on another began refusing to store a plaintext manifest over an
+// encrypted one: the release of v0.52.0, when upload --incremental and resume
+// joined sync (v0.46.0, #990) in refusing it (#1652). Until then an
+// incremental upload without --encrypt-manifest stored one, under its own
+// data key, which after a key change isn't the encrypted version's (#2232).
+var plaintextOverEncryptedSince = time.Date(2026, 12, 12, 18, 0, 0, 0, time.UTC)
+
 // S3ObjectReader reads objects and their metadata. *s3.Client is one.
 type S3ObjectReader interface {
 	S3Downloader
@@ -284,9 +292,23 @@ type UnauthenticatedManifestError struct {
 	// under, not how a data object is stored: a writer that may not read its
 	// data judges its manifests by that (CheckChain, #1629).
 	Claimed bool
+	// Over is the version UploadID builds on, whose manifest is encrypted,
+	// when there is one (#2232): the manifest is judged against the data of
+	// that version and below it, not against its own.
+	Over string
 }
 
+// overEncrypted is why a plaintext version over an encrypted one is judged
+// against the encrypted one's data (#2232).
+const overEncrypted = "No CargoShip writer has stored a plaintext version over an encrypted one since v0.52.0, and " +
+	"data or a manifest of its own stored under another KMS key shows only that its writer could use that key: anyone " +
+	"who may write to the bucket may use the AWS managed aws/s3 key. So this one may have replaced an encrypted manifest " +
+	"(--encrypt-manifest), written by someone who can't use the dataset's key: it is not trusted"
+
 func (e *UnauthenticatedManifestError) Error() string {
+	if e.Claimed && e.Over != "" {
+		return fmt.Sprintf("%s, and builds on upload %s, whose manifest is encrypted. %s", e.claimed(), e.Over, overEncrypted)
+	}
 	if e.Claimed {
 		return fmt.Sprintf("%s. CargoShip has stored such a manifest under its data key since v0.44.0, and nothing "+
 			"authenticates a plaintext manifest, so this one may have replaced an encrypted manifest (--encrypt-manifest), "+
@@ -296,19 +318,30 @@ func (e *UnauthenticatedManifestError) Error() string {
 		return fmt.Sprintf("upload %s's plaintext manifest %s couldn't be checked against how the data it reads is stored: %v. "+
 			"Nothing else authenticates a plaintext manifest, so it is not trusted", e.UploadID, e.Location, e.Err)
 	}
-	data := fmt.Sprintf("upload %s's data is stored %s (object %s)", e.UploadID, e.Data, e.DataKey)
-	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
-		data = fmt.Sprintf("upload %s's manifest reads data stored %s (object %s, of upload %s)",
-			e.UploadID, e.Data, e.DataKey, e.DataUploadID)
-	}
 	if e.Err != nil {
 		return fmt.Sprintf("%s, and how its plaintext manifest is stored couldn't be checked: %v. Nothing else authenticates "+
-			"a plaintext manifest, so it is not trusted", data, e.Err)
+			"a plaintext manifest, so it is not trusted", e.data(), e.Err)
 	}
-	return fmt.Sprintf("%s, but its plaintext manifest %s is stored %s. CargoShip has stored such an upload's "+
-		"manifests under its data key since v0.44.0, and nothing authenticates a plaintext manifest, so this one may "+
-		"have replaced an encrypted manifest (--encrypt-manifest), written by someone who can't use the key: it is not trusted",
-		data, e.Location, e.Manifest)
+	if e.Over != "" {
+		return fmt.Sprintf("%s, and builds on upload %s, whose manifest is encrypted. %s", e.stored(), e.Over, overEncrypted)
+	}
+	return fmt.Sprintf("%s. CargoShip has stored such an upload's manifests under its data key since v0.44.0, and "+
+		"nothing authenticates a plaintext manifest, so this one may have replaced an encrypted manifest "+
+		"(--encrypt-manifest), written by someone who can't use the key: it is not trusted", e.stored())
+}
+
+// data says how the data object the manifest is judged against is stored.
+func (e *UnauthenticatedManifestError) data() string {
+	if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
+		return fmt.Sprintf("upload %s's manifest reads data stored %s (object %s, of upload %s)",
+			e.UploadID, e.Data, e.DataKey, e.DataUploadID)
+	}
+	return fmt.Sprintf("upload %s's data is stored %s (object %s)", e.UploadID, e.Data, e.DataKey)
+}
+
+// stored says how the data object and the manifest are stored.
+func (e *UnauthenticatedManifestError) stored() string {
+	return fmt.Sprintf("%s, but its plaintext manifest %s is stored %s", e.data(), e.Location, e.Manifest)
 }
 
 // claimed says, for a Claimed refusal, what the manifest records and how it
@@ -367,6 +400,8 @@ type readVersion struct {
 	// claim is the KMS key its manifest records its data under
 	// (data_kms_key_id); "" when it records none (#1629).
 	claim string
+	// parent is the version it builds on (PreviousManifestID); "" for none.
+	parent string
 }
 
 // ownSamples is how many of a version's own data objects the guard looks for
@@ -388,7 +423,7 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 		if m == nil {
 			continue
 		}
-		v := readVersion{id: m.UploadID, src: srcs[m.UploadID]}
+		v := readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID}
 		if m.Encryption != nil {
 			v.claim = m.Encryption.DataKMSKeyID
 		}
@@ -508,7 +543,13 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 // A version whose manifest is encrypted is not judged: its envelope
 // authenticates it. A version that stores its own data under a KMS key is
 // judged against that key, though its ancestors' data is under another: that
-// is a key change between syncs, which sync allows. Without Chain the guard
+// is a key change between syncs, which sync allows. But one that builds on a
+// version whose manifest is encrypted is judged against that version's data
+// too, and no version vouches for an object of such a version (#2232): its own
+// data under the key its manifest is stored under shows only that its writer
+// could use some KMS key, as the AWS managed aws/s3 key lets anyone who may
+// write to the bucket, and no CargoShip writer stores a plaintext version
+// over an encrypted one. Without Chain the guard
 // knows nothing of what the upload read names, so it judges that manifest
 // against every data object read, and a chain whose key changed is refused.
 //
@@ -553,6 +594,10 @@ type storedManifest struct {
 	written  time.Time
 	err      error
 	verdicts map[ObjectEncryption]error
+	// over is its verdict against the data of the encrypted version it
+	// builds on (overVerdict, #2232), once overDone.
+	over     error
+	overDone bool
 }
 
 // ownData is what HEADs of a chain version's own data objects found: the
@@ -787,14 +832,13 @@ func (g *ManifestStorageGuard) checkForeign(ctx context.Context, key string) (ve
 // #1629). A version that records none is judged by the key the nearest older
 // version records, as the data it decides is that version's: a manifest
 // planted to name no data records none (#1634 review). A manifest stored
-// under a KMS key isn't refused, nor is one when no version at or below it
-// records a key.
+// under a KMS key isn't refused, unless it builds on a version whose manifest
+// is encrypted and is stored under another key than that version records
+// (claimOver, #2232); nor is one when no version at or below it records a
+// key.
 func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
 	v := g.chain.versions[i]
-	claim, claimer := "", ""
-	for j := i; j < len(g.chain.versions) && claim == ""; j++ {
-		claim, claimer = g.chain.versions[j].claim, g.chain.versions[j].id
-	}
+	claim, claimer := g.claimAt(i)
 	if claim == "" {
 		return nil
 	}
@@ -806,7 +850,9 @@ func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
 	case !sm.found:
 		return fmt.Errorf("%w: upload %s: no manifest object for it was found", ErrManifestUnchecked, v.id)
 	case sm.enc.KMS():
-		return nil // stored under a KMS key, which takes the right to use one
+		// Stored under a KMS key, which takes the right to use one, but not
+		// the dataset's when it builds on an encrypted version (#2232).
+		return g.claimOver(ctx, sm)
 	}
 	claimed := ObjectEncryption{Algorithm: string(types.ServerSideEncryptionAwsKms), KMSKeyID: claim}
 	refusal := &UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Manifest: sm.enc,
@@ -821,6 +867,77 @@ func (g *ManifestStorageGuard) judgeClaim(ctx context.Context, i int) error {
 		return nil
 	}
 	return g.refuse(refusal)
+}
+
+// claimAt returns the KMS key the nearest chain version at or below i records
+// its data under, and that version; "" when none does.
+func (g *ManifestStorageGuard) claimAt(i int) (claim, claimer string) {
+	for j := i; j < len(g.chain.versions) && claim == ""; j++ {
+		claim, claimer = g.chain.versions[j].claim, g.chain.versions[j].id
+	}
+	return claim, claimer
+}
+
+// claimOver is judgeClaim's #2232 check of a chain version whose plaintext
+// manifest sm is stored under a KMS key, when it builds on a version whose
+// manifest is encrypted: sm must be stored under the key that version
+// records (or, when it records none, the nearest older one), which its
+// envelope authenticates, as overVerdict judges it against that version's
+// data. A key recorded as an alias names no ARN a HEAD reports, so such a
+// manifest is refused then too: no CargoShip writer has stored one since
+// v0.52.0, and one written before is noted.
+func (g *ManifestStorageGuard) claimOver(ctx context.Context, sm *storedManifest) error {
+	over := g.encryptedParentOf(ctx, sm.uploadID)
+	if over == "" {
+		return nil
+	}
+	if sm.overDone {
+		return sm.over
+	}
+	sm.overDone = true
+	claim, claimer := g.claimAt(g.chain.index[over])
+	if claim == "" || sm.enc.KMSKeyID == claim {
+		return nil
+	}
+	refusal := &UnauthenticatedManifestError{UploadID: sm.uploadID, Location: sm.location, Manifest: sm.enc,
+		Data: ObjectEncryption{Algorithm: string(types.ServerSideEncryptionAwsKms), KMSKeyID: claim}, Claimed: true,
+		DataUploadID: claimer, Over: over}
+	if sm.written.Before(plaintextOverEncryptedSince) {
+		g.notes = append(g.notes, writtenOverEncrypted(refusal.claimed(), over, sm.written))
+		return nil
+	}
+	sm.over = g.refuse(refusal)
+	return sm.over
+}
+
+// writtenOverEncrypted is the note for a plaintext version over encrypted
+// upload over, stored under another KMS key than that upload's data and
+// written before v0.52.0 (#2232): refused says what is refused.
+func writtenOverEncrypted(refused, over string, written time.Time) string {
+	return fmt.Sprintf("%s, and builds on upload %s, whose manifest is encrypted. It was written on %s, before v0.52.0, "+
+		"when an upload --incremental without --encrypt-manifest stored such a version under its own data key, so "+
+		"nothing shows whether it replaced an encrypted manifest", refused, over, written.UTC().Format(time.DateOnly))
+}
+
+// encryptedParentOf returns the version chain version id builds on when that
+// version's manifest is encrypted; "" when it isn't, or id builds on no
+// version of the chain (#2232).
+func (g *ManifestStorageGuard) encryptedParentOf(ctx context.Context, id string) string {
+	if g.chain == nil {
+		return ""
+	}
+	i, ok := g.chain.index[id]
+	if !ok {
+		return ""
+	}
+	parent := g.chain.versions[i].parent
+	if _, ok := g.chain.index[parent]; parent == "" || !ok {
+		return ""
+	}
+	if pm := g.manifestOf(ctx, parent); pm.found && pm.encrypted {
+		return parent
+	}
+	return ""
 }
 
 // check judges, for data object key stored as enc, the manifests that decided
@@ -845,12 +962,20 @@ func (g *ManifestStorageGuard) checkObject(ctx context.Context, key string, enc 
 		}
 	}
 	judged := map[*storedManifest]bool{}
+	// #2232: no version vouches for an object of a version whose manifest is
+	// encrypted. A compaction can't read an encrypted manifest, so a plaintext
+	// version that names one's objects wasn't written by CargoShip, and its
+	// own data under the key its manifest is stored under shows only that its
+	// writer could use some KMS key, as the AWS managed aws/s3 key lets anyone
+	// who may write to the bucket.
+	_, rooted := uploadOf(g.prefix, g.resolvedOf(key))
+	sealed := rooted && sm != nil && sm.found && sm.encrypted
 	if sm != nil {
 		judged[sm] = true
 		errs = append(errs, g.verdict(ctx, sm, key, enc))
 	}
 	for _, id := range namers {
-		if n := g.manifestOf(ctx, id); !judged[n] && !g.vouches(ctx, id) {
+		if n := g.manifestOf(ctx, id); !judged[n] && (sealed || !g.vouches(ctx, id)) {
 			judged[n] = true
 			errs = append(errs, g.verdict(ctx, n, key, enc))
 		}
@@ -890,7 +1015,8 @@ func (g *ManifestStorageGuard) deferredOf(key string) []string {
 // the chain take it, so a version written after a key change vouches for the
 // objects it absorbed from versions written before. A version that names no
 // data of its own under a KMS key doesn't vouch, nor does one trusted only by
-// its age or on request; without a chain, none does.
+// its age or on request; without a chain, none does. Nor does any vouch for
+// an object of a version whose manifest is encrypted (checkObject, #2232).
 func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
 	if g.chain == nil {
 		return false
@@ -980,6 +1106,10 @@ type walk struct {
 // of its own under that key, which judge accepts, already does (#1615): one
 // under the bucket's SSE-S3 default, or that records no key, is judged as
 // before.
+//
+// #2232: neither its own data nor how its manifest is stored vouches for a
+// version that builds on one whose manifest is encrypted, so one these
+// accept is judged against the encrypted version's data too (overVerdict).
 func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 	var w walk
 	v := g.chain.versions[i]
@@ -990,7 +1120,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 	if len(v.own) == 0 && v.foreign == "" && v.claim != "" {
 		g.stat(ctx, sm)
 		if sm.err == nil && sm.found && sm.enc.KMS() {
-			return w
+			return g.overVerdict(ctx, sm, w)
 		}
 	}
 	for j := i; j < len(g.chain.versions); j++ {
@@ -999,7 +1129,11 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 		case o.err != nil:
 			return walk{lookup: o.err}
 		case o.found && o.enc.KMS():
-			return walk{verdict: g.verdict(ctx, sm, o.key, o.enc)}
+			w = walk{verdict: g.verdict(ctx, sm, o.key, o.enc)}
+			if j == i && w.verdict == nil && sm.err == nil && sm.found && sm.enc.KMS() && sm.enc.KMSKeyID == o.enc.KMSKeyID {
+				return g.overVerdict(ctx, sm, w)
+			}
+			return w
 		case o.found:
 			w.found = true
 		case o.key != "":
@@ -1007,6 +1141,48 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 		}
 	}
 	return w // no data at or below it is under a KMS key
+}
+
+// overVerdict judges a chain version whose plaintext manifest sm judgeVersion
+// accepts on how it is stored (under the KMS key of its own data, or for a
+// version that names no data, under a KMS key) against the data of the
+// version it builds on when that version's manifest is encrypted, and of each
+// older one: the first found under a KMS key (#2232). When none is seen, it
+// judges it by the key the encrypted version records (claimOver). It returns
+// w, judgeVersion's walk, when the version builds on no such version.
+//
+// Its own data and how its manifest is stored show only that its writer could
+// use some KMS key, and anyone who may write to the bucket may store objects
+// under the AWS managed aws/s3 key through S3. So a HEAD planted over an
+// encrypted version with one data object of its own under aws/s3, or none,
+// and tombstones over the real files, was trusted by every reader. No
+// CargoShip writer stores a plaintext version over an encrypted one: sync
+// refuses to since v0.46.0 (#990), upload --incremental and resume since
+// v0.52.0 (#1652). One stored under the encrypted version's data key was
+// written by someone who may use the dataset's key, and is accepted; one under
+// another key written before v0.52.0, as an incremental upload without
+// --encrypt-manifest after a key change stored one, is noted.
+func (g *ManifestStorageGuard) overVerdict(ctx context.Context, sm *storedManifest, w walk) walk {
+	over := g.encryptedParentOf(ctx, sm.uploadID)
+	if over == "" {
+		return w
+	}
+	if sm.overDone {
+		return walk{verdict: sm.over}
+	}
+	for j := g.chain.index[over]; j < len(g.chain.versions); j++ {
+		o := g.ownOf(ctx, j)
+		switch {
+		case o.err != nil:
+			return walk{lookup: o.err}
+		case o.found && o.enc.KMS():
+			sm.over, sm.overDone = g.judge(sm, o.key, o.enc, over), true
+			return walk{verdict: sm.over}
+		}
+	}
+	// None of the data below it was seen under a KMS key: it is gone, or S3
+	// won't show it. The key the encrypted version records judges it.
+	return walk{verdict: g.claimOver(ctx, sm)}
 }
 
 // ownOf returns what HEADs of chain version i's own data objects found, once
@@ -1145,7 +1321,7 @@ func (g *ManifestStorageGuard) verdict(ctx context.Context, sm *storedManifest, 
 		return v
 	}
 	g.stat(ctx, sm)
-	v := g.judge(sm, key, enc)
+	v := g.judge(sm, key, enc, "")
 	sm.verdicts[enc] = v
 	return v
 }
@@ -1166,14 +1342,19 @@ func (g *ManifestStorageGuard) stat(ctx context.Context, sm *storedManifest) {
 }
 
 // judge returns the refusal of sm for data object key stored as enc, or nil.
-func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectEncryption) error {
+// over is the version sm's builds on when that version's manifest is
+// encrypted (encryptedParentOf, #2232).
+func (g *ManifestStorageGuard) judge(sm *storedManifest, key string, enc ObjectEncryption, over string) error {
 	refusal := &UnauthenticatedManifestError{UploadID: sm.uploadID, Location: sm.location, Manifest: sm.enc,
-		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err}
+		Data: enc, DataKey: key, DataUploadID: g.versionOf(key), Err: sm.err, Over: over}
 	switch {
 	case sm.err != nil:
 	case !sm.found:
 		refusal.Err = errors.New("no manifest object for it was found")
 	case sm.enc.KMS() && sm.enc.KMSKeyID == enc.KMSKeyID:
+		return nil
+	case over != "" && sm.enc.KMS() && sm.written.Before(plaintextOverEncryptedSince):
+		g.notes = append(g.notes, writtenOverEncrypted(refusal.stored(), over, sm.written))
 		return nil
 	case sm.written.Before(g.since):
 		g.notes = append(g.notes, fmt.Sprintf("upload %s's data is stored %s, and its plaintext manifest %s is stored %s. "+
