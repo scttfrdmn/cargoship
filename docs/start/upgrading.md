@@ -1,6 +1,6 @@
 ---
 title: Upgrading and behaviour changes
-description: What changed for users in each release from v0.40 to v0.51, and what to do about it.
+description: What changed for users in each release from v0.40 to v0.52, and what to do about it.
 ---
 
 # Upgrading and behaviour changes
@@ -17,6 +17,29 @@ has the full detail.
 - **Archives stay readable.** Every release reads archives written by earlier ones.
   Going back is the risky direction: some archives written by v0.44.0 and later
   aren't found by older releases (see [v0.44.0](#v0-44-0)).
+- **v0.52.0: read its [upgrade notes](#v0-52-0) before you upgrade.** In short:
+  - **Budgets.** On a machine that uploads under a cost budget with an S3
+    budget store, grant the store's `accrual/*` permissions first, or every
+    such upload is refused ([the permissions](/start/aws-setup#an-s3-budget-store)).
+    A cost budget is now enforced on a window: a new budget's is the calendar
+    month (UTC), and a budget set before v0.52.0 counts everything since its
+    first record until you give it one with `budget set --period`. A config
+    file that sets a budget under `cost_control` stops the budget-checked
+    commands with exit `2`: move each budget to the store with `budget set`.
+  - **Config files.** Check each one with the new release's
+    `cargoship config --validate` before the machine's first upload, sync or
+    agent cycle on it. Keys are now read whatever their case, and through YAML
+    aliases and `<<` merges (#1614, #1644), so a key v0.51 ignored can start
+    to apply: a storage class, or a `require_encryption` that refuses.
+  - **Balanced after a prune? Run `verify --deep`** on that dataset before any
+    further prune, delete or balance of it (#1940).
+  - **`cargoship delete` needs the multipart permissions**
+    `s3:ListBucketMultipartUploads`, `s3:ListMultipartUploadParts` and
+    `s3:AbortMultipartUpload` (#1616).
+  - **Fleet mode.** Move a fleet whose base is refused before you upgrade its
+    agents ([Moving a fleet to a new base](/enterprise/ghost-ship#moving-a-fleet-to-a-new-base)),
+    regenerate the writer policies, and update scripts that split the
+    `fleet status` table by column: it gains three columns.
 - **Fleet mode, v0.51.0: check each agent before you upgrade it**
   ([v0.51.0](#v0-51-0)). An agent that hits one of these stops backing up:
   - `ghostship run SOURCE_DIR S3_URL` without a writer id exits `2`. Add
@@ -70,6 +93,7 @@ Find the release you run now, and do everything on that row and the rows above i
 
 | You run | Do this before or right after upgrading |
 |---------|------------------------------------------|
+| v0.51.x | Grant the S3 budget store's `accrual/*` permissions on every machine that shares it ([S3 budget store](/start/aws-setup#an-s3-budget-store)), and move any budget a config file sets into the store with `budget set`. Give each budget the window you mean (`budget set --period`): one set before v0.52.0 has none, so it counts everything since its first record. Check each config file with the new release's `cargoship config --validate`. Run `verify --deep` on datasets you pruned and then balanced. Give roles that run `delete` the multipart permissions. For a fleet: move it if its base is refused, regenerate the writer policies, and remove `--interval 1h` from each bundle's `compose.yaml` so that a signed `scan_interval` applies. Update scripts that split the `fleet status` table by column. Then [check your data](#check-your-existing-data-once) for the v0.52.0 rows. |
 | v0.50.x | Check each fleet agent against the v0.51.0 items above (writer id, `require_encryption`, symlinked parents, the new watch-path keys, `fleet monitor --once`, the writer policy). Give `s3:DeleteObject` to roles that run `sync`. Update scripts that treat a declined `delete`, `scuttle` or `dataset prune` prompt, or a refused `delete --dry-run`, as success: each now exits `1`. A mistyped subcommand and many flag mistakes now exit `2`. Drop `--shard-count` from resumes, and `--kms-key-id`/`--encrypt-manifest` added to a resume. Then [check your data](#check-your-existing-data-once) for the v0.51.0 rows. |
 | v0.49.x | Fix the configs of `--strict` fleet agents first (above). Update scripts that parse the `fleet status` table: it gains `VERSION` and `CONFIG` columns. Re-run `analyze` on buckets you decided about from its numbers. |
 | v0.48.x | Add `--offline-pricing` to `estimate` runs that have no AWS credentials. If you have negotiated prices, set them under `cost_control.pricing`. If you have DEEP_ARCHIVE uploads and a cost budget, check their [recorded spend](#deep-archive-spend-recorded-before-v0-49-0). |
@@ -99,6 +123,10 @@ release, check these once:
 | v0.51.0, on Windows | A writable file uploaded on Windows recorded mode 0666 (#1439), so it restores world-writable on Unix. | `chmod` such files after restoring. |
 | v0.51.0, resumed, with a budget | A completed resume recorded only what it uploaded, not the chunks the interrupted run had stored (#1438), so `budget status` reads low by those. `cargoship info` gives the upload's full size. | No command corrects a record; lower the project's limits by the shortfall if it matters. |
 | v0.51.0, with `--auto-tier` and a budget | Each `--auto-tier` upload was recorded as one STANDARD entry at STANDARD's rate (#1497), whatever classes its chunks went to. | Nothing; those records stay as they were, and later uploads are recorded per class. |
+| v0.52.0, and you ran `dataset prune` and then `balance --execute` | A `balance --execute` of v0.31.0 to v0.51.1 on a version `dataset prune` had compacted could store another version's bytes under a file's name (#1940). Run `cargoship verify --deep` with v0.52.0 on each version of such a dataset, before any further prune, delete or balance of it: it reports such a file as `MISBALANCED`. | `cargoship balance s3://BUCKET/PREFIX/uploads/UPLOAD_ID --repair` to see the repair, then the same command with `--execute`. |
+| v0.52.0, and an upload or sync of v0.51.x failed at its final manifest | When S3 stored the final manifest but the response to its write was lost, v0.51.0–v0.51.1 deleted the objects that manifest names (#1622): a sync did it silently, and an upload exited `1`. Run `cargoship verify --deep` on the versions those releases wrote: such a version names objects that are missing. | Back the source up again in full: `cargoship sync --force`, or a plain `upload` of it. |
+| v0.52.0, with an S3 budget store | From v0.14.0 to v0.51.1 each save to an S3 budget store replaced the default local store's budgets, global budget, alert channels and recorded spend with the S3 store's (#1776). Run `cargoship budget list --store ~/.cargoship/budgets.json` (`$XDG_DATA_HOME/cargoship/budgets.json` when that is set, or your `CARGOSHIP_BUDGET_STORE` file) and `cargoship budget list --store s3://BUCKET/PREFIX`. If the first lists the S3 store's projects, it happened. | Move the local file aside, with the `budgets.accrual.json` beside it ([recovery](/reference/recovery#the-budget-store-can-t-be-loaded), step 3), then set the local store's budgets, its global budget and the alerts again. Its earlier spend can't be recovered. |
+| v0.52.0, to `s3://BUCKET//PREFIX` before v0.44.0, or with `create upload --prefix /PREFIX` before v0.45.0 | Such an upload is held rooted: its manifest records the prefix `/PREFIX` and its objects are under `/PREFIX/uploads/<id>/` (#2132). v0.52.0 reads and restores it. `delete` and `dataset prune` refuse it, exit `1`, and `sync`, `upload --incremental` and a ghostship cycle refuse to build on it, exit `1`, or upload a full version instead ([Prefixes with doubled slashes or dot segments](#prefixes-with-doubled-slashes-or-dot-segments)). | To keep backing such a source up, restore it and upload it again. To delete one, remove its objects key by key, as [Removing what a stopped run stored under a stray prefix](/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix) describes. |
 
 To re-class chunks stored as STANDARD by mistake (#1000), copy them in place and
 leave the manifests in STANDARD. Add `--sse aws:kms --sse-kms-key-id KEY` for a
@@ -707,6 +735,19 @@ were written; read them with these corrections (#1660).
   `cargoship dataset versions s3://BUCKET/PREFIX --dataset-id ID`, then copy
   its manifest:
   `aws s3 cp s3://BUCKET/PREFIX/uploads/UPLOAD_ID/manifest.json.gz .`
+- **v0.52.0, the #1610/#1613 row in [Fleet](#fleet)** (a fleet base with a
+  `fleet` segment that has another after it, or `*`, `?` or `$`, is refused):
+  its order, "provision its writers with `ghostship init` under the new base
+  … then `ghostship scuttle` each old writer", works only when the writers
+  get new IDs. A writer's IAM identity, `cargoship-writer-<id>`, is named by
+  its ID alone, so `init --mint` refuses an ID that already has one, and
+  `ghostship scuttle <id>` deletes the identity that a bundle for the new base
+  with the same ID still uses. To keep the IDs, emit each writer's policy for
+  the new base with `ghostship iam-policy`, make it the attached policy,
+  re-sign the config with `--config-url` for the new base and redeploy, and
+  don't scuttle the writer: remove only its `config.yaml` and
+  `config.yaml.sig` under the old base. See
+  [Moving a fleet to a new base](/enterprise/ghost-ship#moving-a-fleet-to-a-new-base).
 
 ## v0.51.0
 
