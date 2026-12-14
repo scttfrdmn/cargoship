@@ -53,6 +53,10 @@ Selective extraction options (give one; none downloads every file):
   --shard-ids  : Only download the files in these shards, numbered from 0 to
                  the upload's shard count minus 1 ('info --verbose' lists them)
 
+A --files path that matches no file gets a warning, and the other files are
+downloaded. The download then counts it as a failed file and exits 1, as
+restore --file does.
+
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so download
@@ -178,13 +182,16 @@ Examples:
 			// they record, so the restore can't say which file it took a `\`
 			// target for, as restore --file does. It is said here.
 			var slashed []string
+			// missing are the --files paths no file in the manifest matched.
+			var missing []string
 
 			if len(files) > 0 {
 				// #1250: matched as restore --file matches, not by exact path.
-				selected, missing, err := selectFilesByPath(extractor, files)
+				selected, notFound, err := selectFilesByPath(extractor, files)
 				if err != nil {
 					return err
 				}
+				missing = notFound
 				slashed = extractor.SlashedTargets(files, outputDir)
 				for _, p := range missing {
 					fmt.Printf("⚠️  Warning: file not found in manifest: %s\n", p)
@@ -286,6 +293,7 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("failed to download files: %w", err)
 			}
+			countMissing(stats, missing) // #2210
 			printSlashed(cmd.ErrOrStderr(), "Downloaded", slashed)
 			printCopies(cmd.ErrOrStderr(), stats)
 			if err := readRefusal(os.Stdout, storage, "download", stats.Restored, outputDir); err != nil {
@@ -302,7 +310,7 @@ Examples:
 			case stats.Restored == 0:
 				fmt.Printf("❌ Download failed: no files were extracted\n")
 			default:
-				fmt.Printf("⚠️  Download incomplete\n")
+				fmt.Printf("⚠️  Download incomplete: %d of %d file(s) failed\n", stats.Failed, stats.Restored+stats.Failed)
 			}
 			fmt.Printf("   Files extracted: %d files\n", stats.Restored)
 			if stats.Skipped > 0 {
@@ -392,6 +400,17 @@ func shardsOf(n int) string {
 		return "one shard, 0"
 	}
 	return fmt.Sprintf("shards 0 to %d", n-1)
+}
+
+// countMissing counts each --files path that matched no file as a file of
+// the download that failed, with the reason BatchRestore gives restore --file
+// for one (#2210). The download warned of them, then said "Download
+// complete!" and exited 0.
+func countMissing(stats *manifest.RestoreStats, missing []string) {
+	for _, p := range missing {
+		stats.Failed++
+		stats.Errors = append(stats.Errors, p+": not found in manifest")
+	}
 }
 
 // selectFilesByPath resolves each --files path by the rule restore --file
