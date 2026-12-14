@@ -713,15 +713,33 @@ func leafRefusal(relPath string, fi os.FileInfo) error {
 	return nil
 }
 
+// keptRefusal is --skip-existing's refusal to keep fi, what Lstat finds at
+// relPath inside the root, as the file restored there, or nil (#2301). Only
+// a regular file is kept. A symlink or a directory is refused as a write
+// over it is (leafRefusal), and anything else that isn't a regular file (a
+// FIFO, a socket, a device) too: none of them is the file, so keeping one
+// counted the file "Kept (existing)" and exited 0 with no copy of it.
+func keptRefusal(relPath string, fi os.FileInfo) error {
+	if err := leafRefusal(relPath, fi); err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing to restore %s: destination path is not a regular file", relPath)
+	}
+	return nil
+}
+
 // blockedPath is the refusal of a write of rel, a slash path inside root,
 // that the destination as it is refuses, or nil (#2193): a directory of its
-// path that is a symlink or not a directory (componentRefusal), and, when
-// overwrite, a symlink or a directory at rel itself (leafRefusal). Without
-// overwrite, anything at rel is the existing-file policy's (checkExisting). A
-// directory that isn't there yet is made as the file is written, and holds
-// nothing, so nothing under it is looked at. An Lstat that fails otherwise
-// is the write's to report.
-func blockedPath(root *os.Root, rel string, overwrite bool) error {
+// path that is a symlink or not a directory (componentRefusal), and, under
+// policy ExistingOverwrite, a symlink or a directory at rel itself
+// (leafRefusal). #2301: under ExistingSkip, anything at rel but a regular
+// file (keptRefusal), which is kept. Under ExistingRefuse, anything at rel
+// is the existing-file policy's (checkExisting), which refuses the whole
+// restore. A directory that isn't there yet is made as the file is written,
+// and holds nothing, so nothing under it is looked at. An Lstat that fails
+// otherwise is the write's to report.
+func blockedPath(root *os.Root, rel string, policy ExistingFilePolicy) error {
 	names := strings.Split(rel, "/")
 	for i := 1; i < len(names); i++ {
 		cur := path.Join(names[:i]...)
@@ -733,13 +751,18 @@ func blockedPath(root *os.Root, rel string, overwrite bool) error {
 			return err
 		}
 	}
-	if !overwrite {
+	fi, err := root.Lstat(rel)
+	if err != nil {
 		return nil
 	}
-	if fi, err := root.Lstat(rel); err == nil {
+	switch policy {
+	case ExistingOverwrite:
 		return leafRefusal(rel, fi)
+	case ExistingSkip:
+		return keptRefusal(rel, fi)
+	default:
+		return nil
 	}
-	return nil
 }
 
 // blockedTargets is #2193's refusals of a restore of entries to destDir, by
@@ -765,7 +788,7 @@ func (se *SelectiveExtractor) blockedTargets(root *os.Root, destDir string, entr
 		if err != nil {
 			continue
 		}
-		if err := blockedPath(root, rel, se.existing == ExistingOverwrite); err != nil {
+		if err := blockedPath(root, rel, se.existing); err != nil {
 			refused[i] = fmt.Errorf("%s: %w", e.Path, err)
 		}
 	}
@@ -1097,7 +1120,8 @@ type RefusedTarget struct {
 // aliasedTargets; #2112). Only Windows refuses either. #2193: and, on any
 // platform, one whose path the destination refuses a write of
 // (blockedTargets): a directory of it that is a regular file or a symlink,
-// or under --overwrite a symlink or a directory at the file's own path. A
+// or under --overwrite a symlink or a directory at the file's own path, or
+// under --skip-existing anything there but a regular file (#2301). A
 // restore asks it before it requests a Glacier retrieval, which is paid, so
 // that it requests none of a chunk that only such files need (#2104). The
 // second and third are asked of the destination as it is then (aliasedThere,
@@ -1129,8 +1153,9 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 
 // SkippedTargets returns each of targets, resolved as BatchRestore resolves
 // them, that BatchRestore keeps at destDir rather than restores, under
-// --skip-existing (ExistingSkip): something is already at its path
-// (checkExisting). A restore's Glacier pre-flight leaves the chunks only they
+// --skip-existing (ExistingSkip): a regular file is already at its path
+// (checkExisting). Anything else there, a directory or a symlink, is
+// refused, not kept (#2301): UnwritableTargets returns it. A restore's Glacier pre-flight leaves the chunks only they
 // need out of the retrieval it requests, which is paid (#2234), as it leaves
 // out those only UnwritableTargets need: it requested and paid for a chunk
 // whose every file it then kept. One UnwritableTargets refuses isn't kept, as
@@ -1477,7 +1502,9 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	// the pre-flight (UnwritableTargets) left it out of a Glacier retrieval,
 	// and its GET would fail. It is refused before the existing-file policy
 	// too, which leaves it to this, as it leaves an alias: through a symlink,
-	// the policy found the file the link leads to.
+	// the policy found the file the link leads to. #2301: and under
+	// --skip-existing anything at the file's path but a regular file, which
+	// the policy kept as the file: the restore exited 0 with no copy of it.
 	for i, err := range se.blockedTargets(root, destDir, active, aliased) {
 		if aliased == nil {
 			aliased = map[int]error{}
@@ -1618,7 +1645,9 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 // already exist. aliased are the entries #2071 step 3 refuses
 // (aliasedTargets): what their path opens is another file's, through its 8.3
 // short name, so no file of their name is there (#2105 items 2 and 3). It
-// returns them too, with the ones it refuses the same way.
+// returns them too, with the ones it refuses the same way. #2301: under
+// ExistingSkip it keeps only a regular file, and refuses anything else at a
+// file's path (keptRefusal) with them, as blockedTargets does first.
 //
 // #2105 review, L2: step 3 asked only a volume the probe found makes short
 // names, but one that stopped making them keeps those it made, and a name of
@@ -1648,7 +1677,8 @@ func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entri
 		if err != nil {
 			continue
 		}
-		if _, err := root.Lstat(rel); err != nil {
+		fi, err := root.Lstat(rel)
+		if err != nil {
 			continue
 		}
 		if err := se.writeCheck(root, rel); err != nil {
@@ -1659,6 +1689,15 @@ func (se *SelectiveExtractor) checkExisting(root *os.Root, destDir string, entri
 			continue
 		}
 		if se.existing == ExistingSkip {
+			// #2301: only a regular file is kept. blockedTargets refuses
+			// anything else before this is asked; this holds without it.
+			if err := keptRefusal(rel, fi); err != nil {
+				if aliased == nil {
+					aliased = map[int]error{}
+				}
+				aliased[i] = fmt.Errorf("%s: %w", e.Path, err)
+				continue
+			}
 			skip[i] = true
 			continue
 		}

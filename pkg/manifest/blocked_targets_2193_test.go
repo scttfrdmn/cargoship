@@ -129,10 +129,11 @@ func TestBatchRestore_FailsWhatTheDestinationBlocksBeforeFetching(t *testing.T) 
 }
 
 // TestUnwritableTargets_KeepsWhatTheRestoreWrites: a destination whose
-// directories are ordinary ones, or not there yet, refuses nothing. Without
-// --overwrite a file already there is the existing-file policy's (#915): the
-// default refuses the whole restore, and --skip-existing keeps it, so a
-// symlink or a directory at a file's path isn't refused here.
+// directories are ordinary ones, or not there yet, refuses nothing. By
+// default a file already there is the existing-file policy's (#915), which
+// refuses the whole restore, so a directory at a file's path isn't refused
+// here. Under --skip-existing it is (#2301,
+// TestSkipExisting_RefusesWhatIsNotARegularFile).
 func TestUnwritableTargets_KeepsWhatTheRestoreWrites(t *testing.T) {
 	m, _, targets := blocked2193(t)
 	t.Run("no destination yet", func(t *testing.T) {
@@ -145,12 +146,10 @@ func TestUnwritableTargets_KeepsWhatTheRestoreWrites(t *testing.T) {
 		se := NewSelectiveExtractor(m, nil, 0).SetExisting(ExistingOverwrite)
 		assert.Empty(t, se.UnwritableTargets(targets, dest), "--overwrite replaces a file")
 	})
-	for _, policy := range []ExistingFilePolicy{ExistingRefuse, ExistingSkip} {
-		t.Run("a directory at a file's path, without --overwrite", func(t *testing.T) {
-			dest := t.TempDir()
-			require.NoError(t, os.MkdirAll(filepath.Join(dest, "data", "a.txt"), 0o700))
-			se := NewSelectiveExtractor(m, nil, 0).SetExisting(policy)
-			assert.Empty(t, se.UnwritableTargets(targets, dest))
-		})
-	}
+	t.Run("a directory at a file's path, by default", func(t *testing.T) {
+		dest := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dest, "data", "a.txt"), 0o700))
+		se := NewSelectiveExtractor(m, nil, 0).SetExisting(ExistingRefuse)
+		assert.Empty(t, se.UnwritableTargets(targets, dest))
+	})
 }
