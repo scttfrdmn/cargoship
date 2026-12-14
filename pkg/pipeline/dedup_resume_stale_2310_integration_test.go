@@ -63,15 +63,27 @@ func (f *failPutsEndingIn) RoundTrip(r *http.Request) (*http.Response, error) {
 // bytes, and `verify --deep` passed. The copy's entry now replaces the
 // stored one: the file restores as it is, and the object that held its old
 // bytes, which no entry names, isn't kept. Direct mode too.
+//
+// Review of #2344, item 2: so is a resume of the resume, when the first
+// resume's final manifest write is refused (#1899). Its partial manifest
+// records the file as the copy, so nothing names the old object, which the
+// resume that completes deletes and counts: a chunk unbound (#1440), or a
+// direct object its sweep of what no manifest names removes (#2004).
 func TestResume_DedupFileThatBecameACopyIsRecordedAsTheCopy(t *testing.T) {
 	for _, direct := range []bool{false, true} {
-		t.Run(map[bool]string{false: "chunked", true: "direct"}[direct], func(t *testing.T) {
-			runDedupResume2310(t, direct)
-		})
+		for _, refused := range []bool{false, true} {
+			name := map[bool]string{false: "chunked", true: "direct"}[direct]
+			if refused {
+				name += ", the first resume's manifest refused"
+			}
+			t.Run(name, func(t *testing.T) {
+				runDedupResume2310(t, direct, refused)
+			})
+		}
 	}
 }
 
-func runDedupResume2310(t *testing.T, direct bool) {
+func runDedupResume2310(t *testing.T, direct, refused bool) {
 	bucket := os.Getenv("CARGOSHIP_TEST_BUCKET")
 	if bucket == "" {
 		bucket = "cargoship-pipeline-test"
@@ -158,9 +170,32 @@ func runDedupResume2310(t *testing.T, direct bool) {
 	later := time.Now().Add(time.Hour)
 	require.NoError(t, os.Chtimes(becamePath, later, later))
 
+	if refused {
+		denied := s3.NewFromConfig(cfg, pathStyle, func(o *s3.Options) {
+			o.HTTPClient = &http.Client{Transport: &refuseFinalManifest{next: http.DefaultTransport}}
+		})
+		rr, err := newPipe(denied, true).Run(ctx, src)
+		require.NoError(t, err)
+		require.False(t, rr.Success, "the first resume's final manifest write is refused")
+		kept, err := manifest.DownloadPartialManifestFromS3(ctx, plain, bucket, prefix, uploadID)
+		require.NoError(t, err, "it keeps its resume state (#1899)")
+		for _, f := range kept.Files {
+			if f.Path == became.Path {
+				require.True(t, f.IsDuplicate, "its partial manifest records %s as the copy", f.Path)
+			}
+		}
+	}
+
 	r2, err := newPipe(plain, true).Run(ctx, src)
 	require.NoError(t, err)
 	require.True(t, r2.Success, "resume errors: %v", r2.Errors)
+	var deleted int64
+	for _, c := range r2.ReplacedDeleted {
+		deleted += c.Objects
+	}
+	assert.Positive(t, deleted+r2.Swept.Objects, "the resume counts the object it deletes: replaced %d, swept %d",
+		deleted, r2.Swept.Objects)
+	assert.Zero(t, r2.Undeleted.Objects)
 
 	m, err := manifest.DownloadFromS3(ctx, plain, bucket, prefix, uploadID)
 	require.NoError(t, err)
