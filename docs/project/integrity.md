@@ -214,6 +214,19 @@ Being explicit about the boundaries is part of the model:
   bytes match what was recorded *at upload time*. It cannot vouch for a file
   that was already corrupt on disk before upload — checksum what matters at the
   source if that is a concern.
+- **Not a snapshot of files that are being written.** CargoShip reads each file
+  as it is at that moment. Since v0.53.0 a file that changed while a run read
+  it is left out of the run, which exits `1`, rather than stored torn
+  ([Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
+  To back such files up, upload from a filesystem snapshot or an application's
+  dump, or pause the writers.
+- **Not detection of a copy an earlier release stored torn.** Before v0.53.0 a
+  file rewritten in place while it was read could be stored torn, with the
+  checksum of the torn bytes
+  ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)), so `verify --deep` passes it: deep verify proves the bytes
+  match the manifest, not that the file was whole. Restore such a file, such as
+  a database or VM image that was being written during its upload, and check it
+  with the application's own tools.
 - **Standalone auditing is not automatic.** Restore verifies as it writes (see
   above), so the recovery path is guarded by default. But the proactive
   `verify --deep` audit — re-downloading data to catch bitrot *before* you need
