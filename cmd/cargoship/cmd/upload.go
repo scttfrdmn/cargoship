@@ -2253,6 +2253,9 @@ type incrementalPlan struct {
 	// are in fromChain too, so that copy is checked as a skipped file's is.
 	notRegular          []pipeline.NotRegularEntry
 	fromChainNotRegular []pipeline.NotRegularEntry
+	// excludes are the exclude patterns the scan left out (#2197), so a
+	// plan made again against prev's own files leaves them out too.
+	excludes []string
 }
 
 // noteNotRegular names on w the entries an incremental plan kept out of its
@@ -2455,6 +2458,15 @@ func incrementalParentMode(ctx context.Context, plan *incrementalPlan, fetch man
 // 2).
 func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
 	fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
+	return planIncrementalExcluding(ctx, w, prev, absPath, nil, fetch, located)
+}
+
+// planIncrementalExcluding is planIncrementalFrom leaving out of the plan
+// what excludes, a sync's exclude patterns, match, as the sync's scan does
+// (#2197). A resume of a sync plans with them (replanResume); `upload` takes
+// no --exclude.
+func planIncrementalExcluding(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
+	excludes []string, fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
 		return nil, err
 	}
@@ -2465,25 +2477,28 @@ func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manife
 		}
 		_, _ = fmt.Fprintf(w, "⚠️  %v. Comparing with the files upload %s itself records instead, so a file unchanged since "+
 			"an earlier version is uploaded again\n", err, prev.UploadID)
-		return planOwnFiles(ctx, prev, absPath, fetch)
+		return planOwnFiles(ctx, prev, absPath, excludes, fetch)
 	}
-	return planWith(ctx, sc, prev, absPath, fetch, true)
+	return planWith(ctx, sc, prev, absPath, excludes, fetch, true)
 }
 
 // planOwnFiles is planIncrementalFrom comparing the tree with prev's own
 // files, as before #1723.
-func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
+func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, excludes []string,
+	fetch manifest.ChainFetcher) (*incrementalPlan, error) {
 	sc, err := pipeline.NewIncrementalScanner(prev, "")
 	if err != nil {
 		return nil, fmt.Errorf("create incremental scanner: %w", err)
 	}
-	return planWith(ctx, sc, prev, absPath, fetch, false)
+	return planWith(ctx, sc, prev, absPath, excludes, fetch, false)
 }
 
 // planWith is the plan of an upload built on prev, with sc comparing the tree
-// at absPath; chained says sc compares with prev's merged chain.
+// at absPath, leaving out what excludes match (#2197); chained says sc
+// compares with prev's merged chain.
 func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manifest.Manifest, absPath string,
-	fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
+	excludes []string, fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
+	sc.Exclude(excludes)
 	files, err := sc.FilterFiles(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("incremental scan of %s failed, so the change set is incomplete; nothing was uploaded: %w", absPath, err)
@@ -2497,6 +2512,7 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
 		notRegular:     sc.NotRegular(),
+		excludes:       excludes,
 	}
 	if chained {
 		plan.effective = sc.Previous()
@@ -2553,7 +2569,7 @@ func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, abs
 		return nil, err
 	}
 	_, _ = fmt.Fprint(w, chainFallbackWarning(plan, err))
-	return planOwnFiles(ctx, plan.prev, absPath, fetch)
+	return planOwnFiles(ctx, plan.prev, absPath, plan.excludes, fetch)
 }
 
 // maxNamedLostPaths is how many paths a warning or a refusal names of those

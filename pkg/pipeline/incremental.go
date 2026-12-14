@@ -72,6 +72,8 @@ type IncrementalScanner struct {
 	// regular files, once each, and seen the paths among them.
 	notRegular []NotRegularEntry
 	seen       map[string]bool
+	// excludes are the upload's exclude patterns (Exclude, #2197).
+	excludes []string
 }
 
 // NotRegularEntry is an entry of the tree that the incremental scan kept out
@@ -125,6 +127,17 @@ func (s *IncrementalScanner) NotRegular() []NotRegularEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.notRegular)
+}
+
+// Exclude makes FilterFiles leave out what patterns, a sync's --exclude,
+// match, by the uploader's rule (manifest.MatchesExcludePattern), as the
+// sync's own scan does (manifest.ScanLocalTree), without reading a directory
+// they match (#2197). A resume of a sync plans its version again with this
+// scan, which took no exclusions: it counted the files the sync excludes as
+// new ones, said the source had changed since the interruption when nothing
+// had, and failed on an excluded directory it couldn't read.
+func (s *IncrementalScanner) Exclude(patterns []string) {
+	s.excludes = slices.Clone(patterns)
 }
 
 // NewIncrementalScanner creates an IncrementalScanner backed by prev.
@@ -267,7 +280,8 @@ func (s *IncrementalScanner) shouldUpload(root, absPath, relPath string) bool {
 }
 
 // FilterFiles walks rootPath and returns the relative paths (relative to rootPath)
-// of files for which ShouldUpload returns true.
+// of files for which ShouldUpload returns true, leaving out what the exclude
+// patterns match (Exclude).
 //
 // The returned slice is suitable for direct assignment to
 // PipelineConfig.IncludeOnlyFiles.
@@ -280,6 +294,16 @@ func (s *IncrementalScanner) FilterFiles(rootPath string) ([]string, error) {
 	var firstErr error
 
 	err := filepath.Walk(rootPath, func(path string, info os.FileInfo, walkErr error) error {
+		// #2197: an entry the exclude patterns match is left out, and a
+		// directory unread, so an error walking it isn't the scan's. The root
+		// itself is never excluded.
+		if rel, err := filepath.Rel(rootPath, path); err == nil && rel != "." &&
+			manifest.MatchesExcludePattern(rel, s.excludes) {
+			if walkErr != nil || info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if walkErr != nil {
 			return walkErr
 		}

@@ -44,6 +44,8 @@ import (
 //     its state: the files it was storing are gone from the source, which is
 //     what a volume that isn't mounted looks like. An empty change set would
 //     make the pipeline store every file.
+//   - #2197: the plan leaves out what the sync's exclude patterns match, as
+//     its scan does; deletedSince applies them too.
 //   - Round 2: deletions the sync's guard refuses (manifest.DeletionGuard),
 //     with the guard its state saved (resumeGuard), refuse the resume, and
 //     it keeps its state.
@@ -69,9 +71,10 @@ func replanResume(ctx context.Context, warn io.Writer, client *s3.Client, readKM
 			"fix that and run %s again", state.UploadID, id, id, err, way.by)
 	}
 	fetch := store.fetcherFor(prev)
-	plan, err := planIncrementalFrom(ctx, warn, prev, root, fetch, func(context.Context, *manifest.Manifest) error {
-		return nil // resumeGuards judged it, as every resume's
-	})
+	plan, err := planIncrementalExcluding(ctx, warn, prev, root, s.ExcludePatterns, fetch,
+		func(context.Context, *manifest.Manifest) error {
+			return nil // resumeGuards judged it, as every resume's
+		})
 	if err != nil {
 		return fmt.Errorf("resume refused: %w", err)
 	}
