@@ -3,6 +3,7 @@ package manifest
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestBatchRestore_AFileOtherFilesRestoreUnder(t *testing.T) {
 	_, err := se.BatchRestore(restoreCtx(t), paths, dest)
 	require.ErrorIs(t, err, ErrOutputCollision)
 	assert.Contains(t, err.Error(), "1 output path collision(s)")
-	assert.Contains(t, err.Error(), "src/data restores as a file at src/data, and 2 other file(s) restore under it "+
+	assert.Contains(t, err.Error(), "src/data restores as a file at "+filepath.FromSlash("src/data")+", and 2 other file(s) restore under it "+
 		"(src/data/a.txt among them)")
 	assert.Contains(t, err.Error(), "restore them to separate directories")
 	assert.NotContains(t, err.Error(), "ignores case", "the destination's folding made no pair")
@@ -55,8 +56,8 @@ func TestBatchRestore_AFileOtherFilesRestoreUnder(t *testing.T) {
 		_, err := NewSelectiveExtractor(m, client, 0).BatchRestore(restoreCtx(t), paths, t.TempDir())
 		require.ErrorIs(t, err, ErrOutputCollision)
 		assert.Contains(t, err.Error(), "2 output path collision(s)")
-		assert.Contains(t, err.Error(), "src/data restores as a file at src/data, and 2 other file(s) restore under it")
-		assert.Contains(t, err.Error(), "src/data/sub restores as a file at src/data/sub, and 1 other file(s) restore under it")
+		assert.Contains(t, err.Error(), "src/data restores as a file at "+filepath.FromSlash("src/data")+", and 2 other file(s) restore under it")
+		assert.Contains(t, err.Error(), "src/data/sub restores as a file at "+filepath.FromSlash("src/data/sub")+", and 1 other file(s) restore under it")
 		assert.Empty(t, client.requested)
 	})
 
@@ -101,7 +102,7 @@ func TestOutputCollisions_AFileOtherFilesRestoreUnder(t *testing.T) {
 
 	_, _, err := se.outputCollisions(dest, entries(m), true, false, nil, assumedAnswers{})
 	require.ErrorIs(t, err, ErrOutputCollision)
-	assert.Contains(t, err.Error(), "src/Data restores as a file at src/Data, and 1 other file(s) restore under it "+
+	assert.Contains(t, err.Error(), "src/Data restores as a file at "+filepath.FromSlash("src/Data")+", and 1 other file(s) restore under it "+
 		"(src/data/a.txt among them)")
 	assert.Contains(t, err.Error(), "the destination filesystem ignores case")
 	_, _, err = se.outputCollisions(dest, entries(m), false, false, nil, assumedAnswers{})
