@@ -379,6 +379,12 @@ version instead.
 						"run `cargoship sync --force` to upload every file as a full version of the dataset"); err != nil {
 						return fmt.Errorf("sync failed: %w", err)
 					}
+					// #2196: nor on a chain whose other versions' data objects
+					// the dataset reads are gone, before any "No changes" exit.
+					if err := parent.checkChainData(ctx, previousManifest,
+						"run `cargoship sync --force` to upload every file as a full version of the dataset"); err != nil {
+						return fmt.Errorf("sync failed: %w", err)
+					}
 					// #1934: a version a run of this sync stored, but lost the
 					// response to its manifest's write, so it recorded nothing.
 					if !dryRun {
@@ -1984,6 +1990,80 @@ func (p *syncParent) checkData(m *manifest.Manifest) error {
 	}
 	sort.Strings(lost)
 	return &parentDataLostError{bucket: p.bucket, prefix: p.prefix, uploadID: p.uploadID, lost: lost, named: named}
+}
+
+// checkChainData returns a *chainDataLostError when m, the dataset as of the
+// parent as the sync read it, names data objects outside the parent's own
+// roots that aren't stored at any of the keys a read of m finds them at
+// (#2196), and nil when every one is. checkData judges the parent's own
+// roots only, since a delete of a version others build on is refused (#592,
+// #1022). But `cargoship delete --allow-dependents` deletes one anyway, and
+// one interrupted between its data and its manifest leaves the manifest
+// naming objects that are gone, as removing them outside CargoShip, by hand
+// or by a lifecycle rule, does. A sync on such a chain reported no changes,
+// and a sync with a change recorded those files as unchanged, so they were
+// never uploaded again, and a restore of HEAD failed. The objects are found
+// as an `upload --incremental` finds those of the files it skips on the word
+// of the versions before its parent (chainSkipsStored, #1805): one listing
+// of each upload root they are under. A dataset whose files are all the
+// parent's own lists nothing. full is the way to a full version the refusal
+// names.
+func (p *syncParent) checkChainData(ctx context.Context, m *manifest.Manifest, full string) error {
+	at := manifest.NewObjectKeys(m, p.prefix)
+	var outside []manifest.FileEntry
+	for _, f := range m.Files {
+		if f.S3Key != "" && !p.owns(at.Key(f.S3Key)) {
+			outside = append(outside, f)
+		}
+	}
+	if len(outside) == 0 {
+		return nil
+	}
+	err := chainSkipsStored(ctx, p.client, p.bucket, p.prefix,
+		&incrementalPlan{effective: m, fromChain: outside, prevUploadID: p.uploadID})
+	var missing *chainObjectsMissingError
+	switch {
+	case errors.As(err, &missing):
+		return &chainDataLostError{uploadID: p.uploadID, missing: missing, full: full}
+	case err != nil:
+		return fmt.Errorf("upload %s, the version this sync builds on, reads files from the versions before it, and %w",
+			p.uploadID, err)
+	}
+	return nil
+}
+
+// chainDataLostError is a sync refusing to build on a version whose dataset
+// reads files from data objects of other uploads that aren't stored (#2196),
+// as it refuses one missing its own (parentDataLostError, #1638). full is the
+// way to a full version it names, a clause.
+type chainDataLostError struct {
+	uploadID string
+	missing  *chainObjectsMissingError
+	full     string
+}
+
+// Error names the version, the first object that isn't stored, the files no
+// stored copy of remains, the causes and the way on. A file is named once,
+// though a split file has an entry for each part, and an object once, though
+// a chunk holds many files.
+func (e *chainDataLostError) Error() string {
+	m := e.missing
+	objects := make(map[string]bool, len(m.keys))
+	for _, k := range m.keys {
+		objects[k] = true
+	}
+	var files []string
+	for _, f := range m.files {
+		if !slices.Contains(files, f) {
+			files = append(files, f)
+		}
+	}
+	return fmt.Sprintf("upload %s, the version this sync builds on, reads files from data objects that other uploads "+
+		"stored, and %d of those objects are missing (s3://%s/%s among them), so %d file(s) of the dataset don't "+
+		"restore: %s. A `cargoship delete --allow-dependents` interrupted before it removed a version's manifest "+
+		"leaves it so, as does removing a version's objects outside CargoShip, by hand or by a lifecycle rule. A "+
+		"version built on it would record those files as stored, so nothing was recorded. %s",
+		e.uploadID, len(objects), m.bucket, m.keys[0], len(files), namedLostPaths(files), sentence(e.full))
 }
 
 // owns reports whether k is under one of the parent's own roots

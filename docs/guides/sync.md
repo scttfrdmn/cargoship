@@ -1010,6 +1010,21 @@ agent runs with. Run it once, from the directory that holds `compose.yaml`
 ([#1784](https://github.com/scttfrdmn/cargoship/issues/1784)). Before, the error
 named a bare `sync --force`, which backed up what the excludes leave out.
 
+A sync also refuses to build on a version whose own data objects are all stored
+but whose dataset reads files from a version before it whose data objects are
+gone ([#2196](https://github.com/scttfrdmn/cargoship/issues/2196)). A
+`cargoship delete --allow-dependents` interrupted before it removed the manifest
+leaves an older version so, as does a lifecycle rule or a person removing its
+objects. Before, a sync reported no changes and exited `0`, and a sync with a
+change recorded those files as unchanged, so they were never uploaded again and a
+restore of HEAD failed. Now the sync lists the upload roots the dataset reads
+from, as `upload --incremental` does, before any "No changes" exit. It names the
+version it builds on, a missing object and the files that don't restore, records
+nothing, and exits `1`. Run `sync --force` to upload every file as a full version
+of the dataset. A file the source no longer holds can't be uploaded again. A
+`ghostship run` cycle that reads its manifests fails the same way, and names the
+`docker compose exec ghostship cargoship sync --force …` command to run once.
+
 A writer that diffs against its manifest cache can't read the version before the
 broken one, so its cycle uploads a full version in the same dataset, as for a
 version that was deleted, and its heartbeat warning names the version.
