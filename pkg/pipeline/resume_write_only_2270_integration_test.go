@@ -73,6 +73,51 @@ func (d *dataReadsDenied) state() (puts, denied []string) {
 	return append([]string(nil), d.puts...), append([]string(nil), d.denied...)
 }
 
+// storedListingFailsOnce fails the first listing the skip check makes, the
+// one that asks for its keys URL-encoded (listStoredSizes), as a 503
+// SlowDown that outlasts the SDK's retries does: it answers every attempt
+// the SDK makes of that call, one invocation ID, with 503 SlowDown. Every
+// request after it goes through.
+type storedListingFailsOnce struct {
+	next http.RoundTripper
+
+	mu     sync.Mutex
+	failed string // the invocation ID of the call it fails
+	fails  int    // the attempts of it it answered 503
+}
+
+func (s *storedListingFailsOnce) RoundTrip(r *http.Request) (*http.Response, error) {
+	q := r.URL.Query()
+	if r.Method != http.MethodGet || q.Get("list-type") != "2" || q.Get("encoding-type") != "url" {
+		return s.next.RoundTrip(r)
+	}
+	id := r.Header.Get("Amz-Sdk-Invocation-Id")
+	s.mu.Lock()
+	if s.failed == "" {
+		s.failed = id
+	}
+	fail := id == s.failed
+	if fail {
+		s.fails++
+	}
+	s.mu.Unlock()
+	if !fail {
+		return s.next.RoundTrip(r)
+	}
+	body := `<?xml version="1.0" encoding="UTF-8"?><Error><Code>SlowDown</Code>` +
+		`<Message>cargoship-test 2270 review: please reduce your request rate</Message></Error>`
+	return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable",
+		Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: http.Header{"Content-Type": {"application/xml"}}, Body: io.NopCloser(strings.NewReader(body)),
+		ContentLength: int64(len(body)), Request: r}, nil
+}
+
+func (s *storedListingFailsOnce) attempts() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fails
+}
+
 // sentTo reports whether one of puts, request paths, is a PUT of key.
 func sentTo(puts []string, key string) bool {
 	for _, p := range puts {
@@ -118,13 +163,20 @@ func assertNamesOnlyStored(t *testing.T, f *modeFixture, prefix, uploadID string
 // resume` does, runs with that role's view of S3 here: it lists the upload's
 // root instead, skips the chunk that is stored, and uploads again the files
 // of one that is gone.
+//
+// #2270 review: a listing that fails, a 503 SlowDown that outlasts the SDK's
+// retries, is made again. The first version made it once a resume, and sent
+// every check after a failure to the HEAD the role is refused, so one such
+// 503 failed the resume as #2270 did.
 func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		gone bool
+		name          string
+		gone          bool
+		listFailsOnce bool
 	}{
-		{"its stored chunk is skipped", false},
-		{"a stored chunk that is gone is uploaded again", true},
+		{"its stored chunk is skipped", false, false},
+		{"a stored chunk that is gone is uploaded again", true, false},
+		{"a listing that fails once is made again", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const files = 200
@@ -192,8 +244,12 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			}
 
 			deny := &dataReadsDenied{next: http.DefaultTransport}
+			listing := &storedListingFailsOnce{next: deny}
 			cfg := resumeConfig(t, base, uploadID)
 			cfg.S3Client = f.client(deny)
+			if tc.listFailsOnce {
+				cfg.S3Client = f.client(listing)
+			}
 			p, err = NewPipeline(cfg)
 			require.NoError(t, err)
 			r, err := p.Run(f.ctx, src)
@@ -201,6 +257,10 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			t.Logf("data reads the role refused: %v", denied)
 			require.NoError(t, err, "a write-only writer's resume (data reads refused: %v)", denied)
 			require.True(t, r.Success, "a write-only writer's resume must complete; errors: %v", r.Errors)
+			if tc.listFailsOnce {
+				assert.Positive(t, listing.attempts(), "the test must fail the skip check's first listing")
+				assert.Empty(t, denied, "the listing is made again, so no stored chunk is HEADed")
+			}
 
 			named := assertNamesOnlyStored(t, f, prefix, uploadID, files)
 			for _, key := range stored {
@@ -225,8 +285,17 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 // writer's policy denies a GetObject of uploads/*/files/* outright. Of the
 // files the interrupted run stored, two are deleted and one is written over
 // at another size. The resume, with that role's view of S3, skips the two
-// left as stored and sends the other three again.
+// left as stored and sends the other three again, past a listing that fails
+// once too (#2270 review).
 func TestResume_AWriteOnlyWriterResumesDirect(t *testing.T) {
+	for _, listFailsOnce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("listing fails once %v", listFailsOnce), func(t *testing.T) {
+			resumeWriteOnlyDirect(t, listFailsOnce)
+		})
+	}
+}
+
+func resumeWriteOnlyDirect(t *testing.T, listFailsOnce bool) {
 	const files, storedFirst = 12, 5
 	f := newModeFixture(t)
 	src := t.TempDir()
@@ -294,8 +363,12 @@ func TestResume_AWriteOnlyWriterResumesDirect(t *testing.T) {
 	require.NoError(t, err)
 
 	deny := &dataReadsDenied{next: http.DefaultTransport}
+	listing := &storedListingFailsOnce{next: deny}
 	cfg := resumeConfig(t, base, uploadID)
 	cfg.S3Client = f.client(deny)
+	if listFailsOnce {
+		cfg.S3Client = f.client(listing)
+	}
 	p, err = NewPipeline(cfg)
 	require.NoError(t, err)
 	r, err := p.Run(f.ctx, src)
@@ -303,6 +376,9 @@ func TestResume_AWriteOnlyWriterResumesDirect(t *testing.T) {
 	t.Logf("data reads the role refused: %v", denied)
 	require.NoError(t, err, "a write-only writer's resume (data reads refused: %v)", denied)
 	require.True(t, r.Success, "a write-only writer's resume must complete; errors: %v", r.Errors)
+	if listFailsOnce {
+		assert.Positive(t, listing.attempts(), "the test must fail the skip check's first listing")
+	}
 
 	assert.Len(t, puts, files-storedFirst+len(gone)+1,
 		"the resume sends the files that are left, the ones that are gone, and the one of another size")
