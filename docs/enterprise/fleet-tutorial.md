@@ -302,9 +302,12 @@ you configure with `cargoship alerts`; run it on a schedule from the control mac
 Since v0.51.0 it also alerts on a writer that checks in on time but is **unhealthy**
 (a refused config, a source with no recent successful backup, no sources, or a clock
 running ahead of S3's), and on a pass that finds **no writers at all**, unless you pass
-`--allow-empty`. Both are sent as stale-writer alerts. With `--once` it exits 1 when a
-writer is stale or unhealthy, no writer is found, or an alert or budget check fails, so
-cron or a CI job can report it.
+`--allow-empty`. Since v0.54.0 it alerts on a writer whose heartbeat it **can't read**
+(for a KMS fleet, usually no `kms:Decrypt`) and on a pass whose **listing of the
+writers fails**, since it can't check those writers. All are sent as stale-writer
+alerts. With `--once` it exits 1 when a writer is stale, unhealthy or unreadable, the
+writers can't be listed, no writer is found, or an alert or budget check fails, so cron
+or a CI job can report it.
 
 `fleet status` exits 1 only when a heartbeat exists but can't be read, which for a KMS
 fleet usually means the reading identity lacks `kms:Decrypt`. An unhealthy writer

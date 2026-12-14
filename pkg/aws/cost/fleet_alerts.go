@@ -32,6 +32,54 @@ func (m *Manager) NotifyUnhealthyWriter(ctx context.Context, writerID, detail st
 	return m.notifier.SendAlert(ctx, alert)
 }
 
+// NotifyUnreadableWriter sends a stale-writer alert for a ghostship fleet
+// writer whose heartbeat exists but couldn't be read (#2304): the monitor's
+// identity has no s3:GetObject on it, or, for a fleet with a KMS key, no
+// kms:Decrypt on that key (#1212). Such a writer can't be checked against its
+// freshness threshold, so it could die unnoticed. readErr is why the read
+// failed. It is delivered like NotifyStaleWriter's alerts, with a cooldown of
+// its own (#1605). StaleSeconds is threshold: the writer's age isn't known.
+func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, readErr error, threshold time.Duration) error {
+	alert := &BudgetAlert{
+		ID:        fmt.Sprintf("unreadable-%s-%d", writerID, time.Now().Unix()),
+		Timestamp: time.Now(),
+		Type:      AlertTypeStaleWriter,
+		Severity:  SeverityCritical,
+		ProjectID: writerID,
+		Description: fmt.Sprintf("writer %q's heartbeat could not be read, so it can't be checked against the %s threshold: %v",
+			writerID, threshold, readErr),
+		StaleSeconds: threshold.Seconds(),
+		Recommendation: "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
+			"kms:Decrypt on that key. Until it can read the heartbeat, a writer that stops isn't noticed.",
+		ActionRequired: true,
+		condition:      conditionUnreadableWriter,
+	}
+	return m.notifier.SendAlert(ctx, alert)
+}
+
+// NotifyFleetListFailed sends a stale-writer alert when fleet monitor's
+// listing of the writers under target fails (#2304), so no writer can be
+// checked. listErr is why. Like NotifyEmptyFleet's, the target is carried in
+// ProjectID, so the cooldown de-duplicates per fleet, and it has a cooldown of
+// its own. StaleSeconds is threshold.
+func (m *Manager) NotifyFleetListFailed(ctx context.Context, target string, listErr error, threshold time.Duration) error {
+	alert := &BudgetAlert{
+		ID:        fmt.Sprintf("list-failed-%d", time.Now().Unix()),
+		Timestamp: time.Now(),
+		Type:      AlertTypeStaleWriter,
+		Severity:  SeverityCritical,
+		ProjectID: target,
+		Description: fmt.Sprintf("fleet monitor could not list the writers under %s, so none can be checked: %v",
+			target, listErr),
+		StaleSeconds: threshold.Seconds(),
+		Recommendation: "Check the monitor's credentials, region and network: it needs s3:ListBucket on the bucket for the " +
+			"writers/ prefix. Until the listing works, no writer that stops is noticed.",
+		ActionRequired: true,
+		condition:      conditionFleetListFailed,
+	}
+	return m.notifier.SendAlert(ctx, alert)
+}
+
 // NotifyEmptyFleet sends a stale-writer alert when fleet monitor finds no
 // writer at all under target (#1421): usually the wrong URL, such as a prefix
 // below the bucket root for agents that report at it (#958). detail says what

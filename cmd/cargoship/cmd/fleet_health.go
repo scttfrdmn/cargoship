@@ -78,12 +78,16 @@ func clockSkewProblem(skew time.Duration) string {
 
 // fleetPass counts what one fleet monitor pass found.
 type fleetPass struct {
-	// writers is how many writers were found, with or without a heartbeat.
+	// writers is how many writers were found, with or without a heartbeat,
+	// and with one that couldn't be read.
 	writers int
 	// stale and unhealthy count the writers alerted on: stale ones haven't
 	// checked in within the threshold (#630, #1342), and unhealthy ones
 	// check in but are failing (#1420).
 	stale, unhealthy int
+	// unreadable counts the writers whose heartbeat couldn't be read, which
+	// are alerted on too (#2304).
+	unreadable int
 	// empty is set when no writer was found and --allow-empty wasn't given
 	// (#1421).
 	empty bool

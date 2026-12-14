@@ -66,14 +66,24 @@ usually wrong. For a prefix below the bucket root it prints the bucket-root
 URL that --config-url agents report under. --allow-empty accepts an empty
 fleet, for one whose agents haven't reported yet.
 
+The monitor can't check a writer it can't read, so it alerts on that too
+(#2304), with or without --once:
+  - a writer whose heartbeat exists but can't be read: the monitor's identity
+    needs s3:GetObject on writers/&lt;id&gt;/status.json and, for a fleet with a KMS
+    key, kms:Decrypt on that key (#1212);
+  - a pass whose listing of the writers fails, such as with no s3:ListBucket.
+    Such a pass still checks the budgets.
+Each pass logs "fleet check complete" with how many writers it found, and how
+many were stale, unhealthy and unreadable.
+
 Alerts are de-duplicated by the alert cooldown: a writer alerts at most once per
 cooldown window for each condition. The cooldown is kept in a file in this host's
 data directory, so --once runs from cron share it; it is per host or container, and
 one whose data directory isn't kept starts each run with none. With no alert channel
 configured, this still logs the fleet
 state on every pass. Runs on an interval; --once does a single pass (for cron), and
-exits 1 when a writer is stale or unhealthy, no writer is found, or an alert or
-budget check fails.
+exits 1 when a writer is stale, unhealthy or unreadable, the writers can't be
+listed, no writer is found, or an alert or budget check fails.
 
 Examples:
   cargoship fleet monitor s3://backups/nas --threshold 2h --interval 15m
