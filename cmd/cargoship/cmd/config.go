@@ -51,6 +51,10 @@ order of precedence:
 No config key is read from the environment. For the region and the AWS
 profile, AWS_REGION and AWS_PROFILE beat the file, as in the AWS CLI.
 
+Give one of --generate, --validate (or --validate-detailed), --show and
+--edit; two are a usage error (exit 2). --format goes with --show, and --file
+with the others but --generate.
+
 Configuration file locations (searched in order):
 - ~/.cargoship.yaml
 - ~/.config/cargoship/.cargoship.yaml
@@ -115,6 +119,9 @@ func runConfig(cmd *cobra.Command, args []string) error {
 		}
 		return generateConfig()
 	}
+	if err := oneConfigMode(cmd); err != nil { // #2213
+		return err
+	}
 
 	// #1463: refused before the file is read; it exited 1.
 	if configShow && configFormat != "json" && configFormat != "yaml" && configFormat != "yml" {
@@ -148,6 +155,39 @@ func runConfig(cmd *cobra.Command, args []string) error {
 
 	// Show help if no flags specified
 	return cmd.Help()
+}
+
+// oneConfigMode refuses, as a usage error, two config modes, and a flag that
+// goes with a mode not given (#2213), as --generate refuses (#1651): --validate
+// --show validated and dropped the show, --validate --edit dropped the edit,
+// and --format json with no --show printed the help and exited 0.
+// --validate-detailed is --validate and more, so the two count as one.
+func oneConfigMode(cmd *cobra.Command) error {
+	var modes []string
+	switch {
+	case configValidateDetailed:
+		modes = append(modes, "--validate-detailed")
+	case configValidate:
+		modes = append(modes, "--validate")
+	}
+	if configShow {
+		modes = append(modes, "--show")
+	}
+	if configEdit {
+		modes = append(modes, "--edit")
+	}
+	if len(modes) > 1 {
+		return fmt.Errorf("%w: %s each choose what config does; give one", ErrUsage, strings.Join(modes, " and "))
+	}
+	if !configShow {
+		if err := flagsApplyOnly(cmd, "with --show", "format"); err != nil {
+			return err
+		}
+	}
+	if len(modes) == 0 {
+		return flagsApplyOnly(cmd, "with --validate, --validate-detailed, --show or --edit", "file")
+	}
+	return nil
 }
 
 func generateConfig() error {

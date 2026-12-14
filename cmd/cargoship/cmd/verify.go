@@ -60,7 +60,7 @@ the whole upload, and an object in GLACIER, DEEP_ARCHIVE or an
 INTELLIGENT_TIERING archive tier has to be restored before it can be read.
 
 --quick checks less than the default: the manifest's version, metadata and
-shard counts only.
+shard counts only. It can't be combined with --deep (exit 2).
 
 A direct upload stores each file as its own object, with no chunks or shards.
 Its manifest records each file's SHA-256 checksum. The default check reports
@@ -404,6 +404,9 @@ Exit Codes:
 	cmd.Flags().BoolVar(&quick, "quick", false, "Quick validation (metadata only, fast)")
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed error and warning information")
 	cmd.Flags().BoolVar(&deep, "deep", false, "Deep verification: re-download stored objects and recompute checksums against the manifest (data-level integrity)")
+	// #2213: --deep downloaded everything while --quick weakened its
+	// structural check, and both were accepted.
+	cmd.MarkFlagsMutuallyExclusive("quick", "deep")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
 	addTrustPlaintextManifestFlag(cmd, &trustPlaintext)
 

@@ -17,6 +17,10 @@ order of precedence:
 No config key is read from the environment. For the region and the AWS
 profile, AWS_REGION and AWS_PROFILE beat the file, as in the AWS CLI.
 
+Give one of --generate, --validate (or --validate-detailed), --show and
+--edit; two are a usage error (exit 2). --format goes with --show, and --file
+with the others but --generate.
+
 Configuration file locations (searched in order):
 - ~/.cargoship.yaml
 - ~/.config/cargoship/.cargoship.yaml
