@@ -674,11 +674,8 @@ func prepareParents(root *os.Root, relPath string) error {
 
 		fi, err := root.Lstat(cur)
 		if err == nil {
-			if fi.Mode()&os.ModeSymlink != 0 {
-				return fmt.Errorf("refusing to restore under %s: path component is a symlink", cur)
-			}
-			if !fi.IsDir() {
-				return fmt.Errorf("refusing to restore under %s: path component is not a directory", cur)
+			if err := componentRefusal(cur, fi); err != nil {
+				return err
 			}
 			continue
 		}
@@ -687,6 +684,92 @@ func prepareParents(root *os.Root, relPath string) error {
 		}
 	}
 	return nil
+}
+
+// componentRefusal is prepareParents' refusal of a write under cur, a
+// directory of a restore path inside the root, when fi, what Lstat finds
+// there, is a symlink or isn't a directory, or nil.
+func componentRefusal(cur string, fi os.FileInfo) error {
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to restore under %s: path component is a symlink", cur)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("refusing to restore under %s: path component is not a directory", cur)
+	}
+	return nil
+}
+
+// leafRefusal is createAtomic's refusal of a write of relPath, inside the
+// root, when fi, what Lstat finds there, is a symlink or a directory, or
+// nil. A file is written over a directory only by renaming it there, which
+// fails once the whole file is written (#2193).
+func leafRefusal(relPath string, fi os.FileInfo) error {
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to restore %s: destination path is a symlink", relPath)
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("refusing to restore %s: destination path is a directory", relPath)
+	}
+	return nil
+}
+
+// blockedPath is the refusal of a write of rel, a slash path inside root,
+// that the destination as it is refuses, or nil (#2193): a directory of its
+// path that is a symlink or not a directory (componentRefusal), and, when
+// overwrite, a symlink or a directory at rel itself (leafRefusal). Without
+// overwrite, anything at rel is the existing-file policy's (checkExisting). A
+// directory that isn't there yet is made as the file is written, and holds
+// nothing, so nothing under it is looked at. An Lstat that fails otherwise
+// is the write's to report.
+func blockedPath(root *os.Root, rel string, overwrite bool) error {
+	names := strings.Split(rel, "/")
+	for i := 1; i < len(names); i++ {
+		cur := path.Join(names[:i]...)
+		fi, err := root.Lstat(cur)
+		if err != nil {
+			return nil
+		}
+		if err := componentRefusal(cur, fi); err != nil {
+			return err
+		}
+	}
+	if !overwrite {
+		return nil
+	}
+	if fi, err := root.Lstat(rel); err == nil {
+		return leafRefusal(rel, fi)
+	}
+	return nil
+}
+
+// blockedTargets is #2193's refusals of a restore of entries to destDir, by
+// the index of each entry it refuses: one whose path the destination, inside
+// root, refuses a write of as it is (blockedPath), with the error the write
+// would fail with, after the file's recorded path, as a frame's restore
+// gives it (restoreFile). The restore fetched the file's chunk, or a
+// Glacier restore paid for its retrieval, and then failed it, and the files
+// after it in its chunk. Entries refused already, by done, aren't asked
+// again.
+func (se *SelectiveExtractor) blockedTargets(root *os.Root, destDir string, entries []*FileEntry,
+	done map[int]error) map[int]error {
+	refused := map[int]error{}
+	for i, e := range entries {
+		if e == nil || done[i] != nil {
+			continue
+		}
+		out, err := se.restorePath(destDir, e.Path)
+		if err != nil {
+			continue
+		}
+		rel, err := destRelPath(destDir, out)
+		if err != nil {
+			continue
+		}
+		if err := blockedPath(root, rel, se.existing == ExistingOverwrite); err != nil {
+			refused[i] = fmt.Errorf("%s: %w", e.Path, err)
+		}
+	}
+	return refused
 }
 
 // atomicFile is a restore target being written. The bytes go to a temporary file
@@ -743,8 +826,8 @@ func restoreMode(root *os.Root, relPath string, mode int64, recorded bool) os.Fi
 const restoreTempPrefix = ".cargoship-restore-"
 
 // createAtomic starts writing relPath inside root, refusing to write through a
-// symlink at the leaf. The file gets mode's permission bits when it is
-// committed.
+// symlink at the leaf, or over a directory there (leafRefusal, #2193). The
+// file gets mode's permission bits when it is committed.
 //
 // os.Root alone already refuses a leaf symlink that points outside the root —
 // the escape #341 is about. The extra Lstat rejects a leaf symlink pointing
@@ -761,8 +844,10 @@ const restoreTempPrefix = ".cargoship-restore-"
 // 220–255 byte basename past NAME_MAX, and the restore failed with ENAMETOOLONG
 // (#977).
 func createAtomic(root *os.Root, relPath string, mode os.FileMode) (*atomicFile, error) {
-	if fi, err := root.Lstat(relPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("refusing to restore %s: destination path is a symlink", relPath)
+	if fi, err := root.Lstat(relPath); err == nil {
+		if err := leafRefusal(relPath, fi); err != nil {
+			return nil, err
+		}
 	}
 	var suffix [12]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -1009,17 +1094,21 @@ type RefusedTarget struct {
 // refusal it fails it with: one whose path under destDir the destination
 // can't create (#2072), and one written through a name of the 8.3 alias form
 // that opens another file or directory already there (#2071 step 3,
-// aliasedTargets; #2112). Only Windows refuses either. A restore asks it
-// before it requests a Glacier retrieval, which is paid, so that it requests
-// none of a chunk that only such files need (#2104). The second is asked of
-// the destination as it is then (aliasedThere). A target that names no file
-// is BatchRestore's to report.
+// aliasedTargets; #2112). Only Windows refuses either. #2193: and, on any
+// platform, one whose path the destination refuses a write of
+// (blockedTargets): a directory of it that is a regular file or a symlink,
+// or under --overwrite a symlink or a directory at the file's own path. A
+// restore asks it before it requests a Glacier retrieval, which is paid, so
+// that it requests none of a chunk that only such files need (#2104). The
+// second and third are asked of the destination as it is then (aliasedThere,
+// blockedThere). A target that names no file is BatchRestore's to report.
 func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string) []RefusedTarget {
 	entries := make([]*FileEntry, len(targets))
 	for i, target := range targets {
 		entries[i] = se.resolveEntry(target)
 	}
 	aliased := se.aliasedThere(destDir, entries)
+	blocked := se.blockedThere(destDir, entries, aliased)
 	var refused []RefusedTarget
 	for i, target := range targets {
 		e := entries[i]
@@ -1031,9 +1120,24 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
 		} else if err := aliased[i]; err != nil {
 			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
+		} else if err := blocked[i]; err != nil {
+			refused = append(refused, RefusedTarget{Target: target, Path: e.Path, Err: err})
 		}
 	}
 	return refused
+}
+
+// blockedThere is blockedTargets of entries under destDir, by index, but the
+// ones done refuses, for a restore's pre-flight (UnwritableTargets, #2193),
+// of the destination as it is when asked. It writes nothing: a destDir that
+// isn't there holds nothing to refuse a write under.
+func (se *SelectiveExtractor) blockedThere(destDir string, entries []*FileEntry, done map[int]error) map[int]error {
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	return se.blockedTargets(root, destDir, entries, done)
 }
 
 // aliasedThere is aliasedTargets of entries under destDir, by index, for a
@@ -1323,6 +1427,20 @@ func (se *SelectiveExtractor) batchRestore(ctx context.Context, targets []string
 	// fetched, from a chunk the pre-flight left out, and failed as a GET.
 	// Step 1 still asks the probe, and only of a restore holding a pair.
 	aliased := se.aliasedTargets(root, destDir, active, assumedShortNames())
+	// #2193: and one whose path the destination refuses a write of as it
+	// is, a directory of it that is a file or a symlink, or under
+	// --overwrite a symlink or a directory at the file's own path. It was
+	// fetched, and then failed, as were the files after it in its chunk, so
+	// the pre-flight (UnwritableTargets) left it out of a Glacier retrieval,
+	// and its GET would fail. It is refused before the existing-file policy
+	// too, which leaves it to this, as it leaves an alias: through a symlink,
+	// the policy found the file the link leads to.
+	for i, err := range se.blockedTargets(root, destDir, active, aliased) {
+		if aliased == nil {
+			aliased = map[int]error{}
+		}
+		aliased[i] = err
+	}
 	// #915: decide about files already at the destination before writing any.
 	// It adds any alias step 3 didn't find (#2105 review, L2).
 	skip, aliased, err := se.checkExisting(root, destDir, active, aliased)
