@@ -98,9 +98,10 @@ instead, as --force does, and says why on stderr, even under --quiet. One with
 no changes writes nothing, and says that the newest version restores only
 with --allow-mixed-roots.
 
---exclude leaves out the paths a pattern matches, as a ghostship watch path's
-exclude_patterns does. Pass the same patterns on every sync of a source: a sync
-without one backs up what it left out as new files.
+--exclude keeps the paths a pattern matches out of the scan, so they aren't
+backed up, as a ghostship watch path's exclude_patterns does. Pass the same
+patterns on every sync of a source: a sync without one backs up what it
+excluded as new files.
 
 A source directory that holds no files is refused, since an unmounted share
 or a missing container bind mount looks exactly like one: a first sync of it
@@ -882,7 +883,7 @@ version instead.
 	// #1784: a ghostship watch path's exclude_patterns, so the full version a
 	// fleet refusal names backs up what the agent's cycles do.
 	cmd.Flags().StringArrayVar(&excludes, "exclude", nil,
-		"Leave out paths matching this pattern, as a ghostship watch path's exclude_patterns: matched relative to "+
+		"Don't scan or back up paths matching this pattern, as a ghostship watch path's exclude_patterns: matched relative to "+
 			"SOURCE_DIR, a pattern without / matches any path segment (a directory and all under it). Repeatable")
 
 	return cmd
