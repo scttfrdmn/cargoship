@@ -944,6 +944,35 @@ func fraction(part, whole int64) float64 {
 	return float64(part) / float64(whole)
 }
 
+// format is the oldest accrual format that holds e (#2306): 2 where a
+// build of format 1, which knows neither Resumed nor Small and drops both
+// when it rewrites the entry, would then bill it low, and 1 where it would
+// bill it the same or higher, so a store of such entries is still shared
+// with those builds.
+//   - Resumed: without it, the minimum storage duration and the requests
+//     count from the first run's start, not from the record, which books
+//     early deletion low.
+//   - Small, in a class that bills each object under 128 KB at 128 KB
+//     (STANDARD_IA, ONEZONE_IA, GLACIER_IR; pricingfallback.BilledObjects):
+//     without it the minimum is applied to the average size, a lower bound.
+//     That holds with no small objects too: an object a listing finds beyond
+//     the entry's count is billed at the minimum with it
+//     (SmallObjects.Bound), and at the average without.
+//   - Small in any other class: STANDARD and the archive classes bill no
+//     object by it (GLACIER and DEEP_ARCHIVE add their overhead to every
+//     object), and without it INTELLIGENT_TIERING's fee is charged on as
+//     many objects as the bytes can hold (MonitoredAtMost), never fewer
+//     than with it.
+func (e *AccrualEntry) format() int {
+	switch {
+	case e.Resumed != nil:
+		return 2
+	case e.Small != nil && pricingfallback.MinBillableObjectBytes(e.Class) == pricingfallback.SmallObjectBytes:
+		return 2
+	}
+	return 1
+}
+
 // validateSmall reports why e's Small can't be its small objects: they are
 // part of its own, and an entry whose objects aren't known has none to say.
 func (e *AccrualEntry) validateSmall() error {

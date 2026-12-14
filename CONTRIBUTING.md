@@ -291,6 +291,14 @@ say so too:
 - **A recovery scenario if it can strand data.** If the change can leave objects
   billed in S3, a local store unreadable or a file unrestorable, add the steps to
   get out of it to `docs/reference/recovery.md`.
+- **An exit-codes entry for a new exit code.** A command that now exits `1` or
+  `2` where it exited `0`, or the other way round, goes in the release's
+  "Changed in" box in `docs/reference/exit-codes.md`.
+- **A verification row for each new guarantee.** A change that makes a promise
+  (a refusal, a check, a figure the budget books) gets a row in
+  `docs/project/verification.md` that cites the test proving it, as
+  `` `test:Name` ``, so `scripts/ci/check-capabilities.sh` keeps the citation
+  honest.
 - **Regenerated CLI reference.** After any cobra command, flag or help-text
   change, run `bash docs/scripts/gen-cli.sh` and commit `docs/gen/cli`. CI fails a
   pull request whose generated reference is out of date. A new subcommand also
@@ -322,7 +330,12 @@ pull requests:
   is immutable.
 
 **Releasing is PR-based.** The version bump (`internal/version/version.txt` plus
-the doc/CHANGELOG updates) goes up as a release-prep pull request; once it merges,
+the doc/CHANGELOG updates) goes up as a release-prep pull request. Those updates
+include the framing of `docs/start/upgrading.md` (its description's version range,
+a "Before you upgrade" entry, a checklist row for the release before, and "Check
+your existing data once" rows) and the ids of the released section's headings,
+which take the version (`{#unreleased-budgets}` becomes `{#v0-54-0-budgets}`) so
+the next unreleased section can't reuse them. Once it merges,
 the annotated `vX.Y.Z` tag is created on the resulting `main` commit, which fires
 the release, real-AWS verification, and docs workflows. The post-release
 verification-report row is likewise filled via a follow-up PR; the live
