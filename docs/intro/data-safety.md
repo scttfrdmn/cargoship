@@ -68,7 +68,9 @@ other file and writes its manifest, which doesn't list the files it left out:
   member the manifest doesn't name, which `restore` and `verify --deep` pass
   over. A file uploaded as its own object whose last upload S3 stored has that
   object deleted once the manifest is stored, or, for a fleet writer, whose
-  role can't delete, named on stderr and counted by the budget.
+  role can't delete, named on stderr and counted by the budget. No manifest
+  names that object, so removing it loses nothing; see
+  [The object of a file left out](/reference/recovery#the-object-of-a-file-left-out).
 - **A large share still fails.** A run that leaves out more than half of the
   files it counts (the source's, for a sync) writes no manifest and exits 1,
   as a source that was unmounted, or deleted, while the run read it looks like

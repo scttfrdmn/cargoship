@@ -124,6 +124,34 @@ what to run.
    deleted and the state is kept: run the resume again.
 4. **When a listing is denied,** grant the permission the message names, then
    run the resume again.
+5. **When the files it stored aren't there:**
+   `refusing to resume upload …: N of the M files it stored from … are not there now, over the default 50% cap: …`
+   (since v0.53.0, [#2204](https://github.com/scttfrdmn/cargoship/issues/2204)),
+   or `refusing to resume upload …: it stored N files from …, and none of them is there now`
+   (since v0.52.0). Resuming would drop those files from the upload and
+   delete the objects that hold them, so nothing was stored or deleted, and
+   the state is kept.
+   - **Look at the files it names** (the first five, relative to the
+     source). Files under one directory that is empty now usually mean a
+     share or sub-mount isn't mounted there: `df` on that directory names the
+     filesystem above it, not the share. Mount it and run the resume again.
+     Files missing from all over the tree, among others that are there, look
+     more like deletions.
+   - **If the files really were deleted,** the upload can't be completed as
+     it was. Remove its state, then what it stored, and start again:
+
+     ```bash
+     cargoship resume clean <upload-id>
+     cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run
+     cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id>
+     ```
+
+     `delete` refuses while the upload may still be running: within 5
+     minutes of anything written under it, or 15 minutes of a part sent to a
+     multipart upload there. Then run the upload or the sync again.
+   - **The cap can't be raised for a resume.** It is the `--max-delete-percent`
+     the sync ran with, or the watch path's `max_delete_percent` for a fleet
+     cycle; for an upload it is 50%.
 
 See [What a resume keeps](/guides/resuming#what-a-resume-keeps) for each
 check, and [Troubleshooting](/reference/troubleshooting#uploads) for the
@@ -250,6 +278,76 @@ remove it, and the resume was refused with "refusing to resume it" and exit
 names: the state file, and the parent snapshot beside it if there is one. To
 upload the source again as a new upload, run the command without `--resume`,
 or with `--force-restart`.
+
+### A run left files out: exit 1, with its manifest stored
+
+```
+⚠️  Upload 20260721-a1b2c3d4e5f60718 left out 2 files that vanished, were replaced or changed while they were read. Its manifest records every other file; run it again to store them as they are then:
+   • "db/app.db", changed: …
+```
+
+Since v0.53.0 a file that vanished, was replaced or changed while an
+`upload`, `sync`, `create upload`, `migrate` or fleet cycle read it is left out
+of the run, rather than stored torn or failing the whole run
+([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)). The run stored
+and recorded every other file and wrote its manifest, so that version
+restores. It exits `1`, and `--json` lists the files under `skipped_files`. A
+sync doesn't record a file it left out as deleted, so the version before it
+still restores its copy. A fleet cycle shows it as a warning beside a healthy
+source. See [Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload).
+
+1. **Run it again once the files hold still.** The next sync, or the next
+   fleet cycle, stores them as they are then. An `upload` run again is a new
+   upload of the whole source, a second copy.
+2. **Files written all the time,** such as a database, a VM image or a busy
+   log, change during every run. Back them up from a filesystem snapshot or
+   the application's dump, or pause their writers during the run, and exclude
+   the live files from the run that reads the rest.
+3. **Too many left out:** `refusing to record the upload: it left out N of M files (more than P%) …`
+   wrote no manifest. A share unmounted, or deleted, while the run read it
+   looks like files vanishing one by one. Check the source and run it again.
+   If the source really changes that much, a sync's `--max-delete-percent`,
+   or a watch path's `max_delete_percent`, raises the share (`100` turns the
+   check off); an upload's is 50%.
+
+#### The object of a file left out
+
+```
+⚠️  Left s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/files/logs/active.log, the object of a file the run left out because it changed while it was uploaded, which this run doesn't delete. No manifest lists it, and it is stored and billed until you delete it; the budget counts it
+```
+
+A file uploaded as its own object (direct mode) that changed during each of
+its uploads leaves the object of its last upload under the run's
+`uploads/<upload-id>/`. The run deletes it once its manifest is stored. A
+fleet writer's role can't delete, so a ghostship cycle leaves it and names
+it, as does a run whose delete S3 refused (`which it couldn't delete: …`).
+A fleet writer's object is under `s3://BUCKET/writers/<id>/uploads/<upload-id>/`
+(at `BASE/writers/<id>/` for an agent run without a signed config), and its
+location is the part before `/uploads/`.
+
+Removing it is safe, because no manifest names that object: the file isn't
+in this version, and the version that stores it next stores it under its own
+upload. `cargoship delete` would remove the whole version, and `cargoship
+scuttle` removes only whole prefixes. So remove that one key, as the warning
+prints it, from an operator role with `s3:DeleteObject` there (not the
+writer's role), then let the budget see that it is gone:
+
+```bash
+aws s3 rm 's3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/files/logs/active.log'
+cargoship budget reconcile PROJECT --location s3://my-bucket/archives          # a preview
+cargoship budget reconcile PROJECT --location s3://my-bucket/archives --apply
+```
+
+- `PROJECT` is the run's `--project`. For a run with none, leave it out: the
+  reconcile then checks every project's entries. Run it with the budget store
+  the run recorded to. It corrects the upload's entry to what is stored
+  (`resized`). Within 15 minutes of the run (`--min-age`) it leaves the entry
+  for a later run. With no budget store, the `aws s3 rm` is all.
+- In a versioned bucket, as a fleet bucket with Object Lock is, `aws s3 rm`
+  adds a delete marker. The object's version stays, and is billed, until a
+  lifecycle rule expires noncurrent versions, or until that version is deleted
+  once any Object Lock retention on it ends. The reconcile counts it as gone
+  meanwhile, which errs low.
 
 ### "cleanup incomplete": a failed upload left objects behind
 
@@ -621,6 +719,26 @@ match its checksum, and prints the reasons. `restore --json` lists them in an
 or `--all`) and `--skip-existing`, so the files that already landed are kept and
 only the rest are fetched again.
 
+Two refusals come before anything is fetched for the files they name, both
+changed in v0.53.0:
+
+- **`refusing to restore: N output path collision(s), so a file would be silently lost …`.**
+  Two files of the restore are one name on the destination's filesystem, as
+  that filesystem compares names: Unicode case folding on a case-insensitive
+  APFS volume, which takes `ſ.txt` and `s.txt` as one name, or NTFS's upcase
+  table ([#2192](https://github.com/scttfrdmn/cargoship/issues/2192)).
+  Nothing was written. Restore to a case-sensitive filesystem, or each such
+  file into its own directory with `--file`. Before v0.53.0 names were compared
+  lower-cased, so a pair such as `ſ.txt` and `s.txt` was restored into one
+  file, and the restore exited `0`.
+- **`PATH: refusing to restore under DIR: path component is not a directory`**
+  (or `… is a symlink`). Something at the destination is in the way of the
+  file's path. That file fails, and the others are restored, exit `1`. A
+  Glacier or Deep Archive restore requests no retrieval of a chunk only such
+  files need ([#2193](https://github.com/scttfrdmn/cargoship/issues/2193)).
+  Move what is in the way aside, then restore those files again with `--file`,
+  or the whole restore with `--skip-existing`.
+
 For Glacier and Deep Archive, a restore whose objects haven't thawed requests the
 retrieval and exits `75` ([exit codes](/reference/exit-codes#pending-restores-75)).
 Finish it with `cargoship restore jobs list|check|download`, or retry with
@@ -750,6 +868,26 @@ the answer doesn't confirm.
 
 - **A chunk failed.** No new version was written, so nothing claims the failed
   files are backed up. Fix the cause and run `sync` again.
+- **"left out N files that vanished, were replaced or changed while they were
+  read"** (since v0.53.0). The version was written, with every other file.
+  Run `sync` again once those files hold still, or back them up from a
+  snapshot. See [A run left files out](#a-run-left-files-out-exit-1-with-its-manifest-stored).
+- **"reads files from data objects that other uploads stored, and N of those
+  objects are missing"** (since v0.53.0,
+  [#2196](https://github.com/scttfrdmn/cargoship/issues/2196)). The version
+  the sync builds on names objects of earlier versions that are gone, so the
+  files the error names don't restore from it. A `cargoship delete
+  --allow-dependents` interrupted before it removed a version's manifest
+  leaves it so, as does removing a version's objects by hand or by a
+  lifecycle rule. A version built on it would record those files as stored,
+  so nothing was recorded. Run `cargoship sync --force`, with your usual
+  flags, to upload every file as a full version. A fleet writer's error
+  names the `docker compose exec ghostship cargoship sync --force …` command
+  that keeps the watch path's excludes and encryption; run it once from the
+  directory that holds the agent's `compose.yaml`. A writer whose manifest
+  cache has the version uploads a full version itself, with a warning.
+  Before v0.53.0 the sync reported no changes, or recorded those files as
+  unchanged, and the latest version didn't restore them.
 - **"cannot read the previous sync state".** The previous manifest exists but
   can't be read: a 403, a KMS denial, throttling, an archived or corrupt
   manifest, or a broken chain. Since v0.44.0, `sync` refuses rather than quietly
@@ -1017,6 +1155,56 @@ Check a change before you publish it with
 `cargoship ghostship validate-config NEW.yaml --baseline DEPLOYED.yaml`, which
 applies the same checks. See
 [signed config](/enterprise/ghost-ship#signed-config-over-s3-pull-mode).
+
+### A fleet cycle stopped: its watch path changed
+
+```text
+watch path /volume1/share/docs is now reached through the link /volume1/share, which it wasn't when this cycle checked it, so the cycle stopped before the scan (#2206): it would back up another directory under this watch path's name. ...
+```
+
+Or `… is another directory than the one this cycle checked: it, or a directory
+above it, was replaced, …`, or `… can't be read now (…), though it could when
+this cycle checked it, …`. Since v0.53.0 a cycle checks its watch directory
+again just before its scan, just after it and just before its upload, and
+stops if a link appeared on the path or the directory was replaced
+([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). The cycle
+stored nothing for that watch path. `fleet status` shows the writer
+`HEALTHY NO`, with the message as its last error, and the next cycle checks
+the path afresh.
+
+1. **Find what changed the path.** A share remounted or reconnected during the
+   cycle, or a tool that swaps a directory in place, does it. So does someone
+   putting a link on the path to make the agent back up another tree.
+2. **If nothing should have changed it,** check who can write to the
+   directories above the watch path, and take that access away.
+3. **If the change was meant,** and the path now goes through a link, the next
+   cycle refuses it unless the watch path sets `follow_root_symlink: true`;
+   see [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
+   Otherwise the next cycle backs it up as it is then.
+
+### A fleet writer shows `NO (stale)`
+
+`fleet status` shows a writer `HEALTHY NO (stale)` (`"stale": true` in
+`--json`), and `fleet monitor` alerts on it, when it hasn't checked in for
+longer than `--threshold` (default `2h`), or for twice the cycle its heartbeat
+reports when that is longer. Since v0.53.0 `fleet status` says so whatever
+the writer's last heartbeat says
+([#2207](https://github.com/scttfrdmn/cargoship/issues/2207)). Before, a
+writer whose agent had stopped weeks ago could show `HEALTHY yes`. What it
+backed up still restores; what is missing is every backup since.
+
+1. **Is the agent running?** On its host, from the directory that holds the
+   `compose.yaml` that `ghostship init` wrote: `docker compose ps`, then
+   `docker compose logs ghostship`. If it stopped, find out why in the log,
+   then start it again with `docker compose up -d`.
+2. **If it runs, read its log.** The agent writes its heartbeat at the end of
+   each cycle, and logs `failed to write heartbeat` when that write fails:
+   expired credentials, a changed role or bucket policy, or no route to S3.
+3. **A cycle that is still running,** such as the first full version of a
+   large share, writes no heartbeat until it ends. The log shows it running;
+   the writer checks in again when it ends.
+
+See [Monitoring](/enterprise/ghost-ship#monitoring).
 
 ### Recovering a fleet writer
 

@@ -1356,7 +1356,8 @@ red), and the warning names the files, which the next cycle stores as they are t
 was unmounted while it read it would otherwise record that as a backup. A file that changed
 during each upload of it may leave the object of its last upload under the cycle's upload,
 which no manifest names; the writer's role can't delete it, so the agent names it on
-stderr and the budget counts it. See
+stderr and the budget counts it until you remove it from an operator role, as
+[The object of a file left out](/reference/recovery#the-object-of-a-file-left-out) says. See
 [What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload). The
 `warning` is the latest cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
