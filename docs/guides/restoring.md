@@ -145,6 +145,17 @@ different versions are handled as a rename, as above
 file replaced the first, and both were counted restored. Restore them on Linux
 or macOS to keep both.
 
+A destination that ignores case is asked about two names the way it compares
+them ([#2192](https://github.com/scttfrdmn/cargoship/issues/2192)). macOS's
+APFS folds case by Unicode's case folding, which also makes `ſ` and `s`, `ς`
+and `σ`, `µ` and `μ`, or `ß` and `ss` one name, but not `ı` and `i`. Windows
+compares names one character at a time by its own uppercase table, which
+leaves many letters as they are, so `ſ` and `s`, `ς` and `σ`, `µ` and `μ`, and
+`ß` and `ss` are all two names on NTFS. Before v0.53.0 names were compared
+lower-cased. Two files such as `ſ.txt` and `s.txt` were restored into one file
+on macOS, and the restore counted both restored and exited 0. Two names that
+both keep apart, such as `İ.txt` and `i.txt`, were refused.
+
 A Linux or macOS source can also hold a name Windows can't create at all:
 - a name with `<`, `>`, `:`, `"`, `|`, `?`, `*` or a control character;
 - a name with a backslash (`a\b.txt`), which Windows reads as a separator

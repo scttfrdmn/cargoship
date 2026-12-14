@@ -15,6 +15,21 @@ func rootName(_, out string) string {
 	return out
 }
 
+// upcase is name as a destination that ignores case but not Unicode
+// normalization compares it (upcases, #2192): here, an NTFS or exFAT volume
+// mounted on Linux or macOS, or a share. Such a volume upcases a name by the
+// table its formatter wrote, which only Windows can ask
+// (output_name_windows.go), so here it is Unicode's simple uppercase mapping
+// (simpleUpcase), a guess. Windows' tables leave some letters that mapping
+// upcases as they are, ſ, ς, ı and µ among them (measured on windows-latest's
+// NTFS, #2192; sameButCase, #1826 review round 2), so a restore of ſ.txt and
+// s.txt is refused on such a volume, where both could be written. Each
+// measured pair that volume opened as one file this maps to one key too: on
+// those pairs the guess refuses more than it must and merges nothing.
+func upcase(name string) string {
+	return simpleUpcase(name)
+}
+
 // unwritableName is why the destination can't create out, the path under
 // destDir a restore writes entryPath at, or nil: always nil, as only Windows
 // refuses names a Linux or macOS source can hold (#2072).

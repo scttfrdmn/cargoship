@@ -26,10 +26,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/klauspost/compress/zstd"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -1839,8 +1842,13 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	// opens (rootName), which on Windows drops a name's trailing dots and
 	// spaces. Compared as written, report.txt and report.txt. were two
 	// files, and the second replaced the first.
-	key := func(out string, fold, foldNorm bool) string {
-		return outputKey(rootName(destDir, out), fold, foldNorm)
+	//
+	// #2192: its case is folded as the destination folds it (folding), and
+	// so it is when the pair is asked whether normalization alone made it one
+	// path.
+	folding := destFolding(fold, foldNorm)
+	key := func(out string, c caseFolding, foldNorm bool) string {
+		return foldedKey(rootName(destDir, out), c, foldNorm)
 	}
 	var byCase, byNorm, byTrim bool // whether the destination's folding made a pair one path
 	collide := func(a, b, aOut, bOut string) {
@@ -1851,9 +1859,9 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		}
 		// #1993 review round 2: the destination is named only for a pair it
 		// makes one path, not one that a root's case or --flatten does.
-		byCase = byCase || fold && key(aOut, false, foldNorm) != key(bOut, false, foldNorm)
-		byNorm = byNorm || foldNorm && key(aOut, fold, false) != key(bOut, fold, false)
-		byTrim = byTrim || outputKey(aOut, fold, foldNorm) != outputKey(bOut, fold, foldNorm)
+		byCase = byCase || fold && key(aOut, keepsCase, foldNorm) != key(bOut, keepsCase, foldNorm)
+		byNorm = byNorm || foldNorm && key(aOut, folding, false) != key(bOut, folding, false)
+		byTrim = byTrim || foldedKey(aOut, folding, foldNorm) != foldedKey(bOut, folding, foldNorm)
 	}
 	for _, e := range entries {
 		if e == nil {
@@ -1884,7 +1892,7 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	}
 	owner := make(map[string]*file, len(files))
 	for _, f := range files {
-		k := key(f.out, fold, foldNorm)
+		k := key(f.out, folding, foldNorm)
 		prev, seen := owner[k]
 		switch {
 		case !seen:
@@ -1982,17 +1990,151 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 	return nil, nil, errors.Join(copiesErr, collided)
 }
 
-// outputKey is the form in which checkOutputCollisions compares output paths:
-// in NFC when the destination ignores Unicode normalization, and lower-cased
-// when it ignores case.
+// outputKey is the form in which checkOutputCollisions compares output paths
+// on a destination that ignores case when foldCase, and Unicode
+// normalization when foldNorm: two paths it opens as one file have one key,
+// and two it keeps apart don't (#2192). Its case is folded as such a
+// destination folds it (destFolding).
 func outputKey(out string, foldCase, foldNorm bool) string {
+	return foldedKey(out, destFolding(foldCase, foldNorm), foldNorm)
+}
+
+// caseFolding is how a destination that ignores case compares two names
+// (#2192). They were lower-cased (strings.ToLower), which maps neither ſ
+// (U+017F) to s nor ς (final sigma) to σ. A case-insensitive APFS volume
+// opens each pair as one file, so two such files restored into one, the
+// later replacing the earlier, and the restore reported both restored and
+// exited 0. ToLower also maps İ (U+0130) to i, which APFS and NTFS both keep
+// apart, so a restore of İ.txt and i.txt was refused there though it works.
+// Folding more than the destination does refuses restores that work; less
+// loses a file.
+type caseFolding int
+
+const (
+	// keepsCase compares names as they are.
+	keepsCase caseFolding = iota
+
+	// foldsFully is Unicode's full case folding (CaseFolding.txt, statuses C
+	// and F, not the Turkic T) of a name in NFD, Unicode's canonical caseless
+	// match (D145): a destination that ignores case and normalization
+	// together, as a case-insensitive APFS volume does. Apple's File System
+	// Reference (j_drec_hashed_key_t) says such a volume takes a name in NFD,
+	// case-folded, but not which folding, so it was measured: full. It folds
+	// ß and ẞ to ss, ﬁ to fi and ŉ to ʼn, and doesn't fold ı to i, or İ to i.
+	// On macOS 27.2's APFS, each character beyond ASCII and each that simple
+	// folding, full folding or Unicode's case mappings relate it to (3140
+	// pairs) open as one file exactly when this gives them one key;
+	// strings.ToLower got 172 of them wrong.
+	// TestOutputKey_FoldsAsTheDestinationDoes measures foldPairs on the
+	// volume the test runs on. HFS+ folds by its own table (TN1150), one
+	// character to one, so ß.txt and ss.txt, two files there, are refused as
+	// one.
+	foldsFully
+
+	// upcases maps each UTF-16 code unit of a name through an upcase table, as
+	// NTFS does with its volume's $UpCase and exFAT with its up-case table: a
+	// destination that ignores case but not normalization (upcase). A
+	// character outside the BMP is two code units, which no table maps, so
+	// 𐐀 and 𐐨 are two names there.
+	upcases
+)
+
+// destFolding is how a destination that ignores case when fold, and Unicode
+// normalization when foldNorm, folds case. One that ignores normalization
+// as well folds as APFS does (foldsFully); one that keeps it, as NTFS does
+// (upcases).
+func destFolding(fold, foldNorm bool) caseFolding {
+	switch {
+	case !fold:
+		return keepsCase
+	case foldNorm:
+		return foldsFully
+	default:
+		return upcases
+	}
+}
+
+// foldedKey is out with its case folded by c, and in NFC when foldNorm. A
+// name full case folding is asked of, by foldsFully, is in NFD first when
+// foldNorm, as canonical caseless matching takes it: without foldNorm it is
+// folded as it is, which outputCollisions asks to tell whether case alone
+// made a pair one path.
+func foldedKey(out string, c caseFolding, foldNorm bool) string {
+	switch c {
+	case foldsFully:
+		if foldNorm {
+			out = norm.NFD.String(out)
+		}
+		out = fullFold(out)
+	case upcases:
+		out = upcase(out)
+	}
 	if foldNorm {
 		out = norm.NFC.String(out)
 	}
-	if foldCase {
-		out = strings.ToLower(out)
-	}
 	return out
+}
+
+// fullFold is s under Unicode's full case folding (cases.Fold), each
+// character then spelled as one member of its class under simple folding
+// (foldClass). cases.Fold takes Ꭰ (U+13A0) to ꭰ (U+AB70) and ꭰ back to Ꭰ,
+// which APFS opens as one file, so two of its results for one name could
+// differ. Bytes that aren't UTF-8 are kept as they are.
+func fullFold(s string) string {
+	s = cases.Fold().String(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && n <= 1 {
+			b.WriteString(s[:n])
+		} else {
+			b.WriteRune(foldClass(r))
+		}
+		s = s[n:]
+	}
+	return b.String()
+}
+
+// foldClass is the character that stands for r's class under Unicode's
+// simple case folding (unicode.SimpleFold): its least member that isn't a
+// combining mark. U+0345, which folds to ι, is the one mark in such a class,
+// and canonical ordering would move it among a name's other marks. A mark
+// whose class holds no other character is itself.
+func foldClass(r rune) rune {
+	rep := rune(-1)
+	for f := r; ; {
+		if !unicode.In(f, unicode.M) && (rep < 0 || f < rep) {
+			rep = f
+		}
+		if f = unicode.SimpleFold(f); f == r {
+			break
+		}
+	}
+	if rep < 0 {
+		return r
+	}
+	return rep
+}
+
+// simpleUpcase maps each character of name in the BMP by Unicode's simple
+// uppercase mapping, which has one character for each (unicode.ToUpper),
+// where that is in the BMP too. Bytes that aren't UTF-8 are kept as they
+// are. It is upcase where the destination's own table can't be read.
+func simpleUpcase(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for len(name) > 0 {
+		r, n := utf8.DecodeRuneInString(name)
+		switch u := unicode.ToUpper(r); {
+		case r == utf8.RuneError && n <= 1, r > 0xFFFF || u > 0xFFFF:
+			b.WriteString(name[:n])
+		default:
+			b.WriteRune(u)
+		}
+		name = name[n:]
+	}
+	return b.String()
 }
 
 // normalizationInsensitive reports whether the filesystem holding root treats a
