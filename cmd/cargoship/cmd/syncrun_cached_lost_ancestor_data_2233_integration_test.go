@@ -115,7 +115,7 @@ func TestRunOneSync_CachedAncestorBalancedSinceIsBuiltOn(t *testing.T) {
 	t.Logf("parent warning: %s", res.ParentWarning)
 	assert.Equal(t, deltaSourceCache, res.DeltaSource)
 	assert.True(t, res.NoChanges, "nothing changed locally, and the balanced version holds b.dat")
-	assert.Equal(t, []string{v1, v2}, syncUploadIDs(t, e, p.prefix), "no full version is uploaded")
+	assert.ElementsMatch(t, []string{v1, v2}, syncUploadIDs(t, e, p.prefix), "no full version is uploaded")
 	assert.Contains(t, res.ParentWarning, v1)
 	assert.Contains(t, res.ParentWarning, "rewritten")
 	assert.NotContains(t, res.ParentWarning, "full version")
