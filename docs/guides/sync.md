@@ -47,7 +47,9 @@ It matches by path, not by machine or dataset name, which has consequences:
 
 - **Moving or remounting the source** (a new mount point, a renamed parent
   directory) means nothing matches, so the next sync uploads everything as a new
-  dataset. Keep the absolute path stable in scheduled runs.
+  dataset. Keep the absolute path stable in scheduled runs. A filesystem
+  snapshot reached at a new path each time does the same, so mount or name it
+  at a fixed one ([Backing up live data](/guides/backing-up-live-data)).
 - **Spelling the path in other case** (`/Users/me/data` for `/Users/me/Data`)
   is another path, even on a volume that compares names without case, as
   macOS's default does, where the two are one directory. A macOS or Linux path
