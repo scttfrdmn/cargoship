@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
@@ -637,11 +638,14 @@ func (n *BudgetAlertNotifier) sendEmailAlert(ctx context.Context, alert *BudgetA
 		return fmt.Errorf("SMTP from address not configured")
 	}
 
-	// Build email subject
+	// Build email subject. #2305: a fleet alert's ProjectID is a writer id
+	// from an S3 key, which nothing checks, so a CR or LF in it added a
+	// header to the message (net/smtp makes a bare LF a CRLF).
 	subject := fmt.Sprintf("[CargoShip Budget Alert] %s - %s", alert.Severity, alert.Type)
 	if alert.ProjectID != "" {
 		subject = fmt.Sprintf("%s - Project: %s", subject, alert.ProjectID)
 	}
+	subject = oneLine(subject)
 
 	// Build email body
 	body := n.formatEmailBody(alert)
@@ -732,6 +736,24 @@ func (n *BudgetAlertNotifier) sendEmailTLS(addr string, auth smtp.Auth, from str
 	return client.Quit()
 }
 
+// oneLine is s made safe for one line of an email, a header's above all
+// (#2305): whitespace, a CR or LF among it, becomes a space, and other
+// characters that don't print, such as a terminal escape, are dropped. A
+// fleet alert's ProjectID is a writer id from an S3 key, which nothing
+// checks.
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsPrint(r):
+			return r
+		case unicode.IsSpace(r):
+			return ' '
+		default:
+			return -1
+		}
+	}, s)
+}
+
 // formatEmailBody formats the alert as an email body
 func (n *BudgetAlertNotifier) formatEmailBody(alert *BudgetAlert) string {
 	var buf bytes.Buffer
@@ -743,7 +765,7 @@ func (n *BudgetAlertNotifier) formatEmailBody(alert *BudgetAlert) string {
 	fmt.Fprintf(&buf, "Time: %s\n\n", alert.Timestamp.Format(time.RFC3339))
 
 	if alert.ProjectID != "" {
-		fmt.Fprintf(&buf, "Project: %s\n", alert.ProjectID)
+		fmt.Fprintf(&buf, "Project: %s\n", oneLine(alert.ProjectID)) // #2305: as in the Subject
 	} else {
 		buf.WriteString("Scope: Global\n")
 	}

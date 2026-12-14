@@ -75,6 +75,14 @@ type SilentWriter struct {
 	// ListErr is why the writer's objects couldn't be listed, which leaves
 	// LastActivity, CompletedBackup and UnfinishedUploads unknown.
 	ListErr error
+	// InvalidID is why the writer id its key names, writers/<id>/, is one no
+	// agent can have (#2305): pipeline.SanitizeWriterID refuses it, so a
+	// principal that can write elsewhere under writers/ wrote the key. Its
+	// heartbeat, if any, isn't used, its objects aren't looked at, and
+	// WriterID is the id made printable. ListWriterStatuses doesn't set it,
+	// as pkg/pipeline's tests import this package; the CLI checks each id it
+	// lists.
+	InvalidID error
 }
 
 // MaxFirstBackupRestarts is how many times a writer's first backup may have
@@ -106,10 +114,10 @@ func (s SilentWriter) FirstBackupCrashLoop() bool {
 // threshold, and a first backup restarted no more than MaxFirstBackupRestarts
 // times. A writer whose uploads stopped for longer than threshold, or that
 // completed a backup without a heartbeat, or whose heartbeat doesn't parse,
-// or whose first backup restarted more often than that, is not; fleet monitor
-// counts it as stale.
+// or whose first backup restarted more often than that, or whose id no agent
+// can have (InvalidID), is not; fleet monitor counts it as stale.
 func (s SilentWriter) InFirstBackup(now time.Time, threshold time.Duration) bool {
-	return !s.Unparseable && s.ListErr == nil && !s.CompletedBackup && !s.FirstBackupCrashLoop() &&
+	return s.InvalidID == nil && !s.Unparseable && s.ListErr == nil && !s.CompletedBackup && !s.FirstBackupCrashLoop() &&
 		!s.LastActivity.IsZero() && now.Sub(s.LastActivity) <= threshold
 }
 
@@ -405,6 +413,11 @@ func WriteStatus(ctx context.Context, api s3PutAPI, bucket, writerPrefix string,
 // A heartbeat that exists but can't be read (access denied, no kms:Decrypt on the
 // fleet key) is reported: what was read comes back together with an
 // *UnreadableHeartbeatsError naming the rest.
+//
+// Each writer id is the key's, path.Base of its prefix, unchecked: a key under
+// writers/ that no agent wrote can carry any id, a newline or a terminal
+// escape included (#2305). A caller that shows or alerts on an id checks it
+// with pipeline.SanitizeWriterID, which this package can't import.
 func ListWriterStatuses(ctx context.Context, api s3ReadAPI, bucket, basePrefix string) ([]WriterStatus, []SilentWriter, error) {
 	listPrefix := path.Join(basePrefix, "writers") + "/"
 	pager := s3.NewListObjectsV2Paginator(api, &s3.ListObjectsV2Input{
