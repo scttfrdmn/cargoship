@@ -726,6 +726,19 @@ may have stored`.
   manifest of a resumed upload recorded neither, so `restore --git-commit`
   found none of its files. A state saved by an earlier version records
   neither, so its resume still records none.
+  Since v0.54.0 `upload --resume` keeps the `--tag-chunks`, `--enable-dedup`
+  and `--no-file-checksums` settings the upload started with, as
+  `cargoship resume` and `create upload --resume` do, so you needn't repeat
+  them ([#2313](https://github.com/scttfrdmn/cargoship/issues/2313)). A flag
+  that asks for another value exits `2`: `--tag-chunks` on an upload started
+  without it, or `--tag-chunks=false` on one started with it, and so for the
+  other two. Use `--force-restart` to start a new upload instead. To tag an
+  upload started without `--tag-chunks`, resume it without the flag, and run
+  `cargoship lifecycle tag-existing` once it completes. Before, `upload
+  --resume` took these from its flags, so a resume without `--tag-chunks` of
+  a `--tag-chunks` upload stored the rest of its chunks untagged, which a
+  lifecycle rule never moves, and exited `0`. A state saved before v0.44.0
+  records none of them, so the flags' are taken.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
   ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
   resumed with its own settings, so an interrupted `upload --incremental`
