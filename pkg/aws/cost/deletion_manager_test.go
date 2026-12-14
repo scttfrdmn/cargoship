@@ -119,14 +119,14 @@ func TestManager_RecordDeletionAfterAReconcile(t *testing.T) {
 // deleted is refused before the store is read.
 func TestManager_RecordDeletionRefuses(t *testing.T) {
 	store, sibling := localTestStore(t)
-	require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 2}`), 0o600))
+	require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 3}`), 0o600))
 	m := testManager(t, store, nil)
 	_, err := m.RecordDeletion(context.Background(), wholeDeletion("up-a"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "the accrual ledger can't be used")
 	data, err := os.ReadFile(sibling)
 	require.NoError(t, err)
-	assert.Equal(t, `{"format": 2}`, string(data), "kept as found")
+	assert.Equal(t, `{"format": 3}`, string(data), "kept as found")
 
 	bad := wholeDeletion("up-a")
 	bad.Location = ""

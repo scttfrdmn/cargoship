@@ -188,7 +188,7 @@ func TestUpdateGlobalBudget_WindowFailures(t *testing.T) {
 		ledger string
 	}{
 		{"unreadable", "{not json"},
-		{"a newer format's", `{"format": 2}`},
+		{"a newer format's", `{"format": 3}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, sibling := localTestStore(t)

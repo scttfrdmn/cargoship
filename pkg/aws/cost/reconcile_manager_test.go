@@ -131,7 +131,7 @@ func TestManager_ReconcileReplansOnAFreshRead(t *testing.T) {
 // read (a newer format's) is neither planned nor written.
 func TestManager_ReconcileRefusesALedgerItCantUse(t *testing.T) {
 	store, sibling := localTestStore(t)
-	require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 2}`), 0o600))
+	require.NoError(t, os.WriteFile(sibling, []byte(`{"format": 3}`), 0o600))
 	m := testManager(t, store, nil)
 	for _, apply := range []bool{false, true} {
 		_, err := m.Reconcile(context.Background(), goneRequest(time.Now()), apply)
@@ -140,7 +140,7 @@ func TestManager_ReconcileRefusesALedgerItCantUse(t *testing.T) {
 	}
 	data, err := os.ReadFile(sibling)
 	require.NoError(t, err)
-	assert.Equal(t, `{"format": 2}`, string(data), "kept as found")
+	assert.Equal(t, `{"format": 3}`, string(data), "kept as found")
 }
 
 // TestManager_ReconcileLocations: the locations of a project's open

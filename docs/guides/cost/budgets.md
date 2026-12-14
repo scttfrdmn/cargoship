@@ -468,7 +468,9 @@ the upload is refused, with exit `1`, and the error names why:
 - **Denied**: the credentials may not read the store's `accrual/` objects. The
   error names the object, the permission, and the `accrual/*` resource the
   policy needs ([The accrual ledger](#the-accrual-ledger)).
-- **Newer**: a newer cargoship wrote the ledger. Upgrade to read it.
+- **Newer**: a newer cargoship wrote the ledger. Upgrade to read it. v0.53.0
+  and earlier say so of a ledger that v0.54.0 wrote with an entry's small
+  objects or resumed runs in it ([The accrual ledger](#the-accrual-ledger)).
 - **Corrupt**: the ledger can't be parsed. It is kept as found.
 - **The mirror**: S3 couldn't be reached, and the ledger was read from its
   local copy, which may be stale. Retry once the store can be reached.
@@ -801,6 +803,29 @@ the ledger: with an upload, or another recorded operation. That save may ask
 the AWS Price List for the record's prices, as the upload already does for
 its own. A command that only reads the store, such as `budget status` or
 `cost project`, asks it nothing for the ledger.
+
+Each of the ledger's files (and each of an S3 store's objects) names its
+format. Since v0.54.0, one that holds an entry's small objects
+([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)) or what a
+resume's interrupted runs stored (above,
+[#2199](https://github.com/scttfrdmn/cargoship/issues/2199)) is format 2,
+and any other is format 1, which every release since v0.52.0 reads
+([#2306](https://github.com/scttfrdmn/cargoship/issues/2306)). v0.53.0 and
+earlier refuse a format-2 file as one a newer cargoship wrote
+([The budget gate](#the-budget-gate)): they neither read nor write the
+ledger, and refuse an upload that a cost budget applies to.
+An upload whose objects' sizes are all known records its small objects,
+so the first upload a v0.54.0 machine makes usually turns the ledger to
+format 2. Upgrade every machine
+that shares a budget store to v0.54.0 before any of them writes such an
+entry.
+
+Before v0.54.0 these fields were written in format 1. A v0.52.x save
+rewrote any file that held them, and dropped them for good. An entry they
+were dropped from is billed on its average object size, and a resumed
+upload's entry from its record, as before #2198 and #2199. Both err low.
+The first v0.54.0 save writes again, in format 2, any file v0.53.0 wrote
+with the fields still in it.
 
 The entry's monthly prices are the storage rate and, where the class has
 them, the archive classes' per-object overhead and Intelligent-Tiering's

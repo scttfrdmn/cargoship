@@ -21,9 +21,10 @@ package cost
 //     written, so the mirror is still served only for that location, and
 //     never saved from.
 //
-// Every document carries "format": 1. A document of a higher format was
-// written by a newer cargoship, and this one neither reads nor writes it
-// (R4).
+// Every document carries its "format": 1, or 2 for one that holds an
+// entry's small objects or resumed runs (docFormat, #2306). A document of a
+// format above accrualFormat was written by a newer cargoship, and this one
+// neither reads nor writes it (R4).
 
 import (
 	"bytes"
@@ -53,9 +54,19 @@ import (
 )
 
 const (
-	// accrualFormat is the accrual documents' format. Any change a binary of
-	// this format would drop or misread bumps it.
-	accrualFormat = 1
+	// accrualFormat is the newest format of the accrual documents, the
+	// highest this build reads. Any change a binary of an older format would
+	// drop or misread bumps it, for the documents that hold it (docFormat):
+	// that binary then refuses them (errAccrualNewerFormat), as v0.52.0 and
+	// later do, instead of rewriting them without what it doesn't know.
+	//   - 1: every document through v0.53.0.
+	//   - 2: one that holds an entry's small objects (AccrualEntry.Small,
+	//     #2198) or resumed runs (Resumed, #2199). v0.53.0 added them, and
+	//     wrote them in format 1, so any save by a v0.52.x binary rewrote
+	//     such a document without them, for good (#2306): each such entry
+	//     was then billed on its average object size, and a resumed upload's
+	//     from its record, both erring low.
+	accrualFormat = 2
 
 	// accrualShards is how many shard objects an S3 store's ledger has.
 	accrualShards = 16
@@ -98,8 +109,11 @@ type accrualDoc struct {
 	MirrorOf string `json:"mirror_of,omitempty"`
 }
 
-// decodeAccrualDoc parses an accrual document. One of a format above
-// accrualFormat is errAccrualNewerFormat, and one with no format isn't one.
+// decodeAccrualDoc parses an accrual document, of any format from 1 to
+// accrualFormat. One of a format above accrualFormat is
+// errAccrualNewerFormat, and one with no format isn't one. A format-1
+// document that holds format 2's fields, as v0.53.0 wrote them, is read
+// with them; the next save writes it as format 2 (docFormat).
 func decodeAccrualDoc(data []byte) (accrualDoc, error) {
 	var probe struct {
 		Format *int `json:"format"`
@@ -127,9 +141,9 @@ func encodeAccrualDoc(entries []AccrualEntry, digests map[string]AccrualDigest) 
 	return encodeDoc(accrualDoc{Entries: entries, Digests: digests})
 }
 
-// encodeDoc renders d, of the current format, as encodeAccrualDoc does.
+// encodeDoc renders d, of its format (docFormat), as encodeAccrualDoc does.
 func encodeDoc(d accrualDoc) ([]byte, error) {
-	d.Format = accrualFormat
+	d.Format = docFormat(d)
 	d.Entries = slices.Clone(d.Entries)
 	slices.SortFunc(d.Entries, func(a, b AccrualEntry) int {
 		return cmp.Or(strings.Compare(a.Project, b.Project), a.Start.Compare(b.Start), strings.Compare(a.ID, b.ID))
@@ -138,6 +152,23 @@ func encodeDoc(d accrualDoc) ([]byte, error) {
 		d.Digests = nil
 	}
 	return json.MarshalIndent(d, "", "  ")
+}
+
+// docFormat is the format d is written in: the oldest that holds what it
+// holds. A binary of an older format reads every document it would lose
+// nothing of, and refuses the rest, rather than erase what they hold (#2306).
+// So a store that holds none of a newer format's fields is shared with the
+// binaries of the older one, and a document that holds them is protected
+// from them as soon as it is written, including one v0.53.0 wrote in format
+// 1: the next save writes it again, though nothing else in it changed.
+// meta.json holds no entries, so it is format 1.
+func docFormat(d accrualDoc) int {
+	for _, e := range d.Entries {
+		if e.Small != nil || e.Resumed != nil {
+			return 2
+		}
+	}
+	return 1
 }
 
 // accrualRead is one read of the accrual ledger.

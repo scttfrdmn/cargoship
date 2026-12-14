@@ -31,6 +31,14 @@ import (
 //     share a store with.
 var releases = []string{"v0.51.1", "v0.44.0", "v0.14.0"}
 
+// ledgerReleases are the releases that read and write the accrual ledger in
+// format 1, which TestLedgerReleaseFailsClosedOnSmallObjectsOrResumed runs
+// against this build (#2306):
+//   - v0.52.2, the latest v0.52.x, whose save rewrote a document without
+//     the fields v0.53.0 added to its entries;
+//   - v0.53.0, which added them, and wrote them in format 1.
+var ledgerReleases = []string{"v0.52.2", "v0.53.0"}
+
 // releaseRepo is where the releases are published.
 const releaseRepo = "scttfrdmn/cargoship"
 
