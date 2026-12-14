@@ -31,7 +31,12 @@ it has read it, and a file that changed during the read isn't stored as read:
 
 - A file uploaded as its own object is sent again when its size or modification
   time changed ([#1015](https://github.com/scttfrdmn/cargoship/issues/1015)),
-  up to three times in all.
+  up to three times in all. Since v0.53.0 its status change time is checked
+  too, except on Windows
+  ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). A writer can't
+  set that back, so a same-size rewrite in place whose writer reset the
+  modification time is caught. Before, its torn bytes could be stored with their
+  own checksum.
 - A file archived in a chunk is checked for its size, its modification time and,
   except on Windows, its status change time
   ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)). In a chunk of
