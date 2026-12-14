@@ -12,8 +12,8 @@ reads it is left out: the run stores and records the rest, and exits 1 (#1766). 
 in place while it is read is no longer stored torn (#2200, #2235). Every resume checks that what it
 skips is still stored, and refuses a source that lacks more of the stopped run's files than its
 cap allows (#2201, #2204). Budgets book a resumed upload from its first run, bill small objects at
-their class's minimum size, and no longer book an adopted record's overstatement every month
-outside us-east-1 (#2198, #2199, #2266). A restore compares names as the destination does, and
+their class's minimum size, and no longer book an overstatement every month, for a record adopted
+outside us-east-1 or for carried-forward totals (#2198, #2199, #2266, #2278). A restore compares names as the destination does, and
 refuses more of what it would fail before any Glacier retrieval (#2192, #2193, #2234, #2235). The
 plaintext-manifest guard judges a version over an encrypted one by the dataset's key (#2232). The
 manifest and archive formats are unchanged. The accrual ledger's entries gain two optional fields,
@@ -58,11 +58,15 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
     object of 128 KB or more (#2198). The gate prices a direct upload this way.
   - Either can refuse an upload or a resume the gate passed before: raise the budget, or pass
     `--ignore-budget`.
-  - One figure reads lower: a legacy record adopted outside us-east-1 with no Price List price
-    for its region accrues at no more than its class's dearest regional rate, not at its cost
-    over the table's every month: about 21 times DEEP_ARCHIVE's rate for one charged at the
-    staging rate (#2266, #1391). Entries already adopted keep their rates until `budget reconcile
-    --location … --apply` re-prices them.
+  - Two figures read lower:
+    - A legacy record adopted outside us-east-1 with no Price List price for its region accrues
+      at no more than its class's dearest regional rate, not at its cost over the table's every
+      month: about 21 times DEEP_ARCHIVE's rate for one charged at the staging rate (#2266,
+      #1391). Entries already adopted keep their rates until `budget reconcile --location …
+      --apply` re-prices them.
+    - A new carried-forward entry accrues at no more than STANDARD's ceiling, ×1.94 its table
+      rate, after its first month (#2278). Carried entries already stored keep their rate, and
+      no command re-prices them yet (#2280).
 - **Plaintext manifests:** a plaintext version over an encrypted one that is stored under another
   KMS key is refused by every reader and writer, and plain `verify` warns of it (#2232). A
   deletion-only version written after a key rotation reads again (#2194).
@@ -272,6 +276,14 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   entries weren't re-priced either. Entries already adopted keep their rates until a `budget
   reconcile PROJECT --location s3://BUCKET/PREFIX --apply`, run where `pricing:GetProducts` is
   allowed, re-prices them.
+- **A carried-forward entry no longer books its records' overstatement every month** (#2278).
+  The entry a save makes for a project's carried-forward totals is priced as STANDARD on the
+  records' raw bytes, one object per record. Its monthly price was then scaled by the records'
+  cost over that, with no ceiling, so totals of many small objects accrued many times STANDARD's
+  rate every month, in every window: about ×23 for 1 GiB in 100,000 objects. The monthly price
+  is now raised by no more than STANDARD's ceiling, ×1.94 the table's, and the rest of what the
+  records cost is booked once, in the entry's first month. A carried entry already in the ledger
+  keeps the rate it was stored with, and no command re-prices one yet (#2280).
 
 ### Fixed: fleet
 - **`fleet status` and the dashboard show a stale writer as unhealthy** (#2207). A writer whose last
