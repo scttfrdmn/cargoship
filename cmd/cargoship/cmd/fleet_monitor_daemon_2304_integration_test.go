@@ -4,6 +4,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/require"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
@@ -54,7 +57,12 @@ func monitorWebhook(t *testing.T) *alertBodies {
 	alertsStore(t)
 	a := &alertBodies{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read an alert: %v", err) // the handler's goroutine: Errorf, not Fatal
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		a.mu.Lock()
 		a.bodies = append(a.bodies, string(b))
 		a.mu.Unlock()
@@ -188,4 +196,59 @@ func TestFleetMonitorDaemon_AlertsWhenItCantCheckTheFleet(t *testing.T) {
 			t.Errorf("a pass whose listing failed didn't check the budgets:\n%s", log)
 		}
 	})
+}
+
+// TestFleetMonitor_AStopAfterACompletedListingStillAlerts pins item 3 of the
+// #2304 review. The pass returned ctx.Err() whenever the monitor was stopping
+// once the listing returned, so a SIGTERM that came after a listing that
+// completed dropped the stale alerts for writers that were read. Only a pass
+// whose listing or a heartbeat read failed returns early now: one of those
+// failed for the stop. The rest is judged, and alerted on through a context
+// the stop doesn't cancel.
+//
+// The stop comes, deterministically, during the listing's last request: the
+// object listing of a writer with no heartbeat, which ListWriterStatuses keeps
+// as that writer's detail rather than failing.
+func TestFleetMonitor_AStopAfterACompletedListingStillAlerts(t *testing.T) {
+	e := newUploadEmulator(t)
+	hook := monitorWebhook(t)
+	e.heartbeat(t, "nas", fleet.WriterStatus{WriterID: "a-stale", UpdatedAt: time.Now().Add(-3 * time.Hour),
+		Sources: []fleet.SourceStatus{{Path: "/data", OK: true, LastSuccess: time.Now().Add(-3 * time.Hour)}}})
+	_, err := e.s3.PutObject(context.Background(), &s3.PutObjectInput{Bucket: aws.String(e.bucket),
+		Key: aws.String("nas/writers/z-silent/manifests/m.json"), Body: strings.NewReader("{}")})
+	require.NoError(t, err)
+
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	target, err := url.Parse(substrateURL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if q := r.URL.Query(); q.Get("list-type") == "2" && q.Get("prefix") == "nas/writers/z-silent/" {
+			stop() // SIGTERM, as the listing's last request is answered
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL", srv.URL)
+
+	log := &syncedLog{}
+	c := NewFleetCmd()
+	c.SetArgs([]string{"monitor", "s3://" + e.bucket + "/nas", "--once", "--threshold", "1h", "--region", testRegion})
+	c.SetOut(log)
+	c.SetErr(log)
+	c.SilenceUsage, c.SilenceErrors = true, true
+	err = c.ExecuteContext(ctx)
+	require.Error(t, err, log.String())
+	require.ErrorIs(t, ctx.Err(), context.Canceled, "the stop never came, so this tests nothing")
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("a stop after a completed listing dropped the pass: %v\n%s", err, log.String())
+	}
+	if !strings.Contains(err.Error(), "stale") {
+		t.Errorf("the pass doesn't fail for the stale writer: %v\n%s", err, log.String())
+	}
+	if got := hook.matching(`"stale_writer"`, `"project_id":"a-stale"`); len(got) != 1 {
+		t.Errorf("%d stale-writer alerts for a-stale, want 1: a stop after the listing dropped it:\n%v\n%s",
+			len(got), hook.all(), log.String())
+	}
 }

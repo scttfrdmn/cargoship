@@ -2,8 +2,11 @@ package cost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	smithy "github.com/aws/smithy-go"
 )
 
 // NotifyUnhealthyWriter sends a stale-writer alert for a ghostship fleet
@@ -35,11 +38,20 @@ func (m *Manager) NotifyUnhealthyWriter(ctx context.Context, writerID, detail st
 // NotifyUnreadableWriter sends a stale-writer alert for a ghostship fleet
 // writer whose heartbeat exists but couldn't be read (#2304): the monitor's
 // identity has no s3:GetObject on it, or, for a fleet with a KMS key, no
-// kms:Decrypt on that key (#1212). Such a writer can't be checked against its
-// freshness threshold, so it could die unnoticed. readErr is why the read
-// failed. It is delivered like NotifyStaleWriter's alerts, with a cooldown of
-// its own (#1605). StaleSeconds is threshold: the writer's age isn't known.
+// kms:Decrypt on that key (#1212), or the read failed for another reason,
+// such as S3 throttling or the network. Such a writer can't be checked
+// against its freshness threshold, so it could die unnoticed, and every
+// failure is alerted on. readErr is why the read failed; the IAM and KMS
+// advice is given only when it is a refusal (deniedAccess). It is delivered
+// like NotifyStaleWriter's alerts, with a cooldown of its own (#1605).
+// StaleSeconds is threshold: the writer's age isn't known.
 func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, readErr error, threshold time.Duration) error {
+	advice := "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
+		"kms:Decrypt on that key."
+	if !deniedAccess(readErr) {
+		advice = fmt.Sprintf("The read failed with %v, which isn't a permission refusal: check S3's health and the "+
+			"monitor's network, and whether it persists across passes.", readErr)
+	}
 	alert := &BudgetAlert{
 		ID:        fmt.Sprintf("unreadable-%s-%d", writerID, time.Now().Unix()),
 		Timestamp: time.Now(),
@@ -48,9 +60,8 @@ func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, r
 		ProjectID: writerID,
 		Description: fmt.Sprintf("writer %q's heartbeat could not be read, so it can't be checked against the %s threshold: %v",
 			writerID, threshold, readErr),
-		StaleSeconds: threshold.Seconds(),
-		Recommendation: "Give the monitor's identity s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS key, " +
-			"kms:Decrypt on that key. Until it can read the heartbeat, a writer that stops isn't noticed.",
+		StaleSeconds:   threshold.Seconds(),
+		Recommendation: advice + " Until it can read the heartbeat, a writer that stops isn't noticed.",
 		ActionRequired: true,
 		condition:      conditionUnreadableWriter,
 	}
@@ -59,10 +70,16 @@ func (m *Manager) NotifyUnreadableWriter(ctx context.Context, writerID string, r
 
 // NotifyFleetListFailed sends a stale-writer alert when fleet monitor's
 // listing of the writers under target fails (#2304), so no writer can be
-// checked. listErr is why. Like NotifyEmptyFleet's, the target is carried in
-// ProjectID, so the cooldown de-duplicates per fleet, and it has a cooldown of
-// its own. StaleSeconds is threshold.
+// checked. listErr is why; the advice names s3:ListBucket only when it is a
+// refusal (deniedAccess). Like NotifyEmptyFleet's, the target is carried in
+// ProjectID, so the cooldown de-duplicates per fleet, and it has a cooldown
+// of its own. StaleSeconds is threshold.
 func (m *Manager) NotifyFleetListFailed(ctx context.Context, target string, listErr error, threshold time.Duration) error {
+	advice := "Give the monitor's identity s3:ListBucket on the bucket for the writers/ prefix."
+	if !deniedAccess(listErr) {
+		advice = fmt.Sprintf("The listing failed with %v, which isn't a permission refusal: check the monitor's "+
+			"region and network, S3's health, and whether it persists across passes.", listErr)
+	}
 	alert := &BudgetAlert{
 		ID:        fmt.Sprintf("list-failed-%d", time.Now().Unix()),
 		Timestamp: time.Now(),
@@ -71,13 +88,30 @@ func (m *Manager) NotifyFleetListFailed(ctx context.Context, target string, list
 		ProjectID: target,
 		Description: fmt.Sprintf("fleet monitor could not list the writers under %s, so none can be checked: %v",
 			target, listErr),
-		StaleSeconds: threshold.Seconds(),
-		Recommendation: "Check the monitor's credentials, region and network: it needs s3:ListBucket on the bucket for the " +
-			"writers/ prefix. Until the listing works, no writer that stops is noticed.",
+		StaleSeconds:   threshold.Seconds(),
+		Recommendation: advice + " Until the listing works, no writer that stops is noticed.",
 		ActionRequired: true,
 		condition:      conditionFleetListFailed,
 	}
 	return m.notifier.SendAlert(ctx, alert)
+}
+
+// deniedAccess reports whether err is AWS refusing a request for want of
+// permission (#2304 review): S3's AccessDenied, which is also its answer to a
+// GetObject of an SSE-KMS object by a caller without kms:Decrypt on the key,
+// or KMS's own AccessDeniedException. It reads the API error's code, so a 503
+// SlowDown, a 500, a timeout or a reset connection isn't one, and their alerts
+// don't send the operator after a policy that is fine.
+func deniedAccess(err error) bool {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	switch apiErr.ErrorCode() {
+	case "AccessDenied", "AccessDeniedException":
+		return true
+	}
+	return false
 }
 
 // NotifyEmptyFleet sends a stale-writer alert when fleet monitor finds no

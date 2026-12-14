@@ -1389,7 +1389,9 @@ can't be read, usually for lack of `kms:Decrypt`, is reported after the others, 
 `fleet status` exits 1. `fleet monitor` fails that pass and alerts on the writer, which it
 can't check, so the writer could stop unnoticed. It alerts too on a pass whose listing of
 the writers fails, such as for lack of `s3:ListBucket`, and that pass still checks the
-budgets. Each pass logs `fleet check complete` with how many writers it found, and how many
+budgets. An alert names the permission only when AWS refused the request (`AccessDenied`);
+for a throttled request, a server error or a network fault it names the error instead.
+Each pass logs `fleet check complete` with how many writers it found, and how many
 were stale, unhealthy and unreadable. Before v0.54.0 `fleet monitor` run as a daemon only
 logged both cases, every pass, and sent no alert
 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)).
