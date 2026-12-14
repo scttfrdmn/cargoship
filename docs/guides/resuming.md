@@ -687,6 +687,14 @@ may have stored`.
   `cargoship resume <upload-id>`, which doesn't read that setting.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
+  Since v0.53.0 that includes the `--git-metadata` and `--dvc-stage` provenance
+  the upload extracted when it started, which `create upload --resume` restores
+  too, and `upload --resume` when it isn't given those flags again (given them,
+  it records what it extracts now)
+  ([#2202](https://github.com/scttfrdmn/cargoship/issues/2202)). Before, the
+  manifest of a resumed upload recorded neither, so `restore --git-commit`
+  found none of its files. A state saved by an earlier version records
+  neither, so its resume still records none.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
   ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
   resumed with its own settings, so an interrupted `upload --incremental`

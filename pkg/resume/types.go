@@ -1,6 +1,10 @@
 package resume
 
-import "time"
+import (
+	"time"
+
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
+)
 
 // UploadState represents the persistent state of an upload session
 // Saved locally to ~/.cargoship/state/{upload-id}.json for fast resume
@@ -148,6 +152,15 @@ type UploadSettings struct {
 	// TagChunks: the upload was run with --tag-chunks (#1077), so the chunks a
 	// resume writes carry the lifecycle tag too.
 	TagChunks bool `json:"tag_chunks,omitempty"`
+
+	// GitMetadata and DVCPipeline: the provenance `upload --git-metadata`
+	// and `--dvc-stage` extracted when the upload started (#2202), which its
+	// manifest records. The pipeline embeds them only as it finalizes the
+	// manifest, so the partial manifest has neither, and a resume that
+	// didn't restore them wrote a manifest with neither. Nil for an upload
+	// run without them, and in a state saved before v0.53.0.
+	GitMetadata *manifest.GitMetadata `json:"git_metadata,omitempty"`
+	DVCPipeline *manifest.DVCPipeline `json:"dvc_pipeline,omitempty"`
 
 	// --auto-tier: the tier selector (nil when off) and the chunking strategy.
 	TierChunkingStrategy string        `json:"tier_chunking_strategy,omitempty"`
