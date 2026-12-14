@@ -237,6 +237,21 @@ unattended agents:
   each writer's config version (CONFIG; `config_version` in `--json`): one behind the version you published is held back.
   Signed freshness (a signing time and an expiry) is
   [#1712](https://github.com/scttfrdmn/cargoship/issues/1712).
+- **A watch path backs up the directory the config names.** A link on the path is
+  refused unless the signed config sets `follow_root_symlink: true` on it, and is
+  then pinned: once it points anywhere else, the agent refuses the path. Since
+  v0.53.0 that covers a junction or volume mount point on Windows too
+  ([#2205](https://github.com/scttfrdmn/cargoship/issues/2205)). Before, a
+  junction above the watch path was followed without the key, unpinned, and again
+  after it was repointed, so anyone who could write above the watch path could
+  point the agent at another tree.
+  Since v0.53.0 each cycle also checks its watch directory again just before its
+  scan, just after it and just before its upload, and stores nothing if a link
+  appeared on the path or the directory was replaced in between
+  ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). A swap put in
+  place and taken away again between two of those checks is still not seen
+  ([#2273](https://github.com/scttfrdmn/cargoship/issues/2273)). See
+  [A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
 - **Break-glass restore is separate.** Recovery uses a distinct role with bucket read +
   `kms:Decrypt`, never the write-only agent identity — so decryption capability isn't sitting
   on the backup boxes.
