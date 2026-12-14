@@ -137,12 +137,18 @@ What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
   the same way.
 
 ### Fixed: resumes
-- **Every resume checks that what it skips is still stored** (#2201). A resume skipped each chunk,
-  or direct-mode file, its partial manifest records, without asking S3, unless `create upload
-  --resume --skip-existing` was given. A resume after a partial `cargoship delete` then completed
-  with a manifest naming chunks that were gone. Every resume now checks each one at its recorded
-  size, and uploads again one that is gone, under a fresh chunk ID. A chunk recorded by a partial
-  manifest before format 2.1, whose size is an estimate, is checked for existence only.
+- **Every resume checks that what it skips is still stored** (#2201, #2270). A resume skipped each
+  chunk, or direct-mode file, its partial manifest records, without asking S3, unless `create
+  upload --resume --skip-existing` was given, which sent a HEAD for each. A resume after a partial
+  `cargoship delete` then completed with a manifest naming chunks that were gone. Every resume now
+  checks each one against a listing of the upload's `uploads/<id>/`, one LIST request per 1,000
+  objects, made once by a resume that skips something. One that is missing, or listed at another
+  size, is uploaded again, under a fresh chunk ID. The listing needs `s3:ListBucket` on the
+  upload's prefix, which a resume's sweep already needs, and no `s3:GetObject` on data, so a
+  `--write-only` fleet writer still resumes. A listing that fails is made again, up to three
+  times; after that the resume warns once and checks each object with a HEAD, and a HEAD that
+  fails other than with a 404 fails the resume, exit 1. A chunk recorded by a partial manifest
+  before format 2.1, whose size is an estimate, is checked for existence only.
 - **A resume refuses a source that lacks too many of the stopped run's files** (#2204). Only a
   source with none of those files was refused (#1959). With one there, as when a sub-mount is
   missing, the resume left the rest out of the upload, deleted the objects that held them, and
