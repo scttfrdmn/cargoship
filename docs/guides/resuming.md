@@ -104,6 +104,20 @@ Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
 
+Before it skips a chunk, or in direct mode a file, the resume checks with one
+`HeadObject` that S3 still holds its object, at the size the partial manifest
+records. One that is gone, or holds another size, is uploaded again. Since
+v0.53.0 every resume checks: `cargoship resume`, `upload --resume` and
+`create upload --resume`
+([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)). Before v0.53.0
+only `create upload --resume --skip-existing` did, so a resume after a
+`cargoship delete` that removed some of the upload's objects and then stopped
+completed with a manifest naming objects that were gone. `--skip-existing` is
+deprecated, and has no effect. A HEAD that fails for another reason fails the
+resume rather than skip an object it couldn't check. To a role without
+`s3:ListBucket`, S3 answers a HEAD of a missing object `403` rather than
+`404`, so such a resume fails where the object is gone.
+
 Such a run can also leave objects under the upload that no manifest names: a
 chunk, or in direct mode a file's object, stored after the last save, and the
 multipart upload of a chunk it was storing. Since v0.52.0 a resume that
@@ -561,6 +575,9 @@ may have stored`.
   ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
   `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
   is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
+  Since v0.53.0 `--skip-existing` is deprecated: every resume checks the
+  objects it skips
+  ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)).
 - **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
   upload in the storage class it started with, as `cargoship resume` does,
   whatever `--storage-class` or the config file defaults to now. An

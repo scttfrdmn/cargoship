@@ -65,8 +65,8 @@ func TestDirectUploaderStage_BuildS3Key_UnderTheManifestsRoot(t *testing.T) {
 // the one it would use: the file was sent again, and the object the first
 // run stored was left, under no root anything lists and named by no
 // manifest. A recorded key that is the pre-#2052 form of this run's is the
-// file's: it is skipped, its entry kept as recorded, and with SkipExisting it
-// is checked at the recorded key, where it is.
+// file's: it is skipped, its entry kept as recorded, and it is checked at the
+// recorded key, where it is (#2201: on every resume).
 func TestDirectFileStored_AKeyStoredBeforeTheFix(t *testing.T) {
 	mode := uint32(0o640)
 	recorded := &manifest.Manifest{Files: []manifest.FileEntry{
@@ -87,15 +87,13 @@ func TestDirectFileStored_AKeyStoredBeforeTheFix(t *testing.T) {
 		{"under another prefix", a, "z//y/uploads/u/files/a", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, skip := range []bool{false, true} {
-				head := &fakeHead{size: 1}
-				p := &Pipeline{config: &PipelineConfig{ResumeMode: true, SkipExisting: skip}, resumeIdx: newResumeIndex(recorded)}
-				got, err := p.directFileStored(context.Background(), tc.file, tc.key, head, "bkt")
-				require.NoError(t, err)
-				assert.Equal(t, tc.want, got, "skip-existing %v", skip)
-				if skip && tc.want {
-					assert.Equal(t, []string{"x/y/uploads/u/files/a"}, head.keys, "checked where the first run stored it")
-				}
+			head := &fakeHead{size: 1}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recorded)}
+			got, err := p.directFileStored(context.Background(), tc.file, tc.key, head, "bkt")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			if tc.want {
+				assert.Equal(t, []string{"x/y/uploads/u/files/a"}, head.keys, "checked where the first run stored it")
 			}
 		})
 	}
