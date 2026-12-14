@@ -283,6 +283,14 @@ extension only. It may refuse a pair the volume would keep apart, such as
 character beyond ASCII in the long name matches whatever follows it, for the
 same reason.
 
+Names are compared as NTFS compares them, by its uppercase table
+([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). Before v0.53.0
+they were compared lower-cased, which made the Kelvin sign `K` and `k`, or `İ`
+and `i`, one name, though NTFS keeps each pair apart. So a pair across two
+such directories, `K/LongFileName.txt` beside `k/LONGFI~1.TXT`, refused a
+restore that works. And of two such names in one directory only the first was
+checked for an alias.
+
 The restore's own temporary files count as names too. Each file is written as
 `.cargoship-restore-<hex>.tmp` beside where it goes, and a file with no
 checksum of its own waits as one until its chunk is proven. Such a file's alias
@@ -600,6 +608,12 @@ A restore is refused as a whole, before anything is written, when:
   that differ only in case or Unicode normalization on a destination that
   ignores them, `--flatten`'s basenames, and Windows' 8.3 short names and
   trailing dots;
+- a file would restore at a path that other files of the restore go under,
+  such as `d` beside `d/x.txt`, as on a destination that ignores case `D`
+  beside `d/x.txt` would. No scan finds both, but a dataset can hold them, and
+  `verify` reports it ([#2195](https://github.com/scttfrdmn/cargoship/issues/2195)).
+  Before v0.53.0 the restore wrote one, and failed the other partway, after
+  downloading its chunk ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235));
 - an older version's name is one the destination can't tell apart from a newer
   version's file, without `--newest-name-wins`;
 - files are already at the destination, without `--overwrite` or

@@ -1661,9 +1661,10 @@ var ErrSupersededNames = errors.New("refusing to restore")
 // ErrOutputCollision is returned (wrapped) when a restore is refused because
 // two of its files restore to one path at the destination (#908): with
 // --flatten, or on a destination that ignores case, Unicode normalization or
-// trailing dots and spaces, or that makes 8.3 short names. Nothing has been
-// written, and no flag lifts it: the restore can be retried to separate
-// directories, or without --flatten (#2128 review).
+// trailing dots and spaces, or that makes 8.3 short names. It is also
+// returned when one file restores at a path that others restore under
+// (#2235). Nothing has been written, and no flag lifts it: the restore can
+// be retried to separate directories, or without --flatten (#2128 review).
 var ErrOutputCollision = errors.New("refusing to restore")
 
 // ErrProbeFailed is wrapped, beside ErrOutputCollision, by a collision
@@ -1738,6 +1739,13 @@ func supersededError(superseded map[string]string) error {
 // #1621 item 1: and for the name the destination opens. Windows drops a
 // name's trailing dots and spaces, so report.txt and report.txt., two files
 // on a Linux or macOS source, are one file there (rootName).
+//
+// #2235 item 1: and a file that other files restore under, d beside d/x.txt,
+// which a manifest can hold (PathTypeCollisions, #2195). They are compared
+// by their output paths as the destination opens them, as two files at one
+// path are, not by their stored paths, as PathTypeCollisions compares a
+// whole manifest's. Only the files restored are, under --flatten by their
+// basenames, and on a destination that ignores case D beside d/x.txt is one.
 func (se *SelectiveExtractor) checkOutputCollisions(root *os.Root, destDir string, entries []*FileEntry) (superseded map[string]string,
 	copies []leftOutCopy, err error) {
 	return se.collisionsProbing(root, destDir, entries, shortNamesProbe(root, destDir))
@@ -1948,9 +1956,10 @@ func (se *SelectiveExtractor) aliasedTargets(root *os.Root, destDir string, entr
 func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEntry, fold, foldNorm bool, shortNames func() (bool, error),
 	assumed assumedAnswers) (superseded map[string]string, copies []leftOutCopy, err error) {
 	type file struct {
-		out   string
-		paths []string // its entries' recorded paths, each once: its copies
-		depth int      // the newest chain depth among its entries
+		out    string
+		paths  []string // its entries' recorded paths, each once: its copies
+		depth  int      // the newest chain depth among its entries
+		stored bool     // whether an entry of it was stored (#902)
 	}
 	var files []*file
 	byFile := make(map[fileAt]*file, len(entries))
@@ -1969,17 +1978,20 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		return foldedKey(rootName(destDir, out), c, foldNorm)
 	}
 	var byCase, byNorm, byTrim bool // whether the destination's folding made a pair one path
+	// #1993 review round 2: the destination is named only for a pair it
+	// makes one path, not one that a root's case or --flatten does.
+	folded := func(aOut, bOut string) {
+		byCase = byCase || fold && key(aOut, keepsCase, foldNorm) != key(bOut, keepsCase, foldNorm)
+		byNorm = byNorm || foldNorm && key(aOut, folding, false) != key(bOut, folding, false)
+		byTrim = byTrim || foldedKey(aOut, folding, foldNorm) != foldedKey(bOut, folding, foldNorm)
+	}
 	collide := func(a, b, aOut, bOut string) {
 		n++
 		if len(collisions) < maxListedCollisions {
 			rel, _ := filepath.Rel(destDir, bOut)
 			collisions = append(collisions, fmt.Sprintf("%s and %s both restore to %s", a, b, rel))
 		}
-		// #1993 review round 2: the destination is named only for a pair it
-		// makes one path, not one that a root's case or --flatten does.
-		byCase = byCase || fold && key(aOut, keepsCase, foldNorm) != key(bOut, keepsCase, foldNorm)
-		byNorm = byNorm || foldNorm && key(aOut, folding, false) != key(bOut, folding, false)
-		byTrim = byTrim || foldedKey(aOut, folding, foldNorm) != foldedKey(bOut, folding, foldNorm)
+		folded(aOut, bOut)
 	}
 	for _, e := range entries {
 		if e == nil {
@@ -1992,11 +2004,12 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 		k := fileAt{out, se.fileOf(e.Path)}
 		f := byFile[k]
 		if f == nil {
-			f = &file{out: out, paths: []string{e.Path}, depth: e.chainDepth}
+			f = &file{out: out, paths: []string{e.Path}, depth: e.chainDepth, stored: e.S3Key != ""}
 			byFile[k] = f
 			files = append(files, f)
 			continue
 		}
+		f.stored = f.stored || e.S3Key != ""
 		if slices.Contains(f.paths, e.Path) {
 			continue // parts of one split file, or one file named twice
 		}
@@ -2038,6 +2051,50 @@ func (se *SelectiveExtractor) outputCollisions(destDir string, entries []*FileEn
 			by = superseded[by]
 		}
 		superseded[old] = by
+	}
+	// #2235 item 1: and a file that other files restore under. No scan
+	// finds a file at a path and under it, but a manifest can hold one there
+	// and others under it (PathTypeCollisions, #2195). They passed, and the
+	// restore wrote one where the other goes, and failed the other partway,
+	// after fetching its chunk. A file never stored (#902) fails on its own,
+	// before anything is written for it, so it holds no directory and needs
+	// none.
+	type under struct {
+		files int
+		first string // the first file under it, in path order
+	}
+	unders := map[*file]*under{}
+	for _, f := range files {
+		if !f.stored || owner[key(f.out, folding, foldNorm)] != f {
+			continue
+		}
+		rel, err := filepath.Rel(destDir, f.out)
+		if err != nil {
+			continue
+		}
+		for r := filepath.Dir(rel); r != "." && r != string(filepath.Separator); r = filepath.Dir(r) {
+			dir := filepath.Join(destDir, r)
+			at := owner[key(dir, folding, foldNorm)]
+			if at == nil || !at.stored {
+				continue
+			}
+			u := unders[at]
+			if u == nil {
+				u = &under{first: f.paths[0]}
+				unders[at] = u
+			}
+			u.files++
+			u.first = min(u.first, f.paths[0])
+			folded(at.out, dir)
+		}
+	}
+	for _, at := range slices.SortedFunc(maps.Keys(unders), func(a, b *file) int { return strings.Compare(a.paths[0], b.paths[0]) }) {
+		n++
+		if len(collisions) < maxListedCollisions {
+			rel, _ := filepath.Rel(destDir, at.out)
+			collisions = append(collisions, fmt.Sprintf("%s restores as a file at %s, and %d other file(s) restore under it (%s among them)",
+				at.paths[0], rel, unders[at].files, unders[at].first))
+		}
 	}
 	// #2071: and two names in one directory that a volume making 8.3 short
 	// names opens as one file, by the alias it gives the longer. The volume
