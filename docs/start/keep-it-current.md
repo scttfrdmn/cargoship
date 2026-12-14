@@ -159,6 +159,7 @@ with `skipped_files` means "stored without these files", not "nothing stored".
 - The next run stores them, if they hold still then. A file that is written
   all the time, such as a live database or VM image, is left out every night:
   back it up from a filesystem snapshot or a dump instead (see
+  [Backing up live data](/guides/backing-up-live-data) and
   [Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
 - If more than `--max-delete-percent` (50% by default) of the source's files
   are left out, the sync writes no version and fails, since a share unmounted
