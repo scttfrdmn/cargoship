@@ -2,6 +2,8 @@ package access
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -351,5 +353,64 @@ func TestReportWorst(t *testing.T) {
 	}
 	if got := (&Report{}).Worst(); got != SeverityOK {
 		t.Errorf("empty report: want ok, got %s", got)
+	}
+}
+
+// TestChecker_UnreachableBucket pins #2209: Check never returned an error, so
+// access-check reported a bucket that doesn't exist, or credentials S3
+// refuses, as a report of unknowns and exited 0. A principal that may not
+// read a bucket's settings still gets a report: S3 answered it.
+func TestChecker_UnreachableBucket(t *testing.T) {
+	every := func(err error) *mockS3 {
+		return &mockS3{
+			pab: func() (*s3.GetPublicAccessBlockOutput, error) { return nil, err },
+			ps:  func() (*s3.GetBucketPolicyStatusOutput, error) { return nil, err },
+			pol: func() (*s3.GetBucketPolicyOutput, error) { return nil, err },
+			acl: func() (*s3.GetBucketAclOutput, error) { return nil, err },
+			own: func() (*s3.GetBucketOwnershipControlsOutput, error) { return nil, err },
+			enc: func() (*s3.GetBucketEncryptionOutput, error) { return nil, err },
+		}
+	}
+	noAnswer := errors.New("dial tcp: connection refused")
+	tests := []struct {
+		name            string
+		s3              *mockS3
+		wantUnreachable bool
+	}{
+		{"no such bucket, every check", every(apiErr("NoSuchBucket")), true},
+		// The emulator answers some calls on a missing bucket as if it
+		// were there, and real S3 answers all of them NoSuchBucket.
+		{"no such bucket, one check", &mockS3{acl: func() (*s3.GetBucketAclOutput, error) { return nil, apiErr("NoSuchBucket") }}, true},
+		{"invalid access key", every(apiErr("InvalidAccessKeyId")), true},
+		{"bad signature", every(apiErr("SignatureDoesNotMatch")), true},
+		{"expired token", every(apiErr("ExpiredToken")), true},
+		{"no answer to any check", every(noAnswer), true},
+		{"no answer to one check", &mockS3{pab: func() (*s3.GetPublicAccessBlockOutput, error) { return nil, noAnswer }}, false},
+		{"access denied, every check", every(apiErr("AccessDenied")), false},
+		{"reachable", &mockS3{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &Checker{S3: tt.s3, STS: &mockSTS{}}
+			r, err := c.Check(context.Background(), "bucket", "p")
+			if !tt.wantUnreachable {
+				if err != nil {
+					t.Fatalf("Check: %v", err)
+				}
+				if r == nil || len(r.Findings) == 0 {
+					t.Fatalf("want a report, got %+v", r)
+				}
+				return
+			}
+			if !errors.Is(err, ErrUnreachable) {
+				t.Fatalf("want ErrUnreachable, got %v (report %+v)", err, r)
+			}
+			if r != nil {
+				t.Errorf("an unreachable bucket has no report, got %+v", r)
+			}
+			if !strings.Contains(err.Error(), "s3://bucket") {
+				t.Errorf("error doesn't name the bucket: %v", err)
+			}
+		})
 	}
 }

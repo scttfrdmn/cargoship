@@ -191,7 +191,8 @@ cargoship access-check s3://my-bucket/archives   # is the bucket publicly expose
 
 `config --validate-detailed` tests your credentials. `access-check` is a read-only
 report on the bucket's public-access settings, policy, ACLs and default KMS key; it
-changes nothing.
+changes nothing. It exits 1, with no report, for a bucket that doesn't exist or
+credentials S3 refuses.
 
 
 ## Next
