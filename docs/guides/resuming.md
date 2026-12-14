@@ -374,6 +374,25 @@ whole upload:
   the resume warns and the files stay. If the root's manifests can't be
   listed, the files are kept, named, and counted. A cycle's resume names and
   counts what it would delete there, in its one line (below).
+- A direct upload from v0.31.0 through v0.43.x stored each file at
+  `uploads/<upload-id>/<path>`, without the `files/` segment
+  ([#1020](https://github.com/scttfrdmn/cargoship/issues/1020)). Since
+  v0.54.0 a resume of such an upload skips each file that run stored there,
+  unchanged, as it skips any other stored file, and the manifest names that
+  object, where restore and `verify` read it
+  ([#2312](https://github.com/scttfrdmn/cargoship/issues/2312)). Before
+  v0.54.0 the resume stored every such file again under `files/`. The
+  stopped run's copies stayed, billed, named by no manifest and counted
+  nowhere, as the sweep takes only `shard-<n>/` and `files/` objects. A file
+  is skipped only at the exact key such a run gave its path, in the upload's
+  own root. These files are stored again, as before, and the stopped run's
+  copy of each stays, billed, with no warning:
+  - a file under a prefix that `path.Join` changes, such as `x//y`, `x/..`
+    or `/x`;
+  - a file whose path starts with `files/` or `shard-`, or one at the
+    source root whose name starts with `manifest`, as CargoShip writes those
+    keys there now;
+  - a file that changed after the stop.
 - A resume of a `cargoship ghostship run` cycle deletes and aborts nothing,
   not even its own partial manifest or the stored chunks it left out of its
   manifest (below), since the writer's role can't, by design. It names what it
