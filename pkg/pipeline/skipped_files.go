@@ -57,7 +57,7 @@ type SkippedFile struct {
 	object *skippedObject
 }
 
-// skippedObject is the direct object a skipped file's last PUT stored.
+// skippedObject is the direct object a skipped file's PUTs left (#2311).
 type skippedObject struct {
 	key   string             // the full object key
 	class types.StorageClass // the class it was stored in
@@ -443,7 +443,7 @@ func (j *Job) skippedScanBytes() int64 {
 }
 
 // deleteSkippedObjects deletes the direct objects of files the run left out
-// because they changed during each PUT (#1766): the last PUT stored one,
+// because they changed during each PUT (#1766): a PUT stored one (#2311),
 // which the manifest doesn't name. It runs once the final manifest is
 // stored. One it can't delete, or doesn't try to, is said on stderr and
 // counted in the run's result (Undeleted), so the budget books it: a
