@@ -442,7 +442,13 @@ Since v0.52.0 that holds on every resume
   version, and stores nothing. Before v0.52.0 a file renamed since the
   interruption was left out under its old name and not stored under its new
   one, so the version held its content under neither name. A full upload's
-  resume scans the whole tree, as it did.
+  resume scans the whole tree, as it did. Since v0.53.0 the plan leaves out
+  what a sync's `--exclude` patterns match, as the sync's own scan does, and
+  doesn't read an excluded directory
+  ([#2197](https://github.com/scttfrdmn/cargoship/issues/2197)). Before, it
+  counted the excluded files, said the source had changed when only they
+  had, and was refused by an excluded directory it couldn't read; none of
+  them was stored.
 - **So are the deletions of a sync that tracks them.** With `--track-deletes`,
   the version records the files deleted from the source as it is now: one
   deleted since the interruption is recorded deleted, and one the
