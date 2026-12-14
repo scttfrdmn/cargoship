@@ -514,6 +514,37 @@ Otherwise store a full version that doesn't build on it: `sync --force`, an
 `upload` without `--incremental`, or, for a fleet writer, the full-version
 command its refusal names.
 
+#### An encrypted manifest sealed under another key
+
+```
+restore refused: upload 20261214-…'s encrypted manifest s3://my-bucket/archives/uploads/20261214-…/manifest.encrypted.json.gz is sealed under KMS key arn:aws:kms:…:key/NEW, but upload 20261203-…, the version it builds on, is sealed under arn:aws:kms:…:key/OLD. … it is not trusted; if arn:aws:kms:…:key/NEW is a key of this dataset (a sync with --kms-key-id arn:aws:kms:…:key/NEW after arn:aws:kms:…:key/OLD), pass --trust-manifest-key arn:aws:kms:…:key/NEW
+```
+
+Since v0.54.0 a reader judges the KMS key an encrypted manifest is sealed under
+against the dataset's key
+([#2300](https://github.com/scttfrdmn/cargoship/issues/2300)): the key of the
+version it builds on, and the key its data is stored under. Anyone who may write
+to the bucket and use some KMS key you may decrypt with can seal a manifest that
+opens. A genuine key rotation looks the same: a `sync --kms-key-id NEW
+--encrypt-manifest` over versions sealed under the old key, or a sync whose alias
+now points at a new key. Find out which it is:
+
+1. **Did you change the key?** Compare the new key with your own record: your sync
+   commands, config, or the alias's history (CloudTrail `UpdateAlias`). AWS KMS
+   automatic rotation keeps the key's ARN, so it never causes this refusal.
+2. **Who wrote it?** CloudTrail data events record each `PutObject` on the manifest
+   key, and KMS events record the `GenerateDataKey` on the new key. A write by your
+   own sync role points to a rotation, and one by another identity doesn't.
+
+If the key is the dataset's, pass `--trust-manifest-key NEW_KEY_ARN` to each read
+(`restore`, `restore jobs download`, `download`, `browse`, `shell`, `verify`, the
+`dvc` commands, and `list`, `info`, `dataset list`, `dataset versions` and
+`dataset diff`, which only warn). The flag takes a key ARN or
+key ID, not an alias, and can be repeated. To stop needing it, write a full version
+under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If the key
+isn't the dataset's, treat it as an incident, as above, and give readers
+`kms:Decrypt` on the dataset's keys only.
+
 ### A chunk fails verification / looks damaged
 
 ```bash

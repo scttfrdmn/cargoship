@@ -9,9 +9,10 @@ cargoship dvc stages S3_URL [flags]
 ### Options
 
 ```
-  -h, --help            help for stages
-      --json            Output as JSON
-      --region string   AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+  -h, --help                         help for stages
+      --json                         Output as JSON
+      --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
 ```
 
 ### Options inherited from parent commands

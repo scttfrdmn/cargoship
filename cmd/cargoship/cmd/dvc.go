@@ -49,6 +49,7 @@ func newDVCStagesCmd() *cobra.Command {
 	var (
 		region     string
 		jsonOutput bool
+		trustKeys  manifestKeys // #2300
 	)
 
 	cmd := &cobra.Command{
@@ -58,7 +59,7 @@ func newDVCStagesCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()
 
-			m, _, err := loadManifestFromS3URL(ctx, args[0], region, cmd.ErrOrStderr())
+			m, _, err := loadManifestFromS3URL(ctx, args[0], region, trustKeys, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -91,6 +92,7 @@ func newDVCStagesCmd() *cobra.Command {
 
 	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -104,6 +106,7 @@ func newDVCStatusCmd() *cobra.Command {
 		region      string
 		stageFilter string
 		jsonOutput  bool
+		trustKeys   manifestKeys // #2300
 	)
 
 	cmd := &cobra.Command{
@@ -123,7 +126,7 @@ func newDVCStatusCmd() *cobra.Command {
 				return err
 			}
 
-			m, _, err := loadManifestFromS3URL(ctx, s3URL, region, cmd.ErrOrStderr())
+			m, _, err := loadManifestFromS3URL(ctx, s3URL, region, trustKeys, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -186,6 +189,7 @@ func newDVCStatusCmd() *cobra.Command {
 	cmd.Flags().StringVar(&region, "region", "", regionFlagUsage)
 	cmd.Flags().StringVar(&stageFilter, "stage", "", "Filter to files from a specific DVC stage")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -199,7 +203,8 @@ func newDVCExportCmd() *cobra.Command {
 		region     string
 		outputDir  string
 		force      bool
-		allowMixed bool // #1735 review
+		allowMixed bool         // #1735 review
+		trustKeys  manifestKeys // #2300
 	)
 
 	cmd := &cobra.Command{
@@ -217,7 +222,7 @@ func newDVCExportCmd() *cobra.Command {
 				out = "dvc-files"
 			}
 
-			m, mr, err := loadManifestFromS3URL(ctx, args[0], region, cmd.ErrOrStderr())
+			m, mr, err := loadManifestFromS3URL(ctx, args[0], region, trustKeys, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -253,6 +258,7 @@ func newDVCExportCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&allowMixed, "allow-mixed-roots", false,
 		"Write .dvc files for a version whose files aren't all under its source root (a chain uploaded from different "+
 			"directories, or one a prune compacted): a file a newer version replaced gets one too, at its whole path")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -272,8 +278,11 @@ const dvcCacheDirDeprecation = "it has no effect: the .dvc files don't use the D
 // version, the whole dataset rather than its delta (#975). It prints nothing on
 // stdout, since the dvc commands can print JSON there. When the dataset's
 // files don't share one source root it says so on warn, as restore does, and
-// returns how (#1735 review).
-func loadManifestFromS3URL(ctx context.Context, s3URL, region string, warn io.Writer) (*manifest.Manifest, mixedRoots, error) {
+// returns how (#1735 review). #2300: a chain whose encrypted manifests aren't
+// sealed under the key of the versions they build on is refused, unless keys,
+// --trust-manifest-key's, names the key: these commands read no data, so they
+// judge no more than that (CheckManifestKeys).
+func loadManifestFromS3URL(ctx context.Context, s3URL, region string, keys []string, warn io.Writer) (*manifest.Manifest, mixedRoots, error) {
 	// #1238: the upload's URL, parsed as info parses it.
 	bucket, actualPrefix, uploadID, err := parseUploadURL(s3URL)
 	if err != nil {
@@ -290,6 +299,10 @@ func loadManifestFromS3URL(ctx context.Context, s3URL, region string, warn io.Wr
 	// Decryption-aware: handles --encrypt-manifest uploads (#479).
 	m, es, err := resolveEffectiveManifest(ctx, s3Client, kmsClient, bucket, actualPrefix, uploadID, false)
 	if err != nil {
+		return nil, mixedRoots{}, err
+	}
+	notes, kerr := manifest.CheckManifestKeys(es.chain, keys)
+	if err := keysRefusal(warn, "reading the manifest", notes, kerr); err != nil {
 		return nil, mixedRoots{}, err
 	}
 	_, _ = fmt.Fprint(warn, es.mixedRoots.warning(uploadID))

@@ -2137,6 +2137,7 @@ func selectOrdinal(members []*manifest.Manifest, datasetID string, n int) (*mani
 func newDatasetDiffCmd() *cobra.Command {
 	var region, datasetID, fromSel, toSel string
 	var asJSON bool
+	var trustKeys manifestKeys // #2300
 	cmd := &cobra.Command{
 		Use:   "diff S3_URL --dataset-id ID --from V --to V",
 		Short: "Compare two versions of a dataset (added/removed/modified files)",
@@ -2159,10 +2160,11 @@ func newDatasetDiffCmd() *cobra.Command {
 			}
 			// #1428: a manifest that can't be read could be the version a
 			// selector means (checkUnreadableSelection).
-			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
+			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			fetch := inMemoryFetch(all)
 			resolve := func(sel string) (*manifest.Manifest, error) {
 				m, err := resolveSelector(ctx, all, fetch, datasetID, sel, time.Local)
@@ -2217,6 +2219,7 @@ func newDatasetDiffCmd() *cobra.Command {
 	cmd.Flags().StringVar(&fromSel, "from", "", "Baseline version: a number (v2 → 2), a date (YYYY-MM-DD, local time: the last version made by the end of that day), or an upload ID")
 	cmd.Flags().StringVar(&toSel, "to", "", "Target version: a number, a date (local time) or an upload ID; default HEAD (latest)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -2295,6 +2298,33 @@ func inMemoryFetch(all []*manifest.Manifest) manifest.ChainFetcher {
 	}
 }
 
+// warnDatasetKeys warns on w of the versions in all, of dataset datasetID or
+// of every dataset when it is "", whose encrypted manifests aren't sealed
+// under the key of the version they build on (#2300), as list warns of one
+// upload's chain. sources holds the manifest object each was read from, and
+// trusted is --trust-manifest-key's keys. The dataset commands read no data,
+// so they judge no more than that (manifest.CheckListedManifestKeys); a
+// restore of a version selected by --dataset-id judges its chain as it reads.
+func warnDatasetKeys(ctx context.Context, w io.Writer, all []*manifest.Manifest, sources map[string]manifest.ManifestSource,
+	datasetID string, trusted []string) {
+	members := all
+	if datasetID != "" {
+		members = nil
+		fetch := inMemoryFetch(all)
+		for _, m := range all {
+			id, err := manifest.DatasetIDOf(ctx, m, fetch)
+			if err != nil {
+				id = m.UploadID
+			}
+			if id == datasetID {
+				members = append(members, m)
+			}
+		}
+	}
+	notes, err := manifest.CheckListedManifestKeys(members, sources, trusted)
+	warnManifestKeys(w, notes, err)
+}
+
 // encryptedPruneRefusal is prune's refusal of datasetID, under bucket and
 // prefix, for the versions with an encrypted manifest, encrypted: it names
 // the first, counts the rest, and names the `dataset versions` that marks
@@ -2326,6 +2356,7 @@ type datasetSummary struct {
 func newDatasetListCmd() *cobra.Command {
 	var region string
 	var asJSON bool
+	var trustKeys manifestKeys // #2300
 	cmd := &cobra.Command{
 		Use:   "list S3_URL",
 		Short: "List datasets under an S3 prefix",
@@ -2344,10 +2375,11 @@ the newest version's changes ('dataset versions' lists those).`,
 			if err != nil {
 				return err
 			}
-			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
+			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, "", trustKeys) // #2300
 			// #1428: each row is a dataset's newest version, and a manifest
 			// that can't be read could be any dataset's newest, or a dataset
 			// of its own.
@@ -2407,6 +2439,7 @@ the newest version's changes ('dataset versions' lists those).`,
 	}
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }
 
@@ -2502,6 +2535,7 @@ func (v datasetVersion) manifestForm() string {
 func newDatasetVersionsCmd() *cobra.Command {
 	var region, datasetID string
 	var asJSON bool
+	var trustKeys manifestKeys // #2300
 	cmd := &cobra.Command{
 		Use:   "versions S3_URL --dataset-id ID",
 		Short: "List the versions of one dataset, newest first",
@@ -2534,10 +2568,11 @@ unreadable manifests names it with its error.`,
 			if err != nil {
 				return err
 			}
-			all, unreadable, err := listUploadManifestsChecked(ctx, s3Client, kmsClient, bucket, prefix)
+			all, unreadable, sources, err := listUploadManifestSources(ctx, s3Client, kmsClient, bucket, prefix)
 			if err != nil {
 				return err
 			}
+			warnDatasetKeys(ctx, cmd.ErrOrStderr(), all, sources, datasetID, trustKeys) // #2300
 			versions, encrypted, unreadable := datasetVersionsOf(ctx, datasetID, all, unreadable)
 			// #1428: a manifest that can't be read could be a version of this
 			// dataset, missing from the list. Say so, on stderr.
@@ -2595,5 +2630,6 @@ unreadable manifests names it with its error.`,
 	cmd.Flags().StringVarP(&region, "region", "r", "", regionFlagUsage)
 	cmd.Flags().StringVar(&datasetID, "dataset-id", "", "Dataset ID to list versions of (from 'cargoship dataset list')")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 	return cmd
 }

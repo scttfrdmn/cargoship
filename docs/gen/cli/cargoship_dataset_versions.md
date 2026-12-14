@@ -27,10 +27,11 @@ cargoship dataset versions S3_URL --dataset-id ID [flags]
 ### Options
 
 ```
-      --dataset-id string   Dataset ID to list versions of (from 'cargoship dataset list')
-  -h, --help                help for versions
-      --json                Output as JSON
-  -r, --region string       AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --dataset-id string            Dataset ID to list versions of (from 'cargoship dataset list')
+  -h, --help                         help for versions
+      --json                         Output as JSON
+  -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
 ```
 
 ### Options inherited from parent commands

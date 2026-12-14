@@ -13,16 +13,27 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+
+	"github.com/scttfrdmn/cargoship/pkg/encryption"
 )
 
 // ManifestSource is the manifest object a read used, and its form (#1039).
 type ManifestSource struct {
 	// Bucket and Key locate the object that was read.
 	Bucket, Key string
-	// Encrypted is true for the KMS-encrypted form. Its AEAD authenticates it,
-	// and it is bound to its upload (CSH-SEC-004). Nothing authenticates a
+	// Encrypted is true for the KMS-encrypted form. Its AEAD authenticates it
+	// as sealed for its upload (CSH-SEC-004) by someone who could use KeyID,
+	// and that is all: anyone who may write to the bucket and use some KMS key
+	// the reader may decrypt with can seal one, so a read judges KeyID against
+	// the dataset's key (ManifestStorageGuard, #2300). Nothing authenticates a
 	// plaintext manifest.
 	Encrypted bool
+	// KeyID is, for an encrypted manifest that was read, the KMS key that
+	// unwrapped its data key, as KMS reported it: a key ARN
+	// (encryption.DecryptManifestWithKey, #2300). It is never the key the
+	// envelope names, which its writer chose. "" for a plaintext manifest, and
+	// for one found without being read (LocateManifest).
+	KeyID string
 	// RelocatedFrom is the upload ID the manifest records when it was read as
 	// another upload with DownloadOptions.AllowRelocated, and re-rooted there
 	// (#1426); "" when it records the upload it was read as.
@@ -37,9 +48,14 @@ type ManifestSource struct {
 	Rooted bool
 }
 
-// Form describes the manifest's form.
+// Form describes the manifest's form. An encrypted one is authenticated as
+// sealed under the key it names (#2300): whether that key is the dataset's
+// is the guard's to judge.
 func (s ManifestSource) Form() string {
-	if s.Encrypted {
+	switch {
+	case s.Encrypted && s.KeyID != "":
+		return "encrypted (KMS envelope, authenticated as sealed under " + s.KeyID + ")"
+	case s.Encrypted:
 		return "encrypted (KMS envelope, authenticated)"
 	}
 	return "plaintext (not authenticated)"
@@ -360,6 +376,100 @@ func (e *UnauthenticatedManifestError) claimed() string {
 // Unwrap returns ErrManifestDowngrade.
 func (e *UnauthenticatedManifestError) Unwrap() error { return ErrManifestDowngrade }
 
+// ErrManifestKeyNotTrusted marks an encrypted manifest refused because the
+// KMS key its envelope is sealed under isn't shown to be its dataset's
+// (#2300). Every such refusal is also ErrManifestDowngrade, as every refusal
+// of a manifest that isn't trusted is.
+var ErrManifestKeyNotTrusted = errors.New("the encrypted manifest is sealed under a KMS key that isn't its dataset's")
+
+// ManifestKeyError is ErrManifestKeyNotTrusted with what it judged (#2300).
+//
+// An encrypted manifest's envelope authenticates it as sealed for its upload
+// by someone who could use the key that unwrapped its data key (KeyID), and
+// that is all. A reader may decrypt with more keys than its datasets use, and
+// anyone who may write to the bucket and seal a manifest under one of them
+// could replace a version's manifest, say with one that tombstones files:
+// verify --deep passed it, and restore left those files out. So the key is
+// judged against the dataset's: the key of the version it builds on, and the
+// key the data it names is stored under.
+type ManifestKeyError struct {
+	// UploadID is the version refused, Location its manifest object, and Key
+	// the KMS key its envelope is sealed under.
+	UploadID, Location, Key string
+	// Want is the key it was judged against: the key of Parent, the version
+	// it builds on, when Parent is set; otherwise the key data object DataKey,
+	// which it names, is stored under ("" for the AWS managed key).
+	Want string
+	// Parent is the version it builds on, when Want is that version's key.
+	// Below is the version whose key Want is, when that is a version below
+	// Parent; Sealed says whether Want is that version's envelope's key (its
+	// manifest is encrypted) or the key of its data object DataKey.
+	Parent, Below string
+	Sealed        bool
+	DataKey       string
+	// DataUploadID is the version whose root holds DataKey, when that isn't
+	// UploadID and Want is the key of data it names.
+	DataUploadID string
+	// Err is why how the data it reads is stored couldn't be read, when it
+	// couldn't; Want is then "".
+	Err error
+}
+
+// sealedWhy is why a manifest sealed under another key than its dataset's is
+// refused (#2300).
+const sealedWhy = "An encrypted manifest's envelope shows only that its writer could use the key it is sealed under, " +
+	"and anyone who may write to the bucket and seal a manifest under a KMS key you may decrypt with can store one in " +
+	"its place, say one that leaves files out: it is not trusted"
+
+// Error says which key the manifest is sealed under, what that key was judged
+// against, and how to trust it.
+func (e *ManifestKeyError) Error() string {
+	head := fmt.Sprintf("upload %s's encrypted manifest %s is sealed under KMS key %s", e.UploadID, e.Location, e.Key)
+	if e.Err != nil {
+		return fmt.Sprintf("%s, and couldn't be checked against how the data it reads is stored: %v. Nothing else shows "+
+			"that key is the dataset's, so it is not trusted; %s", head, e.Err, e.way())
+	}
+	return fmt.Sprintf("%s, but %s. %s; %s", head, e.judged(), sealedWhy, e.way())
+}
+
+// judged says what the key was judged against.
+func (e *ManifestKeyError) judged() string {
+	want := e.Want
+	if want == "" {
+		want = "the AWS managed key"
+	}
+	if e.Parent == "" {
+		of := ""
+		if e.DataUploadID != "" && e.DataUploadID != e.UploadID {
+			of = ", of upload " + e.DataUploadID
+		}
+		return fmt.Sprintf("it names data stored with SSE-KMS under %s (object %s%s)", want, e.DataKey, of)
+	}
+	whose, where := e.Parent, "the version it builds on"
+	if e.Below != "" && e.Below != e.Parent {
+		whose, where = e.Below, "below the version it builds on, "+e.Parent
+	}
+	if e.Sealed {
+		return fmt.Sprintf("upload %s, %s, is sealed under %s", whose, where, want)
+	}
+	return fmt.Sprintf("the data of upload %s, %s, is stored with SSE-KMS under %s (object %s)", whose, where, want, e.DataKey)
+}
+
+// way says how past the refusal.
+func (e *ManifestKeyError) way() string {
+	was := ""
+	if e.Want != "" {
+		was = " after " + e.Want
+	}
+	return fmt.Sprintf("if %s is a key of this dataset (a sync with --kms-key-id %s%s), pass --trust-manifest-key %s",
+		e.Key, e.Key, was, e.Key)
+}
+
+// Unwrap returns ErrManifestKeyNotTrusted and ErrManifestDowngrade.
+func (e *ManifestKeyError) Unwrap() []error {
+	return []error{ErrManifestKeyNotTrusted, ErrManifestDowngrade}
+}
+
 // ErrManifestUnchecked means how the data a plaintext manifest decides is
 // stored couldn't be read, so the manifest couldn't be judged (CheckChain,
 // #1629): a HEAD failed for a reason other than the object not being there.
@@ -472,6 +582,62 @@ func NewReadChain(prefix string, chain []*Manifest, srcs map[string]ManifestSour
 	return rc
 }
 
+// sealedLink returns the refusal of chain version i when its manifest and
+// that of the version it builds on are both encrypted, under keys known to
+// differ (#2300); nil otherwise. It takes no request.
+func (c *ReadChain) sealedLink(i int) *ManifestKeyError {
+	v := c.versions[i]
+	j, ok := c.index[v.parent]
+	if !v.src.Encrypted || v.src.KeyID == "" || v.parent == "" || !ok {
+		return nil
+	}
+	p := c.versions[j]
+	if !p.src.Encrypted || p.src.KeyID == "" || encryption.SameKey(p.src.KeyID, v.src.KeyID) {
+		return nil
+	}
+	return &ManifestKeyError{UploadID: v.id, Location: "s3://" + v.src.Bucket + "/" + v.src.Key, Key: v.src.KeyID,
+		Want: p.src.KeyID, Parent: p.id, Sealed: true}
+}
+
+// CheckManifestKeys judges the KMS keys chain c's encrypted versions are
+// sealed under, as a read of the chain judges them, as far as that takes no
+// request (#2300): a version whose manifest is encrypted, and builds on one
+// whose manifest is encrypted too, must be sealed under that version's key.
+// It is for a command that reads the chain's manifests but none of its data,
+// such as dvc export; a read of the data judges more (ManifestStorageGuard).
+// A refusal of a version sealed under a key of trusted, the keys
+// --trust-manifest-key names, is a note instead. It returns the notes, and
+// the refusals joined, each a *ManifestKeyError; nil for a nil c.
+func CheckManifestKeys(c *ReadChain, trusted []string) (notes []string, err error) {
+	if c == nil {
+		return nil, nil
+	}
+	g := &ManifestStorageGuard{trustKeys: trusted}
+	for i := range c.versions {
+		if refusal := c.sealedLink(i); refusal != nil {
+			_ = g.refuseKey(refusal)
+		}
+	}
+	return g.notes, errors.Join(g.refused...)
+}
+
+// CheckListedManifestKeys is CheckManifestKeys for manifests listed under a
+// prefix rather than one chain, as the dataset commands list them: each
+// version whose manifest is encrypted, and builds on a listed one whose
+// manifest is encrypted too, must be sealed under that one's key. srcs holds
+// the manifest object each was read from, by upload ID.
+func CheckListedManifestKeys(manifests []*Manifest, srcs map[string]ManifestSource, trusted []string) (notes []string, err error) {
+	c := &ReadChain{index: map[string]int{}}
+	for _, m := range manifests {
+		if m == nil {
+			continue
+		}
+		c.index[m.UploadID] = len(c.versions)
+		c.versions = append(c.versions, readVersion{id: m.UploadID, src: srcs[m.UploadID], parent: m.PreviousManifestID})
+	}
+	return CheckManifestKeys(c, trusted)
+}
+
 // namedObjectKeys returns the keys of the data objects m names, as it records
 // them: its chunks, then its files' objects.
 func namedObjectKeys(m *Manifest) []string {
@@ -540,8 +706,27 @@ func uploadOf(prefix, key string) (id string, ok bool) {
 //     compacting the version into a later one) is judged by the versions that
 //     name it, as above, and against the upload read when none does.
 //
-// A version whose manifest is encrypted is not judged: its envelope
-// authenticates it. A version that stores its own data under a KMS key is
+// A version whose manifest is encrypted is judged by the KMS key its envelope
+// is sealed under, which the read recorded (ManifestSource.KeyID, #2300): the
+// envelope shows that its writer could use that key, and only that. Anyone who
+// may write to the bucket and seal a manifest under some key the reader may
+// decrypt with can store one, so the key must be the dataset's. When the
+// version it builds on has an encrypted manifest too, it must be that
+// envelope's key, which takes no request. Otherwise it must be the key its own
+// first data object found under a KMS key is stored under, and the key of the
+// first evidence found at or below the version it builds on, as a plaintext
+// version's data is looked for: an encrypted version's key, or data under a
+// KMS key. Each data object a read reads through it, under its root or named
+// by it under another version's, must be stored under it as well: no
+// CargoShip writer stores an encrypted version's data under another key
+// (prune, which alone names other versions' objects, refuses a dataset with
+// an encrypted manifest). One sealed under a key TrustKeys names is noted
+// instead; nothing else (Trust included) turns such a refusal into a note. A
+// key rotation (sync --kms-key-id K2 over versions sealed under K1) is that
+// refusal until K2 is trusted: nothing in the bucket tells it from a planted
+// version. AWS KMS's automatic rotation keeps the key, and its ARN.
+//
+// A plaintext version that stores its own data under a KMS key is
 // judged against that key, though its ancestors' data is under another: that
 // is a key change between syncs, which sync allows. But one that builds on a
 // version whose manifest is encrypted is judged against that version's data
@@ -564,6 +749,7 @@ type ManifestStorageGuard struct {
 	uploadID       string
 	failReads      bool
 	trust          bool
+	trustKeys      []string // keys whose sealed manifests are trusted (#2300)
 	since          time.Time
 	chain          *ReadChain
 
@@ -598,6 +784,15 @@ type storedManifest struct {
 	// builds on (overVerdict, #2232), once overDone.
 	over     error
 	overDone bool
+	// sealed is, for an encrypted manifest, what judgeSealed found, once it
+	// has judged it; link is its verdict against the encrypted version it
+	// builds on, once linkDone (#2300).
+	sealed   *walk
+	link     error
+	linkDone bool
+	// dated is true once written has been read for an encrypted manifest
+	// (sealedBefore).
+	dated bool
 }
 
 // ownData is what HEADs of a chain version's own data objects found: the
@@ -631,9 +826,19 @@ func (g *ManifestStorageGuard) FailReads() *ManifestStorageGuard {
 	return g
 }
 
-// Trust makes a refusal a note (--trust-plaintext-manifest).
+// Trust makes a refusal of a plaintext manifest a note
+// (--trust-plaintext-manifest). It doesn't touch the refusal of an encrypted
+// one: see TrustKeys.
 func (g *ManifestStorageGuard) Trust(trust bool) *ManifestStorageGuard {
 	g.trust = trust
+	return g
+}
+
+// TrustKeys makes the refusal of an encrypted manifest sealed under one of
+// keys, KMS key ARNs, a note (--trust-manifest-key, #2300): the caller says
+// each is a key of the dataset, as one is after a key rotation.
+func (g *ManifestStorageGuard) TrustKeys(keys []string) *ManifestStorageGuard {
+	g.trustKeys = append([]string(nil), keys...)
 	return g
 }
 
@@ -714,11 +919,20 @@ func (g *ManifestStorageGuard) CheckHead(ctx context.Context) error {
 		return errors.New("the guard was given no version chain to check")
 	}
 	w := g.judgeVersion(ctx, 0)
+	// #2300: and every older encrypted version against the encrypted
+	// version it builds on, which takes no request.
+	var links []error
+	for i := 1; i < len(g.chain.versions); i++ {
+		links = append(links, g.sealedLinkVerdict(ctx, i))
+	}
+	if err := errors.Join(append([]error{w.verdict}, links...)...); err != nil {
+		return err
+	}
 	switch {
 	case w.lookup != nil:
 		return w.lookup
-	case w.verdict != nil, w.found, len(w.unseen) == 0:
-		return w.verdict
+	case w.found, len(w.unseen) == 0:
+		return nil
 	}
 	o := g.own[w.unseen[0]]
 	if o.denied != nil {
@@ -1032,11 +1246,14 @@ func (g *ManifestStorageGuard) vouches(ctx context.Context, id string) bool {
 	return v
 }
 
-// vouchesAt is vouches for chain version i.
+// vouchesAt is vouches for chain version i. A version whose manifest is
+// encrypted vouches for nothing (#2300): an object it names is judged against
+// the key it is sealed under (verdict), as no CargoShip writer stores an
+// encrypted version's objects under another key.
 func (g *ManifestStorageGuard) vouchesAt(ctx context.Context, i int) bool {
 	sm := g.manifestOf(ctx, g.chain.versions[i].id)
 	if sm.encrypted {
-		return true
+		return false
 	}
 	o := g.ownOf(ctx, i)
 	if o.err != nil || !o.found || !o.enc.KMS() {
@@ -1060,6 +1277,9 @@ func (g *ManifestStorageGuard) judgeChain(ctx context.Context) error {
 	for i, v := range g.chain.versions {
 		w := g.judgeVersion(ctx, i)
 		switch {
+		case w.lookup != nil && g.manifestOf(ctx, v.id).encrypted:
+			sm := g.manifestOf(ctx, v.id)
+			w.verdict = g.refuseKey(&ManifestKeyError{UploadID: v.id, Location: sm.location, Key: sm.src.KeyID, Err: w.lookup})
 		case w.lookup != nil:
 			sm := g.manifestOf(ctx, v.id)
 			w.verdict = g.refuse(&UnauthenticatedManifestError{UploadID: v.id, Location: sm.location, Err: w.lookup})
@@ -1115,7 +1335,7 @@ func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 	v := g.chain.versions[i]
 	sm := g.manifestOf(ctx, v.id)
 	if sm.encrypted {
-		return w
+		return g.judgeSealed(ctx, i) // #2300
 	}
 	if len(v.own) == 0 && v.foreign == "" && v.claim != "" {
 		g.stat(ctx, sm)
@@ -1312,10 +1532,11 @@ func (g *ManifestStorageGuard) namersOf(key string) []string {
 }
 
 // verdict returns sm's refusal for data object key stored as enc, once per
-// version and encryption; nil for an encrypted manifest.
+// version and encryption. An encrypted manifest is judged by the key it is
+// sealed under (sealedVerdict, #2300).
 func (g *ManifestStorageGuard) verdict(ctx context.Context, sm *storedManifest, key string, enc ObjectEncryption) error {
 	if sm.encrypted {
-		return nil
+		return g.sealedVerdict(ctx, sm, key, enc)
 	}
 	if v, ok := sm.verdicts[enc]; ok {
 		return v
@@ -1375,6 +1596,181 @@ func (g *ManifestStorageGuard) refuse(refusal *UnauthenticatedManifestError) err
 	}
 	g.refused = append(g.refused, refusal)
 	return refusal
+}
+
+// refuseKey records refusal, of an encrypted manifest (#2300), or notes it
+// when the key it is sealed under is one TrustKeys names, and returns what it
+// recorded. Trust (--trust-plaintext-manifest) doesn't touch it.
+func (g *ManifestStorageGuard) refuseKey(refusal *ManifestKeyError) error {
+	for _, k := range g.trustKeys {
+		if encryption.SameKey(k, refusal.Key) {
+			what := refusal.Err
+			if what == nil {
+				what = errors.New(refusal.judged())
+			}
+			g.notes = append(g.notes, fmt.Sprintf("trusted on request (--trust-manifest-key %s): upload %s's encrypted "+
+				"manifest %s is sealed under KMS key %s: %v", k, refusal.UploadID, refusal.Location, refusal.Key, what))
+			return nil
+		}
+	}
+	g.refused = append(g.refused, refusal)
+	return refusal
+}
+
+// judgeSealed judges chain version i, whose manifest is encrypted, by the KMS
+// key its envelope is sealed under (#2300), once: see ManifestStorageGuard.
+// The walk it returns is judgeVersion's: its refusal, a HEAD that failed, or
+// when no key at or below the version it builds on was found, the versions
+// whose data wasn't seen, against which it is judged as their data is read.
+// A version whose key isn't known (its manifest was located, not read) isn't
+// judged.
+func (g *ManifestStorageGuard) judgeSealed(ctx context.Context, i int) walk {
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	if sm.sealed == nil {
+		w := g.sealedWalk(ctx, i, sm)
+		sm.sealed = &w
+	}
+	return *sm.sealed
+}
+
+// sealedWalk is judgeSealed's judgement, of version i, whose manifest is sm.
+func (g *ManifestStorageGuard) sealedWalk(ctx context.Context, i int, sm *storedManifest) walk {
+	key := sm.src.KeyID
+	if key == "" {
+		return walk{}
+	}
+	// The version it builds on, when its manifest is encrypted, shows the
+	// dataset's key, for no request. One sealed under it was written by
+	// someone who may use the dataset's key, whatever its data.
+	v := g.chain.versions[i]
+	j, inChain := g.chain.index[v.parent]
+	inChain = inChain && v.parent != ""
+	if inChain {
+		if pm := g.manifestOf(ctx, v.parent); pm.encrypted && pm.src.KeyID != "" {
+			return walk{verdict: g.sealedLinkVerdict(ctx, i)}
+		}
+	}
+	refusal := &ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: key}
+	// Otherwise its own data, which its writer stored under the key it
+	// sealed it with,
+	switch o := g.ownOf(ctx, i); {
+	case o.err != nil:
+		return walk{lookup: o.err}
+	case o.found && o.enc.KMS() && !encryption.SameKey(o.enc.KMSKeyID, key):
+		refusal.Want, refusal.DataKey = o.enc.KMSKeyID, o.key
+		return walk{verdict: g.refuseSealedData(ctx, sm, refusal)}
+	}
+	if !inChain {
+		return walk{}
+	}
+	// and the key of the first data under a KMS key at or below the
+	// plaintext version it builds on, or of the first encrypted one there.
+	refusal.Parent = v.parent
+	var w walk
+	for k := j; k < len(g.chain.versions); k++ {
+		below := g.chain.versions[k].id
+		if pm := g.manifestOf(ctx, below); pm.encrypted && pm.src.KeyID != "" {
+			if encryption.SameKey(pm.src.KeyID, key) {
+				return walk{}
+			}
+			refusal.Want, refusal.Below, refusal.Sealed = pm.src.KeyID, below, true
+			return walk{verdict: g.refuseKey(refusal)}
+		}
+		switch o := g.ownOf(ctx, k); {
+		case o.err != nil:
+			return walk{lookup: o.err}
+		case o.found && o.enc.KMS():
+			if encryption.SameKey(o.enc.KMSKeyID, key) {
+				return walk{}
+			}
+			refusal.Want, refusal.Below, refusal.DataKey = o.enc.KMSKeyID, below, o.key
+			return walk{verdict: g.refuseSealedData(ctx, sm, refusal)}
+		case o.found:
+			w.found = true
+		case o.key != "":
+			w.unseen = append(w.unseen, k)
+		}
+	}
+	return w // nothing at or below the version it builds on shows a key
+}
+
+// sealedLinkVerdict is the refusal of chain version i, whose manifest is
+// encrypted, against the version it builds on when that one's manifest is
+// encrypted too (ReadChain.sealedLink), once; nil when it is sealed under the
+// same key, or either isn't encrypted or its key isn't known. It takes no
+// request.
+func (g *ManifestStorageGuard) sealedLinkVerdict(ctx context.Context, i int) error {
+	refusal := g.chain.sealedLink(i)
+	if refusal == nil {
+		return nil
+	}
+	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	if !sm.linkDone {
+		sm.linkDone = true
+		refusal.Location = sm.location
+		sm.link = g.refuseKey(refusal)
+	}
+	return sm.link
+}
+
+// sealedVerdict is verdict for sm, an encrypted manifest (#2300): data
+// object key, stored as enc, is read through it, so it must be stored under
+// the key sm is sealed under. It is nil when sm's key isn't known: the
+// manifest wasn't read, so it decides nothing that is.
+func (g *ManifestStorageGuard) sealedVerdict(ctx context.Context, sm *storedManifest, key string, enc ObjectEncryption) error {
+	if sm.src.KeyID == "" || encryption.SameKey(enc.KMSKeyID, sm.src.KeyID) {
+		return nil
+	}
+	if v, ok := sm.verdicts[enc]; ok {
+		return v
+	}
+	// A version already refused is refused once: its data is read through
+	// that refusal.
+	if sm.link != nil {
+		return sm.link
+	}
+	if sm.sealed != nil && sm.sealed.verdict != nil {
+		return sm.sealed.verdict
+	}
+	v := g.refuseSealedData(ctx, sm, &ManifestKeyError{UploadID: sm.uploadID, Location: sm.location, Key: sm.src.KeyID,
+		Want: enc.KMSKeyID, DataKey: key, DataUploadID: g.versionOf(key)})
+	sm.verdicts[enc] = v
+	return v
+}
+
+// refuseSealedData is refuseKey for refusal, of sm, an encrypted manifest
+// judged against the key data is stored under (#2300). One whose manifest
+// object was stored before v0.44.0 (g.since) is noted instead: until v0.43.0
+// CargoShip stored the data of some --kms-key-id uploads (direct ones, those
+// with --transporter none, and resumed ones) under the bucket's default
+// encryption (#946), so the key of such an upload's data shows nothing of its
+// manifest's. S3 dates an object as it stores it, so no manifest stored since
+// is that old.
+func (g *ManifestStorageGuard) refuseSealedData(ctx context.Context, sm *storedManifest, refusal *ManifestKeyError) error {
+	if !g.sealedBefore(ctx, sm) {
+		return g.refuseKey(refusal)
+	}
+	g.notes = append(g.notes, fmt.Sprintf("upload %s's encrypted manifest %s is sealed under KMS key %s, and %s. It was "+
+		"stored on %s, before v0.44.0, when CargoShip could store a --kms-key-id upload's data under the bucket's default "+
+		"encryption, so its data's key doesn't show whether the manifest is the dataset's", refusal.UploadID,
+		refusal.Location, refusal.Key, refusal.judged(), sm.written.UTC().Format(time.DateOnly)))
+	return nil
+}
+
+// sealedBefore reports whether sm, an encrypted manifest, was stored before
+// v0.44.0 (g.since), reading when with a HEAD of it once; false when that
+// HEAD fails.
+func (g *ManifestStorageGuard) sealedBefore(ctx context.Context, sm *storedManifest) bool {
+	if !sm.dated {
+		sm.dated = true
+		if sm.written.IsZero() && sm.src.Key != "" {
+			out, err := g.c.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(sm.src.Bucket), Key: aws.String(sm.src.Key)})
+			if err == nil {
+				sm.written = aws.ToTime(out.LastModified)
+			}
+		}
+	}
+	return !sm.written.IsZero() && sm.written.Before(g.since)
 }
 
 // versionOf returns the upload data object key is stored under, or the upload

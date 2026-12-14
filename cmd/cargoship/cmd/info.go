@@ -26,7 +26,8 @@ func NewInfoCmd() *cobra.Command {
 		verbose  bool
 		json     bool
 
-		allowRelocated bool // #1426
+		allowRelocated bool         // #1426
+		trustKeys      manifestKeys // #2300
 	)
 
 	cmd := &cobra.Command{
@@ -112,6 +113,10 @@ Examples:
 			// The version was read; a chain that failed to resolve is
 			// reported below, and info then exits non-zero.
 			m, src, chainErr := es.own, es.form, err
+			// #2300: as list warns, on stderr, of a chain whose encrypted
+			// manifests aren't sealed under one key.
+			notes, kerr := manifest.CheckManifestKeys(es.chain, trustKeys)
+			warnManifestKeys(cmd.ErrOrStderr(), notes, kerr)
 			// #1426: on stderr with --json, whose stdout is the manifest alone.
 			if note := relocatedNote(uploadID, src.RelocatedFrom) + rootedNote(uploadID, src); json {
 				_, _ = fmt.Fprint(os.Stderr, note)
@@ -281,6 +286,7 @@ Examples:
 	cmd.Flags().BoolVarP(&verbose, "verbose", "v", false, "Show detailed per-shard statistics")
 	cmd.Flags().BoolVar(&json, "json", false, "Output manifest as JSON for scripting")
 	addAllowRelocatedFlag(cmd, &allowRelocated)
+	addTrustManifestKeyFlag(cmd, &trustKeys)
 
 	return cmd
 }
