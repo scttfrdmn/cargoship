@@ -1395,6 +1395,9 @@ Examples:
 				pipelineConfig.UploadID = resumeUploadID
 				pipelineConfig.ResumeMode = true
 				pipelineConfig.ResumeUploadID = resumeUploadID
+				// #2202: and the provenance it was started with, unless this
+				// run extracted its own.
+				pipeline.KeepRecordedProvenance(pipelineConfig, resumed)
 			}
 
 			// #629: pre-write cap gate — refuse an upload that would exceed the
