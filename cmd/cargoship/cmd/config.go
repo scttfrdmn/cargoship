@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -284,137 +285,158 @@ func validateConfig(manager *config.Manager, detailed bool) error {
 
 	// Validate Upload Configuration. #1630: no command reads the upload,
 	// metrics, logging or cargohold keys, so their lines are ℹ️ "(not read)",
-	// not ✅, though their values are still checked.
-	fmt.Println("Upload Configuration:")
-	if cfg.Upload.MaxConcurrency <= 0 {
-		errors = append(errors, "Max concurrency must be positive")
-		fmt.Printf("  ❌ Max Concurrency: %d (invalid)\n", cfg.Upload.MaxConcurrency)
-	} else if cfg.Upload.MaxConcurrency > 100 {
-		warnings = append(warnings, fmt.Sprintf("Max concurrency is very high (%d), may cause resource issues", cfg.Upload.MaxConcurrency))
-		fmt.Printf("  ⚠️  Max Concurrency: %d (high)\n", cfg.Upload.MaxConcurrency)
-	} else {
-		fmt.Printf("  ℹ️  Max Concurrency: %d (not read)\n", cfg.Upload.MaxConcurrency)
+	// not ✅, though their values are still checked. #2217: and each is
+	// listed only when the file sets it. Every one was listed, defaults the
+	// file never set included, each "(not read)". When the file's keys can't
+	// be listed, every one is, so its value is still checked.
+	settings, settingsErr := config.LoadFileSettings(configFile)
+	sets := func(key string) bool {
+		return settingsErr != nil || slices.Contains(settings.Unread, key)
+	}
+	var lines []string
+	line := func(format string, a ...any) { lines = append(lines, fmt.Sprintf(format, a...)) }
+	section := func(title string) {
+		fmt.Println(title)
+		if len(lines) == 0 {
+			fmt.Println("  ℹ️  None set (no command reads these keys)")
+		}
+		for _, l := range lines {
+			fmt.Println(l)
+		}
+		fmt.Println()
+		lines = nil
+	}
+
+	if sets("upload.max_concurrency") {
+		switch mc := cfg.Upload.MaxConcurrency; {
+		case mc <= 0:
+			errors = append(errors, "Max concurrency must be positive")
+			line("  ❌ Max Concurrency: %d (invalid)", mc)
+		case mc > 100:
+			warnings = append(warnings, fmt.Sprintf("Max concurrency is very high (%d), may cause resource issues", mc))
+			line("  ⚠️  Max Concurrency: %d (high)", mc)
+		default:
+			line("  ℹ️  Max Concurrency: %d (not read)", mc)
+		}
 	}
 
 	// Validate chunk size
-	chunkSize := cfg.Upload.ChunkSize
-	if chunkSize != "" {
-		bytes, err := humanize.ParseBytes(chunkSize)
-		if err != nil {
-			errors = append(errors, fmt.Sprintf("Invalid chunk size: %s", chunkSize))
-			fmt.Printf("  ❌ Chunk Size: %s (invalid)\n", chunkSize)
-		} else if bytes < 5*1024*1024 {
-			warnings = append(warnings, "Chunk size below S3 minimum (5MB) for multipart uploads")
-			fmt.Printf("  ⚠️  Chunk Size: %s (below 5MB minimum)\n", chunkSize)
-		} else {
-			fmt.Printf("  ℹ️  Chunk Size: %s (not read)\n", chunkSize)
-		}
-	} else {
-		// #1449: a note, not a warning; it was printed as ⚠️ and not counted,
-		// so the summary said "Warnings: 0" under it.
-		fmt.Println("  ℹ️  Chunk Size: Not set (will use default)")
-	}
-
-	if cfg.Upload.CompressionType != "" {
-		validCompressions := []string{"gzip", "zstd", "none", "lz4", "brotli"}
-		compressionValid := false
-		for _, comp := range validCompressions {
-			if cfg.Upload.CompressionType == comp {
-				compressionValid = true
-				break
+	if chunkSize := cfg.Upload.ChunkSize; sets("upload.chunk_size") {
+		if chunkSize != "" {
+			bytes, err := humanize.ParseBytes(chunkSize)
+			if err != nil {
+				errors = append(errors, fmt.Sprintf("Invalid chunk size: %s", chunkSize))
+				line("  ❌ Chunk Size: %s (invalid)", chunkSize)
+			} else if bytes < 5*1024*1024 {
+				warnings = append(warnings, "Chunk size below S3 minimum (5MB) for multipart uploads")
+				line("  ⚠️  Chunk Size: %s (below 5MB minimum)", chunkSize)
+			} else {
+				line("  ℹ️  Chunk Size: %s (not read)", chunkSize)
 			}
-		}
-		if !compressionValid {
-			errors = append(errors, fmt.Sprintf("Invalid compression type: %s", cfg.Upload.CompressionType))
-			fmt.Printf("  ❌ Compression: %s (invalid)\n", cfg.Upload.CompressionType)
 		} else {
-			fmt.Printf("  ℹ️  Compression: %s (not read)\n", cfg.Upload.CompressionType)
+			// #1449: a note, not a warning; it was printed as ⚠️ and not counted,
+			// so the summary said "Warnings: 0" under it.
+			line("  ℹ️  Chunk Size: Not set (will use default)")
 		}
 	}
 
-	fmt.Printf("  ℹ️  Adaptive Sizing: %t (not read)\n", cfg.Upload.EnableAdaptiveSizing)
-	fmt.Println()
+	if cfg.Upload.CompressionType != "" && sets("upload.compression_type") {
+		validCompressions := []string{"gzip", "zstd", "none", "lz4", "brotli"}
+		if !slices.Contains(validCompressions, cfg.Upload.CompressionType) {
+			errors = append(errors, fmt.Sprintf("Invalid compression type: %s", cfg.Upload.CompressionType))
+			line("  ❌ Compression: %s (invalid)", cfg.Upload.CompressionType)
+		} else {
+			line("  ℹ️  Compression: %s (not read)", cfg.Upload.CompressionType)
+		}
+	}
+
+	if sets("upload.enable_adaptive_sizing") {
+		line("  ℹ️  Adaptive Sizing: %t (not read)", cfg.Upload.EnableAdaptiveSizing)
+	}
+	section("Upload Configuration:")
 
 	// Validate Metrics Configuration
-	fmt.Println("Metrics Configuration:")
-	fmt.Printf("  ℹ️  Enabled: %t (not read)\n", cfg.Metrics.Enabled)
+	if sets("metrics.enabled") {
+		line("  ℹ️  Enabled: %t (not read)", cfg.Metrics.Enabled)
+	}
 	if cfg.Metrics.Enabled {
 		if cfg.Metrics.Namespace == "" {
 			warnings = append(warnings, "Metrics enabled but namespace not set")
-			fmt.Println("  ⚠️  Namespace: Not set")
-		} else {
-			fmt.Printf("  ℹ️  Namespace: %s (not read)\n", cfg.Metrics.Namespace)
+			line("  ⚠️  Namespace: Not set")
+		} else if sets("metrics.namespace") {
+			line("  ℹ️  Namespace: %s (not read)", cfg.Metrics.Namespace)
 		}
 	}
-	fmt.Println()
+	section("Metrics Configuration:")
 
 	// Validate Logging Configuration
-	fmt.Println("Logging Configuration:")
-	validLogLevels := []string{"debug", "info", "warn", "error"}
-	logLevelValid := false
-	for _, level := range validLogLevels {
-		if cfg.Logging.Level == level {
-			logLevelValid = true
-			break
+	if level := cfg.Logging.Level; sets("logging.level") {
+		validLogLevels := []string{"debug", "info", "warn", "error"}
+		switch {
+		case level == "":
+			line("  ℹ️  Level: Not set (will use default)")
+		case !slices.Contains(validLogLevels, level):
+			errors = append(errors, fmt.Sprintf("Invalid log level: %s", level))
+			line("  ❌ Level: %s (invalid)", level)
+		default:
+			line("  ℹ️  Level: %s (not read)", level)
 		}
 	}
-	if !logLevelValid && cfg.Logging.Level != "" {
-		errors = append(errors, fmt.Sprintf("Invalid log level: %s", cfg.Logging.Level))
-		fmt.Printf("  ❌ Level: %s (invalid)\n", cfg.Logging.Level)
-	} else if cfg.Logging.Level != "" {
-		fmt.Printf("  ℹ️  Level: %s (not read)\n", cfg.Logging.Level)
-	} else {
-		fmt.Println("  ℹ️  Level: Not set (will use default)")
-	}
-	fmt.Println()
+	section("Logging Configuration:")
 
 	// Validate the sharding configuration, the cargohold: section (Issue #101)
-	fmt.Println("Sharding Configuration (cargohold:):")
-	fmt.Printf("  ℹ️  Enabled: %t (not read)\n", cfg.CargoHold.Enable)
+	if sets("cargohold.enable") {
+		line("  ℹ️  Enabled: %t (not read)", cfg.CargoHold.Enable)
+	}
 
-	if cfg.CargoHold.ShardCount < 1 || cfg.CargoHold.ShardCount > 100 {
-		errors = append(errors, fmt.Sprintf("Invalid shard count: %d (must be 1-100)", cfg.CargoHold.ShardCount))
-		fmt.Printf("  ❌ Shard Count: %d (invalid)\n", cfg.CargoHold.ShardCount)
-	} else {
-		fmt.Printf("  ℹ️  Shard Count: %d (not read)\n", cfg.CargoHold.ShardCount)
+	if sets("cargohold.shard_count") {
+		if cfg.CargoHold.ShardCount < 1 || cfg.CargoHold.ShardCount > 100 {
+			errors = append(errors, fmt.Sprintf("Invalid shard count: %d (must be 1-100)", cfg.CargoHold.ShardCount))
+			line("  ❌ Shard Count: %d (invalid)", cfg.CargoHold.ShardCount)
+		} else {
+			line("  ℹ️  Shard Count: %d (not read)", cfg.CargoHold.ShardCount)
+		}
 	}
 
 	// #316: single source of truth for the valid set, shared with the
 	// --shard-strategy flag on upload and sync.
-	shardStrategyValid := pipeline.ValidateShardStrategy(cfg.CargoHold.ShardStrategy) == nil
-	if !shardStrategyValid {
-		errors = append(errors, fmt.Sprintf("Invalid shard strategy: %s", cfg.CargoHold.ShardStrategy))
-		fmt.Printf("  ❌ Shard Strategy: %s (invalid)\n", cfg.CargoHold.ShardStrategy)
-	} else {
-		fmt.Printf("  ℹ️  Shard Strategy: %s (not read)\n", cfg.CargoHold.ShardStrategy)
+	if sets("cargohold.shard_strategy") {
+		if pipeline.ValidateShardStrategy(cfg.CargoHold.ShardStrategy) != nil {
+			errors = append(errors, fmt.Sprintf("Invalid shard strategy: %s", cfg.CargoHold.ShardStrategy))
+			line("  ❌ Shard Strategy: %s (invalid)", cfg.CargoHold.ShardStrategy)
+		} else {
+			line("  ℹ️  Shard Strategy: %s (not read)", cfg.CargoHold.ShardStrategy)
+		}
 	}
 
-	if cfg.CargoHold.CompressionLevel < 1 || cfg.CargoHold.CompressionLevel > 22 {
-		errors = append(errors, fmt.Sprintf("Invalid compression level: %d (must be 1-22)", cfg.CargoHold.CompressionLevel))
-		fmt.Printf("  ❌ Compression Level: %d (invalid)\n", cfg.CargoHold.CompressionLevel)
-	} else {
-		fmt.Printf("  ℹ️  Compression Level: %d (not read)\n", cfg.CargoHold.CompressionLevel)
+	if sets("cargohold.compression_level") {
+		if cfg.CargoHold.CompressionLevel < 1 || cfg.CargoHold.CompressionLevel > 22 {
+			errors = append(errors, fmt.Sprintf("Invalid compression level: %d (must be 1-22)", cfg.CargoHold.CompressionLevel))
+			line("  ❌ Compression Level: %d (invalid)", cfg.CargoHold.CompressionLevel)
+		} else {
+			line("  ℹ️  Compression Level: %d (not read)", cfg.CargoHold.CompressionLevel)
+		}
 	}
-	fmt.Println()
+	section("Sharding Configuration (cargohold:):")
 
 	// #989: which keys in the file are read. Unread ones are listed, not
 	// refused: refusing them would break configs that worked before.
 	// #1460: a value the other commands refuse (a boolean key that isn't
 	// true or false, a bad contract price) is an error here too; it used to
 	// be dropped, so the file validated while every command refused it.
-	if s, err := config.LoadFileSettings(configFile); err == nil {
-		printConfigKeyReport(os.Stdout, s)
+	if settingsErr == nil {
+		printConfigKeyReport(os.Stdout, settings)
 		// #1630: each one is a warning, counted in the summary. They were
 		// listed, then summed up as "Warnings: 0".
-		for _, k := range s.Unread {
+		for _, k := range settings.Unread {
 			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (no effect)")
 		}
-		for _, k := range s.CostControl {
+		for _, k := range settings.CostControl {
 			warnings = append(warnings, k+" is set, but CargoShip doesn't read it (budgets live in the budget store)")
 		}
 	} else {
-		errors = append(errors, err.Error())
-		fmt.Printf("❌ %v\n\n", err)
+		errors = append(errors, settingsErr.Error())
+		fmt.Printf("❌ %v\n\n", settingsErr)
 	}
 
 	// Summary
