@@ -291,6 +291,14 @@ say so too:
 - **A recovery scenario if it can strand data.** If the change can leave objects
   billed in S3, a local store unreadable or a file unrestorable, add the steps to
   get out of it to `docs/reference/recovery.md`.
+- **An exit-codes entry for a new exit code.** A command that now exits `1` or
+  `2` where it exited `0`, or the other way round, goes in the release's
+  "Changed in" box in `docs/reference/exit-codes.md`.
+- **A verification row for each new guarantee.** A change that makes a promise
+  (a refusal, a check, a figure the budget books) gets a row in
+  `docs/project/verification.md` that cites the test proving it, as
+  `` `test:Name` ``, so `scripts/ci/check-capabilities.sh` keeps the citation
+  honest.
 - **Regenerated CLI reference.** After any cobra command, flag or help-text
   change, run `bash docs/scripts/gen-cli.sh` and commit `docs/gen/cli`. CI fails a
   pull request whose generated reference is out of date. A new subcommand also
