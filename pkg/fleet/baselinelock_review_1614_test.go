@@ -186,6 +186,16 @@ func TestBaselineStore_LockRecordsHostPIDAndStart(t *testing.T) {
 // a lock file that can't be written is locked opened for reading, so its
 // holder couldn't write its record either, and what the file says was left
 // by an earlier holder. The refusal quoted that pid as the holder's.
+//
+// #2257: the check looked for the record's pid and host anywhere in the
+// refusal, which also names the lock file. That is under the test's
+// temporary directory, whose name ends in a random number, so a run whose
+// number held 99999 failed, with no holder quoted. The refusal is compared
+// whole now, and its holder field by field, and the store sits under a
+// directory named for the record's pid, so the old check fails every time.
+// The holder isn't judged by whether its pid is live: a record of this
+// process, as it would write it, is quoted no more than one of a pid that
+// can't be.
 func TestBaselineStore_ReadOnlyLockQuotesNoHolder(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can write whatever the mode")
@@ -194,13 +204,17 @@ func TestBaselineStore_ReadOnlyLockQuotesNoHolder(t *testing.T) {
 	for name, record := range map[string]string{
 		"a bare pid":    "99999\n",
 		"a full record": "host=elsewhere pid=99999 started=2026-01-01T00:00:00Z\n",
+		"a live pid":    string(lockRecord(time.Now())), // this process's own
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, err := NewBaselineStore(t.TempDir())
+			s, err := NewBaselineStore(filepath.Join(t.TempDir(), "99999"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			path := s.LockPath(control, "w1")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.WriteFile(path, []byte(record), 0o400); err != nil {
 				t.Fatal(err)
 			}
@@ -220,8 +234,12 @@ func TestBaselineStore_ReadOnlyLockQuotesNoHolder(t *testing.T) {
 			if !errors.As(err, &locked) {
 				t.Fatalf("second Lock = %v, want a BaselineLockedError", err)
 			}
-			if locked.PID != 0 || strings.Contains(err.Error(), "99999") || strings.Contains(err.Error(), "elsewhere") {
-				t.Errorf("second Lock = %v (%+v); want no holder quoted from a lock file its holder couldn't write", err, locked)
+			if locked.PID != 0 || locked.Host != "" || !locked.Started.IsZero() {
+				t.Errorf("second Lock = %+v; want no holder quoted from a lock file its holder couldn't write", locked)
+			}
+			want := "another process holds the lock " + path + ` for writer "w1" at ` + control
+			if err.Error() != want {
+				t.Errorf("second Lock = %q\nwant %q: no holder quoted from a lock file its holder couldn't write", err, want)
 			}
 		})
 	}
