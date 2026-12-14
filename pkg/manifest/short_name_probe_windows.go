@@ -26,6 +26,12 @@ import (
 // itself, is written. A name it can't look up is refused. The existing-file
 // policy asks it too, of a path that opens something (checkExisting, #2105
 // review, L2).
+//
+// #2235 (follow-up to item 2): the name found is compared with the name
+// upcased as NTFS upcases them (upcase). strings.EqualFold folds ſ with s
+// and the Kelvin sign with k, which NTFS keeps apart (#2192), so a file
+// found for an alias-form name whose own name only EqualFold took for it
+// would have been replaced through its alias.
 func aliasedAtWrite(root *os.Root, rel string) error {
 	if !hasAliasForm(rel) {
 		return nil
@@ -47,7 +53,7 @@ func aliasedAtWrite(root *os.Root, rel string) error {
 					return nil // nothing is there, nor under it, to replace
 				case err == nil:
 					_ = syscall.FindClose(h)
-					if opened := syscall.UTF16ToString(found.FileName[:]); !strings.EqualFold(opened, name) {
+					if opened := syscall.UTF16ToString(found.FileName[:]); upcase(opened) != upcase(name) {
 						return &aliasedWriteError{aliasRefusal(rel, name, opened, i < len(names)-1)}
 					}
 					continue // the file or directory of that name, as any is
@@ -109,6 +115,6 @@ func makesShortNames(root *os.Root, destDir string) (makes bool, assumed error) 
 			buf = make([]uint16, n)
 			continue
 		}
-		return !strings.EqualFold(filepath.Base(syscall.UTF16ToString(buf[:n])), name), nil
+		return upcase(filepath.Base(syscall.UTF16ToString(buf[:n]))) != upcase(name), nil
 	}
 }

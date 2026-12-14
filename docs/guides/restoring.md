@@ -323,6 +323,17 @@ alias was taken for a file of that name: `--skip-existing` counted the stored
 file as kept, and the default policy refused the whole restore, saying
 `LONGFI~1.TXT` already exists. The other files restore.
 
+Since v0.53.0 these checks compare names as NTFS does
+([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). NTFS keeps a
+long s (`ſ`) apart from `S`, and a dotless i (`ı`) apart from `I`. Before, a
+file such as `ſongfi~1.txt` in the directory was taken for a file named
+`SONGFI~1.TXT`. A stored `SONGFI~1.TXT`, which the volume opens as
+`SongFileName.txt`, then went to the existing-file policy as it did in
+v0.51.1. The default policy refused the whole restore, and `--skip-existing`
+counted the stored file as kept. Only the check just before the write stopped
+`--overwrite`. Now that file fails under every policy like any other alias,
+and the other files restore.
+
 Each file whose path has a name in 8.3 form is checked once more just before
 it is written, on any Windows volume. So a file that another process creates
 during the restore, such as `LongFileName.txt`, isn't replaced through the alias
