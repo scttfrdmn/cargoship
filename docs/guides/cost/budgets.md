@@ -903,8 +903,16 @@ the request", "has no S3 prices for" the region, "doesn't list this price",
 or "rejected the request".
 
 Records already folded into a carried-forward total become one entry for their
-project, priced as `STANDARD`. The totals keep no region, class or object
-count, so every price is raised to what the records cost, if that was more.
+project. It errs high: `STANDARD`, the dearest class cargoship uploads to, on
+the records' raw bytes, from the first record's time. The totals keep no
+region, class or object count, so it is priced as a record that names no
+region: when the records cost more than that books in its first month, its
+monthly price is raised by as much as they were dearer, up to `STANDARD`'s
+ceiling (×1.94 the table's), and the rest of what they cost is booked once,
+in its first month
+([#2278](https://github.com/scttfrdmn/cargoship/issues/2278)). Most of a
+difference that large is requests for more objects than the totals count,
+which no later month books again.
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release

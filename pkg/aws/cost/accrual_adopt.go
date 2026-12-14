@@ -110,16 +110,6 @@ type scale struct {
 // even is a scale of k for every price, the table's.
 func even(k float64) scale { return scale{storage: k, standard: k, monitoring: k, requests: k} }
 
-// scaledTo is a scale of k for every price, k being how much dearer than
-// the table the record was (dearer): RateRegional when that is more than 1.
-func scaledTo(k float64) scale {
-	s := even(k)
-	if k > 1 {
-		s.source = RateRegional
-	}
-	return s
-}
-
 // rate is the rate of an entry of class, recorded as recorded when that is
 // a class CargoShip doesn't model, at now, and whether the table has the
 // class's own storage price. Each table price is scaled as s says before the
@@ -611,11 +601,17 @@ func recordedList(r CostRecord) float64 {
 // for, carried since prev, the totals adoption saw before, which held peak
 // at most. It errs high (§2.4): STANDARD, the dearest class CargoShip
 // uploads to, on the records' raw bytes, all of it from the first carried
-// record's time, as one object a record. The totals keep no region, so, as
-// for a record of none (regional), every price is scaled by as much as the
-// carried records were recorded dearer than that (carriedFloor), erring
-// high. Its id is the project's and the totals it was made between, so
-// every writer makes the same one.
+// record's time, as one object a record. The totals keep no region, so it
+// is priced as a record of none is (regional, with no evidence, which is a
+// region's), with k as much as the carried records were recorded dearer
+// than that (carriedFloor): its storage price scaled by k as far as
+// STANDARD's ceiling, its requests by k, and the rest of its share of their
+// cost (k times its first month at the table's prices) booked once, in its
+// first month (floor). k is mostly requests for objects the totals don't
+// count, which no later month books again (#2278: every price scaled by k,
+// uncapped, records of many small objects accrued ×20 STANDARD's price
+// every month). Its id is the project's and the totals it was made
+// between, so every writer makes the same one.
 func (p accrualPricer) carriedEntry(project string, c CarriedTotals, prev, peak, seen AccrualSeen, residual recordCount, now time.Time) AccrualEntry {
 	sum := sha256.Sum256([]byte("carried\x00" + project + "\x00" + seenKey(prev) + "\x00" + seenKey(peak) + "\x00" + seenKey(seen)))
 	start := seen.First
@@ -630,7 +626,11 @@ func (p accrualPricer) carriedEntry(project string, c CarriedTotals, prev, peak,
 		AccrueFrom: start,
 		Origin:     AccrualCarried,
 	}
-	p.price(&e, scaledTo(p.carriedFloor(c, now)), now)
+	k := p.carriedFloor(c, now)
+	p.price(&e, even(1), now)
+	share := k * e.firstMonth()
+	p.price(&e, regional(&e, nil, k), now)
+	p.floor(&e, share)
 	return e
 }
 
