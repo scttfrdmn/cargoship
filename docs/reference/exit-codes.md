@@ -151,6 +151,71 @@ restore again later. See
   logoff or shutdown usually ends the process without a signal, unless it
   runs as a service.
 
+::: warning Changed in v0.53.0
+**New exit `1`s.** Each of these exited `0` before:
+
+- `access-check` of a bucket it can't reach: no such bucket, credentials S3
+  refuses, the wrong region's endpoint, or no answer from S3 to any check. It
+  writes no report for that bucket
+  ([#2209](https://github.com/scttfrdmn/cargoship/issues/2209)).
+- `download --files` with a path the manifest doesn't hold, once it has
+  downloaded the files that are there; a `--dry-run` still exits `0`
+  ([#2210](https://github.com/scttfrdmn/cargoship/issues/2210)).
+- An `upload --generate-dvc-files` or `--dvc-auto` step that fails. The upload
+  is kept, and the error says `upload <ID> is stored`
+  ([#2213](https://github.com/scttfrdmn/cargoship/issues/2213)).
+
+These refusals exit `1` where the run used to report success with a wrong
+result:
+
+- A restore to macOS of two names that are one under Unicode case folding,
+  such as `ſ.txt` and `s.txt`, which wrote both into one file
+  ([#2192](https://github.com/scttfrdmn/cargoship/issues/2192)).
+- `verify` of a version that holds a file and files under it, such as `d`
+  beside `d/x.txt`, which no restore can write
+  ([#2195](https://github.com/scttfrdmn/cargoship/issues/2195)).
+- `sync`, and a `ghostship run` cycle that reads its manifests from S3, on a
+  version whose dataset reads files from older data objects that are gone.
+  They reported no changes
+  ([#2196](https://github.com/scttfrdmn/cargoship/issues/2196)).
+- A resume whose source lacks more of the files the interrupted run stored
+  than its cap allows. It completed without them
+  ([#2204](https://github.com/scttfrdmn/cargoship/issues/2204)).
+- A reader of a plaintext manifest that builds on an encrypted version and is
+  stored under another KMS key
+  ([#2232](https://github.com/scttfrdmn/cargoship/issues/2232)).
+
+A run that left files out also exits `1`, as a failed run did before, but it
+has stored its manifest (see [Notes](#notes)).
+
+**New exit `2`s.** Each of these used to run with a flag or setting ignored,
+or exit `0` having done nothing. It now exits `2` before anything runs
+([#2213](https://github.com/scttfrdmn/cargoship/issues/2213), unless another
+issue is named):
+
+- A config file that sets a budget under `cost_control`, on `upload`, `sync`,
+  `create upload`, `resume`, `migrate` and `ghostship run`. Since v0.52.0 such
+  a run was refused at the budget gate, so this adds the runs that never
+  reached it and exited `0` with the budget unenforced, such as a sync with
+  no changes. `sync --dry-run` isn't refused
+  ([#2217](https://github.com/scttfrdmn/cargoship/issues/2217)).
+- `ghostship run --public-key` or `--config-baseline-dir` without
+  `--config-url`, and `ghostship run --strict` with `SOURCE_DIR S3_URL`
+  ([#2208](https://github.com/scttfrdmn/cargoship/issues/2208)).
+- `lifecycle --prefix` without `--template`, and `lifecycle --list-templates`
+  with `--bucket`, `--prefix` or `--region`
+  ([#2212](https://github.com/scttfrdmn/cargoship/issues/2212)).
+- Two `config` modes at once (`--validate` or `--validate-detailed`, `--show`,
+  `--edit`), `config --format` without `--show`, and `config --file` with no
+  mode.
+- `--region` on `cost history` and the `cost budget` commands, which read no
+  prices and no bucket. `cost budget reconcile --region` is unchanged.
+- `upload --dvc-output-dir` without `--generate-dvc-files`.
+- `restore jobs check --job-id A B`, when the two IDs differ.
+- `verify --quick --deep`.
+- `balance --yes` or `--tag-chunks` without `--execute`.
+:::
+
 ::: warning Changed in v0.51.0
 Several mistakes in the command line exited `1`, and some only after an AWS
 call, a scan or a report
