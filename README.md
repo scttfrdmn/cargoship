@@ -211,7 +211,7 @@ Full documentation lives at **[cargoship.app](https://cargoship.app)**.
 
 ## Project status and license
 
-CargoShip is at **v0.52.2**. It is pre-1.0 and hasn't yet been declared beta. The
+CargoShip is at **v0.53.0**. It is pre-1.0 and hasn't yet been declared beta. The
 archive format is stable, and archives stay readable when you upgrade, but CLI
 behaviour can still change between minor releases (see
 [Upgrading](https://cargoship.app/start/upgrading)). The
