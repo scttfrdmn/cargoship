@@ -85,11 +85,30 @@ func (j *Job) addSent(class types.StorageClass) {
 // addResumed counts the stored chunk a resume skips for job, in the class
 // the interrupted run stored it in (resumedChunkClass, #1497): its files'
 // bytes, which the interrupted run archived (#1820), and what S3 stores of
-// it (resumedChunkBytes, #1702).
+// it (resumedChunkBytes, #1702). #2199: in Result.ResumedByClass too, since
+// S3 has billed it since that run.
 func (p *Pipeline) addResumed(ctx context.Context, job *Job, cfg *S3UploaderConfig) {
 	class := p.resumedChunkClass(ctx, job, cfg)
 	stored, estimated := p.resumedChunkBytes(ctx, job, cfg)
-	job.addTotal(class, ClassTotal{Bytes: job.Chunk.TotalSize, Stored: stored, Objects: 1, Estimated: estimated})
+	t := ClassTotal{Bytes: job.Chunk.TotalSize, Stored: stored, Objects: 1, Estimated: estimated}
+	job.addTotal(class, t)
+	job.addFound(class, t)
+}
+
+// addFound counts o, which a resume found stored in class, in j's
+// resumedByClass (#2199). An unset class is STANDARD, as for addTotal.
+func (j *Job) addFound(class types.StorageClass, o ClassTotal) {
+	if class == "" {
+		class = types.StorageClassStandard
+	}
+	j.storedByClassMu.Lock()
+	defer j.storedByClassMu.Unlock()
+	if j.resumedByClass == nil {
+		j.resumedByClass = make(map[types.StorageClass]ClassTotal, 1)
+	}
+	t := j.resumedByClass[class]
+	t.add(o)
+	j.resumedByClass[class] = t
 }
 
 // storedChunkBytes is what S3 stores of j's uploaded chunk (#1702): the bytes
@@ -123,17 +142,25 @@ func (p *Pipeline) resumedChunkBytes(ctx context.Context, job *Job, cfg *S3Uploa
 	return job.Chunk.TotalSize, true
 }
 
-// addStoredByClass adds what j stored in each class to r.StoredByClass.
+// addStoredByClass adds what j stored in each class to r.StoredByClass, and
+// what of it a resume found stored to r.ResumedByClass (#2199).
 func (r *Result) addStoredByClass(j *Job) {
 	j.storedByClassMu.Lock()
 	defer j.storedByClassMu.Unlock()
-	for class, t := range j.storedByClass {
-		if r.StoredByClass == nil {
-			r.StoredByClass = make(map[types.StorageClass]ClassTotal, len(j.storedByClass))
+	addClassTotals(&r.StoredByClass, j.storedByClass)
+	addClassTotals(&r.ResumedByClass, j.resumedByClass)
+}
+
+// addClassTotals adds each class's total of from to *to, making *to when it
+// is nil and from has any.
+func addClassTotals(to *map[types.StorageClass]ClassTotal, from map[types.StorageClass]ClassTotal) {
+	for class, t := range from {
+		if *to == nil {
+			*to = make(map[types.StorageClass]ClassTotal, len(from))
 		}
-		sum := r.StoredByClass[class]
+		sum := (*to)[class]
 		sum.add(t)
-		r.StoredByClass[class] = sum
+		(*to)[class] = sum
 	}
 }
 

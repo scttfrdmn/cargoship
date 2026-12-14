@@ -709,8 +709,14 @@ may have stored`.
   host), an upload that is a version after its dataset's first exits `2`,
   naming `cargoship resume <upload-id>` on the host that started it: only the
   state records the files the version changes.
-- **Budgets.** `cargoship resume` checks the upload's project budget for what is
-  left to upload (`--ignore-budget` skips that). An interrupted upload records no
+- **Budgets.** A resume checks the upload's project budget for the whole
+  upload (`--ignore-budget` skips that): what is left to upload, priced from
+  now, and what the interrupted runs stored, priced from when the first run
+  started, since S3 has billed it from then. Before v0.53.0 `cargoship resume`
+  checked only what was left, and `upload --resume` and `create upload
+  --resume` priced the whole source from now
+  ([#2199](https://github.com/scttfrdmn/cargoship/issues/2199)), so a resume
+  may now be refused where it passed. An interrupted upload records no
   cost, so a resume that completes it (`cargoship resume`, `upload --resume` or
   `create upload --resume`) records the whole upload: the bytes of the files
   its objects hold, each once. Before v0.51.0 it left out the chunks the
@@ -718,6 +724,10 @@ may have stored`.
   total, which counts each file `--enable-dedup` stored once as a duplicate of
   another; it is now what the same upload, uninterrupted, records
   ([#1837](https://github.com/scttfrdmn/cargoship/issues/1837)).
+  Since v0.53.0 the record's accrual entry starts when the first run did, and
+  books what the interrupted runs stored from then, so the storage between
+  the interruption and the resume is no longer left out
+  ([Budgets](cost/budgets.md#where-budgets-are-stored)).
   `cargoship resume` finishes an upload started with
   `--auto-tier` tiered, with the thresholds its saved state records. Since
   v0.52.0 it checks the budget at the dearest storage class `--auto-tier` can

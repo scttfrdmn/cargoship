@@ -142,11 +142,15 @@ func TestCreateUploadResume_KeepsTheStorageClass(t *testing.T) {
 		e := newUploadEmulator(t)
 		useBudgetStore(t)
 		const prefix, project = "create-resume-class-1887-gate", "create-resume-class-1887-gate"
-		src, _ := interrupted(t, e, prefix)
+		src, id := interrupted(t, e, prefix)
 		over := e.gateRefusal(t, src, prefix, project)
 		mgr, err := loadCostManager(context.Background())
 		require.NoError(t, err)
-		load := budgetLoad{sizeGB: treeGB(t, src), members: treeMembers(t, src)} // #1970
+		state, err := resume.LoadState(id)
+		require.NoError(t, err)
+		// #1970, and #2199: what the interrupted run stored from its start.
+		load := resumedLoad(budgetLoad{sizeGB: treeGB(t, src), members: treeMembers(t, src)}, state)
+		require.NotNil(t, load.stored)
 		want := gatedCost(t, mgr, cargoconfig.StorageClassGlacier, *over.Projection, project, load)
 		require.NotEqual(t, gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project, load), want)
 		assert.InDelta(t, want, over.AdditionalCost, 1e-12, "priced at GLACIER, not at --storage-class's STANDARD")
@@ -258,11 +262,15 @@ func TestCreateUploadResume_AutoTierGatesAndRecordsEachClass(t *testing.T) {
 		e := newUploadEmulator(t)
 		useBudgetStore(t)
 		const prefix, project = "create-resume-tiers-1887-gate", "create-resume-tiers-1887-gate"
-		src, _ := interrupted(t, e, prefix)
+		src, id := interrupted(t, e, prefix)
 		over := e.gateRefusal(t, src, prefix, project)
 		mgr, err := loadCostManager(ctx)
 		require.NoError(t, err)
-		load := budgetLoad{sizeGB: treeGB(t, src), members: treeMembers(t, src)} // #1970
+		state, err := resume.LoadState(id)
+		require.NoError(t, err)
+		// #1970, and #2199: what the interrupted run stored from its start.
+		load := resumedLoad(budgetLoad{sizeGB: treeGB(t, src), members: treeMembers(t, src)}, state)
+		require.NotNil(t, load.stored)
 		worst := dearestGated(t, mgr, autoTierClasses(selector), *over.Projection, project, load)
 		require.Less(t, gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project, load), worst)
 		assert.InDelta(t, worst, over.AdditionalCost, 1e-12, "priced at the dearest class --auto-tier reaches, in the window")

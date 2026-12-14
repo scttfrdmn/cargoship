@@ -1441,6 +1441,9 @@ Examples:
 					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf)), classes: autoTierClasses(tierSelector)}
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, sf) // #1970
+					// #2199: a resume's record books what the interrupted runs
+					// stored from when the first started, so the gate does.
+					load = resumedLoad(load, resumed)
 					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), mgr, dvcProject, cargoconfig.StorageClass(storageClass), region, load); err != nil {
 						return err
 					}
@@ -1550,7 +1553,8 @@ Examples:
 				// #2050 review round 1: a cycle's leftovers are recorded as the
 				// upload is below (recordUploadCost).
 				held := completedCost{projectID: dvcProject, storageClass: storageClass, region: region,
-					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix)}
+					uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
+					resumed: resumedRunOf(resumed, result)} // #2199
 				if dvcProject != "" {
 					held.tags = uploadTagMap
 				}
@@ -1598,11 +1602,13 @@ Examples:
 				uploadedBytes = resumeRecordedBytes(pipe.GetManifest(), result, uploadedBytes)
 				uploadedStored = resumeRecordedStored(pipe.GetManifest(), result, uploadedStored)
 			}
-			location := cost.UploadLocation(bucket, prefix)
+			// #2199: and what the interrupted runs stored booked from when the
+			// first one started.
+			location, run := cost.UploadLocation(bucket, prefix), resumedRunOf(resumed, result)
 			if dvcProject != "" {
-				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap)
+				recordUploadCost(ctx, cmd, dvcProject, storageClass, region, location, result, uploadedBytes, uploadedStored, uploadTagMap, run)
 			} else if budgetStoreExists() {
-				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil)
+				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil, run)
 			}
 
 			// #2213: a DVC step that was asked for and failed fails the run
@@ -3746,15 +3752,17 @@ func uploadManifestExists(ctx context.Context, s3Client *s3.Client, bucket, pref
 // whose objects are in several storage classes (--auto-tier) is recorded per
 // class (#1497; see uploadClassUsage). location is where it is stored,
 // cost.UploadLocation(bucket, prefix), which each class's accrual entry
-// records (#1472).
+// records (#1472). resumed is, for an upload --resume, what the upload's
+// interrupted runs stored, which its entries book from the first run's
+// start (#2199); nil for a new upload.
 func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storageClass, region, location string, result *pipeline.Result,
-	bytes, stored int64, tags map[string]string) {
+	bytes, stored int64, tags map[string]string, resumed *resumedRun) {
 	// #2043 review M1: a resume's, with the early deletion of what its sweep
 	// deleted (recordResumeCost). The callers record only with a project or
 	// into an existing budget store, as recordCompletedCost does.
 	recordResumeCost(ctx, cmd.ErrOrStderr(), nil, completedCost{projectID: projectID, storageClass: storageClass,
 		region: region, uploadID: result.UploadID, bytes: bytes, stored: stored, objects: result.StoredObjects(),
-		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location}, result)
+		usage: uploadClassUsage(storageClass, result, bytes, stored), tags: tags, location: location, resumed: resumed}, result)
 }
 
 // uploadClassUsage is what the budget ledger records for a completed upload:

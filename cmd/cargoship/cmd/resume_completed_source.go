@@ -178,6 +178,8 @@ func settleCompleted(ctx context.Context, out, warn io.Writer, store syncManifes
 // round 3), or else c's. The upload's storage class is its state's,
 // and its size what its files hold, as a resume records it
 // (resumedUploadBytes), in the objects its manifest names (manifestObjects).
+// Its accrual entry books it from when the upload's first run started, as a
+// resume's record books what the interrupted runs stored (#2199).
 // The manifest doesn't record which class each object is in, so an
 // --auto-tier upload is recorded in the class it was started with. mgr is the
 // run's manager, nil to load one; a run's is read again first (#1951
@@ -243,6 +245,12 @@ func recordFoundCompleted(ctx context.Context, warn io.Writer, mgr *cost.Manager
 		c.storageClass = state.StorageClass
 	}
 	c.bytes, c.stored, c.objects = resumedUploadBytes(m, state.TotalBytes), manifest.UploadStoredBytes(m), manifestObjects(m) // #1702
+	// #2199: runs before this one stored all of it, from when the first
+	// started, which errs high by what the later ones stored. Booked from
+	// now, none of its storage until now was.
+	if !state.StartTime.IsZero() {
+		c.resumed = &resumedRun{since: state.StartTime, state: state, whole: true}
+	}
 	recordCompletedCost(ctx, warn, mgr, c)
 }
 

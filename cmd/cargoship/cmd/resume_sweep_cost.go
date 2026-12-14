@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // recordResumeCost is recordCompletedCost for a resume whose run returned
@@ -103,6 +105,117 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		Reason: cost.CloseDelete, Classes: classes}})
 	printDeletions(warn, warn, reps, "the objects the resume removed", "the resumed upload")
 	printOverruns(warn, mgr.BudgetOverruns(earlyDeletionBookings(reps)), "the early deletion it booked")
+}
+
+// resumedRun is what a resume's record of its whole upload knows of what
+// the upload's interrupted runs stored before it (#2199): when the first of
+// them started, what the upload's local resume state says they stored, and
+// the resumed run's result, which counts what the resume found stored. S3
+// has billed that data since those runs. Recorded from the resume's time,
+// its storage from the interruption to the resume was never booked.
+type resumedRun struct {
+	// since is when the upload's first run started: its state's StartTime,
+	// or, with no state, its partial manifest's CreatedAt.
+	since  time.Time
+	state  *resume.UploadState // nil when the upload has none here
+	result *pipeline.Result
+	// whole is set for an upload a resume found completed, which nothing
+	// recorded (recordFoundCompleted): runs before it stored all of it.
+	whole bool
+}
+
+// resumedRunOf is the resumedRun of the run that resumed the upload of
+// state and returned result; nil when state is nil, a run that resumed
+// nothing, or one whose state doesn't say when it started.
+func resumedRunOf(state *resume.UploadState, result *pipeline.Result) *resumedRun {
+	if state == nil || state.StartTime.IsZero() {
+		return nil
+	}
+	return &resumedRun{since: state.StartTime, state: state, result: result}
+}
+
+// usage is usage, the classes r's record books, each with what of it the
+// interrupted runs stored (of), where it sets none. A nil r is a record of
+// no resume, and gives usage as it is.
+func (r *resumedRun) usage(usage []cost.ClassUsage) []cost.ClassUsage {
+	if r == nil {
+		return usage
+	}
+	out := slices.Clone(usage)
+	for i := range out {
+		if out[i].Resumed == nil {
+			out[i].Resumed = r.of(out[i])
+		}
+	}
+	return out
+}
+
+// of is what of u, a class r's record books, the interrupted runs stored,
+// since the upload's first run started (since), in what u is priced on:
+// what S3 stores where u's StoredBytes are given, its raw bytes otherwise.
+// nil when they stored none of it.
+//   - A chunked upload's is what the resume found stored in u's class
+//     (pipeline.Result.ResumedByClass): the chunks it skipped, at what S3
+//     stores of each, and what it left out of its manifest and couldn't
+//     delete.
+//   - A direct upload's files are what its state records the runs stored
+//     (CompletedBytes, CompletedFiles): S3 stores each file as it is.
+//     Under --auto-tier they are given to each class, which books no more
+//     of them than its own size (cost.ResumedUsage), erring high.
+//   - What the resume's sweep deleted, and the chunks a chunked upload's
+//     resume stored again and deleted, were stored by those runs too.
+//   - An upload a resume found completed (whole) was stored whole by them.
+//
+// Each errs high by what a run after the first stored, which it books from
+// the first's start.
+func (r *resumedRun) of(u cost.ClassUsage) *cost.ResumedUsage {
+	if r == nil || r.since.IsZero() {
+		return nil
+	}
+	bytes, objects := u.SizeBytes, u.Objects
+	if u.StoredBytes > 0 {
+		bytes = u.StoredBytes
+	}
+	if !r.whole {
+		class := types.StorageClass(u.StorageClass)
+		res := r.result
+		if res == nil {
+			res = &pipeline.Result{DirectUpload: true} // what the state records, alone
+		}
+		var t pipeline.ClassTotal
+		if res.DirectUpload {
+			// The files the resume found stored are the state's, which
+			// count those it left out of its manifest, and deleted or
+			// couldn't, too.
+			t = sumClassTotals(class, res.Swept.ByClass)
+			if st := r.state; st != nil {
+				done := max(st.CompletedBytes, 0)
+				t.Bytes, t.Stored, t.Objects = t.Bytes+done, t.Stored+done, t.Objects+max(st.CompletedFiles, 0)
+			}
+		} else {
+			t = sumClassTotals(class, res.ResumedByClass, res.Swept.ByClass, res.ReplacedDeleted)
+		}
+		bytes, objects = t.Bytes, t.Objects
+		if u.StoredBytes > 0 {
+			bytes = t.Stored
+		}
+	}
+	if bytes <= 0 {
+		return nil
+	}
+	return &cost.ResumedUsage{Since: r.since, Bytes: bytes, Objects: objects}
+}
+
+// sumClassTotals is class's total in each of by, summed.
+func sumClassTotals(class types.StorageClass, by ...map[types.StorageClass]pipeline.ClassTotal) pipeline.ClassTotal {
+	var sum pipeline.ClassTotal
+	for _, m := range by {
+		t := m[class]
+		sum.Bytes += t.Bytes
+		sum.Stored += t.Stored
+		sum.Objects += t.Objects
+	}
+	return sum
 }
 
 // minimumDurationDeleted is what result's run deleted in each class with a
