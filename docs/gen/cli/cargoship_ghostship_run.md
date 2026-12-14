@@ -21,7 +21,9 @@ writers/&lt;id&gt;/, where 'fleet status' and 'fleet monitor' never look.
 
 With a config file, each entry in 'watch_paths' is backed up as its own source under
 one writer prefix (writers/&lt;id&gt;/). 'archival_rules' are ignored in sync mode (they
-belong to the legacy per-file model).
+belong to the legacy per-file model). A config file isn't signed or verified, so
+--public-key and --config-baseline-dir, which only --config-url reads, are refused
+with it (#2208), and --strict is refused with SOURCE_DIR S3_URL.
 
 A watch path that is a symbolic link, or has one in a directory above it, is
 refused unless the config sets 'follow_root_symlink: true' on it. The agent then
@@ -76,8 +78,8 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
 ```
       --allow-empty-source           With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead
       --compression-level int        Fixed zstd level (1-22); 0 = content-aware per-chunk selection
-      --config string                Ghostship config file (fleet mode); backs up each watch_paths entry
-      --config-baseline-dir string   Directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)
+      --config string                Ghostship config file (fleet mode); backs up each watch_paths entry. It isn't signed or verified: keep it writable only by the agent's owner, or use --config-url
+      --config-baseline-dir string   With --config-url: directory holding the last signed config this writer adopted, which every pulled config is checked against, and the lock that keeps a second agent for the writer from running; keep it on a local disk (default ~/.cargoship/fleet-baseline)
       --config-url string            Pull a signed config from S3 (s3://BUCKET/BASE); reads BASE/fleet/<id>/config.yaml, verified against --public-key
       --drop-encryption              With SOURCE_DIR S3_URL: back up with weaker encryption than the dataset has (no --kms-key-id, or no --encrypt-manifest) by starting a new dataset with a full version; refused without it. A config sets drop_encryption on a watch path instead
       --encrypt-manifest             Encrypt manifests with KMS envelope encryption (needs a KMS key); a config's encrypt_manifest: true also turns it on
@@ -89,7 +91,7 @@ cargoship ghostship run [SOURCE_DIR S3_URL] [flags]
       --max-delete-percent int       With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead (default 50)
       --no-manifest-cache            Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle
       --once                         Run a single cycle and exit (for cron / testing)
-      --public-key string            PEM ed25519 public key the pulled config must verify against (required with --config-url)
+      --public-key string            PEM ed25519 public key the pulled config must verify against (required with --config-url, and refused without it)
   -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-count int              Number of shards for parallel uploads (1-100) (default 10)
       --shard-strategy string        Shard distribution strategy (round-robin, hash, size, type, directory) (default "round-robin")
