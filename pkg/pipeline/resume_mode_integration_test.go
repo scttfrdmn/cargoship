@@ -25,7 +25,9 @@ import (
 )
 
 // holdAfterFirstMatch lets the first object whose path contains marker through
-// and holds every request for any other such object until it is cancelled.
+// and holds every write of any other such object until it is cancelled. A HEAD
+// or GET goes through, and doesn't count as the first: a resume HEADs each
+// stored chunk it skips (#2201), as cmd's holdAfterFirstChunk lets through.
 type holdAfterFirstMatch struct {
 	next   http.RoundTripper
 	marker string
@@ -35,7 +37,7 @@ type holdAfterFirstMatch struct {
 }
 
 func (h *holdAfterFirstMatch) RoundTrip(r *http.Request) (*http.Response, error) {
-	if strings.Contains(r.URL.Path, h.marker) {
+	if r.Method != http.MethodHead && r.Method != http.MethodGet && strings.Contains(r.URL.Path, h.marker) {
 		h.mu.Lock()
 		if h.first == "" {
 			h.first = r.URL.Path

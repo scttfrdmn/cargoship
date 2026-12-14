@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -18,11 +19,17 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
-// putStoringS3 is an S3 that answers every PUT as stored. Everything else is
-// a 404.
+// putStoringS3 is an S3 that answers every PUT as stored, and a HEAD of
+// storedState's chunk 3 as its 100-byte object, which a resume checks before
+// it skips the chunk (#2201). Everything else is a 404.
 type putStoringS3 struct{}
 
 func (putStoringS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/pfx/uploads/u/shard-0/chunk-3.tar.zst") {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	if r.Method != http.MethodPut {
 		http.NotFound(w, r)
 		return

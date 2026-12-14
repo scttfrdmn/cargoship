@@ -32,23 +32,25 @@ func directStoredState() *manifest.Manifest {
 
 // TestDirectFileStored pins #1318 at the unit level: a resumed direct upload
 // may skip a file only when the interrupted run stored it, unchanged, at the
-// key this run would use; with SkipExisting the object must also still be
-// there at the recorded size. #1628: and recorded it with a mode, which a
-// torn save left out.
+// key this run would use, and the object must also still be there at the
+// recorded size (#2201: on every resume, not only with SkipExisting). #1628:
+// and recorded it with a mode, which a torn save left out.
 func TestDirectFileStored(t *testing.T) {
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
 	notFound := &types.NotFound{}
 	tests := []struct {
-		name         string
-		resume, skip bool
-		file         chunking.File
-		key          string
-		head         *fakeHead
-		want         bool
-		wantErr      bool
+		name    string
+		resume  bool
+		file    chunking.File
+		key     string
+		head    *fakeHead
+		nilHead bool
+		want    bool
+		wantErr bool
 	}{
 		{name: "not resuming", file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
-		{name: "stored, unchanged", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{}, want: true},
+		{name: "stored, unchanged", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 1}, want: true},
+		{name: "stored, no client to check it", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 1}, nilHead: true},
 		{name: "never stored", resume: true, file: chunking.File{Path: "/src/c", Size: 3, ModTime: t0}, key: "pfx/uploads/u/files/c", head: &fakeHead{}},
 		{name: "unknown file", resume: true, file: chunking.File{Path: "/src/new", Size: 1, ModTime: t0}, key: "pfx/uploads/u/files/new", head: &fakeHead{}},
 		{name: "modified size", resume: true, file: chunking.File{Path: "/src/a", Size: 9, ModTime: t0}, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
@@ -56,27 +58,30 @@ func TestDirectFileStored(t *testing.T) {
 		{name: "stored at another key", resume: true, file: a, key: "pfx/uploads/other/files/a", head: &fakeHead{}},
 		{name: "stored, torn by a v0.47.0-v0.51.1 save", resume: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
 			key: "pfx/uploads/u/files/torn", head: &fakeHead{}},
-		{name: "skip-existing, torn", resume: true, skip: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
+		{name: "torn, object present", resume: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
 			key: "pfx/uploads/u/files/torn", head: &fakeHead{size: 4}},
-		{name: "skip-existing, object present", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 1}, want: true},
-		{name: "skip-existing, wrong size", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 7}},
-		{name: "skip-existing, object gone", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: notFound}},
-		{name: "skip-existing, head fails", resume: true, skip: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: errors.New("boom")}, wantErr: true},
+		{name: "wrong size", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 7}},
+		{name: "object gone", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: notFound}},
+		{name: "head fails", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: errors.New("boom")}, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume, SkipExisting: tc.skip}}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume}}
 			if tc.resume {
 				p.resumeIdx = newResumeIndex(directStoredState())
 			}
-			got, err := p.directFileStored(context.Background(), tc.file, tc.key, tc.head, "bkt")
+			var head headObjectAPI = tc.head
+			if tc.nilHead {
+				head = nil
+			}
+			got, err := p.directFileStored(context.Background(), tc.file, tc.key, head, "bkt")
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
-			if tc.skip && len(tc.head.keys) > 0 {
+			if len(tc.head.keys) > 0 {
 				assert.Equal(t, tc.key, tc.head.keys[0], "the stored object is checked at its full key")
 			}
 		})

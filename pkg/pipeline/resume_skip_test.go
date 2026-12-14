@@ -106,36 +106,55 @@ func TestAlreadyStored(t *testing.T) {
 	other := &Job{Chunk: chunking.Chunk{ID: 3, Files: files(chunking.File{Path: "a", Size: 1, ModTime: t0})}}
 	notFound := &types.NotFound{}
 
+	// #2201: the check runs on every resume. A chunk's recorded size is
+	// checked only when its writer recorded the bytes it wrote (format 2.1+,
+	// with a checksum or frames: manifest.StoredChunkSize); before #445 it was
+	// an estimate, which no object matches.
+	recorded := func() *manifest.Manifest {
+		m := storedState()
+		m.Version = manifest.ManifestVersion
+		m.Chunks[0].Checksum = "sha256:x"
+		return m
+	}
 	tests := []struct {
-		name         string
-		resume, skip bool
-		job          *Job
-		head         *fakeHead
-		want         bool
-		wantErr      bool
+		name    string
+		resume  bool
+		state   func() *manifest.Manifest
+		job     *Job
+		head    *fakeHead
+		nilHead bool
+		want    bool
+		wantErr bool
 	}{
 		{name: "not resuming", job: job, head: &fakeHead{}},
-		{name: "matching files", resume: true, job: job, head: &fakeHead{}, want: true},
-		{name: "same chunk ID, different files", resume: true, job: other, head: &fakeHead{}},
-		{name: "skip-existing, object present", resume: true, skip: true, job: job, head: &fakeHead{size: 100}, want: true},
-		{name: "skip-existing, wrong size", resume: true, skip: true, job: job, head: &fakeHead{size: 7}},
-		{name: "skip-existing, object gone", resume: true, skip: true, job: job, head: &fakeHead{err: notFound}},
-		{name: "skip-existing, head fails", resume: true, skip: true, job: job, head: &fakeHead{err: errors.New("boom")}, wantErr: true},
+		{name: "matching files, object present", resume: true, state: recorded, job: job, head: &fakeHead{size: 100}, want: true},
+		{name: "matching files, no client to check", resume: true, state: recorded, job: job, head: &fakeHead{size: 100}, nilHead: true},
+		{name: "same chunk ID, different files", resume: true, state: recorded, job: other, head: &fakeHead{}},
+		{name: "wrong size", resume: true, state: recorded, job: job, head: &fakeHead{size: 7}},
+		{name: "size an estimate, any size", resume: true, state: storedState, job: job, head: &fakeHead{size: 7}, want: true},
+		{name: "object gone", resume: true, state: recorded, job: job, head: &fakeHead{err: notFound}},
+		{name: "object gone, size an estimate", resume: true, state: storedState, job: job, head: &fakeHead{err: notFound}},
+		{name: "head fails", resume: true, state: recorded, job: job, head: &fakeHead{err: errors.New("boom")}, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume, SkipExisting: tc.skip}}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume}}
 			if tc.resume {
-				p.resumeIdx = newResumeIndex(storedState())
+				p.resumeIdx = newResumeIndex(tc.state())
 			}
-			got, err := p.alreadyStored(context.Background(), tc.job, tc.head, "bkt", "pfx")
+			var head headObjectAPI = tc.head
+			if tc.nilHead {
+				head = nil
+			}
+			got, err := p.alreadyStored(context.Background(), tc.job, head, "bkt", "pfx")
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
-			if tc.skip && len(tc.head.keys) > 0 {
+			if tc.resume && tc.job == job && !tc.nilHead {
+				require.Len(t, tc.head.keys, 1, "one HEAD of the chunk it would skip")
 				assert.Equal(t, "pfx/uploads/u/shard-0/chunk-3.tar.zst", tc.head.keys[0],
 					"the STORED chunk's object is checked, not the job's own key")
 			}
