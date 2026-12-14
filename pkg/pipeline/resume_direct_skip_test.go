@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -33,56 +32,62 @@ func directStoredState() *manifest.Manifest {
 // TestDirectFileStored pins #1318 at the unit level: a resumed direct upload
 // may skip a file only when the interrupted run stored it, unchanged, at the
 // key this run would use, and the object must also still be there at the
-// recorded size (#2201: on every resume, not only with SkipExisting). #1628:
-// and recorded it with a mode, which a torn save left out.
+// recorded size (#2201: on every resume, not only with SkipExisting; #2270:
+// in a listing of the upload's root). #1628: and recorded it with a mode,
+// which a torn save left out.
 func TestDirectFileStored(t *testing.T) {
+	const key = "pfx/uploads/u/files/a"
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
-	notFound := &types.NotFound{}
+	stored := func(sizes ...int64) *writeOnlyS3 {
+		s := &writeOnlyS3{sizes: map[string]int64{"pfx/uploads/u/files/torn": 4}}
+		for _, n := range sizes {
+			s.sizes[key] = n
+		}
+		return s
+	}
 	tests := []struct {
-		name    string
-		resume  bool
-		file    chunking.File
-		key     string
-		head    *fakeHead
-		nilHead bool
-		want    bool
-		wantErr bool
+		name     string
+		resume   bool
+		file     chunking.File
+		key      string
+		s3       *writeOnlyS3
+		noClient bool
+		want     bool
+		wantErr  bool
 	}{
-		{name: "not resuming", file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
-		{name: "stored, unchanged", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 1}, want: true},
-		{name: "stored, no client to check it", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 1}, nilHead: true},
-		{name: "never stored", resume: true, file: chunking.File{Path: "/src/c", Size: 3, ModTime: t0}, key: "pfx/uploads/u/files/c", head: &fakeHead{}},
-		{name: "unknown file", resume: true, file: chunking.File{Path: "/src/new", Size: 1, ModTime: t0}, key: "pfx/uploads/u/files/new", head: &fakeHead{}},
-		{name: "modified size", resume: true, file: chunking.File{Path: "/src/a", Size: 9, ModTime: t0}, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
-		{name: "modified mtime", resume: true, file: chunking.File{Path: "/src/a", Size: 1, ModTime: t0.Add(time.Second)}, key: "pfx/uploads/u/files/a", head: &fakeHead{}},
-		{name: "stored at another key", resume: true, file: a, key: "pfx/uploads/other/files/a", head: &fakeHead{}},
+		{name: "not resuming", file: a, key: key, s3: stored(1)},
+		{name: "stored, unchanged", resume: true, file: a, key: key, s3: stored(1), want: true},
+		{name: "stored, no client to check it", resume: true, file: a, key: key, s3: stored(1), noClient: true},
+		{name: "never stored", resume: true, file: chunking.File{Path: "/src/c", Size: 3, ModTime: t0}, key: "pfx/uploads/u/files/c", s3: stored(1)},
+		{name: "unknown file", resume: true, file: chunking.File{Path: "/src/new", Size: 1, ModTime: t0}, key: "pfx/uploads/u/files/new", s3: stored(1)},
+		{name: "modified size", resume: true, file: chunking.File{Path: "/src/a", Size: 9, ModTime: t0}, key: key, s3: stored(9)},
+		{name: "modified mtime", resume: true, file: chunking.File{Path: "/src/a", Size: 1, ModTime: t0.Add(time.Second)}, key: key, s3: stored(1)},
+		{name: "stored at another key", resume: true, file: a, key: "pfx/uploads/other/files/a", s3: stored(1)},
 		{name: "stored, torn by a v0.47.0-v0.51.1 save", resume: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
-			key: "pfx/uploads/u/files/torn", head: &fakeHead{}},
-		{name: "torn, object present", resume: true, file: chunking.File{Path: "/src/torn", Size: 4, ModTime: t0},
-			key: "pfx/uploads/u/files/torn", head: &fakeHead{size: 4}},
-		{name: "wrong size", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{size: 7}},
-		{name: "object gone", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: notFound}},
-		{name: "head fails", resume: true, file: a, key: "pfx/uploads/u/files/a", head: &fakeHead{err: errors.New("boom")}, wantErr: true},
+			key: "pfx/uploads/u/files/torn", s3: stored()},
+		{name: "wrong size", resume: true, file: a, key: key, s3: stored(7)},
+		{name: "object gone", resume: true, file: a, key: key, s3: stored()},
+		{name: "listing fails", resume: true, file: a, key: key, s3: &writeOnlyS3{listErr: errors.New("boom")}, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume}}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: tc.resume, S3Prefix: "pfx", UploadID: "u"}}
 			if tc.resume {
-				p.resumeIdx = newResumeIndex(directStoredState())
+				p.resumeIdx = quickRelists(newResumeIndex(directStoredState()))
 			}
-			var head headObjectAPI = tc.head
-			if tc.nilHead {
-				head = nil
+			var client storedObjectsAPI = tc.s3
+			if tc.noClient {
+				client = nil
 			}
-			got, err := p.directFileStored(context.Background(), tc.file, tc.key, head, "bkt")
+			got, err := p.directFileStored(context.Background(), tc.file, tc.key, client, "bkt")
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
-			if len(tc.head.keys) > 0 {
-				assert.Equal(t, tc.key, tc.head.keys[0], "the stored object is checked at its full key")
+			if _, listed := tc.s3.state(); len(listed) > 0 {
+				assert.Equal(t, []string{"pfx/uploads/u/"}, listed, "the stored object is checked in its upload's root")
 			}
 		})
 	}

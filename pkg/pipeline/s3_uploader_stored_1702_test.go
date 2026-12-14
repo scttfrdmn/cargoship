@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -19,15 +18,18 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/chunking"
 )
 
-// putStoringS3 is an S3 that answers every PUT as stored, and a HEAD of
-// storedState's chunk 3 as its 100-byte object, which a resume checks before
-// it skips the chunk (#2201). Everything else is a 404.
+// putStoringS3 is an S3 that answers every PUT as stored, and a listing of
+// upload u's root as holding storedState's chunk 3, its 100-byte object,
+// which a resume checks before it skips the chunk (#2201, #2270).
+// Everything else is a 404.
 type putStoringS3 struct{}
 
 func (putStoringS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodHead && strings.HasSuffix(r.URL.Path, "/pfx/uploads/u/shard-0/chunk-3.tar.zst") {
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(http.StatusOK)
+	if q := r.URL.Query(); r.Method == http.MethodGet && q.Get("list-type") == "2" && q.Get("prefix") == "pfx/uploads/u/" {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>bkt</Name>`+
+			`<Prefix>pfx/uploads/u/</Prefix><KeyCount>1</KeyCount><IsTruncated>false</IsTruncated>`+
+			`<Contents><Key>pfx/uploads/u/shard-0/chunk-3.tar.zst</Key><Size>100</Size></Contents></ListBucketResult>`)
 		return
 	}
 	if r.Method != http.MethodPut {
