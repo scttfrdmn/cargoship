@@ -73,19 +73,28 @@ func openSource(ctx context.Context, sourceDir, fullPath, scanned string, wait b
 	}
 	id, err := openedIdentity(f, mounts)
 	if err == nil && id != scanned {
-		// #1732 review round 5: it said the file was replaced, and a network
-		// or FUSE file system can give the same file another identity. Round
-		// 6: it quotes its troubleshooting row's own text.
-		err = fmt.Errorf("refusing to read %q: its identity (%s) changed since the scan. It, or a directory on its "+
-			"path, was replaced, as a rename does, or, on a network or FUSE file system, the file system gave the "+
-			"same file another identity: see the troubleshooting row %q at %s", fullPath, identityFields,
-			identityChangedRow, troubleshootingURL)
+		err = &identityChangedError{path: fullPath}
 	}
 	if err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+// identityChangedError is openSource's refusal of a file whose identity isn't
+// the one the scan recorded (#1711 review): it, or a directory on its path,
+// was replaced. A run leaves such a file out (#1766).
+type identityChangedError struct{ path string }
+
+// Error says the identity changed. #1732 review round 5: it said the file was
+// replaced, and a network or FUSE file system can give the same file another
+// identity. Round 6: it quotes its troubleshooting row's own text.
+func (e *identityChangedError) Error() string {
+	return fmt.Sprintf("refusing to read %q: its identity (%s) changed since the scan. It, or a directory on its "+
+		"path, was replaced, as a rename does, or, on a network or FUSE file system, the file system gave the "+
+		"same file another identity: see the troubleshooting row %q at %s", e.path, identityFields,
+		identityChangedRow, troubleshootingURL)
 }
 
 // openContained is openSource without the identity check.

@@ -667,6 +667,9 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	pc := newSyncPipelineConfig(pp)
 	pc.S3Client = writeClient // #1506
 	pc.MagikaConfig = magikaConfigFromViper()
+	// #1766: the files a cycle may leave out are a share of the source's,
+	// not of its changes', so a busy share with a small delta stays amber.
+	pc.SourceFiles = int64(len(localFiles))
 
 	// #629: pre-write cap gate — refuse a cycle that would exceed this writer's
 	// configured volume quota / cost budget, before any bytes move. #1294: the

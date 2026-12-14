@@ -97,6 +97,15 @@ restore again later. See
   refused any key, `fleet monitor --once` when a writer is stale or an alert
   fails, `migrate` when it kept the original instead of deleting it, and
   `config --edit` when the edited file is invalid.
+- **An upload that left files out exits `1`** (since v0.53.0): `upload`,
+  `sync`, `create upload`, `migrate`, `cargoship resume` and `ghostship run
+  --once`, when files vanished, were replaced or changed while the run read
+  them. The run stored and recorded every other file and wrote its manifest;
+  it names the files on stderr, and `--json` prints the result with
+  `skipped_files`, `error` and `exit_code`. Run it again to store them. A run
+  that left out more than half of its files writes no manifest
+  ([#1766](https://github.com/scttfrdmn/cargoship/issues/1766);
+  [what is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload)).
 - **`fleet monitor --once` also exits `1` for an unhealthy writer or an empty
   fleet** (since v0.51.0): a writer that checks in but reports a refused config,
   a source with no recent successful backup, no sources, or a clock ahead of

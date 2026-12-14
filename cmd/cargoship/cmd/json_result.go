@@ -31,7 +31,10 @@ JSON output (--json):
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
   dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
   "upload_id" once the run has one}, and the exit code is the same as without
-  --json.
+  --json. A run that left out files that vanished, were replaced or changed
+  while they were read stored and recorded the rest: its object is the
+  result, with skipped_files [{path, reason (vanished, replaced or changed),
+  detail}], error and exit_code 1.
 `
 
 // uploadResult is the JSON document `upload --json` and `sync --json` print
@@ -78,6 +81,14 @@ type uploadResult struct {
 	// AlreadyCompleted is true when the upload `upload --resume` would
 	// resume had completed (#1786 review round 2): nothing was uploaded.
 	AlreadyCompleted bool `json:"already_completed,omitempty"`
+
+	// SkippedFiles are the files the run left out because they vanished,
+	// were replaced, or changed while they were read (#1766). It stored and
+	// recorded the rest, and its manifest doesn't list them. Error and
+	// ExitCode are then set, as the run exits 1.
+	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
+	Error        string                 `json:"error,omitempty"`
+	ExitCode     int                    `json:"exit_code,omitempty"`
 }
 
 // skippedEntries counts the entries the scan left out: they are not stored.
@@ -152,7 +163,12 @@ func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() erro
 		return run()
 	}()
 
-	if err != nil {
+	// #1766: a run that left files out wrote its manifest, so its object is
+	// the result, which names them, with the error it exits with.
+	var left *pipeline.SkippedFilesError
+	if errors.As(err, &left) && result.UploadID != "" {
+		result.SkippedFiles, result.Error, result.ExitCode = left.Files, err.Error(), ExitCode(err)
+	} else if err != nil {
 		writeJSONError(stdout, err, result.UploadID)
 		return err
 	}
@@ -161,7 +177,7 @@ func runWithJSONResult(cmd *cobra.Command, result *uploadResult, run func() erro
 	if encErr := enc.Encode(result); encErr != nil {
 		return fmt.Errorf("write the JSON result: %w", encErr)
 	}
-	return nil
+	return err
 }
 
 // writeJSONError prints err as an uploadErrorResult. uploadID is used when err

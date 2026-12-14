@@ -364,6 +364,13 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 		}
 
 		if err := s.uploadToS3(retryCtx, job); err != nil {
+			// #1766: the archiver left every file of the chunk out and ended
+			// its archive, so nothing was stored, and a retry would read the
+			// same end. The run counts the chunk as none (waitForCompletion).
+			if job.storedNothing() {
+				job.EndTime = time.Now()
+				return nil
+			}
 			lastErr = err
 
 			// Record error in retry span
@@ -407,9 +414,11 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 			// Extract shard ID from S3 key (format: "prefix/uploads/uploadID/shard-N/chunk-M.tar.zst")
 			shardID := extractShardIDFromS3Key(job.S3Key)
 
-			// Extract file paths from chunk
-			filePaths := make([]string, len(job.Chunk.Files))
-			for i, f := range job.Chunk.Files {
+			// Extract file paths from chunk: #1766, but a file the archiver
+			// left out, which the manifest doesn't list.
+			kept := job.keptFiles()
+			filePaths := make([]string, len(kept))
+			for i, f := range kept {
 				filePaths[i] = f.Path
 			}
 
@@ -459,7 +468,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 				ID:               job.Chunk.ID,
 				ShardID:          shardID,
 				S3Key:            job.S3Key,
-				FileCount:        len(job.Chunk.Files),
+				FileCount:        len(kept),
 				FilePaths:        filePaths,
 				UncompressedSize: uncompressed,
 				CompressedSize:   compressedSize,
@@ -474,7 +483,7 @@ func (s *S3MultiPrefixUploaderStage) processJob(ctx context.Context, job *Job, p
 			builder.UpdateShardStats(
 				shardID,
 				job.S3Key,
-				int64(len(job.Chunk.Files)),
+				int64(len(kept)),
 				uncompressed,
 				compressedSize,
 			)

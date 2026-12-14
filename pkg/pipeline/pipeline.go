@@ -1128,6 +1128,8 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 		}
 	}
 
+	p.archiver.readHook = p.archiveReadHook // nil but in tests
+
 	// Start all stages
 	if err := p.scanner.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start scanner: %w", err)
@@ -1179,16 +1181,30 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 
 	// Wait for results
 	for job := range p.resultChan {
-		// #447: a chunk skipped on resume (already uploaded) must not be counted
-		// as uploaded. TotalChunks is the sum of both.
-		// #447: a chunk skipped on resume (already uploaded) must not be counted
-		// as uploaded. TotalChunks is the sum of both.
-		if job.Skipped {
-			result.ChunksSkipped++
-		} else {
-			result.ChunksUploaded++
+		// #1766: the files the job's stage left out, which the manifest won't
+		// list. Not of a chunk a resumed run skipped as stored: its archive
+		// was ended unread, and the stored chunk holds the files.
+		var left []SkippedFile
+		if !job.Skipped {
+			left = job.SkippedFiles()
+			result.SkippedFiles = append(result.SkippedFiles, left...)
 		}
-		result.TotalChunks++
+		// #1766: a chunk whose every file was left out stored nothing. It is
+		// no chunk, and no failure: its files are left out like any other.
+		none := !job.Skipped && job.storedNothing()
+		if none {
+			job.Error = nil
+		}
+		// #447: a chunk skipped on resume (already uploaded) must not be counted
+		// as uploaded. TotalChunks is the sum of both.
+		switch {
+		case job.Skipped:
+			result.ChunksSkipped++
+			result.TotalChunks++
+		case !none:
+			result.ChunksUploaded++
+			result.TotalChunks++
+		}
 
 		if job.Error != nil {
 			result.Success = false
@@ -1203,19 +1219,21 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 		p.progress.mu.Lock()
 		p.progress.progress.ChunksCompleted++
 		p.progress.progress.BytesProcessed += atomic.LoadInt64(&job.ArchiveSize)
-		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount)
+		// #1766: but the files left out.
+		p.progress.progress.FilesProcessed += int64(job.Chunk.FileCount - len(left))
 		if job.Error == nil {
 			// #1438: the resume state's completed counts, of stored chunks only.
 			// #1820: in the scan's bytes, as the state's TotalBytes is, not the
 			// bytes archived: a resume budgets TotalBytes - CompletedBytes as
 			// what is left to upload, and a file that grew after the scan would
-			// take that below what the chunks not stored hold.
-			p.progress.progress.StoredFiles += int64(job.Chunk.FileCount)
-			p.progress.progress.StoredBytes += job.Chunk.TotalSize
+			// take that below what the chunks not stored hold. #1766: a file
+			// left out isn't stored.
+			p.progress.progress.StoredFiles += int64(job.Chunk.FileCount - len(left))
+			p.progress.progress.StoredBytes += job.Chunk.TotalSize - job.skippedScanBytes()
 		}
 		p.progress.mu.Unlock()
 
-		if job.Error == nil {
+		if job.Error == nil && !none {
 			result.addStoredByClass(job) // #1497
 			// #1851: before the first save, which drops their access records.
 			p.noteStored(job)
@@ -1234,6 +1252,10 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	p.progress.mu.RUnlock()
 
 	result.TotalTime = time.Since(result.Progress.StartTime)
+	// #1766: with the copies of those left out, which the dedup index found.
+	result.SkippedFiles = append(result.SkippedFiles, p.skippedCopies(result.SkippedFiles)...)
+	slices.SortFunc(result.SkippedFiles, func(a, b SkippedFile) int { return strings.Compare(a.Path, b.Path) })
+	p.skipped = result.SkippedFiles
 
 	// #1244: every chunk is in; no periodic save may land after the outcome below.
 	p.haltSavers()
@@ -1292,6 +1314,9 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 	// --resume had nothing left to resume from. In a version chain the bad entry also
 	// shadowed the previous version's good one. With no final manifest the next run
 	// treats the whole dataset as not yet stored, and resume keeps its state.
+	// #1766: a run that left out more of its files than its cap allows fails
+	// before its manifest, as a run that couldn't read them did.
+	p.capSkipped(result)
 	if p.manifestBuilder != nil && p.config.UseRealS3 && !result.Success {
 		p.keepResumeState(ctx, false)
 	}
@@ -1373,6 +1398,11 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 		manifestData = manifestData.WithTombstones(dropped)
 		noteDropped(os.Stderr, manifestData, dropped)
 	}
+	// #1766: nor does it list a file the run left out: no object it names
+	// holds the file's bytes, or holds bytes read while the file changed. No
+	// tombstone either: a sync's version before it keeps its copy, and the
+	// next run's scan finds the file as it is then.
+	manifestData, _ = manifestData.WithoutEntries(skippedEntryKeys(p.skipped))
 	// #1440: a stored chunk this resume uploaded again holds no file the
 	// manifest restores. The builder keeps it, so a partial manifest saved if
 	// this write fails still records it for the next resume. #1959: nor does
@@ -1439,6 +1469,7 @@ func (p *Pipeline) finishManifestWrite(ctx context.Context) {
 	p.deletePartialManifest(cctx)
 	p.deleteLocalState()
 	p.deleteReplaced(cctx)
+	p.deleteSkippedObjects(cctx) // #1766
 	// #2004: then what a stopped run left that no manifest names. On a bound
 	// of its own, which a signal cuts short: the manifest is stored.
 	sctx, scancel := context.WithTimeout(ctx, sweepTimeout)
@@ -2248,7 +2279,7 @@ func (p *Pipeline) noteStored(job *Job) {
 	if p.accessRecords == nil || p.saveUnsure {
 		return
 	}
-	for _, f := range job.Chunk.Files {
+	for _, f := range job.keptFiles() { // #1766: a file left out isn't stored
 		if f.TotalParts > 1 {
 			continue
 		}
@@ -2502,6 +2533,12 @@ func (p *Pipeline) SetProgressCallback(callback func(Progress)) {
 	defer p.progress.mu.Unlock()
 	p.progress.callback = callback
 }
+
+// SetScanVisited sets fn to be called with each file's path once the scan
+// has read it, before the file is archived or sent. It is a hook for tests,
+// which change the tree at that point (#1741, #1766); a run leaves it unset.
+// Set it before Run.
+func (p *Pipeline) SetScanVisited(fn func(path string)) { p.scanVisited = fn }
 
 // GetErrors returns all errors encountered during pipeline execution
 func (p *Pipeline) GetErrors() []error {

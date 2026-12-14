@@ -292,8 +292,8 @@ type ArchiverStage struct {
 	// warnedSize holds the paths warnChangedSize has warned of (#1820).
 	warnedSize sync.Map
 
-	// readHook, when set, wraps the reader the parallel path reads a source
-	// file's bytes through, so a test can rewrite the file mid-read (#2200).
+	// readHook, when set, wraps the reader a source file's bytes are read
+	// through, so a test can rewrite the file mid-read (#2200, #1766).
 	readHook func(path string, r io.Reader) io.Reader
 
 	// Atomic counters
@@ -903,6 +903,10 @@ func (s *ArchiverStage) Process(ctx context.Context, job *Job) error {
 		// Add all files to archive with parallel I/O optimization
 		var totalSize int64
 		if err := s.addFilesWithParallelIO(ctx, tw, fr, job, job.Chunk.Files, &totalSize); err != nil {
+			var none *everyFileSkippedError
+			if errors.As(err, &none) {
+				job.markNothingStored() // #1766: before the uploader sees the error
+			}
 			streamErr = err
 			_ = pw.CloseWithError(err)
 			return
@@ -1109,14 +1113,23 @@ type fileData struct {
 func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writer, fr *framer, job *Job, files []chunking.File, totalSize *int64) error {
 	// For very small file counts, parallel I/O overhead isn't worth it
 	if len(files) < 3 {
+		skipped := 0
 		for _, file := range files {
 			n, err := s.addFileToArchiveWithMetadata(ctx, tw, fr, job, file)
+			*totalSize += n // #1820: what was written, not the scan's size
+			if sk, ok := skipWhole(file, err); ok {
+				job.noteSkipped(file, sk) // #1766
+				skipped++
+				if err := fr.maybeCut(); err != nil { // after a member written whole
+					return err
+				}
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			*totalSize += n // #1820: what was written, not the scan's size
 		}
-		return nil
+		return everyFileSkipped(job, files, skipped)
 	}
 
 	// Create channels for parallel I/O
@@ -1254,6 +1267,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 	}()
 
 	// Process files: dispatch reads in parallel, write to tar sequentially
+	skipped := 0
 	for _, file := range files {
 		// Create file data structure; the worker fills in Info from the file it
 		// opens (#1010).
@@ -1275,7 +1289,14 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 		// Wait for file to be read (parallel I/O happening in background)
 		<-fd.Done
 
-		// Check for read error
+		// Check for read error. #1766: a file that vanished, was replaced, or
+		// changed during each of its reads is left out of the chunk, which
+		// holds the rest.
+		if sk, ok := skipWhole(fd.File, fd.Err); ok {
+			job.noteSkipped(fd.File, sk)
+			skipped++
+			continue
+		}
 		if fd.Err != nil {
 			close(fileChan)
 			return fmt.Errorf("failed to read file %s: %w", fd.Path, fd.Err)
@@ -1305,7 +1326,7 @@ func (s *ArchiverStage) addFilesWithParallelIO(ctx context.Context, tw *tar.Writ
 	default:
 	}
 
-	return nil
+	return everyFileSkipped(job, files, skipped)
 }
 
 // archiveMemberPath is the tar member name for a file at path: path in slash
@@ -1402,7 +1423,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 	// checksum-off, unframed case keeps the platform zero-copy (splice/sendfile)
 	// fast path. The same pass takes the file's MD5 for DVC (#987).
 	var hasher *fileHasher
-	counted := &countingReader{r: io.LimitReader(f, length)}
+	counted := &countingReader{r: io.LimitReader(s.hookRead(file.Path, f), length)}
 	var src io.Reader = counted
 	if job != nil && s.config.FileChecksums {
 		hasher = newFileHasher(file)
@@ -1415,7 +1436,7 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 			return 0, fmt.Errorf("failed to write file content: %w", err)
 		}
 		copied = counted.n
-	case hasher != nil:
+	case hasher != nil || s.readHook != nil: // a test's readHook reads through the reader
 		if err := s.copyFileToArchivePlain(tw, src); err != nil {
 			return 0, fmt.Errorf("failed to write file content: %w", err)
 		}
@@ -1428,21 +1449,33 @@ func (s *ArchiverStage) addFileToArchiveWithMetadata(ctx context.Context, tw *ta
 		copied = n
 	}
 	// #910: the file shrank while it was being read. The tar entry would be
-	// short (a truncated archive that only file-level checks catch), so fail the
-	// chunk loudly; the next run archives the file as it is then.
-	if copied != length {
-		return 0, fmt.Errorf("%s changed while being archived: copied %d of %d bytes; upload it again", file.Path, copied, length)
+	// short (a truncated archive that only file-level checks catch). #1766: so
+	// the entry is filled out with zeros, which keeps the tar whole, and the
+	// stat below finds the change and leaves the file out. One the stat finds
+	// unchanged fails the chunk loudly, as before.
+	written := copied
+	if copied < length {
+		if err := padArchiveEntry(tw, length-copied); err != nil {
+			return copied, fmt.Errorf("failed to write file content: %w", err)
+		}
+		written = length
 	}
 	// #2200: a file rewritten in place while it was copied (the same size, or
 	// grown) was stored torn, with the old modification time and the torn
 	// bytes' checksum. Its bytes are in the tar stream, which can't be rewound
 	// (an uploader may have sent them already), and a second member of the
 	// same name wouldn't help: restore and `verify --deep` take a name's first
-	// member (#1046). So the chunk fails, as for a file that shrank (#910), and
-	// the next run archives the file again. Recorded only after the check, the
-	// size, modification time and checksum describe bytes that were stored.
+	// member (#1046). #1766: so the member stays, and the file is left out of
+	// the chunk (skipWhole): the manifest doesn't name it, restore and `verify
+	// --deep` pass over a member it doesn't name, and the next run archives the
+	// file again. A split part fails the chunk, as before. Recorded only after
+	// the check, the size, modification time and checksum describe bytes that
+	// were stored.
 	if err := checkUnchanged(file.Path, f, info); err != nil {
-		return 0, err
+		return written, err
+	}
+	if written != copied {
+		return written, fmt.Errorf("%s changed while being archived: copied %d of %d bytes; upload it again", file.Path, copied, length)
 	}
 	noteArchivedSize(job, file, length, info.ModTime()) // #910; a split part keeps the scan's
 	if hasher != nil {

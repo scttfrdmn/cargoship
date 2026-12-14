@@ -290,6 +290,10 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		}
 
 		if err := s.uploadToS3(retryCtx, job); err != nil {
+			if job.storedNothing() { // #1766, as the multi-prefix uploader
+				job.EndTime = time.Now()
+				return nil
+			}
 			lastErr = err
 			// Issue #103: Track error history for detailed reporting
 			if job.ErrorHistory == nil {
@@ -332,7 +336,7 @@ func (s *S3UploaderStage) Process(ctx context.Context, job *Job) error {
 		// Issue #108: Update deduplication index with actual locations after successful upload
 		if s.pipeline != nil && s.pipeline.dedupEnabled && s.pipeline.dedupIndex != nil {
 			dedupIndex := s.pipeline.dedupIndex.(*manifest.FileDeduplicationIndex)
-			for _, file := range job.Chunk.Files {
+			for _, file := range job.keptFiles() { // #1766: not one left out
 				// Check if file has content hash (stored by scanner during dedup filtering)
 				if file.Metadata != nil {
 					if hash, ok := file.Metadata["content_hash"]; ok {

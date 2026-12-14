@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -102,6 +103,16 @@ type Job struct {
 	// (chunkClass), so every attempt and the budget ledger see the same one.
 	class     types.StorageClass
 	classOnce sync.Once
+
+	// #1766: the files the job's stage left out because they vanished, were
+	// replaced, or changed while they were read (noteSkipped), and their
+	// keys, keyed like fileChecksums. Guarded by archivedMu.
+	skippedFiles []SkippedFile
+	skippedKeys  map[string]bool
+	// nothingStored is set when the archiver left every file of the chunk
+	// out, so its archive ended with an error and nothing was stored
+	// (markNothingStored).
+	nothingStored atomic.Bool
 }
 
 // SetFileArchiveOffset records one archived file/part's data offset within the
@@ -267,6 +278,12 @@ type Pipeline struct {
 	// (ScannerStage.visited) for the run: a hook for tests to change the tree
 	// after the scan has read a file and before it is archived (#1741).
 	scanVisited func(path string)
+	// archiveReadHook, when set, is the archiver's readHook for the run: a
+	// hook for tests to change a file while it is read (#2200, #1766).
+	archiveReadHook func(path string, r io.Reader) io.Reader
+	// skipped is the files the run left out (#1766), for its final manifest
+	// to drop: Result.SkippedFiles, set before the manifest is written.
+	skipped []SkippedFile
 
 	// Phase 3: Multi-prefix parallel upload stages
 	router              *PrefixRouter               // Routes jobs to per-prefix channels
@@ -495,6 +512,12 @@ type PipelineConfig struct {
 	// it for max-throughput bulk uploads.
 	FileChecksums bool
 
+	// SourceFiles is how many files the source holds, when the run uploads
+	// only some of them, as a sync uploads the changed files (#1766): the
+	// share of files a run may leave out is of these, or of the files its
+	// scan found when that is more. 0 for a run that scans the whole source.
+	SourceFiles int64
+
 	// Deduplication configuration (Issue #108)
 	EnableDeduplication bool // Enable cross-shard file deduplication (default: false)
 
@@ -506,7 +529,7 @@ type PipelineConfig struct {
 	DeletedPaths     []string // Paths removed in this incremental version (Issue #555; recorded in the manifest for the chain-merge tombstone set)
 	TrackDeletes     *bool    // Whether the sync writing this version records deletions (#1757, Manifest.TrackDeletes); nil for an upload that isn't a sync
 	AllowEmptySource bool     // The sync's --allow-empty-source (#1450), saved so a resume that works its deletions out again guards them as the sync did (#1959 review round 2)
-	MaxDeletePercent int      // The sync's --max-delete-percent (#1450; 0 = manifest.DefaultMaxDeletePercent), saved as AllowEmptySource is
+	MaxDeletePercent int      // The sync's --max-delete-percent (#1450; 0 = manifest.DefaultMaxDeletePercent), saved as AllowEmptySource is; it caps the share of files a run may leave out too (#1766, DefaultMaxSkipPercent)
 	Replaces         string   // The upload a full version written in place of an incremental one replaced as HEAD (#1890 review round 3, Manifest.ReplacesManifestID); "" for any other upload
 	DatasetID        string   // Dataset chain identity (Issue #521); empty → this upload starts a new dataset (its own root)
 	VersionOrdinal   int      // 1-based position of this version in the dataset chain (Issue #521)
@@ -718,6 +741,13 @@ type Result struct {
 	// storage duration for the rest of it, so the budget books that early
 	// deletion, as it does the sweep's (ByClass).
 	ReplacedDeleted map[types.StorageClass]ClassTotal
+	// SkippedFiles are the files the run left out because they vanished,
+	// were replaced, or changed while they were read (#1766), by path. A run
+	// that left some out, and no more than its cap allows, stores and
+	// records every other file and writes its manifest, which doesn't list
+	// them: Success stays set, and SkippedError is the command's error, which
+	// exits 1. TotalFiles and TotalBytes don't count them.
+	SkippedFiles []SkippedFile
 }
 
 // StoredObjects returns how many data objects the upload stored: one per file

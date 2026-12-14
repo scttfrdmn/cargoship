@@ -1712,10 +1712,9 @@ Examples:
 			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
 			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
-			if dvcFailed != nil { // #2213
-				return fmt.Errorf("upload %s is stored (s3://%s/%s), but %w", result.UploadID, bucket, prefix, dvcFailed)
-			}
-			return nil
+			// #1766: the files it left out, and #2213: a DVC step that failed.
+			// Either exits 1, with the upload stored.
+			return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, dvcFailed)
 		},
 	}
 	// #1279: with --json, stdout is one result object and the run's own

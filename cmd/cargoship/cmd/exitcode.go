@@ -7,6 +7,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // Process exit codes. These are the CLI's contract with scripts and CI (see the
@@ -110,6 +112,12 @@ func ExitCode(err error) int {
 	}
 	if errors.Is(err, ErrUsage) {
 		return ExitUsage
+	}
+	// #1766: a run that left files out ran, and names them: a path in its
+	// message mustn't read as one of cobra's usage errors.
+	var left *pipeline.SkippedFilesError
+	if errors.As(err, &left) {
+		return ExitError
 	}
 	msg := err.Error()
 	for _, p := range usagePatterns {
