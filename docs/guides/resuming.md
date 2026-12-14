@@ -104,19 +104,42 @@ Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
 
-Before it skips a chunk, or in direct mode a file, the resume checks with one
-`HeadObject` that S3 still holds its object, at the size the partial manifest
-records. One that is gone, or holds another size, is uploaded again. Since
-v0.53.0 every resume checks: `cargoship resume`, `upload --resume` and
-`create upload --resume`
+Before it skips a chunk, or in direct mode a file, the resume checks that S3
+still holds its object, at the size the partial manifest records. One that is
+gone, or holds another size, is uploaded again. Since v0.53.0 every resume
+checks: `cargoship resume`, `upload --resume` and `create upload --resume`
 ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)). Before v0.53.0
 only `create upload --resume --skip-existing` did, so a resume after a
 `cargoship delete` that removed some of the upload's objects and then stopped
 completed with a manifest naming objects that were gone. `--skip-existing` is
-deprecated, and has no effect. A HEAD that fails for another reason fails the
-resume rather than skip an object it couldn't check. To a role without
-`s3:ListBucket`, S3 answers a HEAD of a missing object `403` rather than
-`404`, so such a resume fails where the object is gone.
+deprecated, and has no effect.
+
+The check lists the upload's `uploads/<upload-id>/` once, with
+`ListObjectsV2`, at one request per 1,000 objects, on the first object the
+resume would skip
+([#2270](https://github.com/scttfrdmn/cargoship/issues/2270)). It needs
+`s3:ListBucket` on the upload's prefix, which a resume needs anyway, and no
+`s3:GetObject` on the data. A `--write-only` fleet writer's role may list its
+own prefix but not read its chunks or files, so it can resume a failed cycle.
+Only that root is listed, as the partial manifest's keys have it: a resume
+state saved before v0.44.0 with a prefix typed with a trailing slash (`p/`)
+lists `p//uploads/<upload-id>/`, where its chunks are, and a direct upload
+stored before v0.52.0 under a prefix with an interior `//`, or a `.` or `..`
+segment, lists the root under the prefix cleaned, where its files are.
+
+A listing that fails, a `503 SlowDown` still failing after the SDK's
+retries for one, is made again, up to three times a root, a second and then
+two apart. Only one that fails all three is warned of, once a resume,
+`⚠️  Could not list what the upload stored, to check the objects this resume
+skips (…, 3 times)`, and the resume then checks each object it would skip
+with one `HeadObject` instead, which needs `s3:GetObject` on it. A HEAD that
+fails too, for any reason but a `404`, fails the resume (exit `1`,
+`check stored chunk …` or `check stored file …`, naming both errors) rather
+than skip an object it couldn't check. So a `--write-only` role's resume
+fails only where every listing does: run it again. A key in the listing
+that can't be decoded matches no object, so the object it names, if any, is
+stored again. A direct file recorded at a key with no `uploads/<upload-id>/`
+in it is checked with a HEAD alone.
 
 Such a run can also leave objects under the upload that no manifest names: a
 chunk, or in direct mode a file's object, stored after the last save, and the

@@ -866,10 +866,12 @@ func (p *Pipeline) startStages(ctx context.Context, rootPath string, mounts *smb
 		}
 		if p.resumeIdx != nil {
 			// #1318: skip the files the interrupted run stored, as the chunked
-			// path skips its stored chunks (#904).
-			head, _ := p.config.S3Client.(headObjectAPI)
+			// path skips its stored chunks (#904), once a listing shows each
+			// one still stored (#2201, #2270). #2270 review: a client that
+			// can HEAD and not list checks each file with a HEAD, as before.
+			client, _ := p.config.S3Client.(headObjectAPI)
 			directConfig.Stored = func(ctx context.Context, f chunking.File, key string) (bool, error) {
-				return p.directFileStored(ctx, f, key, head, p.config.S3Bucket)
+				return p.directFileStored(ctx, f, key, client, p.config.S3Bucket)
 			}
 			directConfig.StoredClass = p.storedFileClass // #1497
 		}
