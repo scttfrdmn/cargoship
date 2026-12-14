@@ -11,6 +11,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
@@ -163,6 +164,7 @@ func enforceBudgetCaps(ctx context.Context, warn io.Writer, mgr *cost.Manager, p
 			var u cost.NewUpload
 			if err == nil {
 				u, err = cost.NewUploadOf(class, bytes, est)
+				u.Small = l.smallObjects(bytes) // #2198
 			}
 			if err != nil {
 				unpriced = append(unpriced, fmt.Sprintf("%.2f GiB in %s (%v)", l.sizeGB, class, err))
@@ -242,6 +244,37 @@ type budgetLoad struct {
 	// upload's first run's start. Zero for data yet to store, or when the
 	// state doesn't say, which projects it from now.
 	since time.Time
+	// small is, of a direct upload's objects, a file each, those under
+	// 128 KB, from the scan's sizes (#2198, smallFiles): the gate bills each
+	// at the class's minimum, as S3 does. nil where they aren't known, as
+	// for a chunked upload, whose chunks' sizes aren't known before it runs,
+	// or a part of a resume's files: it is priced on the average object
+	// size, which bills a mix of small and large objects low.
+	small *pricingfallback.SmallObjects
+}
+
+// smallObjects is l.small, of l's objects priced at bytes, where it fits
+// them (pricingfallback.SmallObjects.Validate); nil otherwise.
+func (l budgetLoad) smallObjects(bytes int64) *pricingfallback.SmallObjects {
+	if l.small == nil || l.objects <= 0 || l.small.Validate(l.objects, bytes) != nil {
+		return nil
+	}
+	s := *l.small
+	return &s
+}
+
+// smallFiles is budgetLoad.small for an upload of files that stores objects
+// objects (gateObjects): their sizes' small objects when it stores each file
+// as its own object, nil when it packs them into chunks (objects 0).
+func smallFiles(objects int64, files []manifest.FileInfo) *pricingfallback.SmallObjects {
+	if objects <= 0 {
+		return nil
+	}
+	var s pricingfallback.SmallObjects
+	for _, f := range files {
+		s.Add(f.Size)
+	}
+	return &s
 }
 
 // pricedBytes is the size the gate prices l's storage on: its raw bytes,

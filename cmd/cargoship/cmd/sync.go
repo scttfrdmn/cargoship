@@ -22,6 +22,7 @@ import (
 
 	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/encryption"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/manifestcache"
@@ -743,6 +744,7 @@ version instead.
 				if costMgr != nil {
 					load := budgetLoad{sizeGB: float64(totalSize) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(changedFiles))}
+					load.small = smallFiles(load.objects, changedFiles)                             // #2198
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, changedFiles) // #1970
 					if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass),
 						cargoconfig.ClientBucketRegion(s3Client, bucket), load); err != nil {
@@ -790,9 +792,13 @@ version instead.
 			}
 			// #991: record what this sync stored, so its project's quota and the
 			// global ceiling fill. Best-effort: the bytes are already in S3.
+			// #2198: with its objects under 128 KB, where the run knows each
+			// one's size.
 			recordCompletedCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: storageClass, region: cargoconfig.ClientBucketRegion(s3Client, bucket),
 				uploadID: result.UploadID, bytes: result.TotalBytes, stored: result.StoredBytes(), objects: result.StoredObjects(),
+				usage: []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(storageClass), SizeBytes: result.TotalBytes,
+					StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects()}},
 				location: cost.UploadLocation(bucket, prefix),
 			})
 
@@ -2813,7 +2819,8 @@ func heldBytes(objects []rootObject) int64 {
 // heldUsage is what the budget ledger records of objects, which no manifest
 // names, stored under location: their bytes and count in each class S3 lists
 // them in, storageClass for one it lists in none (#2039). Their bytes are
-// what S3 stores, so they are the stored bytes too (#1702).
+// what S3 stores, so they are the stored bytes too (#1702). #2198: with those
+// under 128 KB, which the listing sizes each of.
 func heldUsage(objects []rootObject, storageClass, location string) []cost.ClassUsage {
 	byClass := map[cargoconfig.StorageClass]*cost.ClassUsage{}
 	var classes []cargoconfig.StorageClass
@@ -2834,6 +2841,11 @@ func heldUsage(objects []rootObject, storageClass, location string) []cost.Class
 		u.SizeBytes += o.bytes
 		u.StoredBytes += o.bytes
 		u.Objects++
+		// #2198: the listing gives each object's size.
+		if u.Small == nil {
+			u.Small = &pricingfallback.SmallObjects{}
+		}
+		u.Small.Add(o.bytes)
 	}
 	slices.Sort(classes)
 	usage := make([]cost.ClassUsage, 0, len(classes))

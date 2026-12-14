@@ -772,6 +772,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			dirConfig.SourcePath = dir
 			load := budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
 				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)}
+			load.small = smallFiles(load.objects, files)                     // #2198
 			load.members = gateMembers(load.objects, &dirConfig, dir, files) // #1970
 			// #2199: a resume's record books what the interrupted runs stored
 			// from when the first started, so the gate does. --resume takes

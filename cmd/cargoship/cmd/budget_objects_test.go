@@ -105,6 +105,7 @@ func projectedLoads(t *testing.T, mgr *cost.Manager, class cargoconfig.StorageCl
 		u, err := cost.NewUploadOf(class, bytes, est)
 		require.NoError(t, err)
 		u.StoredSince = l.since
+		u.Small = l.smallObjects(bytes) // #2198
 		uploads = append(uploads, u)
 		if l.stored != nil {
 			price(*l.stored)

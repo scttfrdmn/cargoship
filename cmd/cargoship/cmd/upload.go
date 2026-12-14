@@ -1440,6 +1440,7 @@ Examples:
 					// #1443: --auto-tier at its dearest class, not STANDARD.
 					load := budgetLoad{sizeGB: float64(srcBytes) / (1024 * 1024 * 1024),
 						objects: gateObjects(ctx, pipelineConfig, absPath, len(sf)), classes: autoTierClasses(tierSelector)}
+					load.small = smallFiles(load.objects, sf)                             // #2198
 					load.members = gateMembers(load.objects, pipelineConfig, absPath, sf) // #1970
 					// #2199: a resume's record books what the interrupted runs
 					// stored from when the first started, so the gate does.
@@ -3774,7 +3775,10 @@ func recordUploadCost(ctx context.Context, cmd *cobra.Command, projectID, storag
 // Each class's storage is priced on what S3 stores in it (#1702): stored,
 // for the one entry, or else the class's ClassTotal.Stored, and on its raw
 // bytes where that includes an estimate (ClassTotal.Estimated, #2094 review),
-// which reconcile measures.
+// which reconcile measures. #2198: with its objects under 128 KB, where the
+// run knows each object's size (pipeline.Result.SmallObjectsIn), so the
+// ledger bills each at the class's minimum. It applied the minimum to the
+// objects' average size, which bills a mix of small and large ones low.
 func uploadClassUsage(storageClass string, result *pipeline.Result, bytes, stored int64) []cost.ClassUsage {
 	requested := cargoconfig.StorageClass(storageClass)
 	if requested == "" {
@@ -3782,14 +3786,21 @@ func uploadClassUsage(storageClass string, result *pipeline.Result, bytes, store
 	}
 	usage := make([]cost.ClassUsage, 0, len(result.StoredByClass))
 	for class, t := range result.StoredByClass {
-		u := cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, StoredBytes: t.Stored, Objects: t.Objects}
+		u := cost.ClassUsage{StorageClass: cargoconfig.StorageClass(class), SizeBytes: t.Bytes, StoredBytes: t.Stored, Objects: t.Objects,
+			Small: result.SmallObjectsIn(class)}
 		if t.Estimated {
 			u.StoredBytes = 0
 		}
 		usage = append(usage, u)
 	}
 	if len(usage) == 0 || len(usage) == 1 && usage[0].StorageClass == requested {
-		return []cost.ClassUsage{{StorageClass: requested, SizeBytes: bytes, StoredBytes: stored, Objects: result.StoredObjects()}}
+		one := cost.ClassUsage{StorageClass: requested, SizeBytes: bytes, StoredBytes: stored, Objects: result.StoredObjects()}
+		// #2198: the class's small objects, where its objects and what S3
+		// stores of them are the ones they are of.
+		if len(usage) == 1 && usage[0].Objects == one.Objects && usage[0].StoredBytes == stored && stored > 0 {
+			one.Small = usage[0].Small
+		}
+		return []cost.ClassUsage{one}
 	}
 	sort.Slice(usage, func(i, j int) bool { return usage[i].StorageClass < usage[j].StorageClass })
 	return usage
