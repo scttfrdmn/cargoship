@@ -90,7 +90,10 @@ JSON output (--json):
   files, bytes and chunks are 0: nothing was uploaded. A sync --dry-run sets
   dry_run, with files and bytes the changes it would upload. On failure the object is {"error", "exit_code",
   "upload_id" once the run has one}, and the exit code is the same as without
-  --json.
+  --json. A run that left out files that vanished, were replaced or changed
+  while they were read stored and recorded the rest: its object is the
+  result, with skipped_files [{path, reason (vanished, replaced or changed),
+  detail}], error and exit_code 1.
 
 
 ```

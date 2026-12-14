@@ -716,6 +716,8 @@ version instead.
 			// Issue #30: AI file-type detection, if configured.
 			pipelineConfig.MagikaConfig = magikaConfigFromViper()
 			pipelineConfig.Quiet = quiet // #1254: the pipeline's own lines too
+			// #1766: the files it may leave out are a share of the source's.
+			pipelineConfig.SourceFiles = int64(len(localFiles))
 
 			// #991: the pre-write cap gate upload and ghostship run have (#629). Sync
 			// had none, so a cron'd sync ran past every volume quota and budget. The
@@ -805,7 +807,8 @@ version instead.
 			if jsonRes.DatasetID == "" {
 				jsonRes.DatasetID = result.UploadID
 			}
-			return nil
+			// #1766: the files it left out, which exit 1.
+			return leftOutError(cmd.ErrOrStderr(), result)
 		},
 	}
 	// #1279: with --json, stdout is one result object and the run's own

@@ -798,6 +798,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// whether a signal was said to arrive after it (#1977 review round 3).
 	// running is the upload the run was at, as a warning names it.
 	lastID, warned, running := "", false, "create upload"
+	var leftOut []error // #1766: the uploads that left files out
 	defer func() {
 		stopSignals()
 		// #2038 review, Low 2: a signal delivered as a directory's upload
@@ -1011,9 +1012,15 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 				Status: "success", Source: sourceDir, UploadID: result.UploadID,
 				Files: result.TotalFiles, Bytes: result.TotalBytes,
 				DurationSeconds: math.Round(result.TotalTime.Seconds()*100) / 100,
+				SkippedFiles:    result.SkippedFiles, // #1766
 			}); err != nil {
 				return err
 			}
+		}
+		// #1766: a directory whose upload left files out is recorded, as the
+		// rest are; the command exits 1 once each is uploaded.
+		if left := leftOutError(cmd.ErrOrStderr(), result); left != nil {
+			leftOut = append(leftOut, left)
 		}
 		lastID = result.UploadID
 	}
@@ -1027,7 +1034,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 		warnLateSignal(cmd.ErrOrStderr(), sig, lastID)
 	}
 
-	return nil
+	return errors.Join(leftOut...)
 }
 
 // warnLateSignal warns on w that sig arrived once upload id was complete,
@@ -1176,6 +1183,10 @@ type createUploadJSON struct {
 	Files            int64   `json:"files"`
 	Bytes            int64   `json:"bytes"`
 	DurationSeconds  float64 `json:"duration_seconds"`
+	// SkippedFiles are the files the directory's upload left out because
+	// they vanished, were replaced, or changed while they were read (#1766):
+	// its manifest records the rest, and the command exits 1.
+	SkippedFiles []pipeline.SkippedFile `json:"skipped_files,omitempty"`
 }
 
 // createUploadProgress returns the TUI progress callback for one directory's

@@ -152,7 +152,7 @@ Each entry names one directory to back up. Only `path` is required.
 | `follow_root_symlink` | **works** (since v0.48.0) | `true` lets the agent back up a `path` that is a symbolic link to a directory, or has one in a directory above it, pinned to the directory it first resolves to. See [A watch path that is a symbolic link](#a-watch-path-that-is-a-symbolic-link). |
 | `drop_encryption` | **works** (since v0.52.0) | `true` says the config drops this path's encryption on purpose. The next cycle with weaker encryption than the dataset it would continue starts a new dataset with a full version, and leaves the encrypted one as it is. Without it that cycle fails. See [Encryption](#encryption). |
 | `allow_empty_source` | **works** (since v0.51.0) | `true` lets a cycle go ahead when `path` holds no files. Without it the cycle fails: an unmounted share, or the directory Docker creates for a missing bind-mount source, is empty, and with `--track-deletes` the cycle would record every file deleted. A cycle whose version is a full version records nothing of an empty source: one that continues the dataset (the version it would build on records another root, its chain has pre-v0.44.0 `//` chunks, the version its manifest cache builds on can't be built on, its expired manifest cache entry couldn't be re-validated, or its manifest cache entry is at an older schema), or one that starts a new dataset, as `drop_encryption` asks. Since v0.52.0 ([#1894](https://github.com/scttfrdmn/cargoship/issues/1894)) such a cycle fails with `track_deletes`, which can't record the files deleted there, and without it reports no changes with a heartbeat warning that names the cause and says the dataset still holds every file. A dataset that holds no files gets neither. See [An empty or shrinking source is refused](/guides/sync#an-empty-or-shrinking-source-is-refused). |
-| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after an expired manifest cache entry couldn't be re-validated, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. |
+| `max_delete_percent` | **works** (since v0.51.0) | The largest share (`1`-`100`) of the previous version's files one cycle may record deleted, and, since v0.52.0, of the files the writer's last full version found, or the most a cycle found since, that a full version (after an expired manifest cache entry couldn't be re-validated, or its cached version was deleted) may be without. See [A full version is checked against the writer's last count](#a-full-version-is-checked-against-the-writer-s-last-count). Omitted means `50`; `100` turns the cap off. A cycle over the cap fails. Since v0.53.0 it is also the largest share of the watch path's files a cycle may leave out because they vanished, were replaced or changed while it read them ([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)). |
 | `include_patterns` | **not implemented; refused** | The agent ignores it and backs up every file under `path` ([#710](https://github.com/scttfrdmn/cargoship/issues/710)). |
 | `min_age` | **not implemented; refused** | The agent backs up files whatever their age. |
 | `recursive` | **not implemented; refused** | The agent always walks `path` recursively. |
@@ -1346,8 +1346,19 @@ also warns when a cycle starts a new dataset of a watch path that a stored datas
 under another spelling but for case, on a volume that compares names without case, where
 the two are one directory ([#1973](https://github.com/scttfrdmn/cargoship/issues/1973)).
 The warning names the spelling to give the `watch_paths` path. A writer that can't read
-its manifests finds that dataset in its manifest cache. The `warning` is the latest
-cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
+its manifests finds that dataset in its manifest cache. Since v0.53.0 a cycle that left out
+files that vanished, were replaced or changed while it read them warns too: it stored and
+recorded every other file, its source stays `ok: true` and the writer healthy (amber, not
+red), and the warning names the files, which the next cycle stores as they are then
+([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)). The agent logs it at warn
+(`files left out`), and `--once` exits `1`. A cycle that leaves out more than
+`max_delete_percent` (50% by default) of the watch path's files fails, as one whose share
+was unmounted while it read it would otherwise record that as a backup. A file that changed
+during each upload of it may leave the object of its last upload under the cycle's upload,
+which no manifest names; the writer's role can't delete it, so the agent names it on
+stderr and the budget counts it. See
+[What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload). The
+`warning` is the latest cycle's. Since v0.52.0 a failed cycle clears the one a cycle before it left, and leaves only
 the transfer-mode warning of a version it may have stored
 ([#1889](https://github.com/scttfrdmn/cargoship/issues/1889)).
 

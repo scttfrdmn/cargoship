@@ -654,6 +654,22 @@ Before v0.52.0 it was checked against the global ceiling alone, and recorded
 under no project
 ([#1897](https://github.com/scttfrdmn/cargoship/issues/1897)).
 
+## When a file changes during the sync
+
+Since v0.53.0 ([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)) a
+file that is deleted after the sync found it, that another file is renamed
+over, or that changes during each of its reads or uploads doesn't fail the
+sync. The sync records its version without the file, names it on stderr and
+in `--json`'s `skipped_files`, and exits 1. The version doesn't record the file
+deleted, so the version before it still restores its copy, and the next sync
+stores the file as it is then. A [`ghostship`](/enterprise/ghost-ship#monitoring)
+cycle shows it as a heartbeat warning, with its source healthy. A sync that
+leaves out more than `--max-delete-percent` (50% by default) of the source's
+files writes no version, as a source unmounted during the sync looks like
+that. See
+[What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload).
+Before v0.53.0 such a sync failed.
+
 ## When a sync fails
 
 A sync that fails exits non-zero and writes no new version: the latest version is
@@ -1193,6 +1209,10 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
 - `--track-deletes` adds `deleted`, the deletions this version records.
 - A failure prints `{"error": …, "exit_code": …}` instead, with the same exit code
   as without `--json`.
+- A sync that left out files that vanished, were replaced or changed while it
+  read them (since v0.53.0) recorded its version without them: it prints the
+  result with `skipped_files`, `error` and `"exit_code": 1`, and exits 1
+  ([When a file changes during the sync](#when-a-file-changes-during-the-sync)).
 
 The [`--json` result](/reference/commands/upload#the-json-result-upload-sync)
 reference lists every field.

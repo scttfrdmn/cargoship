@@ -37,11 +37,16 @@ func (j *Job) setArchived(key string, size int64, modTime time.Time) {
 // --no-file-checksums nothing noticed) and a grown one was cut short. Recording
 // what was archived keeps the entry and the tar in agreement; a later sync sees
 // the newer modification time and uploads the file again.
+//
+// #1766: a file the archiver left out isn't listed, so the manifest doesn't
+// bind it to the chunk, which holds none of its bytes, or holds bytes read
+// while it changed.
 func (j *Job) boundFiles() []manifest.ChunkFile {
-	out := chunkFiles(j.Chunk.Files)
+	files := j.keptFiles()
+	out := chunkFiles(files)
 	j.archivedMu.Lock()
 	defer j.archivedMu.Unlock()
-	for i, f := range j.Chunk.Files {
+	for i, f := range files {
 		if a, ok := j.archived[fileChecksumKey(f)]; ok {
 			out[i].Size = a.size
 			out[i].ModTime = a.modTime

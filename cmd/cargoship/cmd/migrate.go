@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -226,6 +227,13 @@ Examples:
 			if !result.Success {
 				if result.OriginalDeleteRefused != "" {
 					return fmt.Errorf("migration uploaded the data but kept the original archive: %s", result.OriginalDeleteRefused)
+				}
+				// #1766: the upload left files out, and recorded the rest.
+				for _, e := range result.Errors {
+					var left *pipeline.SkippedFilesError
+					if errors.As(e, &left) {
+						return fmt.Errorf("migration stored the archive's other files: %w", left)
+					}
 				}
 				return fmt.Errorf("migration completed with errors")
 			}

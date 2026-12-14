@@ -253,7 +253,12 @@ func TestArchive_StreamingPathRefusesAFileRewrittenWhileItIsCopied(t *testing.T)
 				t.Log(err)
 				assert.ErrorContains(t, err, path+" changed while it was being archived")
 				assert.ErrorContains(t, err, "upload it again")
-				assert.Zero(t, n)
+				// #1766: the member is written whole, so the tar stays whole,
+				// and the chunk leaves the file out, unlisted.
+				assert.Equal(t, int64(tornSize), n)
+				sk, left := skipWhole(file, err)
+				assert.True(t, left, "the chunk leaves the file out")
+				assert.Equal(t, SkipChanged, sk.Reason)
 				assert.Empty(t, job.FileChecksums(), "no checksum is recorded for bytes that weren't stored")
 				assert.Empty(t, job.FileContentHashes())
 				assert.Empty(t, job.archived, "nor a size or modification time")
@@ -423,12 +428,18 @@ func TestArchive_ParallelPathRereadsAFileRewrittenWhileItIsRead(t *testing.T) {
 
 			job, got, err := archiveParallel(t, dir, files, hook)
 			if tc.every {
-				require.Error(t, err, "a file that changes on every read can't be stored")
-				t.Log(err)
-				assert.ErrorContains(t, err, db+" changed while it was being archived, on each of its 3 reads")
-				assert.ErrorContains(t, err, "upload it again")
+				// #1766: it can't be stored, so the chunk leaves it out and
+				// holds the rest.
+				require.NoError(t, err, "a file that changes on every read is left out")
+				skipped := job.SkippedFiles()
+				require.Len(t, skipped, 1)
+				t.Log(skipped[0].Detail)
+				assert.Equal(t, SkipChanged, skipped[0].Reason)
+				assert.Contains(t, skipped[0].Detail, db+" changed while it was being archived, on each of its 3 reads")
 				assert.Equal(t, maxArchiveReads, m.count(), "the reads are bounded")
 				assert.NotContains(t, job.FileChecksums(), db)
+				assert.NotContains(t, got, filepath.ToSlash(db), "nor is it in the tar")
+				assert.Len(t, job.boundFiles(), len(files)-1, "the chunk binds the rest")
 				return
 			}
 			require.NoError(t, err)

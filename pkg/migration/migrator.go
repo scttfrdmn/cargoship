@@ -215,6 +215,12 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 	var deleteBlocker error
 	if req.DeleteOriginal && uploadResult.Success {
 		deleteBlocker = verifyUploadCovers(tempDir, extractStats.Raw, uploadResult.Manifest)
+		if deleteBlocker == nil && uploadResult.LeftOut != nil {
+			deleteBlocker = uploadResult.LeftOut // #1766: never delete the only complete copy
+		}
+	}
+	if uploadResult.LeftOut != nil {
+		result.Errors = append(result.Errors, uploadResult.LeftOut) // #1766
 	}
 	if deleteBlocker != nil {
 		result.OriginalDeleteRefused = deleteBlocker.Error()
@@ -233,7 +239,7 @@ func (m *Migrator) Migrate(ctx context.Context, req *MigrateRequest) (*MigrateRe
 
 	// Success! A refused --delete-original is not: the caller asked for the
 	// original to be gone and it isn't, so a script must not proceed as if it were.
-	result.Success = deleteBlocker == nil
+	result.Success = deleteBlocker == nil && uploadResult.LeftOut == nil // #1766
 	result.Duration = time.Since(startTime)
 	result.ExtractionTime = extractDuration
 	result.UploadTime = uploadDuration
@@ -460,6 +466,7 @@ func (m *Migrator) uploadCargoHold(ctx context.Context, req *MigrateRequest, des
 		ManifestLocation: fmt.Sprintf("s3://%s/%s", dest.Bucket,
 			manifest.UploadKey(dest.Key, result.UploadID, manifest.ManifestFileNameGZ)),
 		Manifest: stored,
+		LeftOut:  result.SkippedError(),
 	}
 
 	slog.Info("upload complete",
@@ -669,4 +676,8 @@ type uploadStats struct {
 	CompressionRatio float64
 	ManifestLocation string
 	Manifest         *manifest.Manifest // the uploaded manifest, for verification (#911)
+	// LeftOut names the extracted files the upload left out because they
+	// vanished, were replaced, or changed while they were read (#1766): the
+	// manifest records the rest, so the migration isn't a success.
+	LeftOut *pipeline.SkippedFilesError
 }

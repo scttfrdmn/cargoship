@@ -245,7 +245,7 @@ Each state file contains upload progress, configuration, and file hashes.
 				location: cost.UploadLocation(state.Bucket, state.Prefix),
 			}, result)
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
-			return nil
+			return leftOutError(cmd.ErrOrStderr(), result) // #1766: the files it left out exit 1
 		},
 	}
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false,

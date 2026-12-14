@@ -777,6 +777,7 @@ Examples:
 				statusBySource = next
 
 				var firstErr error
+				var leftOut error   // #1766: a cycle that left files out, for --once
 				var runs []cycleRun // #1907: whose failed cycles' states to retire
 				for _, p := range sources {
 					srcLog := logger.With("source", p.sourcePath,
@@ -820,6 +821,15 @@ Examples:
 						continue
 					}
 					recordCycleResult(ss, res, time.Now())
+					if left := res.Result.SkippedError(); left != nil {
+						// #1766: the cycle stored the rest; the heartbeat carries
+						// it as a warning (amber), and --once exits 1.
+						srcLog.Warn("files left out", "warning", res.Result.SkippedWarning(),
+							"upload_id", res.Result.UploadID, "files_left_out", len(left.Files))
+						if leftOut == nil {
+							leftOut = left
+						}
+					}
 					if res.ParentWarning != "" {
 						// #1561: the cycle succeeded, but around a version that was gone or
 						// couldn't be confirmed; the heartbeat carries it too.
@@ -922,6 +932,9 @@ Examples:
 				}
 				if werr := fleet.WriteStatus(ctx, sources[0].s3Client, sources[0].bucket, sources[0].prefix, st, sources[0].enc.kmsKeyID); werr != nil {
 					logger.Warn("failed to write heartbeat", "err", werr)
+				}
+				if firstErr == nil {
+					firstErr = leftOut
 				}
 				return firstErr
 			}
@@ -1350,6 +1363,9 @@ func recordCycleResult(ss *fleet.SourceStatus, res *syncRunResult, now time.Time
 	ss.Warning = joinWarnings(ss.Warning, res.ModeWarning) // #1854
 	ss.Note = res.ParentNote                               // #2016 review: kept beside a warning
 	if res.Result != nil {
+		// #1766: a cycle that left files out stored the rest: amber, a
+		// warning beside OK, not red.
+		ss.Warning = joinWarnings(ss.Warning, res.Result.SkippedWarning())
 		ss.UploadID = res.Result.UploadID
 		ss.Files = res.Result.TotalFiles
 		ss.Bytes = res.Result.TotalBytes

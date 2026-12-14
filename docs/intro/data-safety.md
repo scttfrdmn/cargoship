@@ -20,28 +20,67 @@ current release; where earlier releases differ, the page says so.
 | Sparse files | **At full size** | Holes are read as zeros, stored, and written back as zeros, so a restored sparse file takes its full size on disk. |
 | FIFOs, sockets, device nodes | **No** | Skipped with a warning naming each one. |
 | Files deleted while the scan runs | **No** | Skipped. |
+| Files that vanish, are replaced or change while the upload reads them | **Left out, and the upload exits 1** | Since v0.53.0 the upload stores and records every other file and writes its manifest, which doesn't list them. It names each on stderr and in `--json`'s `skipped_files`, and exits 1; the next run stores them as they are then. A sync or fleet cycle's heartbeat shows a warning, not a failure. More than half the files left out (sync's `--max-delete-percent`) still fails the upload. See [Files that change during the upload](#files-that-change-during-the-upload). |
 | Files that can't be read | **The upload fails** | For example, permission denied. It exits 1 and writes no final manifest. |
 | Names that aren't valid UTF-8 | **The upload fails** | Each one is named on stderr, and the run writes no final manifest (since v0.44.0). Storing such names losslessly is tracked in [#1049](https://github.com/scttfrdmn/cargoship/issues/1049). |
+
+### Files that change during the upload
 
 CargoShip doesn't snapshot your filesystem. It stats each open file again once
 it has read it, and a file that changed during the read isn't stored as read:
 
 - A file uploaded as its own object is sent again when its size or modification
-  time changed ([#1015](https://github.com/scttfrdmn/cargoship/issues/1015)).
+  time changed ([#1015](https://github.com/scttfrdmn/cargoship/issues/1015)),
+  up to three times in all.
 - A file archived in a chunk is checked for its size, its modification time and,
   except on Windows, its status change time
   ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)). In a chunk of
-  three or more files it is read again, up to three reads in all; one that
-  changes during each of them fails its chunk. A file in a chunk of one or two
-  files is streamed into the chunk as it is read, so it can't be read again:
-  its chunk fails. Either way the upload exits 1. Before v0.53.0
-  a file rewritten in place while a chunk read it, such as a database or a VM
-  image, could be stored torn, and `verify --deep` passed it.
+  three or more files it is read again, up to three reads in all. A file in a
+  chunk of one or two files is streamed into the chunk as it is read, so it
+  can't be read again. Before v0.53.0 a file rewritten in place while a chunk
+  read it, such as a database or a VM image, could be stored torn, and
+  `verify --deep` passed it.
+
+Since v0.53.0 ([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)) a
+file that changed on each of its reads or uploads is **left out** of the
+upload, and so is one that was deleted, or that another file was renamed over
+(see below), after the scan found it. The upload stores and records every
+other file and writes its manifest, which doesn't list the files it left out:
+
+- It names each on stderr, and in the `skipped_files` of `upload --json` and
+  `sync --json` (`path`, `reason`: `vanished`, `replaced` or `changed`, and
+  `detail`), and exits 1, so a script sees that the backup isn't complete.
+  `create upload` and `migrate` exit 1 the same way, and `migrate
+  --delete-original` keeps the original.
+- The next run finds the files as they are then, and stores them. A sync's
+  version doesn't record a file it left out as deleted, so the version before
+  it still restores its copy.
+- A `sync` or `ghostship run` cycle's heartbeat shows it as a warning beside a
+  healthy source (amber), not as a failure: `fleet status` and the dashboard
+  show the writer healthy, with the warning. `ghostship run --once` exits 1.
+- Nothing the manifest lists holds bytes read while the file changed. A chunk
+  that streamed a file can't take its bytes back: the chunk keeps them as a tar
+  member the manifest doesn't name, which `restore` and `verify --deep` pass
+  over. A file uploaded as its own object whose last upload S3 stored has that
+  object deleted once the manifest is stored, or, for a fleet writer, whose
+  role can't delete, named on stderr and counted by the budget.
+- **A large share still fails.** A run that leaves out more than half of the
+  files it counts (the source's, for a sync) writes no manifest and exits 1,
+  as a source that was unmounted, or deleted, while the run read it looks like
+  files that vanished one by one. `sync --max-delete-percent`, and a watch
+  path's `max_delete_percent`, set the share, as they do the share of files a
+  sync may record deleted; 100 turns the check off.
+- A part of a split file, a file a link was swapped in for on its path, one
+  that can't be read (permission denied), and a source root that is gone still
+  fail the upload.
+
+Before v0.53.0 each of these failed the upload: no manifest, and the files
+already stored deleted, so a busy share's every sync cycle failed.
 
 A change within the file system's timestamp resolution isn't seen, nor, on
-Windows, a same-size rewrite whose writer sets the modification time back. For
-data that changes during a backup, upload from a filesystem snapshot, or pause
-the writers.
+Windows, a same-size rewrite whose writer sets the modification time back.
+Direct mode checks the size and modification time only. For data that changes
+during a backup, upload from a filesystem snapshot, or pause the writers.
 
 ### Symbolic links
 
@@ -61,8 +100,11 @@ the writers.
   Linux's ext2/3/4, xfs, btrfs and tmpfs, which set a file's birth time once,
   when it is created, the identity carries that too, so a new file given a
   removed one's inode number isn't taken for it. A read that opens a file
-  with another identity is refused the same way. This covers a file, or a
-  directory on its path, moved into the scanned one's place.
+  with another identity is refused, and since v0.53.0 the file is left out
+  of the upload, which exits 1
+  ([Files that change during the upload](#files-that-change-during-the-upload));
+  before, the upload failed. This covers a file, or a directory on its path,
+  moved into the scanned one's place.
   - Elsewhere the birth time isn't used. On overlayfs a write to a file in a
     lower layer (a `touch`, an append, a `chmod`) copies it up with a new
     one, and an SMB server can carry a removed file's creation time over to
@@ -74,10 +116,11 @@ the writers.
     off: a file renamed over the scanned one isn't caught.
   - An overlay mounted with `xino=off` whose layers are on different file
     systems can change the device and inode of a file a write copies up (the
-    kernel's `Documentation/filesystems/overlayfs.rst`), so a copy-up there
-    between the scan and the read fails the run, loudly.
+    kernel's `Documentation/filesystems/overlayfs.rst`), so a file copied up
+    there between the scan and the read is left out, loudly (exit 1).
   - Some FUSE file systems give the same file another inode number once the
-    kernel forgets it, which fails the run loudly too; see
+    kernel forgets it, which leaves the file out loudly too, and past the
+    share above fails the run; see
     [Troubleshooting](/reference/troubleshooting).
   - The default `rclone mount` numbers a file by a hash of its directory's
     inode number and its name. That gives no false mismatch, but a file

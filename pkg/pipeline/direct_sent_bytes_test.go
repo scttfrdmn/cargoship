@@ -80,6 +80,12 @@ func (b *sentBytesBuilder) RecordDirect(_ string, r manifest.DirectFileRecord) {
 // runDirectUpload uploads one file through a direct uploader stage.
 func runDirectUpload(t *testing.T, client S3Uploader, builder directManifestBuilder, src string, file chunking.File) error {
 	t.Helper()
+	return runDirectJob(t, client, builder, src, file).Error
+}
+
+// runDirectJob is runDirectUpload, returning the job.
+func runDirectJob(t *testing.T, client S3Uploader, builder directManifestBuilder, src string, file chunking.File) *Job {
+	t.Helper()
 	ctx := context.Background()
 	in, out := make(chan *Job, 1), make(chan *Job, 1)
 	up, err := NewDirectUploaderStage(&DirectUploaderConfig{
@@ -93,7 +99,7 @@ func runDirectUpload(t *testing.T, client S3Uploader, builder directManifestBuil
 	close(in)
 	job := <-out
 	_ = up.Stop()
-	return job.Error
+	return job
 }
 
 func sha256Hex(b []byte) string {
@@ -167,10 +173,19 @@ func TestDirectUpload_ChecksumMatchesBytesSent(t *testing.T) {
 			require.NoError(t, os.Chtimes(p, at, at))
 		}}
 		b := &sentBytesBuilder{}
-		err := runDirectUpload(t, client, b, src, scan)
-		require.Error(t, err, "a file that never holds still must fail, not be recorded")
-		assert.Contains(t, err.Error(), "changed while")
+		job := runDirectJob(t, client, b, src, scan)
+		// #1766: it is left out, not recorded, and the job doesn't fail.
+		require.NoError(t, job.Error, "a file that never holds still is left out, which doesn't fail the job")
+		skipped := job.SkippedFiles()
+		require.Len(t, skipped, 1, "a file that never holds still must be left out, not recorded")
+		assert.Equal(t, SkipChanged, skipped[0].Reason)
+		assert.Contains(t, skipped[0].Detail, "changed while it was being uploaded")
+		assert.Contains(t, skipped[0].Detail, "on each of its 3 uploads")
+		require.NotNil(t, skipped[0].object, "the last PUT's object, which the run deletes")
+		assert.Equal(t, "uploads/u/files/live.log", skipped[0].object.key)
+		assert.Equal(t, int64(len(old)), skipped[0].object.size)
 		assert.Zero(t, b.calls, "nothing may be recorded for it")
+		assert.Equal(t, 3, client.calls)
 	})
 }
 

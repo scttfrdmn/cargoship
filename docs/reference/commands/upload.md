@@ -51,6 +51,8 @@ exit code is the same as without `--json`. The
 | `deleted` | number | `sync --track-deletes` only: the deletions recorded. Omitted when `0`. |
 | `unchanged` | boolean | `true` when there was nothing to upload, so no upload was made. Omitted otherwise. |
 | `dry_run` | boolean | `true` for `sync --dry-run`: nothing was uploaded. Omitted otherwise. |
+| `skipped_files` | array | Since v0.53.0: the files the run left out because they vanished, were replaced or changed while it read them, each with `path`, `reason` (`vanished`, `replaced` or `changed`) and `detail`. The manifest records every other file. Omitted when none. |
+| `error`, `exit_code` | string, number | Set with `skipped_files`: the run's error, and `1`, its exit code. Omitted otherwise. |
 
 On failure, stdout gets an error object instead:
 
@@ -65,6 +67,32 @@ On failure, stdout gets an error object instead:
 `upload_id` is there once the run has one. An interrupted upload (`exit_code`
 `130` or `143`) can be continued with `--resume`; see
 [exit codes](/reference/exit-codes).
+
+A run that left files out (since v0.53.0,
+[#1766](https://github.com/scttfrdmn/cargoship/issues/1766)) wrote its
+manifest, so stdout is its result, with `skipped_files`, `error` and
+`exit_code`, and it exits `1`:
+
+```json
+{
+  "upload_id": "20261213-89781b9d",
+  "manifest_key": "archives/uploads/20261213-89781b9d/manifest.json.gz",
+  "files": 2,
+  "skipped_files": [
+    {
+      "path": "/data/live.db",
+      "reason": "changed",
+      "detail": "/data/live.db changed while it was being uploaded (…), on each of its 3 uploads"
+    }
+  ],
+  "error": "upload 20261213-89781b9d left out 1 file that vanished, was replaced or changed while it was read (…)",
+  "exit_code": 1
+}
+```
+
+(Other fields omitted.) Run the upload again to store the files, once they
+hold still; see
+[What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload).
 
 ```bash
 out=$(cargoship upload ./data s3://my-bucket/archives/ --json) || {

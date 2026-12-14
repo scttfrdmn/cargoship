@@ -6,6 +6,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -393,6 +394,13 @@ func (s *DirectUploaderStage) dispatcher(ctx context.Context) {
 				class := s.fileStorageClass(job.Chunk.PreAssignedTier, fileCopy)
 				fileWg.Add(1)
 				s.submitFileUpload(ctx, fileCopy, class, &fileWg, func(storedIn types.StorageClass, stored int64, err error) {
+					// #1766: a file that vanished, was replaced, or changed
+					// during each of its PUTs is left out; the job stores the
+					// rest.
+					if sk, ok := skipFor(fileCopy, err); ok {
+						job.noteSkipped(fileCopy, sk)
+						return
+					}
 					if err != nil {
 						jobErrMu.Lock()
 						if jobErr == nil {
@@ -457,6 +465,9 @@ func (s *DirectUploaderStage) submitFileUpload(ctx context.Context, file chunkin
 		defer wg.Done()
 		storedIn, stored, uploadErr := s.storeFile(workerCtx, file, class)
 		onDone(storedIn, stored, uploadErr)
+		if _, skipped := skipFor(file, uploadErr); skipped {
+			return nil // #1766: left out, not failed
+		}
 		return uploadErr
 	})
 
@@ -517,7 +528,11 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 	// (CSH-SEC-001).
 	f, err := openContainedSourceFile(ctx, s.config.SourcePath, file.Path, scannedID(file), s.config.mounts)
 	if err != nil {
-		return "", 0, fmt.Errorf("failed to open file %s: %w", file.Path, err)
+		err = fmt.Errorf("failed to open file %s: %w", file.Path, err)
+		if sk, ok := skipFor(file, err); ok { // #1766: vanished or replaced
+			return "", 0, &skippedFileError{file: sk}
+		}
+		return "", 0, err
 	}
 	defer func() {
 		_ = f.Close()
@@ -577,8 +592,30 @@ func (s *DirectUploaderStage) storeFile(ctx context.Context, file chunking.File,
 		return class, sent.size, nil
 	}
 
+	// #1766: a file that changed during each PUT is left out. The last PUT
+	// stored an object of it that no manifest will name; the run deletes it
+	// once its manifest is stored (deleteSkippedObjects).
+	var changed *sentChangedError
+	if errors.As(lastErr, &changed) {
+		sk := SkippedFile{Path: file.Path, Reason: SkipChanged,
+			Detail: fmt.Sprintf("%s, on each of its %d uploads", changed.msg, s.config.MaxRetries)}
+		if changed.stored {
+			sk.object = &skippedObject{key: s3Key, class: class, size: changed.size}
+		}
+		return "", 0, &skippedFileError{file: sk}
+	}
 	return "", 0, fmt.Errorf("upload failed after %d attempts for %s: %w", s.config.MaxRetries, file.Path, lastErr)
 }
+
+// sentChangedError is putFile's error for a file that changed while its PUT
+// read it (#1015): S3 may have stored size bytes of it, which may be torn.
+type sentChangedError struct {
+	msg    string // what changed, without the advice Error adds
+	size   int64
+	stored bool // the PUT succeeded, or failed without S3 refusing it
+}
+
+func (e *sentChangedError) Error() string { return e.msg + "; upload it again" }
 
 // sentFile is what one successful direct PUT sent.
 type sentFile struct {
@@ -633,17 +670,26 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		input.ServerSideEncryption = types.ServerSideEncryptionAwsKms
 		input.SSEKMSKeyId = aws.String(s.config.SSEKMSKeyID)
 	}
-	if _, err := s.config.S3Client.PutObject(ctx, input); err != nil {
-		return sentFile{}, err
-	}
+	_, putErr := s.config.S3Client.PutObject(ctx, input)
 
 	after, err := f.Stat()
 	if err != nil {
+		if putErr != nil {
+			return sentFile{}, putErr
+		}
 		return sentFile{}, fmt.Errorf("stat %s after upload: %w", file.Path, err)
 	}
 	if after.Size() != size || !after.ModTime().Equal(before.ModTime()) {
-		return sentFile{}, fmt.Errorf("%s changed while it was being uploaded (%d bytes, modified %s, became %d bytes, modified %s); upload it again",
-			file.Path, size, before.ModTime().Format(time.RFC3339Nano), after.Size(), after.ModTime().Format(time.RFC3339Nano))
+		// #1766: and a PUT that failed, too. S3 refuses a body that changed
+		// as it was sent when its checksum no longer matches (BadDigest),
+		// so the change is what failed it. A refused PUT stored nothing;
+		// any other may have stored the bytes it sent.
+		return sentFile{}, &sentChangedError{size: size, stored: putErr == nil || !WriteRefused(putErr), msg: fmt.Sprintf(
+			"%s changed while it was being uploaded (%d bytes, modified %s, became %d bytes, modified %s)",
+			file.Path, size, before.ModTime().Format(time.RFC3339Nano), after.Size(), after.ModTime().Format(time.RFC3339Nano))}
+	}
+	if putErr != nil {
+		return sentFile{}, putErr
 	}
 	sent := sentFile{size: size, modTime: before.ModTime(), mode: manifest.UnixModeBits(before.Mode())}
 	if hasher != nil {

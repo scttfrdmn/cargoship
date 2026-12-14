@@ -1692,7 +1692,8 @@ Examples:
 			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
 			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
-			return nil
+			// #1766: the files it left out, which exit 1.
+			return leftOutError(cmd.ErrOrStderr(), result)
 		},
 	}
 	// #1279: with --json, stdout is one result object and the run's own
