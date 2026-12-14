@@ -322,7 +322,12 @@ pull requests:
   is immutable.
 
 **Releasing is PR-based.** The version bump (`internal/version/version.txt` plus
-the doc/CHANGELOG updates) goes up as a release-prep pull request; once it merges,
+the doc/CHANGELOG updates) goes up as a release-prep pull request. Those updates
+include the framing of `docs/start/upgrading.md` (its description's version range,
+a "Before you upgrade" entry, a checklist row for the release before, and "Check
+your existing data once" rows) and the ids of the released section's headings,
+which take the version (`{#unreleased-budgets}` becomes `{#v0-54-0-budgets}`) so
+the next unreleased section can't reuse them. Once it merges,
 the annotated `vX.Y.Z` tag is created on the resulting `main` commit, which fires
 the release, real-AWS verification, and docs workflows. The post-release
 verification-report row is likewise filled via a follow-up PR; the live
