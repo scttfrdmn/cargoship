@@ -7,6 +7,324 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+The fixes from audit 5 (#2190). A file that vanishes, is replaced or keeps changing while a run
+reads it is left out: the run stores and records the rest, and exits 1 (#1766). A file rewritten
+in place while it is read is no longer stored torn (#2200, #2235). Every resume checks that what it
+skips is still stored, and refuses a source that lacks more of the stopped run's files than its
+cap allows (#2201, #2204). Budgets book a resumed upload from its first run, and bill small objects at their class's
+minimum size (#2198, #2199). A restore compares names as the destination does, and refuses more of
+what it would fail before any Glacier retrieval (#2192, #2193, #2234, #2235). The
+plaintext-manifest guard judges a version over an encrypted one by the dataset's key (#2232). The
+manifest and archive formats are unchanged. The accrual ledger's entries gain two optional fields,
+which releases before this one ignore (#2198, #2199).
+
+### Upgrade notes
+What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
+- **New exit 1s:**
+  - A file that vanishes after the scan, is replaced, or changes during each of its reads or PUTs
+    is left out (#1766). `upload`, `sync`, `create upload`, `resume` and `migrate` store every
+    other file, write the manifest without it, name it on stderr and in `--json`
+    (`skipped_files`), and exit 1. A sync or ghostship cycle that left files out is a heartbeat
+    warning, not an error, and `sync` and `ghostship run --once` exit 1. A run that leaves out
+    more than its cap (50%, or `--max-delete-percent` / `max_delete_percent`) still fails with no
+    manifest.
+  - A file that changes while a chunked upload reads it is left out, after up to three reads in a
+    chunk of three or more files (#2200). A direct upload now compares the file's change time too
+    (#2235). An active log, database or VM image can be left out of runs that stored it, torn,
+    before.
+  - A resume whose source lacks more than half of the files the stopped run stored, or more than
+    the sync's cap, is refused (#2204).
+  - `sync`, and a ghostship cycle that reads its manifests, refuse a chain whose older versions
+    lost data objects (#2196). A write-only writer uploads a full version instead (#2233).
+  - `access-check` of a bucket it can't reach (#2209), `download --files` naming a path the
+    manifest doesn't hold (#2210), and an `upload` whose `--generate-dvc-files` or `--dvc-auto`
+    step fails (#2213). The upload is kept.
+- **New exit 2s:** a config file that sets a budget now refuses `upload`, `sync` and `resume`
+  before they print anything, including runs with nothing to upload, which went through with the
+  budget unenforced (#2217). More flags are refused where nothing read them (#2208, #2212, #2213):
+  `ghostship run --public-key` or `--config-baseline-dir` without `--config-url`, and `--strict`
+  with `SOURCE_DIR S3_URL`; `lifecycle --prefix` without `--template`; two `config` modes at once;
+  `--region` on `cost history` and `cost budget`; `upload --dvc-output-dir` without
+  `--generate-dvc-files`; `restore jobs check --job-id A B`; `verify --quick --deep`; and
+  `balance --yes` or `--tag-chunks` without `--execute`.
+- **Budgets can read higher:**
+  - A resumed upload's accrual entry starts when its first run started, so a window counts the
+    storage between the interruption and the resume (#2199). Every resume's gate prices the stored
+    part from then, and `cargoship resume`'s gate now counts the whole upload, in the volume quota
+    too.
+  - Where the run knows each object's size, an object in STANDARD_IA, ONEZONE_IA or GLACIER_IR is
+    billed at no less than 128 KB, and INTELLIGENT_TIERING's monitoring fee is charged on each
+    object of 128 KB or more (#2198). The gate prices a direct upload this way.
+  - Either can refuse an upload or a resume the gate passed before: raise the budget, or pass
+    `--ignore-budget`.
+- **Plaintext manifests:** a plaintext version over an encrypted one that is stored under another
+  KMS key is refused by every reader and writer, and plain `verify` warns of it (#2232). A
+  deletion-only version written after a key rotation reads again (#2194).
+- **Restores:** on a case-insensitive APFS volume, names that Unicode case folding makes one
+  (`ſ.txt` and `s.txt`) are refused as two files at one path (#2192). Before, one silently
+  replaced the other. A file that other files restore under is refused as a whole (#2235).
+- **Fleet:** `fleet status` shows a writer whose heartbeat is stale as `NO (stale)` (#2207). On
+  Windows, a junction or volume mount point in a watch path needs `follow_root_symlink` (#2205).
+- **`create upload --skip-existing`** is deprecated and has no effect: every resume checks what it
+  skips (#2201).
+
+### Security
+- **A plaintext version planted over an encrypted one is refused** (#2232). Any principal that may
+  write to the bucket can store objects under the AWS managed `aws/s3` key. With it, a principal
+  without the dataset's key could plant a plaintext HEAD over a dataset written with
+  `--encrypt-manifest`, with a dummy data object of its own, or none, and tombstones over the real
+  files. It could also plant a version that names an encrypted version's objects. Every reader
+  accepted both. A plaintext version that builds on an encrypted one is now judged against that
+  version's data key. Stored under another key, it is refused by `restore`, `download`, `browse`,
+  the shell, `verify --deep`, `sync`, `upload --incremental` and a ghostship cycle, and plain
+  `verify` warns. One written before v0.52.0's release is noted instead. A dataset without
+  `--encrypt-manifest` stays open to such a plant. `docs/project/security.md` says so, with a
+  bucket-policy mitigation.
+- **A Windows junction in a ghostship watch path is a link** (#2205). Since Go 1.23, `Lstat` gives a
+  junction or volume mount point no `ModeSymlink`. So a junction in a watch path, or above it,
+  needed no `follow_root_symlink`, wasn't pinned, and was followed after it was repointed, which
+  reopened #1417's scope escape. `mklink /J` needs no privilege. Such a path is now refused without
+  `follow_root_symlink: true`, and pinned with it.
+- **A ghostship cycle checks its watch root again before and after the scan** (#2206). A local user
+  who could write to a directory above the watch path could swap it for a link between the cycle's
+  check and its scan, and the cycle backed up another tree under the watch path's name. The cycle
+  now pins the directory and checks it just before the scan, just after it and just before the
+  upload, and stores nothing if it changed. On Linux this also catches a share mounted or
+  unmounted at the watch path during a cycle.
+- **`ghostship run --public-key` needs `--config-url`** (#2208). Only a pulled config is verified,
+  so `--config FILE --public-key KEY` ran the file unverified while the key suggested a check. It
+  now exits 2, as do `--config-baseline-dir` without `--config-url` and `--strict` with
+  `SOURCE_DIR S3_URL`.
+
+### Fixed: uploads
+- **A file that vanishes, is replaced or keeps changing no longer fails the run** (#1766). A file
+  deleted after the scan, one another file was renamed over (#1732), and one that changed during
+  each of its reads or PUTs failed its chunk, and so the whole run, which recorded nothing. On a
+  live share every busy sync failed. The file is now left out. The run stores and records every
+  other file and writes its manifest without it, names it on stderr (the first 50) and in `--json`
+  (`skipped_files`, with `error` and `exit_code`), and exits 1. The rest of its chunk is stored,
+  and a chunk whose every file is left out stores nothing. In direct mode, the object of a file
+  that changed during every PUT is deleted once the manifest is stored; a ghostship writer, which
+  can't delete, warns and books it as undeleted. A run that leaves out more than its cap still
+  fails, with no manifest, as a share unmounted mid-run would look: 50% for `upload` and `create
+  upload`, `--max-delete-percent` for `sync`, `max_delete_percent` for a ghostship cycle. `migrate`
+  exits 1 when its upload left files out, and `--delete-original` keeps the original archive.
+- **A file rewritten in place while it is read is no longer stored torn** (#2200, #2235). A chunked
+  upload checked a file only before reading it, so a same-size rewrite (a database, a VM image) was
+  stored as old bytes then new ones, under the old modification time and the torn bytes' checksum,
+  and `verify --deep` passed it. Both archiver paths now check the open file's size, modification
+  time and, except on Windows, status change time again after the read. In a chunk of three or
+  more files a file that changed is read again, up to three reads in all. One that keeps changing,
+  and one in a chunk of one or two files, is left out (#1766). A direct upload compared only size
+  and modification time after its PUT, so a rewrite whose writer set the time back was stored torn.
+  It now compares the change time too, and a `chmod` or `chown` during the PUT sends the file again.
+  `verify --deep` can't find a file an earlier release stored torn.
+- **On Windows, a source path that is a junction or volume mount point is followed** as a symbolic
+  link is (#2235). `sync` failed with "source path … is not a directory", and `upload` with "nothing
+  to upload". The manifest now records the directory as `source_path` and the junction as
+  `source_link`. A junction that doesn't resolve, or points to a file, is refused, exit 1.
+- **`upload --check-access` to a bucket that doesn't exist** fails at the preflight, before anything
+  is uploaded (#2209).
+- **A failed DVC step fails the upload** (#2213). A `--generate-dvc-files` or `--dvc-auto` step that
+  failed was a warning, and `upload` exited 0. It now exits 1, and the error says the upload is
+  stored. A `--generate-dvc-files` with no manifest to read, which was silent under `--quiet`, fails
+  the same way.
+
+### Fixed: resumes
+- **Every resume checks that what it skips is still stored** (#2201). A resume skipped each chunk,
+  or direct-mode file, its partial manifest records, without asking S3, unless `create upload
+  --resume --skip-existing` was given. A resume after a partial `cargoship delete` then completed
+  with a manifest naming chunks that were gone. Every resume now checks each one at its recorded
+  size, and uploads again one that is gone, under a fresh chunk ID. A chunk recorded by a partial
+  manifest before format 2.1, whose size is an estimate, is checked for existence only.
+- **A resume refuses a source that lacks too many of the stopped run's files** (#2204). Only a
+  source with none of those files was refused (#1959). With one there, as when a sub-mount is
+  missing, the resume left the rest out of the upload, deleted the objects that held them, and
+  exited 0. It now exits 1, before it stores or deletes anything, when more of them are gone than
+  the sync's `--max-delete-percent` (or the watch path's `max_delete_percent`) allows, 50% for an
+  upload, and names the first ones.
+- **A resume's sweep takes its cutoff from S3's clock** (#2203). The sweep leaves what S3 dates
+  from the second the resume started, by this host's clock. With the host behind S3, a stopped
+  run's last objects stayed billed and uncounted; ahead of it, a concurrent run's objects could be
+  deleted. The cutoff now comes from the `Date` S3 sends with the sweep's listings. Each object and
+  multipart upload kept for its date, or for having none, is named on stderr and counted in the
+  budget.
+- **A resume keeps the `--git-metadata` and `--dvc-stage` provenance** (#2202). `cargoship resume`
+  and `create upload --resume` wrote a manifest with no `git_metadata` or `dvc_pipeline`, and so did
+  `upload --resume` without the flags, so `restore --git-commit` found none of the files. A state
+  saved by an earlier release recorded neither, so its resume still records none.
+- **A resume of a `sync --exclude` leaves the excluded files out of its plan** (#2197). It said the
+  source had changed when only excluded files were added, read excluded directories, and was
+  refused when one couldn't be read, such as a NAS `#recycle`.
+- **`cargoship resume clean <upload-id>` removes a state file that can't be read** (#2211). It
+  failed on such a file, exit 1, and nothing else removed it. The warning every resume and `resume
+  list` prints for one now names the command.
+
+### Fixed: sync and ghostship
+- **A chain whose older versions lost data objects** (#2196, #2233). A sync checked only that the
+  version it builds on holds its own data. When an older version kept its manifest but lost data
+  objects, as an interrupted `delete --allow-dependents`, a lifecycle rule or a removal by hand
+  leaves it, `sync` and a ghostship cycle reported no changes, then recorded the lost files as
+  unchanged, and a restore of HEAD failed. `sync`, and a cycle that reads its manifests, now
+  refuse, exit 1, naming the objects and the files that don't restore, and the `sync --force` that
+  stores a full version. A write-only writer, which diffs against its manifest cache, uploads a
+  full version in the same dataset, with a heartbeat warning, and builds on a version a `balance
+  --execute` rewrote. Each run lists the upload roots of the older versions the dataset reads
+  from: one LIST per 1,000 objects in each.
+
+### Fixed: restore and the other readers
+- **A restore compares names as the destination folds case** (#2192). On a case-insensitive APFS
+  volume, `ſ.txt` and `s.txt`, `ς` and `σ`, `µ` and `μ`, `ß` and `ss`, or `ﬁ` and `fi`, are one
+  name, and `strings.ToLower` doesn't make them one. A restore wrote both into one file, reported
+  both restored, and exited 0. They are now refused as two files at one path before anything is
+  written, or handled as a rename when they come from different versions. Names that APFS or NTFS
+  keep apart but `ToLower` merged (`İ` and `i`, and on Windows the Kelvin sign and `k`), which were
+  refused, now restore. On Windows, names are compared by the system's uppercase table.
+- **A path that changed between a file and a directory restores** (#2195). A sync without
+  `--track-deletes` records no tombstones, so after a directory `d` became a file the dataset held
+  `d` beside the stale `d/x.txt`, and a restore of HEAD failed with `file exists`, while `verify
+  --deep` passed. A newer version's file at a path now hides older versions' entries above and
+  below it, in every reader, so such datasets restore with no rewrite. `restore --version` of the
+  older version is unchanged. `verify` fails a version that holds a file and other files under it,
+  as a `dataset prune` compaction of such a chain before this fix can.
+- **A file other files restore under is refused as a whole** (#2235), before anything is fetched or
+  written: `src/data` beside `src/data/a.txt`. Before, the restore wrote one and failed the other
+  partway, after fetching its chunk.
+- **A file whose destination blocks it fails before anything is fetched for it** (#2193): one under
+  a regular file or a symbolic link at the destination, or, under `--overwrite`, one whose own path
+  is a symbolic link or a directory. A restore or `browse` from Glacier or Deep Archive requested
+  and paid for the retrieval, then failed such a file and the files after it in its chunk. Under
+  `--overwrite`, a directory at the path failed only after the whole file was written. Through a
+  symlinked directory, the default policy no longer refuses the whole restore over a file the link
+  leads to.
+- **`restore --skip-existing` from Glacier or Deep Archive requests no retrieval of a chunk that
+  only kept files need** (#2234). Their retrieval was paid for and never read.
+- **8.3 short names on Windows are compared as NTFS upcases them** (#2235). A directory listing was
+  keyed with `strings.ToUpper`, which maps `ſ` to `S` and `ı` to `I` where NTFS doesn't. So a stored
+  `SONGFI~1.TXT` beside a file `ſongfi~1.txt` at the destination was taken for a file of its own
+  name, though the volume opens it as `SongFileName.txt`: the default policy refused the whole
+  restore, and `--skip-existing` counted the file kept. Names were also grouped lower-cased, which
+  refused a pair across directories named with the Kelvin sign and `k`.
+- **A deletion-only version written after a KMS key rotation is trusted** (#2194). After `sync
+  --kms-key-id K1`, a deletion, and `sync --kms-key-id K2 --track-deletes`, every reader and every
+  later sync refused the dataset as not trusted, unless given `--trust-plaintext-manifest`. A
+  version that names no data, records a KMS key and is stored under one is now judged by how its
+  manifest is stored.
+- **A Glacier restore job records `--trust-plaintext-manifest`** (#2214). `restore jobs download`
+  refused the manifest the restore had been told to trust, and left the job ready, until given the
+  flag again. A job saved by an earlier release still needs it.
+- **`download --files` naming a path the manifest doesn't hold exits 1** (#2210), after it downloads
+  the files that are there. It printed "Download complete!" and exited 0.
+
+### Fixed: budgets and cost
+- **A resumed upload is booked from its first run** (#2199). Its accrual entry started at the
+  resume, so the storage S3 billed between the interruption and the resume was never booked, and
+  `cargoship resume`'s gate checked only what was left to upload. Every resume's entry now starts
+  when the first run started and books what the stopped runs stored from then. A resume that finds
+  the upload already stored books all of it from then. The gate of every resume prices the stored
+  part from then too, and `cargoship resume`'s counts it in the volume quota.
+- **Small objects are billed at their class's minimum size** (#2198). STANDARD_IA, ONEZONE_IA and
+  GLACIER_IR bill each object at no less than 128 KB, and INTELLIGENT_TIERING charges its
+  monitoring fee on each object of 128 KB or more. The ledger, the record and the gate applied both
+  rules to an upload's average object size, which bills a mix of small and large objects low: a
+  direct upload of 40 files of 4 KB and 4 of 1 MiB to STANDARD_IA was booked 39% low. The record
+  after an `upload`, `create upload`, `sync`, `resume` or ghostship cycle now bills each object it
+  sized, and so does the gate of a direct upload. Where the sizes aren't known, the monitoring fee
+  is charged on as many objects as the bytes can hold at 128 KB each, which errs high; it was
+  charged on none when the average object was under 128 KB.
+- **A config-file budget is refused before anything is printed** (#2217). `upload`, `sync` and
+  `resume` printed their configuration, scan or state first. A run that never reached the gate,
+  such as a `sync` or `upload --incremental` with no changes, a `sync` that recorded only
+  deletions, or a `resume` of an upload that had completed, exited 0 with the budget unenforced.
+  They are refused now, exit 2. `sync --dry-run` isn't.
+- **A `scuttle` of a prefix inside an upload's root closes only what it deleted** (#2216). With a
+  budget store, it closed the upload's whole accrual entry, and `budget reconcile` then found the
+  rest untracked. It now lists the rest of the upload's root after the deletion, and the entry stays
+  open on what is left. `ghostship scuttle --purge-data` gets the same fix.
+- **dvc-cargoship's `enable_budget_check` judges a cost budget on its window** (#2237). It compared
+  the project's cumulative `current_spend` with `max_budget`, so on a monthly, quarterly or yearly
+  budget it refused pushes that CargoShip's gate allowed. It now reads `window_accrued.net_cost`.
+  Without that figure it warns (`BudgetWindowWarning`) and checks the cumulative figures, as
+  before.
+- **`budget status` shows an accrual under $0.0001 as `< $0.0001`** (#2217), not `$0.0000`.
+
+### Fixed: fleet
+- **`fleet status` and the dashboard show a stale writer as unhealthy** (#2207). A writer whose last
+  heartbeat was 30 days old showed `HEALTHY yes`, while `fleet monitor` alerted on it as stale. It
+  now shows `NO (stale)`, judged as `fleet monitor` judges it.
+
+### Fixed: the CLI
+- **Flags accepted and then ignored are refused, exit 2** (#2212, #2213):
+  - `lifecycle --remove --prefix x` ignored `--prefix` and removed every CargoShip rule in the
+    bucket, including a template applied to another prefix. `--prefix` now needs `--template`, and
+    `--list-templates` takes no `--bucket`, `--prefix` or `--region`.
+  - `config` takes one mode. A second of `--validate`, `--show` and `--edit` was dropped, and
+    `config --format json` alone printed the help and exited 0. `--format` needs `--show`, and
+    `--file` needs a mode.
+  - `cost history` and the `cost budget` commands refuse `--region`, which they never read.
+    `cost budget reconcile --region` is unchanged.
+  - `upload --dvc-output-dir` needs `--generate-dvc-files`. `restore jobs check --job-id A B`
+    refuses two IDs that differ, where the positional one won. `verify --quick --deep` is refused.
+    `balance --yes` and `--tag-chunks` need `--execute`.
+- **`access-check` exits 1 for a bucket it can't reach** (#2209), and writes no report for it, as
+  its help says: no such bucket, credentials S3 refuses, another region's endpoint, or no answer at
+  all. It marked every check unknown and exited 0. A bucket whose settings the role may not read
+  still gets a report.
+- **Output** (#2217). `info` and `cost` write no ANSI bold off a terminal or under `NO_COLOR`.
+  `config --validate` lists only the `upload`, `metrics`, `logging` and `cargohold` keys the file
+  sets, not their defaults. An upload URL whose ID is `uploads` says the ID is reserved, not that it
+  is empty.
+
+### Changed
+- **`create upload --skip-existing` is deprecated** (#2201). It has no effect, since every resume
+  checks what it skips, and it is hidden from help. It is still refused without `--resume`.
+- **The accrual ledger's entries gain `small_objects` and `resumed`** (#2198, #2199), both optional.
+  A release before this one ignores them: it bills such an entry on the average object size, and a
+  resumed upload's entry as if the whole upload had been stored from the first run's start, which
+  errs high.
+- **Go API:**
+  - A `pipeline.Pipeline` run that leaves files out succeeds, with them in `Result.SkippedFiles`.
+    `Result.SkippedError()` returns a `*pipeline.SkippedFilesError` for them (#1766).
+    `PipelineConfig.SourceFiles` sets what the cap is measured against.
+  - `PipelineConfig.SkipExisting` is removed (#2201).
+  - `access.Checker.Check` returns no report and an error wrapping `access.ErrUnreachable` for a
+    bucket it can't reach (#2209).
+  - New methods: `fleet.WriterStatus.Stale` and `HealthyAt` (#2207),
+    `manifest.SelectiveExtractor.SkippedTargets` (#2234) and `pipeline.IncrementalScanner.Exclude`
+    (#2197). New functions: `manifest.PathTypeCollisions` and `CheckPathTypes` (#2195).
+  - New fields: `restore.Job.TrustPlaintext` (#2214), `resume.UploadSettings.GitMetadata` and
+    `DVCPipeline` (#2202), `manifest.SourceLinkError.Mode` (#2235), and
+    `manifest.UnauthenticatedManifestError.Over` (#2232).
+  - Cost: the `pricingfallback.SmallObjects` type, `cost.AccrualEntry.Small` and `Resumed`,
+    `cost.ClassUsage.Small` and `Resumed`, and `cost.NewUpload.Small` and `StoredSince` (#2198,
+    #2199).
+
+### Added
+- **`fleet status --threshold`**, and `stale` in `fleet status --json` (#2207).
+- **`skipped_files`, `error` and `exit_code`** in `upload --json` and `sync --json`, and
+  `skipped_files` in `create upload --progress-format json` (#1766).
+- **dvc-cargoship:** `BudgetWindowWarning`, and `DVCBudgetExceededError.window` (#2237).
+
+### Documentation
+- **Docs review 5** (#2191): troubleshooting rows for the audit-5 refusals (#2268); budget examples
+  that give each grant its window (#2219); v0.52's refusals, accrual ledger and vocabulary on the
+  pages that lacked them (#2231); the upgrading page framed for v0.52, with a fleet move that keeps
+  writer IDs (#2224) and corrections to the v0.52.0 rows (#2260); a definition of done for pull
+  requests (#2260); and example upload IDs in the 16-hex form, in help and docs (#2262).
+- **`docs/project/security.md`** says a plaintext HEAD with data of its own under the AWS managed
+  `aws/s3` key passes the guard in a dataset without `--encrypt-manifest` (#2194, #2232).
+
+### Testing
+- **Flaky test fixed** (#2257, #2261). A fleet lock test matched `99999` in the error, which also
+  names the lock file, so it failed when its temp directory's random name held that number.
+- A test that wrote a corrupt resume state into the test binary's shared state directory now
+  removes it, so later uploads in the package no longer warn about it (#1766).
+
+### Dependencies
+- Docker: `alpine` 3.25 (#2176).
+- CI: `actions/setup-node` 7.2.0 (#2188), `aws-actions/configure-aws-credentials` 6.3.2 (#2187),
+  `astral-sh/setup-uv` 10.4.2 (#2186).
+
 ## [0.52.2] - 2026-12-13
 
 The product code is identical to v0.52.0 and v0.52.1. This release exists so that the current
