@@ -336,7 +336,8 @@ cycle, can go unnoticed for a long time: an alert means two agents, but no
 alert doesn't mean one.
 
 --interval is how often the monitor checks the fleet, 1m or more: a shorter
-one is raised to 1m, with a warning.
+one is raised to 1m, with a warning. A --once run makes one pass, so it
+refuses --interval, exit 2 (#2316).
 
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root
@@ -363,10 +364,17 @@ Examples:
 			}
 			profile, _ := cmd.Flags().GetString("profile")
 			region, _ := cmd.Flags().GetString("region")
+			// #2316: --once makes one pass, so an --interval given with it was
+			// accepted and never used. It's refused, as ghostship run's is.
+			if once {
+				if err := flagsApplyOnly(cmd, "without --once: a --once run makes one pass, and doesn't repeat it (#2316)",
+					"interval"); err != nil {
+					return err
+				}
+			}
 			// #1650: time.NewTicker panicked on a non-positive --interval after
 			// the first pass, and a non-positive --threshold made every writer stale.
-			// --once makes one pass, so its --interval isn't used or checked; its
-			// --threshold judges that pass, so it is.
+			// --threshold judges a --once pass too, so it is checked either way.
 			if !once && interval <= 0 {
 				return fmt.Errorf("%w: --interval must be positive, got %s (#1650)", ErrUsage, interval)
 			}

@@ -59,7 +59,8 @@ cycle, can go unnoticed for a long time: an alert means two agents, but no
 alert doesn't mean one.
 
 --interval is how often the monitor checks the fleet, 1m or more: a shorter
-one is raised to 1m, with a warning.
+one is raised to 1m, with a warning. A --once run makes one pass, so it
+refuses --interval, exit 2 (#2316).
 
 A pass that finds no writer at all fails and alerts too (#1421): the URL is
 usually wrong. For a prefix below the bucket root it prints the bucket-root

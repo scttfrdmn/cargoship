@@ -104,8 +104,9 @@ in its lock file.
 A cycle runs every scan_interval of the config (--config or --config-url), and a
 pulled config that changes it applies from the cycle that adopts it. --interval
 overrides it, with a warning in the log and in the heartbeat's config_warning;
-without either, a cycle runs hourly. --interval must be positive, except with
---once. A --interval or scan_interval below 1m runs every minute, and a
+without either, a cycle runs hourly. --interval must be positive, and --once,
+which runs one cycle, refuses it, exit 2 (#2316). A --interval or
+scan_interval below 1m runs every minute, and a
 negative scan_interval is ignored, each with the same warning: validate-config
 and sign-config refuse such a scan_interval, but an agent that already runs
 one keeps backing up. For fleet monitor, which gives a writer twice its cycle
@@ -169,11 +170,18 @@ Examples:
 					}
 				}
 			}
-			// #1650: time.NewTicker panicked on a non-positive one after the
-			// first cycle. --once runs one cycle, so its --interval is never
-			// used and isn't checked. A positive one below minInterval is
-			// raised to it, with a warning (cycleInterval, #1612 review): an
-			// agent deployed with one must still start.
+			// #2316: --once runs one cycle, so an --interval given with it was
+			// accepted and never used. It's refused, as fleet monitor's is.
+			if once {
+				if err := flagsApplyOnly(cmd, "without --once: a --once run backs up once, and doesn't repeat it (#2316)",
+					"interval"); err != nil {
+					return err
+				}
+			}
+			// #1650: time.NewTicker panicked on a non-positive --interval after
+			// the first cycle. A positive one below minInterval is raised to it,
+			// with a warning (cycleInterval, #1612 review): an agent deployed
+			// with one must still start.
 			if err := checkMinInterval(minInterval, minScanInterval); err != nil {
 				return err
 			}
