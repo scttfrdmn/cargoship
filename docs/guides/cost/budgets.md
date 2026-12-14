@@ -759,7 +759,11 @@ Each of these resumes records the upload with an
 From then until the resume's record, the entry books what the interrupted
 runs stored, at what S3 stores of it, and from the record on it books the
 whole upload. Before v0.53.0 the entry started at the resume, so the storage
-between the interruption and the resume was never booked. A resume that
+between the interruption and the resume was never booked. A direct `create
+upload --resume` on a host without the upload's local state books the files
+its partial manifest names stored, from that manifest's start, as the gate
+prices them. Before v0.54.0 it booked only what the resume swept
+([#2307](https://github.com/scttfrdmn/cargoship/issues/2307)). A resume that
 finds the upload already stored (its final manifest written) books the whole
 upload from the first run's start. A state saved without a start time is
 booked from the record, as before.
