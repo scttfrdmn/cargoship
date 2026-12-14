@@ -75,25 +75,29 @@ func TestDirectFileStored_AKeyStoredBeforeTheFix(t *testing.T) {
 	}}
 	a := chunking.File{Path: "/src/a", Size: 1, ModTime: t0}
 	for _, tc := range []struct {
-		name string
-		file chunking.File
-		key  string
-		want bool
+		name   string
+		prefix string
+		file   chunking.File
+		key    string
+		want   bool
 	}{
-		{"the pre-#2052 form of this run's key", a, "x//y/uploads/u/files/a", true},
-		{"and of a ./ segment", a, "x/./y/uploads/u/files/a", true},
-		{"another file's key", a, "x//y/uploads/u/files/b", false},
-		{"another upload's key", a, "x//y/uploads/v/files/a", false},
-		{"under another prefix", a, "z//y/uploads/u/files/a", false},
+		{"the pre-#2052 form of this run's key", "x//y", a, "x//y/uploads/u/files/a", true},
+		{"and of a ./ segment", "x/./y", a, "x/./y/uploads/u/files/a", true},
+		{"another file's key", "x//y", a, "x//y/uploads/u/files/b", false},
+		{"another upload's key", "x//y", a, "x//y/uploads/v/files/a", false},
+		{"under another prefix", "z//y", a, "z//y/uploads/u/files/a", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			head := &fakeHead{size: 1}
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recorded)}
-			got, err := p.directFileStored(context.Background(), tc.file, tc.key, head, "bkt")
+			// #2270: listed only where the first run stored it.
+			s3 := &writeOnlyS3{sizes: map[string]int64{"x/y/uploads/u/files/a": 1, "x/y/uploads/u/files/b": 1}}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: tc.prefix, UploadID: "u"},
+				resumeIdx: newResumeIndex(recorded)}
+			got, err := p.directFileStored(context.Background(), tc.file, tc.key, s3, "bkt")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			if tc.want {
-				assert.Equal(t, []string{"x/y/uploads/u/files/a"}, head.keys, "checked where the first run stored it")
+				_, listed := s3.state()
+				assert.Equal(t, []string{"x/y/uploads/u/"}, listed, "checked where the first run stored it")
 			}
 		})
 	}

@@ -50,9 +50,10 @@ func TestDirectFileStored_AKeyStoredBeforeTheFixAtARootDetour(t *testing.T) {
 				SourcePath: "/src", Files: []manifest.FileEntry{
 					{Path: "/src/a", Size: 1, ModTime: t0, S3Key: tc.recorded, Mode: &mode},
 				}}
-			head := &fakeHead{size: 1}
-			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recorded)}
-			got, err := p.directFileStored(context.Background(), a, tc.key, head, "bkt")
+			s3 := &writeOnlyS3{sizes: map[string]int64{tc.recorded: 1}} // #2270: the check lists
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: true, S3Prefix: tc.prefix, UploadID: "u"},
+				resumeIdx: newResumeIndex(recorded)}
+			got, err := p.directFileStored(context.Background(), a, tc.key, s3, "bkt")
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			read := manifest.NewObjectKeys(recorded, tc.prefix).Key(tc.recorded)

@@ -101,40 +101,37 @@ func (f *fakeHead) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...fu
 }
 
 func TestAlreadyStored(t *testing.T) {
+	const key = "pfx/uploads/u/shard-0/chunk-3.tar.zst"
 	job := &Job{S3Key: "uploads/u/shard-2/chunk-9.tar.zst", Chunk: chunking.Chunk{ID: 3, Files: files(
 		chunking.File{Path: "a", Size: 1, ModTime: t0}, chunking.File{Path: "b", Size: 2, ModTime: t0})}}
 	other := &Job{Chunk: chunking.Chunk{ID: 3, Files: files(chunking.File{Path: "a", Size: 1, ModTime: t0})}}
-	notFound := &types.NotFound{}
 
 	// #2201: the check runs on every resume. A chunk's recorded size is
 	// checked only when its writer recorded the bytes it wrote (format 2.1+,
 	// with a checksum or frames: manifest.StoredChunkSize); before #445 it was
-	// an estimate, which no object matches.
-	recorded := func() *manifest.Manifest {
-		m := storedState()
-		m.Version = manifest.ManifestVersion
-		m.Chunks[0].Checksum = "sha256:x"
-		return m
-	}
+	// an estimate, which no object matches. #2270: in a listing of the
+	// upload's root.
 	tests := []struct {
-		name    string
-		resume  bool
-		state   func() *manifest.Manifest
-		job     *Job
-		head    *fakeHead
-		nilHead bool
-		want    bool
-		wantErr bool
+		name     string
+		resume   bool
+		state    func() *manifest.Manifest
+		job      *Job
+		s3       *writeOnlyS3
+		noClient bool
+		want     bool
+		wantErr  bool
 	}{
-		{name: "not resuming", job: job, head: &fakeHead{}},
-		{name: "matching files, object present", resume: true, state: recorded, job: job, head: &fakeHead{size: 100}, want: true},
-		{name: "matching files, no client to check", resume: true, state: recorded, job: job, head: &fakeHead{size: 100}, nilHead: true},
-		{name: "same chunk ID, different files", resume: true, state: recorded, job: other, head: &fakeHead{}},
-		{name: "wrong size", resume: true, state: recorded, job: job, head: &fakeHead{size: 7}},
-		{name: "size an estimate, any size", resume: true, state: storedState, job: job, head: &fakeHead{size: 7}, want: true},
-		{name: "object gone", resume: true, state: recorded, job: job, head: &fakeHead{err: notFound}},
-		{name: "object gone, size an estimate", resume: true, state: storedState, job: job, head: &fakeHead{err: notFound}},
-		{name: "head fails", resume: true, state: recorded, job: job, head: &fakeHead{err: errors.New("boom")}, wantErr: true},
+		{name: "not resuming", job: job, s3: &writeOnlyS3{}},
+		{name: "matching files, object present", resume: true, state: recordedState, job: job, s3: &writeOnlyS3{sizes: map[string]int64{key: 100}}, want: true},
+		{name: "matching files, no client to check", resume: true, state: recordedState, job: job, s3: &writeOnlyS3{sizes: map[string]int64{key: 100}}, noClient: true},
+		{name: "same chunk ID, different files", resume: true, state: recordedState, job: other, s3: &writeOnlyS3{sizes: map[string]int64{key: 100}}},
+		{name: "wrong size", resume: true, state: recordedState, job: job, s3: &writeOnlyS3{sizes: map[string]int64{key: 7}}},
+		{name: "size an estimate, any size", resume: true, state: storedState, job: job, s3: &writeOnlyS3{sizes: map[string]int64{key: 7}}, want: true},
+		{name: "object gone", resume: true, state: recordedState, job: job, s3: &writeOnlyS3{}},
+		{name: "object gone, size an estimate", resume: true, state: storedState, job: job, s3: &writeOnlyS3{}},
+		{name: "only the job's own key stored", resume: true, state: recordedState, job: job,
+			s3: &writeOnlyS3{sizes: map[string]int64{"pfx/" + job.S3Key: 100}}},
+		{name: "listing fails", resume: true, state: recordedState, job: job, s3: &writeOnlyS3{listErr: errors.New("boom")}, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -142,21 +139,21 @@ func TestAlreadyStored(t *testing.T) {
 			if tc.resume {
 				p.resumeIdx = newResumeIndex(tc.state())
 			}
-			var head headObjectAPI = tc.head
-			if tc.nilHead {
-				head = nil
+			var client storedObjectsAPI = tc.s3
+			if tc.noClient {
+				client = nil
 			}
-			got, err := p.alreadyStored(context.Background(), tc.job, head, "bkt", "pfx")
+			got, err := p.alreadyStored(context.Background(), tc.job, client, "bkt", "pfx")
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
-			if tc.resume && tc.job == job && !tc.nilHead {
-				require.Len(t, tc.head.keys, 1, "one HEAD of the chunk it would skip")
-				assert.Equal(t, "pfx/uploads/u/shard-0/chunk-3.tar.zst", tc.head.keys[0],
-					"the STORED chunk's object is checked, not the job's own key")
+			if tc.resume && tc.job == job && !tc.noClient {
+				_, listed := tc.s3.state()
+				assert.Equal(t, []string{"pfx/uploads/u/"}, listed,
+					"one listing of the root the STORED chunk's object is under, not the job's own key")
 			}
 		})
 	}

@@ -198,6 +198,7 @@ func TestResume_AWriteOnlyWriterResumesChunks(t *testing.T) {
 			require.NoError(t, err)
 			r, err := p.Run(f.ctx, src)
 			puts, denied := deny.state()
+			t.Logf("data reads the role refused: %v", denied)
 			require.NoError(t, err, "a write-only writer's resume (data reads refused: %v)", denied)
 			require.True(t, r.Success, "a write-only writer's resume must complete; errors: %v", r.Errors)
 
@@ -299,6 +300,7 @@ func TestResume_AWriteOnlyWriterResumesDirect(t *testing.T) {
 	require.NoError(t, err)
 	r, err := p.Run(f.ctx, src)
 	puts, denied := deny.state()
+	t.Logf("data reads the role refused: %v", denied)
 	require.NoError(t, err, "a write-only writer's resume (data reads refused: %v)", denied)
 	require.True(t, r.Success, "a write-only writer's resume must complete; errors: %v", r.Errors)
 
