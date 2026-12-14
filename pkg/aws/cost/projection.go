@@ -59,6 +59,9 @@ type NewUpload struct {
 	// gateObjects, #1294); 0 is not known, and it is priced as
 	// AssumedObjects of its size, as an entry is.
 	Objects int64
+	// Small is, of its Objects, those under 128 KB, when the gate knows each
+	// object's size (#2198); nil when it doesn't.
+	Small *pricingfallback.SmallObjects
 	// Rate is its class's prices, as an entry's (AccrualEntry.Rate).
 	Rate AccrualRate
 	// OneTime is its requests.
@@ -248,6 +251,7 @@ func (u NewUpload) entry(at time.Time) (AccrualEntry, error) {
 	e := AccrualEntry{
 		ID: "upload", Class: u.Class, RawBytes: u.Bytes, Objects: u.Objects, Rate: u.Rate, OneTime: u.OneTime,
 		MinDays: pricingfallback.MinStorageDays(u.Class), Start: at, AccrueFrom: at, Origin: AccrualFromRecord,
+		Small: u.Small,
 	}
 	if err := e.validate(); err != nil {
 		return AccrualEntry{}, err

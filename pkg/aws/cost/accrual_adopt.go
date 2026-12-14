@@ -654,6 +654,10 @@ func recordedEntry(r CostRecord, estimate *CostEstimate) (AccrualEntry, error) {
 	}
 	e := NewAccrualEntry(r, estimate.knownObjects(), AccrualRate{}, estimate.RequestCostListNet, AccrualFromRecord)
 	e.Rate = estimate.accrualRate(e.Class)
+	if s := estimate.small; s != nil { // #2198: priced per object, as it accrues
+		small := *s
+		e.Small = &small
+	}
 	return e, e.Validate()
 }
 
