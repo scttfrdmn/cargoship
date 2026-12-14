@@ -74,8 +74,10 @@ applies from the cycle that adopts it, without a restart
 ([#1612](https://github.com/scttfrdmn/cargoship/issues/1612)). `ghostship run --interval`
 overrides it, and says so: a warning in the agent's log and in the heartbeat's
 `config_warning`, which `fleet status --json` shows and `fleet monitor` logs. Without
-either, the agent cycles hourly. `--interval` must be positive, except with `--once`,
-which runs one cycle; one under `1m` runs every minute, with a warning.
+either, the agent cycles hourly. `--interval` must be positive; one under `1m` runs
+every minute, with a warning. Since v0.54.0, `--once`, which runs one cycle, refuses
+`--interval`, exit 2, and so does `fleet monitor --once`
+([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
 `validate-config` and `sign-config` refuse a `scan_interval` below zero or under `1m`.
 An agent already running such a config keeps backing up, with the same warning: below
 zero, it cycles on `--interval`; under `1m`, every minute. Fix the config, bump its
@@ -1455,7 +1457,8 @@ there when it reads it, so the monitor must read one agent's heartbeat, then the
 then the first's again. Two agents that write at nearly the same time, or a monitor that
 checks much less often than they cycle, can go unnoticed for a long time: an alert means
 two agents, but no alert doesn't mean one. `fleet monitor --interval` is `1m` or more; a
-shorter one is raised to `1m`, with a warning.
+shorter one is raised to `1m`, with a warning. A `--once` pass doesn't repeat, so it
+refuses `--interval`, exit 2 ([#2316](https://github.com/scttfrdmn/cargoship/issues/2316)).
 
 A pass that finds **no writer at all** fails and alerts too: the URL is usually wrong.
 Given a prefix below the bucket root, it prints the bucket-root URL, where signed-config

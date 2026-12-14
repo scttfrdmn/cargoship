@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -93,27 +94,51 @@ func TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval(t *testing.T) {
 	}
 }
 
-// TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce: --once runs a
-// single cycle or pass, so its --interval is never used and isn't checked
-// (#1612 review). fleet monitor's --threshold judges the --once pass too, so
-// it is still checked (TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval).
-func TestGhostshipRunAndFleetMonitor_IntervalIsUnusedUnderOnce(t *testing.T) {
+// TestGhostshipRunAndFleetMonitor_RefuseAnIntervalWithOnce pins #2316. --once
+// runs a single cycle or pass, so an --interval given with it was accepted
+// and ignored. #1650 (the #1612 review) stopped checking its value under
+// --once, so that `--once --interval 0` wasn't refused for a value it doesn't
+// use. Such a flag is now refused for being given at all, exit 2, as other
+// flags that would be ignored are (#1632, #2208). fleet monitor's --threshold
+// judges the --once pass, so it is still checked
+// (TestGhostshipRunAndFleetMonitor_RefuseANonPositiveInterval).
+func TestGhostshipRunAndFleetMonitor_RefuseAnIntervalWithOnce(t *testing.T) {
 	isolateDataHome(t)
 	t.Setenv("AWS_REGION", "us-east-1")
-	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // the run fails at its first request
+	t.Setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:1") // a command that got past the check fails at its first request
 	src := t.TempDir()
-	for name, run := range map[string]func() (string, error){
-		"ghostship run --once --interval 0": func() (string, error) {
-			return runGhostship(t, "run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget", "--once", "--interval", "0")
-		},
-		"fleet monitor --once --interval 0": func() (string, error) {
-			return runFleetMonitor(t, "monitor", "s3://b", "--once", "--interval", "0")
-		},
+	run := func(args ...string) (string, error) {
+		if args[0] == "monitor" {
+			return runFleetMonitor(t, args...)
+		}
+		return runGhostship(t, args...)
+	}
+	agent := []string{"run", src, "s3://b/nas", "--writer-id", "w1", "--ignore-budget", "--once"}
+	monitor := []string{"monitor", "s3://b", "--once"}
+	for name, args := range map[string][]string{
+		"ghostship run --once --interval 15m": append(slices.Clone(agent), "--interval", "15m"),
+		"ghostship run --once --interval 0":   append(slices.Clone(agent), "--interval", "0"),
+		"fleet monitor --once --interval 15m": append(slices.Clone(monitor), "--interval", "15m"),
+		"fleet monitor --once --interval 0":   append(slices.Clone(monitor), "--interval", "0"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := run()
-			if err != nil && (ExitCode(err) == ExitUsage || strings.Contains(err.Error(), "--interval")) {
-				t.Errorf("%s refused the --interval it doesn't use: %v", name, err)
+			out, err := run(args...)
+			if err == nil {
+				t.Fatalf("%s was accepted:\n%s", name, out)
+			}
+			if code := ExitCode(err); code != ExitUsage {
+				t.Errorf("exit code %d, want %d (usage): %v", code, ExitUsage, err)
+			}
+			if !strings.Contains(err.Error(), "--interval applies only without --once") || !strings.Contains(err.Error(), "#2316") {
+				t.Errorf("the error doesn't say --interval is for runs without --once: %v", err)
+			}
+		})
+	}
+	// --once without --interval is still accepted.
+	for name, args := range map[string][]string{"ghostship run --once": agent, "fleet monitor --once": monitor} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := run(args...); err != nil && strings.Contains(err.Error(), "without --once") {
+				t.Errorf("%s was refused for an --interval it wasn't given: %v", name, err)
 			}
 		})
 	}
