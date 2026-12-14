@@ -356,7 +356,8 @@ on, and a chain of two is [mixed roots](#mixed-roots)
 
 <a id="source-link"></a>**`source_link`** — The manifest field that records the
 symbolic link an upload's source was given as, when the source was a link to a
-directory; `source_path` is the directory it pointed to. See the
+directory (on Windows, also a junction or a volume mount point, since v0.53.0);
+`source_path` is the directory it pointed to. See the
 [manifest schema](/reference/format/manifest).
 
 **Storage class / tier** — The S3 storage class an object is written with

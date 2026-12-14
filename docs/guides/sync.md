@@ -97,8 +97,16 @@ points at a file, fails with exit `1` and names its target
 directory"). Before v0.48.0 such a source failed with "nothing to upload" (from
 v0.47.0) or reported no changes and stored nothing.
 
+On Windows, a `SOURCE_DIR` that is a junction or a volume mount point
+(`mklink /J`) is followed the same way since v0.53.0
+([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). Before, sync
+failed with "source path … is not a directory", and `upload` skipped the path
+as a non-regular file and failed with "nothing to upload". An error about one says "is a junction, mount point or other reparse
+point to" where a symbolic link's says "is a symbolic link to".
+
 **A dataset belongs to the directory, not to the link.** The link is resolved
-(every link in its path, with `filepath.EvalSymlinks`), and versions are matched
+(every link in its path, with `filepath.EvalSymlinks`, and on Windows each
+junction or mount point on it), and versions are matched
 on the resolved directory. The manifest records that directory as `source_path`
 and the link as `source_link` (see the
 [manifest schema](/reference/format/manifest#manifest-top-level)). So:
