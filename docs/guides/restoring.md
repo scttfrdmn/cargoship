@@ -413,6 +413,13 @@ The manifest is checked too, before anything is written. Since v0.51.0:
     root, whether no selector chose the files or one did (`--pattern '*'`
     selects every file). A selection of files under that root only gets the
     warning.
+  - **`browse` and the shell's `get`.** Since v0.54.0 they refuse, as
+    `download` does, a selection that holds a file outside the version's source
+    root, before anything is restored or retrieved. `browse --allow-mixed-roots`
+    and `get --allow-mixed-roots` restore it anyway. Before, both only warned,
+    then restored the older directory's files, a file a newer version replaced
+    among them, and `browse` exited `0`
+    ([#2302](https://github.com/scttfrdmn/cargoship/issues/2302)).
   - **The `dvc` commands.** `dvc export` refuses, as `download` does, since it
     would write `.dvc` files for the copies a newer version replaced. `dvc
     stages` and `dvc status` warn, on stderr, so `--json` output stays clean.
