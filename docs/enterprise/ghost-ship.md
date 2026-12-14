@@ -300,6 +300,23 @@ The backup itself belongs to the directory, as for
 `source_path` is the directory and its `source_link` the watch path as
 configured, and the heartbeat names the watch path.
 
+**Checked again during the cycle.** The link check runs at the start of each cycle,
+and the scan follows only after the cycle's S3 round trips. Since v0.53.0 the cycle
+records the directory it checked, by device and inode (on Windows, volume and file
+ID), and checks it again just before the scan, just after it, and just before the
+upload ([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). If a link
+appeared on the path in between, or the directory was replaced, the cycle stops and
+stores nothing:
+
+```text
+watch path /volume1/share/docs is now reached through the link /volume1/share, which it wasn't when this cycle checked it, so the cycle stopped before the scan (#2206): it would back up another directory under this watch path's name. ...
+```
+
+Before v0.53.0, anyone who could write to a directory above the watch path could
+swap it for a link in that window, and the cycle backed up the other tree under the
+watch path's name. A swap that is put in place and taken away again between two of
+these checks, during a scan, is still not seen.
+
 ### `exclude_patterns`
 
 Matched against each entry's path **relative to `path`**, using

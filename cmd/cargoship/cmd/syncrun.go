@@ -98,6 +98,11 @@ type syncRunParams struct {
 	// path as written, for one given relative (#1939). The cycle moves that
 	// entry to its own key (adoptCacheEntryAsWritten). "" otherwise.
 	cacheKeyAsWritten string
+
+	// rootCheck checks that sourcePath is still the directory the ghostship
+	// cycle's check of its watch path found (#2206, rootPin.check), just
+	// before the scan, after it, and before the upload. nil checks nothing.
+	rootCheck func(stage string) error
 }
 
 // syncRunResult reports what one sync cycle did, for the caller to log.
@@ -338,11 +343,19 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}()
 	}
 
+	// #2206: the watch path was checked before the S3 round trips above, and
+	// the scan reads it by its path, following any link on it.
+	if err := p.recheckRoot(rootBeforeScan); err != nil {
+		return nil, err
+	}
 	// #716: the delta must see the same tree the uploader will, or excluded files are
 	// reported New forever and every cycle writes an empty manifest version.
 	tree, err := manifest.ScanLocalTree(p.sourcePath, p.excludePatterns)
 	if err != nil {
 		return nil, fmt.Errorf("scan local files: %w", err)
+	}
+	if err := p.recheckRoot(rootAfterScan); err != nil {
+		return nil, err
 	}
 	// #1239: a source whose entries were all skipped (symlinks, FIFOs) backs up
 	// nothing. The cycle fails rather than reporting no changes forever.
@@ -677,6 +690,10 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		builtOnNote = joinWarnings(builtOnNote, noteText(gateNote.String()))
 	}
 
+	// #2206: the pipeline scans sourcePath again, by its path.
+	if err := p.recheckRoot(rootBeforeUpload); err != nil {
+		return nil, err
+	}
 	pipe, err := pipeline.NewPipeline(pc)
 	if err != nil {
 		return nil, fmt.Errorf("create pipeline: %w", err)

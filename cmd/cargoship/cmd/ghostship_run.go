@@ -714,10 +714,14 @@ Examples:
 						dir = abs
 					}
 				}
+				watch := p.sourcePath
 				p.sourcePath = dir
 				if asWritten != dir {
 					p.cacheKeyAsWritten = asWritten // the cycle moves that entry to dir's key
 				}
+				// #2206: the cycle checks again, before and after its scan and
+				// before its upload, that it reads the directory checked here.
+				p.rootCheck = pinRoot(watch, dir).check
 				return p, nil
 			}
 
