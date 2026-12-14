@@ -186,7 +186,7 @@ when the machine whose save adopted it isn't allowed `pricing:GetProducts`.
 allowed, re-prices such an entry from then on, wherever it lists the entry's
 data ([Reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3)).
 
-From the next release, the ledger adopts such a record outside us-east-1
+From v0.53.0, the ledger adopts such a record outside us-east-1
 differently ([#2266](https://github.com/scttfrdmn/cargoship/issues/2266)). It
 books the record's overstatement once, at its upload, as in us-east-1. Then
 it accrues at DEEP_ARCHIVE's rate in its region, where the ledger's
@@ -194,7 +194,7 @@ Price-List-priced entries show that, and otherwise at no more than ×3.56 the
 table's rate. An entry adopted earlier keeps its rate until a reconcile
 re-prices it: give `budget reconcile` the `--location`, since an entry
 adopted from a record written before v0.52.0 records no location
-([Next release: Budgets and the accrual ledger](#next-budgets)).
+([v0.53.0: Budgets and the accrual ledger](#next-budgets)).
 
 **What you can do.** No command reprices or removes a record: `budget remove`
 removes a project's limits and keeps its spend. Deleting an upload stops its
@@ -211,10 +211,9 @@ counts the overstatement, either:
   set the budgets again. A new store has no recorded spend, so it counts nothing
   of what is already stored.
 
-## Next release (unreleased)
+## v0.53.0
 
-These changes are on `main` and ship in the next release. Each row says what
-changed from v0.52.2, the last release.
+Each row says what changed from v0.52.2.
 
 ::: warning Upgrade notes
 - **Scripts: a run that leaves files out exits `1`**

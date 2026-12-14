@@ -41,6 +41,7 @@ release assets to find the evidence.
 
 | Version | Date | Files | Bytes | Paths | Suites | Result | Report |
 |---------|------|-------|-------|-------|--------|--------|--------|
+| v0.53.0 | 2026-12-14 | — | — | — | — | ⏳ Run in progress | — |
 | v0.52.2 | 2026-12-13 | 20 | 61.01 MB | direct, chunked | 56 / 0 | ✅ Passed | [`v0.52.2-2026-12-13.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.52.2/v0.52.2-2026-12-13.md) |
 | v0.52.1 | 2026-12-13 | 20 | 61.01 MB | direct, chunked | 55 / 1 | ❌ Failed ([#2182](https://github.com/scttfrdmn/cargoship/issues/2182)) | [`v0.52.1-2026-12-13.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.52.1/v0.52.1-2026-12-13.md) |
 | v0.52.0 | 2026-12-12 | 20 | 61.01 MB | direct, chunked | 55 / 1 | ❌ Failed ([#2178](https://github.com/scttfrdmn/cargoship/issues/2178)) | [`v0.52.0-2026-12-12.md`](https://github.com/scttfrdmn/cargoship/releases/download/v0.52.0/v0.52.0-2026-12-12.md) |

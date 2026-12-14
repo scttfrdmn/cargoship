@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.53.0] - 2026-12-14
+
 The fixes from audit 5 (#2190). A file that vanishes, is replaced or keeps changing while a run
 reads it is left out: the run stores and records the rest, and exits 1 (#1766). A file rewritten
 in place while it is read is no longer stored torn (#2200, #2235). Every resume checks that what it
