@@ -153,14 +153,20 @@ dvc remote modify myremote enable_budget_check true
 ### How It Works
 
 Before each upload, `dvc-cargoship` calls `cargoship budget status
-<project_id> --json` to check the current spend.  If the project is over
-budget (or the estimated cost of the pending upload would exceed the budget),
-`DVCBudgetExceededError` is raised with a detailed message:
+<project_id> --json` to check what accrued in the budget's window so far
+(`window_accrued.net_cost`), as CargoShip's own budget check does.  If that is
+over the budget (or the estimated cost of the pending upload would take it
+over), `DVCBudgetExceededError` is raised with a detailed message:
 
 ```
 DVCBudgetExceededError: DVC budget exceeded for project 'my_research_data'
-(operation: push): max=$500.00, spent=$510.50, remaining=$0.00
+(operation: push): max=$500.00, spent=$510.50 in the monthly window
+2026-12-01 to 2026-12-31, remaining=$0.00
 ```
+
+When `budget status` gives no `window_accrued` (the accrual ledger can't be
+used, or `cargoship` is older than v0.52.0), a `BudgetWindowWarning` says why,
+and the project's cumulative `current_spend` is checked instead.
 
 With `project_id` set, the cost records of DVC uploads are automatically tagged
 with the following (without a project there are no cost records, so no tags are

@@ -116,12 +116,22 @@ With `project_id` set, every `cargoship upload` the plugin runs passes
 `--project`, so CargoShip itself refuses an upload that would exceed the budget
 in its window.
 `enable_budget_check` adds a check of its own first: the plugin reads
-`cargoship budget status PROJECT --json` and, if the project is over budget, or
-its `current_spend` plus the push's estimate is over `max_budget`, raises
-`DVCBudgetExceededError`. `current_spend` is the project's recorded spend since
-its first record, not the window's, so on a monthly, quarterly or yearly budget
-this check can refuse a push that CargoShip's own would allow; leave
-`enable_budget_check` off to rely on CargoShip's. With `project_id`
+`cargoship budget status PROJECT --json`, and raises `DVCBudgetExceededError`
+when what accrued in the budget's window so far (`window_accrued.net_cost`) is
+over `max_budget`, or would be with the push's estimate. CargoShip's own check
+also counts the data already stored, kept to the window's end, so it can
+refuse a push this one allows. Before v0.53.0 the plugin compared the project's
+cumulative `current_spend`, its recorded spend since its first record, so on a
+monthly, quarterly or yearly budget it could refuse a push that CargoShip's own
+check would allow ([#2237](https://github.com/scttfrdmn/cargoship/issues/2237)).
+
+When `budget status` gives no `window_accrued`, the plugin warns with a
+`BudgetWindowWarning` that says why, and checks the cumulative `current_spend`
+and `over_budget` instead, as before. That happens when the accrual ledger
+can't be used, and then CargoShip itself refuses an upload under a cost budget
+until it can ([The budget gate](/guides/cost/budgets#the-budget-gate)). It also
+happens with a `cargoship` binary older than v0.52.0, whose budgets have no
+window. With `project_id`
 set, the cost records of DVC uploads are tagged `dvc_cache=true`,
 `dvc_operation=push|pull` and `dvc_project=PROJECT`, so you can separate DVC
 spend from direct uploads. Without a project there are no cost records to tag,
