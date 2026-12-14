@@ -1108,6 +1108,14 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 	}
 
 	uniqueFiles := make([]chunking.File, 0, len(files))
+	// #2310: a file stored as itself isn't a copy, though the resumed
+	// upload's interrupted run recorded it as one: its entry is replaced, so
+	// the uploader binds the file's own (Builder.ReplaceDuplicate).
+	notACopy := func(file chunking.File) {
+		if manifestBuilder != nil {
+			manifestBuilder.ReplaceDuplicate(chunkFileEntry(file, -1))
+		}
+	}
 
 	for _, file := range files {
 		// Check if file with this content hash already exists
@@ -1118,6 +1126,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 			// Error computing hash - treat as unique and upload anyway
 			fmt.Fprintf(os.Stderr, "⚠️  Deduplication hash error for %s: %v (uploading anyway)\n", file.Path, err)
 			uniqueFiles = append(uniqueFiles, file)
+			notACopy(file)
 			continue
 		}
 
@@ -1145,7 +1154,10 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 				// by path.
 				mode := manifest.UnixModeBits(info.Mode())
 				entry.Mode = &mode
-				manifestBuilder.AddFile(entry)
+				// #2310: in place of an entry a resumed upload preloaded. The
+				// file is a copy now, which isn't stored, so nothing else
+				// replaces the stored entry, with its old bytes.
+				manifestBuilder.ReplaceFile(entry)
 			}
 
 			// Skip adding to uniqueFiles - don't upload duplicates
@@ -1155,6 +1167,7 @@ func (s *ScannerStage) filterDuplicates(ctx context.Context, files []chunking.Fi
 		// File is unique (first time seeing this content hash)
 		// Add to list for upload - dedupIndex will be updated with actual location after upload
 		uniqueFiles = append(uniqueFiles, file)
+		notACopy(file)
 
 		// Store hash in file metadata for later location updates
 		if file.Metadata == nil {
