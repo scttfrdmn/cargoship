@@ -51,6 +51,13 @@ files, or a `sync` whose previous manifest can't be read, fails the same way on
 every retry. Read the message before retrying; the
 [recovery runbook](/reference/recovery) covers each one.
 
+An upload that left files out because they changed while it read them also
+exits `1` (since v0.53.0, see [Notes](#notes)), but it completed and stored its
+manifest. The loop above retries it, and with nothing left to resume the retry
+is a new upload of the whole tree, under a new ID. To tell the two apart, run
+it with `--json`: such a run prints `skipped_files`, with the upload's
+`upload_id`.
+
 ## Pending restores (`75`)
 
 Without `--wait`, a restore whose chunks are still archived requests their
