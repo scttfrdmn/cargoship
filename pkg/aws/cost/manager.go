@@ -465,6 +465,10 @@ func (m *Manager) saveRecorded(ctx context.Context) error {
 // gives its upload's location, so none given warns too (#1867 review, note
 // 3): RecordCompletedUpload and RecordOperationCost take none, and
 // RecordCompletedUploadByClass takes it in ClassUsage.Location.
+//
+// #2199: a resume's record of the whole upload gives what its interrupted
+// runs stored, and since when (ClassUsage.Resumed), which the entry accrues
+// from then (AccrualEntry.resumedFrom).
 func (m *Manager) recordAccrual(priced []pricedRecord) {
 	for _, p := range priced {
 		e, err := recordedEntry(p.record, p.estimate)
@@ -472,6 +476,16 @@ func (m *Manager) recordAccrual(priced []pricedRecord) {
 			m.logger.Warn("budget store: an upload's accrual entry can't be priced from its estimate; a later load adopts its record instead",
 				"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
 			continue
+		}
+		if p.resumed != nil { // #2199
+			r := e
+			r.resumedFrom(p.resumed)
+			if err := r.Validate(); err != nil {
+				m.logger.Warn("budget store: a resumed upload's accrual entry can't book what its interrupted runs stored; it accrues from its record",
+					"job_id", p.record.JobID, "storage_class", p.record.StorageClass, "error", err)
+			} else {
+				e = r
+			}
 		}
 		if e.Location, err = canonicalLocation(p.location); err != nil {
 			m.logger.Warn("budget store: an upload's accrual entry is recorded without its location",

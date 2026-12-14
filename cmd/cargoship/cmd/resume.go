@@ -1650,6 +1650,14 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 // state's exclusions and include list (gateScan, #2097 re-review). A scan
 // that fails leaves the state's counts. The archive's frames are the size
 // the state recorded (L2), which the resume runs with.
+//
+// #2199: and what the interrupted runs stored (CompletedBytes), which no
+// record counts: the resume records the whole upload, so the gate counts
+// that part too (budgetLoad.stored), in the volume quota, and in a cost
+// budget's window from the state's StartTime, as the record books it. Its
+// files are counted as the rest are, at the most. Gated on what is left
+// alone, the part already stored was booked without ever being checked
+// against the budget.
 func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
 	left := max(state.TotalFiles-state.CompletedFiles, 0)
@@ -1663,14 +1671,23 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 		left = max(left, int64(len(files))-state.CompletedFiles)
 		leftBytes = max(leftBytes, scanned-state.CompletedBytes)
 	}
-	load := budgetLoad{
-		sizeGB:  float64(leftBytes) / (1 << 30),
-		objects: gateObjects(ctx, cfg, state.SourceDir, int(left)),
-		classes: autoTierClasses(cfg.TierSelector),
+	direct := gateObjects(ctx, cfg, state.SourceDir, 1) > 0
+	part := func(bytes, n int64) budgetLoad {
+		l := budgetLoad{sizeGB: float64(bytes) / (1 << 30), classes: autoTierClasses(cfg.TierSelector)}
+		if direct {
+			l.objects = n
+		}
+		if l.objects == 0 {
+			l.members = resumeMembers(state.SourceDir, files, scanErr, n)
+			l.members.FrameSize = cfg.FrameSize
+		}
+		return l
 	}
-	if load.objects == 0 {
-		load.members = resumeMembers(state.SourceDir, files, scanErr, left)
-		load.members.FrameSize = cfg.FrameSize
+	load := part(leftBytes, left)
+	if done := max(state.CompletedBytes, 0); done > 0 {
+		stored := part(done, max(state.CompletedFiles, 0))
+		stored.since = state.StartTime
+		load.stored = &stored
 	}
 	return load
 }

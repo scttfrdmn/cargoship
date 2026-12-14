@@ -331,6 +331,31 @@ type ClassUsage struct {
 	StoredBytes  int64
 	Objects      int64
 	Location     string
+	// Resumed is, for a resume's record of the whole upload, what its
+	// interrupted runs stored of the class before it, and since when
+	// (#2199). nil for any other upload. The class's accrual entry then
+	// accrues that much from Resumed.Since (AccrualEntry.Resumed). Recorded
+	// from the record's time, the storage between the interruption and the
+	// resume was never booked.
+	Resumed *ResumedUsage
+}
+
+// ResumedUsage is what a resumed upload's interrupted runs stored of a class
+// before the resume (#2199), for ClassUsage.Resumed.
+type ResumedUsage struct {
+	// Since is when the upload's first run started
+	// (resume.UploadState.StartTime): the earliest any of it was stored. A
+	// zero Since, or one not before the record, records the class as an
+	// upload is recorded, from the record's time.
+	Since time.Time
+	// Bytes is the raw bytes they stored (resume.UploadState.CompletedBytes).
+	// The entry books no more than its own size from Since: its stored
+	// bytes, when measured, or its raw bytes. A class an --auto-tier upload
+	// stored only part of them in may be given them all, which errs high.
+	Bytes int64
+	// Objects is the data objects they stored, 0 when not known: the
+	// class's every object is then counted from Since, which errs high.
+	Objects int64
 }
 
 // RecordArchivalCosts records an archival operation that stored data in one
@@ -352,6 +377,7 @@ type pricedRecord struct {
 	record   CostRecord
 	estimate *CostEstimate
 	location string
+	resumed  *ResumedUsage // #2199
 }
 
 // recordArchivalCosts is RecordArchivalCosts, returning what it recorded.
@@ -368,7 +394,7 @@ func (cr *CostReporter) recordArchivalCosts(ctx context.Context, fileName string
 			return nil, err
 		}
 		record.OperationID = opID
-		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location})
+		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location, resumed: u.Resumed})
 	}
 	for _, r := range records {
 		cr.RecordCost(r.record) // keeps its identity: it has a time
