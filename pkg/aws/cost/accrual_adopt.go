@@ -482,28 +482,35 @@ func regionalCeiling(e *AccrualEntry) float64 {
 }
 
 // regional is the scale for e, outside us-east-1 (or of no region), when
-// the Price List doesn't price its region and class: every price scaled by
-// k, the record's cost over the table's (dearer), so its first month is the
-// record's, and its storage price, and STANDARD's for the archive overhead,
-// raised to the ledger's evidence of its region (prem) where that is
-// dearer, as far as regionalCeiling, and STANDARD's ceiling for the
-// overhead, never lowered. The table is us-east-1's, and nothing tells how
-// much of k is the region's prices and how much requests for objects beyond
-// the count adoption assumes, so k errs high: by about the region's premium
-// at the default chunk size, and further with a small --chunk-size-mb,
-// which makes many. And with requests a small part of the record's cost
-// (large objects), k is below the region's premium, which the evidence
-// makes up: a record a release priced from the table itself (its
+// the Price List doesn't price its region and class. The table is
+// us-east-1's, so its monthly prices take the region's from the ledger's
+// evidence of it (prem): entries this build priced from the Price List in
+// that region and class, and in STANDARD for the archive overhead, which are
+// the region's prices, as far as regionalCeiling, and STANDARD's ceiling
+// for the overhead. With no evidence they are scaled by k, the record's cost
+// over the table's (dearer), as far as those ceilings: k is the region's
+// premium and its upload's requests together, and nothing tells how much is
+// which, so it errs high, but no further than the dearest region charges
+// for the class (#2266: a #1391 record, charged at Deep Archive's staging
+// rate, has a k of up to 21, which its entry accrued every month, in every
+// window). The monitoring fee is scaled as the storage is, as far as its
+// ceiling. The requests are scaled by k, and the rest of the record's cost
+// is booked once with them (floor), as in us-east-1, so no later month
+// books it again. A record a release priced from the table itself (its
 // credentials had no pricing:GetProducts) is k = 1, and with no evidence
-// keeps the table's prices, below the region's. A storage price the
-// evidence raised is named so: RateRegional.
+// keeps the table's prices, below the region's. A storage price that isn't
+// the table's is named so: RateRegional.
 func regional(e *AccrualEntry, prem premiums, k float64) scale {
-	s := scaledTo(k)
-	if ev := min(prem.of(e.Region, e.Class), regionalCeiling(e)); ev > s.storage {
-		s.storage, s.source = ev, RateRegional
+	ceiling, standard := regionalCeiling(e), maxRegionalPremium(config.StorageClassStandard)
+	s := scale{storage: min(k, ceiling), standard: min(k, standard), monitoring: min(k, ceiling), requests: k}
+	if ev := min(prem.of(e.Region, e.Class), ceiling); ev > 0 {
+		s.storage = ev
 	}
-	if hasStandardOverhead(e.Class) {
-		s.standard = max(s.standard, min(prem.of(e.Region, config.StorageClassStandard), maxRegionalPremium(config.StorageClassStandard)))
+	if s.storage != 1 {
+		s.source = RateRegional
+	}
+	if ev := min(prem.of(e.Region, config.StorageClassStandard), standard); hasStandardOverhead(e.Class) && ev > 0 {
+		s.standard = ev
 	}
 	return s
 }
@@ -1165,6 +1172,7 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	}
 	pricer := b.pricer
 	pricer.live = b.lookup.at(ctx)
+	var regionless int // the records the save adopts at their region's bound (#2266)
 	written, err := saveAccrualMerged(b.store, &first, func(r accrualRead, attempt int) (AccrualLedger, error) {
 		if r.mirror {
 			return AccrualLedger{}, errAccrualFromMirror
@@ -1187,7 +1195,9 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 		if err != nil {
 			return AccrualLedger{}, err
 		}
+		before := l
 		l, _ = adoptLegacy(l, legacy, pricer, cmp.Or(r.now, b.now()))
+		regionless = regionalAdoptions(before, l)
 		if r.now.IsZero() {
 			return l, l.Validate()
 		}
@@ -1198,7 +1208,34 @@ func (b *accrualBook) save(ctx context.Context, first accrualRead, readErr error
 	}
 	b.stored, b.pending, b.problem, b.mirror = written, nil, nil, false
 	b.refreshLocked(b.now())
+	if regionless > 0 {
+		b.warn(fmt.Errorf("%d legacy records adopted outside us-east-1, or with no region", regionless),
+			fmt.Sprintf(warnAccrualRegional, maxRegionalPremium(config.StorageClassDeepArchive), maxRegionalPremium(config.StorageClassStandard)))
+	}
 	return nil
+}
+
+// regionalAdoptions is how many of after's entries, adoptLegacy's of before,
+// it adopted at their region's bound (regional) for good: legacy records
+// outside us-east-1, or of no region, that the Price List gave no price for
+// (liveNone), whose entries no save re-prices (#2266). A provisional one
+// (liveLater) is re-priced by the first save the Price List answers, and one
+// a price override prices is the user's.
+func regionalAdoptions(before, after AccrualLedger) int {
+	had := make(map[string]bool, len(before.Entries))
+	for _, e := range before.Entries {
+		had[e.ID] = true
+	}
+	var n int
+	for _, e := range after.Entries {
+		switch {
+		case had[e.ID], e.Origin != AccrualAdopted, e.Provisional != nil, e.Region == tableRegion,
+			e.Rate.Source == RateLive, e.Rate.Source == RateCustom:
+			continue
+		}
+		n++
+	}
+	return n
 }
 
 // storeNowLocked is the store's time now: this host's clock, corrected by
@@ -1363,6 +1400,12 @@ const (
 	warnAccrualUnsavedUnusable = "budget store: the accrual ledger couldn't be saved, and an earlier read or save found it can't be used (%v), " +
 		"so a cost budget can't be enforced: an upload a cost budget applies to is refused until a load reads it (--ignore-budget skips the check)"
 	warnAccrualPartial = "budget store: part of the accrual ledger is left out of the view, and a cost budget is enforced on the rest"
+	// warnAccrualRegional is a save's adoption of records it couldn't price
+	// for their region (#2266, regionalAdoptions).
+	warnAccrualRegional = "budget store: records adopted into the accrual ledger have no AWS Price List price for their region (the built-in table is us-east-1's), " +
+		"so each accrues at its class's rate there, raised by the ledger's entries in its region or by its own cost, to no more than the dearest region charges for the class " +
+		"(×%.2f the table's for DEEP_ARCHIVE, ×%.2f for STANDARD), and the rest of its recorded cost is booked once, at its upload; " +
+		"for its region's rate, allow pricing:GetProducts (with use_aws_pricing_api on) and run `cargoship budget reconcile PROJECT --location s3://BUCKET/PREFIX --apply`"
 )
 
 // warn logs err, the reason the ledger can't be read or written, once per

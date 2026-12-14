@@ -192,12 +192,16 @@ func filterValue(in *pricing.GetProductsInput, field string) string {
 //     books it, and it isn't charged again in every later month at a
 //     scaled-up storage rate (the #1768 review, round 2: ×1.19 to ×5.88 over
 //     a year).
-//   - Where it doesn't, every price is scaled up to the record's cost, which
-//     errs high, and the storage prices are never below the evidence (round
-//     3), however small a part of the record's cost its requests were (the
-//     #1768 review, round 5: capped at the record's cost, sa-east-1 GLACIER
-//     and DEEP_ARCHIVE accrued ×0.62 to ×0.92 with their price in the
-//     ledger).
+//   - Where it doesn't, the evidence prices its storage, as the Price List
+//     would: never below it, however small a part of the record's cost its
+//     requests were (the #1768 review, round 5: capped at the record's cost,
+//     sa-east-1 GLACIER and DEEP_ARCHIVE accrued ×0.62 to ×0.92 with their
+//     price in the ledger), and never above it, however large (#2266: scaled
+//     up to the record's cost, a record charged at Deep Archive's staging
+//     rate accrued ×21 its rate every month). Its first month books the rest,
+//     as it does where the Price List answers, and the overhead's STANDARD
+//     price, of which there is no evidence, is scaled up to the record's
+//     cost, as far as its ceiling, which errs high (round 3).
 //   - The evidence is left out of a price the Price List gives: an entry
 //     priced ×50 leaves the rate the Price List's (round 5).
 func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
@@ -276,9 +280,10 @@ func TestAdoptLegacy_KeepsTheRecurringRate(t *testing.T) {
 						source = RateRegional
 					}
 					assert.Equal(t, source, adopted.Rate.Source)
-					assert.Equal(t, region == "sa-east-1" || ratio > 1, source == RateRegional, "scaled or raised, or the test tests nothing")
-					assert.GreaterOrEqual(t, adopted.Rate.List, own.Rate.List-1e-15, "never below the evidence")
-					assert.GreaterOrEqual(t, ratio, 0.99, "the region's price, or the record's cost over the table's where that is more")
+					assert.Equal(t, region == "sa-east-1", source == RateRegional, "sa-east-1's price above the table's, and us-west-2's the table's")
+					assert.InDelta(t, own.Rate.List, adopted.Rate.List, 1e-15, "the evidence's storage rate: the region's price")
+					assert.GreaterOrEqual(t, year(adopted), year(adopt(live, evidence))-1e-12, "no less than where the Price List answers")
+					assert.GreaterOrEqual(t, ratio, 0.94, "the archive overhead of the objects beyond the assumed count is booked in the first month only")
 				})
 			})
 		}

@@ -797,18 +797,26 @@ stored, and they are priced in the first of these ways that applies:
   they are exact. Nothing else changes them. The monitoring fee is
   cargoship's built-in table's, as it is for an upload.
 - **It doesn't, and the record is outside `us-east-1`** (or names no region).
-  The built-in table holds only `us-east-1`'s prices. So when the record cost
-  more than the table prices a month of its storage and its upload
-  requests, every price is raised by as much as the record was dearer. This
-  usually errs high: nothing tells how much of the difference was the
-  region's prices and how much was requests for more objects than the table
-  assumes. At the default chunk size that is about the region's premium; a
-  small `--chunk-size-mb` makes many objects, and raises it further.
-  Where the ledger holds entries of the same region and class that an
-  upload priced from the Price List, the storage prices are raised to
-  theirs if that is more, up to a ceiling for the class: the highest
-  premium over `us-east-1` that any region charged for it on 2026-12-07 (UTC),
-  ×1.1 for headroom, then rounded up to two decimals.
+  The built-in table holds only `us-east-1`'s prices. Where the ledger holds
+  entries of the same region and class that an upload priced from the Price
+  List, theirs are the region's prices, and the storage price is theirs,
+  higher or lower than the record's cost would make it; `STANDARD`'s entries
+  price the archive classes' overhead the same way. Otherwise, when the
+  record cost more than the table prices a month of its storage and its
+  upload requests, the monthly prices are raised by as much as the record
+  was dearer. This errs high: nothing tells how much of the difference was
+  the region's prices and how much was requests for more objects than the
+  table assumes. At the default chunk size that is about the region's
+  premium; a small `--chunk-size-mb` makes many objects, and raises it
+  further. Either way each monthly price is raised no further than a
+  ceiling for its class, the highest premium over `us-east-1` that any
+  region charged for it on 2026-12-07 (UTC), ×1.1 for headroom, then rounded
+  up to two decimals, and what the record cost beyond that is booked once
+  (below), not every month
+  ([#2266](https://github.com/scttfrdmn/cargoship/issues/2266)). A
+  `DEEP_ARCHIVE` record that live pricing charged at the staging rate (21
+  times the class's price, from v0.14.0 through v0.48.0) is priced at
+  `DEEP_ARCHIVE`'s ceiling, not at 21 times.
 
   | Class | Ceiling (× the table's) |
   |---|---|
@@ -833,6 +841,15 @@ stored, and they are priced in the first of these ways that applies:
   region added later, or a price raised later, can exceed its class's
   ceiling, and its records are then priced below their region's price by
   the difference.
+
+  The save that adopts such records warns once, "have no AWS Price List
+  price for their region", unless the entries are provisional (below). To
+  price one at its region's rate later, allow `pricing:GetProducts` with
+  `use_aws_pricing_api` on, and run `budget reconcile PROJECT --location
+  s3://bucket/prefix --apply` with the location its upload is stored in:
+  an entry adopted from a release before v0.52.0 has no location, and
+  reconcile re-prices it only in a run that locates it
+  ([re-pricing](#re-pricing)).
 - **It doesn't, and the record is in `us-east-1`.** The monthly prices are
   the table's, erring high where the table can't price the class exactly.
   The ledger's own entries can raise them, no further than 1.10 times the
@@ -870,9 +887,8 @@ the request", "has no S3 prices for" the region, "doesn't list this price",
 or "rejected the request".
 
 Records already folded into a carried-forward total become one entry for their
-project, priced as `STANDARD`. The totals keep no region, so, as for a record
-outside `us-east-1`, every price is raised to what the records cost, if that
-was more.
+project, priced as `STANDARD`. The totals keep no region, class or object
+count, so every price is raised to what the records cost, if that was more.
 
 A record that leaves the store keeps its entry. One folded into a
 carried-forward total isn't counted a second time, and one that a release
@@ -2073,7 +2089,11 @@ the contract pricing changed its net price. The dry run lists each one as
   List answers re-prices it from its start
   ([the accrual ledger](#the-accrual-ledger)). An entry with no location
   that the run locates (`located`) is re-priced in the same run, where it
-  is located.
+  is located. One the run doesn't locate isn't re-priced: a run with no
+  `--location` counts it among the entries that "record no location, so
+  they weren't checked, or re-priced". Every entry adopted from a release
+  before v0.52.0 has no location, so give `--location` where its upload is
+  stored.
 - **A `moved` entry isn't re-priced**, and isn't counted under "Not
   re-priced" either. None of its upload is where it is recorded, so it keeps
   its recorded rate, at the region it is recorded in, until a run with
