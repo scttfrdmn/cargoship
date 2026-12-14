@@ -643,8 +643,9 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 	})
 
 	t.Run("carried totals", func(t *testing.T) {
-		// The totals keep no region: every price is scaled to what the
-		// records cost, whatever the evidence.
+		// The totals keep no region: the storage price is scaled to what the
+		// records cost, as far as STANDARD's ceiling, whatever the evidence,
+		// and the rest is booked once (#2278).
 		carried := CarriedTotals{Records: 2, SizeBytes: 10 * gib, Cost: 1, DiscountApplied: 0.2, First: day(2026, 3, 1), Last: day(2026, 3, 2)}
 		legacy := LedgerState{Carried: map[string]CarriedTotals{"q": carried}}
 		for name, evidence := range map[string][]AccrualEntry{
@@ -661,7 +662,8 @@ func TestAdoptLegacy_FloorsTheFirstMonth(t *testing.T) {
 				}
 				require.Len(t, c, 1)
 				assert.InDelta(t, 1.2, firstMonthList(c[0]), 1e-9, "the carried records' list cost, for the whole of them")
-				assert.InDelta(t, p.carriedFloor(carried, adoptNow)*pricingfallback.StoragePrice(config.StorageClassStandard), c[0].Rate.List, 1e-12)
+				require.Greater(t, p.carriedFloor(carried, adoptNow), maxRegionalPremium(config.StorageClassStandard), "the ceiling bites, or the case tests less")
+				assert.InDelta(t, maxRegionalPremium(config.StorageClassStandard)*pricingfallback.StoragePrice(config.StorageClassStandard), c[0].Rate.List, 1e-12)
 				assert.Equal(t, RateRegional, c[0].Rate.Source)
 			})
 		}
