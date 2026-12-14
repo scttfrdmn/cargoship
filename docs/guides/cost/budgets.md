@@ -942,6 +942,16 @@ failed the request", "credentials were expired or not recognized", "refused
 the request", "has no S3 prices for" the region, "doesn't list this price",
 or "rejected the request".
 
+An upload's entry that failed to save is kept for the next save the same
+process makes, which saves all of it, as `ghostship run` does with its next
+cycle. A process that ends first, as an `upload` does, leaves the record to
+a later save's adoption. The record
+doesn't carry the upload's small objects or what a resume's interrupted runs
+stored, so the adopted entry is billed on its average object size, and a
+resumed upload's from its record. Both err low. The failed save warns of
+such entries: "record what their uploads' records don't"
+([#2308](https://github.com/scttfrdmn/cargoship/issues/2308)).
+
 Records already folded into a carried-forward total become one entry for their
 project. It errs high: `STANDARD`, the dearest class cargoship uploads to, on
 the records' raw bytes, from the first record's time. The totals keep no
