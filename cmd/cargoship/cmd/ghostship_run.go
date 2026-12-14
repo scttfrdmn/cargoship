@@ -985,7 +985,9 @@ Examples:
 	cmd.Flags().BoolVar(&allowEmptySource, "allow-empty-source", false,
 		"With SOURCE_DIR S3_URL: back up a source directory that holds no files (refused by default: an unmounted share looks empty). A config sets allow_empty_source on a watch path instead")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
-		"With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted; 100 turns the cap off. A config sets max_delete_percent on a watch path instead")
+		"With SOURCE_DIR S3_URL: refuse a cycle that records more than this share (1-100) of the previous version's files deleted, "+
+			"or that leaves out more than this share of the source's files because they vanished, were replaced or changed while "+
+			"it read them; 100 turns these caps off. A config sets max_delete_percent on a watch path instead")
 	cmd.Flags().BoolVar(&ignoreBudget, "ignore-budget", false, "Skip the per-writer budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)")
 	cmd.Flags().BoolVar(&noManifestCache, "no-manifest-cache", false,
 		"Disable the local manifest cache. A write-only writer then has no previous manifest to diff against and re-uploads every file each cycle")

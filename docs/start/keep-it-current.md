@@ -60,7 +60,7 @@ Useful flags:
 | ~~`--checksum`~~ | **Not implemented; rejected with an error** ([#678](https://github.com/scttfrdmn/cargoship/issues/678)). Detection is size+mtime only — use `--force` to re-baseline a tree whose timestamps you do not trust. |
 | `--track-deletes` | Record files deleted locally, so restores reflect removals (opt-in; default is additive). |
 | `--allow-empty-source` | Sync a source that holds no files. Without it, such a sync is refused (exit `1`), since an unmounted share looks empty (since v0.51.0). |
-| `--max-delete-percent N` | With `--track-deletes`, the largest share (1-100) of the previous version's files one sync may record deleted. Default `50`; `100` turns the cap off. A sync over the cap is refused (exit `1`, since v0.51.0). |
+| `--max-delete-percent N` | With `--track-deletes`, the largest share (1-100) of the previous version's files one sync may record deleted. Since v0.53.0 it is also the share of the source's files a sync may [leave out](#when-a-sync-leaves-files-out) because they vanished, were replaced or changed while it read them. Default `50`; `100` turns the caps off. A sync over either cap is refused, exit `1`, and writes no version. |
 | `--force` | Ignore the previous manifest and do a full sync. |
 | `--project ID` | Count the sync against a [budget](/guides/cost/budgets). |
 | `--kms-key-id KEY` | Store data and manifests with SSE-KMS under your key; add `--encrypt-manifest` to encrypt the manifests too. |
@@ -96,9 +96,16 @@ at 02:00:
 Use an absolute binary path and an absolute source path, and make sure the AWS
 credentials the cron user sees are the ones you configured in
 [AWS setup](/start/aws-setup) (cron has a minimal environment — `AWS_PROFILE` may
-need setting in the crontab). A failed sync writes no version and exits non-zero, so
-alert on the exit code. There's nothing to resume after a failed sync: the next run
-compares against the last good version and uploads what's still missing.
+need setting in the crontab).
+
+Alert on a non-zero exit, but tell the two kinds of exit `1` apart:
+
+- **A failed sync** writes no version. There's nothing to resume after one: the
+  next run compares against the last good version and uploads what's still
+  missing.
+- **A sync that left files out** (since v0.53.0) wrote its version, without the
+  files that changed while it read them. See
+  [When a sync leaves files out](#when-a-sync-leaves-files-out) below.
 
 ::: warning When a scheduled sync fails
 Since v0.51.0 these refusals stop a scheduled `sync` with exit `1`, every run, until
@@ -114,6 +121,13 @@ you deal with them (see [An empty or shrinking source is refused](/guides/sync#a
 - **A version changed under it.** A sync fails when the version it builds on is
   deleted, or rewritten by `dataset prune`, while it runs. The next run builds on
   the dataset as it is then.
+- **Data objects of an older version are gone** (since v0.53.0,
+  [#2196](https://github.com/scttfrdmn/cargoship/issues/2196)). After an
+  interrupted `delete --allow-dependents`, a lifecycle rule or a removal by
+  hand, a sync refuses to build on a version whose dataset reads files from
+  objects that are missing, and names the objects and the files that don't
+  restore. Run `cargoship sync --force` once, to upload every file as a full
+  version. A file the source no longer holds can't be uploaded again.
 
 A failed sync also deletes the objects it stored, so the role cron runs it as needs
 `s3:DeleteObject` on the prefix. Without it the objects stay, billed, under
@@ -130,6 +144,40 @@ its own, and starts a new upload instead.
 
 macOS launchd and systemd timers work equally well; there's nothing CargoShip-specific
 about them.
+
+### When a sync leaves files out
+
+Since v0.53.0 ([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)) a
+file that vanishes, is replaced or changes while `sync` reads it is **left
+out** of the version. The sync stores and records every other file, writes its
+version, names each file it left out on stderr (`left out N file…`), and exits
+`1`. With `--json`, its result lists them in `skipped_files`. So an exit `1`
+with `skipped_files` means "stored without these files", not "nothing stored".
+
+- The version doesn't record those files as deleted, so the version before
+  still restores their earlier copies.
+- The next run stores them, if they hold still then. A file that is written
+  all the time, such as a live database or VM image, is left out every night:
+  back it up from a filesystem snapshot or a dump instead (see
+  [Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
+- If more than `--max-delete-percent` (50% by default) of the source's files
+  are left out, the sync writes no version and fails, since a share unmounted
+  while the sync reads it looks the same.
+
+To tell the two kinds of exit `1` apart, have cron run a wrapper that reads the
+`--json` result:
+
+```bash
+#!/usr/bin/env bash
+out=$(/usr/local/bin/cargoship sync /home/me/my-data s3://my-bucket/archives --quiet --json)
+status=$?
+if [ "$status" -eq 1 ] && jq -e '.skipped_files' <<<"$out" >/dev/null; then
+  echo "sync stored without: $(jq -r '[.skipped_files[].path] | join(", ")' <<<"$out")" >&2
+elif [ "$status" -ne 0 ]; then
+  echo "sync failed: $(jq -r .error <<<"$out")" >&2
+fi
+exit "$status"
+```
 
 ### Unattended agents (a fleet)
 
