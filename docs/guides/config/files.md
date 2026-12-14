@@ -36,6 +36,10 @@ sets. Set each budget with `cargoship budget set`, which still runs, then
 remove the keys from the file. Or pass `--ignore-budget` to run without the
 budget check. Every other command only warns about the keys.
 
+The command refuses before it prints or checks anything else, so a run with
+nothing to upload is refused too. A `sync --dry-run` or `migrate --dry-run`
+writes nothing, and isn't refused.
+
 ::: warning Changed in v0.52.0
 Before v0.52.0 these commands only warned about a budget in the config file,
 then ran with no budget enforced.

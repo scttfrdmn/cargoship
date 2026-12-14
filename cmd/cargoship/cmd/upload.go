@@ -416,6 +416,16 @@ Examples:
 			if err != nil {
 				return err
 			}
+			// #2217: a budget in the config file refuses the upload (#1694)
+			// before it says anything. The refusal came at the gate, after
+			// the upload's whole configuration and shard analysis were
+			// printed, as if it were about to write. The gate keeps its own
+			// check.
+			if !ignoreBudget {
+				if err := refuseFileBudgets(userSettings(), "upload"); err != nil {
+					return err
+				}
+			}
 			// #1279: --auto-tier picks a class per chunk, so there is no one class.
 			jsonRes.Bucket, jsonRes.Prefix = bucket, prefix
 			if !autoTier {

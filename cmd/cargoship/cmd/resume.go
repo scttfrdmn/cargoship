@@ -63,6 +63,14 @@ Each state file contains upload progress, configuration, and file hashes.
 
 			// Direct resume by upload ID
 			uploadID := args[0]
+			// #2217: a budget in the config file refuses the resume (#1694)
+			// before it says anything. The refusal came at the gate, after
+			// the upload's state was printed. The gate keeps its own check.
+			if !ignoreBudget {
+				if err := refuseFileBudgets(userSettings(), "resume"); err != nil {
+					return err
+				}
+			}
 			fmt.Printf("🔄 Resuming upload: %s\n\n", uploadID)
 
 			// Load state
