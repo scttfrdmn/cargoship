@@ -5,7 +5,7 @@
 //
 // Usage:
 //   go run main.go <s3-manifest-url> <chunk-filename> <cache-dir>
-//   Example: go run main.go s3://mybucket/cargoship/uploads/20261201-a1b2c3d4/manifest.json.gz chunk-0.tar.zst ./cache/
+//   Example: go run main.go s3://mybucket/cargoship/uploads/20261201-a1b2c3d4e5f60718/manifest.json.gz chunk-0.tar.zst ./cache/
 
 package main
 

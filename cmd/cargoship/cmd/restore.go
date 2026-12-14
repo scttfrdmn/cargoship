@@ -98,27 +98,27 @@ and a file outside it.
 
 Examples:
   # Restore a file by its MD5 hash
-  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./out \
     --hash d8e8fca2dc0f896fd7cb4cb0031ba249
 
   # Restore specific files by path
-  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./out \
     --file data/train.csv --file models/model.pkl
 
   # Restore all files from a DVC pipeline stage
-  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./out \
     --dvc-stage preprocess
 
   # Restore an ENTIRE upload — disaster recovery. Needs only read access + the
   # decryption key, not the box (or writer id) that produced it.
-  cargoship restore s3://my-bucket/prefix/writers/lab-nas-1/uploads/20261201-a1b2c3d4 ./out --all
+  cargoship restore s3://my-bucket/prefix/writers/lab-nas-1/uploads/20261201-a1b2c3d4e5f60718 ./out --all
 
   # Restore from Glacier with standard retrieval tier, wait for completion
-  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./out \
     --dvc-stage train --tier standard --wait
 
   # Dry-run: show estimated cost without restoring
-  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4 ./out \
+  cargoship restore s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./out \
     --dvc-stage train --dry-run
 `,
 		Args: cobra.ExactArgs(2),

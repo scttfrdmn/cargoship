@@ -54,16 +54,16 @@ This is useful for:
 
 Examples:
   # Using S3 URL (Issue #98)
-  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
+  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718
 
   # Using flags (backward compatibility)
-  cargoship info --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
+  cargoship info --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4e5f60718
 
   # Show detailed per-shard statistics
-  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
+  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --verbose
 
   # Output as JSON for scripting
-  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --json
+  cargoship info s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --json
 `,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := context.Background()

@@ -15,13 +15,13 @@ Displays:
 
 Examples:
   # Show costs for specific project
-  cargoship cost project 20261201-a1b2c3d4
+  cargoship cost project 20261201-a1b2c3d4e5f60718
 
   # Show project costs for specific period
-  cargoship cost project 20261201-a1b2c3d4 --period month
+  cargoship cost project 20261201-a1b2c3d4e5f60718 --period month
 
   # Project costs as JSON
-  cargoship cost project 20261201-a1b2c3d4 --json
+  cargoship cost project 20261201-a1b2c3d4e5f60718 --json
 
 
 ```

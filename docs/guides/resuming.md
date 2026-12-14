@@ -1108,7 +1108,7 @@ snapshot of the version, so it missed a change made before the resume.
 cargoship resume list
 
 # Resume a specific interrupted upload by ID, without re-typing source and destination
-cargoship resume 20260721-a1b2c3d4
+cargoship resume 20260721-a1b2c3d4e5f60718
 
 # Clean up state files older than a week
 cargoship resume clean --older-than 7d
@@ -1153,7 +1153,7 @@ cargoship resume clean --older-than 7d
 cargoship resume clean --completed
 
 # Remove one upload's state, whatever its age
-cargoship resume clean 20260721-a1b2c3d4
+cargoship resume clean 20260721-a1b2c3d4e5f60718
 ```
 
 - `--older-than` — age threshold as a Go duration (`24h`, `168h`) or in days (`7d`,
@@ -1211,8 +1211,8 @@ longer be resumed by re-running the command. Delete them with
 complete one:
 
 ```bash
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --dry-run
-cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --dry-run
+cargoship delete s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718
 ```
 
 It reads the partial manifest, since there is no final one, and says so

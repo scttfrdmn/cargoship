@@ -24,7 +24,7 @@ v0.51.0, only a mistyped top-level command did. Under a group such as `cost`,
 ## In scripts
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --deep
 case $? in
   0) echo "verified" ;;
   1) echo "verification failed or could not run — investigate, maybe retry" ; exit 1 ;;
@@ -65,7 +65,7 @@ retrieval, saves a restore job and exits `75` (`EX_TEMPFAIL` in `sysexits.h`,
 "try again later"). Nothing was written. Finish it once the retrieval is done:
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out --all --json > status.json
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./out --all --json > status.json
 case $? in
   0)  echo "restored" ;;
   75) echo "retrieval requested, job $(jq -r .job_id status.json)" ;;  # later: restore jobs download <id>

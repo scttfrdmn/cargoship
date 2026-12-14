@@ -72,15 +72,20 @@ func TestHelp_1254(t *testing.T) {
 	}
 }
 
-// uploadIDInHelp finds what an example passes as an upload ID.
-var uploadIDInHelp = regexp.MustCompile(`(?:uploads/|--upload-id |resume |project |forecast |burnrate |exhaustion )(\d{8}-[0-9A-Za-z-]+)`)
+// uploadIDInHelp finds what help text gives as an upload ID: a date and what
+// follows it. #2191 (docs review 5, P2-12): it matched only after uploads/,
+// --upload-id and a few subcommands, so `resume clean ID` and an "e.g., ID"
+// in prose went unchecked.
+var uploadIDInHelp = regexp.MustCompile(`\b(\d{8}-[0-9A-Za-z-]+)`)
 
 // TestHelp_ExampleUploadIDsHaveTheRealForm pins #1254: examples used IDs such
 // as 20231208-123456-abcd1234 and 20240101-abc123, which upload never makes.
-// The real form is YYYYMMDD-<16 hex> (manifest.NewUploadID), or YYYYMMDD-<8 hex>
-// for an upload made before v0.51.0 (#1436).
+// The form upload makes is YYYYMMDD-<16 hex> (manifest.NewUploadID). #2191
+// (docs review 5, P2-12): examples kept the 8 hex digits of an upload made
+// before v0.51.0 (#1436), which no upload made now has, so help shows the
+// current form only.
 func TestHelp_ExampleUploadIDsHaveTheRealForm(t *testing.T) {
-	real := regexp.MustCompile(`^\d{8}-([0-9a-f]{16}|[0-9a-f]{8})$`)
+	real := regexp.MustCompile(`^\d{8}-[0-9a-f]{16}$`)
 	var walk func(c *cobra.Command)
 	walk = func(c *cobra.Command) {
 		for _, m := range uploadIDInHelp.FindAllStringSubmatch(helpOf(c), -1) {

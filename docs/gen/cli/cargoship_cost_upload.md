@@ -17,13 +17,13 @@ Name the upload by the URL upload prints, or with --bucket, --prefix and
 
 Examples:
   # Show cost for specific upload
-  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4e5f60718
 
   # The same upload, named with flags
-  cargoship cost upload --bucket my-bucket --prefix archives --upload-id 20261201-a1b2c3d4
+  cargoship cost upload --bucket my-bucket --prefix archives --upload-id 20261201-a1b2c3d4e5f60718
 
   # JSON output
-  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4 --json
+  cargoship cost upload s3://my-bucket/archives/uploads/20261201-a1b2c3d4e5f60718 --json
 
 
 ```

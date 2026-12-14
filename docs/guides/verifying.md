@@ -52,13 +52,13 @@ written by `sync`, it checks the manifest of each version in the chain, and
 `--deep` verifies the merged dataset that version restores.
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718
 ```
 
 ```
-📥 Downloading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
+📥 Downloading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/
 ✅ Manifest downloaded successfully
-   Manifest form: plaintext (not authenticated), s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz
+   Manifest form: plaintext (not authenticated), s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz
 
 🔍 Validating manifest integrity...
    Mode: Full validation (all checks)
@@ -66,7 +66,7 @@ cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4
 ✅ Validation: PASS
 
 📊 Dataset Summary:
-   Upload ID:        20260721-a1b2c3d4
+   Upload ID:        20260721-a1b2c3d4e5f60718
    Total Files:      4 files
    Total Size:       37 B
    Storage:          direct (one object per file)
@@ -120,10 +120,10 @@ value, and actual value, then exits non-zero:
 
 ```bash
 # Cheap metadata smoke test
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --quick
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --quick
 
 # Data-level integrity — re-download and re-hash the stored bytes
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --deep
 ```
 
 A passing deep verify of the same direct upload ends like this:
@@ -381,8 +381,8 @@ checked. The flags apply to each URL, and a flag that disagrees with one is a
 usage error.
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 \
-  s3://my-bucket/archives/uploads/20260722-e5f6a7b8 --deep
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 \
+  s3://my-bucket/archives/uploads/20260722-e5f6a7b8c9d0e1f2 --deep
 ```
 
 ## Exit codes & CI
@@ -403,7 +403,7 @@ CLI-wide contract.
 That makes it a drop-in step in scripts, cron, and CI pipelines:
 
 ```bash
-cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4 --deep \
+cargoship verify s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 --deep \
   || { echo "archive data check failed" >&2; exit 1; }
 ```
 

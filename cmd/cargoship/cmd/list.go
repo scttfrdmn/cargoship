@@ -40,19 +40,19 @@ The upload is named by its S3 URL, as upload prints it, or by --bucket,
 
 Examples:
   # List all files from an upload
-  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718
 
   # Using flags
-  cargoship list --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
+  cargoship list --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4e5f60718
 
   # List files matching a pattern
-  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --pattern "*.log"
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --pattern "*.log"
 
   # Verbose output with chunk and shard information
-  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --verbose
 
   # One JSON document on stdout, for scripts
-  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --json
+  cargoship list s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --json
 
 JSON output (--json):
   stdout is one JSON object; the progress line goes to stderr. Fields:

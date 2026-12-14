@@ -27,7 +27,7 @@ Examples:
   cargoship cost exhaustion --budget 1000
 
   # Predict for specific project
-  cargoship cost exhaustion 20261201-a1b2c3d4 --budget 500
+  cargoship cost exhaustion 20261201-a1b2c3d4e5f60718 --budget 500
 
   # Include current spending
   cargoship cost exhaustion --budget 1000 --spent 400

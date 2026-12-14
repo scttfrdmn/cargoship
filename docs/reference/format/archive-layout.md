@@ -316,7 +316,7 @@ Read them with:
 ```bash
 aws s3api head-object \
   --bucket my-bucket \
-  --key uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst \
+  --key uploads/20260721-a1b2c3d4e5f60718/shard-0/chunk-0.tar.zst \
   --query 'Metadata'
 ```
 
@@ -365,12 +365,12 @@ Because the format is open, you can recover data with `aws`, `gzip`, `zstd`, and
 
 ```bash
 # 1. Fetch and read the manifest (gzip, not zstd)
-aws s3 cp s3://my-bucket/uploads/20260721-a1b2c3d4/manifest.json.gz .
+aws s3 cp s3://my-bucket/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz .
 gzip -dc manifest.json.gz | jq .
 
 # 2. Download a chunk
 aws s3 cp \
-  s3://my-bucket/uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst .
+  s3://my-bucket/uploads/20260721-a1b2c3d4e5f60718/shard-0/chunk-0.tar.zst .
 
 # 3. Decompress and extract (.tar.zst); tar strips the leading "/" from names
 mkdir -p ./extracted

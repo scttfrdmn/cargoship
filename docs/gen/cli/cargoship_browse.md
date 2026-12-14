@@ -31,10 +31,10 @@ genuine. One written before v0.44.0 gets a warning.
 
 Examples:
   # Open the interactive browser
-  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 ./restored
+  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 ./restored
 
   # Restore from Glacier with standard tier, wait for completion
-  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4 --tier standard --wait
+  cargoship browse s3://my-bucket/uploads/20261201-a1b2c3d4e5f60718 --tier standard --wait
 
 
 ```
