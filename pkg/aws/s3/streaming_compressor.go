@@ -17,6 +17,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/ioutils"
 )
 
@@ -530,7 +531,7 @@ func (sc *StreamingCompressor) initializePools() {
 	// Initialize zstd decoder pool
 	sc.zstdDecoderPool = sync.Pool{
 		New: func() interface{} {
-			decoder, _ := zstd.NewReader(nil)
+			decoder, _ := zstdlimit.NewReader(nil) // #2303
 			return decoder
 		},
 	}

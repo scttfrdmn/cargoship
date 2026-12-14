@@ -34,6 +34,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 )
 
 // DefaultChunkCacheSize is the default maximum in-memory cache size for
@@ -3756,7 +3758,7 @@ func decodeZstdFrameFrom(compressed []byte, size, start int64) ([]byte, error) {
 		return nil, fmt.Errorf("decode zstd frame: the frame index records %d uncompressed bytes", size)
 	}
 	bound := max(uint64(size)+frameDecodeSlack, frameDecodeFloor)
-	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(bound))
+	dec, err := zstdlimit.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(bound)) // #2303
 	if err != nil {
 		return nil, fmt.Errorf("zstd decoder: %w", err)
 	}
@@ -3857,7 +3859,7 @@ func (se *SelectiveExtractor) extractChunk(r io.Reader, s3Key string, files []*F
 	// that field wraps a zstd reader around a plain tar and restores nothing.
 	switch chunkCompression(s3Key, se.manifest.CompressionType) {
 	case "zstd":
-		dec, err := zstd.NewReader(r)
+		dec, err := zstdlimit.NewReader(r) // #2303: bounded to the window CargoShip writes
 		if err != nil {
 			return 0, 0, fmt.Errorf("zstd decoder: %w", err)
 		}

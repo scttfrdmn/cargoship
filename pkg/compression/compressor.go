@@ -13,6 +13,7 @@ import (
 	"github.com/klauspost/compress/s2"
 	"github.com/klauspost/compress/zstd"
 	"github.com/pierrec/lz4/v4"
+	"github.com/scttfrdmn/cargoship/internal/zstdlimit"
 	"github.com/scttfrdmn/cargoship/pkg/ioutils"
 )
 
@@ -304,7 +305,7 @@ func (c *Compressor) initZstdCodec() error {
 	}
 	c.zstdEncoder = encoder
 
-	decoder, err := zstd.NewReader(nil)
+	decoder, err := zstdlimit.NewReader(nil) // #2303: bounded to the window Compress writes
 	if err != nil {
 		return fmt.Errorf("failed to create zstd decoder: %w", err)
 	}
