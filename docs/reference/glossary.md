@@ -215,6 +215,15 @@ that finds more and lowered by the deletions versions record. A full version
 more than `max_delete_percent` (50% by default) below it is refused. See
 [a full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count).
 
+<a id="left-out"></a>**Left out** — Since v0.53.0, a file the scan found that a
+run couldn't store as it was: it vanished, was replaced, or changed on each of
+its reads
+([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)). The run stores
+the rest, writes its manifest without the file, names it on stderr and in
+`--json`'s `skipped_files`, and exits `1`. Not the same as
+[not scanned](#not-scanned). See
+[Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload).
+
 <a id="list-price"></a>**List price** — AWS's published price, read
 [live](#live-pricing) or from the [built-in table](#built-in-price-table).
 Without [contract pricing](#contract-pricing), every CargoShip figure is at list.
@@ -230,6 +239,14 @@ to where it is stored and records totals, compression, encryption, and optional
 Git/DVC metadata. The current format is 2.3; 2.0 to 2.2 remain readable, and a
 3.x manifest is refused. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
+
+<a id="minimum-billable-object-size"></a>**Minimum billable object size** — The
+size S3 bills a smaller object of some storage classes at: 128 KB in
+STANDARD_IA, ONEZONE_IA and GLACIER_IR. INTELLIGENT_TIERING charges its
+monitoring fee only on objects of 128 KB or more. Since v0.53.0 the cost
+CargoShip records, and its budget gate, bill each object whose size they know
+this way ([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)). See
+also [minimum storage duration](#minimum-storage-duration).
 
 <a id="minimum-storage-duration"></a>**Minimum storage duration** — The days S3
 bills an object of some storage classes for, however soon it is deleted: 30 for
@@ -256,6 +273,13 @@ uploaded from another directory makes. Since v0.52.0 `restore` refuses it, and
 [contract pricing](#contract-pricing). Budgets are enforced on net. Without
 contract pricing, net equals [list](#list-price); the **savings** are list less
 net.
+
+<a id="not-scanned"></a>**Not scanned** — An entry no upload backs up: a symbolic
+link inside the tree, a FIFO, socket or device, or a file deleted while the
+scan ran. `--json` counts the links and special files under `skipped`. On its
+own, an entry not scanned doesn't change the exit code. Not the same as
+[left out](#left-out). See
+[What an upload records](/intro/data-safety#what-an-upload-records).
 
 <a id="orphaned-objects"></a>**Orphaned objects** — Objects under an upload's
 `uploads/<id>/` that no manifest describes, left by an upload that failed and
@@ -284,6 +308,17 @@ when the upload completes.
 agent's first cycle, kept in the [baseline](#baseline) as `root_links`. Once the
 link points anywhere else, the agent refuses that path, until a config version
 that sets `allow_scope_expansion: true` lets it pin afresh.
+
+<a id="pinned-watch-root"></a>**Pinned watch root** — The directory a fleet watch
+path is held to. For a path set with `follow_root_symlink`, it is the
+directory the link resolved to on the first cycle, its [pin](#pin), and since
+v0.53.0 that includes a junction or volume mount point on Windows
+([#2205](https://github.com/scttfrdmn/cargoship/issues/2205)). Since v0.53.0
+each cycle also checks the watch directory again before its scan, after it and
+before its upload, and stores nothing if a link appeared on the path or the
+directory was replaced in between
+([#2206](https://github.com/scttfrdmn/cargoship/issues/2206)). See
+[A watch path that is a symbolic link](/enterprise/ghost-ship#a-watch-path-that-is-a-symbolic-link).
 
 <a id="plaintext-manifest"></a>**Plaintext manifest (trusted, untrusted)** — A
 manifest written without `--encrypt-manifest`. Nothing signs it. When the upload's
@@ -359,6 +394,13 @@ symbolic link an upload's source was given as, when the source was a link to a
 directory (on Windows, also a junction or a volume mount point, since v0.53.0);
 `source_path` is the directory it pointed to. See the
 [manifest schema](/reference/format/manifest).
+
+<a id="stale-writer"></a>**Stale writer** — A fleet writer that hasn't checked in
+within the stale threshold: `2h` by default (`--threshold`), or twice the cycle
+its heartbeat reports when that is longer. `fleet monitor` alerts on it, and
+since v0.53.0 `fleet status` shows it as HEALTHY `NO (stale)`, with
+`"stale": true` in `--json`
+([#2207](https://github.com/scttfrdmn/cargoship/issues/2207)).
 
 **Storage class / tier** — The S3 storage class an object is written with
 (STANDARD, INTELLIGENT_TIERING, GLACIER, DEEP_ARCHIVE, …). CargoShip can assign

@@ -1390,7 +1390,9 @@ can't be read, usually for lack of `kms:Decrypt`, is reported after the others, 
 `fleet status` exits 1. `fleet monitor` fails that pass and alerts on the writer, which it
 can't check, so the writer could stop unnoticed. It alerts too on a pass whose listing of
 the writers fails, such as for lack of `s3:ListBucket`, and that pass still checks the
-budgets. Each pass logs `fleet check complete` with how many writers it found, and how many
+budgets. An alert names the permission only when AWS refused the request (`AccessDenied`);
+for a throttled request, a server error or a network fault it names the error instead.
+Each pass logs `fleet check complete` with how many writers it found, and how many
 were stale, unhealthy, unreadable and warned. Before v0.54.0 `fleet monitor` run as a daemon only
 logged both cases, every pass, and sent no alert
 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)).
@@ -1468,8 +1470,8 @@ the fleet:
 | Stale | The writer hasn't checked in within `--threshold`, or twice its cycle when that is longer; or it has data but no usable heartbeat, and isn't a new writer in its first backup. `fleet status` shows it `HEALTHY NO (stale)` or `HEALTHY NO`. |
 | Unhealthy | It checks in on time, but reports a `config_error`, a source with no successful backup within `--threshold`, no sources, or a clock ahead of S3's; or, without `--once`, two agents run as it. `fleet status` shows it `HEALTHY NO`. |
 | Warned | It checks in and isn't unhealthy, but a source's last cycle warned: amber, `HEALTHY yes` with `warning: …` in `fleet status`. A busy share whose files change while a cycle reads them produces this one, as a cycle that left files out. Before v0.54.0 the monitor only logged it ([#2327](https://github.com/scttfrdmn/cargoship/issues/2327)). |
-| Unreadable | Its heartbeat exists, but the monitor can't read it (`s3:GetObject`, or `kms:Decrypt` on the fleet key). Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
-| Listing failed | The listing of `writers/` failed, so no writer can be checked. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
+| Unreadable | Its heartbeat exists, but the monitor can't read it: no `s3:GetObject`, or no `kms:Decrypt` on the fleet key, or another error, such as throttling. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
+| Listing failed | The listing of `writers/` failed, for lack of `s3:ListBucket` or another error, so no writer can be checked. Since v0.54.0 ([#2304](https://github.com/scttfrdmn/cargoship/issues/2304)). |
 | Empty fleet | No writer was found, unless `--allow-empty` is passed. |
 
 It logs, and doesn't alert on: a source that failed its last cycle but succeeded within

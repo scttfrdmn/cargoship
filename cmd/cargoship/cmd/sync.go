@@ -868,7 +868,8 @@ version instead.
 		"Sync a source directory that holds no files (refused by default: an unmounted share looks empty)")
 	cmd.Flags().IntVar(&maxDeletePercent, "max-delete-percent", manifest.DefaultMaxDeletePercent,
 		"Refuse a sync that records more than this share (1-100) of the previous version's files deleted, or a --force "+
-			"version that leaves out more than this share of the dataset's files; 100 turns the cap off")
+			"version that drops more than this share of the dataset's files. It is also the largest share of the source's "+
+			"files a sync may leave out because they vanished, were replaced or changed while it read them. 100 turns these caps off")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Show what would be synced without uploading")
 	cmd.Flags().BoolVar(&force, "force", false, "Upload every file again as a full version of the same dataset (reuses nothing stored before)")
 	// #725: parity with `upload`. Previously sync had no such flag AND no checksums,

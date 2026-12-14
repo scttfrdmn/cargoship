@@ -402,6 +402,28 @@ terminal to ask, a re-run starts a new upload instead. Ctrl-C or `SIGTERM` saves
 the resume state and exits `130` or `143`. See
 [Resuming interrupted uploads](/guides/resuming).
 
+## Files that change during the upload
+
+CargoShip doesn't snapshot the source. It checks each file again once it has
+read it, and since v0.53.0
+([#1766](https://github.com/scttfrdmn/cargoship/issues/1766)) a file that
+vanished, was replaced, or changed on each of its reads is **left out**:
+
+- The upload stores and records every other file and writes its manifest,
+  which doesn't list the files it left out.
+- It names each on stderr, and in `--json`'s `skipped_files` (`path`,
+  `reason`: `vanished`, `replaced` or `changed`, and `detail`), and exits `1`.
+  That exit `1` means "stored without these files", not "nothing stored".
+- Running the upload again stores them, if they hold still then. A file that
+  is written all the time, such as a live database, VM image or log, is left
+  out every time: back it up from a filesystem snapshot, or pause its writers.
+- An upload that leaves out more than half of its files fails and writes no
+  manifest, since a source unmounted while the upload reads it looks the same.
+
+[What is and isn't backed up](/intro/data-safety#files-that-change-during-the-upload)
+has the detail: what is checked, on which platforms, and what earlier releases
+did.
+
 ## JSON output for scripts
 
 `--json` prints one JSON object on stdout when the upload ends. Everything else
@@ -431,11 +453,16 @@ cargoship upload ./my-data s3://my-bucket/archives/ --json
 ```
 
 `direct` says whether the files were stored one object each, and `skipped` counts
-the symbolic links and special files left out. An `--incremental` upload with
-nothing to upload prints `"unchanged": true` and an empty `upload_id`. A failure
+the entries not scanned: symbolic links inside the tree, and special files, which
+no upload stores. An `--incremental` upload with nothing to upload prints
+`"unchanged": true` and an empty `upload_id`. An upload that
+[left files out](#files-that-change-during-the-upload) prints this result too,
+with `skipped_files`, `error` and `exit_code` set, and exits `1`. A failure
 prints `{"error": …, "exit_code": …}` instead, with the same exit code as
-without `--json`. The [`--json` result](/reference/commands/upload#the-json-result-upload-sync)
-reference lists every field.
+without `--json`. So a script that sees exit `1` checks for `skipped_files`
+before it treats the upload as failed; the
+[`--json` result](/reference/commands/upload#the-json-result-upload-sync)
+reference has an example, and lists every field.
 
 ## Best practices
 

@@ -1296,8 +1296,11 @@ func (m *Manager) MonitorBudgets(ctx context.Context) error {
 // NotifyStaleWriter sends a stale-writer alert (#615/#630) for a ghostship fleet
 // writer that has not checked in within its freshness threshold, through the
 // Manager's configured notifier. The writer id is carried in the alert's ProjectID,
-// and the notifier's cooldown is per writer and condition (stale, silent,
-// unhealthy), apart from the writer's budget project (#1605).
+// and the notifier's cooldown is per writer and condition, apart from the
+// writer's budget project (#1605). Each fleet alert has its own condition, one
+// of the constants from conditionStaleWriter on: stale, silent, unhealthy,
+// unreadable and warned for a writer, and empty_fleet and list_failed for the
+// fleet.
 // A no-op (nil) when alerting is disabled or no channel is configured.
 func (m *Manager) NotifyStaleWriter(ctx context.Context, writerID string, age, threshold time.Duration) error {
 	alert := &BudgetAlert{

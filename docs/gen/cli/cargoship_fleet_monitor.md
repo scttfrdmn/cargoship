@@ -76,11 +76,13 @@ fleet, for one whose agents haven't reported yet.
 
 The monitor can't check a writer it can't read, so it alerts on that too
 (#2304), with or without --once:
-  - a writer whose heartbeat exists but can't be read: the monitor's identity
-    needs s3:GetObject on writers/&lt;id&gt;/status.json and, for a fleet with a KMS
-    key, kms:Decrypt on that key (#1212);
+  - a writer whose heartbeat exists but can't be read: for lack of
+    s3:GetObject on writers/&lt;id&gt;/status.json or, for a fleet with a KMS key,
+    kms:Decrypt on that key (#1212), or for another error, such as throttling;
   - a pass whose listing of the writers fails, such as with no s3:ListBucket.
     Such a pass still checks the budgets.
+An alert names the permission only when AWS refused the request (AccessDenied);
+for any other error it names the error.
 Each pass logs "fleet check complete" with how many writers it found, and how
 many were stale, unhealthy, unreadable and warned.
 

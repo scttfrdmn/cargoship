@@ -2,10 +2,11 @@ package cost
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	smithy "github.com/aws/smithy-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -22,9 +23,10 @@ func TestNotifyUnreadableWriterAndFleetListFailed(t *testing.T) {
 	mgr := staleWriterWebhookManager(t, srv.URL, time.Hour)
 	ctx := context.Background()
 
-	denied := errors.New("api error AccessDenied: User is not authorized to perform: kms:Decrypt")
+	denied := fmt.Errorf("get status.json: %w",
+		&smithy.GenericAPIError{Code: "AccessDenied", Message: "User is not authorized to perform: kms:Decrypt"})
 	require.NoError(t, mgr.NotifyUnreadableWriter(ctx, "lab-nas-1", denied, 2*time.Hour))
-	require.NoError(t, mgr.NotifyFleetListFailed(ctx, "s3://b/nas", errors.New("api error AccessDenied"), 2*time.Hour))
+	require.NoError(t, mgr.NotifyFleetListFailed(ctx, "s3://b/nas", &smithy.GenericAPIError{Code: "AccessDenied"}, 2*time.Hour))
 
 	log.mu.Lock()
 	got := append([]BudgetAlert(nil), log.alerts...)

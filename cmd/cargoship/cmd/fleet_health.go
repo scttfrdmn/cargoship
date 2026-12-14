@@ -149,6 +149,12 @@ const maxInstanceHistory = 8
 // pass straight after the last.
 const minMonitorInterval = time.Minute
 
+// fleetStopAlertTimeout bounds the rest of a fleet monitor pass whose listing
+// completed just before a stop (SIGINT, SIGTERM; #2304 review): its alerts go
+// out on a context the stop doesn't cancel, so they aren't dropped, but the
+// monitor still exits soon. Docker's default stop timeout is 10s.
+const fleetStopAlertTimeout = 10 * time.Second
+
 // instanceTracker holds the instance ids each writer's heartbeat has carried,
 // newest last, across one fleet monitor's passes (#1613). An agent draws a
 // new instance id each time it starts, so a new one is a restart. An earlier

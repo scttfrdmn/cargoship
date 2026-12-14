@@ -354,11 +354,13 @@ fleet, for one whose agents haven't reported yet.
 
 The monitor can't check a writer it can't read, so it alerts on that too
 (#2304), with or without --once:
-  - a writer whose heartbeat exists but can't be read: the monitor's identity
-    needs s3:GetObject on writers/<id>/status.json and, for a fleet with a KMS
-    key, kms:Decrypt on that key (#1212);
+  - a writer whose heartbeat exists but can't be read: for lack of
+    s3:GetObject on writers/<id>/status.json or, for a fleet with a KMS key,
+    kms:Decrypt on that key (#1212), or for another error, such as throttling;
   - a pass whose listing of the writers fails, such as with no s3:ListBucket.
     Such a pass still checks the budgets.
+An alert names the permission only when AWS refused the request (AccessDenied);
+for any other error it names the error.
 Each pass logs "fleet check complete" with how many writers it found, and how
 many were stale, unhealthy, unreadable and warned.
 
@@ -438,9 +440,18 @@ Examples:
 			check := func(ctx context.Context) error {
 				statuses, silent, unreadable, lErr := listWriterStatuses(ctx, client, bucket, prefix)
 				if ctx.Err() != nil {
-					// Stopping (SIGINT, SIGTERM): a read that failed failed for
-					// that, so it isn't alerted on as the fleet's.
-					return ctx.Err()
+					if lErr != nil || unreadable != nil {
+						// Stopping (SIGINT, SIGTERM): a read that failed failed for
+						// that, so it isn't alerted on as the fleet's.
+						return ctx.Err()
+					}
+					// #2304 review: the listing completed before the stop, so
+					// the writers it read are still judged, and their alerts
+					// sent on a context the stop doesn't cancel, for at most
+					// fleetStopAlertTimeout.
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), fleetStopAlertTimeout)
+					defer cancel()
 				}
 				if lErr != nil {
 					// #2304: without --once a pass's error is only logged, so a

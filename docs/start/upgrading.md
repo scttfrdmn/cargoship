@@ -1,6 +1,6 @@
 ---
 title: Upgrading and behaviour changes
-description: What changed for users in each release from v0.40 to v0.52, and what to do about it.
+description: What changed for users in each release from v0.40 to v0.53, and what to do about it.
 ---
 
 # Upgrading and behaviour changes
@@ -17,6 +17,26 @@ has the full detail.
 - **Archives stay readable.** Every release reads archives written by earlier ones.
   Going back is the risky direction: some archives written by v0.44.0 and later
   aren't found by older releases (see [v0.44.0](#v0-44-0)).
+- **v0.53.0: read its [upgrade notes](#v0-53-0) before you upgrade.** Two
+  things come first:
+  - **Move every budget a config file sets into the budget store, and remove
+    the keys from the file.** From v0.53.0 such a file stops `upload`, `sync`,
+    `create upload`, `resume`, `migrate` and `ghostship run` with exit `2`
+    before they do anything, even a run with nothing to upload (#2217). Set
+    each budget with `cargoship budget set <project> --cost USD --volume GB`,
+    or `budget set --global`.
+  - **Upgrade every machine that shares a budget store together.** v0.53.0
+    adds two fields to the accrual ledger's entries (#2198, #2199). v0.52.x
+    doesn't read them, and any save it makes to the store rewrites those
+    entries without them, for good. v0.53.0 then bills such an entry without
+    those two corrections, so a budget can read low (#2306).
+
+  The rest can follow the upgrade, but check scripts and agents against the
+  [checklist](#upgrade-checklist): a run that leaves files out now exits `1`
+  with `skipped_files`, more flag mistakes exit `2`, a role that scuttles part
+  of an upload needs `s3:ListBucket` on the upload's root, and a Windows fleet
+  agent refuses a watch path through a junction until its config sets
+  `follow_root_symlink: true` with `allow_scope_expansion: true`.
 - **v0.52.0: read its [upgrade notes](#v0-52-0) before you upgrade.** In short:
   - **Budgets.** On a machine that uploads under a cost budget with an S3
     budget store, grant the store's `accrual/*` permissions first, or every
@@ -93,7 +113,7 @@ Find the release you run now, and do everything on that row and the rows above i
 
 | You run | Do this before or right after upgrading |
 |---------|------------------------------------------|
-| v0.52.0 or v0.52.1 | Nothing: [v0.52.1 and v0.52.2](#v0-52-1-and-v0-52-2) change no product code. |
+| v0.52.x ([v0.52.1 and v0.52.2](#v0-52-1-and-v0-52-2) change no product code) | Move each budget a config file sets into the budget store with `budget set`, and remove the keys from the file. Upgrade every machine that shares a budget store together. Grant `s3:ListBucket` on the upload's root (`<prefix>/uploads/<id>/`) to roles that `scuttle` a prefix inside one, or run `ghostship scuttle --purge-data`. On a Windows fleet agent whose watch path goes through a junction or volume mount point, set `follow_root_symlink: true` on that path, signed with `allow_scope_expansion: true`. Change `ghostship run --config FILE --public-key KEY` to `ghostship run --config-url s3://BUCKET/BASE --public-key KEY --writer-id ID` with a signed config, or drop `--public-key`. Make scripts treat exit `1` with `skipped_files` in `--json` as "stored without those files" ([Uploads](#next-uploads)), and check the commands they run against the new exit `1`s and `2`s in the [v0.53.0](#v0-53-0) groups. If `fleet monitor` runs with a `--threshold` other than `2h`, pass the same value to `fleet status`. Drop `create upload --skip-existing`. Then [check your data](#check-your-existing-data-once) for the v0.53.0 rows. |
 | v0.51.x | Grant the S3 budget store's `accrual/*` permissions on every machine that shares it ([S3 budget store](/start/aws-setup#an-s3-budget-store)), and move any budget a config file sets into the store with `budget set`. Give each budget the window you mean (`budget set --period`): one set before v0.52.0 has none, so it counts everything since its first record. Check each config file with the new release's `cargoship config --validate`. Run `verify --deep` on datasets you pruned and then balanced. Give roles that run `delete` the multipart permissions. For a fleet: move it if its base is refused, regenerate the writer policies, and remove `--interval 1h` from each bundle's `compose.yaml` so that a signed `scan_interval` applies. Update scripts that split the `fleet status` table by column. Then [check your data](#check-your-existing-data-once) for the v0.52.0 rows. |
 | v0.50.x | Check each fleet agent against the v0.51.0 items above (writer id, `require_encryption`, symlinked parents, the new watch-path keys, `fleet monitor --once`, the writer policy). Give `s3:DeleteObject` to roles that run `sync`. Update scripts that treat a declined `delete`, `scuttle` or `dataset prune` prompt, or a refused `delete --dry-run`, as success: each now exits `1`. A mistyped subcommand and many flag mistakes now exit `2`. Drop `--shard-count` from resumes, and `--kms-key-id`/`--encrypt-manifest` added to a resume. Then [check your data](#check-your-existing-data-once) for the v0.51.0 rows. |
 | v0.49.x | Fix the configs of `--strict` fleet agents first (above). Update scripts that parse the `fleet status` table: it gains `VERSION` and `CONFIG` columns. Re-run `analyze` on buckets you decided about from its numbers. |
@@ -128,6 +148,13 @@ release, check these once:
 | v0.52.0, and an upload or sync of v0.51.x failed at its final manifest | When S3 stored the final manifest but the response to its write was lost, v0.51.0–v0.51.1 deleted the objects that manifest names (#1622): a sync did it silently, and an upload exited `1`. Run `cargoship verify --deep` on the versions those releases wrote: such a version names objects that are missing. | Back the source up again in full: `cargoship sync --force`, or a plain `upload` of it. |
 | v0.52.0, with an S3 budget store | From v0.14.0 to v0.51.1 each save to an S3 budget store replaced the default local store's budgets, global budget, alert channels and recorded spend with the S3 store's (#1776). Run `cargoship budget list --store ~/.cargoship/budgets.json` (`$XDG_DATA_HOME/cargoship/budgets.json` when that is set, or your `CARGOSHIP_BUDGET_STORE` file) and `cargoship budget list --store s3://BUCKET/PREFIX`. If the first lists the S3 store's projects, it happened. | Move the local file aside, with the `budgets.accrual.json` beside it ([recovery](/reference/recovery#the-budget-store-can-t-be-loaded), step 3), then set the local store's budgets, its global budget and the alerts again. Its earlier spend can't be recovered. |
 | v0.52.0, to `s3://BUCKET//PREFIX` before v0.44.0, or with `create upload --prefix /PREFIX` before v0.45.0 | Such an upload is held rooted: its manifest records the prefix `/PREFIX` and its objects are under `/PREFIX/uploads/<id>/` (#2132). v0.52.0 reads and restores it. `delete` and `dataset prune` refuse it, exit `1`, and `sync`, `upload --incremental` and a ghostship cycle refuse to build on it, exit `1`, or upload a full version instead ([Prefixes with doubled slashes or dot segments](#prefixes-with-doubled-slashes-or-dot-segments)). | To keep backing such a source up, restore it and upload it again. To delete one, remove its objects key by key, as [Removing what a stopped run stored under a stray prefix](/guides/resuming#removing-what-a-stopped-run-stored-under-a-stray-prefix) describes. |
+| v0.53.0, and a file was being written during the upload | A file that changed while an upload read it, such as an active log, database or VM image, could be stored torn: a chunked upload kept the bytes it read (#2200), and a direct upload did when a same-size rewrite set the modification time back (#2235). The manifest records the torn bytes' checksum, so `verify --deep` passes such a copy. | Restore the file and check it with the application's own tools, such as a database's integrity check. Back up a torn one again from a filesystem snapshot, or with its writers paused. |
+| v0.53.0, and you restored to macOS | On case-insensitive APFS, a restore of two names that are one under Unicode case folding, such as `ſ.txt` and `s.txt`, `ς` and `σ`, or `ß` and `ss`, wrote both into one file and exited `0` (#2192). The copy in S3 holds both. | Restore those files again to a case-sensitive destination (Linux), or to separate directories. |
+| v0.53.0, and you resumed an upload after a partial `cargoship delete` of it | The resume trusted its partial manifest, so it could complete with a manifest that names objects that were gone (#2201). Run `cargoship verify --deep` on such an upload: it fails on a missing object. | Upload the source again. |
+| v0.53.0, and you resumed an upload whose source was partly missing | A resume whose source lacked some of the files the interrupted run had stored, such as a sub-mount that wasn't mounted, completed without them and deleted the objects that held them (#2204). `verify` passes such an upload. Compare the file count `cargoship info` shows with the source's. | Upload the source again once it is whole. |
+| v0.53.0, and a sync built on a version whose older data objects were gone | After an interrupted `delete --allow-dependents`, a lifecycle rule or a removal by hand, a sync reported no changes and recorded the files those objects held as unchanged (#2196). A restore of HEAD fails for them. v0.53.0's next `sync` of the source refuses, exit `1`, and names the objects. For a dataset you no longer sync, run `cargoship verify --deep` on its HEAD. | `cargoship sync --force` uploads every file as a full version. A file the source no longer holds can't be uploaded again. |
+| v0.53.0, and you pruned a dataset whose path changed between a file and a directory | `dataset prune` could compact such a chain into a version that holds a file and files under it, such as `d` beside `d/x.txt` (#2195). A restore of it fails, and `verify --deep` passed it. v0.53.0's `verify` fails it and names the file. | `cargoship sync --force`, to upload the source as a full version. |
+| v0.53.0, and you resumed an upload made with `--git-metadata` or `--dvc-stage` | A `cargoship resume` or `create upload --resume` recorded no `git_metadata` or `dvc_pipeline` in the final manifest, nor did an `upload --resume` not given the flags again (#2202). `restore --git-commit` and `--dvc-stage` then find no files in it. | Restore its files with `--file` or `--all`, or upload the source again with the flags. |
 
 To re-class chunks stored as STANDARD by mistake (#1000), copy them in place and
 leave the manifests in STANDARD. Add `--sse aws:kms --sse-kms-key-id KEY` for a
