@@ -6,6 +6,18 @@ you over four channels:
 email (SMTP), Slack, custom webhooks, and AWS CloudWatch. Alerts are delivered
 independently — one channel failing doesn't block the others.
 
+::: warning A cost alert isn't judged on the budget's window
+A cost alert compares the project's cumulative recorded spend with the limit:
+the figures of `budget status`'s cost section, its 30-day projection included.
+The [budget gate](/guides/cost/budgets#the-budget-gate) enforces the limit on
+the budget's [window](/guides/cost/budgets#budget-windows), from the accrual
+ledger. So an upload can be refused with no alert sent first, and an alert can
+fire while the gate still lets uploads through
+([#1478](https://github.com/scttfrdmn/cargoship/issues/1478) moves the status
+to the ledger). A volume alert is judged on the volume quota's own figure,
+which is what's enforced.
+:::
+
 Alerts aren't sent by a background service. Budget alerts are checked by the
 process that records spend, right after an `upload`, `create upload`, `migrate`,
 `sync`, `resume` or

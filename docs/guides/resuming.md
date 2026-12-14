@@ -10,6 +10,24 @@ This page is about `cargoship upload`. A `sync` that fails has nothing to resume
 it writes no version, and the next `sync` compares against the last good version
 and uploads whatever is still missing.
 
+## In short
+
+When an upload stops, run the same command again with `--resume`:
+
+```bash
+cargoship upload ./my-data s3://my-bucket/archives/ --resume   # skips the chunks already stored
+cargoship resume list                                          # the uploads you can resume
+cargoship resume clean --completed                             # remove the states of finished uploads
+```
+
+In a terminal, the same command without `--resume` asks whether to resume; in a
+script it starts a new upload instead, so pass `--resume` there
+([Re-run the same command](#re-run-the-same-command)). If a resume is refused,
+its message says why and what to run: see
+[A resume is refused](/reference/recovery#a-resume-is-refused). The rest of
+this page is the detail: how a resume works, what it keeps and checks, and how
+to clean up.
+
 ## How it works
 
 While an upload runs, CargoShip saves two checkpoints, first as soon as the first

@@ -28,6 +28,45 @@ cargoship upload ./data s3://my-bucket/archives/ --project genomics-2026
 ```
 :::
 
+::: info Budgets and the ledger in five minutes
+- **Two records.** The cost records on this page are each upload's estimate,
+  made once: one month's storage, plus its requests
+  ([What spend means](/guides/cost/pricing#what-spend-means)). Since v0.52.0 a
+  cost budget isn't enforced on them. The
+  [accrual ledger](/guides/cost/budgets#the-accrual-ledger) books every month
+  of storage of each upload, until it is deleted, and the budget is enforced
+  on that.
+- **Windows.** A cost budget counts the spend in its
+  [window](/guides/cost/budgets#budget-windows): a calendar month (UTC),
+  unless `budget set --period` makes it quarterly, yearly, fixed dates (a
+  grant's) or lifetime. A budget set before v0.52.0 is lifetime.
+- **The gate.** Before an upload, the [gate](/guides/cost/budgets#the-budget-gate)
+  adds up what the ledger accrued in the window, the data stored now kept to
+  the window's end, and the upload, and refuses when that is over the limit.
+  `budget status` gives the first of those on its `Window:` line. Its cost
+  section, and the alerts, are still the cumulative records
+  ([#1478](https://github.com/scttfrdmn/cargoship/issues/1478)).
+- **Deleting** closes the data's ledger entries, so it stops accruing. Data
+  deleted before its class's minimum storage duration (30 days for the IA
+  classes, 90 for GLACIER_IR and GLACIER, 180 for DEEP_ARCHIVE) is charged the
+  rest of it, so a deletion can raise the window's total
+  ([Deleting data closes its entries](/guides/cost/budgets#deleting-data-closes-its-entries)).
+  The records on this page never go down.
+- **Reconcile regularly**, monthly say. The ledger knows only what cargoship
+  did. `cargoship budget reconcile` is a dry run that lists what it would
+  change, with a code for each; `--apply` writes it, so data deleted or moved
+  to another class outside cargoship is counted
+  ([Reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3)).
+  A wrong entry is changed by hand with `budget entry close` or
+  `budget entry reattribute`
+  ([Changing an accrual entry by hand](/guides/cost/budgets#changing-an-accrual-entry-by-hand)).
+- **The volume quota** has no window and never resets: it counts everything
+  recorded for the project, and deleting doesn't lower it.
+
+The "report span" of `cost report` below is a different thing: local calendar
+days, not a budget's UTC window.
+:::
+
 ## List projects and their spend
 
 ```bash
@@ -65,14 +104,15 @@ releases took the savings off the total a second time, and is gone.)
 cargoship cost report --period month
 ```
 
-Produces a detailed report for a time window (`today`, `week`, `month`,
+Produces a detailed report for a report span (`today`, `week`, `month`,
 `last_month`) with totals, breakdowns by service/region/storage class, trends,
 and optimization recommendations. Costs are net; `total_cost_list_net` and the
 `by_*_list_net` breakdowns give each at list and net, with the savings, and
 `discounts_applied` names the discounts.
 
-A window is whole calendar days in your local time zone, from midnight to
-midnight. That includes `yesterday` and a custom `YYYY-MM-DD_to_YYYY-MM-DD`
+A report span is whole calendar days in your local time zone, from midnight to
+midnight, unlike a budget's [window](/guides/cost/budgets#budget-windows),
+which is UTC. That includes `yesterday` and a custom `YYYY-MM-DD_to_YYYY-MM-DD`
 range (both dates included). A day that a daylight-saving change makes 23 or
 25 hours long is still one day. The daily breakdown groups spend by those local
 dates, even for records a fleet agent wrote in UTC.
@@ -161,8 +201,8 @@ above 0.9 is excellent. A low R² usually means you don't have enough history ye
 Burn rate is how fast you're spending. `cost burnrate` reports current daily,
 weekly, and monthly rates alongside historical stats (average, min, max,
 volatility) and a trend direction with predicted future rates. Like the
-forecasts, it counts every calendar day since the first upload in the window,
-so idle days bring the average down. The window is `--days` calendar days back
+forecasts, it counts every calendar day since the first upload in the span,
+so idle days bring the average down. The span is `--days` calendar days back
 from now, to the same time of day, across a daylight-saving change too.
 
 ```bash

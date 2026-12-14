@@ -27,6 +27,23 @@ any version gives back the whole dataset as it was at that version. A single
 `upload` is a dataset of one version, whose dataset ID is its upload ID. See
 [dataset versioning](/guides/inspecting#datasets-and-versions).
 
+- A **full version** builds on no earlier one: it records every file its scan
+  finds, and any other drops out of the dataset (`sync --force`, an `upload`
+  without `--incremental`, a dataset's first version).
+- A version's **source root** is the directory it records as its source. A
+  chain whose versions record two is **mixed roots**, which `restore` refuses
+  unless `--allow-mixed-roots`.
+- An upload **held rooted** records a prefix starting with `/` (from
+  `s3://b//p` before v0.44.0): it restores, but `delete` and `dataset prune`
+  refuse it, and the commands that build versions refuse to build on it, or
+  store a full version instead.
+- **MISBALANCED** is what `verify --deep` reports for a file an older
+  `balance --execute` stored with another version's bytes; `balance --repair`
+  fixes it.
+
+The [glossary](/reference/glossary) defines each, with the commands that
+check them.
+
 ## File entry
 
 One record in the manifest for one source file: its **absolute** source path (restore
@@ -128,13 +145,28 @@ spend in [cost reports](/guides/cost/management).
   discounts such as an EDP, fixed price overrides, the GDEW egress waiver).
   Budgets are enforced on net; without contract pricing, net equals list. The
   **savings** are list less net.
-- **Cost budget / volume quota** — a project's limit on recorded spend (USD) and
-  on recorded volume (GB, before compression). An upload that would pass either
-  is refused before it writes anything.
+- **Cost budget** — a project's cost limit (USD) over its **budget window**: a
+  calendar month (UTC) by default, or a quarter, a year, a fixed span such as a
+  grant's, or its lifetime (`budget set --period`). It counts what the
+  **accrual ledger** accrued in the window, plus what the data stored now will
+  cost to the window's end. An upload that would take that total, with the
+  upload, over the limit is refused before it writes anything.
+- **Volume quota** — a project's limit on recorded volume (GB, before
+  compression), counted over every upload recorded; it never resets. An upload
+  that would pass it is refused too.
+- **Accrual ledger** — the budget store's record of what each upload's data
+  costs for as long as it stays stored, its requests, and early deletions. Deleting
+  data closes its entries; **reconcile** (`budget reconcile`) checks them against
+  an S3 listing and, with `--apply`, corrects them.
+- **Minimum storage duration / early deletion** — STANDARD_IA and ONEZONE_IA are
+  billed for at least 30 days, GLACIER_IR and GLACIER 90, DEEP_ARCHIVE 180.
+  Data deleted sooner is charged the rest, which the ledger books as an early
+  deletion; a refusal calls the storage inside a minimum **committed**.
 - **Global ceiling** — the org-wide budget and quota (`budget set --global`),
   checked for every upload.
-- **Budget store** — where budgets and recorded spend live. Machines that share
-  budgets must name the same store (`cost_control.budget_store_location`).
+- **Budget store** — where budgets, recorded spend and the accrual ledger live.
+  Machines that share budgets must name the same store
+  (`cost_control.budget_store_location`).
 
 See [How CargoShip prices](/guides/cost/pricing) and
 [Budgets & volume quotas](/guides/cost/budgets).

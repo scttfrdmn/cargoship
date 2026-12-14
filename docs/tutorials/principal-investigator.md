@@ -101,6 +101,33 @@ month (UTC) unless you pass `--period`, so without it the same command would
 allow $90k a month; use `--period yearly` for an annual allocation. The volume
 quota has no window: it always counts everything recorded for the project.
 
+::: info Budgets and the ledger in five minutes
+- **Two figures.** `cost projects`, the forecasts and the reports use each
+  upload's estimate, recorded once: one month's storage, plus its requests.
+  Since v0.52.0 the cost cap is enforced on the
+  [accrual ledger](/guides/cost/budgets#the-accrual-ledger) instead, which
+  books every month of storage until the data is deleted. For data kept for
+  years the two differ a lot.
+- **The gate** refuses an upload when the window's total would pass the cap:
+  what the ledger accrued in the window, the data stored now kept to the
+  window's end, and the upload
+  ([The budget gate](/guides/cost/budgets#the-budget-gate)).
+  `budget status` gives the accrued part on its `Window:` line. Its cost
+  section, and the 80% alert, are still the cumulative records
+  ([#1478](https://github.com/scttfrdmn/cargoship/issues/1478)), so an alert
+  is no early warning of a refusal.
+- **Deleting** closes the data's ledger entries. Deleting data before its
+  storage class's minimum storage duration charges the rest of it, so it can
+  raise the window's total.
+- **Reconcile monthly.** The ledger knows only what cargoship did. Your lab
+  manager runs `cargoship budget reconcile` (a dry run), then `--apply`, so
+  data deleted or moved to another class outside cargoship is counted
+  ([Reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3)).
+
+[Cost management & reporting](/guides/cost/management) has the same box for
+the whole team.
+:::
+
 At 80% of the cost ceiling, alerts fire. Wire them to email or Slack so a
 threshold breach reaches you without anyone checking a dashboard — see
 [Alerts & notifications](/guides/cost/alerts) and
@@ -149,6 +176,9 @@ supports that decision is what you've already seen:
 - `cost projects` weekly; `forecast` / `burnrate` / `exhaustion` for flagged grants.
 - Budgets over the grant's dates (`--period fixed`) with `--cost-alert`, plus
   [alerts](/guides/cost/alerts), push warnings to you.
+- The cap is enforced on the accrual ledger's window: `budget status` shows
+  what it accrued on its `Window:` line, the alerts and the `cost` views
+  don't. The ledger is reconciled monthly.
 - `cost report --grant --agency --format compliance` produces renewal-ready output.
 - Reallocation is a manual `budget set` decision, informed by the cost views.
 

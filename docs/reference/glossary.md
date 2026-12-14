@@ -3,6 +3,22 @@
 Quick alphabetical lookup of CargoShip terms. For the same terms explained in
 context, see [Concepts & terminology](/intro/concepts).
 
+<a id="accrual-entry"></a>**Accrual entry** — One record in the
+[accrual ledger](#accrual-ledger): one recorded upload's data in one storage
+class, with its location, the size S3 stores, the size before compression and
+the rate it is priced at. It is open while the data is stored. `delete`,
+`dataset prune`, `scuttle`, `ghostship scuttle --purge-data`,
+`budget reconcile --apply` and `budget entry close` close it;
+`budget entry reattribute` makes its data another project's.
+
+<a id="accrual-ledger"></a>**Accrual ledger** — Since v0.52.0, the
+[budget store](#budget-store)'s record of what each upload's data costs for as
+long as it stays stored: storage, requests and [early deletions](#early-deletion).
+A [cost budget](#cost-budget) is enforced on what it accrued in the
+[budget window](#budget-window). An S3 store keeps it under `accrual/`, a local
+store in `budgets.accrual.json` beside its file. See
+[the accrual ledger](/guides/cost/budgets#the-accrual-ledger).
+
 **Agent** — A running `cargoship ghostship run` process: the unattended backup
 loop of one [writer](#writer) in [fleet mode](/enterprise/ghost-ship).
 
@@ -27,6 +43,23 @@ kept: `~/.cargoship/budgets.json` by default, or the local path or
 the same budgets must name the same store; `budget --store` affects only that
 one command. See [where budgets are stored](/guides/cost/budgets#where-budgets-are-stored).
 
+<a id="budget-store-mirror"></a>**Budget-store mirror** — A machine's local copy
+of an S3 [budget store](#budget-store) and its accrual ledger,
+`~/.cargoship/budget-mirrors/<id>/` (under `$XDG_DATA_HOME/cargoship` when that
+is set), one for each bucket and prefix. It is written on each save to the store
+and read only while S3 can't be. An upload that a cost budget or volume quota
+applies to is refused while only the mirror can be read. Before v0.52.0 every S3
+store's copy was the default local store's file
+([#1776](https://github.com/scttfrdmn/cargoship/issues/1776)).
+
+<a id="budget-window"></a>**Budget window** — The span a
+[cost budget](#cost-budget) counts cost over, set with `budget set --period`:
+the calendar month (a new budget's), quarter or year that holds now, a fixed
+span (`--start` to `--end`, both counted), or lifetime. Every bound is a UTC
+midnight. A budget set before v0.52.0 has none, which is lifetime.
+`budget status` gives it on its `Window:` line. See
+[budget windows](/guides/cost/budgets#budget-windows).
+
 <a id="built-in-price-table"></a>**Built-in price table** — CargoShip's dated
 table of AWS prices, used for any price it can't read [live](#live-pricing). Each
 price taken from it is named on stderr:
@@ -47,6 +80,11 @@ as [split-file records](/reference/format/split-files), and readers handle them,
 but today's upload commands don't split files.) Chunk IDs are unique within an
 upload but not necessarily contiguous.
 
+<a id="committed"></a>**Committed** — In a cost budget's refusal, the part of a
+term that is storage inside a [minimum storage duration](#minimum-storage-duration).
+Deleting the data wouldn't save it, since S3 bills the rest of the minimum
+anyway. See [the budget gate](/guides/cost/budgets#the-budget-gate).
+
 <a id="contract-pricing"></a>**Contract pricing** — Your negotiated AWS prices,
 set under `cost_control.pricing`: [discounts](#discount),
 [price overrides](#price-override) and an [egress waiver](#egress-waiver-gdew).
@@ -54,9 +92,12 @@ Every estimate, cost record and budget check is then [net](#net) of them. See
 [contract pricing](/guides/cost/pricing#contract-pricing).
 
 <a id="cost-budget"></a>**Cost budget** — A project's, or the
-[global ceiling](#global-ceiling)'s, maximum recorded spend in USD, compared on
-[net](#net). Contrast with [volume quota](#volume-quota). An upload that would
-pass either limit is refused before it writes anything.
+[global ceiling](#global-ceiling)'s, cost limit in USD over its
+[budget window](#budget-window), compared on [net](#net). An upload is refused
+when what the [accrual ledger](#accrual-ledger) accrued in the window, the data
+stored now kept to the window's end, and the upload would together pass it.
+Contrast with [volume quota](#volume-quota). An upload that would pass either
+limit is refused before it writes anything.
 
 <a id="dataset"></a>**Dataset** — A chain of [versions](#version) of one source directory, made by
 repeated `cargoship sync` runs (or `upload --incremental`). Each version records
@@ -82,6 +123,13 @@ classes or parts of the bill. Discounts apply one after another.
 
 **Download** — Pulling files that are already in an immediately-readable storage
 class ([`cargoship download`](/guides/downloading)). Contrast with *restore*.
+
+<a id="early-deletion"></a>**Early deletion** — The charge S3 makes for data
+deleted before its [minimum storage duration](#minimum-storage-duration) ends:
+the rest of the minimum. The [accrual ledger](#accrual-ledger) books it, net,
+when an entry is closed early, so deleting young data can raise a
+[budget window](#budget-window)'s total. See
+[deleting data closes its entries](/guides/cost/budgets#deleting-data-closes-its-entries).
 
 <a id="egress-waiver-gdew"></a>**Egress waiver (GDEW)** — AWS's Global Data Egress
 Waiver for qualifying research and education institutions, set with
@@ -125,6 +173,13 @@ feature it doesn't know, with "this archive needs a newer cargoship". See
 into frames every 16 MiB by default (`--frame-size`), and the manifest's frame
 index lets restore fetch one file with a ranged GET.
 
+<a id="full-version"></a>**Full version** — A [version](#version) that builds on
+no earlier one: it records every file its scan finds, and a file its scan
+doesn't find drops out of the [dataset](#dataset). A dataset's first version is
+one, and so is what `sync --force`, or an `upload` without `--incremental`,
+stores. A ghostship cycle stores one when it can't build on its last version,
+and checks it against the writer's [`.lastscan` anchor](#lastscan-anchor) first.
+
 <a id="global-ceiling"></a>**Global ceiling** — The org-wide cost budget and volume
 quota (`budget set --global`), checked for every upload whether or not it has
 `--project`. Once a [budget store](#budget-store) exists, every completed upload
@@ -135,12 +190,30 @@ backup cycle, `writers/<id>/status.json`: its host, release, config version,
 health, sources and last error. `fleet status` and `fleet monitor` read it. See
 [monitoring](/enterprise/ghost-ship#monitoring).
 
+<a id="held-rooted"></a>**Held rooted** — An upload whose manifest records a
+prefix that starts with `/`, such as `/p`, while objects of it are under
+`/p/uploads/<id>/` (or the listing there fails). A release before v0.44.0
+stored such an upload for `s3://b//p`, and `create upload` before v0.45.0 for
+`--prefix /p`. Since v0.52.0 the readers restore it, but `delete` and
+`dataset prune` refuse it, and `sync`, `upload --incremental` and a ghostship
+cycle refuse to build on it, or upload a [full version](#full-version) instead
+([#2132](https://github.com/scttfrdmn/cargoship/issues/2132)).
+
 <a id="interrupted-upload"></a>**Interrupted upload** — An upload stopped before it
 wrote its final manifest (Ctrl-C, a crash, a lost connection). Its chunks and
 [partial manifest](#partial-manifest) stay in S3, billed, until it is resumed
 (`--resume`, or `cargoship resume`) or deleted. Since v0.51.0 `cargoship delete`
 removes one by its URL, once its partial manifest is 5 minutes old. See
 [Resuming interrupted uploads](/guides/resuming).
+
+<a id="lastscan-anchor"></a>**`.lastscan` anchor** — A ghostship writer's record
+of how many files its cycles found for a watch path,
+`~/.cargoship/manifest-cache/<hash>.lastscan`, beside its manifest cache entry
+([#1923](https://github.com/scttfrdmn/cargoship/issues/1923)). The anchor is the
+count of the writer's last [full version](#full-version), raised by any cycle
+that finds more and lowered by the deletions versions record. A full version
+more than `max_delete_percent` (50% by default) below it is refused. See
+[a full version is checked against the writer's last count](/enterprise/ghost-ship#a-full-version-is-checked-against-the-writer-s-last-count).
 
 <a id="list-price"></a>**List price** — AWS's published price, read
 [live](#live-pricing) or from the [built-in table](#built-in-price-table).
@@ -158,6 +231,27 @@ Git/DVC metadata. The current format is 2.3; 2.0 to 2.2 remain readable, and a
 3.x manifest is refused. It is the source of truth for all later operations — see
 the [manifest schema](/reference/format/manifest).
 
+<a id="minimum-storage-duration"></a>**Minimum storage duration** — The days S3
+bills an object of some storage classes for, however soon it is deleted: 30 for
+STANDARD_IA and ONEZONE_IA, 90 for GLACIER_IR and GLACIER, 180 for
+DEEP_ARCHIVE. See [early deletion](#early-deletion) and [committed](#committed).
+
+<a id="misbalanced"></a>**MISBALANCED** — A `verify --deep` result for a file that
+a `balance --execute` of v0.31.0 to v0.51.1 moved after `dataset prune` had
+compacted its version: its bytes differ from its checksum, or from its copy in
+its original chunk
+([#1940](https://github.com/scttfrdmn/cargoship/issues/1940)). Restoring it
+restores those bytes. `cargoship balance <version> --repair`, then the same with
+`--execute`, points it back at its original chunk when that chunk still holds
+its own bytes. See [verifying](/guides/verifying).
+
+<a id="mixed-roots"></a>**Mixed roots** — A version chain whose versions record
+different [source roots](#source-root), as an `upload --incremental` of a parent
+uploaded from another directory makes. Since v0.52.0 `restore` refuses it, and
+`restore`, `list` and `verify` name each root and the versions that record it;
+`--allow-mixed-roots` restores it anyway
+([#1713](https://github.com/scttfrdmn/cargoship/issues/1713)).
+
 <a id="net"></a>**Net** — A price or cost after your
 [contract pricing](#contract-pricing). Budgets are enforced on net. Without
 contract pricing, net equals [list](#list-price); the **savings** are list less
@@ -170,6 +264,15 @@ billed, and no restore reads them. Since v0.51.0 `cargoship delete` removes them
 by the upload's URL, keeping any object another upload names. Unfinished
 multipart uploads are a different leftover: see
 [orphaned multipart uploads](/reference/recovery#orphaned-s3-multipart-uploads).
+
+<a id="parent-snapshot"></a>**Parent snapshot** — What an `--incremental` upload
+saves, beside its local resume state (`<upload-id>.parent`), of the version it
+builds on: that version's manifest and data objects, by ETag. Its resume
+compares the version with it, and refuses one that changed or was deleted since
+the upload started
+([#1625](https://github.com/scttfrdmn/cargoship/issues/1625),
+[#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). `resume clean`
+removes it with the state. See [resuming](/guides/resuming).
 
 <a id="partial-manifest"></a>**Partial manifest** — The manifest an upload saves while it runs
 (`manifest.partial.json.gz`, or `manifest.partial.encrypted.json.gz`), recording
@@ -198,6 +301,15 @@ storage class, under `cost_control.pricing.price_overrides`. It replaces the
 **Project** — A cost-tracking label. Assigning `--project ID` on upload or sync
 groups spend so you can set [budgets and quotas](/guides/cost/budgets) and
 generate per-project [cost reports](/guides/cost/management).
+
+<a id="reconcile"></a>**Reconcile** — `cargoship budget reconcile`: checks the
+[accrual ledger](#accrual-ledger)'s open entries against an S3 listing of where
+their data is, and with `--apply` corrects them, for data deleted or moved
+outside CargoShip, moved to another class by a lifecycle rule, or stored at a
+size its record didn't measure
+([#1477](https://github.com/scttfrdmn/cargoship/issues/1477)). Without
+`--apply` it is a dry run, which writes nothing. See
+[reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3).
 
 <a id="relocated-copy"></a>**Relocated copy** — An upload copied or moved to another
 upload ID: its manifest still records the original ID, and the keys it names are
@@ -233,6 +345,14 @@ the fleet's ed25519 key (`ghostship sign-config`) and pulled by the agent from
 `BASE/fleet/<id>/`. The agent refuses a config that doesn't verify against the
 public key it was deployed with, or that is bound to another writer, base or
 bucket.
+
+<a id="source-root"></a>**Source root** — The directory an upload or
+[version](#version) records as its source, the `Source:` that `cargoship info`
+shows; its files are recorded by their paths under it. Since v0.52.0
+`upload --incremental` and the resumes check it against the version they build
+on, and a chain of two is [mixed roots](#mixed-roots)
+([#1713](https://github.com/scttfrdmn/cargoship/issues/1713),
+[#1827](https://github.com/scttfrdmn/cargoship/issues/1827)).
 
 <a id="source-link"></a>**`source_link`** — The manifest field that records the
 symbolic link an upload's source was given as, when the source was a link to a
