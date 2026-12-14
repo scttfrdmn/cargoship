@@ -259,6 +259,17 @@ version instead.
 			if err := requireEncryption(settings, kmsKeyID, "sync"); err != nil {
 				return err
 			}
+			// #2217: a budget in the config file refuses the sync (#1694)
+			// before it says or reads anything. The refusal came at the
+			// gate, after the scan and the delta were printed, and a sync
+			// with nothing to upload, or only deletions to record, wasn't
+			// refused at all. A dry run writes nothing, and isn't. The gate
+			// keeps its own check.
+			if !ignoreBudget && !dryRun {
+				if err := refuseFileBudgets(settings, "sync"); err != nil {
+					return err
+				}
+			}
 			jsonRes.Bucket, jsonRes.Prefix, jsonRes.StorageClass = bucket, prefix, storageClass
 
 			if !quiet {
