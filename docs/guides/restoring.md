@@ -24,7 +24,7 @@ exception is [`--dataset-id`](#restoring-a-dataset-version), where `S3_URL` is t
 dataset's bucket and prefix.
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./out \
   --file data/train.csv --file models/model.pkl
 ```
 
@@ -44,18 +44,18 @@ modes is refused (exit 2). It used to apply only the first of `--all`, `--hash`,
 
 ```bash
 # Everything, into an empty directory
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./full-restore --all
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./full-restore --all
 
 # By MD5 content hash
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out \
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out \
   --hash d8e8fca2dc0f896fd7cb4cb0031ba249
 
 # Everything a DVC stage produced
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out \
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out \
   --dvc-stage preprocess
 
 # Everything uploaded at a Git commit (the full 40-character SHA)
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out \
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out \
   --git-commit 4fa59ee2c1d0b8e7a6f5d4c3b2a1908f7e6d5c4b
 ```
 
@@ -106,11 +106,11 @@ cargoship dataset list s3://my-bucket/archives
 
 # Version 3
 cargoship restore s3://my-bucket/archives ./v3 --all \
-  --dataset-id 20260721-a1b2c3d4 --version 3
+  --dataset-id 20260721-a1b2c3d4e5f60718 --version 3
 
 # The newest version made on or before 1 August, local time
 cargoship restore s3://my-bucket/archives ./as-of --all \
-  --dataset-id 20260721-a1b2c3d4 --as-of 2026-08-01
+  --dataset-id 20260721-a1b2c3d4e5f60718 --as-of 2026-08-01
 ```
 
 Without `--version` or `--as-of`, `--dataset-id` restores the latest version.
@@ -323,6 +323,17 @@ alias was taken for a file of that name: `--skip-existing` counted the stored
 file as kept, and the default policy refused the whole restore, saying
 `LONGFI~1.TXT` already exists. The other files restore.
 
+Since v0.53.0 these checks compare names as NTFS does
+([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). NTFS keeps a
+long s (`ſ`) apart from `S`, and a dotless i (`ı`) apart from `I`. Before, a
+file such as `ſongfi~1.txt` in the directory was taken for a file named
+`SONGFI~1.TXT`. A stored `SONGFI~1.TXT`, which the volume opens as
+`SongFileName.txt`, then went to the existing-file policy as it did in
+v0.51.1. The default policy refused the whole restore, and `--skip-existing`
+counted the stored file as kept. Only the check just before the write stopped
+`--overwrite`. Now that file fails under every policy like any other alias,
+and the other files restore.
+
 Each file whose path has a name in 8.3 form is checked once more just before
 it is written, on any Windows volume. So a file that another process creates
 during the restore, such as `LongFileName.txt`, isn't replaced through the alias
@@ -483,10 +494,10 @@ restore world-writable on Unix; `chmod` them after restoring.
 
 ```bash
 # Recreate the directory structure (default)
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --file data/train.csv
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out --file data/train.csv
 
 # Drop the file straight into ./out as train.csv
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --file data/train.csv --flatten
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out --file data/train.csv --flatten
 ```
 
 ## Glacier & Deep Archive {#glacier}
@@ -538,7 +549,7 @@ other chunks put the restore over `--max-restore-cost`, the refusal says the
 INTELLIGENT_TIERING ones were counted at $0.
 
 ```bash
-cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./out \
+cargoship restore s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./out \
   --dvc-stage train --tier standard --wait --max-restore-cost 5.00
 ```
 
@@ -546,7 +557,7 @@ Always check the price first with `--dry-run` on archived data — bulk is the
 cheapest tier, expedited the most expensive:
 
 ```bash
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --all --dry-run
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out --all --dry-run
 ```
 
 For a small upload whose one chunk is in DEEP_ARCHIVE, the dry run prints:
@@ -712,7 +723,7 @@ to finish the download:
 
 ```bash
 # Kick off the thaw and walk away
-cargoship restore s3://my-bucket/.../20260721-a1b2c3d4 ./out --dvc-stage train
+cargoship restore s3://my-bucket/.../20260721-a1b2c3d4e5f60718 ./out --dvc-stage train
 
 # List saved jobs and their status
 cargoship restore jobs list
@@ -763,7 +774,7 @@ requested but nothing is restored yet, so a script can tell "restored" from
 restore prints a status object instead of the restore statistics:
 
 ```json
-{"status":"pending","job_id":"20260721-a1b2c3d4-...","chunks_pending":4,"chunks_requested":4,"tier":"standard","retrieval_cost_usd":0.62}
+{"status":"pending","job_id":"20260721-a1b2c3d4e5f60718-...","chunks_pending":4,"chunks_requested":4,"tier":"standard","retrieval_cost_usd":0.62}
 ```
 
 If the job can't be saved, the restore exits `1` (the object carries an `error`

@@ -242,9 +242,15 @@ type dirNames struct {
 	reads int                    // directories read, which a test counts
 }
 
-// dirListing is a directory's names, by their upper case, as NTFS compares
-// them, or the error that cut its reading short. infos, read only to name
+// dirListing is a directory's names, by their upper case as NTFS maps it
+// (upcase), or the error that cut its reading short. infos, read only to name
 // the file an alias opens, is each name's Lstat.
+//
+// #2235 (follow-up to item 2): they were upper-cased by strings.ToUpper,
+// which maps ſ to S and ı to I, two names each on NTFS (#2192). So a name
+// such as ſongfi~1.txt in a directory was taken for the file of the name
+// SONGFI~1.TXT, and a restore's write of that name, which Windows opens as
+// the short name of SongFileName.txt, wasn't refused here.
 type dirListing struct {
 	names map[string]string
 	err   error
@@ -269,7 +275,7 @@ func (d *dirNames) of(dir string) *dirListing {
 		entries, err = f.ReadDir(-1)
 		_ = f.Close()
 		for _, e := range entries {
-			l.names[strings.ToUpper(e.Name())] = e.Name()
+			l.names[upcase(e.Name())] = e.Name()
 		}
 	}
 	l.err = err
@@ -323,7 +329,7 @@ func (d *dirNames) aliasedTarget(rel string) error {
 		if l.err != nil {
 			return cantTellRefusal(rel, name, isDir, l.err)
 		}
-		if _, ok := l.names[strings.ToUpper(name)]; ok {
+		if _, ok := l.names[upcase(name)]; ok {
 			continue // the file or directory of that name, as any is
 		}
 		return aliasRefusal(rel, name, d.opened(dir, l, fi), isDir)

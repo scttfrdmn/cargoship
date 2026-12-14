@@ -24,7 +24,7 @@ Examples:
   cargoship resume clean --completed
 
   # Remove one upload's state
-  cargoship resume clean 20260721-a1b2c3d4
+  cargoship resume clean 20260721-a1b2c3d4e5f60718
 
 State files are stored in ~/.cargoship/state/
 Each file is typically 10-50 KB.

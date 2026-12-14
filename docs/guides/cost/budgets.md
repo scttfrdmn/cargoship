@@ -305,7 +305,11 @@ budget whose data has been stored for months, or is still in its minimum, can
 refuse an upload that v0.51.1 let through. Give it a window to cap a month, a
 quarter or a year instead. Nothing is migrated or written for it, and
 `budget status` and `budget list` say so on each of its lines: "lifetime, since
-2026-03-04 (UTC); `budget set --period monthly -- P` to cap a month".
+2026-03-04 (UTC); `budget set --period monthly -- P` to cap a month". The
+`--` in that hint, and in the refusals, only keeps a project ID that starts
+with `-` from being read as a flag. For any other ID,
+`budget set P --period monthly` is the same command, and it is the form the
+examples on this page use.
 
 ```bash
 # A cost budget per calendar quarter

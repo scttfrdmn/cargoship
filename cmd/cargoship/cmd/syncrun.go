@@ -1316,6 +1316,20 @@ func checkCachedParent(ctx context.Context, p syncRunParams, cached *manifest.Ma
 				cp.warning = warning + "; " + cp.warning
 			}
 		}
+		// #2233: and the data of the versions before it that the dataset
+		// reads, as #2196 judges a chain read from S3.
+		if err == nil {
+			full, more, cerr := checkCachedChainData(ctx, p, cached, parent, records, emptied, found)
+			switch {
+			case isAccessDenied(cerr):
+				cp.warning = joinWarnings(cp.warning, cachedChainDataDenied(p, cached.UploadID, cerr))
+			case cerr != nil:
+				return cachedParentCheck{}, fmt.Errorf("check the versions upload %s builds on: %w", cached.UploadID, cerr)
+			case full != nil:
+				return *full, nil
+			}
+			found = append(slices.Clone(found), more...)
+		}
 		// #2078: the compaction the chain was cut at is held to what this
 		// writer recorded of it at every cycle, not only at an expiry.
 		var cut *syncParent

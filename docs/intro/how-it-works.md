@@ -112,7 +112,7 @@ A completed upload has a predictable layout under a single **upload ID**, the
 date plus 16 hex digits (8 for an upload made before v0.51.0). A chunked upload:
 
 ```
-s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
+s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/
 ├── manifest.json.gz                     # the index of everything
 ├── shard-0/
 │   ├── chunk-0.tar.zst
@@ -126,7 +126,7 @@ s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
 A direct upload:
 
 ```
-s3://my-bucket/archives/uploads/20260721-a1b2c3d4/
+s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/
 ├── manifest.json.gz
 └── files/
     ├── results/summary.csv              # one object per file, at its relative path

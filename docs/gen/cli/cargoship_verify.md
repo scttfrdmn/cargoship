@@ -94,22 +94,22 @@ with a URL is a usage error.
 
 Examples:
   # Check the manifest (fast: reads no stored data)
-  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718
 
   # Re-read and re-hash the stored data
-  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --deep
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --deep
 
   # The same upload, addressed with flags
-  cargoship verify --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4
+  cargoship verify --bucket my-bucket --prefix cargoship --upload-id 20261201-a1b2c3d4e5f60718
 
   # Metadata and shard counts only
-  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --quick
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --quick
 
   # Verbose output with detailed errors
-  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 --verbose
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 --verbose
 
   # Two uploads, each checked
-  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4 s3://my-bucket/cargoship/uploads/20261202-e5f6a7b8
+  cargoship verify s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718 s3://my-bucket/cargoship/uploads/20261202-e5f6a7b8c9d0e1f2
 
 Exit Codes:
   0 - All checks passed

@@ -166,7 +166,9 @@ denies `s3:PutObject` unless `s3:x-amz-server-side-encryption` is `aws:kms`.
 ::: tip
 - Use **key aliases** and separate keys per environment (prod / staging).
 - Enable **automatic key rotation**: `aws kms enable-key-rotation --key-id KEY_ID`.
-- **Always `--encrypt-manifest` in production** — metadata is sensitive.
+- **Always `--encrypt-manifest` in production** — metadata is sensitive. (For what
+  production use of a `v0.x` release means, see
+  [Using it in production today](/project/maturity#using-it-in-production-today).)
 - Follow **least privilege**: uploaders get `GenerateDataKey`, downloaders get `Decrypt`.
 - Enable **CloudTrail** for a KMS audit trail.
 :::

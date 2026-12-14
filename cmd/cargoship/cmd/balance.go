@@ -152,23 +152,23 @@ in verify --deep. --format json reports what it found and did.
 
 Examples:
   # Analyze shard balance only (read-only)
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718
 
   # Show what would be rebalanced without executing
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --dry-run
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --dry-run
 
   # Execute rebalancing (redistributes files across shards)
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --execute
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --execute
 
   # Check with custom threshold (3x instead of 2x)
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --threshold 3.0
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --threshold 3.0
 
   # Output as JSON
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --format json
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --format json
 
   # Show what --repair would repair, then repair it (#1940)
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --repair
-  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4 --repair --execute`,
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --repair
+  cargoship balance s3://my-bucket/data/uploads/20261201-a1b2c3d4e5f60718 --repair --execute`,
 		Args:    cobra.ExactArgs(1),
 		PreRunE: refuseBalanceJSONRebalance,
 		RunE:    runBalance,
@@ -1124,8 +1124,8 @@ func parseBalanceS3URL(s3URL string) (bucket, prefix string, err error) {
 }
 
 // extractUploadID extracts upload ID and base prefix from a full path
-// Input:  "data/uploads/20261201-a1b2c3d4"
-// Output: "20261201-a1b2c3d4", "data"
+// Input:  "data/uploads/20261201-a1b2c3d4e5f60718"
+// Output: "20261201-a1b2c3d4e5f60718", "data"
 //
 // It is parseUploadPath, the rule every other command uses: balance had its own
 // split at the first "/uploads/", which misread a prefix with an "uploads"

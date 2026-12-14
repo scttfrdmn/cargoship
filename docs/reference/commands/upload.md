@@ -60,7 +60,7 @@ On failure, stdout gets an error object instead:
 {
   "error": "nothing to upload: 1 symbolic link skipped, and /data/links holds no regular files. ...",
   "exit_code": 1,
-  "upload_id": "20261201-a8b01285"
+  "upload_id": "20261201-a8b01285d7e3c946"
 }
 ```
 
@@ -75,8 +75,8 @@ manifest, so stdout is its result, with `skipped_files`, `error` and
 
 ```json
 {
-  "upload_id": "20261213-89781b9d",
-  "manifest_key": "archives/uploads/20261213-89781b9d/manifest.json.gz",
+  "upload_id": "20261213-89781b9d0c4e2f61",
+  "manifest_key": "archives/uploads/20261213-89781b9d0c4e2f61/manifest.json.gz",
   "files": 2,
   "skipped_files": [
     {
@@ -85,7 +85,7 @@ manifest, so stdout is its result, with `skipped_files`, `error` and
       "detail": "/data/live.db changed while it was being uploaded (…), on each of its 3 uploads"
     }
   ],
-  "error": "upload 20261213-89781b9d left out 1 file that vanished, was replaced or changed while it was read (…)",
+  "error": "upload 20261213-89781b9d0c4e2f61 left out 1 file that vanished, was replaced or changed while it was read (…)",
   "exit_code": 1
 }
 ```

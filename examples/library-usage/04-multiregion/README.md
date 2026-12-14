@@ -9,14 +9,14 @@ downloads that chunk, with the AWS SDK v2 and the default credential chain.
 ## Running it
 
 ```bash
-go run . s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4/manifest.json.gz chunk-0.tar.zst ./cache/
+go run . s3://my-bucket/cargoship/uploads/20261201-a1b2c3d4e5f60718/manifest.json.gz chunk-0.tar.zst ./cache/
 ```
 
 This downloads:
 
 - the manifest, to `./cache/manifest.json.gz`;
 - the chunk whose `s3_key` ends in `chunk-0.tar.zst`, for example
-  `cargoship/uploads/20261201-a1b2c3d4/shard-0/chunk-0.tar.zst`, to
+  `cargoship/uploads/20261201-a1b2c3d4e5f60718/shard-0/chunk-0.tar.zst`, to
   `./cache/chunk-0.tar.zst`.
 
 The manifest is at `PREFIX/uploads/UPLOAD_ID/manifest.json.gz`, or under

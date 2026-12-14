@@ -97,11 +97,11 @@ const sidebar = {
       text: 'Cost & Budget',
       collapsed: false,
       items: [
-        { text: 'How CargoShip prices', link: '/guides/cost/pricing' },
         { text: 'Estimating costs', link: '/guides/cost/estimate' },
         { text: 'Budgets & volume quotas', link: '/guides/cost/budgets' },
         { text: 'Alerts & notifications', link: '/guides/cost/alerts' },
         { text: 'Cost management & reporting', link: '/guides/cost/management' },
+        { text: 'How CargoShip prices', link: '/guides/cost/pricing' },
         { text: 'Analyzing existing S3 spend', link: '/guides/cost/analyze' },
         { text: 'Lifecycle & storage classes', link: '/guides/cost/lifecycle' },
       ],

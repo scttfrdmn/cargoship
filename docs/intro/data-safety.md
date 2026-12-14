@@ -31,7 +31,12 @@ it has read it, and a file that changed during the read isn't stored as read:
 
 - A file uploaded as its own object is sent again when its size or modification
   time changed ([#1015](https://github.com/scttfrdmn/cargoship/issues/1015)),
-  up to three times in all.
+  up to three times in all. Since v0.53.0 its status change time is checked
+  too, except on Windows
+  ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). A writer can't
+  set that back, so a same-size rewrite in place whose writer reset the
+  modification time is caught. Before, its torn bytes could be stored with their
+  own checksum.
 - A file archived in a chunk is checked for its size, its modification time and,
   except on Windows, its status change time
   ([#2200](https://github.com/scttfrdmn/cargoship/issues/2200)). In a chunk of
@@ -148,7 +153,9 @@ during a backup, upload from a filesystem snapshot, or pause the writers.
   dataset belongs to the directory, not to the link (see
   [Incremental sync](/guides/sync#a-source-that-is-a-symbolic-link)). Only the
   source path is followed. A source link that doesn't resolve, or points at a
-  file, fails with exit 1 and names its target.
+  file, fails with exit 1 and names its target. On Windows a junction or a
+  volume mount point as the source path is followed the same way since v0.53.0
+  ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)).
 - **A fleet watch path that is a link** is followed only when the config sets
   `follow_root_symlink: true` on that path. The agent then backs up the directory
   it points to (its manifests record the link as `source_link` too), pins it on

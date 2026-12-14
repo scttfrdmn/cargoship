@@ -97,8 +97,16 @@ points at a file, fails with exit `1` and names its target
 directory"). Before v0.48.0 such a source failed with "nothing to upload" (from
 v0.47.0) or reported no changes and stored nothing.
 
+On Windows, a `SOURCE_DIR` that is a junction or a volume mount point
+(`mklink /J`) is followed the same way since v0.53.0
+([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). Before, sync
+failed with "source path … is not a directory", and `upload` skipped the path
+as a non-regular file and failed with "nothing to upload". An error about one says "is a junction, mount point or other reparse
+point to" where a symbolic link's says "is a symbolic link to".
+
 **A dataset belongs to the directory, not to the link.** The link is resolved
-(every link in its path, with `filepath.EvalSymlinks`), and versions are matched
+(every link in its path, with `filepath.EvalSymlinks`, and on Windows each
+junction or mount point on it), and versions are matched
 on the resolved directory. The manifest records that directory as `source_path`
 and the link as `source_link` (see the
 [manifest schema](/reference/format/manifest#manifest-top-level)). So:
@@ -114,7 +122,7 @@ The second sync doesn't write run-43's files as a new version of run-42. It
 warns on stderr, names both directories, and says which dataset it attached to:
 
 ```text
-⚠️  /data/latest now points at /data/run-43, but the previous sync of it (upload 20261201-a3f9c2d1) followed it to /data/run-42. A dataset belongs to the directory, not to the link, so this sync starts a new dataset for /data/run-43 and uploads it in full; the dataset of /data/run-42 is left as it is
+⚠️  /data/latest now points at /data/run-43, but the previous sync of it (upload 20261201-a3f9c2d1e8b74a05) followed it to /data/run-42. A dataset belongs to the directory, not to the link, so this sync starts a new dataset for /data/run-43 and uploads it in full; the dataset of /data/run-42 is left as it is
 ```
 
 Pointing the link back at `run-42` continues run-42's dataset, with the same
@@ -253,7 +261,7 @@ cargoship sync ./my-data s3://my-bucket/backups/ --dry-run
 ```
 🔄 CargoShip Sync: /home/me/my-data → s3://my-bucket/backups
 
-✅ Found previous manifest: 20260721-a1b2c3d4 (4 files, 37 B)
+✅ Found previous manifest: 20260721-a1b2c3d4e5f60718 (4 files, 37 B)
 
 🔍 Scanning local filesystem...
 ✅ Scanned 5 files
@@ -1056,7 +1064,14 @@ of the dataset. A file the source no longer holds can't be uploaded again. A
 
 A writer that diffs against its manifest cache can't read the version before the
 broken one, so its cycle uploads a full version in the same dataset, as for a
-version that was deleted, and its heartbeat warning names the version.
+version that was deleted, and its heartbeat warning names the version. That holds
+for a version before the one it builds on whose data objects are gone too
+([#2233](https://github.com/scttfrdmn/cargoship/issues/2233)): its cycle lists
+the upload roots the cached dataset reads from, and its warning names a missing
+object and the files that don't restore. Before, it checked only the data of the
+version it builds on, so it reported no changes, and a cycle with a change
+recorded those files as unchanged. A `cargoship sync --force` doesn't help such a
+writer, since its cycles stay on the cache entry.
 
 `cargoship balance --execute` doesn't leave a version so: it stores the manifest
 that names the new chunks before it deletes the ones it vacated. A writer that
@@ -1181,10 +1196,10 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
 
 ```json
 {
-  "upload_id": "20261201-50eeb87a",
+  "upload_id": "20261201-50eeb87a61c4f903",
   "bucket": "my-bucket",
   "prefix": "backups",
-  "manifest_key": "backups/uploads/20261201-50eeb87a/manifest.json.gz",
+  "manifest_key": "backups/uploads/20261201-50eeb87a61c4f903/manifest.json.gz",
   "files": 1,
   "bytes": 4,
   "chunks": 0,
@@ -1194,9 +1209,9 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
     "symlinks": 0,
     "special": 0
   },
-  "dataset_id": "20261201-e0cd34f0",
+  "dataset_id": "20261201-e0cd34f07a9b2c15",
   "version": 2,
-  "previous_upload_id": "20261201-e0cd34f0"
+  "previous_upload_id": "20261201-e0cd34f07a9b2c15"
 }
 ```
 

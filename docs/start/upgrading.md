@@ -93,6 +93,7 @@ Find the release you run now, and do everything on that row and the rows above i
 
 | You run | Do this before or right after upgrading |
 |---------|------------------------------------------|
+| v0.52.0 or v0.52.1 | Nothing: [v0.52.1 and v0.52.2](#v0-52-1-and-v0-52-2) change no product code. |
 | v0.51.x | Grant the S3 budget store's `accrual/*` permissions on every machine that shares it ([S3 budget store](/start/aws-setup#an-s3-budget-store)), and move any budget a config file sets into the store with `budget set`. Give each budget the window you mean (`budget set --period`): one set before v0.52.0 has none, so it counts everything since its first record. Check each config file with the new release's `cargoship config --validate`. Run `verify --deep` on datasets you pruned and then balanced. Give roles that run `delete` the multipart permissions. For a fleet: move it if its base is refused, regenerate the writer policies, and remove `--interval 1h` from each bundle's `compose.yaml` so that a signed `scan_interval` applies. Update scripts that split the `fleet status` table by column. Then [check your data](#check-your-existing-data-once) for the v0.52.0 rows. |
 | v0.50.x | Check each fleet agent against the v0.51.0 items above (writer id, `require_encryption`, symlinked parents, the new watch-path keys, `fleet monitor --once`, the writer policy). Give `s3:DeleteObject` to roles that run `sync`. Update scripts that treat a declined `delete`, `scuttle` or `dataset prune` prompt, or a refused `delete --dry-run`, as success: each now exits `1`. A mistyped subcommand and many flag mistakes now exit `2`. Drop `--shard-count` from resumes, and `--kms-key-id`/`--encrypt-manifest` added to a resume. Then [check your data](#check-your-existing-data-once) for the v0.51.0 rows. |
 | v0.49.x | Fix the configs of `--strict` fleet agents first (above). Update scripts that parse the `fleet status` table: it gains `VERSION` and `CONFIG` columns. Re-run `analyze` on buckets you decided about from its numbers. |
@@ -165,16 +166,48 @@ jq -r '.records[] | select(.storage_class == "DEEP_ARCHIVE" and .size_gb > 0)
 `average_cost_per_gb`, which tells you whether a project is affected, but not
 which records.
 
-**What you can do.** No command reprices or removes a record: `budget remove`
-removes a project's limits and keeps its spend, and deleting an upload doesn't
-lower it. So either:
+**Does it still matter? Since v0.52.0, usually only for a lifetime budget.** A
+cost budget is now enforced on the [accrual ledger](/guides/cost/budgets#the-accrual-ledger),
+which takes over each record as an entry. The entry accrues storage at about
+DEEP_ARCHIVE's price, and books the rest of the record's cost once, on the
+record's date. So the overstatement counts only in a window that holds that
+date:
 
+- a lifetime budget, which every budget set before v0.52.0 is until you give it
+  a window with `budget set --period`;
+- a yearly or fixed window that started before the upload.
+
+A window that started after the upload, such as a monthly one, doesn't count
+it, and needs neither fix below. One exception: outside us-east-1, an entry
+adopted without a price from the AWS Price List is priced at about the
+record's cost for every month, so it overstates every window. That happens
+when the machine whose save adopted it isn't allowed `pricing:GetProducts`.
+`cargoship budget reconcile --apply`, run where `pricing:GetProducts` is
+allowed, re-prices such an entry from then on, wherever it lists the entry's
+data ([Reconciling the ledger with S3](/guides/cost/budgets#reconciling-the-ledger-with-s3)).
+
+**What you can do.** No command reprices or removes a record: `budget remove`
+removes a project's limits and keeps its spend. Deleting an upload stops its
+entry accruing but doesn't remove what it booked. For a budget that still
+counts the overstatement, either:
+
+- **give it a window** that starts after the affected uploads, where a window
+  is what the budget means, such as `cargoship budget set P --period monthly`;
 - **raise the limits** by the overstatement, about 95% of each affected record's
   cost: `cargoship budget set P --cost NEW`, and `budget set --global --cost NEW`
   for the global ceiling; or
 - **start a new store** (point `cost_control.budget_store_location` somewhere new,
-  or move the local file aside) and set the budgets again. A new store has no
-  recorded spend, so it counts nothing of what is already stored.
+  or move the local file aside, with the `budgets.accrual.json` beside it) and
+  set the budgets again. A new store has no recorded spend, so it counts nothing
+  of what is already stored.
+
+## v0.52.1 and v0.52.2
+
+No product change, and nothing to do. Both releases carry v0.52.0's code
+unchanged; only the version string differs. Each was released so that the
+current version has a passing real-AWS verification report (see the
+[changelog](https://github.com/scttfrdmn/cargoship/blob/main/CHANGELOG.md)).
+If you are upgrading from v0.51.x or earlier, read [v0.52.0](#v0-52-0).
 
 ## v0.52.0
 
@@ -748,6 +781,54 @@ were written; read them with these corrections (#1660).
   don't scuttle the writer: remove only its `config.yaml` and
   `config.yaml.sig` under the old base. See
   [Moving a fleet to a new base](/enterprise/ghost-ship#moving-a-fleet-to-a-new-base).
+- **v0.52.0, the #2132 readers row in
+  [Prefixes with doubled slashes or dot segments](#prefixes-with-doubled-slashes-or-dot-segments)**
+  (`info`, `list`, `verify` and the other readers read an upload whose
+  manifest records the prefix `/p`): "the rows below" are the #2132/#2141
+  rows *above* it, in which `sync`, `upload --incremental`, a ghostship cycle,
+  `delete` and `dataset prune` refuse an upload held rooted.
+- **v0.52.0, the #2039 row in [Sync and ghostship](#sync-and-ghostship)** (a
+  refused cycle deletes nothing, and its leftovers are counted): delete the
+  objects it names with `cargoship delete`, not `aws s3 rm --recursive`.
+  From an operator role, run
+  `cargoship delete s3://BUCKET/PREFIX/uploads/<upload-id> --dry-run`, then
+  the same command without `--dry-run`, as the #1907 row deletes a failed
+  cycle's upload. `delete` removes an upload that has no manifest once
+  nothing under it has been written for 15 minutes. It aborts the upload's
+  open multipart uploads, and with a budget store it closes the upload's
+  accrual entry itself, so the row's `budget reconcile --apply` isn't needed.
+- **v0.52.0, the #1907 row in [Sync and ghostship](#sync-and-ghostship), the
+  #1613/#1907 row in [Fleet](#fleet) and the #2171 row in
+  [Budgets and the accrual ledger](#budgets-and-the-accrual-ledger)** (a
+  writer's prefix, `[BASE/]writers/<writer-id>`, and
+  `s3://BUCKET/PREFIX/writers/<writer-id>`): the base is part of the prefix
+  only for an agent started as
+  `ghostship run SOURCE_DIR s3://BUCKET/BASE --writer-id ID`. An agent started
+  with `--config-url`, the one `ghostship init`'s bundle runs, writes at the
+  bucket root, `s3://BUCKET/writers/<writer-id>`, whatever its base
+  ([#958](https://github.com/scttfrdmn/cargoship/issues/958); see
+  [Where a signed-config agent's data lands](/enterprise/ghost-ship)). The
+  destination `resume list` prints for a state is right for either.
+- **v0.52.0, the #1611 row in [Fleet](#fleet)** (a fleet base with a `.` or
+  `..` segment is refused): `scuttle --purge-data` there is
+  `cargoship ghostship scuttle <id> --purge-data`. The top-level
+  `cargoship scuttle` has no `--purge-data`.
+- **v0.52.0, the #1475 row in
+  [Budgets and the accrual ledger](#budgets-and-the-accrual-ledger)** (a cost
+  budget is enforced on its window's projected total):
+  `budget set --period monthly -- P` is the form `budget status` and the
+  refusals print, with the project ID after `--` so that an ID that starts
+  with `-` isn't read as a flag. For any other ID,
+  `cargoship budget set P --period monthly` is the same command, and it is
+  the form the [budgets guide](/guides/cost/budgets#budget-windows) uses.
+- **v0.52.0, the #1776 row in
+  [Budgets and the accrual ledger](#budgets-and-the-accrual-ledger)** (an S3
+  budget store's local copy is a file of its own): "as recovery.md step 3
+  says" is step 3 of
+  [The budget store can't be loaded](/reference/recovery#the-budget-store-can-t-be-loaded).
+  Each S3 store's copy is under `$XDG_DATA_HOME/cargoship/budget-mirrors/`
+  when `XDG_DATA_HOME` is set, as the default store's file is, and under
+  `~/.cargoship/budget-mirrors/` otherwise.
 
 ## v0.51.0
 
