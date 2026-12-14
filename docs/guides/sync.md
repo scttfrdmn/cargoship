@@ -1056,7 +1056,14 @@ of the dataset. A file the source no longer holds can't be uploaded again. A
 
 A writer that diffs against its manifest cache can't read the version before the
 broken one, so its cycle uploads a full version in the same dataset, as for a
-version that was deleted, and its heartbeat warning names the version.
+version that was deleted, and its heartbeat warning names the version. That holds
+for a version before the one it builds on whose data objects are gone too
+([#2233](https://github.com/scttfrdmn/cargoship/issues/2233)): its cycle lists
+the upload roots the cached dataset reads from, and its warning names a missing
+object and the files that don't restore. Before, it checked only the data of the
+version it builds on, so it reported no changes, and a cycle with a change
+recorded those files as unchanged. A `cargoship sync --force` doesn't help such a
+writer, since its cycles stay on the cache entry.
 
 `cargoship balance --execute` doesn't leave a version so: it stores the manifest
 that names the new chunks before it deletes the ones it vacated. A writer that
