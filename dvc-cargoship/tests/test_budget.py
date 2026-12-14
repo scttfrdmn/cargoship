@@ -345,3 +345,12 @@ class TestNoWindowFigure:
             warnings.simplefilter("error")
             DVCBudgetChecker(_make_cli({})).check_upload(size_bytes=5)
             assert DVCBudgetChecker(_make_cli({})).is_over_budget() is False
+
+    def test_a_volume_only_budget_warns_nothing(self):
+        # No cost budget, so no cost figure is judged, and none is missed.
+        status = {"max_budget": 0, "current_spend": 0, "over_budget": False, "max_volume_gb": 500,
+                  "current_volume_gb": 10, "over_volume": False}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            DVCBudgetChecker(_make_cli(status)).check_upload(size_bytes=5)
+            assert DVCBudgetChecker(_make_cli(status)).is_over_budget() is False

@@ -261,12 +261,17 @@ class DVCBudgetChecker:
         That is ``window_accrued.net_cost`` and the window's description.
         When *status* gives no such figure, it warns
         (:class:`BudgetWindowWarning`) and returns the cumulative
-        ``current_spend`` and ``""``.
+        ``current_spend`` and ``""``. It doesn't warn of a status with no
+        cost budget, whose figure nothing judges.
         """
         accrued = status.get("window_accrued")
         net: Optional[Any] = accrued.get("net_cost") if isinstance(accrued, dict) else None
         if isinstance(net, (int, float)) and not isinstance(net, bool):
             return float(net), _window_name(status.get("window"))
+
+        cumulative = float(status.get("current_spend") or 0)
+        if float(status.get("max_budget") or 0) <= 0 and not status.get("over_budget"):
+            return cumulative, ""  # no cost budget, so no figure of it is missed
 
         window = status.get("window")
         if accrued is not None:
@@ -288,4 +293,4 @@ class DVCBudgetChecker:
             BudgetWindowWarning,
             stacklevel=3,
         )
-        return float(status.get("current_spend") or 0), ""
+        return cumulative, ""

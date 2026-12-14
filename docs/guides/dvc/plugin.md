@@ -131,8 +131,9 @@ and `over_budget` instead, as before. That happens when the accrual ledger
 can't be used, and then CargoShip itself refuses an upload under a cost budget
 until it can ([The budget gate](/guides/cost/budgets#the-budget-gate)). It also
 happens with a `cargoship` binary older than v0.52.0, whose budgets have no
-window. With `project_id`
-set, the cost records of DVC uploads are tagged `dvc_cache=true`,
+window.
+
+With `project_id` set, the cost records of DVC uploads are tagged `dvc_cache=true`,
 `dvc_operation=push|pull` and `dvc_project=PROJECT`, so you can separate DVC
 spend from direct uploads. Without a project there are no cost records to tag,
 so the plugin passes no tags:
