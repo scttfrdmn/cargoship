@@ -169,11 +169,17 @@ const restoreTempName = restoreTempPrefix + "000000000000000000000000.tmp"
 // one directory NTFS may open as one, by the alias it gives the longer
 // (mayAlias). Each pair is the alias-form name's and the other's, with a
 // stored path under each. Names are compared without case, as NTFS compares
-// them. The top, and each directory an output is restored into, also holds
-// the restore's temporary files (restoreTempName), paired with no stored
-// path.
+// them: upcased by its table (upcase). The top, and each directory an
+// output is restored into, also holds the restore's temporary files
+// (restoreTempName), paired with no stored path.
+//
+// #2235 item 2: they were compared lower-cased (strings.ToLower), which maps
+// the Kelvin sign to k and İ to i, two names each on NTFS (#2192). So two
+// directories were taken for one, and a pair of names across them refused a
+// restore that NTFS writes. Of two such names in one directory, one was
+// dropped, and with it any pair it is in.
 func shortAliasPairs(outputs map[string]string) [][2]storedName {
-	children := map[string]map[string]storedName{} // a directory's names, by their lower case
+	children := map[string]map[string]storedName{} // a directory's names, by their upcase
 	temps := map[string]bool{"": true}             // the directories a temporary file is written in
 	for _, stored := range slices.Sorted(maps.Keys(outputs)) {
 		parts := strings.Split(outputs[stored], "/")
@@ -187,10 +193,11 @@ func shortAliasPairs(outputs map[string]string) [][2]storedName {
 				names = map[string]storedName{}
 				children[dir] = names
 			}
-			if _, seen := names[strings.ToLower(name)]; !seen {
-				names[strings.ToLower(name)] = storedName{name, stored}
+			up := upcase(name)
+			if _, seen := names[up]; !seen {
+				names[up] = storedName{name, stored}
 			}
-			dir = path.Join(dir, strings.ToLower(name))
+			dir = path.Join(dir, up)
 		}
 	}
 	var pairs [][2]storedName

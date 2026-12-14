@@ -14,6 +14,8 @@ import (
 // refusals are:
 //   - two files restored to one output path (#908), including two names
 //     that a volume making 8.3 short names opens as one file (#2071);
+//   - a file restored at a path that other files are restored under
+//     (#2235);
 //   - an older version's name for a newer version's file, without
 //     SetNewestNameWins (#1043);
 //   - under the default policy, files already there (#915).
