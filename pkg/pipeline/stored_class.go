@@ -6,6 +6,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 )
 
@@ -44,6 +45,92 @@ func (t *ClassTotal) add(o ClassTotal) {
 	t.Estimated = t.Estimated || o.Estimated
 }
 
+// SmallTotal is, of a class's objects (ClassTotal.Objects), those whose
+// sizes a run knows, Sized, and of them those under 128 KB, of what S3
+// stores of each, Small (#2198). S3 bills each object in STANDARD_IA,
+// ONEZONE_IA and GLACIER_IR at no less than 128 KB, and charges
+// INTELLIGENT_TIERING's fee on each of 128 KB or more. A class's average
+// object size can't say what that bills a mix of sizes.
+type SmallTotal struct {
+	Sized int64
+	Small pricingfallback.SmallObjects
+}
+
+// add counts o, one object of a known size, in t, unless what S3 stores of
+// it is an estimate.
+func (t *SmallTotal) add(o ClassTotal) {
+	if o.Objects != 1 || o.Estimated {
+		return
+	}
+	t.Sized++
+	t.Small.Add(o.Stored)
+}
+
+// plus is t and o, summed.
+func (t SmallTotal) plus(o SmallTotal) SmallTotal {
+	t.Sized += o.Sized
+	t.Small.Objects += o.Small.Objects
+	t.Small.Bytes += o.Small.Bytes
+	return t
+}
+
+// SmallObjectsIn is, of what the run stored in class (StoredByClass), the
+// objects under 128 KB, their count and what S3 stores of them (#2198):
+// what the budget bills each at the class's minimum by. nil where the run
+// doesn't know each object's size, which the budget then bills on the
+// objects' average size: a class with an object a resume found and
+// couldn't size, what it left out of its manifest and couldn't delete, or
+// where what S3 stores of it is an estimate (ClassTotal.Estimated).
+func (r *Result) SmallObjectsIn(class types.StorageClass) *pricingfallback.SmallObjects {
+	if r == nil {
+		return nil
+	}
+	t, sized := r.StoredByClass[class], r.SmallByClass[class]
+	if t.Estimated || t.Objects <= 0 || sized.Sized != t.Objects {
+		return nil
+	}
+	small := sized.Small
+	return &small
+}
+
+// SmallObjects is SmallObjectsIn of every class the run stored in, summed,
+// of its StoredObjects: nil unless each class's is known, and the classes
+// hold every object StoredObjects counts (a direct resume's counts the files
+// it found stored, which no class does), or the run stored nothing.
+func (r *Result) SmallObjects() *pricingfallback.SmallObjects {
+	if r == nil || len(r.StoredByClass) == 0 {
+		return nil
+	}
+	var sum pricingfallback.SmallObjects
+	var objects int64
+	for class, t := range r.StoredByClass {
+		s := r.SmallObjectsIn(class)
+		if s == nil {
+			return nil
+		}
+		sum.Objects += s.Objects
+		sum.Bytes += s.Bytes
+		objects += t.Objects
+	}
+	if objects != r.StoredObjects() {
+		return nil
+	}
+	return &sum
+}
+
+// addSmallByClass adds, of what j stored in each class, the objects whose
+// sizes it knows, and those under 128 KB, to r.SmallByClass (#2198).
+func (r *Result) addSmallByClass(j *Job) {
+	j.storedByClassMu.Lock()
+	defer j.storedByClassMu.Unlock()
+	for class, t := range j.smallByClass {
+		if r.SmallByClass == nil {
+			r.SmallByClass = make(map[types.StorageClass]SmallTotal, len(j.smallByClass))
+		}
+		r.SmallByClass[class] = r.SmallByClass[class].plus(t)
+	}
+}
+
 // chunkClass returns the storage class of job's chunk object
 // (chunkStorageClass), chosen on the first call, so every upload attempt and
 // the budget ledger see the same class (#1497).
@@ -73,6 +160,13 @@ func (j *Job) addTotal(class types.StorageClass, o ClassTotal) {
 	t := j.storedByClass[class]
 	t.add(o)
 	j.storedByClass[class] = t
+	// #2198: and of one object, its size.
+	if j.smallByClass == nil {
+		j.smallByClass = make(map[types.StorageClass]SmallTotal, 1)
+	}
+	sized := j.smallByClass[class]
+	sized.add(o)
+	j.smallByClass[class] = sized
 }
 
 // addSent counts j's chunk, which its upload stored in class (#1497, #1702):

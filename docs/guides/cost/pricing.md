@@ -340,17 +340,41 @@ number and total size tell (see below):
 - **Monitoring**: in INTELLIGENT_TIERING, the monthly fee for each object of
   128 KB or more.
 
-The 128 KB minimum and the monitoring fee depend on each object's size, and
-CargoShip doesn't yet record each object's size with an upload
-([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)). It knows how
-many objects there are and their total, so:
+The 128 KB minimum and the monitoring fee depend on each object's size. Since
+v0.53.0 an upload records how many of its objects are under 128 KB, and their
+bytes, where CargoShip knows each object's size
+([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)). The upload is
+then billed as S3 bills it: each object at no less than the minimum, and the
+fee on each object of 128 KB or more. CargoShip knows each object's size in
+these cases:
+
+- The cost recorded after an `upload`, `create upload`, `sync`, `resume` or
+  `ghostship run` cycle, of the chunks or direct files the run stored. It
+  doesn't know them where what S3 stores of an object is an estimate, or where
+  the record counts objects the run didn't size: chunks a resume found stored
+  without a size, objects a resume couldn't delete, or ones its sweep deleted.
+- The budget gate, for a direct upload: the scan gives each file's size.
+- What a refused run left stored, which the listing sizes.
+
+Elsewhere CargoShip knows only how many objects there are and their total:
+
+- the gate for a chunked upload, whose chunks aren't cut until it runs;
+- the stored and remaining parts of a resume, since its state doesn't say
+  which files were stored;
+- the cost recorded after a `migrate`, and of an upload recorded from its
+  manifest;
+- entries that `budget reconcile` opens from a listing;
+- entries recorded before v0.53.0;
+- `cost estimate`.
+
+In those cases:
 
 - **The 128 KB minimum is applied to the average object size**, which errs low
   when small and large objects mix. 900 objects of 4 KB and 100 of 5 MB, in
   STANDARD_IA, are billed about 18% low: the average, 515 KB, is over the
-  minimum, so none of the 900 is billed at 128 KB. This mostly affects direct
-  uploads, which store one object per file. A chunked upload's chunks are
-  mostly large.
+  minimum, so none of the 900 is billed at 128 KB. Before v0.53.0 every direct
+  upload was billed this way, and direct uploads store one object per file. A
+  chunked upload's chunks are mostly large.
 - **The monitoring fee is charged on as many objects as the bytes can hold at
   128 KB each**, and at most on all of them, which errs high. Before v0.53.0
   it was charged on all of them or none, by their average size, which erred

@@ -94,6 +94,10 @@ func recordResumeCost(ctx context.Context, warn io.Writer, mgr *cost.Manager, c 
 		classes[string(class)] = d
 		u.SizeBytes += t.Bytes
 		u.Objects += t.Objects
+		// #2198: the deleted objects' sizes aren't counted each, so the
+		// class's small objects aren't known: it is billed on its average
+		// object size.
+		u.Small = nil
 	}
 	c.usage = usage
 	if !recordCompletedCost(ctx, warn, mgr, c) {

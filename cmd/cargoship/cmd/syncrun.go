@@ -682,6 +682,7 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 		}
 		load := budgetLoad{sizeGB: float64(deltaBytes) / (1024 * 1024 * 1024),
 			objects: gateObjects(ctx, pc, p.sourcePath, len(includeFiles))}
+		load.small = smallFiles(load.objects, delta.GetChangedFiles())                      // #2198
 		load.members = gateMembers(load.objects, pc, p.sourcePath, delta.GetChangedFiles()) // #1970
 		// #1987 review: a load the gate couldn't price is the cycle's
 		// CostNote, for the agent to log, or its refusal's.
@@ -765,8 +766,11 @@ func runOneSync(ctx context.Context, p syncRunParams) (rres *syncRunResult, rerr
 	// budget doesn't start writing one. Its accrual entry records where the
 	// cycle is stored (#1472).
 	if p.costMgr != nil && budgetStoreExists() {
+		// #2198: with its objects under 128 KB, where the run knows each
+		// one's size.
 		usage := []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(p.storageClass), SizeBytes: result.TotalBytes,
-			StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Location: cost.UploadLocation(p.bucket, p.prefix)}}
+			StoredBytes: result.StoredBytes(), Objects: result.StoredObjects(), Small: result.SmallObjects(),
+			Location: cost.UploadLocation(p.bucket, p.prefix)}}
 		if err := p.costMgr.RecordCompletedUploadByClass(ctx, result.UploadID, usage, p.region, result.UploadID, p.projectID, nil); err != nil {
 			res.CostNote = joinWarnings(res.CostNote, err.Error())
 		}

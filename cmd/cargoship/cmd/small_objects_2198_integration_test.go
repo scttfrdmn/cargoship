@@ -4,7 +4,9 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	cargoconfig "github.com/scttfrdmn/cargoship/pkg/aws/config"
 	"github.com/scttfrdmn/cargoship/pkg/aws/cost"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
@@ -98,4 +101,34 @@ func TestDirectUpload_RecordsEachObjectAtTheClassMinimum(t *testing.T) {
 	gb := float64(billed) / (1 << 30)
 	assert.InDelta(t, gb*en.Rate.List, got.ListCost, 1e-12, "a month of %d objects, each billed at least 128 KB", len(sizes))
 	assert.InDelta(t, gb*en.Rate.Net, got.NetCost, 1e-12)
+}
+
+// TestDirectUpload_TheGateBillsEachObjectAtTheClassMinimum pins #2198 for
+// the pre-write gate: it priced the direct upload of mixedSizesTree to
+// STANDARD_IA on its objects' average size, so a cost budget between that
+// and what S3 bills each object let it through. It prices each object at no
+// less than 128 KB now, and refuses before anything is stored.
+func TestDirectUpload_TheGateBillsEachObjectAtTheClassMinimum(t *testing.T) {
+	e := newUploadEmulator(t)
+	useBudgetStore(t)
+	t.Setenv("AWS_ENDPOINT_URL_PRICING", "http://127.0.0.1:1") // the fallback table's prices
+	const project = "small-objects-2198-gate"
+	src, sizes := mixedSizesTree(t)
+	n := int64(len(sizes))
+	small := pricingfallback.SmallObjectsOf(sizes...)
+
+	mgr, err := loadCostManager(context.Background())
+	require.NoError(t, err)
+	p := cost.Projection{Window: cost.Window{Type: cost.WindowLifetime}, At: time.Now()}
+	class := cargoconfig.StorageClassStandardIA
+	averaged := gatedCost(t, mgr, class, p, project, budgetLoad{sizeGB: treeGB(t, src), objects: n})
+	each := gatedCost(t, mgr, class, p, project, budgetLoad{sizeGB: treeGB(t, src), objects: n, small: &small})
+	require.Greater(t, each, averaged, "S3 bills each object at no less than 128 KB")
+	runBudgetCmd(t, "set", project, "--period", "lifetime", "--cost", strconv.FormatFloat((averaged+each)/2, 'g', -1, 64))
+
+	prefix := fmt.Sprintf("small-objects-2198-gate-%d", time.Now().UnixNano())
+	err = uploadWithBudget(t, e, src, prefix, "--project", project)
+	var over *cost.BudgetExceededError
+	require.True(t, errors.As(err, &over), "the gate must refuse what S3 bills each object over the budget, got %v", err)
+	assert.Empty(t, e.keys(t, prefix), "nothing may be written over the budget")
 }

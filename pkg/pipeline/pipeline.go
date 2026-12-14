@@ -1235,6 +1235,7 @@ func (p *Pipeline) waitForCompletion(ctx context.Context) *Result {
 
 		if job.Error == nil && !none {
 			result.addStoredByClass(job) // #1497
+			result.addSmallByClass(job)  // #2198
 			// #1851: before the first save, which drops their access records.
 			p.noteStored(job)
 			// #1244: the uploader recorded it before sending the job on. After
