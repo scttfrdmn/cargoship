@@ -630,8 +630,10 @@ type sentFile struct {
 // modification time come from a stat taken just before the PUT, the body is
 // bounded to that size, and the checksum is taken from the bytes the SDK read
 // for the request rather than from an earlier pass, which a change in between
-// left describing other bytes. A stat after the PUT that differs means the file
-// changed while it was read; that attempt fails, so the caller sends it again.
+// left describing other bytes. A stat after the PUT that differs in size,
+// modification time or (but on Windows) status change time (#2235 item 5) means
+// the file changed while it was read; that attempt fails, so the caller sends
+// it again.
 func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chunking.File, s3Key string, class types.StorageClass) (sentFile, error) {
 	before, err := f.Stat()
 	if err != nil {
@@ -679,14 +681,18 @@ func (s *DirectUploaderStage) putFile(ctx context.Context, f *os.File, file chun
 		}
 		return sentFile{}, fmt.Errorf("stat %s after upload: %w", file.Path, err)
 	}
-	if after.Size() != size || !after.ModTime().Equal(before.ModTime()) {
+	// #2235 item 5: and, but on Windows, its status change time, as the
+	// chunk path's check does (checkUnchanged, #2200). A same-size rewrite
+	// in place whose writer set the mtime back passed the size and the mtime,
+	// so its torn bytes were stored, with their own checksum.
+	if after.Size() != size || !after.ModTime().Equal(before.ModTime()) ||
+		!statusChangeTime(after).Equal(statusChangeTime(before)) {
 		// #1766: and a PUT that failed, too. S3 refuses a body that changed
 		// as it was sent when its checksum no longer matches (BadDigest),
 		// so the change is what failed it. A refused PUT stored nothing;
 		// any other may have stored the bytes it sent.
 		return sentFile{}, &sentChangedError{size: size, stored: putErr == nil || !WriteRefused(putErr), msg: fmt.Sprintf(
-			"%s changed while it was being uploaded (%d bytes, modified %s, became %d bytes, modified %s)",
-			file.Path, size, before.ModTime().Format(time.RFC3339Nano), after.Size(), after.ModTime().Format(time.RFC3339Nano))}
+			"%s changed while it was being uploaded (%s, became %s)", file.Path, describeStat(before), describeStat(after))}
 	}
 	if putErr != nil {
 		return sentFile{}, putErr
