@@ -532,6 +532,10 @@ Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far
   Status:            ✅ OK
 ```
 
+The Window line gives an accrual under $0.01 to four decimals, and one under
+$0.0001 as `< $0.0001` (it read `$0.0000`, as if nothing had accrued, before
+[#2217](https://github.com/scttfrdmn/cargoship/issues/2217)).
+
 The totals are everything recorded for the project. The volume check uses
 them. The cost budget's section gives the recorded spend, cumulative, and a
 projection from it, not the window's projected total that

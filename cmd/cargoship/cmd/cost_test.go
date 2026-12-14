@@ -247,7 +247,7 @@ func TestParseStorageClass(t *testing.T) {
 	}
 }
 
-// TestMakeHeader tests the makeHeader helper function
+// TestMakeHeader tests the bold header makeHeader writes to a terminal (#2217).
 func TestMakeHeader(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -288,17 +288,17 @@ func TestMakeHeader(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := makeHeader(tt.input)
+			got := boldHeader(tt.input, true)
 			if got != tt.want {
-				t.Errorf("makeHeader(%q) = %q, want %q", tt.input, got, tt.want)
+				t.Errorf("boldHeader(%q, true) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
 	}
 }
 
-// TestMakeHeader_ContainsBoldFormatting verifies that makeHeader produces bold ANSI codes
+// TestMakeHeader_ContainsBoldFormatting verifies the bold ANSI codes of the header makeHeader writes to a terminal.
 func TestMakeHeader_ContainsBoldFormatting(t *testing.T) {
-	result := makeHeader("Test")
+	result := boldHeader("Test", true)
 
 	// Should contain ANSI bold start code
 	if !strings.Contains(result, "\033[1m") {
@@ -663,7 +663,7 @@ func TestCostReportAndProject_DefaultPeriods(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cost report with no flags: %v", err)
 	}
-	if !strings.Contains(out, "Cost Report\033[0m - month") {
+	if !strings.Contains(out, "Cost Report - month") {
 		t.Errorf("cost report should default to the month period, got: %q", out)
 	}
 
