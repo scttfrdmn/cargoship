@@ -125,10 +125,16 @@ func TestUpload_AFileThatChangesDuringEachPUTIsLeftOutAndExitsOne(t *testing.T) 
 	// The next run, with live.db holding still, stores it. In a bucket of
 	// its own: the command caches its S3 client by bucket, and so the proxy.
 	e = newUploadEmulator(t)
-	out, err := e.upload(t, src, prefix, "--json")
-	require.NoError(t, err, out)
+	stdout.Reset()
+	stderr.Reset()
+	c = NewUploadCmd()
+	c.SetArgs([]string{src, "s3://" + e.bucket + "/" + prefix, "--region", testRegion, "--quiet", "--ignore-budget", "--json"})
+	c.SetOut(&stdout)
+	c.SetErr(&stderr)
+	c.SilenceUsage = true
+	require.NoError(t, c.Execute(), stderr.String())
 	var again uploadResult
-	require.NoError(t, json.Unmarshal([]byte(out), &again), out)
+	require.NoError(t, json.Unmarshal(stdout.Bytes(), &again), "stdout is the result, whatever stderr warns of: %s", stdout.String())
 	assert.Empty(t, again.SkippedFiles)
 	assert.Empty(t, again.Error)
 	m, err = manifest.DownloadFromS3(context.Background(), e.s3, e.bucket, prefix, again.UploadID)

@@ -411,7 +411,11 @@ func TestAgentCycles_AFailedCycleSaysWhyItDidntRecordTheVersion(t *testing.T) {
 
 	dir, err := resume.GetStateDir()
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, v2+resume.StateFileExtension), []byte("{not json"), 0o600))
+	unreadable := filepath.Join(dir, v2+resume.StateFileExtension)
+	require.NoError(t, os.WriteFile(unreadable, []byte("{not json"), 0o600))
+	// The state directory is the test binary's: left, every later command
+	// warns of the state it can't read.
+	t.Cleanup(func() { _ = os.Remove(unreadable) })
 	require.NoError(t, os.RemoveAll(src)) // the cycle's scan fails, after it built on v2
 
 	err = cycle(e.s3)
