@@ -1399,7 +1399,7 @@ func printReconcile(w io.Writer, rep cost.ReconcileReport, verbose bool) {
 		}
 	}
 	if rep.Unlocated > 0 {
-		p("\n%d open entries record no location, so they weren't checked; give --location s3://bucket/prefix to find them by upload ID\n", rep.Unlocated)
+		p("\n%d open entries record no location, so they weren't checked, or re-priced; give --location s3://bucket/prefix to find them by upload ID\n", rep.Unlocated)
 	}
 
 	p("\n")
