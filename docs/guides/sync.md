@@ -114,7 +114,7 @@ The second sync doesn't write run-43's files as a new version of run-42. It
 warns on stderr, names both directories, and says which dataset it attached to:
 
 ```text
-⚠️  /data/latest now points at /data/run-43, but the previous sync of it (upload 20261201-a3f9c2d1) followed it to /data/run-42. A dataset belongs to the directory, not to the link, so this sync starts a new dataset for /data/run-43 and uploads it in full; the dataset of /data/run-42 is left as it is
+⚠️  /data/latest now points at /data/run-43, but the previous sync of it (upload 20261201-a3f9c2d1e8b74a05) followed it to /data/run-42. A dataset belongs to the directory, not to the link, so this sync starts a new dataset for /data/run-43 and uploads it in full; the dataset of /data/run-42 is left as it is
 ```
 
 Pointing the link back at `run-42` continues run-42's dataset, with the same
@@ -253,7 +253,7 @@ cargoship sync ./my-data s3://my-bucket/backups/ --dry-run
 ```
 🔄 CargoShip Sync: /home/me/my-data → s3://my-bucket/backups
 
-✅ Found previous manifest: 20260721-a1b2c3d4 (4 files, 37 B)
+✅ Found previous manifest: 20260721-a1b2c3d4e5f60718 (4 files, 37 B)
 
 🔍 Scanning local filesystem...
 ✅ Scanned 5 files
@@ -1181,10 +1181,10 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
 
 ```json
 {
-  "upload_id": "20261201-50eeb87a",
+  "upload_id": "20261201-50eeb87a61c4f903",
   "bucket": "my-bucket",
   "prefix": "backups",
-  "manifest_key": "backups/uploads/20261201-50eeb87a/manifest.json.gz",
+  "manifest_key": "backups/uploads/20261201-50eeb87a61c4f903/manifest.json.gz",
   "files": 1,
   "bytes": 4,
   "chunks": 0,
@@ -1194,9 +1194,9 @@ cargoship sync ./my-data s3://my-bucket/backups/ --json
     "symlinks": 0,
     "special": 0
   },
-  "dataset_id": "20261201-e0cd34f0",
+  "dataset_id": "20261201-e0cd34f07a9b2c15",
   "version": 2,
-  "previous_upload_id": "20261201-e0cd34f0"
+  "previous_upload_id": "20261201-e0cd34f07a9b2c15"
 }
 ```
 

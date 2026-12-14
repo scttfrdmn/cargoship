@@ -17,7 +17,7 @@ root of a bucket. A URL without `uploads/UPLOAD_ID` is a usage error (exit 2).
 ## Downloading a whole upload
 
 ```bash
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./restored
 ```
 
 CargoShip reads the manifest, downloads every chunk, decompresses, and
@@ -41,15 +41,15 @@ skips the rest.
 
 ```bash
 # By glob pattern
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./logs \
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./logs \
   --pattern "*.log"
 
 # By path (comma-separated)
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./reports \
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./reports \
   --files "data/report.csv,data/summary.csv"
 
 # By shard ID
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored \
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./restored \
   --shard-ids 0,2,4
 ```
 
@@ -90,14 +90,14 @@ Always safe to run first: `--dry-run` resolves your selection against the
 manifest and reports what would download without transferring anything.
 
 ```bash
-cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./reports \
+cargoship download s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./reports \
   --pattern "*.txt" --dry-run
 ```
 
 For a small direct upload, that prints:
 
 ```
-📥 Loading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+📥 Loading manifest: s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718
 ✅ Manifest loaded: 4 files, 0 chunks
 
 📦 Selected 3 files (19 B uncompressed)

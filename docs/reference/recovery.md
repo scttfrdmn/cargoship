@@ -57,7 +57,7 @@ Re-run the same command with `--resume`:
 
 ```bash
 cargoship upload ./data s3://my-bucket/archives/ --resume
-# → 🔄 Resuming upload 20260721-a1b2c3d4 — already-uploaded chunks will be skipped.
+# → 🔄 Resuming upload 20260721-a1b2c3d4e5f60718 — already-uploaded chunks will be skipped.
 ```
 
 `cargoship resume list` shows the saved states, and `cargoship resume <upload-id>`
@@ -132,7 +132,7 @@ messages.
 ### "already completed": nothing to resume
 
 ```
-✅ Upload 20260721-a1b2c3d4 already completed — nothing to resume: its final manifest s3://…/manifest.json.gz is stored.
+✅ Upload 20260721-a1b2c3d4e5f60718 already completed — nothing to resume: its final manifest s3://…/manifest.json.gz is stored.
    Its local resume state is marked completed now, so nothing offers to resume it again, and `cargoship resume clean --completed` removes it.
    /data/projects is unchanged since, so there is nothing to upload.
 ```
@@ -160,7 +160,7 @@ changed, the run is a new upload, as with no state, and removes the completed
 upload's state, which it supersedes:
 
 ```
---resume: upload 20260721-a1b2c3d4 already completed, and /data/projects changed since (1 new, 0 changed and 0 gone): starting a new upload. The completed upload's local resume state is removed.
+--resume: upload 20260721-a1b2c3d4e5f60718 already completed, and /data/projects changed since (1 new, 0 changed and 0 gone): starting a new upload. The completed upload's local resume state is removed.
 ```
 
 Before v0.52.0 it exited `1`, `already completed … refusing to resume it`,
@@ -224,7 +224,7 @@ The completed upload stays changed since, so each later `create upload
 The run that starts one names it on stderr:
 
 ```
-⚠️  --resume: upload 20260721-a1b2c3d4 is complete, and /data/projects changed since it, so this run starts new upload 20260722-9f3a6c2e1b0d4f57. A later run with --upload-id 20260721-a1b2c3d4 starts another new upload, every time: run it with --upload-id 20260722-9f3a6c2e1b0d4f57 instead.
+⚠️  --resume: upload 20260721-a1b2c3d4e5f60718 is complete, and /data/projects changed since it, so this run starts new upload 20260722-9f3a6c2e1b0d4f57. A later run with --upload-id 20260721-a1b2c3d4e5f60718 starts another new upload, every time: run it with --upload-id 20260722-9f3a6c2e1b0d4f57 instead.
 ```
 
 A script that resumes by `--upload-id` passes the new ID from then on.
@@ -254,7 +254,7 @@ or with `--force-restart`.
 ### "cleanup incomplete": a failed upload left objects behind
 
 ```
-Error: pipeline completed with 2 errors; cleanup incomplete: deleted 5 of 7 objects; 2 left: s3://my-bucket/archives/uploads/20260721-a1b2c3d4/files/a.txt (AccessDenied), …
+Error: pipeline completed with 2 errors; cleanup incomplete: deleted 5 of 7 objects; 2 left: s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/files/a.txt (AccessDenied), …
 ```
 
 When an upload fails, it deletes what it stored. S3 refused some of those
@@ -287,8 +287,8 @@ then run it again without `--dry-run`.
 ### "may or may not be stored": the final manifest's write failed
 
 ```
-⚠️  Upload 20260721-a1b2c3d4: the final manifest is unconfirmed
-Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
+⚠️  Upload 20260721-a1b2c3d4e5f60718: the final manifest is unconfirmed
+Error: the final manifest s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz may or may not be stored: its write failed (…), and reading it back failed (…). Nothing was deleted, so every object it would name is kept. Run the same command with --resume: it writes the manifest if it isn't stored, and if it is, says the upload already completed, which it then is
 ```
 
 A write can fail after S3 stored it: the response, and the response to every
@@ -674,7 +674,7 @@ balance wrote, so a file it moved keeps `0644`, through later balances too.
 ### Delete or prune refused: a manifest can't be read
 
 ```
-refusing to delete 20260721-a1b2c3d4: 1 upload manifest(s) under this prefix could not be read, so a version that depends on it can't be ruled out (…)
+refusing to delete 20260721-a1b2c3d4e5f60718: 1 upload manifest(s) under this prefix could not be read, so a version that depends on it can't be ruled out (…)
 ```
 
 `delete` and `dataset prune` must read every manifest under the prefix to know
@@ -715,7 +715,7 @@ See [Datasets and versions](/guides/inspecting#datasets-and-versions) for how
 ### Delete or prune: a delete isn't confirmed
 
 ```
-Error: 3 object(s) failed to delete: p/uploads/20260721-a1b2c3d4/manifest.json.gz: the answer to its DeleteObjects doesn't list it as deleted, and it is still stored, so its delete isn't confirmed; …
+Error: 3 object(s) failed to delete: p/uploads/20260721-a1b2c3d4e5f60718/manifest.json.gz: the answer to its DeleteObjects doesn't list it as deleted, and it is still stored, so its delete isn't confirmed; …
 ```
 
 Since v0.52.0 `delete` and `dataset prune` count an object as deleted only

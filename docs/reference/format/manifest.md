@@ -503,7 +503,7 @@ One entry per shard (S3 prefix), with rollup statistics.
 type ShardEntry struct {
 	// Shard identification
 	ID     int    `json:"id"`     // Shard ID (0-based)
-	Prefix string `json:"prefix"` // S3 prefix path (e.g. "uploads/20260721-a1b2c3d4/shard-0")
+	Prefix string `json:"prefix"` // S3 prefix path (e.g. "uploads/20260721-a1b2c3d4e5f60718/shard-0")
 
 	// Statistics
 	ChunkCount       int   `json:"chunk_count"`
@@ -634,7 +634,7 @@ fields populated):
 ```json
 {
   "version": "2.3",
-  "upload_id": "20260721-a1b2c3d4",
+  "upload_id": "20260721-a1b2c3d4e5f60718",
   "created_at": "2026-07-21T12:34:56Z",
   "completed_at": "2026-07-21T12:40:00Z",
   "source_path": "/data/uploads",
@@ -656,7 +656,7 @@ fields populated):
       "mod_time": "2026-07-21T10:00:00Z",
       "chunk_id": 0,
       "shard_id": 0,
-      "s3_key": "production/uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst",
+      "s3_key": "production/uploads/20260721-a1b2c3d4e5f60718/shard-0/chunk-0.tar.zst",
       "checksum": "sha256:...",
       "content_hash": "9e107d9d372bb6826bd81d3542a419d6",
       "metadata": { "magika_type": "go" }
@@ -666,7 +666,7 @@ fields populated):
     {
       "id": 0,
       "shard_id": 0,
-      "s3_key": "production/uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst",
+      "s3_key": "production/uploads/20260721-a1b2c3d4e5f60718/shard-0/chunk-0.tar.zst",
       "file_count": 1,
       "file_paths": ["src/main.go"],
       "uncompressed_size": 1024,
@@ -679,13 +679,13 @@ fields populated):
   "shards": [
     {
       "id": 0,
-      "prefix": "production/uploads/20260721-a1b2c3d4/shard-0",
+      "prefix": "production/uploads/20260721-a1b2c3d4e5f60718/shard-0",
       "chunk_count": 1,
       "file_count": 1,
       "uncompressed_size": 1024,
       "compressed_size": 430,
       "chunk_keys": [
-        "production/uploads/20260721-a1b2c3d4/shard-0/chunk-0.tar.zst"
+        "production/uploads/20260721-a1b2c3d4e5f60718/shard-0/chunk-0.tar.zst"
       ]
     }
   ]

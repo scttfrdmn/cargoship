@@ -413,10 +413,10 @@ cargoship upload ./my-data s3://my-bucket/archives/ --json
 
 ```json
 {
-  "upload_id": "20261201-544576f6",
+  "upload_id": "20261201-544576f6b3d80e29",
   "bucket": "my-bucket",
   "prefix": "archives",
-  "manifest_key": "archives/uploads/20261201-544576f6/manifest.json.gz",
+  "manifest_key": "archives/uploads/20261201-544576f6b3d80e29/manifest.json.gz",
   "files": 2,
   "bytes": 13,
   "chunks": 0,

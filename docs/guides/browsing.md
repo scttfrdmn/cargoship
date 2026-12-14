@@ -23,7 +23,7 @@ Both also refuse an upload copied or moved from another upload ID, unless
 a tiny Unix shell over the manifest:
 
 ```bash
-cargoship shell s3://my-bucket/archives/uploads/20260721-a1b2c3d4
+cargoship shell s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718
 ```
 
 Commands available at the prompt:
@@ -56,7 +56,7 @@ archive:/> stat sub/b.txt
   Size:      7 B
   Modified:  2026-11-30 20:37:52
   Hash:      59d0d19fc45ca69230d858f60a5557f8
-  Chunk:     archives/uploads/20260721-a1b2c3d4/files/sub/b.txt
+  Chunk:     archives/uploads/20260721-a1b2c3d4e5f60718/files/sub/b.txt
 archive:/> get sub/b.txt ./got
 ✅ Restored → got/sub/b.txt
 archive:/> exit
@@ -92,7 +92,7 @@ archive shell.
 select files, search, filter by DVC stage or Git commit, and confirm a restore:
 
 ```bash
-cargoship browse s3://my-bucket/archives/uploads/20260721-a1b2c3d4 ./restored
+cargoship browse s3://my-bucket/archives/uploads/20260721-a1b2c3d4e5f60718 ./restored
 ```
 
 Keyboard controls:
@@ -121,7 +121,7 @@ Glacier or Deep Archive. Without `--wait`, a selection that is still archived ex
 
 ```bash
 # Restore from Glacier, standard tier, wait for the thaw
-cargoship browse s3://my-bucket/.../20260721-a1b2c3d4 --tier standard --wait
+cargoship browse s3://my-bucket/.../20260721-a1b2c3d4e5f60718 --tier standard --wait
 ```
 
 - `--tier` — `expedited` (not for DEEP_ARCHIVE), `standard` (default), `bulk`.

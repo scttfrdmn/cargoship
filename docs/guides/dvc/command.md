@@ -35,7 +35,7 @@ against, so the rewrite is a plain one, and the upload warns that it can't check
 ### `dvc stages` — list pipeline stages
 
 ```bash
-cargoship dvc stages s3://my-bucket/dataset/uploads/20260721-a1b2c3d4
+cargoship dvc stages s3://my-bucket/dataset/uploads/20260721-a1b2c3d4e5f60718
 ```
 
 Lists each DVC stage found in the manifest with its file count. Add `--json` for
@@ -45,7 +45,7 @@ from `AWS_REGION` or your profile, else the bucket's own ([how the region is cho
 ### `dvc status` — compare local files against the archive
 
 ```bash
-cargoship dvc status ./data s3://my-bucket/dataset/uploads/20260721-a1b2c3d4 --stage train
+cargoship dvc status ./data s3://my-bucket/dataset/uploads/20260721-a1b2c3d4e5f60718 --stage train
 ```
 
 Reports which local files are unchanged, modified, or missing relative to the
@@ -85,7 +85,7 @@ manifest.
 ### `dvc export` — regenerate `.dvc` sidecar files
 
 ```bash
-cargoship dvc export s3://my-bucket/dataset/uploads/20260721-a1b2c3d4 ./dvc-files
+cargoship dvc export s3://my-bucket/dataset/uploads/20260721-a1b2c3d4e5f60718 ./dvc-files
 ```
 
 Downloads the manifest and writes one `.dvc` sidecar per file, at the file's
