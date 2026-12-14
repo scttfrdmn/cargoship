@@ -1127,6 +1127,49 @@ func (se *SelectiveExtractor) UnwritableTargets(targets []string, destDir string
 	return refused
 }
 
+// SkippedTargets returns each of targets, resolved as BatchRestore resolves
+// them, that BatchRestore keeps at destDir rather than restores, under
+// --skip-existing (ExistingSkip): something is already at its path
+// (checkExisting). A restore's Glacier pre-flight leaves the chunks only they
+// need out of the retrieval it requests, which is paid (#2234), as it leaves
+// out those only UnwritableTargets need: it requested and paid for a chunk
+// whose every file it then kept. One UnwritableTargets refuses isn't kept, as
+// BatchRestore fails it first. It is asked of the destination as it is then,
+// and writes nothing: a destDir that isn't there holds nothing to keep. Under
+// any other policy it returns none.
+func (se *SelectiveExtractor) SkippedTargets(targets []string, destDir string) []string {
+	if se.existing != ExistingSkip || len(targets) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	entries := make([]*FileEntry, len(targets))
+	for i, target := range targets {
+		entries[i] = se.resolveEntry(target)
+	}
+	refused := se.aliasedTargets(root, destDir, entries, assumedShortNames())
+	for i, err := range se.blockedTargets(root, destDir, entries, refused) {
+		if refused == nil {
+			refused = map[int]error{}
+		}
+		refused[i] = err
+	}
+	skip, _, err := se.checkExisting(root, destDir, entries, refused)
+	if err != nil {
+		return nil
+	}
+	var kept []string
+	for i, target := range targets {
+		if skip[i] {
+			kept = append(kept, target)
+		}
+	}
+	return kept
+}
+
 // blockedThere is blockedTargets of entries under destDir, by index, but the
 // ones done refuses, for a restore's pre-flight (UnwritableTargets, #2193),
 // of the destination as it is when asked. It writes nothing: a destDir that

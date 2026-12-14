@@ -1056,6 +1056,7 @@ const dryRunUnchecked = "   Not checked:       whether two files restore to one 
 // refuses the whole restore (#2128).
 type restoreTargets interface {
 	UnwritableTargets(targets []string, destDir string) []manifest.RefusedTarget
+	SkippedTargets(targets []string, destDir string) []string
 	ChunkKeysForPaths(paths []string) []string
 	RestoreRefusal(ctx context.Context, targets []string, destDir string) error
 }
@@ -1101,14 +1102,18 @@ func (p *preflight) addTo(out map[string]any) {
 }
 
 // keysPast is the chunk keys targets need, through se, but for those only
-// refused targets need.
-func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget) []string {
-	if len(refused) == 0 {
+// refused targets need, and only skipped ones, the targets --skip-existing
+// keeps (#2234).
+func keysPast(se restoreTargets, targets []string, refused []manifest.RefusedTarget, skipped []string) []string {
+	if len(refused) == 0 && len(skipped) == 0 {
 		return se.ChunkKeysForPaths(targets)
 	}
-	gone := make(map[string]bool, len(refused))
+	gone := make(map[string]bool, len(refused)+len(skipped))
 	for _, r := range refused {
 		gone[r.Target] = true
+	}
+	for _, t := range skipped {
+		gone[t] = true
 	}
 	var rest []string
 	for _, t := range targets {
@@ -1162,6 +1167,12 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 // restore fails each with its reason, so the reason is said once (#2108
 // review, nit; round 2, Low).
 //
+// #2234: nor are the chunks only the files --skip-existing keeps need
+// (SkippedTargets), which the restore doesn't fetch. It requested and paid
+// for a chunk whose every file it then kept. The destination is asked as it
+// is then: a file of the restore that is removed before a saved job's
+// download fails then, as its chunk wasn't retrieved.
+//
 // #2128: a restore that BatchRestore refuses as a whole, before it writes
 // anything, was refused only when BatchRestore ran: for a chunk in Glacier,
 // after its retrieval was requested, and paid for, and waited on, or saved
@@ -1174,7 +1185,7 @@ func printRefused(w io.Writer, refused []manifest.RefusedTarget, dryRun bool) {
 func glacierPreflight(ctx context.Context, w io.Writer, gr *s3pkg.GlacierRestorer, bucket string, run restoreRun,
 	tier s3pkg.RestoreTier, maxCost float64) (*preflight, error) {
 	refused := run.se.UnwritableTargets(run.targets, run.destDir)
-	keys := keysPast(run.se, run.targets, refused)
+	keys := keysPast(run.se, run.targets, refused, run.se.SkippedTargets(run.targets, run.destDir))
 	report, err := gr.Check(ctx, bucket, keys, tier)
 	if err != nil {
 		return nil, fmt.Errorf("glacier pre-flight check failed: %w", err)

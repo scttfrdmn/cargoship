@@ -438,6 +438,16 @@ The same flags apply to `download`, `browse` and `restore jobs download`. In
 Glacier makes this check before it requests a retrieval, as described under
 [Refused before any retrieval](#refused-before-any-retrieval).
 
+With `--skip-existing`, a restore or `browse` from Glacier or Deep Archive
+requests no retrieval of a chunk that only the files it keeps need, and
+`--dry-run` leaves those chunks out of its estimate
+([#2234](https://github.com/scttfrdmn/cargoship/issues/2234)). Before, the
+restore requested and paid for such a chunk, then kept every file in it. A
+chunk that a file the restore writes needs is still retrieved. The check looks
+at the destination as it is when the retrieval is requested. If you remove a
+kept file before a saved job's download, that file fails then, since its chunk
+wasn't retrieved: run the restore again for it.
+
 ### File permissions
 
 A restored file gets the permission bits it was archived with, so a `0600` key
