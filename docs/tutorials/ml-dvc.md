@@ -85,9 +85,10 @@ quota has no window and counts everything recorded for the project.
 
 With `enable_budget_check true`, the plugin checks the project budget before each
 push and raises `DVCBudgetExceededError` if you're over. That check of its own
-compares the project's recorded spend since its first record with the limit,
-not the budget's window, so on a monthly budget it can refuse a push that
-CargoShip's own budget check would allow
+compares what accrued in the budget's window so far, plus the push's estimate,
+with the limit, as CargoShip's own budget check does. Before v0.53.0 it compared
+the project's recorded spend since its first record, so on a monthly budget it
+could refuse a push that CargoShip's check would allow
 ([Budget integration](/guides/dvc/plugin#budget-integration)). Every DVC upload is
 auto-tagged `dvc_cache=true` and `dvc_operation=push|pull`, so you can separate
 DVC from direct spend:

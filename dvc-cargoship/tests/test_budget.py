@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import warnings
 from unittest.mock import MagicMock
 
 import pytest
 
-from dvc_cargoship.budget import DVCBudgetChecker, DVCBudgetExceededError
+from dvc_cargoship.budget import BudgetWindowWarning, DVCBudgetChecker, DVCBudgetExceededError
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +58,11 @@ def _make_cli(status: dict | None = None, estimate: dict | None = None) -> Magic
     return cli
 
 
+# A status with no window, as a cargoship before v0.52.0 gives: the fallback
+# to the cumulative figures, whose warning TestNoWindowFigure pins.
+_LEGACY = pytest.mark.filterwarnings("ignore::dvc_cargoship.budget.BudgetWindowWarning")
+
+
 # ---------------------------------------------------------------------------
 # get_status
 # ---------------------------------------------------------------------------
@@ -81,6 +87,7 @@ class TestGetStatus:
 # ---------------------------------------------------------------------------
 
 
+@_LEGACY
 class TestIsOverBudget:
     def test_true_when_over_budget_flag_set(self):
         cli = _make_cli({"over_budget": True})
@@ -104,6 +111,7 @@ class TestIsOverBudget:
 # ---------------------------------------------------------------------------
 
 
+@_LEGACY
 class TestCheckUploadPasses:
     def test_no_raise_when_no_budget_configured(self):
         cli = _make_cli({})
@@ -148,6 +156,7 @@ class TestCheckUploadPasses:
 # ---------------------------------------------------------------------------
 
 
+@_LEGACY
 class TestCheckUploadRaises:
     def test_raises_when_over_budget(self):
         cli = _make_cli({"over_budget": True, "max_budget": 100.0, "current_spend": 105.0})
@@ -187,6 +196,7 @@ class TestCheckUploadRaises:
 # ---------------------------------------------------------------------------
 
 
+@_LEGACY
 class TestCLIInteraction:
     def test_cost_estimate_called_with_correct_size(self):
         cli = _make_cli(
@@ -205,3 +215,142 @@ class TestCLIInteraction:
         cli = _make_cli({})
         DVCBudgetChecker(cli).check_upload(size_bytes=1_000_000)
         cli.cost_estimate.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# The budget's window (#2237)
+# ---------------------------------------------------------------------------
+
+_MONTH = {
+    "type": "monthly",
+    "start": "2026-12-01",
+    "end": "2026-12-31",
+    "end_inclusive": True,
+    "timezone": "UTC",
+    "enforced": True,
+}
+
+
+def _windowed(max_budget: float, current_spend: float, accrued: float, **extra) -> dict:
+    """A ``budget status --json`` of a v0.52.0+ cargoship: the cumulative
+    figures, and what accrued in the budget's monthly window."""
+    status = {
+        "max_budget": max_budget,
+        "current_spend": current_spend,
+        "over_budget": current_spend > max_budget,
+        "window": dict(_MONTH),
+        "window_accrued": {"list_cost": accrued * 1.25, "net_cost": accrued, "savings": accrued * 0.25},
+    }
+    status.update(extra)
+    return status
+
+
+class TestWindowedBudget:
+    """The cost budget is judged on its window, as CargoShip's gate judges it:
+    ``window_accrued.net_cost``, not the cumulative ``current_spend`` and
+    ``over_budget``. The plugin refused a push CargoShip's gate allowed."""
+
+    def test_cumulative_spend_over_a_window_under_passes(self):
+        cli = _make_cli(_windowed(100.0, 250.0, 10.0), {"total_cost": 5.0})
+        DVCBudgetChecker(cli).check_upload(size_bytes=5_000_000)
+
+    def test_estimate_is_added_to_the_window_not_the_cumulative_spend(self):
+        cli = _make_cli(_windowed(100.0, 95.0, 10.0), {"total_cost": 10.0})
+        DVCBudgetChecker(cli).check_upload(size_bytes=5_000_000)
+
+    def test_estimate_that_tips_the_window_over_raises(self):
+        cli = _make_cli(_windowed(100.0, 40.0, 95.0), {"total_cost": 10.0})
+        with pytest.raises(DVCBudgetExceededError) as exc_info:
+            DVCBudgetChecker(cli).check_upload(size_bytes=5_000_000)
+        assert exc_info.value.current_spend == 95.0
+        assert exc_info.value.estimated_cost == 10.0
+        assert "spent=$95.00 in the monthly window 2026-12-01 to 2026-12-31" in str(exc_info.value)
+
+    def test_window_over_raises_before_any_estimate(self):
+        cli = _make_cli(_windowed(100.0, 40.0, 105.0))
+        with pytest.raises(DVCBudgetExceededError) as exc_info:
+            DVCBudgetChecker(cli).check_upload(size_bytes=5_000_000)
+        assert exc_info.value.current_spend == 105.0
+        assert exc_info.value.estimated_cost == 0.0
+        cli.cost_estimate.assert_not_called()
+
+    def test_net_cost_is_judged_not_list_cost(self):
+        # list 112.5 is over, net 90 isn't: the gate enforces net (#1391)
+        cli = _make_cli(_windowed(100.0, 0.0, 90.0), {"total_cost": 5.0})
+        DVCBudgetChecker(cli).check_upload(size_bytes=5_000_000)
+
+    def test_is_over_budget_on_the_window(self):
+        assert DVCBudgetChecker(_make_cli(_windowed(100.0, 250.0, 10.0))).is_over_budget() is False
+        assert DVCBudgetChecker(_make_cli(_windowed(100.0, 40.0, 105.0))).is_over_budget() is True
+
+    def test_is_over_budget_on_the_volume_quota_too(self):
+        cli = _make_cli(_windowed(100.0, 0.0, 0.0, over_volume=True))
+        assert DVCBudgetChecker(cli).is_over_budget() is True
+
+    def test_lifetime_window(self):
+        status = _windowed(100.0, 0.0, 105.0)
+        status["window"] = {"type": "lifetime", "start": "2026-03-04", "end_inclusive": False,
+                            "timezone": "UTC", "enforced": True}
+        with pytest.raises(DVCBudgetExceededError) as exc_info:
+            DVCBudgetChecker(_make_cli(status)).check_upload()
+        assert "spent=$105.00 in the lifetime window since 2026-03-04" in str(exc_info.value)
+
+    def test_no_warning_with_the_window(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            DVCBudgetChecker(_make_cli(_windowed(100.0, 250.0, 10.0), {"total_cost": 5.0})).check_upload(5)
+            DVCBudgetChecker(_make_cli(_windowed(100.0, 250.0, 10.0))).is_over_budget()
+
+    def test_error_names_the_window(self):
+        cli = _make_cli(_windowed(100.0, 40.0, 105.0))
+        with pytest.raises(DVCBudgetExceededError) as exc_info:
+            DVCBudgetChecker(cli).check_upload()
+        assert exc_info.value.window == "monthly window 2026-12-01 to 2026-12-31"
+
+
+class TestNoWindowFigure:
+    """Without ``window_accrued`` the checker warns, loudly, and judges the
+    cumulative figures, as it did before #2237."""
+
+    def test_a_cargoship_before_windows(self):
+        cli = _make_cli({"max_budget": 100.0, "current_spend": 95.0, "over_budget": False}, {"total_cost": 10.0})
+        with pytest.warns(BudgetWindowWarning, match="no budget window, as a cargoship before v0.52.0"):
+            with pytest.raises(DVCBudgetExceededError) as exc_info:
+                DVCBudgetChecker(cli).check_upload(size_bytes=5_000_000)
+        assert exc_info.value.current_spend == 95.0
+        assert exc_info.value.window == ""
+        assert " in the " not in str(exc_info.value)
+
+    def test_a_ledger_that_cant_be_used(self):
+        status = {"max_budget": 100.0, "current_spend": 250.0, "over_budget": True,
+                  "window": dict(_MONTH, unavailable="accrual ledger: access denied")}
+        with pytest.warns(BudgetWindowWarning, match=r"the accrual ledger can't be used \(accrual ledger: access denied\)"):
+            with pytest.raises(DVCBudgetExceededError) as exc_info:
+                DVCBudgetChecker(_make_cli(status)).check_upload()
+        assert exc_info.value.current_spend == 250.0
+
+    def test_a_window_with_no_accrued_figure(self):
+        status = {"max_budget": 100.0, "current_spend": 50.0, "window": dict(_MONTH)}
+        with pytest.warns(BudgetWindowWarning, match="gives no window_accrued"):
+            assert DVCBudgetChecker(_make_cli(status)).is_over_budget() is False
+
+    def test_an_accrued_figure_with_no_net_cost(self):
+        status = {"max_budget": 100.0, "current_spend": 50.0, "over_budget": False, "window": dict(_MONTH),
+                  "window_accrued": {"list_cost": 500.0}}
+        with pytest.warns(BudgetWindowWarning, match="no numeric net_cost"):
+            DVCBudgetChecker(_make_cli(status)).check_upload()
+
+    def test_no_budget_warns_nothing(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            DVCBudgetChecker(_make_cli({})).check_upload(size_bytes=5)
+            assert DVCBudgetChecker(_make_cli({})).is_over_budget() is False
+
+    def test_a_volume_only_budget_warns_nothing(self):
+        # No cost budget, so no cost figure is judged, and none is missed.
+        status = {"max_budget": 0, "current_spend": 0, "over_budget": False, "max_volume_gb": 500,
+                  "current_volume_gb": 10, "over_volume": False}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            DVCBudgetChecker(_make_cli(status)).check_upload(size_bytes=5)
+            assert DVCBudgetChecker(_make_cli(status)).is_over_budget() is False
