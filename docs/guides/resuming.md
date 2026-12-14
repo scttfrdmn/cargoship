@@ -463,6 +463,25 @@ Since v0.52.0 that holds on every resume
   then run the sync again, which records them deleted. Before v0.52.0 such a
   resume left every stored file out of the version, deleted the objects that
   held them, and exited 0.
+- **So is one with most of them gone** (since v0.53.0,
+  [#2204](https://github.com/scttfrdmn/cargoship/issues/2204)). If more of
+  the files the interrupted run stored are gone than sync's deletion cap
+  allows, the resume exits `1` the same way, before it stores or deletes
+  anything, and keeps its state. The message says how many are gone and names
+  the first five, relative to the source:
+  `refusing to resume upload <id>: <n> of the <m> files it stored from
+  <source> are not there now, over the default 50% cap: …`. A source that is
+  partly missing, such as a share with one sub-mount gone, looks like this.
+  The cap is the `--max-delete-percent` the sync ran with, or a watch path's
+  `max_delete_percent` for a `cargoship ghostship run` cycle, which the resume
+  state saves. For an upload, or a state saved before v0.52.0, it is 50%, and
+  `100` turns it off, as for sync. A resume takes no flag to raise it.
+  Check that the source is whole and run the resume again. If the files
+  really are gone, clean up and start a fresh upload or sync as above. Up to
+  the cap the resume goes ahead and leaves out the files that are gone (above).
+  Before v0.53.0 only a source with none of them was refused: with one there,
+  the resume left the rest out of the upload, deleted the objects that held
+  them, and exited 0.
 
 ## Re-run the same command
 
