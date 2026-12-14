@@ -389,7 +389,10 @@ func (p *Pipeline) capSkipped(r *Result) {
 // #2309: and the copies of an original the run stored as it was after it
 // changed, since the scan hashed it (manifest.Builder.UnheldDuplicates). Its
 // object doesn't hold their bytes, so they are left out as changed: the
-// upload exited 0, and a restore of one failed.
+// upload exited 0, and a restore of one failed. #2309 review: an original
+// stored without a checksum (--no-file-checksums) is stat'd again first
+// (recheckOriginals), as its entry can't show a rewrite in place that kept
+// its size and set its modification time back.
 func (p *Pipeline) skippedCopies(left []SkippedFile) []SkippedFile {
 	out := p.copiesOfSkipped(left)
 	if !p.dedupEnabled || p.dedupIndex == nil || p.manifestBuilder == nil {
@@ -404,16 +407,40 @@ func (p *Pipeline) skippedCopies(left []SkippedFile) []SkippedFile {
 	for _, f := range append(slices.Clone(left), out...) {
 		listed[f.Path] = true
 	}
+	p.recheckOriginals(builder, index)
 	for _, d := range builder.UnheldDuplicates(index) {
 		if listed[d.Path] {
 			continue
 		}
 		listed[d.Path] = true
 		out = append(out, SkippedFile{Path: d.Path, Reason: SkipChanged,
-			Detail: fmt.Sprintf("a copy of %s, which changed after it was hashed and was stored as it was then, "+
-				"so no object holds the copy's bytes: %s", d.Original, d.Change)})
+			Detail: fmt.Sprintf("a copy of %s, which changed after it was hashed, "+
+				"so no object is known to hold the copy's bytes: %s", d.Original, d.Change)})
 	}
 	return out
+}
+
+// recheckOriginals stats each original the builder records as stored
+// without a checksum again, and records in index any change since it was
+// hashed (manifest.Builder.UncheckedOriginals, #2309 review). It opens each
+// as the archiver does (probeContainedSourceFile). On Windows, whose stat
+// gives no status change time (statusChangeTime), a rewrite that kept the
+// size and set the modification time back isn't seen.
+func (p *Pipeline) recheckOriginals(builder *manifest.Builder, index *manifest.FileDeduplicationIndex) {
+	for _, loc := range builder.UncheckedOriginals(index) {
+		info, err := statSource(p.config.SourcePath, loc.Path)
+		index.RecheckOriginal(loc, info, err)
+	}
+}
+
+// statSource is the stat of the source file at path, opened below root.
+func statSource(root, path string) (os.FileInfo, error) {
+	f, err := probeContainedSourceFile(root, path, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Stat()
 }
 
 // copiesOfSkipped is skippedCopies' copies of the files in left.

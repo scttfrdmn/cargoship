@@ -14,11 +14,11 @@ import (
 // TestBuilder_UnheldDuplicates pins #2309 in the builder. The dedup index
 // records the original as the scan hashed it; the original's entry records
 // it as it was stored. A duplicate of an original stored with another size,
-// modification time or checksum is one no object holds the bytes of:
-// UnheldDuplicates lists it, and PatchDuplicateLocations doesn't point it
-// at the original's object. One whose original is stored as it was hashed
-// is patched, as before, and one whose original isn't stored is left to the
-// caller, which leaves it out with its original (#1766).
+// checksum or, without one, modification time is one no object holds the
+// bytes of: UnheldDuplicates lists it, and PatchDuplicateLocations doesn't
+// point it at the original's object. One whose original is stored as it was
+// hashed is patched, as before, and one whose original isn't stored is left
+// to the caller, which leaves it out with its original (#1766).
 func TestBuilder_UnheldDuplicates(t *testing.T) {
 	dir := t.TempDir()
 	orig, dup := filepath.Join(dir, "orig.bin"), filepath.Join(dir, "dup.bin")
@@ -48,8 +48,16 @@ func TestBuilder_UnheldDuplicates(t *testing.T) {
 		{"stored as it was hashed, without a checksum", func(e *FileEntry) { e.Checksum = "" }, "", true},
 		{"another size", func(e *FileEntry) { e.Size++ }, "bytes when it was hashed", false},
 		{"another modification time, within the second", func(e *FileEntry) {
-			e.ModTime = e.ModTime.Add(time.Millisecond)
+			e.ModTime, e.Checksum = e.ModTime.Add(time.Millisecond), ""
 		}, "when it was hashed and at", false},
+		// #2309 review: the checksum of the bytes stored shows they are the
+		// bytes hashed, whatever the modification time.
+		{"another modification time, with the checksum of the bytes hashed", func(e *FileEntry) {
+			e.ModTime = e.ModTime.Add(time.Millisecond)
+		}, "", true},
+		// #2309 review: an entry that records no modification time is
+		// compared on its size alone, as it was before.
+		{"no modification time recorded", func(e *FileEntry) { e.ModTime, e.Checksum = time.Time{}, "" }, "", true},
 		{"another checksum", func(e *FileEntry) { e.Checksum = strings.Repeat("0", 64) }, "SHA-256 was", false},
 		{"not stored", func(e *FileEntry) { e.S3Key = "" }, "", false},
 	} {

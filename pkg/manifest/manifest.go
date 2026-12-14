@@ -961,7 +961,11 @@ func (b *Builder) UpdateFileS3KeyByPath(path string, shardID int, s3Key, checksu
 //
 // #2309: a duplicate whose original was stored as it was after it changed
 // (UnheldDuplicates) isn't pointed at it: that object doesn't hold the
-// duplicate's bytes. The caller leaves such a duplicate out.
+// duplicate's bytes. The caller leaves such a duplicate out. The original's
+// entry is compared with the file as index hashed it on its size, always, so
+// an entry must record the size its object holds; then on its checksum when
+// it has one, else on its modification time when it records one, and on what
+// RecheckOriginal recorded of the file.
 func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 	if index == nil {
 		return
@@ -983,7 +987,7 @@ func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 		if orig == nil || orig.S3Key == "" {
 			continue // original not found / not yet located; leave as-is
 		}
-		if loc.storedChange(orig) != "" {
+		if index.storedChange(loc, orig) != "" {
 			continue // #2309: its object holds other bytes
 		}
 		f.S3Key = orig.S3Key
@@ -1021,8 +1025,9 @@ type UnheldDuplicate struct {
 
 // UnheldDuplicates returns the duplicates (FileEntry.IsDuplicate) whose
 // original the builder records as stored with other content than index
-// hashed (#2309): another size or modification time, or, when the entry has
-// one, another checksum. The scan hashed the original, and recorded each
+// hashed (#2309): another size, then another checksum when the entry has
+// one, else another modification time, or a change RecheckOriginal found
+// (PatchDuplicateLocations). The scan hashed the original, and recorded each
 // later file of the same content as a duplicate of it, which isn't stored.
 // A change to the original before it was read again to be stored was
 // stored, so its object doesn't hold the duplicates' bytes, and a restore
@@ -1050,9 +1055,44 @@ func (b *Builder) UnheldDuplicates(index *FileDeduplicationIndex) []UnheldDuplic
 		if orig == nil || orig.S3Key == "" {
 			continue
 		}
-		if change := loc.storedChange(orig); change != "" {
+		if change := index.storedChange(loc, orig); change != "" {
 			out = append(out, UnheldDuplicate{Path: f.Path, Original: orig.Path, Change: change})
 		}
+	}
+	return out
+}
+
+// UncheckedOriginals returns the index's locations of the originals of the
+// builder's duplicates that it records as stored without a checksum, but
+// otherwise as index hashed them (#2309 review). Their entries show the size
+// and modification time they were stored with, which a writer can keep while
+// it rewrites a file in place, so the caller checks each file again
+// (FileDeduplicationIndex.RecheckOriginal) before UnheldDuplicates and
+// PatchDuplicateLocations. Each is listed once.
+func (b *Builder) UncheckedOriginals(index *FileDeduplicationIndex) []*FileLocation {
+	if index == nil {
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	origByPath := b.originalsByPath()
+	listed := make(map[*FileLocation]bool)
+	var out []*FileLocation
+	for _, f := range b.manifest.Files {
+		if !f.IsDuplicate {
+			continue
+		}
+		loc := index.FindFile(f.DuplicateOfHash)
+		if loc == nil || listed[loc] {
+			continue
+		}
+		orig := origByPath[loc.Path]
+		if orig == nil || orig.S3Key == "" || orig.Checksum != "" || index.storedChange(loc, orig) != "" {
+			continue
+		}
+		listed[loc] = true
+		out = append(out, loc)
 	}
 	return out
 }

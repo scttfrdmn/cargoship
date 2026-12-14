@@ -192,7 +192,7 @@ func TestDeduplicationIndex_FindFile(t *testing.T) {
 	}
 
 	// Find file by computing its hash manually
-	hash, _, _, err := index.computeFileHash(testFile)
+	hash, _, err := index.computeFileHash(testFile)
 	if err != nil {
 		t.Fatalf("Failed to compute hash: %v", err)
 	}
@@ -361,7 +361,7 @@ func TestUpdateFileLocation(t *testing.T) {
 	}
 
 	// Get hash
-	hash, _, _, err := index.computeFileHash(testFile)
+	hash, _, err := index.computeFileHash(testFile)
 	if err != nil {
 		t.Fatalf("Failed to compute hash: %v", err)
 	}
