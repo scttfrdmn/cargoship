@@ -97,16 +97,16 @@ type Job struct {
 	// #1497: what this job stored, or a resume found stored, in each storage
 	// class, counted by the uploader stage that chose the class (addStored) and
 	// read into Result.StoredByClass.
-	storedByClass map[types.StorageClass]ClassTotal
-	// smallByClass is, of storedByClass's objects, those whose sizes the job
-	// knows, and of them those under 128 KB (#2198), read into
-	// Result.SmallByClass. Guarded by storedByClassMu.
-	smallByClass    map[types.StorageClass]SmallTotal
+	storedByClass   map[types.StorageClass]ClassTotal
 	storedByClassMu sync.Mutex
 	// class is the storage class of the job's chunk object, chosen once
 	// (chunkClass), so every attempt and the budget ledger see the same one.
 	class     types.StorageClass
 	classOnce sync.Once
+	// smallByClass is, of storedByClass's objects, those whose sizes the job
+	// knows, and of them those under 128 KB (#2198), read into
+	// Result.SmallByClass. Guarded by storedByClassMu.
+	smallByClass map[types.StorageClass]SmallTotal
 
 	// #1766: the files the job's stage left out because they vanished, were
 	// replaced, or changed while they were read (noteSkipped), and their
@@ -726,11 +726,6 @@ type Result struct {
 	// direct objects, land in different classes, and the budget ledger records
 	// each class at its own rate. Empty when no S3 uploader stored anything.
 	StoredByClass map[types.StorageClass]ClassTotal
-	// SmallByClass is, of each class's StoredByClass objects, those whose
-	// sizes the run knows, and of them those under 128 KB, which S3 bills at
-	// the class's minimum (#2198). SmallObjectsIn gives them where it knows
-	// each object's size.
-	SmallByClass map[types.StorageClass]SmallTotal
 	// Undeleted is what a resume left out of its final manifest and couldn't
 	// delete (#1959): stored chunks whose files it stored again, or which
 	// hold only files the source no longer has, and the objects of direct
@@ -750,6 +745,11 @@ type Result struct {
 	// storage duration for the rest of it, so the budget books that early
 	// deletion, as it does the sweep's (ByClass).
 	ReplacedDeleted map[types.StorageClass]ClassTotal
+	// SmallByClass is, of each class's StoredByClass objects, those whose
+	// sizes the run knows, and of them those under 128 KB, which S3 bills at
+	// the class's minimum (#2198). SmallObjectsIn gives them where it knows
+	// each object's size.
+	SmallByClass map[types.StorageClass]SmallTotal
 	// SkippedFiles are the files the run left out because they vanished,
 	// were replaced, or changed while they were read (#1766), by path. A run
 	// that left some out, and no more than its cap allows, stores and
