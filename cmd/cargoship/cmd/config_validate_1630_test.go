@@ -42,8 +42,7 @@ func TestConfigValidate_CountsUnreadKeysAndTicksOnlyReadOnes(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"Shard Count: 10 (not read)", "Enabled: true (not read)"} {
-		assert.Contains(t, out, want)
-	}
+	// #2217: the cargohold defaults the file doesn't set aren't listed.
+	assert.Contains(t, out, "Enabled: true (not read)")
 	assert.Contains(t, out, "✅ Region: eu-west-2", "a key a command reads is still ticked")
 }

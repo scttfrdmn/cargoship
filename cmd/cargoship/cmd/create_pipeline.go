@@ -109,7 +109,11 @@ is set, worker counts are sized from the first directory. --resume and
 	// Resume capability flags (Issue #157)
 	cmd.Flags().Bool("resume", false, "Resume a previous incomplete upload")
 	cmd.Flags().String("upload-id", "", "Upload ID to resume (default: the newest interrupted upload of SOURCE_DIR under --prefix; an upload of another source is refused)")
+	// #2201: every resume now checks that a chunk, or direct-mode file, it
+	// skips is still in S3. Kept so a script that passes it doesn't break.
 	cmd.Flags().Bool("skip-existing", false, "On resume, also require a skipped chunk's (or direct-mode file's) stored object to still exist in S3 at its recorded size (HeadObject check)")
+	_ = cmd.Flags().MarkDeprecated("skip-existing",
+		"every resume checks that a chunk or file it skips is still in S3 at its recorded size, and sends again one that isn't (#2201)")
 
 	// Cleanup flags (Issue #158)
 	cmd.Flags().Bool("cleanup-on-failure", true, "Automatically delete partial uploads on error")
@@ -273,7 +277,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	idleConnTimeout, _ := cmd.Flags().GetDuration("idle-conn-timeout")
 	resumeMode, _ := cmd.Flags().GetBool("resume")
 	uploadID, _ := cmd.Flags().GetString("upload-id")
-	skipExisting, _ := cmd.Flags().GetBool("skip-existing")
 	cleanupOnFailure, _ := cmd.Flags().GetBool("cleanup-on-failure")
 	noCleanup, _ := cmd.Flags().GetBool("no-cleanup")
 
@@ -454,7 +457,6 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 	// Resume capability (Issue #157)
 	pipelineConfig.ResumeMode = resumeMode
 	pipelineConfig.ResumeUploadID = uploadID
-	pipelineConfig.SkipExisting = skipExisting
 	pipelineConfig.EnablePartialManifest = true
 	pipelineConfig.PartialManifestSaveInterval = 30 * time.Second
 	pipelineConfig.SourcePath = sourceDirs[0] // Use first source dir for manifest

@@ -10,6 +10,7 @@ import (
 
 	"github.com/dustin/go-humanize"
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -324,9 +325,25 @@ func printDatasetVersion(m, eff *manifest.Manifest, chainErr error) {
 	fmt.Println()
 }
 
-// makeHeader creates a formatted section header
+// makeHeader is title as a section header of info's and cost's output: bold
+// on a terminal, and plain text otherwise (#2217), so a file or a pipe gets no
+// ANSI escapes.
 func makeHeader(title string) string {
-	return fmt.Sprintf("\033[1m%s\033[0m", title) // Bold text
+	return boldHeader(title, boldHeaders())
+}
+
+// boldHeaders reports whether makeHeader bolds: stdout is a terminal and
+// NO_COLOR (no-color.org) is unset or empty.
+func boldHeaders() bool {
+	return os.Getenv("NO_COLOR") == "" && term.IsTerminal(int(os.Stdout.Fd()))
+}
+
+// boldHeader is title in ANSI bold when bold is true, else title itself.
+func boldHeader(title string, bold bool) string {
+	if !bold {
+		return title
+	}
+	return "\033[1m" + title + "\033[0m"
 }
 
 // parseUploadPath extracts prefix and upload ID from an S3 path
@@ -357,10 +374,14 @@ func parseUploadPath(path string) (prefix, uploadID string, err error) {
 		return "", "", fmt.Errorf("path must contain '/uploads/' or start with 'uploads/'")
 	}
 
-	// "uploads" is the marker, never an ID: "team/uploads/uploads/" names no
-	// upload, though its trailing slash is gone by now.
-	if uploadID == "" || uploadID == "uploads" {
+	if uploadID == "" {
 		return "", "", fmt.Errorf("upload ID cannot be empty")
+	}
+	// "uploads" is the marker, never an ID: "team/uploads/uploads/" names no
+	// upload, though its trailing slash is gone by now. #2217: it was said to
+	// be empty.
+	if uploadID == "uploads" {
+		return "", "", errors.New(`upload ID "uploads" is reserved: it marks the uploads under a prefix (PREFIX/uploads/<id>), and is never an upload ID`)
 	}
 	if strings.Contains(uploadID, "/") {
 		return "", "", fmt.Errorf("the path must end at the upload ID (prefix/uploads/<id>); %q is not an upload ID", uploadID)

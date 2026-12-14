@@ -256,8 +256,9 @@ type AccrualEntry struct {
 	// recorded (pricingfallback.MinStorageDays): at least the class's today,
 	// and at most MaxMinDays.
 	MinDays int `json:"min_days,omitempty"`
-	// Start is when the upload was recorded, the record's timestamp. The
-	// minimum storage duration counts from it.
+	// Start is when the upload was recorded, the record's timestamp, or, for
+	// a resumed upload's entry (Resumed), when its first run started (#2199).
+	// The minimum storage duration counts from the record (recordedAt).
 	Start time.Time `json:"start"`
 	// AccrueFrom is where the entry's unsettled accrual starts: Start, or the
 	// settlement boundary once its past is in its project's digest.
@@ -285,6 +286,19 @@ type AccrualEntry struct {
 	// own data, which stands for every other data object of it, a balance
 	// chunk no open entry's range holds among them (cohort.go).
 	Chunks *ChunkRange `json:"chunks,omitempty"`
+	// Small is the entry's data objects under 128 KB, their count and bytes,
+	// when its record knew each object's size (#2198). Each object is then
+	// billed at its class's minimum size, and INTELLIGENT_TIERING's fee
+	// charged on each of 128 KB or more, as S3 bills them. Once part of the
+	// entry is closed, which objects are left isn't known, and what is left,
+	// or closed, is billed as if as many of its small objects as can be are
+	// among them (pricingfallback.SmallObjects.Bound), erring high. nil when
+	// not known: the minimum is then applied to the average object size,
+	// which errs low on a mix of sizes, and the fee charged on as many
+	// objects as the bytes can hold (pricingfallback.MonitoredAtMost), which
+	// errs high. A build before v0.53.0 doesn't read it, and bills the entry
+	// so.
+	Small *pricingfallback.SmallObjects `json:"small_objects,omitempty"`
 	// Repricings are the changes of the entry's rate that `budget reconcile`
 	// found (#1883), in the order of their At: from each one's At on, what
 	// the entry stores accrues at its Rate, and Rate until the first. Each
@@ -295,6 +309,42 @@ type AccrualEntry struct {
 	// Hand is the change by hand an entry of origin AccrualByHand was opened
 	// by (#2036), zero on every other entry.
 	Hand AccrualHand `json:"hand,omitzero"`
+	// Resumed is, for the entry of an upload a resume recorded whole, what
+	// its interrupted runs had stored before the record (#2199). Start is
+	// then when the upload's first run started, and the entry stores
+	// Resumed's size from Start until Resumed.At, its record, and its own
+	// size from then on. nil on every other entry.
+	Resumed *AccrualResumed `json:"resumed,omitempty"`
+}
+
+// AccrualResumed is what of a resumed upload's data its interrupted runs
+// had stored before the resume recorded the upload (#2199), which S3 billed
+// from then though no record counted it.
+//
+// Storage is booked from the entry's Start, when the first run started, the
+// earliest any of it was stored: that errs high, by what the first run
+// stored later, and by what a run after it stored before an interruption of
+// its own. The minimum storage duration counts from At, when the last of
+// the data was stored, and the upload's requests are booked there, as for
+// an upload recorded at At. Counted from Start, data the resume stored and
+// deleted before its minimum would book the rest of the minimum from too
+// early, which errs low in the window that holds the deletion. Counted from
+// At, data the first run stored books more early deletion than S3 bills,
+// which errs high.
+//
+// A build before v0.53.0 doesn't read it: it books the entry's whole size
+// from Start, which errs high, by what the resume stored, over the
+// interruption.
+type AccrualResumed struct {
+	// At is when the resume recorded the upload: its record's time, after
+	// the entry's Start.
+	At time.Time `json:"at"`
+	// StoredBytes and Objects are the size the entry stores before At, on
+	// the basis it accrues on (PricedBytes), and its data objects (0 is not
+	// known: AssumedObjects of its size). Each is no more than the entry's
+	// own, which it stores from At.
+	StoredBytes int64 `json:"stored_bytes"`
+	Objects     int64 `json:"objects,omitempty"`
 }
 
 // AccrualRepricing is a change of an entry's rate at At: the price
@@ -458,7 +508,8 @@ func (s AccrualSeen) validate() error {
 
 // AccrualDropped is an entry settlement dropped, as its project's digest
 // keeps it: what adoption needs to tell whether the entry's legacy record has
-// been trimmed (Start), and to count it then (RawBytes).
+// been trimmed (Start, its record's time: AccrualEntry.recordedAt), and to
+// count it then (RawBytes).
 type AccrualDropped struct {
 	ID       string        `json:"id"`
 	Origin   AccrualOrigin `json:"origin"`
@@ -609,10 +660,61 @@ func (e *AccrualEntry) PricedBytes() int64 {
 }
 
 // minimumEnd is when e's minimum storage duration ends: MinDays UTC days
-// after Start, with MinDays taken as 0 to MaxMinDays (Validate refuses one
-// outside it).
+// after its record (recordedAt), with MinDays taken as 0 to MaxMinDays
+// (Validate refuses one outside it).
 func (e *AccrualEntry) minimumEnd() time.Time {
-	return e.Start.UTC().AddDate(0, 0, min(max(e.MinDays, 0), MaxMinDays))
+	return e.recordedAt().UTC().AddDate(0, 0, min(max(e.MinDays, 0), MaxMinDays))
+}
+
+// recordedAt is when e's upload was recorded: its Start, or, for a resumed
+// upload's entry, the resume's record (Resumed.At), after its Start (#2199).
+// Its minimum storage duration counts from it, its requests are booked at
+// it, and a reconcile or an adoption takes it for when its record was made.
+func (e *AccrualEntry) recordedAt() time.Time {
+	if r := e.Resumed; r != nil {
+		return r.At
+	}
+	return e.Start
+}
+
+// resumedFrom makes e, the entry of a resume's record of a whole upload,
+// store what u says its interrupted runs stored from u.Since, when its first
+// run started, until its record, e's Start (#2199): no more than its own
+// size, and, where u doesn't know their objects, or e doesn't know its own,
+// all of e's. A u with no Since before e's Start, or no bytes, changes
+// nothing: e is recorded as an upload is.
+func (e *AccrualEntry) resumedFrom(u *ResumedUsage) {
+	if u == nil || u.Since.IsZero() || !u.Since.Before(e.Start) || u.Bytes <= 0 {
+		return
+	}
+	objects := e.Objects
+	if u.Objects > 0 && u.Objects < objects {
+		objects = u.Objects
+	}
+	since := u.Since.UTC()
+	e.Resumed = &AccrualResumed{At: e.Start, StoredBytes: min(u.Bytes, e.PricedBytes()), Objects: objects}
+	e.Start, e.AccrueFrom = since, since
+}
+
+// validateResumed reports why e's Resumed can't be booked: on an entry that
+// isn't an upload's record, or a continuation of one; recorded at or before
+// its Start; or of a negative size, or one above e's own.
+func (e *AccrualEntry) validateResumed() error {
+	r := e.Resumed
+	switch {
+	case r == nil:
+		return nil
+	case e.Origin != AccrualFromRecord && e.Origin != AccrualByHand:
+		return fmt.Errorf("it records what a resume's interrupted runs stored, but a %s entry records no resume", e.Origin)
+	case !r.At.After(e.Start):
+		return fmt.Errorf("its resume's record at %s isn't after its start (%s)", r.At.UTC().Format(time.RFC3339Nano), e.Start.UTC().Format(time.RFC3339Nano))
+	case r.StoredBytes < 0 || r.Objects < 0:
+		return fmt.Errorf("what its interrupted runs stored has a negative size: %d bytes, %d objects", r.StoredBytes, r.Objects)
+	case r.StoredBytes > e.PricedBytes() || r.Objects > e.Objects:
+		return fmt.Errorf("what its interrupted runs stored, %d bytes in %d objects, is more than it stores, %d bytes in %d objects",
+			r.StoredBytes, r.Objects, e.PricedBytes(), e.Objects)
+	}
+	return nil
 }
 
 // standsForARecord reports whether e is the entry of one legacy record (its
@@ -656,9 +758,14 @@ type accrualCharge struct {
 // the entry's settled accrual (accrueFrom) when it is dated before it: the
 // digest already holds the storage before that, so the rest of the minimum is
 // booked there. A settled close books no charge: its early deletion is in the
-// digest. A charge is the rest of the minimum, which counts from Start
-// whatever the re-pricings, at the rate in force where the close takes
-// effect: a later re-pricing changes no charge booked before it.
+// digest. A charge is the rest of the minimum, which counts from the
+// entry's record (recordedAt) whatever the re-pricings, at the rate in force
+// where the close takes effect: a later re-pricing changes no charge booked
+// before it.
+//
+// A resumed upload's entry (Resumed) stores what its interrupted runs stored
+// from Start until its record, and its own size from then (#2199). A close
+// dated before the record takes effect there.
 //
 // Known, and accepted because it errs high: a late prune dated before a
 // settled prune applies before it, by their At, though its charge is booked
@@ -671,6 +778,15 @@ func (e *AccrualEntry) timeline() ([]accrualSpan, []accrualCharge) {
 	var spans []accrualSpan
 	var charges []accrualCharge
 	cur := accrualSpan{from: e.Start.UTC(), bytes: e.PricedBytes(), objects: e.Objects}
+	if r := e.Resumed; r != nil && r.At.After(e.Start) {
+		// #2199: what the interrupted runs stored, until the resume's
+		// record, and the whole upload from it. A close dated before the
+		// record takes effect there (cur.from).
+		at := r.At.UTC()
+		spans = e.atRates(spans, accrualSpan{from: cur.from, to: at, bytes: min(max(r.StoredBytes, 0), cur.bytes),
+			objects: min(max(r.Objects, 0), cur.objects)})
+		cur.from = at
+	}
 	lo := e.accrueFrom().UTC()
 	minEnd := e.minimumEnd()
 	for _, c := range e.orderedCloses() {
@@ -828,11 +944,27 @@ func fraction(part, whole int64) float64 {
 	return float64(part) / float64(whole)
 }
 
+// validateSmall reports why e's Small can't be its small objects: they are
+// part of its own, and an entry whose objects aren't known has none to say.
+func (e *AccrualEntry) validateSmall() error {
+	if e.Small == nil {
+		return nil
+	}
+	if e.Objects <= 0 {
+		return errors.New("it records its small objects, but not how many objects it stores")
+	}
+	if err := e.Small.Validate(e.Objects, e.PricedBytes()); err != nil {
+		return fmt.Errorf("its small objects: %w", err)
+	}
+	return nil
+}
+
 // monthly is a calendar month of bytes stored as objects objects in e's
 // class at e's rate, as S3 bills it and as EstimateArchivalCost prices it:
-// the billed size (pricingfallback.BilledStorageGB) at the class's price, the
+// the billed size (pricingfallback.BilledObjects) at the class's price, the
 // archive classes' 8 KB an object at STANDARD's, and Intelligent-Tiering's
-// monitoring fee.
+// monitoring fee. Each object is billed at the class's minimum where e knows
+// its small objects (Small), and on the average where it doesn't (#2198).
 func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
 	return e.monthlyAt(&e.Rate, bytes, objects)
 }
@@ -843,17 +975,17 @@ func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist
 		return pricelist.Amount{}
 	}
 	bytes = max(bytes, 0)
-	sizeGB := float64(bytes) / (1 << 30)
 	if objects <= 0 {
-		objects = AssumedObjects(sizeGB)
+		objects = AssumedObjects(float64(bytes) / (1 << 30))
 	}
-	avgObjectKB := float64(bytes) / float64(objects) / 1024
-	billed := pricingfallback.BilledStorageGB(e.Class, int(objects), sizeGB, avgObjectKB)
+	// #2198: each object at the class's minimum, and the fee on each of 128
+	// KB or more, where e knows its small objects.
+	billed, monitored := pricingfallback.BilledObjects(e.Class, objects, bytes, e.Small, e.Objects, e.PricedBytes())
 	m := pricelist.Rate{List: r.List, Net: r.Net}.Cost(billed.ClassGB)
 	if billed.StandardGB > 0 {
 		m = m.Plus(pricelist.Rate{List: r.StandardList, Net: r.StandardNet}.Cost(billed.StandardGB))
 	}
-	if fee := pricingfallback.MonitoringCost(e.Class, int(objects), avgObjectKB); fee > 0 {
+	if fee := pricingfallback.MonitoringCostOf(e.Class, monitored); fee > 0 {
 		thousands := fee / pricingfallback.IntelligentTieringMonitoringFee
 		m = m.Plus(pricelist.Rate{List: r.MonitoringList, Net: r.MonitoringNet}.Cost(thousands))
 	}
@@ -881,8 +1013,9 @@ func (e *AccrualEntry) ClosedAt() (time.Time, bool) {
 
 // Cost is what e accrued in [from, to), past its settled accrual: storage
 // over the overlap of each stored span with the window, its requests if it
-// started in the window, and the early-deletion charges booked in it. A
-// window that runs past now projects the open spans to its end.
+// was recorded in the window (recordedAt), and the early-deletion charges
+// booked in it. A window that runs past now projects the open spans to its
+// end.
 func (e *AccrualEntry) Cost(from, to time.Time) AccrualCost {
 	var c AccrualCost
 	if !to.After(from) {
@@ -900,7 +1033,7 @@ func (e *AccrualEntry) Cost(from, to time.Time) AccrualCost {
 			c.Storage = c.Storage.Plus(e.monthlyAt(s.rate, s.bytes, s.objects).Times(storageMonths(a, b)))
 		}
 	}
-	if within(e.Start, from, to) && !e.Start.Before(lo) {
+	if at := e.recordedAt(); within(at, from, to) && !at.Before(lo) { // #2199: a resume's at its record
 		c.Requests = e.OneTime
 	}
 	for _, ch := range charges { // never before lo, nor a settled close's
@@ -990,6 +1123,9 @@ func (e *AccrualEntry) validate() error {
 	if err := e.validateChunks(); err != nil {
 		return err
 	}
+	if err := e.validateSmall(); err != nil {
+		return err
+	}
 	switch e.Left {
 	case "":
 	case AccrualLeftCarried, AccrualLeftGone:
@@ -1031,6 +1167,9 @@ func (e *AccrualEntry) validate() error {
 		}
 	}
 	if err := e.validateRepricings(); err != nil {
+		return err
+	}
+	if err := e.validateResumed(); err != nil {
 		return err
 	}
 	return e.validateListings()
@@ -1390,7 +1529,7 @@ func (l AccrualLedger) settle(boundary time.Time) AccrualLedger {
 			// One whose record has left the legacy ledger, which adoption has
 			// counted, isn't kept: no adoption can find the record again.
 			if i, found := d.droppedAt(e.ID); !found && e.Left == "" {
-				d.Dropped = slices.Insert(d.Dropped, i, AccrualDropped{ID: e.ID, Origin: e.Origin, RawBytes: e.RawBytes, Start: e.Start.UTC()})
+				d.Dropped = slices.Insert(d.Dropped, i, AccrualDropped{ID: e.ID, Origin: e.Origin, RawBytes: e.RawBytes, Start: e.recordedAt().UTC()})
 			}
 		} else {
 			for j := range e.Closes {
@@ -1481,10 +1620,15 @@ func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
 	// record (R5), and its minimum is the adopting binary's table. So against
 	// the copy written with the record, those are the record's copy's.
 	adoption := (a.Origin == AccrualFromRecord) != (b.Origin == AccrualFromRecord)
+	// #2199: an adoption of a resume's record starts at the record, and the
+	// copy written with it at the first run's start (Resumed). The record's
+	// copy is kept, and accrues from its start, unless the adoption's accrual
+	// was settled past the record.
+	resumed := adoption && a.Origin == AccrualFromRecord && a.Resumed != nil && a.Resumed.At.Equal(b.Start)
 	if a.Project != b.Project || a.UploadID != b.UploadID || a.Class != b.Class ||
 		a.RecordedClass != b.RecordedClass || a.Region != b.Region || a.RawBytes != b.RawBytes ||
 		a.Chunks.key() != b.Chunks.key() ||
-		!a.Start.Equal(b.Start) || !sameHand(a.Hand, b.Hand) ||
+		!a.Start.Equal(b.Start) && !resumed || !sameHand(a.Hand, b.Hand) ||
 		!adoption && (a.StoredBytes != b.StoredBytes || a.Objects != b.Objects || a.MinDays != b.MinDays) {
 		return AccrualEntry{}, fmt.Errorf("two copies of accrual entry %q differ in what was recorded", a.ID)
 	}
@@ -1497,6 +1641,9 @@ func mergeEntry(fresh, other AccrualEntry) (AccrualEntry, error) {
 	}
 	a.Left = cmp.Or(a.Left, b.Left)
 	a.AccrueFrom = fresh.AccrueFrom
+	if resumed && fresh.Origin != AccrualFromRecord && !fresh.AccrueFrom.After(fresh.Start) {
+		a.AccrueFrom = a.Start // the adoption's, which nothing settled
+	}
 	byID := make(map[string]AccrualClose, len(fresh.Closes)+len(other.Closes))
 	for _, c := range fresh.Closes {
 		byID[c.ID] = c

@@ -195,6 +195,10 @@ type CostEstimate struct {
 	// rates are the prices the storage was priced at, which the accrual entry
 	// recorded with the estimate accrues at (#1472, P11).
 	rates estimateRates
+	// small is the small objects the storage was priced with, per object
+	// (#2198), which the accrual entry recorded with the estimate keeps; nil
+	// when priced on the average.
+	small *pricingfallback.SmallObjects
 }
 
 // estimateRates are an estimate's storage prices: the class's, STANDARD's
@@ -342,10 +346,26 @@ func NewPricingManager(cfg *config.PricingConfig, awsCfg aws.Config, logger *slo
 //
 // Each object is billed as S3 bills it (pricingfallback.BilledStorageGB): at
 // least the class's minimum size, and GLACIER's and DEEP_ARCHIVE's 40 KB on
-// every object, 32 KB at the class's price and 8 KB at STANDARD's. Its
+// every object, 32 KB at the class's price and 8 KB at STANDARD's. The
+// objects' sizes aren't given, so the minimum is applied to their average,
+// which errs low on a mix of small and large ones, and INTELLIGENT_TIERING's
+// fee is charged on as many as their bytes can hold at 128 KB each, which
+// errs high (#2198). Its
 // requests are those CargoShip sends it with (pricingfallback.RequestsToUpload):
 // one PutObject, or a multipart upload of 64 MiB parts (#1528).
 func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float64, objects int64, storageClass config.StorageClass, region string) (*CostEstimate, error) {
+	return pm.estimateArchival(ctx, sizeGB, objects, nil, storageClass, region)
+}
+
+// estimateArchival is EstimateArchivalCost of objects whose small objects,
+// those under 128 KB, are small (#2198): each object is billed at the
+// class's minimum, and INTELLIGENT_TIERING's fee charged on each of 128 KB
+// or more. small nil is not known: the minimum is then applied to the
+// average object size, which errs low on a mix of sizes, and the fee charged
+// on as many objects as the bytes can hold (pricingfallback.MonitoredAtMost),
+// which errs high. Small objects with an assumed object count aren't known.
+func (pm *PricingManager) estimateArchival(ctx context.Context, sizeGB float64, objects int64, small *pricingfallback.SmallObjects,
+	storageClass config.StorageClass, region string) (*CostEstimate, error) {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 
@@ -375,6 +395,7 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	if objects <= 0 {
 		objects = AssumedObjects(sizeGB)
 		estimate.ObjectsAssumed = true
+		small = nil
 	}
 	estimate.Objects = objects
 	stored := int(objects)
@@ -384,7 +405,16 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	// #1391: each price net of the contract pricing, with its list beside.
 	// #1528: GLACIER's and DEEP_ARCHIVE's 8 KB an object is STANDARD storage,
 	// at STANDARD's rate; a 40 KB minimum at the class's rate undercounted it.
+	// #2198: each object at the minimum, and the fee on each of 128 KB or
+	// more, where small says which they are.
 	billed := pricingfallback.BilledStorageGB(storageClass, stored, sizeGB, avgObjectKB)
+	bytes := int64(math.Round(sizeGB * (1 << 30)))
+	monitored := pricingfallback.MonitoredAtMost(objects, bytes)
+	if small != nil {
+		s := *small
+		estimate.small = &s
+		billed, monitored = pricingfallback.BilledObjects(storageClass, objects, bytes, &s, objects, bytes)
+	}
 	storage := pm.contract.Rate(storageClass, pricingfallback.ComponentStorage, "", storagePrice)
 	storageCost := storage.Cost(billed.ClassGB)
 	pm.usedPrice(estimate, pricingfallback.ComponentStorage, string(storageClass), storageCacheKey(storageClass, region), storage)
@@ -407,7 +437,7 @@ func (pm *PricingManager) EstimateArchivalCost(ctx context.Context, sizeGB float
 	// archive classes' overhead.
 	estimate.Breakdown.StorageBreakdown["minimum_size_penalty"] = storageCost.NetCost - sizeGB*storage.Net
 
-	listMonitoring := pricingfallback.MonitoringCost(storageClass, stored, avgObjectKB)
+	listMonitoring := pricingfallback.MonitoringCostOf(storageClass, monitored)
 	monitoring := pm.contract.Rate(storageClass, pricingfallback.ComponentMonitoring, "", pricingfallback.IntelligentTieringMonitoringFee)
 	estimate.rates.monitoring = monitoring
 	estimate.MonitoringCostListNet = monitoring.Cost(listMonitoring / pricingfallback.IntelligentTieringMonitoringFee)

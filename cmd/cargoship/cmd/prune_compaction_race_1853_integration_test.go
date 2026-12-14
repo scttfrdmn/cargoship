@@ -237,7 +237,7 @@ func (e *uploadEmulator) rebalanceRead(m *manifest.Manifest, src manifest.Manife
 // files no longer restored. The rewrite now reads the manifest back, and is
 // stored only if that is the one the upload stored and is still there, so it
 // is left as the balance stored it, and the upload says the annotations
-// weren't written.
+// weren't written. Since #2213 that is exit 1, with the upload kept.
 func TestUploadDVCAuto_ABalanceBeforeTheRewriteIsntOverwritten(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -267,8 +267,11 @@ func TestUploadDVCAuto_ABalanceBeforeTheRewriteIsntOverwritten(t *testing.T) {
 				balanceOut, balanceErr = e.balanceNow(prefix, id)
 			})
 			out, err := e.upload(t, src, prefix, "--direct-upload=false", "--shard-count", "4", "--dvc-auto")
-			require.NoError(t, err, out)
+			require.Error(t, err, "#2213: a --dvc-auto step that failed exits 1:\n%s", out)
+			assert.Equal(t, ExitError, ExitCode(err), "%v", err)
 			require.NotEmpty(t, id, "the hook must run")
+			assert.Contains(t, err.Error(), "upload "+id+" is stored", "the error names the upload it kept")
+			assert.Contains(t, err.Error(), "--dvc-auto failed")
 			require.NoError(t, balanceErr, "the balance before the rewrite must succeed:\n%s", balanceOut)
 			require.Contains(t, balanceOut, "Deleted 1 of 1 vacated chunk(s)", "the balance must delete the chunk it vacated")
 

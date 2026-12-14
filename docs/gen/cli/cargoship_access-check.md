@@ -9,8 +9,10 @@ public access, wildcard-principal grants in the bucket policy or ACL, object
 ownership, and the scoping of the default SSE-KMS key policy.
 
 This is a read-only posture report — it makes no changes and always exits 0 when
-it can reach the bucket (findings are informational). It is deliberately scoped
-to user/group access controls, not a general security audit.
+it can reach the bucket (findings are informational). A bucket that doesn't
+exist, credentials S3 refuses, or an S3 that answers none of the checks, is a
+bucket it can't reach: it writes no report for it and exits 1. It is
+deliberately scoped to user/group access controls, not a general security audit.
 
 Each check degrades gracefully: if the calling principal lacks permission for a
 check, that check reports "unknown" with the IAM action it needs, and the rest

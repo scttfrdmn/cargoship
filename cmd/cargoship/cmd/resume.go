@@ -320,7 +320,8 @@ By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
 Use --older-than to specify a custom age threshold. Give one or the other.
 Give an upload ID to remove that upload's state alone, whatever its age, as
-a refused resume says to.
+a refused resume says to. It removes a state file that can't be read too,
+which the other forms skip, and warns that it couldn't be read.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -348,7 +349,7 @@ Each file is typically 10-50 KB.
 				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
 			}
 			if len(args) == 1 {
-				return cleanUploadState(cmd.OutOrStdout(), args[0], cleanCompleted || olderThan != "")
+				return cleanUploadState(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], cleanCompleted || olderThan != "")
 			}
 			if olderThan != "" {
 				maxAge, err = parseAge(olderThan)
@@ -400,7 +401,13 @@ Each file is typically 10-50 KB.
 // deleted; `resume clean` removed only states of an age, so it removed every
 // other one that old too, or none. filtered is set when --completed or
 // --older-than was given as well, which choose states another way.
-func cleanUploadState(w io.Writer, id string, filtered bool) error {
+//
+// #2211: a state file that can't be read or parsed is removed too, and warn
+// says so. LoadState failed on it, so `resume clean <id>` exited 1, the other
+// forms skip such a file, and every `resume` and `resume list` warned of it
+// from then on. The ID is checked first, so only the state directory's file
+// for it is removed.
+func cleanUploadState(w, warn io.Writer, id string, filtered bool) error {
 	if filtered {
 		return fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
 			"states another way; give one", ErrUsage)
@@ -409,7 +416,10 @@ func cleanUploadState(w io.Writer, id string, filtered bool) error {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	}
 	if _, err := resume.LoadState(id); err != nil {
-		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+		if errors.Is(err, resume.ErrStateNotFound) {
+			return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
 	if err := resume.DeleteState(id); err != nil {
 		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
@@ -1650,6 +1660,14 @@ func resumeRecordedBytes(m *manifest.Manifest, result *pipeline.Result, fallback
 // state's exclusions and include list (gateScan, #2097 re-review). A scan
 // that fails leaves the state's counts. The archive's frames are the size
 // the state recorded (L2), which the resume runs with.
+//
+// #2199: and what the interrupted runs stored (CompletedBytes), which no
+// record counts: the resume records the whole upload, so the gate counts
+// that part too (budgetLoad.stored), in the volume quota, and in a cost
+// budget's window from the state's StartTime, as the record books it. Its
+// files are counted as the rest are, at the most. Gated on what is left
+// alone, the part already stored was booked without ever being checked
+// against the budget.
 func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 	cfg := newResumePipelineConfig(state, nil, nil, io.Discard)
 	left := max(state.TotalFiles-state.CompletedFiles, 0)
@@ -1663,14 +1681,23 @@ func resumeGateLoad(ctx context.Context, state *resume.UploadState) budgetLoad {
 		left = max(left, int64(len(files))-state.CompletedFiles)
 		leftBytes = max(leftBytes, scanned-state.CompletedBytes)
 	}
-	load := budgetLoad{
-		sizeGB:  float64(leftBytes) / (1 << 30),
-		objects: gateObjects(ctx, cfg, state.SourceDir, int(left)),
-		classes: autoTierClasses(cfg.TierSelector),
+	direct := gateObjects(ctx, cfg, state.SourceDir, 1) > 0
+	part := func(bytes, n int64) budgetLoad {
+		l := budgetLoad{sizeGB: float64(bytes) / (1 << 30), classes: autoTierClasses(cfg.TierSelector)}
+		if direct {
+			l.objects = n
+		}
+		if l.objects == 0 {
+			l.members = resumeMembers(state.SourceDir, files, scanErr, n)
+			l.members.FrameSize = cfg.FrameSize
+		}
+		return l
 	}
-	if load.objects == 0 {
-		load.members = resumeMembers(state.SourceDir, files, scanErr, left)
-		load.members.FrameSize = cfg.FrameSize
+	load := part(leftBytes, left)
+	if done := max(state.CompletedBytes, 0); done > 0 {
+		stored := part(done, max(state.CompletedFiles, 0))
+		stored.since = state.StartTime
+		load.stored = &stored
 	}
 	return load
 }

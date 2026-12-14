@@ -265,8 +265,11 @@ is 1–100 and `shard_strategy` is one of round-robin/hash/size/type/directory;
 `magika.timeout` parses as a duration.
 
 It ticks ✅ only beside a key from [Which keys are read](#which-keys-are-read).
-The `upload`, `metrics`, `logging` and `cargohold` values, defaults included, are
-checked but shown with ℹ️ and "(not read)", since no command reads them. Then it
+The `upload`, `metrics`, `logging` and `cargohold` keys the file sets are
+checked but shown with ℹ️ and "(not read)", since no command reads them; a
+section the file sets none of says "None set". Before v0.53.0 every one of their
+defaults was listed too, set or not
+([#2217](https://github.com/scttfrdmn/cargoship/issues/2217)). Then it
 lists the file's keys that have no effect, and its "Warnings: N" counts each of
 them as well as each ⚠️ check. Before v0.52.0 those keys weren't counted, so a
 file of unread keys could validate with "Warnings: 0" under the list of them, and

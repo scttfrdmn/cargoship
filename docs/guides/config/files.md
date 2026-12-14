@@ -140,6 +140,12 @@ v0.52.0 it left those keys out, so a file whose keys were all unread could repor
 `Warnings: 0` under the list of them, and it ticked ✅ beside defaults nothing reads
 ([#1630](https://github.com/scttfrdmn/cargoship/issues/1630)).
 
+`config` takes one mode at a time: `--generate`, `--validate` (or
+`--validate-detailed`), `--show` or `--edit`. Since v0.53.0 two of them are a
+usage error (exit 2), as are `--format` without `--show` and `--file` with no
+mode. Before, `--validate --show` validated and dropped the show, and
+`config --format json` alone printed the help and exited 0.
+
 ## Editing
 
 ```bash

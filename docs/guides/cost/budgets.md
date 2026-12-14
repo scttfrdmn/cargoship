@@ -532,6 +532,10 @@ Window: calendar month, 2026-12-01 to 2026-12-31 (UTC): $310.20 accrued so far
   Status:            ✅ OK
 ```
 
+The Window line gives an accrual under $0.01 to four decimals, and one under
+$0.0001 as `< $0.0001` (it read `$0.0000`, as if nothing had accrued, before
+[#2217](https://github.com/scttfrdmn/cargoship/issues/2217)).
+
 The totals are everything recorded for the project. The volume check uses
 them. The cost budget's section gives the recorded spend, cumulative, and a
 projection from it, not the window's projected total that
@@ -727,8 +731,22 @@ What each one checks, and records once it has stored its data:
 | `create upload --project P` | `P`, then the global ceiling | all the `SOURCE_DIR`s together, before the first | each directory's upload, under the same rule as `upload` |
 | `migrate --project P` | `P`, then the global ceiling | the files extracted from the archive | under the same rule as `upload` |
 | `sync --project P` | `P`, then the global ceiling | the new and changed files | with `--project`, or whenever a budget store exists |
-| `resume ID` | the project the upload's state records (its `--project`; a `ghostship run` cycle's writer id, when a budget store exists), then the global ceiling | what is left to upload | the whole upload, under the same rule as `sync` |
+| `resume ID` | the project the upload's state records (its `--project`; a `ghostship run` cycle's writer id, when a budget store exists), then the global ceiling | the whole upload: what is left to upload, and what the interrupted runs stored (below) | the whole upload, under the same rule as `sync` |
 | `ghostship run` | the writer id, then the global ceiling | each cycle's changes | each cycle, when a budget store exists, so a per-writer quota fills |
+
+Since v0.53.0 `resume` checks what the interrupted runs stored as well as
+what is left to upload, since it records the whole upload
+([#2199](https://github.com/scttfrdmn/cargoship/issues/2199)). The volume
+quota counts both. A cost budget's window counts what was stored from when
+the upload's first run started (the state's start time), or from the
+window's start when that is later, with what is left from now. Before, the
+part already stored was recorded without ever being checked, so a resume
+that fitted the budget could take it over. A resume that the whole upload
+doesn't fit is refused before it stores anything. What the interrupted runs
+stored stays stored and billed either way: delete the upload, or raise the
+budget, to go on. The resume's record still starts the upload's
+[accrual entry](#the-accrual-ledger) at the resume, so the storage between
+the interruption and the resume isn't booked there yet (#2199).
 
 Without `--project`, only the global ceiling applies. Each of these takes
 `--ignore-budget` to skip the check. It skips only the check: what the
@@ -942,7 +960,14 @@ stops accruing there:
   the ones it set out to delete. A version's compacted manifest names objects
   of the versions an earlier prune deleted, so a prune or delete of it closes
   what it deletes of theirs too. `scuttle` and the purge close every upload
-  under the prefix they delete.
+  under the prefix they delete. A `scuttle` of a prefix inside an upload's
+  root, such as `<prefix>/uploads/<id>/files/sub/`, deletes part of the
+  upload: it lists the rest of the upload's root after the deletion, and the
+  entry stays open on what is left there
+  ([#2216](https://github.com/scttfrdmn/cargoship/issues/2216)). Before
+  v0.53.0 it closed the whole entry, and a `budget reconcile` found the rest
+  untracked. When S3 refuses that listing, the scuttle names the upload and
+  leaves its entries open as they are.
 - An object belongs to the upload whose root it is under, the outermost
   `uploads/<id>/` in its key that is an upload: one with an open entry, or
   whose manifest is listed, final or partial (an interrupted upload's). A

@@ -84,6 +84,8 @@ func UploadSettingsFromConfig(config *PipelineConfig) *resume.UploadSettings {
 		EnableDeduplication:  config.EnableDeduplication,
 		TagChunks:            config.TagChunks,
 		TierChunkingStrategy: config.TierChunkingStrategy,
+		GitMetadata:          cloneGitMetadata(config.GitMetadataData), // #2202
+		DVCPipeline:          cloneDVCPipeline(config.DVCPipelineData),
 	}
 	if ts := config.TierSelector; ts != nil && ts.Enabled {
 		s.Tier = &resume.TierSettings{
@@ -149,6 +151,8 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn 
 	config.EnableDeduplication = s.EnableDeduplication
 	config.TagChunks = s.TagChunks
 	config.TierChunkingStrategy = s.TierChunkingStrategy
+	config.GitMetadataData = cloneGitMetadata(s.GitMetadata) // #2202
+	config.DVCPipelineData = cloneDVCPipeline(s.DVCPipeline)
 	KeepTransferMode(config, s.TransferMode) // #1282
 	config.TierSelector = nil
 	if t := s.Tier; t != nil {
@@ -162,6 +166,46 @@ func ApplyUploadSettings(config *PipelineConfig, s *resume.UploadSettings, warn 
 			FallbackToMtime: t.FallbackToMtime,
 		}
 	}
+}
+
+// KeepRecordedProvenance gives config, the pipeline of `upload --resume`, the
+// --git-metadata and --dvc-stage provenance state's upload recorded (#2202),
+// where this run extracted none: the flags weren't given again, or the
+// extraction failed. The pipeline embeds it only as it finalizes the
+// manifest, so the partial manifest has none, and the resume wrote a manifest
+// with neither. A run given the flags again keeps what it extracted now, as
+// `upload --resume` takes its settings from its flags. state may be nil, and
+// a state saved before v0.53.0 records neither.
+func KeepRecordedProvenance(config *PipelineConfig, state *resume.UploadState) {
+	if state == nil || state.Settings == nil {
+		return
+	}
+	if config.GitMetadataData == nil {
+		config.GitMetadataData = cloneGitMetadata(state.Settings.GitMetadata)
+	}
+	if config.DVCPipelineData == nil {
+		config.DVCPipelineData = cloneDVCPipeline(state.Settings.DVCPipeline)
+	}
+}
+
+// cloneGitMetadata returns a copy of g, nil for nil.
+func cloneGitMetadata(g *manifest.GitMetadata) *manifest.GitMetadata {
+	if g == nil {
+		return nil
+	}
+	c := *g
+	return &c
+}
+
+// cloneDVCPipeline returns a copy of d, with its own slices and map of
+// params, whose values are shared; nil for nil.
+func cloneDVCPipeline(d *manifest.DVCPipeline) *manifest.DVCPipeline {
+	if d == nil {
+		return nil
+	}
+	c := *d
+	c.Deps, c.Outputs, c.Params = slices.Clone(d.Deps), slices.Clone(d.Outputs), maps.Clone(d.Params)
+	return &c
 }
 
 // KeepRecordedAccesses makes sel, the tier selector of a resume of state's

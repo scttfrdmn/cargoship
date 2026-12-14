@@ -99,6 +99,60 @@ func TestRunWithJSONResult_ALeftOutRunPrintsItsResult(t *testing.T) {
 	assert.NotContains(t, got, "error")
 }
 
+// TestUploadOutcome_ALeftOutRunWhoseDVCStepFailed pins how upload ends once
+// its manifest is stored, when it left files out (#1766), when a DVC step
+// failed (#2213), and when both happened: the files are listed whenever any
+// were left out, either exits 1, and with both the error names both, so
+// --json still carries skipped_files beside the DVC failure.
+func TestUploadOutcome_ALeftOutRunWhoseDVCStepFailed(t *testing.T) {
+	dvcErr := errors.New("--generate-dvc-files failed: cargoship-test 2213")
+	for _, tc := range []struct {
+		name     string
+		result   *pipeline.Result
+		dvc      error
+		wantErr  bool
+		wantLeft bool
+		wantDVC  bool
+	}{
+		{"neither", leftOut1766(), nil, false, false, false},
+		{"files left out", leftOut1766("/src/a.db"), nil, true, true, false},
+		{"a DVC step failed", leftOut1766(), dvcErr, true, false, true},
+		{"both", leftOut1766("/src/a.db"), dvcErr, true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var w bytes.Buffer
+			err := uploadOutcome(&w, tc.result, "b1766", "p", tc.dvc)
+			if !tc.wantErr {
+				assert.NoError(t, err)
+				assert.Empty(t, w.String())
+				return
+			}
+			require.Error(t, err)
+			assert.Equal(t, ExitError, ExitCode(err))
+
+			var left *pipeline.SkippedFilesError
+			assert.Equal(t, tc.wantLeft, errors.As(err, &left), "the files left out are in its error: %v", err)
+			assert.Equal(t, tc.wantLeft, strings.Contains(w.String(), "Upload u1766 left out 1 file"), "and on stderr: %q", w.String())
+			assert.Equal(t, tc.wantDVC, errors.Is(err, dvcErr), "the DVC failure is in its error: %v", err)
+			if tc.wantDVC {
+				assert.Contains(t, err.Error(), "upload u1766 is stored (s3://b1766/p), but --generate-dvc-files failed")
+			}
+
+			c := &cobra.Command{}
+			var out, errOut bytes.Buffer
+			c.SetOut(&out)
+			c.SetErr(&errOut)
+			jerr := runWithJSONResult(c, &uploadResult{UploadID: "u1766"}, func() error { return err })
+			assert.Equal(t, ExitError, ExitCode(jerr), "--json exits 1 too")
+			var got map[string]any
+			require.NoError(t, json.Unmarshal(out.Bytes(), &got), out.String())
+			assert.EqualValues(t, 1, got["exit_code"])
+			assert.Equal(t, err.Error(), got["error"], "--json's error names all of it")
+			assert.Equal(t, tc.wantLeft, got["skipped_files"] != nil, "--json lists the files left out: %v", got)
+		})
+	}
+}
+
 // TestRecordCycleResult_LeftOutFilesAreAWarning pins #1766 in the
 // heartbeat: a cycle that left files out stored the rest, so its source is
 // OK, with the warning beside any other (amber), and the writer is healthy.

@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/scttfrdmn/cargoship/pkg/aws/config"
 	pricelist "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
+	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 )
 
 // CostReporter handles cost reporting and analytics
@@ -319,6 +320,13 @@ func (cr *CostReporter) RecordArchivalCost(ctx context.Context, fileName string,
 // files. 0 is not measured, and the record is priced on SizeBytes, which
 // overstates the cost of compressible data rather than understating it.
 //
+// Small is, of its Objects, those under 128 KB, their count and bytes, when
+// the caller knows each object's size (#2198): the record and its accrual
+// entry then bill each object at the class's minimum, and charge
+// INTELLIGENT_TIERING's fee on each of 128 KB or more. nil is not known, and
+// the class is priced on its average object size (EstimateArchivalCost).
+// Small objects that don't fit the class are dropped, with a warning.
+//
 // Location is the s3://bucket/prefix the upload stored the class's objects
 // under, in UploadLocation's form, which its accrual entry keeps (#1472, the
 // #1444 plan's PR 4): a delete there closes the entry (#1473), and reconcile
@@ -330,7 +338,33 @@ type ClassUsage struct {
 	SizeBytes    int64
 	StoredBytes  int64
 	Objects      int64
+	Small        *pricingfallback.SmallObjects
 	Location     string
+	// Resumed is, for a resume's record of the whole upload, what its
+	// interrupted runs stored of the class before it, and since when
+	// (#2199). nil for any other upload. The class's accrual entry then
+	// accrues that much from Resumed.Since (AccrualEntry.Resumed). Recorded
+	// from the record's time, the storage between the interruption and the
+	// resume was never booked.
+	Resumed *ResumedUsage
+}
+
+// ResumedUsage is what a resumed upload's interrupted runs stored of a class
+// before the resume (#2199), for ClassUsage.Resumed.
+type ResumedUsage struct {
+	// Since is when the upload's first run started
+	// (resume.UploadState.StartTime): the earliest any of it was stored. A
+	// zero Since, or one not before the record, records the class as an
+	// upload is recorded, from the record's time.
+	Since time.Time
+	// Bytes is the raw bytes they stored (resume.UploadState.CompletedBytes).
+	// The entry books no more than its own size from Since: its stored
+	// bytes, when measured, or its raw bytes. A class an --auto-tier upload
+	// stored only part of them in may be given them all, which errs high.
+	Bytes int64
+	// Objects is the data objects they stored, 0 when not known: the
+	// class's every object is then counted from Since, which errs high.
+	Objects int64
 }
 
 // RecordArchivalCosts records an archival operation that stored data in one
@@ -352,6 +386,7 @@ type pricedRecord struct {
 	record   CostRecord
 	estimate *CostEstimate
 	location string
+	resumed  *ResumedUsage // #2199
 }
 
 // recordArchivalCosts is RecordArchivalCosts, returning what it recorded.
@@ -368,7 +403,7 @@ func (cr *CostReporter) recordArchivalCosts(ctx context.Context, fileName string
 			return nil, err
 		}
 		record.OperationID = opID
-		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location})
+		records = append(records, pricedRecord{record: record, estimate: estimate, location: u.Location, resumed: u.Resumed})
 	}
 	for _, r := range records {
 		cr.RecordCost(r.record) // keeps its identity: it has a time
@@ -387,7 +422,20 @@ func (cr *CostReporter) archivalRecord(ctx context.Context, at time.Time, fileNa
 	if u.StoredBytes > 0 {
 		pricedGB = float64(u.StoredBytes) / (1024 * 1024 * 1024)
 	}
-	estimate, err := cr.pricingMgr.EstimateArchivalCost(ctx, pricedGB, u.Objects, u.StorageClass, region)
+	// #2198: per object, where the caller knows which are under 128 KB.
+	small := u.Small
+	if small != nil {
+		pricedBytes := u.SizeBytes
+		if u.StoredBytes > 0 {
+			pricedBytes = u.StoredBytes
+		}
+		if err := small.Validate(u.Objects, pricedBytes); err != nil {
+			cr.logger.Warn("budget store: an upload's small objects don't fit it; it is priced on its average object size",
+				"job_id", jobID, "storage_class", u.StorageClass, "error", err)
+			small = nil
+		}
+	}
+	estimate, err := cr.pricingMgr.estimateArchival(ctx, pricedGB, u.Objects, small, u.StorageClass, region)
 	if err != nil {
 		return CostRecord{}, nil, fmt.Errorf("failed to estimate archival cost: %w", err)
 	}

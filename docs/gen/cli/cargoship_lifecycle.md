@@ -14,6 +14,11 @@ bucket in s3://bucket/prefix). Its transitions move only archive chunks, which
 carry the object tag cargoship-object=chunk. Manifests are never transitioned,
 so sync, list, info, verify and restore keep working without a thaw.
 
+--prefix goes with --template only. --remove, --export, --import and showing
+the rules act on the whole bucket, whatever the prefix, so a --prefix with them
+is a usage error (exit 2), as is a --bucket, --prefix or --region with
+--list-templates, which reads no bucket.
+
 Chunks are tagged only when you opt in: upload or sync with --tag-chunks
 (ghostship: tag_chunks: true), which needs s3:PutObjectTagging. For data
 already uploaded without the tag, run 'cargoship lifecycle tag-existing
@@ -64,10 +69,10 @@ cargoship lifecycle [flags]
       --export string         Export the bucket's lifecycle rules to a file, as S3 returns them
   -h, --help                  help for lifecycle
       --import string         Import rules from a file (an --export, or a template); rules with other IDs are kept
-      --list-templates        List available policy templates
-      --prefix string         Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, "" for the whole bucket
+      --list-templates        List available policy templates (reads no bucket)
+      --prefix string         Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, "" for the whole bucket, and only with it
       --region string         AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --remove                Remove CargoShip's lifecycle rules (rules with other IDs are kept)
+      --remove                Remove every CargoShip lifecycle rule in the bucket, whatever its prefix (rules with other IDs are kept)
       --template string       Lifecycle policy template to apply
 ```
 

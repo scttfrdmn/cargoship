@@ -405,6 +405,13 @@ Examples:
 					return err
 				}
 			}
+			// #2213: --dvc-output-dir is where --generate-dvc-files writes
+			// the .dvc files; without it, the directory was ignored.
+			if !generateDVCFiles {
+				if err := flagsApplyOnly(cmd, "with --generate-dvc-files", "dvc-output-dir"); err != nil {
+					return err
+				}
+			}
 			uploadTagMap, err := parseUploadTags(uploadTags) // Issue #183
 			if err != nil {
 				return err
@@ -1395,6 +1402,9 @@ Examples:
 				pipelineConfig.UploadID = resumeUploadID
 				pipelineConfig.ResumeMode = true
 				pipelineConfig.ResumeUploadID = resumeUploadID
+				// #2202: and the provenance it was started with, unless this
+				// run extracted its own.
+				pipeline.KeepRecordedProvenance(pipelineConfig, resumed)
 			}
 
 			// #629: pre-write cap gate — refuse an upload that would exceed the
@@ -1585,6 +1595,11 @@ Examples:
 				recordUploadCost(ctx, cmd, "", storageClass, region, location, result, uploadedBytes, uploadedStored, nil)
 			}
 
+			// #2213: a DVC step that was asked for and failed fails the run
+			// (exit 1) once the rest is done, with the upload kept. It only
+			// warned, and the upload exited 0.
+			var dvcFailed error
+
 			// v0.13.0: DVC auto-annotation — annotate each FileEntry with its DVC stage
 			// by parsing dvc.yaml, then re-upload the manifest to S3 so that
 			// cargoship dvc stages / restore --dvc-stage work correctly.
@@ -1603,6 +1618,7 @@ Examples:
 					if rerr := rewriteFinalManifest(ctx, cmd.ErrOrStderr(), s3Client, mk, m, encryptManifest, stored); rerr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC annotation manifest re-upload failed: %v\n", rerr)
+						dvcFailed = fmt.Errorf("--dvc-auto failed: the stage annotations weren't stored: %w", rerr)
 					} else if !quiet {
 						fmt.Println("📋 DVC stage annotations written to manifest")
 					}
@@ -1625,6 +1641,7 @@ Examples:
 					if dvcErr != nil {
 						_, _ = fmt.Fprintf(cmd.ErrOrStderr(),
 							"⚠️  DVC file generation failed: %v\n", dvcErr)
+						dvcFailed = errors.Join(dvcFailed, fmt.Errorf("--generate-dvc-files failed: %w", dvcErr))
 					} else if !quiet {
 						fmt.Printf("📄 DVC files generated: %d .dvc files → %s\n", n, outDir)
 						if dvcKept > 0 {
@@ -1632,8 +1649,11 @@ Examples:
 						}
 						fmt.Println()
 					}
-				} else if !quiet {
-					fmt.Println("⚠️  DVC file generation skipped: manifest not available")
+				} else {
+					if !quiet {
+						fmt.Println("⚠️  DVC file generation skipped: manifest not available")
+					}
+					dvcFailed = errors.Join(dvcFailed, errors.New("--generate-dvc-files failed: the manifest isn't available"))
 				}
 			}
 
@@ -1692,8 +1712,9 @@ Examples:
 			jsonRes.Skipped.Symlinks += planSkipped.Symlinks // #1818 review round 3
 			jsonRes.Skipped.Special += planSkipped.Special
 			jsonRes.PreviousUploadID = prevUploadID
-			// #1766: the files it left out, which exit 1.
-			return leftOutError(cmd.ErrOrStderr(), result)
+			// #1766: the files it left out, and #2213: a DVC step that failed.
+			// Either exits 1, with the upload stored.
+			return uploadOutcome(cmd.ErrOrStderr(), result, bucket, prefix, dvcFailed)
 		},
 	}
 	// #1279: with --json, stdout is one result object and the run's own
@@ -1808,10 +1829,10 @@ Examples:
 			"was run with")
 
 	// Issue #180: DVC .dvc file generation
-	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload")
+	cmd.Flags().BoolVar(&generateDVCFiles, "generate-dvc-files", false, "Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1")
 	cmd.Flags().String("dvc-cache-dir", "", "Has no effect (deprecated)")
 	_ = cmd.Flags().MarkDeprecated("dvc-cache-dir", dvcCacheDirDeprecation)
-	cmd.Flags().StringVar(&dvcOutputDir, "dvc-output-dir", "", "Directory to write .dvc files (default: source directory)")
+	cmd.Flags().StringVar(&dvcOutputDir, "dvc-output-dir", "", "Directory to write .dvc files (default: source directory); only with --generate-dvc-files")
 
 	// Issue #183: DVC budget integration
 	cmd.Flags().StringVar(&dvcProject, "project", "", "Project ID for cost tracking (e.g. 'dvc_cache' for DVC remotes)")
@@ -1823,7 +1844,7 @@ Examples:
 	cmd.Flags().BoolVar(&includeGitMetadata, "git-metadata", false, "Embed Git repository metadata (commit, branch, tag, remote) in the manifest")
 
 	// v0.13.0: DVC stage auto-discovery
-	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name")
+	cmd.Flags().BoolVar(&dvcAuto, "dvc-auto", false, "Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1")
 
 	return cmd
 }
@@ -2254,6 +2275,9 @@ type incrementalPlan struct {
 	// are in fromChain too, so that copy is checked as a skipped file's is.
 	notRegular          []pipeline.NotRegularEntry
 	fromChainNotRegular []pipeline.NotRegularEntry
+	// excludes are the exclude patterns the scan left out (#2197), so a
+	// plan made again against prev's own files leaves them out too.
+	excludes []string
 }
 
 // noteNotRegular names on w the entries an incremental plan kept out of its
@@ -2456,6 +2480,15 @@ func incrementalParentMode(ctx context.Context, plan *incrementalPlan, fetch man
 // 2).
 func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
 	fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
+	return planIncrementalExcluding(ctx, w, prev, absPath, nil, fetch, located)
+}
+
+// planIncrementalExcluding is planIncrementalFrom leaving out of the plan
+// what excludes, a sync's exclude patterns, match, as the sync's scan does
+// (#2197). A resume of a sync plans with them (replanResume); `upload` takes
+// no --exclude.
+func planIncrementalExcluding(ctx context.Context, w io.Writer, prev *manifest.Manifest, absPath string,
+	excludes []string, fetch manifest.ChainFetcher, located func(context.Context, *manifest.Manifest) error) (*incrementalPlan, error) {
 	if err := located(ctx, prev); err != nil {
 		return nil, err
 	}
@@ -2466,25 +2499,28 @@ func planIncrementalFrom(ctx context.Context, w io.Writer, prev *manifest.Manife
 		}
 		_, _ = fmt.Fprintf(w, "⚠️  %v. Comparing with the files upload %s itself records instead, so a file unchanged since "+
 			"an earlier version is uploaded again\n", err, prev.UploadID)
-		return planOwnFiles(ctx, prev, absPath, fetch)
+		return planOwnFiles(ctx, prev, absPath, excludes, fetch)
 	}
-	return planWith(ctx, sc, prev, absPath, fetch, true)
+	return planWith(ctx, sc, prev, absPath, excludes, fetch, true)
 }
 
 // planOwnFiles is planIncrementalFrom comparing the tree with prev's own
 // files, as before #1723.
-func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, fetch manifest.ChainFetcher) (*incrementalPlan, error) {
+func planOwnFiles(ctx context.Context, prev *manifest.Manifest, absPath string, excludes []string,
+	fetch manifest.ChainFetcher) (*incrementalPlan, error) {
 	sc, err := pipeline.NewIncrementalScanner(prev, "")
 	if err != nil {
 		return nil, fmt.Errorf("create incremental scanner: %w", err)
 	}
-	return planWith(ctx, sc, prev, absPath, fetch, false)
+	return planWith(ctx, sc, prev, absPath, excludes, fetch, false)
 }
 
 // planWith is the plan of an upload built on prev, with sc comparing the tree
-// at absPath; chained says sc compares with prev's merged chain.
+// at absPath, leaving out what excludes match (#2197); chained says sc
+// compares with prev's merged chain.
 func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manifest.Manifest, absPath string,
-	fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
+	excludes []string, fetch manifest.ChainFetcher, chained bool) (*incrementalPlan, error) {
+	sc.Exclude(excludes)
 	files, err := sc.FilterFiles(absPath)
 	if err != nil {
 		return nil, fmt.Errorf("incremental scan of %s failed, so the change set is incomplete; nothing was uploaded: %w", absPath, err)
@@ -2498,6 +2534,7 @@ func planWith(ctx context.Context, sc *pipeline.IncrementalScanner, prev *manife
 		versionOrdinal: ordinal,
 		stats:          sc.Stats(),
 		notRegular:     sc.NotRegular(),
+		excludes:       excludes,
 	}
 	if chained {
 		plan.effective = sc.Previous()
@@ -2554,7 +2591,7 @@ func trustChainPlan(ctx context.Context, w io.Writer, plan *incrementalPlan, abs
 		return nil, err
 	}
 	_, _ = fmt.Fprint(w, chainFallbackWarning(plan, err))
-	return planOwnFiles(ctx, plan.prev, absPath, fetch)
+	return planOwnFiles(ctx, plan.prev, absPath, plan.excludes, fetch)
 }
 
 // maxNamedLostPaths is how many paths a warning or a refusal names of those

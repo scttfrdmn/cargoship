@@ -50,13 +50,11 @@ func TestDirectFileStored_AKeyStoredBeforeTheFixAtARootDetour(t *testing.T) {
 				SourcePath: "/src", Files: []manifest.FileEntry{
 					{Path: "/src/a", Size: 1, ModTime: t0, S3Key: tc.recorded, Mode: &mode},
 				}}
-			for _, skip := range []bool{false, true} {
-				head := &fakeHead{size: 1}
-				p := &Pipeline{config: &PipelineConfig{ResumeMode: true, SkipExisting: skip}, resumeIdx: newResumeIndex(recorded)}
-				got, err := p.directFileStored(context.Background(), a, tc.key, head, "bkt")
-				require.NoError(t, err)
-				assert.Equal(t, tc.want, got, "skip-existing %v", skip)
-			}
+			head := &fakeHead{size: 1}
+			p := &Pipeline{config: &PipelineConfig{ResumeMode: true}, resumeIdx: newResumeIndex(recorded)}
+			got, err := p.directFileStored(context.Background(), a, tc.key, head, "bkt")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 			read := manifest.NewObjectKeys(recorded, tc.prefix).Key(tc.recorded)
 			assert.Equal(t, tc.want, read == tc.recorded,
 				"the readers read the file at %s; the resume skips it only if that is the key its entry records", read)

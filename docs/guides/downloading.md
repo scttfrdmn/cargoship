@@ -78,6 +78,11 @@ download with two is refused (exit 2). It used to apply only the first of
 `--files`, `--pattern` and `--shard-ids`, in that order, and ignore the rest.
 
 A selection that matches nothing is an error (exit 1), not an empty download.
+A `--files` path that matches no file in the manifest gets a warning, and the
+other files are downloaded. The download then counts it as a failed file and
+exits 1 ("download incomplete: 1 of 2 file(s) failed"), as `restore --file`
+does. Before v0.53.0 it said "Download complete!" and exited 0. A `--dry-run`
+gives the warning and exits 0.
 
 ## Preview with --dry-run
 

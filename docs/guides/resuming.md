@@ -104,6 +104,20 @@ Resuming reads the partial manifest, skips those chunks, and uploads the rest.
 After a crash or `kill -9`, up to 30 seconds of work is done again. When the upload
 completes, the partial manifest and the local state are removed.
 
+Before it skips a chunk, or in direct mode a file, the resume checks with one
+`HeadObject` that S3 still holds its object, at the size the partial manifest
+records. One that is gone, or holds another size, is uploaded again. Since
+v0.53.0 every resume checks: `cargoship resume`, `upload --resume` and
+`create upload --resume`
+([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)). Before v0.53.0
+only `create upload --resume --skip-existing` did, so a resume after a
+`cargoship delete` that removed some of the upload's objects and then stopped
+completed with a manifest naming objects that were gone. `--skip-existing` is
+deprecated, and has no effect. A HEAD that fails for another reason fails the
+resume rather than skip an object it couldn't check. To a role without
+`s3:ListBucket`, S3 answers a HEAD of a missing object `403` rather than
+`404`, so such a resume fails where the object is gone.
+
 Such a run can also leave objects under the upload that no manifest names: a
 chunk, or in direct mode a file's object, stored after the last save, and the
 multipart upload of a chunk it was storing. Since v0.52.0 a resume that
@@ -148,7 +162,20 @@ whole upload:
   can delete it. A multipart upload there is aborted, by the rules above
   ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 - Anything S3 dates from the second the resume started on stays, so another
-  run of the same upload keeps what it writes.
+  run of the same upload keeps what it writes. Since v0.53.0 that second is
+  S3's: the resume works out S3's clock at its start from the `Date` S3 sends
+  its listing with, which is to the second, so the second can be up to one
+  early. Before v0.53.0 it was this host's, so a host clock behind S3's left
+  a stopped run's last objects, and one ahead of it could date a concurrent
+  run's objects before the cutoff
+  ([#2203](https://github.com/scttfrdmn/cargoship/issues/2203)). What stays
+  for its date, or for having none, is named on stderr, and counted by the
+  budget: `⚠️  Kept <n> objects (<size>) a stopped run left under …: S3 dates
+  them from <time> on, the second this resume started by S3's clock, or
+  gives them no date, so they may be a run's that started meanwhile. …`, or
+  `⚠️  Left the multipart upload of s3://<bucket>/<key>: S3 dates its start
+  from <time> on, …`. Before v0.53.0 they stayed with no word, and the budget
+  didn't count them.
 - It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
   multipart uploads (<size> of parts) that a stopped run left under
   upload <upload-id>, which no manifest names`.
@@ -415,7 +442,13 @@ Since v0.52.0 that holds on every resume
   version, and stores nothing. Before v0.52.0 a file renamed since the
   interruption was left out under its old name and not stored under its new
   one, so the version held its content under neither name. A full upload's
-  resume scans the whole tree, as it did.
+  resume scans the whole tree, as it did. Since v0.53.0 the plan leaves out
+  what a sync's `--exclude` patterns match, as the sync's own scan does, and
+  doesn't read an excluded directory
+  ([#2197](https://github.com/scttfrdmn/cargoship/issues/2197)). Before, it
+  counted the excluded files, said the source had changed when only they
+  had, and was refused by an excluded directory it couldn't read; none of
+  them was stored.
 - **So are the deletions of a sync that tracks them.** With `--track-deletes`,
   the version records the files deleted from the source as it is now: one
   deleted since the interruption is recorded deleted, and one the
@@ -463,6 +496,25 @@ Since v0.52.0 that holds on every resume
   then run the sync again, which records them deleted. Before v0.52.0 such a
   resume left every stored file out of the version, deleted the objects that
   held them, and exited 0.
+- **So is one with most of them gone** (since v0.53.0,
+  [#2204](https://github.com/scttfrdmn/cargoship/issues/2204)). If more of
+  the files the interrupted run stored are gone than sync's deletion cap
+  allows, the resume exits `1` the same way, before it stores or deletes
+  anything, and keeps its state. The message says how many are gone and names
+  the first five, relative to the source:
+  `refusing to resume upload <id>: <n> of the <m> files it stored from <source> are not there now, over the default 50% cap: …`.
+  A source that is partly missing, such as a share with one sub-mount gone,
+  looks like this.
+  The cap is the `--max-delete-percent` the sync ran with, or a watch path's
+  `max_delete_percent` for a `cargoship ghostship run` cycle, which the resume
+  state saves. For an upload, or a state saved before v0.52.0, it is 50%, and
+  `100` turns it off, as for sync. A resume takes no flag to raise it.
+  Check that the source is whole and run the resume again. If the files
+  really are gone, clean up and start a fresh upload or sync as above. Up to
+  the cap the resume goes ahead and leaves out the files that are gone (above).
+  Before v0.53.0 only a source with none of them was refused: with one there,
+  the resume left the rest out of the upload, deleted the objects that held
+  them, and exited 0.
 
 ## Re-run the same command
 
@@ -552,8 +604,9 @@ may have stored`.
   when only its encrypted partial manifest is there. A local resume state that
   can't be read (a corrupt file), or a HEAD of the encrypted partial manifest
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
-  for the state, remove the file under `~/.cargoship/state/`, or run without
-  `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
+  for the state, remove it with `cargoship resume clean <upload-id>` (since
+  v0.53.0; before, remove the file under `~/.cargoship/state/`), or run
+  without `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
   it) exits `2` before any request. Since v0.52.0, `create upload` with
   `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
   before any request: they apply only to a resume, and the run was a new
@@ -561,6 +614,9 @@ may have stored`.
   ([#1648](https://github.com/scttfrdmn/cargoship/issues/1648)). A
   `--skip-existing=false` or an empty `--upload-id` asks for nothing, so it
   is accepted ([#1834](https://github.com/scttfrdmn/cargoship/issues/1834)).
+  Since v0.53.0 `--skip-existing` is deprecated: every resume checks the
+  objects it skips
+  ([#2201](https://github.com/scttfrdmn/cargoship/issues/2201)).
 - **Storage class** (since v0.52.0). `upload --resume` stores the rest of the
   upload in the storage class it started with, as `cargoship resume` does,
   whatever `--storage-class` or the config file defaults to now. An
@@ -638,6 +694,14 @@ may have stored`.
   `cargoship resume <upload-id>`, which doesn't read that setting.
 - **Settings.** `cargoship resume <upload-id>` rebuilds every upload setting from the
   saved state, including per-file checksums, exclude patterns and `--tag-chunks`.
+  Since v0.53.0 that includes the `--git-metadata` and `--dvc-stage` provenance
+  the upload extracted when it started, which `create upload --resume` restores
+  too, and `upload --resume` when it isn't given those flags again (given them,
+  it records what it extracts now)
+  ([#2202](https://github.com/scttfrdmn/cargoship/issues/2202)). Before, the
+  manifest of a resumed upload recorded neither, so `restore --git-commit`
+  found none of its files. A state saved by an earlier version records
+  neither, so its resume still records none.
   Since v0.52.0 `create upload --resume` does too, from the upload's local state
   ([#1740](https://github.com/scttfrdmn/cargoship/issues/1740)). Before, it
   resumed with its own settings, so an interrupted `upload --incremental`
@@ -1110,7 +1174,15 @@ cargoship resume clean 20260721-a1b2c3d4
   anything keep the state, and name this once what the upload stored is
   deleted. One isn't: an `upload --resume --incremental` whose files are as
   the version it builds on has them again has nothing left to upload, and
-  removes the state itself.
+  removes the state itself. Since v0.53.0 it removes a state file that can't
+  be read or parsed too, such as one a full disk truncated, and says so on
+  stderr: `⚠️  The local resume state of upload <id> can't be read (…); removing it anyway`
+  ([#2211](https://github.com/scttfrdmn/cargoship/issues/2211)).
+  `--older-than` and `--completed` skip such a file, and every command that
+  lists states warns of it in a line that ends by naming the remedy:
+  `cargoship resume clean <id>` removes it.
+  Before, `resume clean <id>` failed on it (exit `1`), so nothing but
+  deleting the file by hand was rid of it.
 
 Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -21,9 +22,11 @@ func leftOutError(w io.Writer, result *pipeline.Result) error {
 	if left == nil {
 		return nil
 	}
-	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s left out %d %s that vanished, were replaced or changed while %s read. "+
-		"Its manifest records every other file; run it again to store these as they are then:\n",
-		left.UploadID, len(left.Files), plural(len(left.Files), "file", "files"), plural(len(left.Files), "it was", "they were"))
+	n := len(left.Files)
+	_, _ = fmt.Fprintf(w, "\n⚠️  Upload %s left out %d %s that vanished, %s replaced or changed while %s read. "+
+		"Its manifest records every other file; run it again to store %s as %s then:\n",
+		left.UploadID, n, plural(n, "file", "files"), plural(n, "was", "were"), plural(n, "it was", "they were"),
+		plural(n, "it", "them"), plural(n, "it is", "they are"))
 	for i, f := range left.Files {
 		if i == leftOutListed {
 			_, _ = fmt.Fprintf(w, "   … and %d more (--json lists every one)\n", len(left.Files)-leftOutListed)
@@ -32,4 +35,20 @@ func leftOutError(w io.Writer, result *pipeline.Result) error {
 		_, _ = fmt.Fprintf(w, "   • %q, %s: %s\n", f.Path, f.Reason, f.Detail)
 	}
 	return left
+}
+
+// uploadOutcome is the error upload exits with once its manifest is stored:
+// the files it left out (#1766), which it lists on w, and a DVC step that
+// failed (#2213), which it names. Either exits 1, and with both the error
+// joins them, so --json still lists the files left out. nil when neither.
+func uploadOutcome(w io.Writer, result *pipeline.Result, bucket, prefix string, dvcFailed error) error {
+	left := leftOutError(w, result)
+	if dvcFailed == nil {
+		return left
+	}
+	stored := fmt.Errorf("upload %s is stored (s3://%s/%s), but %w", result.UploadID, bucket, prefix, dvcFailed)
+	if left == nil {
+		return stored
+	}
+	return errors.Join(stored, left)
 }

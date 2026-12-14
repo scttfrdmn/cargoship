@@ -40,11 +40,19 @@ type balanceRepairReport struct {
 // refuseBalanceRepairFlags refuses flags balance --repair doesn't use, and
 // --accept-unresolved without it (#1940): it writes no chunk and deletes
 // none, and it doesn't rebalance, so they would be accepted and ignored.
+// Without --repair, it refuses --yes and --tag-chunks without --execute
+// (#2213), for the same reason.
 func refuseBalanceRepairFlags(cmd *cobra.Command) error {
 	repair, _ := cmd.Flags().GetBool("repair")
 	if !repair {
 		if cmd.Flags().Changed("accept-unresolved") {
 			return fmt.Errorf("%w: --accept-unresolved goes with --repair", ErrUsage)
+		}
+		// #2213: they are --execute's. The analysis and a dry run write no
+		// chunk and delete none, so `balance URL --yes --tag-chunks` did
+		// nothing with them and exited 0.
+		if execute, _ := cmd.Flags().GetBool("execute"); !execute {
+			return flagsApplyOnly(cmd, "with --execute", "yes", "tag-chunks")
 		}
 		return nil
 	}

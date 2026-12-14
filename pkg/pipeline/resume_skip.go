@@ -130,10 +130,15 @@ func (ix *resumeIndex) storedChunkFor(files []chunking.File) (manifest.ChunkEntr
 }
 
 // alreadyStored reports whether a resumed run may skip uploading job, because a
-// stored chunk already holds exactly its files (#904). With SkipExisting the stored
-// object must also still exist in S3 at its recorded size. Existence alone was
-// never enough: under unstable chunk IDs, the object at a job's own key may hold
-// other files.
+// stored chunk already holds exactly its files (#904), and its object is still
+// in S3, at the size the chunk records when its writer recorded the bytes it
+// wrote (manifest.StoredChunkSize). Existence alone was never enough: under
+// unstable chunk IDs, the object at a job's own key may hold other files.
+//
+// #2201: the object is checked on every resume, one HEAD per chunk it would
+// skip. Only `create upload --resume --skip-existing` asked S3, so the others
+// skipped a chunk a partial `delete` had removed, and completed an upload whose
+// manifest named it. A chunk that is gone, or can't be checked, is sent again.
 func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client headObjectAPI, bucket, prefix string) (bool, error) {
 	if p == nil || p.config == nil || !p.config.ResumeMode {
 		return false, nil
@@ -142,8 +147,8 @@ func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client headObjec
 	if !ok {
 		return false, nil
 	}
-	if !p.config.SkipExisting {
-		return true, nil
+	if client == nil {
+		return false, nil // can't check: upload it again
 	}
 	key := objectKeyFor(prefix, chunk.S3Key)
 	out, err := client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
@@ -153,7 +158,7 @@ func (p *Pipeline) alreadyStored(ctx context.Context, job *Job, client headObjec
 		}
 		return false, fmt.Errorf("check stored chunk %s: %w", key, err)
 	}
-	if chunk.CompressedSize > 0 && aws.ToInt64(out.ContentLength) != chunk.CompressedSize {
+	if n := manifest.StoredChunkSize(&chunk, p.resumeIdx.version); n > 0 && aws.ToInt64(out.ContentLength) != n {
 		return false, nil
 	}
 	return true, nil
@@ -227,9 +232,10 @@ func cleansToRoot(prefix string) bool {
 
 // directFileStored reports whether a resumed direct upload may skip sending
 // file, because the interrupted run stored it, unchanged, at key (#1318: every
-// file was sent again). With SkipExisting the object must also still exist in S3
-// at its recorded size, as alreadyStored requires of a chunk: at its recorded
-// key, which is key or its pre-#2052 form (storedDirectFile).
+// file was sent again), and its object is still in S3 at its recorded size, as
+// alreadyStored requires of a chunk: at its recorded key, which is key or its
+// pre-#2052 form (storedDirectFile). #2201: on every resume, one HEAD per file
+// it would skip, of at most the direct-mode file limit.
 func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key string, client headObjectAPI, bucket string) (bool, error) {
 	if p == nil || p.config == nil || !p.config.ResumeMode {
 		return false, nil
@@ -237,9 +243,6 @@ func (p *Pipeline) directFileStored(ctx context.Context, file chunking.File, key
 	e, ok := p.resumeIdx.storedDirectFile(file, key)
 	if !ok {
 		return false, nil
-	}
-	if !p.config.SkipExisting {
-		return true, nil
 	}
 	if client == nil {
 		return false, nil // can't check: send it again

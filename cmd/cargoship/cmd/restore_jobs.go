@@ -135,6 +135,11 @@ one is still waiting on its Glacier retrieval, and 1 when a job's check failed
 or its download would be refused.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
+				// #2213: the ID given both ways must agree. The positional
+				// one won, so `--job-id A B` checked B alone.
+				if cmd.Flags().Changed("job-id") && jobID != args[0] {
+					return fmt.Errorf("%w: --job-id %q and the job ID %q disagree; give one", ErrUsage, jobID, args[0])
+				}
 				jobID = args[0]
 			}
 			given := existing.given()
@@ -238,7 +243,7 @@ or its download would be refused.`,
 		},
 	}
 
-	cmd.Flags().StringVar(&jobID, "job-id", "", "Check only this specific job ID")
+	cmd.Flags().StringVar(&jobID, "job-id", "", "Check only this specific job ID (or give it as the argument; the two must agree)")
 	existing.add(cmd)
 	cmd.Flags().Lookup("keep-copy").Usage = checkKeepCopyUsage
 	return cmd

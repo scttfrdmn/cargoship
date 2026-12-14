@@ -328,7 +328,9 @@ func MinBillableObjectBytes(storageClass config.StorageClass) int64 {
 // ChargedSizeGB returns the storage S3 bills for objects objects totalling
 // totalSizeGB, averaging avgObjectKB, in a storage class: when the average is
 // under the class's minimum billable size, every object is billed at the
-// minimum.
+// minimum. S3 bills the minimum on each object, so a mix of small and large
+// objects is billed low (#2198): BilledObjects bills each one, given which
+// are small.
 //
 // For GLACIER and DEEP_ARCHIVE it models S3's 40 KB per-object overhead as a
 // minimum at the class's price, which undercounts it: S3 adds the 40 KB to
@@ -391,11 +393,141 @@ const IntelligentTieringMonitoredBytes = 128 * 1024
 // MonitoringCost returns the monthly monitoring fee for objects objects
 // averaging avgObjectKB in a storage class: the INTELLIGENT_TIERING fee when the
 // average is at least IntelligentTieringMonitoredBytes, otherwise 0 (#1276).
+// S3 charges it on each object of 128 KB or more, so on a mix of sizes it
+// errs either way (#2198). The budget's estimates charge MonitoredAtMost, or
+// BilledObjects' count, instead.
 func MonitoringCost(storageClass config.StorageClass, objects int, avgObjectKB float64) float64 {
 	if storageClass != config.StorageClassIntelligentTiering || avgObjectKB < IntelligentTieringMonitoredBytes/1024 {
 		return 0
 	}
 	return float64(objects) / 1000 * IntelligentTieringMonitoringFee
+}
+
+// SmallObjectBytes is the size below which S3 bills an object apart from its
+// size (#2198). STANDARD_IA, ONEZONE_IA and GLACIER_IR bill it at this size
+// (MinBillableObjectBytes). INTELLIGENT_TIERING doesn't monitor it
+// (IntelligentTieringMonitoredBytes), so it pays no monitoring fee.
+const SmallObjectBytes = 128 * 1024
+
+// SmallObjects is a set's objects smaller than SmallObjectBytes: how many,
+// and their bytes (#2198). The average size can't say what the 128 KB
+// minimum and the monitoring fee bill a set of mixed sizes, since S3 applies
+// both to each object. ChargedSizeGB, which applies the minimum to the
+// average, bills sum(max(size, 128 KB)) low whenever small and large objects
+// mix, and MonitoringCost errs either way. BilledObjects bills each object.
+type SmallObjects struct {
+	Objects int64 `json:"objects"`
+	Bytes   int64 `json:"bytes"`
+}
+
+// SmallObjectsOf is the small objects of objects of sizes.
+func SmallObjectsOf(sizes ...int64) SmallObjects {
+	var s SmallObjects
+	for _, size := range sizes {
+		s.Add(size)
+	}
+	return s
+}
+
+// Add counts an object of size in s when it is small.
+func (s *SmallObjects) Add(size int64) {
+	if size >= 0 && size < SmallObjectBytes {
+		s.Objects++
+		s.Bytes += size
+	}
+}
+
+// Shortfall is what the 128 KB minimum adds to the size S3 bills s's objects
+// at: sum(128 KB − size).
+func (s SmallObjects) Shortfall() int64 {
+	return max(s.Objects*SmallObjectBytes-s.Bytes, 0)
+}
+
+// Validate reports why s can't be the small objects of a set of objects
+// objects totalling bytes.
+func (s SmallObjects) Validate(objects, bytes int64) error {
+	switch {
+	case s.Objects < 0 || s.Bytes < 0:
+		return fmt.Errorf("negative small objects (%d objects, %d bytes)", s.Objects, s.Bytes)
+	case s.Objects > objects:
+		return fmt.Errorf("%d small objects of %d", s.Objects, objects)
+	case s.Bytes > bytes:
+		return fmt.Errorf("%d bytes of small objects of %d bytes", s.Bytes, bytes)
+	case s.Bytes > s.Objects*(SmallObjectBytes-1):
+		return fmt.Errorf("%d small objects of %d bytes: each is under %d bytes", s.Objects, s.Bytes, SmallObjectBytes)
+	}
+	return nil
+}
+
+// Bound is, for objects objects totalling bytes that are part of a set of
+// setObjects objects totalling setBytes whose small objects s is, the most
+// the 128 KB minimum adds to their billed size (shortfall), and the most of
+// them INTELLIGENT_TIERING monitors (#2198). Both are exact for the whole
+// set. For part of it, such as what is left of it after a deletion, or what
+// was deleted, both err high, whichever objects it is: it holds no more of
+// the set's small objects than the rest of the set can be without, the
+// rest's objects too few bytes to be 128 KB each being small. A set that
+// grew counts each object added as small, and as monitored, which errs high
+// too.
+func (s SmallObjects) Bound(setObjects, setBytes, objects, bytes int64) (shortfall, monitored int64) {
+	objects, bytes = max(objects, 0), max(bytes, 0)
+	small, extra, added := s.Objects, s.Shortfall(), max(objects-setObjects, 0)
+	if added == 0 && bytes <= setBytes {
+		rest, restBytes := setObjects-objects, setBytes-bytes
+		small -= min(max(rest-restBytes/SmallObjectBytes, 0), small)
+	}
+	small += added
+	extra += added * SmallObjectBytes
+	shortfall = min(extra, min(objects, small)*SmallObjectBytes)
+	monitored = min(objects, max(setObjects-s.Objects, 0)+added, bytes/IntelligentTieringMonitoredBytes)
+	return shortfall, monitored
+}
+
+// MonitoredAtMost is the most of objects objects totalling bytes, their
+// sizes not known, that INTELLIGENT_TIERING monitors: each is at least 128
+// KB, so no more than bytes ÷ 128 KB of them (#2198). It errs high.
+// MonitoringCost, which charges all of them or none by their average size,
+// errs either way.
+func MonitoredAtMost(objects, bytes int64) int64 {
+	return min(max(objects, 0), max(bytes, 0)/IntelligentTieringMonitoredBytes)
+}
+
+// MonitoringCostOf is the monthly INTELLIGENT_TIERING monitoring fee for
+// monitored objects in a storage class: 0 in any other class.
+func MonitoringCostOf(storageClass config.StorageClass, monitored int64) float64 {
+	if storageClass != config.StorageClassIntelligentTiering || monitored <= 0 {
+		return 0
+	}
+	return float64(monitored) / 1000 * IntelligentTieringMonitoringFee
+}
+
+// BilledObjects is what S3 bills for a month of objects objects totalling
+// bytes in a storage class (#2198): the storage (BilledStorageGB), and how
+// many of them INTELLIGENT_TIERING monitors (MonitoringCostOf charges the
+// fee on them). small, when not nil, is the small objects of the set the
+// objects are, or are part of, of setObjects objects totalling setBytes.
+// Each object is then billed at the class's minimum, and the fee charged on
+// each of 128 KB or more: exactly for the set, erring high for part of it
+// (SmallObjects.Bound). Without it, the minimum is applied to the average
+// size, which errs low on a mix of sizes, and the fee to MonitoredAtMost,
+// which errs high.
+func BilledObjects(storageClass config.StorageClass, objects, bytes int64, small *SmallObjects, setObjects, setBytes int64) (BilledStorage, int64) {
+	objects, bytes = max(objects, 0), max(bytes, 0)
+	sizeGB := float64(bytes) / (1 << 30)
+	var avgObjectKB float64
+	if objects > 0 {
+		avgObjectKB = float64(bytes) / float64(objects) / 1024
+	}
+	billed := BilledStorageGB(storageClass, int(objects), sizeGB, avgObjectKB)
+	if small == nil {
+		return billed, MonitoredAtMost(objects, bytes)
+	}
+	shortfall, monitored := small.Bound(setObjects, setBytes, objects, bytes)
+	if MinBillableObjectBytes(storageClass) == SmallObjectBytes {
+		// Never below the average's rule, which is a lower bound.
+		billed.ClassGB = max(billed.ClassGB, sizeGB+float64(shortfall)/(1<<30))
+	}
+	return billed, monitored
 }
 
 // PutRequestPrice returns the per-1,000 PUT-class request price for a storage

@@ -555,9 +555,11 @@ type PipelineConfig struct {
 	StageTimeout time.Duration
 
 	// Resume configuration (Issue #157: Resume capability)
-	ResumeMode     bool   // Enable resume capability
+	// ResumeMode enables resume capability. A resumed run skips a chunk, or a
+	// direct-mode file, the interrupted run stored only once a HEAD finds its
+	// object still in S3 at its recorded size (#904, #2201).
+	ResumeMode     bool
 	ResumeUploadID string // Upload ID to resume (empty = auto-detect)
-	SkipExisting   bool   // On resume, also require a skipped chunk's object to exist at its recorded size (#904)
 	// transferModeKept is set by KeepTransferMode: the resume state or the
 	// partial manifest said how the upload stores its files (#1359).
 	transferModeKept bool

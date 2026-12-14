@@ -83,6 +83,7 @@ type gateCase struct {
 	gb          float64
 	files       int64
 	members     pipeline.ArchiveMembers
+	stored      *budgetLoad // a resume's: what its interrupted run stored (#2199)
 	gated, open func() error
 }
 
@@ -155,8 +156,8 @@ func TestGates_PriceTheArchivesOverhead(t *testing.T) {
 			require.NoError(t, err)
 			left := state.TotalFiles - state.CompletedFiles
 			return gateCase{gb: float64(state.TotalBytes-state.CompletedBytes) / (1 << 30), files: left,
-				members: resumeGateMembers(t, state),
-				gated:   func() error { out, err := runResumeCmd(t, id); return wrapOut(err, out) }}
+				members: resumeGateMembers(t, state), stored: resumeGateStored(t, state),
+				gated: func() error { out, err := runResumeCmd(t, id); return wrapOut(err, out) }}
 		}},
 		{name: "migrate", setup: func(t *testing.T, e *uploadEmulator, prefix string) gateCase {
 			files := map[string]string{}
@@ -198,7 +199,7 @@ func TestGates_PriceTheArchivesOverhead(t *testing.T) {
 			require.Equal(t, before, refused, "a refused upload stores nothing")
 			if c.members.Files > 0 {
 				want := gatedCost(t, mgr, cargoconfig.StorageClassStandard, *over.Projection, project,
-					budgetLoad{sizeGB: c.gb, members: c.members})
+					budgetLoad{sizeGB: c.gb, members: c.members, stored: c.stored})
 				assert.InDelta(t, want, over.AdditionalCost, 1e-12, "the gate prices the files with their archive's allowance")
 			}
 			if c.open == nil {
@@ -233,6 +234,19 @@ func resumeGateMembers(t *testing.T, state *resume.UploadState) pipeline.Archive
 	require.NotNil(t, state.Settings, "a state records its settings")
 	m.FrameSize = state.Settings.FrameSize
 	return m
+}
+
+// resumeGateStored is the load the gate prices what the interrupted runs of
+// state's upload stored with (resumeGateLoad, #2199): CompletedBytes, its
+// files with the archive's allowance, from the first run's start.
+func resumeGateStored(t *testing.T, state *resume.UploadState) *budgetLoad {
+	t.Helper()
+	files, err := manifest.ScanLocalFiles(state.SourceDir)
+	require.NoError(t, err)
+	m := resumeMembers(state.SourceDir, files, nil, state.CompletedFiles)
+	require.NotNil(t, state.Settings, "a state records its settings")
+	m.FrameSize = state.Settings.FrameSize
+	return &budgetLoad{sizeGB: float64(state.CompletedBytes) / (1 << 30), members: m, since: state.StartTime}
 }
 
 // wrapOut is err with the command's output out, for the message.

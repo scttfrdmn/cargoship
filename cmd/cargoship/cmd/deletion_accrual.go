@@ -629,6 +629,7 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		done[k] = true
 	}
 	tracked := uploadsWithOpenEntries(mgr.AccrualLedger())
+	r.listOutside(ctx, errW, after, tracked) // #2216
 	owners := newUploadOwners(tracked, r.before, after)
 	kept := r.sweptKept(ctx, after, owners, tracked) // #2163
 	owners = owners.withCleaned(kept.cleaned)
@@ -663,6 +664,47 @@ func (r *deletionRecord) record(ctx context.Context, w, errW io.Writer, confirme
 		}
 	}
 	recordDeletionsWith(ctx, mgr, w, errW, ds)
+}
+
+// listOutside lists into after, each on its own, the roots of r's uploads the
+// budget store has an open entry of (tracked) that no listing of r's covers:
+// none of r.roots, nor a root of r.cleaned, is that root or holds it. A
+// sweep lists only its prefix (listBeforeSweep), so a scuttle of a prefix
+// inside an upload's root, uploads/<id>/files/sub/, found nothing of the
+// upload left, and closed its entry whole while the rest of its root is
+// stored, which errs low (#2216). Listed, what is left there keeps the entry
+// open on it, as a delete's or prune's listing of the upload's roots does.
+// One whose listing fails is unlisted, and each upload whose root it is is
+// left out of the record, its entries open as they are (leftOut), said on
+// errW: what is left of it can't be told.
+func (r *deletionRecord) listOutside(ctx context.Context, errW io.Writer, after map[string]listedObject, tracked map[string]bool) {
+	listed := slices.Concat(r.roots, cleanedRoots(r.cleaned))
+	covered := func(root string) bool {
+		return slices.ContainsFunc(listed, func(p string) bool { return strings.HasPrefix(root, p) })
+	}
+	for _, u := range r.uploads {
+		if !tracked[u.id] {
+			continue
+		}
+		for _, root := range uploadRoots(u.prefix, u.id) {
+			if covered(root) || r.unlisted[root] {
+				continue
+			}
+			got, err := listObjectsUnder(ctx, r.client, r.bucket, []string{root})
+			if err != nil {
+				if r.unlisted == nil {
+					r.unlisted = map[string]bool{}
+				}
+				r.unlisted[root] = true
+				_, _ = fmt.Fprintf(errW, "⚠️  The budget store doesn't record this deletion of upload %q: listing what is left of it "+
+					"under s3://%s/%s, outside what was deleted, failed: %v. Its entries stay open as they are, and accrue on what was "+
+					"deleted until `cargoship budget reconcile --apply` finds it gone.\n", u.id, r.bucket, root, err)
+				continue
+			}
+			maps.Copy(after, got)
+			listed = append(listed, root)
+		}
+	}
 }
 
 // leftKept is what a delete's or prune's record counts of what the deletion

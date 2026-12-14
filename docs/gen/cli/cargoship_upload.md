@@ -87,8 +87,8 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --direct-upload                    Store each file as its own object, without archiving or compression. Unset: chosen automatically for small trees, and an incremental keeps its dataset's mode; --direct-upload=false: never, pack every file into chunks
       --direct-upload-threshold-mb int   Max total size in MB for automatic direct upload; 0 turns automatic direct upload off (default 500)
       --direct-upload-workers int        Worker count for direct upload; 0 means the default (default 256)
-      --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name
-      --dvc-output-dir string            Directory to write .dvc files (default: source directory)
+      --dvc-auto                         Auto-discover DVC stages from dvc.yaml and annotate each file entry with its stage name; if storing them fails, the upload is kept and it exits 1
+      --dvc-output-dir string            Directory to write .dvc files (default: source directory); only with --generate-dvc-files
       --dvc-stage string                 DVC pipeline stage name to extract provenance from (reads dvc.yaml + dvc.lock)
       --enable-dedup                     Enable cross-shard file deduplication: a file whose content another file in the upload has is stored once
       --encrypt-manifest                 Encrypt manifest with KMS envelope encryption (requires --kms-key-id)
@@ -96,7 +96,7 @@ cargoship upload SOURCE_DIR DESTINATION [flags]
       --force-direct-upload              Force direct upload regardless of thresholds (for benchmarking)
       --force-restart                    Ignore saved state and start fresh upload (bypasses resume detection)
       --frame-size string                Cut compressed chunks into random-access zstd frames every N bytes (e.g. 16MiB, 64MB; at least 64KiB); 0 disables framing (default "16MiB")
-      --generate-dvc-files               Generate DVC sidecar .dvc files after upload
+      --generate-dvc-files               Generate DVC sidecar .dvc files after upload; if that fails, the upload is kept and it exits 1
       --git-metadata                     Embed Git repository metadata (commit, branch, tag, remote) in the manifest
   -h, --help                             help for upload
       --ignore-budget                    Skip the pre-upload budget/volume cap check, including the refusal when the budget store can't be loaded (#629, #1078)

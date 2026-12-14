@@ -273,6 +273,13 @@ refused (exit 2) before anything is read or changed. The first one used to win
 and the rest were ignored, so `--template bogus --prefix p --remove` removed
 every CargoShip rule.
 
+`--prefix` goes with `--template` only. `--remove`, `--export`, `--import` and
+showing the rules each act on the whole bucket, and `--list-templates` reads no
+bucket, so since v0.53.0 a `--prefix` with any of them, or a `--bucket` or
+`--region` with `--list-templates`, is refused (exit 2). Before, it was
+accepted and ignored: `--remove --prefix x` removed every CargoShip rule in the
+bucket, the template applied to another prefix included.
+
 ::: warning --remove clears CargoShip's rules
 `--remove` deletes every lifecycle rule whose ID starts with `cargoship-`, so
 CargoShip's transitions and expirations stop firing. Rules with other IDs stay

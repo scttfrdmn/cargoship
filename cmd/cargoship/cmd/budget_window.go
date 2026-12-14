@@ -134,7 +134,13 @@ func windowAccrued(w *cost.BudgetWindowStatus, a *pricingpkg.Amount) string {
 	if a.NetCost != 0 && math.Abs(a.NetCost) < 0.01 {
 		digits = 4
 	}
-	return newListNetView(contractConfigured(), digits, *a).text(*a) + " accrued so far"
+	v := newListNetView(contractConfigured(), digits, *a)
+	// #2217: an accrual that rounds to $0.0000 isn't shown as one, which
+	// reads as nothing accrued.
+	if a.NetCost > 0 && a.NetCost < 0.00005 {
+		return "< $0.0001" + v.note(*a) + " accrued so far"
+	}
+	return v.text(*a) + " accrued so far"
 }
 
 // windowStatusLine is `budget status`'s Window line.

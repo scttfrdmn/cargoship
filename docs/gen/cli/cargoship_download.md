@@ -20,6 +20,10 @@ Selective extraction options (give one; none downloads every file):
   --shard-ids  : Only download the files in these shards, numbered from 0 to
                  the upload's shard count minus 1 ('info --verbose' lists them)
 
+A --files path that matches no file gets a warning, and the other files are
+downloaded. The download then counts it as a failed file and exits 1, as
+restore --file does.
+
 A plaintext manifest beside data stored under a KMS key must itself be stored
 under that key, as CargoShip has stored it since v0.44.0. One stored without it
 may have replaced an encrypted manifest (--encrypt-manifest), so download

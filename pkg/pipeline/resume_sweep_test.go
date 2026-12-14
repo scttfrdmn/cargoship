@@ -139,7 +139,10 @@ func glacierIR(key string, size int64, at time.Time) types.Object {
 // TestSweepObjects pins which objects a resume's sweep deletes (#2004): a
 // data object under the upload's own uploads/<id>/ that no manifest names,
 // that this run didn't send and deleteReplaced didn't handle, dated before
-// the second this run started. The rest are kept.
+// the second this run started. The rest are kept. #2203: those kept for
+// their date, or for having none, are said and counted in Result.Undeleted:
+// they were kept with no word, and the budget didn't count them. This fake
+// sends no Date, so the second is this host's.
 func TestSweepObjects(t *testing.T) {
 	started := time.Date(2026, 12, 7, 12, 0, 0, 500_000_000, time.UTC)
 	before, after := started.Add(-time.Hour), started.Add(time.Minute)
@@ -171,14 +174,25 @@ func TestSweepObjects(t *testing.T) {
 	p.multiPrefixUploader.noteSent("uploads/u/shard-2/chunk-5.tar.zst")
 	p.replacedChunks = []manifest.ChunkEntry{{S3Key: "uploads/u/shard-1/chunk-3.tar.zst"}}
 
-	p.sweepWith(context.Background(), f, m)
+	stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
 	sort.Strings(f.deleted)
 	assert.Equal(t, []string{"p/uploads/u/files/left", "p/uploads/u/shard-1/chunk-999.tar.zst",
 		"p/uploads/u/shard-2/chunk-997.tar.zst"}, f.deleted)
 	// #2043 review M1: by class, for the budget to book their early deletion.
 	assert.Equal(t, SweepTotal{Objects: 3, Bytes: 700, ByClass: map[types.StorageClass]ClassTotal{
 		types.StorageClassStandard: {Objects: 2, Bytes: 300, Stored: 300}, types.StorageClassGlacierIr: {Objects: 1, Bytes: 400, Stored: 400}}}, p.swept)
-	assert.Empty(t, p.undeleted, "nothing was left")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Objects: 3, Bytes: 51, Stored: 51}},
+		p.undeleted, "chunk-8, -9 and -10 are kept for their date, and counted")
+	assert.Contains(t, stderr, "⚠️  Kept 3 objects (51 B) a stopped run left under s3://b/p/uploads/u/, which no "+
+		"manifest names: S3 dates them from 2026-12-07T12:00:00Z on, the second this resume started by S3's clock, or "+
+		"gives them no date, so they may be a run's that started meanwhile.")
+	for _, k := range []string{"chunk-8.tar.zst", "chunk-9.tar.zst", "chunk-10.tar.zst"} {
+		assert.Contains(t, stderr, "s3://b/p/uploads/u/shard-3/"+k)
+	}
+	for _, k := range []string{"chunk-0.tar.zst", "files/d", "files/orig", "chunk-5.tar.zst", "chunk-3.tar.zst",
+		"manifest.json.gz", "uploads/other/"} {
+		assert.NotContains(t, stderr, k, "an object the sweep keeps for another reason isn't counted")
+	}
 }
 
 // TestSweepObjects_ARefusedDeleteIsCounted: a delete S3 refuses, key by key
@@ -261,18 +275,28 @@ func TestSweepUploads(t *testing.T) {
 		partsErr: map[string]error{"gone": &types.NoSuchUpload{}},
 		abortErr: map[string]error{"refused": errors.New("AccessDenied: no abort")},
 	}
+	f.parts["late"] = []types.Part{part(13, now)}
+	f.parts["undated"] = []types.Part{part(17, now)}
 	p := sweepPipeline(started)
-	stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, []string{"p/uploads/u/"}, started) })
+	cutoff := started.Truncate(time.Second)
+	stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, []string{"p/uploads/u/"}, cutoff) })
 	assert.Equal(t, []string{"quiet"}, f.aborted)
 	assert.Equal(t, SweepTotal{Uploads: 1, UploadBytes: 12}, p.swept)
 	assert.Contains(t, stderr, "Left the multipart upload of s3://b/p/uploads/u/shard-0/chunk-996.tar.zst: it "+
 		"received a part 1m0s ago, so a run may still be storing it")
 	assert.Contains(t, stderr, "Could not abort the multipart upload of s3://b/p/uploads/u/shard-0/chunk-994.tar.zst")
-	for _, k := range []string{"chunk-995", "chunk-993", "chunk-992", "other", "chunk-997"} {
+	// #2203: one initiated from the cutoff on, or undated, is said and counted.
+	for _, k := range []string{"chunk-993", "chunk-992"} {
+		assert.Contains(t, stderr, "Left the multipart upload of s3://b/p/uploads/u/shard-0/"+k+".tar.zst: S3 dates its "+
+			"start from "+cutoff.UTC().Format(time.RFC3339)+" on, the second this resume started by S3's clock, or "+
+			"gives it no date, so a run that started meanwhile may be storing it.")
+	}
+	for _, k := range []string{"chunk-995", "other", "chunk-997"} {
 		assert.NotContains(t, stderr, k)
 	}
-	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 20, Stored: 20, Estimated: true}},
-		p.undeleted, "the active upload's parts and the refused one's, and no object: an estimate, which no listing shows")
+	assert.Equal(t, map[types.StorageClass]ClassTotal{types.StorageClassStandard: {Bytes: 50, Stored: 50, Estimated: true}},
+		p.undeleted, "the parts of the active upload, the refused one, the late one and the undated one, and no "+
+			"object: an estimate, which no listing shows")
 }
 
 // TestSweepWith_SaysWhatItRemoved: the sweep says what it removed, by count

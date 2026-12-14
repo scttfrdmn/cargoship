@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
@@ -118,8 +119,8 @@ var notResumed = map[string]string{
 	"MagikaConfig":   "read from the config file on every run",
 	"EnableManifest": "resume sets it", "EnablePartialManifest": "resume sets it",
 	"PartialManifestSaveInterval": "runtime", "ResumeMode": "resume sets it", "ResumeUploadID": "resume sets it",
-	"ResumeReplanned": "resume sets it, when it works the change set out again (#1959 review round 2)",
-	"SkipExisting":    "resume option", "EnableLocalState": "runtime", "LocalStateSaveInterval": "runtime",
+	"ResumeReplanned":  "resume sets it, when it works the change set out again (#1959 review round 2)",
+	"EnableLocalState": "runtime", "LocalStateSaveInterval": "runtime",
 	"DisableFileHashing": "runtime", "CleanupOnFailure": "a resume keeps what it uploaded",
 	"EnableDirectUpload": "routing: a resumed chunked upload stays chunked", "ForceDirectUpload": "routing",
 	"EnableAutoDirectUpload": "routing", "DirectUploadThresholdMB": "routing", "DirectUploadMaxFiles": "routing",
@@ -127,8 +128,7 @@ var notResumed = map[string]string{
 	"transferModeKept": "routing: unexported, set by KeepTransferMode from the recorded mode (#1359)",
 	"transferModeListed": "routing: unexported, set by KeepListedTransferMode for a mode create upload --resume " +
 		"listed, with nothing recorded (#1856)",
-	"directKept":      "routing: unexported, set by KeepDirectUpload for an incremental; a resume keeps the recorded mode (#1798)",
-	"DVCPipelineData": "kept in the partial manifest", "GitMetadataData": "kept in the partial manifest",
+	"directKept": "routing: unexported, set by KeepDirectUpload for an incremental; a resume keeps the recorded mode (#1798)",
 }
 
 // TestResume_RebuiltConfigEqualsOriginal pins #1011 end to end through the state
@@ -147,6 +147,15 @@ func TestResume_RebuiltConfigEqualsOriginal(t *testing.T) {
 		DatasetID: "20251201-root", VersionOrdinal: 3, ProjectID: "proj", Tags: map[string]string{"k": "v"}, Replaces: "20251230-head",
 		TierChunkingStrategy: "tier-aware", TagChunks: true, AllowMixedRoots: new(true), // #1827
 		AllowEmptySource: true, MaxDeletePercent: 70, // #1959 review round 2
+		// #2202: the partial manifest doesn't carry them, as notResumed said;
+		// the pipeline embeds them only at finalize. Params as JSON reads
+		// them back.
+		GitMetadataData: &manifest.GitMetadata{Commit: "0123456789abcdef0123456789abcdef01234567", Branch: "main",
+			Tag: "v0.1.0", Remote: "https://example.invalid/r.git", Dirty: true},
+		DVCPipelineData: &manifest.DVCPipeline{StageName: "train", PipelineFile: "dvc.yaml", Command: "python train.py",
+			Deps:    []manifest.DVCDep{{Path: "data", MD5: "d41d8cd98f00b204e9800998ecf8427e", Size: 3}},
+			Outputs: []manifest.DVCOut{{Path: "model.pkl", Size: 5}}, Params: map[string]any{"lr": 0.5},
+			ExecutedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), LockHash: "abc"},
 		TierSelector: &pipeline.StorageTierSelector{Enabled: true, DefaultClass: types.StorageClassStandard,
 			HotDays: 5, ColdDays: 50, ArchiveDays: 500, MaxTier: types.StorageClassGlacier, FallbackToMtime: true},
 	}

@@ -654,6 +654,10 @@ func recordedEntry(r CostRecord, estimate *CostEstimate) (AccrualEntry, error) {
 	}
 	e := NewAccrualEntry(r, estimate.knownObjects(), AccrualRate{}, estimate.RequestCostListNet, AccrualFromRecord)
 	e.Rate = estimate.accrualRate(e.Class)
+	if s := estimate.small; s != nil { // #2198: priced per object, as it accrues
+		small := *s
+		e.Small = &small
+	}
 	return e, e.Validate()
 }
 
@@ -842,7 +846,7 @@ func (p accrualPricer) leftLedger(l AccrualLedger, project string, c CarriedTota
 			continue
 		}
 		if e.Left == "" || restart && e.Left == AccrualLeftCarried {
-			leavers = append(leavers, leaver{start: e.Start.UTC(), id: e.ID, bytes: e.RawBytes, entry: i})
+			leavers = append(leavers, leaver{start: e.recordedAt().UTC(), id: e.ID, bytes: e.RawBytes, entry: i}) // its record's time (#2199)
 		}
 	}
 	d := was.clone()
@@ -937,7 +941,7 @@ func applyOwnEntries(fresh AccrualLedger, own []AccrualEntry, legacy LedgerState
 			continue
 		}
 		d := out.Digests[e.Project]
-		if d.dropped(e.ID) || !inLedger[e.ID] && d.peak().spans(e.Start.UTC()) {
+		if d.dropped(e.ID) || !inLedger[e.ID] && d.peak().spans(e.recordedAt().UTC()) {
 			continue
 		}
 		at[e.ID] = len(out.Entries)
