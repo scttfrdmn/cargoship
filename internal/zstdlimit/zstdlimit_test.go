@@ -40,22 +40,26 @@ func readAll(dec *zstd.Decoder, src []byte) ([]byte, error) {
 }
 
 // TestNewReader_RefusesAWindowAboveTheBound pins #2303: the default decoder
-// decodes the 10-byte frame to "x" and allocates its 512 MiB window to do
-// it. A bounded decoder refuses the frame, and a single-segment one whose
-// content size stands in for its window, at once, allocating almost
-// nothing, as a stream and through DecodeAll, at either bound.
+// decoded the 10-byte frame to "x" and allocated its 512 MiB window to do
+// it (klauspost/compress v1.20.5). A bounded decoder refuses the frame, and
+// a single-segment one whose content size stands in for its window, at
+// once, allocating almost nothing, as a stream and through DecodeAll, at
+// either bound.
 func TestNewReader_RefusesAWindowAboveTheBound(t *testing.T) {
-	var got []byte
-	alloc := totalAlloc(func() {
-		dec, err := zstd.NewReader(nil)
-		require.NoError(t, err)
-		defer dec.Close()
-		got, err = readAll(dec, crafted)
-		require.NoError(t, err)
-	})
-	t.Logf("the default decoder allocated %d MiB", alloc>>20)
-	assert.Equal(t, "x", string(got))
-	assert.Greater(t, alloc, uint64(256<<20), "the default decoder allocates the window the frame declares")
+	// The baseline, of the default decoder, is logged, not asserted: it is
+	// the library's behaviour, which an update may change, and it allocates
+	// 512 MiB, so a -short or race run leaves it out.
+	if !testing.Short() {
+		var got []byte
+		alloc := totalAlloc(func() {
+			dec, err := zstd.NewReader(nil)
+			require.NoError(t, err)
+			defer dec.Close()
+			got, err = readAll(dec, crafted)
+			require.NoError(t, err)
+		})
+		t.Logf("the default decoder decoded the frame to %q and allocated %d MiB", got, alloc>>20)
+	}
 
 	for name, open := range map[string]func(io.Reader, ...zstd.DOption) (*zstd.Decoder, error){
 		"NewReader": NewReader, "NewForeignReader": NewForeignReader,

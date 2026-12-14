@@ -51,8 +51,8 @@ func TestRestore_AChunkDeclaringAHugeWindowFailsFast(t *testing.T) {
 	alloc := totalAlloc(t, func() {
 		stats, err = se.BatchRestore(restoreCtx(t), []string{"/src/a.txt"}, t.TempDir())
 	})
-	t.Logf("the restore allocated %d MiB: %v", alloc>>20, stats.Errors)
 	require.NoError(t, err)
+	t.Logf("the restore allocated %d MiB: %v", alloc>>20, stats.Errors)
 	assert.Equal(t, int64(0), stats.Restored)
 	assert.Equal(t, int64(1), stats.Failed)
 	assert.Contains(t, strings.Join(stats.Errors, "\n"), "window", "the failure names the window: %v", stats.Errors)
@@ -69,8 +69,8 @@ func TestDeepVerify_AChunkDeclaringAHugeWindowFailsFast(t *testing.T) {
 	alloc := totalAlloc(t, func() {
 		res, err = NewDeepVerifier(m, client).VerifyFiles(context.Background())
 	})
-	t.Logf("verify --deep allocated %d MiB: %+v", alloc>>20, res)
 	require.NoError(t, err)
+	t.Logf("verify --deep allocated %d MiB: %+v", alloc>>20, res)
 	assert.False(t, res.Passed(), "a chunk that doesn't decode fails verify: %+v", res)
 	assert.Contains(t, fmt.Sprintf("%+v", res), "window", "the failure names the window")
 	assert.Less(t, alloc, uint64(craftedAllocCeiling), "verify --deep allocated %d MiB for a 10-byte chunk", alloc>>20)
