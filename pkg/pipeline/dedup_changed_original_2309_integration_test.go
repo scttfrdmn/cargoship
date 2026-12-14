@@ -5,10 +5,13 @@ package pipeline
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -48,7 +51,9 @@ func (c *changeBeforePut) RoundTrip(req *http.Request) (*http.Response, error) {
 // and the run's result names it, so the command exits 1; the rest restores
 // and `verify --deep` passes. Each check the original's entry is compared
 // on is covered: its size and modification time, and its checksum, which
-// catches a change that keeps both. Direct mode too.
+// catches a change that keeps both. Direct mode too. #2309 review: without
+// checksums, a change that keeps both, the modification time set back, is
+// caught by the original's status change time, which can't be.
 func TestUpload_DedupCopyOfAFileThatChangedAfterItWasHashedIsLeftOut(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -59,11 +64,16 @@ func TestUpload_DedupCopyOfAFileThatChangedAfterItWasHashedIsLeftOut(t *testing.
 		{"chunked, a new size and modification time", false, false, true},
 		{"chunked, the same size and modification time", false, true, true},
 		{"chunked, no checksums", false, false, false},
+		{"chunked, the same size and modification time, no checksums", false, true, false},
 		{"direct, a new size and modification time", true, false, true},
 		{"direct, the same size and modification time", true, true, true},
 		{"direct, no checksums", true, false, false},
+		{"direct, the same size and modification time, no checksums", true, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.sameStat && !tc.checksums && runtime.GOOS == "windows" {
+				t.Skip("Windows' stat gives no status change time (statusChangeTime)")
+			}
 			src := t.TempDir()
 			first := []byte("cargoship-test 2309 the file read first")
 			old := bytes.Repeat([]byte("cargoship-test 2309 the original's bytes as hashed "), 1500)
@@ -135,6 +145,18 @@ func TestUpload_DedupCopyOfAFileThatChangedAfterItWasHashedIsLeftOut(t *testing.
 				assert.False(t, f.IsDuplicate, "%s: no copy is listed", f.Path)
 			}
 			assert.Equal(t, map[string]bool{"0first.dat": true, "a.dat": true}, names, "the files the manifest lists")
+			// #2309 review: nor does the manifest's deduplication record count
+			// the copy, or record a.dat's object as holding the bytes it hashed.
+			if assert.NotNil(t, m.Deduplication) {
+				assert.Zero(t, m.Deduplication.DuplicateFiles, "no copy is counted")
+				assert.Zero(t, m.Deduplication.BytesSaved)
+				assert.Zero(t, m.Deduplication.DeduplicationPct)
+				hashed := sha256.Sum256(old)
+				assert.NotContains(t, m.Deduplication.FileReferences, hex.EncodeToString(hashed[:]),
+					"a.dat's bytes as hashed are no object's")
+				assert.Len(t, m.Deduplication.FileReferences, 1, "0first.dat's")
+				assert.Equal(t, int64(1), m.Deduplication.UniqueFiles)
+			}
 			restored := restore2309(t, client, bucket, prefix, m, tc.checksums || !tc.direct)
 			assert.True(t, bytes.Equal(newer, restored["a.dat"]), "a.dat restores as it was stored")
 			assert.True(t, bytes.Equal(first, restored["0first.dat"]))
