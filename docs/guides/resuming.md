@@ -552,8 +552,9 @@ may have stored`.
   when only its encrypted partial manifest is there. A local resume state that
   can't be read (a corrupt file), or a HEAD of the encrypted partial manifest
   that S3 refuses, fails the resume (exit `1`) rather than counting as none:
-  for the state, remove the file under `~/.cargoship/state/`, or run without
-  `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
+  for the state, remove it with `cargoship resume clean <upload-id>` (since
+  v0.53.0; before, remove the file under `~/.cargoship/state/`), or run
+  without `--resume`. An `--upload-id` that can't name an upload (`..` or a `/` in
   it) exits `2` before any request. Since v0.52.0, `create upload` with
   `--upload-id` or `--skip-existing` and no `--resume` exits `2` as well,
   before any request: they apply only to a resume, and the run was a new
@@ -1110,7 +1111,15 @@ cargoship resume clean 20260721-a1b2c3d4
   anything keep the state, and name this once what the upload stored is
   deleted. One isn't: an `upload --resume --incremental` whose files are as
   the version it builds on has them again has nothing left to upload, and
-  removes the state itself.
+  removes the state itself. Since v0.53.0 it removes a state file that can't
+  be read or parsed too, such as one a full disk truncated, and says so on
+  stderr: `⚠️  The local resume state of upload <id> can't be read (…); removing it anyway`
+  ([#2211](https://github.com/scttfrdmn/cargoship/issues/2211)).
+  `--older-than` and `--completed` skip such a file, and every command that
+  lists states warns of it in a line that ends by naming the remedy:
+  `cargoship resume clean <id>` removes it.
+  Before, `resume clean <id>` failed on it (exit `1`), so nothing but
+  deleting the file by hand was rid of it.
 
 Give one of the three. Since v0.51.0, `--completed` with `--older-than` is
 refused (exit `2`); `--older-than` used to be ignored with it. An upload ID
