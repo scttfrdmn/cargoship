@@ -1413,7 +1413,12 @@ func (p *Pipeline) uploadManifest(ctx context.Context, sent *manifest.SentObject
 	manifestData, p.replacedChunks = manifestData.WithoutUnboundChunks(p.resumeIdx.storedChunkKeys())
 	// #2310: nor the object of a direct file the interrupted run stored that
 	// this run recorded as a copy of another (Builder.ReplaceFile).
-	p.replacedFiles = p.replacedDirectFiles(manifestData, append(slices.Clone(dropped), builder.Replaced()...))
+	copies := builder.Replaced()
+	p.replacedFiles = p.replacedDirectFiles(manifestData, append(slices.Clone(dropped), copies...))
+	p.replacedCopies = make(map[string]bool, len(copies))
+	for _, f := range copies {
+		p.replacedCopies[f.S3Key] = true
+	}
 	p.finalManifest = manifestData // expose via GetManifest()
 	p.manifestMu.Unlock()
 

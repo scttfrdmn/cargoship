@@ -385,10 +385,19 @@ func (b *Builder) ReplaceFile(entry FileEntry) {
 // entry still said it was a duplicate, so PatchDuplicateLocations pointed it
 // at its old original's object again, and a restore of it failed.
 func (b *Builder) ReplaceDuplicate(entry FileEntry) bool {
+	key := fileEntryKey(entry)
+	// Only a preloaded entry can be a duplicate's when the scan reaches its
+	// file, so a run that preloaded nothing, or not this file, takes no write
+	// lock for each file it finds isn't a copy.
+	b.mu.RLock()
+	preloaded := b.preloaded[key]
+	b.mu.RUnlock()
+	if !preloaded {
+		return false
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
-
-	key := fileEntryKey(entry)
 	if !b.seen[key] {
 		return false
 	}
