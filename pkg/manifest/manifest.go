@@ -196,6 +196,8 @@ func NewBuilderFromExisting(existing *Manifest) (*Builder, error) {
 		ReplacesManifestID: existing.ReplacesManifestID,      // #1890 review round 3
 		Encryption:         cloneEncryption(existing.Encryption),
 		Deduplication:      existing.Deduplication,
+		// #2297: so a resumed run records how its source compares names.
+		SourceFoldsCase: cloneBool(existing.SourceFoldsCase),
 	}
 
 	// #447: seed the dedup set from the preloaded files so a resumed run that
@@ -647,6 +649,16 @@ func (b *Builder) SetTrackDeletes(on bool) {
 	defer b.mu.Unlock()
 
 	b.manifest.TrackDeletes = &on
+}
+
+// SetSourceFoldsCase records whether the source opens a name under another
+// case as the same file (#2297, Manifest.SourceFoldsCase), as
+// ProbeSourceFoldsCase answers; nil records nothing. Thread-safe.
+func (b *Builder) SetSourceFoldsCase(folds *bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.manifest.SourceFoldsCase = cloneBool(folds)
 }
 
 // SetReplaces records the upload a full version written in place of an

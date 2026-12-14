@@ -124,6 +124,13 @@ type Manifest struct {
 	// written before v0.52.0. Omitempty; see below.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// SourceFoldsCase records whether the filesystem the files were read
+	// from opens a name under another case as the same file (#2297): true
+	// on a source that ignores case, false on one that keeps it. Nil when
+	// the upload couldn't tell, and on every manifest written before
+	// v0.54.0. Omitempty and inert; see below.
+	SourceFoldsCase *bool `json:"source_folds_case,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)
@@ -214,6 +221,30 @@ as one of the cleaned root, `data`. That is still a relative root, another than
 `dataset prune` refuse. So an agent since v0.52.0 that backs up
 `/srv/data` uploads a full version of the dataset, at its next change, rather than
 build on such a version.
+:::
+
+::: tip `source_folds_case` (since v0.54.0)
+Whether the source's filesystem ignores case: `true` on macOS's APFS and on
+NTFS, which ignore case by default, and `false` on Linux's filesystems and on a
+case-sensitive APFS volume. An upload or sync finds out by looking up one name
+of the source directory with its ASCII letters' case swapped. It writes nothing
+and reads nothing else. The field is absent when no name of that directory holds
+an ASCII letter.
+
+A reader uses it when it merges a chain. A newer version's file hides an older
+version's entries at the paths above and below it
+([#2195](https://github.com/scttfrdmn/cargoship/issues/2195)). When the newer
+version records `true`, the paths are compared by their ASCII letters without
+case ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)): the file `dir`
+hides an older `Dir/x.dat`, and files under `Data/` hide an older file `data`.
+On a source that keeps case those are two paths, and both stay. Letters beyond
+ASCII are compared as recorded, since filesystems that ignore case don't all
+fold them alike. `verify` compares a version's paths the same way, so on a
+source that ignores case it fails a version that holds `dir` beside `Dir/x.dat`.
+
+A reader that doesn't know the field compares paths with their case, as
+v0.53.x does: it keeps both entries, and a restore to a destination that
+ignores case refuses them, naming both.
 :::
 
 ::: tip `previous_manifest_id` and `dataset_id` (since v0.52.0)

@@ -98,6 +98,20 @@ type Manifest struct {
 	// manifest unmarked, as a manifest it may have changed must be.
 	RebalanceCheck *RebalanceCheck `json:"rebalance_check,omitempty"`
 
+	// SourceFoldsCase records whether the filesystem the files were read
+	// from opens a name under another case as the same file (#2297): true
+	// on a source that ignores case, as macOS's APFS and NTFS do by
+	// default, false on one that keeps it, as Linux's do. The upload looks
+	// up a name of the source directory under its other case
+	// (ProbeSourceFoldsCase), reading nothing else and writing nothing. A
+	// newer version's file hides an older version's entries at the places
+	// above and below it (MergeChain, #2195), and on a source that ignores
+	// case Dir/ and dir are one place, compared so by their ASCII letters.
+	// Nil when the source holds no name to look up, and on every manifest
+	// written before v0.54.0: places are compared with their case.
+	// Omitempty and inert; a reader that doesn't know it ignores it.
+	SourceFoldsCase *bool `json:"source_folds_case,omitempty"`
+
 	// S3 location
 	Bucket string `json:"bucket"` // S3 bucket name
 	Prefix string `json:"prefix"` // S3 prefix (key prefix)

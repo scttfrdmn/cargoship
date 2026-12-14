@@ -38,7 +38,10 @@ manifest alone and confirms they still hold:
   file `d` beside `d/x.txt`. A restore can't write both. One version can hold
   such a pair when a `dataset prune` compacted it from a chain merged before
   [#2195](https://github.com/scttfrdmn/cargoship/issues/2195), and the error
-  names the file. Before, `verify --deep` passed it,
+  names the file. Before, `verify --deep` passed it. Since v0.54.0, of a
+  version whose source ignores case, a file `dir` beside `Dir/x.txt` is such a
+  pair too, as a restore to a destination that ignores case refuses it
+  ([#2297](https://github.com/scttfrdmn/cargoship/issues/2297)),
 - which checksums the manifest records. It warns when it records none, because
   then `--deep` has nothing to check the data against,
 - for a plaintext manifest, that the few data objects it HEADs are there (see
