@@ -72,14 +72,15 @@ func manifestsOf2111(root string) string { return root + "manifest." }
 // cleanedSweep2111 is what a stopped direct run before #2052 under x//y left
 // in x/y/uploads/u/files/, the files/ root under the prefix cleaned, beside
 // what the resume's manifest names, by when started, the resume's start.
+// #2203: a file there S3 dates from the resume's start on is said and
+// counted, so one is only in the test of that.
 func cleanedSweep2111(started time.Time, more ...types.Object) (*prefixSweep, *manifest.Manifest, *Pipeline) {
-	before, after := started.Add(-time.Hour), started.Add(time.Second)
+	before := started.Add(-time.Hour)
 	f := &prefixSweep{fakeSweep: &fakeSweep{objects: append([]types.Object{
 		object("x//y/uploads/u/files/a.txt", 11, before),                  // the manifest's, as typed
 		object("x/y/uploads/u/files/b.txt", 12, before),                   // the manifest's, where the run before #2052 stored it
 		object("x/y/uploads/u/files/sub/c.txt", 13, before),               // a stopped run's: no manifest names it
 		object("x/y/uploads/u/files/d.txt", 14, before),                   // left out of the manifest: deleteReplaced's
-		object("x/y/uploads/u/files/new.txt", 15, after),                  // dated after the resume started
 		object("x/y/uploads/u/files//e.txt", 16, before),                  // an empty segment
 		object("x/y/uploads/u/files/./f.txt", 17, before),                 // a dot segment
 		object("x/y/uploads/u/g.txt", 18, before),                         // not under files/
@@ -134,7 +135,7 @@ func TestSweepWith_ThePrefixCleaned(t *testing.T) {
 		assert.Empty(t, f.deleted)
 		assert.Contains(t, stderr, "1 object (13 B) a stopped cycle stored that no manifest names, which the budget counts")
 		assert.Contains(t, stderr, "s3://b/"+leftover)
-		for _, k := range []string{"a.txt", "b.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt", "new.txt"} {
+		for _, k := range []string{"a.txt", "b.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt"} {
 			assert.NotContains(t, stderr, k)
 		}
 		assert.Contains(t, stderr, "1 stored object (14 B) this resume left out of its manifest",
@@ -142,6 +143,33 @@ func TestSweepWith_ThePrefixCleaned(t *testing.T) {
 		assert.Equal(t, int64(2), p.undeleted[types.StorageClassStandard].Objects,
 			"the stopped cycle's file is counted, beside deleteReplaced's")
 	})
+	// #2203: one S3 dates from the second the resume started on, or not at
+	// all, may be a run's that started meanwhile. It is kept, as before, and
+	// now said and counted, for an upload's resume and a cycle's.
+	for _, cycle := range []string{"", resume.CycleGhostship} {
+		t.Run("a file dated from the resume's start on, cycle "+cycle, func(t *testing.T) {
+			f, m, p := cleanedSweep2111(started, object("x/y/uploads/u/files/new.txt", 15, started.Add(time.Second)),
+				types.Object{Key: aws.String("x/y/uploads/u/files/undated.txt"), Size: aws.Int64(16)})
+			p.config.SyncCycle = cycle
+			who := "run"
+			if cycle != "" {
+				who = "cycle"
+			}
+			stderr := captureStderr(t, func() { p.sweepWith(context.Background(), f, m) })
+			assert.NotContains(t, f.deleted, "x/y/uploads/u/files/new.txt")
+			assert.NotContains(t, f.deleted, "x/y/uploads/u/files/undated.txt")
+			assert.Contains(t, stderr, "⚠️  Kept 2 objects (31 B) a stopped "+who+" left in s3://b/x/y/uploads/u/files/, "+
+				"where a direct upload before v0.52.0 stored this upload's files, which no manifest names: S3 dates them "+
+				"from 2026-12-09T12:00:00Z on, the second this resume started by S3's clock, or gives them no date, so "+
+				"they may be a run's that started meanwhile.")
+			assert.Contains(t, stderr, "s3://b/x/y/uploads/u/files/new.txt, s3://b/x/y/uploads/u/files/undated.txt")
+			want := int64(31)
+			if cycle != "" {
+				want += 13 + 14 // the stopped cycle's file, and deleteReplaced's, which a cycle can't delete
+			}
+			assert.Equal(t, want, p.undeleted[types.StorageClassStandard].Bytes, "the budget counts them")
+		})
+	}
 	for _, stored := range []string{manifest.ManifestFileNameGZ, manifest.PartialManifestFileNameGZ,
 		manifest.EncryptedManifestFileNameGZ} {
 		t.Run("a root that holds "+stored, func(t *testing.T) {
@@ -562,9 +590,14 @@ func TestSweepUploads_ThePrefixCleaned(t *testing.T) {
 	t.Run("one a stopped run left there is aborted", func(t *testing.T) {
 		f, p := sweep()
 		stderr := captureStderr(t, func() { p.sweepUploads(context.Background(), f, p.sweepRoots(), started) })
-		assert.Empty(t, stderr)
 		assert.Equal(t, []string{"own", "own-unheld", "cleaned", "cleaned-unheld"}, f.aborted)
 		assert.Equal(t, SweepTotal{Uploads: 4, UploadBytes: 17}, p.swept)
+		// #2203: the one started after the resume is left, as before, and now
+		// said and counted.
+		assert.Equal(t, 1, strings.Count(stderr, "⚠️"), stderr)
+		assert.Contains(t, stderr, "⚠️  Left the multipart upload of s3://b/x/y/uploads/u/files/late.bin: S3 dates its "+
+			"start from "+started.UTC().Format(time.RFC3339)+" on, the second this resume started by S3's clock")
+		assert.Equal(t, ClassTotal{Estimated: true}, p.undeleted[types.StorageClassStandard], "it has no part")
 	})
 	t.Run("a root there that holds a manifest keeps it", func(t *testing.T) {
 		f, p := sweep(object("x/y/uploads/u/"+manifest.ManifestFileNameGZ, 22, old))

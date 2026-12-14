@@ -148,7 +148,20 @@ whole upload:
   can delete it. A multipart upload there is aborted, by the rules above
   ([#2111](https://github.com/scttfrdmn/cargoship/issues/2111)).
 - Anything S3 dates from the second the resume started on stays, so another
-  run of the same upload keeps what it writes.
+  run of the same upload keeps what it writes. Since v0.53.0 that second is
+  S3's: the resume works out S3's clock at its start from the `Date` S3 sends
+  its listing with, which is to the second, so the second can be up to one
+  early. Before v0.53.0 it was this host's, so a host clock behind S3's left
+  a stopped run's last objects, and one ahead of it could date a concurrent
+  run's objects before the cutoff
+  ([#2203](https://github.com/scttfrdmn/cargoship/issues/2203)). What stays
+  for its date, or for having none, is named on stderr, and counted by the
+  budget: `⚠️  Kept <n> objects (<size>) a stopped run left under …: S3 dates
+  them from <time> on, the second this resume started by S3's clock, or
+  gives them no date, so they may be a run's that started meanwhile. …`, or
+  `⚠️  Left the multipart upload of s3://<bucket>/<key>: S3 dates its start
+  from <time> on, …`. Before v0.53.0 they stayed with no word, and the budget
+  didn't count them.
 - It says what it removed: `🧹 Removed <n> objects (<size>) and <k> open
   multipart uploads (<size> of parts) that a stopped run left under
   upload <upload-id>, which no manifest names`.

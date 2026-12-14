@@ -14,6 +14,7 @@ import (
 	awsmiddleware "github.com/aws/aws-sdk-go-v2/aws/middleware"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/middleware"
 
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/resume"
@@ -98,7 +99,12 @@ type sweepAPI interface {
 // What it removed is said, by count and bytes, and is Result.Swept. Anything
 // S3 dates from the second this run started on is left, so another run of the
 // same upload that starts meanwhile keeps what it writes. Nothing else guards
-// two runs resuming one upload at once.
+// two runs resuming one upload at once. #2203: that second is S3's
+// (sweepCutoff), not this host's, and what is left for it is said and counted
+// in Result.Undeleted (keptRecent), as the rest of the sweep errs high. A
+// host clock behind S3's left a stopped run's last objects, dated after the
+// host's cutoff, billed and counted nowhere; one ahead of it could date a
+// concurrent run's objects before it.
 //
 // A ghostship cycle's resume deletes and aborts nothing; it says what it
 // found instead (reportUnnamed).
@@ -142,15 +148,14 @@ func (p *Pipeline) sweepClient(m *manifest.Manifest) (*s3.Client, bool) {
 // sweepWith is sweepResumed's sweep, made with client.
 func (p *Pipeline) sweepWith(ctx context.Context, client sweepAPI, m *manifest.Manifest) {
 	roots := p.sweepRoots()
-	// A listing dates an object to the second, so one this run stored in the
-	// second it started lists as from the second before.
-	cutoff := p.runStarted.Truncate(time.Second)
 	keep, stored := p.sweepKeeps(m, roots[0])
+	listed := p.unnamedObjects(ctx, client, roots, keep)
+	cutoff := p.sweepCutoff(listed.clock)
 	if p.config.SyncCycle == resume.CycleGhostship {
-		p.reportUnnamed(ctx, client, roots, cutoff, keep, stored)
+		p.reportUnnamed(ctx, client, roots, cutoff, listed, keep, stored)
 		return
 	}
-	p.sweepObjects(ctx, client, roots, cutoff, keep, stored)
+	p.sweepObjects(ctx, client, roots, cutoff, listed, keep, stored)
 	p.sweepUploads(ctx, client, roots, cutoff)
 	s := p.swept
 	var what []string
@@ -292,60 +297,158 @@ func listedKey(key string) string {
 	return key
 }
 
-// sweptObject is a data object the sweep deletes: its key, bytes and class.
+// sweptObject is a data object the sweep deletes: its key, bytes and class,
+// and the time S3 dates it at (LastModified), zero for one it gives no date.
 type sweptObject struct {
 	key   string
 	bytes int64
 	class types.StorageClass
+	at    time.Time
+}
+
+// sweptFrom is o, listed under the sweep, as a sweptObject.
+func sweptFrom(o types.Object) sweptObject {
+	return sweptObject{key: aws.ToString(o.Key), bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass),
+		at: aws.ToTime(o.LastModified)}
+}
+
+// s3Clock is S3's clock as the sweep read it (#2203): the latest bound it
+// found on the time S3's clock read when this run started, and whether it
+// found one.
+type s3Clock struct {
+	started time.Time
+	ok      bool
+}
+
+// read takes the bound a response gives, whose metadata md carries the Date
+// S3 sent it with, which this host received at got: that Date, less the time
+// this host took from the run's start to got. S3's Date header is to the
+// second, and S3 wrote it before got, so the bound is never later than S3's
+// clock at the run's start. got and started carry this host's monotonic
+// clock, which a step of its wall clock doesn't move. The latest bound of
+// several is the closest.
+func (c *s3Clock) read(md middleware.Metadata, got, started time.Time) {
+	date, ok := awsmiddleware.GetServerTime(md)
+	if !ok || date.IsZero() || started.IsZero() {
+		return
+	}
+	if b := date.Add(-got.Sub(started)); !c.ok || b.After(c.started) {
+		c.started, c.ok = b, true
+	}
+}
+
+// sweepCutoff is the time the sweep keeps what S3 dates at or after: the
+// second S3's clock read when this run started (clock), truncated, since a
+// listing dates an object to the second, so one this run stored in the
+// second it started lists as from the second before (#2004). #2203: it was
+// this host's clock at the run's start. One behind S3's left unnamed what a
+// stopped run stored within the skew, said nowhere and uncounted; one ahead
+// of it dated a concurrent run's objects before the cutoff. With no Date
+// from S3, as from a store that sends none, it is this host's clock, as
+// before.
+func (p *Pipeline) sweepCutoff(clock s3Clock) time.Time {
+	if clock.ok {
+		return clock.started.Truncate(time.Second)
+	}
+	return p.runStarted.Truncate(time.Second)
+}
+
+// sweepListing is what unnamedObjects lists under the upload.
+type sweepListing struct {
+	left     []sweptObject   // the data objects no manifest names, of any date
+	partials []string        // the keys of the partial manifests
+	seen     map[string]bool // each key listed under a root (cleanedKeeps)
+	clock    s3Clock         // S3's clock, from the listing's responses
+	failed   string          // the first root a listing of failed
+	err      error           // and its error
 }
 
 // unnamedObjects lists the data objects under each of roots (sweepRoots)
 // that keep (sweepKeeps) holds in neither form, as listed nor collapsed
-// (listedKey), and that S3 dates before cutoff, and the keys of the partial
-// manifests there. A key listed under both roots, as by a store that ignores
+// (listedKey), of any date, and the keys of the partial manifests there.
+// #2203: the caller splits the objects at the cutoff, which their listing
+// gives (s3Clock), and says and counts those it keeps for their date
+// (keptRecent). A key listed under both roots, as by a store that ignores
 // a listing's Prefix, is taken once. #2049 review L2: it was taken once by
 // its listedKey, but on S3 p/uploads/<id>/x and p//uploads/<id>/x are two
 // objects, so a stopped run's leftover under the second root stayed, billed
 // and named nowhere. A store that maps keys onto a filesystem lists the
 // collapsed key, which only the first root holds. A listing that fails
 // doesn't stop the next root's; the first that failed is returned, its root
-// with its error, with what the others listed. seen holds each key listed
-// under a root (cleanedKeeps).
-func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, cutoff time.Time,
-	keep map[string]bool) (left []sweptObject, partials []string, seen map[string]bool, failed string, err error) {
-	seen = map[string]bool{}
+// with its error, with what the others listed.
+func (p *Pipeline) unnamedObjects(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string,
+	keep map[string]bool) sweepListing {
+	l := sweepListing{seen: map[string]bool{}}
 	for _, base := range roots {
 		pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(p.config.S3Bucket),
 			Prefix: aws.String(base)})
 		for pages.HasMorePages() {
 			page, perr := pages.NextPage(ctx)
 			if perr != nil {
-				if err == nil {
-					failed, err = base, perr
+				if l.err == nil {
+					l.failed, l.err = base, perr
 				}
 				break
 			}
+			l.clock.read(page.ResultMetadata, time.Now(), p.runStarted)
 			for _, o := range page.Contents {
 				key := aws.ToString(o.Key)
 				rel, under := strings.CutPrefix(key, base)
-				if !under || seen[key] {
+				if !under || l.seen[key] {
 					continue
 				}
-				seen[key] = true
+				l.seen[key] = true
 				if rel == manifest.PartialManifestFileNameGZ || rel == manifest.PartialEncryptedManifestFileNameGZ {
-					partials = append(partials, key)
+					l.partials = append(l.partials, key)
 					continue
 				}
 				data := strings.HasPrefix(rel, "shard-") || strings.HasPrefix(rel, DirectFilesSegment+"/")
-				named := keep[key] || keep[listedKey(key)]
-				if !data || named || o.LastModified == nil || !o.LastModified.Before(cutoff) {
+				if !data || keep[key] || keep[listedKey(key)] {
 					continue
 				}
-				left = append(left, sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)})
+				l.left = append(l.left, sweptFrom(o))
 			}
 		}
 	}
-	return left, partials, seen, failed, err
+	return l
+}
+
+// beforeCutoff splits objs at cutoff (sweepCutoff): old, those S3 dates
+// before it, which the sweep may take, and recent, those it dates at or after
+// it, or not at all, which it keeps (keptRecent).
+func beforeCutoff(objs []sweptObject, cutoff time.Time) (old, recent []sweptObject) {
+	for _, o := range objs {
+		if !o.at.IsZero() && o.at.Before(cutoff) {
+			old = append(old, o)
+			continue
+		}
+		recent = append(recent, o)
+	}
+	return old, recent
+}
+
+// keptRecent says on stderr that the sweep keeps recent, objects a stopped
+// run may have left where, which S3 dates at or after cutoff, the second this
+// run started by S3's clock, or not at all, and counts them (keptCounted), as
+// it counts an object it couldn't delete (#2203). They were left with no word,
+// and the budget didn't count them. Such an object may be a run's that
+// started meanwhile, or a stopped run's stored in that second: S3 dates an
+// object to the second, and a supervisor can start a resume within a second
+// of the run it restarts.
+func (p *Pipeline) keptRecent(recent []sweptObject, cutoff time.Time, where string) {
+	if len(recent) == 0 {
+		return
+	}
+	bytes, keys := p.keptCounted(recent)
+	them, stays, they := "them", "They stay", "they"
+	if len(recent) == 1 {
+		them, stays, they = "it", "It stays", "it"
+	}
+	fmt.Fprintf(os.Stderr, "⚠️  Kept %d %s (%s) %s: S3 dates %s from %s on, the second this resume started by S3's "+
+		"clock, or gives %s no date, so %s may be a run's that started meanwhile. %s billed until `cargoship delete` "+
+		"removes the upload; the budget counts %s, as it counts an object the resume couldn't delete: %s\n",
+		len(recent), plural(len(recent), "object", "objects"), sweptBytes(bytes), where, them,
+		cutoff.UTC().Format(time.RFC3339), them, they, stays, them, keys)
 }
 
 // unheld splits objs, what the sweep would take for a stopped run's under
@@ -438,8 +541,9 @@ func sweptKey(o sweptObject) string { return o.key }
 // cleanedLeftovers lists root, the files/ root a direct upload before #2052
 // stored this upload's files in, under the prefix as path.Join cleaned it
 // (manifest.CleanedFilesRoot: x/y/uploads/<id>/files/ under x//y), for the
-// files a stopped run left there: those kept (cleanedKeeps) doesn't hold and
-// S3 dates before cutoff (#2111). Such a run stored every file there, some
+// files a stopped run left there: those kept (cleanedKeeps) doesn't hold, of
+// any date (#2111; #2203: cleanedLeft splits them at the cutoff, as the
+// sweep's own root's are split). Such a run stored every file there, some
 // before its first partial-manifest save, or after its last, so never
 // recorded, and sweepRoots doesn't hold the root: they stayed, named by no
 // manifest, and billed. Those shared holds are returned apart, as
@@ -457,7 +561,7 @@ func sweptKey(o sweptObject) string { return o.key }
 // counts what this keeps by the same rule, manifest.CleanedLeftoverOf
 // (#2160). A prefix that cleans to the bucket root has no such root: the
 // copies there are left, as #2095 documents (cleanedFilesRoot).
-func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2APIClient, root string, cutoff time.Time,
+func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2APIClient, root string,
 	kept, shared map[string]bool) (left, sharedLeft, nested, unchecked []sweptObject, err error) {
 	if root == "" {
 		return nil, nil, nil, nil, nil
@@ -471,10 +575,10 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 		}
 		for _, o := range page.Contents {
 			key := aws.ToString(o.Key)
-			if !manifest.IsCleanedLeftover(root, key) || kept[key] || o.LastModified == nil || !o.LastModified.Before(cutoff) {
+			if !manifest.IsCleanedLeftover(root, key) || kept[key] {
 				continue
 			}
-			obj := sweptObject{key: key, bytes: aws.ToInt64(o.Size), class: types.StorageClass(o.StorageClass)}
+			obj := sweptFrom(o)
 			if shared[key] {
 				sharedLeft = append(sharedLeft, obj)
 				continue
@@ -511,21 +615,24 @@ func (p *Pipeline) cleanedLeftovers(ctx context.Context, client s3.ListObjectsV2
 
 // cleanedLeft is what cleanedLeftovers takes for a stopped run's, for
 // sweepObjects to delete, or reportUnnamed to name (#2111), of what kept and
-// shared (cleanedKeeps) leave. What it can't take is said on stderr: a root
-// it couldn't list; the files in one it couldn't check for a manifest; and
-// those shared holds, whose key, its slashes collapsed, is a file's of this
-// upload, which deleting could delete on a store that holds the two keys as
-// one object. Those files are kept, named, and counted in Result.Undeleted,
-// as an object the resume couldn't delete is, erring high (#1959). who is
-// "run" or "cycle", and to what the sweep does there.
+// shared (cleanedKeeps) leave, and S3 dates before cutoff. What it can't take
+// is said on stderr: a root it couldn't list; the files in one it couldn't
+// check for a manifest; those shared holds, whose key, its slashes collapsed,
+// is a file's of this upload, which deleting could delete on a store that
+// holds the two keys as one object; and those S3 dates from cutoff on, or
+// not at all (keptRecent, #2203). Those files are kept, named, and counted in
+// Result.Undeleted, as an object the resume couldn't delete is, erring high
+// (#1959). who is "run" or "cycle", and to what the sweep does there.
 func (p *Pipeline) cleanedLeft(ctx context.Context, client s3.ListObjectsV2APIClient, cutoff time.Time,
 	kept, shared map[string]bool, who, to string) []sweptObject {
 	root := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
-	left, sharedLeft, nested, unchecked, err := p.cleanedLeftovers(ctx, client, root, cutoff, kept, shared)
+	left, sharedLeft, nested, unchecked, err := p.cleanedLeftovers(ctx, client, root, kept, shared)
 	b := p.config.S3Bucket
 	where := fmt.Sprintf("a stopped %s left in s3://%s/%s, where a direct upload before v0.52.0 stored this upload's "+
 		"files, which no manifest names", who, b, root)
 	p.keptNested(nested, where, "file", "files")
+	left, recent := beforeCutoff(left, cutoff)
+	p.keptRecent(recent, cutoff, where)
 	switch {
 	case err == nil:
 	case len(unchecked) == 0:
@@ -623,26 +730,34 @@ func (p *Pipeline) keptNested(nested []sweptObject, where, one, many string) {
 func (p *Pipeline) ownUnheld(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, left []sweptObject,
 	who string) []sweptObject {
 	free, nested, unchecked, err := unheld(ctx, manifest.NewStoredUploads(client, p.config.S3Bucket), left, sweptKey, roots)
-	where := fmt.Sprintf("a stopped %s left under s3://%s/%s, which no manifest names", who, p.config.S3Bucket, roots[0])
+	where := p.ownWhere(roots, who)
 	p.keptNested(nested, where, "object", "objects")
 	p.keptUnchecked(unchecked, err, where, "object", "objects")
 	return free
 }
 
-// sweepObjects deletes the data objects under roots that keep doesn't hold
-// and S3 dates before cutoff, in no root below them that holds an upload's
-// manifest (ownUnheld), and what cleanedLeft takes; stored is keep's keys as
-// stored (sweepKeeps).
+// ownWhere is where ownUnheld's objects are, for the lines that say what the
+// sweep keeps of them; who is "run" or "cycle".
+func (p *Pipeline) ownWhere(roots []string, who string) string {
+	return fmt.Sprintf("a stopped %s left under s3://%s/%s, which no manifest names", who, p.config.S3Bucket, roots[0])
+}
+
+// sweepObjects deletes the data objects under roots that listed found keep
+// doesn't hold and S3 dates before cutoff, in no root below them that holds
+// an upload's manifest (ownUnheld), and what cleanedLeft takes; stored is
+// keep's keys as stored (sweepKeeps). #2203: those it keeps for their date
+// are said and counted (keptRecent).
 func (p *Pipeline) sweepObjects(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time,
-	keep, stored map[string]bool) {
-	left, _, seen, failed, err := p.unnamedObjects(ctx, client, roots, cutoff, keep)
-	if err != nil {
+	listed sweepListing, keep, stored map[string]bool) {
+	if listed.err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to remove what a stopped run left there: %v. Any "+
 			"object such a run stored there that no manifest names stays billed, and the budget doesn't count it\n",
-			p.config.S3Bucket, failed, err)
+			p.config.S3Bucket, listed.failed, listed.err)
 	}
-	left = p.ownUnheld(ctx, client, roots, left, "run")
-	kept, shared := cleanedKeeps(keep, stored, seen)
+	left := p.ownUnheld(ctx, client, roots, listed.left, "run")
+	left, recent := beforeCutoff(left, cutoff)
+	p.keptRecent(recent, cutoff, p.ownWhere(roots, "run"))
+	kept, shared := cleanedKeeps(keep, stored, listed.seen)
 	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "run", "remove")...) // #2111
 	// #2061: an object is booked deleted only when the answer lists it so, or
 	// a HEAD finds it gone (manifest.DeleteConfirmed, #2035). A Quiet delete's
@@ -700,16 +815,19 @@ const unnamedShown = 20
 // Result.Undeleted, so the budget ledger errs high. A listing that fails is
 // one warning.
 func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2APIClient, roots []string, cutoff time.Time,
-	keep, stored map[string]bool) {
+	listed sweepListing, keep, stored map[string]bool) {
 	base := roots[0]
-	left, partials, seen, failed, err := p.unnamedObjects(ctx, client, roots, cutoff, keep)
-	if err != nil {
+	partials := listed.partials
+	if listed.err != nil {
 		fmt.Fprintf(os.Stderr, "⚠️  Could not list s3://%s/%s to find what a stopped cycle left there: %v. Any "+
 			"object such a cycle stored there that no manifest names stays billed, and the budget doesn't count it; "+
-			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket, failed, err)
+			"so does the upload's partial manifest, which this writer's role can't delete\n", p.config.S3Bucket,
+			listed.failed, listed.err)
 	}
-	left = p.ownUnheld(ctx, client, roots, left, "cycle")
-	kept, shared := cleanedKeeps(keep, stored, seen)
+	left := p.ownUnheld(ctx, client, roots, listed.left, "cycle")
+	left, recent := beforeCutoff(left, cutoff)
+	p.keptRecent(recent, cutoff, p.ownWhere(roots, "cycle")) // #2203
+	kept, shared := cleanedKeeps(keep, stored, listed.seen)
 	left = append(left, p.cleanedLeft(ctx, client, cutoff, kept, shared, "cycle", "find")...) // #2111
 	// What this resume left out of its manifest, which keep holds, so left
 	// doesn't. #2113: only the upload's own objects are named and counted;
@@ -784,10 +902,16 @@ func (p *Pipeline) reportUnnamed(ctx context.Context, client s3.ListObjectsV2API
 // binding cleanedLeftovers deletes a file there by: a key with no ".", ".."
 // or empty segment below the root, in no root that holds an upload's
 // manifest. One whose roots can't be checked is left, said, and counted.
+//
+// #2203: one S3 dates from cutoff on, the second this run started by S3's
+// clock (sweepCutoff), or not at all, is left, said and counted, as one that
+// received a part within the quiet period is. It was left with no word, and
+// the budget didn't count its parts.
 func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []string, cutoff time.Time) {
 	var now time.Time
 	var open, cleanedOpen []types.MultipartUpload
-	seen := map[string]bool{} // by upload ID
+	seen := map[string]bool{}   // by upload ID
+	recent := map[string]bool{} // by upload ID: initiated from cutoff on, or undated
 	warned := false
 	cleaned := manifest.CleanedFilesRoot(p.config.S3Prefix, p.config.UploadID)
 	listed := roots
@@ -815,8 +939,11 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 				// A server can ignore the listing's Prefix, as the emulator does
 				// (#1715), so only one under base is taken.
 				id, key := aws.ToString(u.UploadId), aws.ToString(u.Key)
-				if !strings.HasPrefix(key, base) || u.Initiated == nil || !u.Initiated.Before(cutoff) || seen[id] {
+				if !strings.HasPrefix(key, base) || seen[id] {
 					continue
+				}
+				if u.Initiated == nil || !u.Initiated.Before(cutoff) {
+					recent[id] = true
 				}
 				if base == cleaned {
 					if manifest.IsCleanedLeftover(cleaned, key) {
@@ -863,6 +990,14 @@ func (p *Pipeline) sweepUploads(ctx context.Context, client sweepAPI, roots []st
 				"open: the resume couldn't check whether an upload's manifest is stored in a root it is in (%v), so it "+
 				"may be that upload's. S3 bills its parts until it is aborted; the budget counts them\n",
 				p.config.S3Bucket, key, why[aws.ToString(u.UploadId)])
+			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
+			continue
+		case recent[aws.ToString(u.UploadId)]:
+			fmt.Fprintf(os.Stderr, "⚠️  Left the multipart upload of s3://%s/%s: S3 dates its start from %s on, the "+
+				"second this resume started by S3's clock, or gives it no date, so a run that started meanwhile may be "+
+				"storing it. If none is, S3 bills its parts until it is aborted (`cargoship delete` aborts one quiet "+
+				"for %s); the budget counts them\n", p.config.S3Bucket, key, cutoff.UTC().Format(time.RFC3339),
+				sweepQuietPeriod)
 			p.noteUndeletedIn(types.StorageClass(u.StorageClass), openParts(bytes))
 			continue
 		case now.Sub(last) < sweepQuietPeriod:

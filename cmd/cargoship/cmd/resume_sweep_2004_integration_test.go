@@ -516,8 +516,11 @@ func TestResume_APrefixWithAnInnerDoubleSlashKeepsItsObjects(t *testing.T) {
 }
 
 // TestResume_TheSweepLeavesWhatIsNewerThanTheRun pins #2004's bound: an
-// object, or a multipart upload, that S3 dates after the resume started is
-// another run's, and stays, unnamed in what the resume says.
+// object, or a multipart upload, that S3 dates after the resume started may be
+// another run's, and stays. #2203: it was left unnamed in what the resume
+// said, and the budget didn't count it, so a stopped run's objects a host
+// clock behind S3's dated after its cutoff stayed billed and counted nowhere.
+// Each is named now, in the line that says why it is kept.
 func TestResume_TheSweepLeavesWhatIsNewerThanTheRun(t *testing.T) {
 	e := newUploadEmulator(t)
 	src := interruptedSource(t)
@@ -533,10 +536,13 @@ func TestResume_TheSweepLeavesWhatIsNewerThanTheRun(t *testing.T) {
 	assert.Len(t, left, 2, "an object dated after the run started stays")
 	assert.True(t, open, "and so does a multipart upload initiated after")
 	assert.NotContains(t, out, "🧹 Removed")
+	assert.Contains(t, out, "⚠️  Kept 2 objects (")
+	assert.Contains(t, out, "the second this resume started by S3's clock, or gives them no date, so they may be a "+
+		"run's that started meanwhile")
 	for key := range l.objects {
-		assert.NotContains(t, out, key)
+		assert.Contains(t, out, key, "said, and counted")
 	}
-	assert.NotContains(t, out, l.mpu)
+	assert.Contains(t, out, "⚠️  Left the multipart upload of s3://"+e.bucket+"/"+l.mpu+": S3 dates its start from ")
 }
 
 // TestResume_AGhostshipCycleDeletesNothing pins #2004's design call
