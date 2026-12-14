@@ -138,11 +138,15 @@ func TestResume_SweepsAStoppedDirectRunUnderAnInnerDoubleSlash(t *testing.T) {
 	// stores no copy of it, and the stopped run's is named by no manifest.
 	require.NoError(t, os.Remove(filepath.Join(src, "d00000.dat")))
 	// S3 dates an object to the second, and the sweep takes one from the
-	// second the resume started on, by this host's clock, for the resume's
-	// own. So the resume starts in a later second than S3 dated the stopped
-	// run's copy to, whatever the skew between the two clocks (#2182).
+	// second the resume started on for the resume's own. So the resume starts
+	// in a later second than S3 dated the stopped run's copy to, whatever the
+	// skew between the two clocks (#2182). #2203: that second is S3's, worked
+	// out from the Date of a response, which S3 gives to the second, so the
+	// sweep's cutoff can be up to a second before the resume's start, and
+	// this wait is by this host's clock, which can be a second ahead of S3's:
+	// the resume starts three seconds after the copy's.
 	wait := time.Until(time.Now().Truncate(time.Second).Add(1100 * time.Millisecond))
-	if s3Wait := time.Until(f.lastModified(t, top+"/", "/d00000.dat").Truncate(time.Second).Add(1100 * time.Millisecond)); s3Wait > wait {
+	if s3Wait := time.Until(f.lastModified(t, top+"/", "/d00000.dat").Truncate(time.Second).Add(3100 * time.Millisecond)); s3Wait > wait {
 		wait = s3Wait
 	}
 	time.Sleep(wait)
