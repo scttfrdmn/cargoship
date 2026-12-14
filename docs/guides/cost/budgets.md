@@ -942,7 +942,14 @@ stops accruing there:
   the ones it set out to delete. A version's compacted manifest names objects
   of the versions an earlier prune deleted, so a prune or delete of it closes
   what it deletes of theirs too. `scuttle` and the purge close every upload
-  under the prefix they delete.
+  under the prefix they delete. A `scuttle` of a prefix inside an upload's
+  root, such as `<prefix>/uploads/<id>/files/sub/`, deletes part of the
+  upload: it lists the rest of the upload's root after the deletion, and the
+  entry stays open on what is left there
+  ([#2216](https://github.com/scttfrdmn/cargoship/issues/2216)). Before
+  v0.53.0 it closed the whole entry, and a `budget reconcile` found the rest
+  untracked. When S3 refuses that listing, the scuttle names the upload and
+  leaves its entries open as they are.
 - An object belongs to the upload whose root it is under, the outermost
   `uploads/<id>/` in its key that is an upload: one with an open entry, or
   whose manifest is listed, final or partial (an interrupted upload's). A
