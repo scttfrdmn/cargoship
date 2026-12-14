@@ -148,7 +148,9 @@ during a backup, upload from a filesystem snapshot, or pause the writers.
   dataset belongs to the directory, not to the link (see
   [Incremental sync](/guides/sync#a-source-that-is-a-symbolic-link)). Only the
   source path is followed. A source link that doesn't resolve, or points at a
-  file, fails with exit 1 and names its target.
+  file, fails with exit 1 and names its target. On Windows a junction or a
+  volume mount point as the source path is followed the same way since v0.53.0
+  ([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)).
 - **A fleet watch path that is a link** is followed only when the config sets
   `follow_root_symlink: true` on that path. The agent then backs up the directory
   it points to (its manifests record the link as `source_link` too), pins it on

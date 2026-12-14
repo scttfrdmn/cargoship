@@ -196,7 +196,9 @@ unknown. See [Compression](/reference/format/compression#what-the-manifest-and-m
 `path` sits under it. When the source was given as a symbolic link to a
 directory (`cargoship sync /data/latest …`, with `latest` → `run-43`),
 `source_path` is the resolved directory (`/data/run-43`) and `source_link` is the
-link as given (`/data/latest`). `sync` matches earlier versions of a dataset on
+link as given (`/data/latest`). Since v0.53.0 a source given on Windows as a
+junction or a volume mount point is recorded the same way
+([#2235](https://github.com/scttfrdmn/cargoship/issues/2235)). `sync` matches earlier versions of a dataset on
 `source_path`, so a dataset belongs to the directory, not to the link. The field
 is optional: a reader that doesn't know it loses nothing, and a manifest without
 it (every one written before v0.48.0, and any whose source was a directory) reads
