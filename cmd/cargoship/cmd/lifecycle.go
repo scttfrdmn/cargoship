@@ -50,6 +50,11 @@ bucket in s3://bucket/prefix). Its transitions move only archive chunks, which
 carry the object tag cargoship-object=chunk. Manifests are never transitioned,
 so sync, list, info, verify and restore keep working without a thaw.
 
+--prefix goes with --template only. --remove, --export, --import and showing
+the rules act on the whole bucket, whatever the prefix, so a --prefix with them
+is a usage error (exit 2), as is a --bucket, --prefix or --region with
+--list-templates, which reads no bucket.
+
 Chunks are tagged only when you opt in: upload or sync with --tag-chunks
 (ghostship: tag_chunks: true), which needs s3:PutObjectTagging. For data
 already uploaded without the tag, run 'cargoship lifecycle tag-existing
@@ -91,10 +96,10 @@ Examples:
 	}
 
 	cmd.Flags().StringVar(&lifecycleBucket, "bucket", "", "S3 bucket name (required unless listing templates)")
-	cmd.Flags().StringVar(&lifecyclePrefix, "prefix", "", "Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, \"\" for the whole bucket")
+	cmd.Flags().StringVar(&lifecyclePrefix, "prefix", "", "Upload prefix the template applies to (s3://bucket/PREFIX); required with --template, \"\" for the whole bucket, and only with it")
 	cmd.Flags().StringVar(&lifecycleTemplate, "template", "", "Lifecycle policy template to apply")
-	cmd.Flags().BoolVar(&lifecycleListOnly, "list-templates", false, "List available policy templates")
-	cmd.Flags().BoolVar(&lifecycleRemove, "remove", false, "Remove CargoShip's lifecycle rules (rules with other IDs are kept)")
+	cmd.Flags().BoolVar(&lifecycleListOnly, "list-templates", false, "List available policy templates (reads no bucket)")
+	cmd.Flags().BoolVar(&lifecycleRemove, "remove", false, "Remove every CargoShip lifecycle rule in the bucket, whatever its prefix (rules with other IDs are kept)")
 	cmd.Flags().StringVar(&lifecycleExport, "export", "", "Export the bucket's lifecycle rules to a file, as S3 returns them")
 	cmd.Flags().StringVar(&lifecycleImport, "import", "", "Import rules from a file (an --export, or a template); rules with other IDs are kept")
 	cmd.Flags().StringVar(&lifecycleRegion, "region", "", regionFlagUsage)
@@ -130,6 +135,9 @@ func runLifecycle(cmd *cobra.Command, args []string) error {
 		if err := checkLifecycleEstimate(); err != nil {
 			return err
 		}
+	}
+	if err := refuseLifecycleIgnoredFlags(cmd); err != nil { // #2212
+		return err
 	}
 
 	// Handle list templates command
@@ -199,6 +207,42 @@ var newLifecycleAWS = func(ctx context.Context, region, bucket string) (lifecycl
 		client:       c,
 		bucketRegion: func(ctx context.Context) string { return settleBucketRegion(ctx, c, bucket) },
 	}, nil
+}
+
+// refuseLifecycleIgnoredFlags refuses, as a usage error, a flag the chosen
+// operation doesn't use (#2212). --prefix scopes a --template only: --remove
+// removes every CargoShip rule in the bucket, whatever its prefix, so
+// `--remove --prefix x` removed the template applied to y/ too, and said
+// "removed successfully". --export, --import and showing the rules act on the
+// whole bucket too, and --list-templates reads no bucket. Each such flag was
+// accepted and ignored.
+func refuseLifecycleIgnoredFlags(cmd *cobra.Command) error {
+	if lifecycleListOnly {
+		var set []string
+		for _, f := range []string{"bucket", "prefix", "region"} {
+			if cmd.Flags().Changed(f) {
+				set = append(set, "--"+f)
+			}
+		}
+		if len(set) > 0 {
+			return fmt.Errorf("%w: --list-templates reads no bucket, so it takes no %s; drop it",
+				ErrUsage, strings.Join(set, " or "))
+		}
+		return nil
+	}
+	if lifecycleTemplate != "" || !cmd.Flags().Changed("prefix") {
+		return nil
+	}
+	what := "showing the rules shows every rule in the bucket"
+	switch {
+	case lifecycleRemove:
+		what = "--remove removes every CargoShip rule in the bucket"
+	case lifecycleExport != "":
+		what = "--export writes every rule in the bucket"
+	case lifecycleImport != "":
+		what = "--import applies the file's rules, each with the prefix it records"
+	}
+	return fmt.Errorf("%w: --prefix applies only with --template: %s, whatever its prefix; drop --prefix", ErrUsage, what)
 }
 
 // checkLifecycleEstimate is the usage error of an --estimate-size run that
