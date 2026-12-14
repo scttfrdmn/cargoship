@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/scttfrdmn/cargoship/pkg/fleet"
+	"github.com/scttfrdmn/cargoship/pkg/pipeline"
 )
 
 // NewFleetCmd is the control-side view over a ghostship fleet (#615). Agents write
@@ -111,9 +112,14 @@ finished a backup. A new writer is like this until its first backup ends; see
 'fleet monitor' for when it counts as stale. In --json such a writer has
 "heartbeat": "missing", "unparseable", or "wrong_writer_id" (with
 "heartbeat_writer_id", the writer it names), "last_activity" and
-"completed_backup", and no "updated_at". These rows don't change the exit
-code. A heartbeat that exists but can't be read (a fleet with a KMS key needs
-kms:Decrypt on it) is reported after the others, and the command exits 1.
+"completed_backup", and no "updated_at". A writer id is the one its key
+names, and a key under writers/ whose id no agent can have (one 'ghostship
+run --writer-id' would refuse) is listed so too, as HEALTHY NO, with its id
+made printable and why it was refused (#2305). Its heartbeat isn't used. In
+--json it has "heartbeat": "invalid_writer_id" and "invalid_writer_id", the
+reason. These rows don't change the exit code. A heartbeat that exists but
+can't be read (a fleet with a KMS key needs kms:Decrypt on it) is reported
+after the others, and the command exits 1.
 
 Examples:
   cargoship fleet status s3://backups/nas
@@ -174,12 +180,64 @@ Examples:
 func listWriterStatuses(ctx context.Context, client *s3.Client, bucket, prefix string) (
 	statuses []fleet.WriterStatus, silent []fleet.SilentWriter, unreadable *fleet.UnreadableHeartbeatsError, err error) {
 	statuses, silent, err = fleet.ListWriterStatuses(ctx, client, bucket, prefix)
+	if errors.As(err, &unreadable) {
+		err = nil
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	statuses, silent, unreadable = flagInvalidWriterIDs(statuses, silent, unreadable)
 	sort.Slice(statuses, func(i, j int) bool { return statuses[i].WriterID < statuses[j].WriterID })
 	sort.Slice(silent, func(i, j int) bool { return silent[i].WriterID < silent[j].WriterID })
-	if errors.As(err, &unreadable) {
-		return statuses, silent, unreadable, nil
+	return statuses, silent, unreadable, nil
+}
+
+// flagInvalidWriterIDs moves each writer whose id pipeline.SanitizeWriterID
+// refuses to the writers with no usable heartbeat, with InvalidID set and
+// its id made printable (#2305). A writer id is the S3 key's, and no agent
+// can have such an id, so a principal that can write elsewhere under
+// writers/ wrote the key. Listed as it was, its id reached the status table,
+// with a terminal escape or a newline in it, and the Subject: of the alert
+// email, where a newline added a header. Its heartbeat isn't used: it would
+// show a writer that doesn't exist as healthy. unreadable is nil when no
+// valid writer's heartbeat was unreadable.
+func flagInvalidWriterIDs(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
+	unreadable *fleet.UnreadableHeartbeatsError) ([]fleet.WriterStatus, []fleet.SilentWriter, *fleet.UnreadableHeartbeatsError) {
+	invalid := func(id string) (fleet.SilentWriter, bool) {
+		if _, err := pipeline.SanitizeWriterID(id); err != nil {
+			return fleet.SilentWriter{WriterID: printable(id), InvalidID: err}, true
+		}
+		return fleet.SilentWriter{}, false
 	}
-	return statuses, silent, nil, err
+	var flagged []fleet.SilentWriter
+	keptStatuses := make([]fleet.WriterStatus, 0, len(statuses))
+	for _, st := range statuses {
+		if s, bad := invalid(st.WriterID); bad {
+			flagged = append(flagged, s)
+			continue
+		}
+		keptStatuses = append(keptStatuses, st)
+	}
+	keptSilent := make([]fleet.SilentWriter, 0, len(silent))
+	for _, sw := range silent {
+		if s, bad := invalid(sw.WriterID); bad {
+			flagged = append(flagged, s)
+			continue
+		}
+		keptSilent = append(keptSilent, sw)
+	}
+	if unreadable != nil {
+		for id := range unreadable.Writers {
+			if s, bad := invalid(id); bad {
+				flagged = append(flagged, s)
+				delete(unreadable.Writers, id)
+			}
+		}
+		if len(unreadable.Writers) == 0 {
+			unreadable = nil
+		}
+	}
+	return keptStatuses, append(keptSilent, flagged...), unreadable
 }
 
 // fleetStatusRow is one writer in fleet status --json: its heartbeat as it
@@ -208,6 +266,9 @@ type fleetStatusRow struct {
 	CompletedBackup *bool `json:"completed_backup,omitempty"`
 	// ListError is why the writer's objects couldn't be listed.
 	ListError string `json:"list_error,omitempty"`
+	// InvalidWriterID is why the writer id its key names is one no agent
+	// can have, for a "heartbeat": "invalid_writer_id" row (#2305).
+	InvalidWriterID string `json:"invalid_writer_id,omitempty"`
 }
 
 // fleetStatusRows returns the --json rows: the heartbeats, each stale or not
@@ -226,6 +287,11 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 	}
 	for _, s := range silent {
 		row := fleetStatusRow{WriterStatus: fleet.WriterStatus{WriterID: s.WriterID}, Heartbeat: "missing"}
+		if s.InvalidID != nil { // #2305: nothing under it was looked at
+			row.Heartbeat, row.InvalidWriterID = "invalid_writer_id", s.InvalidID.Error()
+			rows = append(rows, row)
+			continue
+		}
 		switch {
 		case s.WrongWriterID != "": // #1592: it parses, so it isn't "unparseable"
 			row.Heartbeat, row.HeartbeatWriterID = "wrong_writer_id", s.WrongWriterID
@@ -247,6 +313,9 @@ func fleetStatusRows(statuses []fleet.WriterStatus, silent []fleet.SilentWriter,
 // and what its objects show: for the status table, the monitor's log and its
 // alert.
 func silentWriterDetail(s fleet.SilentWriter, now time.Time) string {
+	if s.InvalidID != nil { // #2305
+		return printable(fmt.Sprintf("not a valid writer id, so no agent wrote under it, and its heartbeat isn't used: %v", s.InvalidID))
+	}
 	what := "no heartbeat"
 	switch {
 	case s.WrongWriterID != "": // #1423
@@ -290,8 +359,8 @@ and budget alerts go out through the same configured channels (see 'cargoship al
 S3_URL is as for 'fleet status': s3://BUCKET for agents run with --config-url.
 
 A writer with objects under writers/<id>/ but no usable heartbeat (none, or one
-that doesn't parse) can't report its freshness, so it is stale too, with one
-exception. An agent writes its first heartbeat when its first backup ends, so a
+that doesn't parse, or an id no agent can have, #2305) can't report its
+freshness, so it is stale too, with one exception. An agent writes its first heartbeat when its first backup ends, so a
 new writer is in its first backup, not stale, while it has no heartbeat, no
 completed backup, and has written an object within the threshold. Once its
 uploads stop for longer than the threshold, it is stale. A first backup can't
@@ -700,14 +769,15 @@ func renderFleetTable(cmd *cobra.Command, target string, statuses []fleet.Writer
 	_, _ = fmt.Fprintln(tw, "WRITER\tHOST\tINSTANCE\tVERSION\tCONFIG\tAGE\tHEALTHY\tSOURCES\tUNFINISHED\tHELD\tLAST ERROR")
 	for _, st := range statuses {
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
-			orDash(st.WriterID), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
+			orDash(printable(st.WriterID)), orDash(printable(st.Hostname)), orDash(shortInstanceID(st.InstanceID)), orDash(printable(st.CargoshipVersion)),
 			configVersionLabel(st.ConfigVersion), humanizeAge(st.Age(now)), writerHealthLabel(st, now, threshold), len(st.Sources),
 			countLabel(st.Unfinished()), countLabel(st.HeldStates()), orDash(writerLastError(st)))
 	}
 	// A writer with no usable heartbeat (#1342) has no known host, instance,
 	// version, config, age, sources, unfinished uploads or held states.
 	for _, s := range silent {
-		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t-\t%s\n", orDash(s.WriterID), healthLabel(false), silentWriterDetail(s, now))
+		_, _ = fmt.Fprintf(tw, "%s\t-\t-\t-\t-\t-\t%s\t-\t-\t-\t%s\n", orDash(printable(s.WriterID)), healthLabel(false),
+			printable(silentWriterDetail(s, now)))
 	}
 	if err := tw.Flush(); err != nil {
 		return fmt.Errorf("render fleet table: %w", err)

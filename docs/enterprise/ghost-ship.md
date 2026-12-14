@@ -1421,6 +1421,16 @@ stale whatever their age, and the reason says the agent may be crash-looping
 ([#1614](https://github.com/scttfrdmn/cargoship/issues/1614)). A writer that has never written anything
 has no `writers/<id>/` prefix, so the control side can't see it at all.
 
+A writer's id is the one its key names. A key under `writers/` whose id no agent can have
+(one outside the [writer id rules](#how-it-works), such as one with a newline or a
+terminal escape) was written by a principal that can write outside its own writer prefix,
+not by an agent. Since v0.54.0 such an id is listed as `HEALTHY NO`, with the id made
+printable and why it isn't valid, and its heartbeat isn't used. In `--json` it has
+`"heartbeat": "invalid_writer_id"` and `invalid_writer_id`, the reason. `fleet monitor`
+counts it as stale and alerts on it. Before, the id was shown and alerted on as it was, so
+a newline in it split the `fleet status` row and added a header to the alert email's
+`Subject:` ([#2305](https://github.com/scttfrdmn/cargoship/issues/2305)).
+
 A writer that checks in on time can still be failing, so `fleet monitor` checks a fresh
 heartbeat too. It alerts on the writer as **unhealthy** when it reports a `config_error`
 (its last config pull was refused, so it runs the last config it adopted), when a source
