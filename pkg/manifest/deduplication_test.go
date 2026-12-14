@@ -431,8 +431,14 @@ func TestBuilder_PatchDuplicateLocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The original entry as it looks AFTER upload (real S3Key filled in).
-	b.AddFile(FileEntry{Path: orig, S3Key: "prefix/a/orig.bin", ChunkID: 3, ShardID: 1, ContentHash: "md5-of-orig"})
+	// The original entry as it looks AFTER upload (real S3Key filled in), of
+	// the file as it was hashed (#2309).
+	info, err := os.Stat(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.AddFile(FileEntry{Path: orig, Size: info.Size(), ModTime: info.ModTime(), S3Key: "prefix/a/orig.bin",
+		ChunkID: 3, ShardID: 1, ContentHash: "md5-of-orig"})
 	// The duplicate as scan time recorded it: placeholder empty key, ChunkID -1.
 	b.AddFile(FileEntry{Path: dup, IsDuplicate: true, DuplicateOfHash: loc.Hash, ChunkID: -1, ShardID: -1})
 

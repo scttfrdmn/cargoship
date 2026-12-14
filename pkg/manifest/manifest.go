@@ -958,6 +958,10 @@ func (b *Builder) UpdateFileS3KeyByPath(path string, shardID int, s3Key, checksu
 // FileEntry has the real S3Key by now (patched by UpdateFileS3Keys /
 // UpdateFileS3KeyByPath). So we resolve each duplicate through the original
 // entry, which works regardless of upload mode.
+//
+// #2309: a duplicate whose original was stored as it was after it changed
+// (UnheldDuplicates) isn't pointed at it: that object doesn't hold the
+// duplicate's bytes. The caller leaves such a duplicate out.
 func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 	if index == nil {
 		return
@@ -965,12 +969,7 @@ func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	origByPath := make(map[string]*FileEntry)
-	for i := range b.manifest.Files {
-		if f := &b.manifest.Files[i]; !f.IsDuplicate {
-			origByPath[f.Path] = f
-		}
-	}
+	origByPath := b.originalsByPath()
 	for i := range b.manifest.Files {
 		f := &b.manifest.Files[i]
 		if !f.IsDuplicate {
@@ -984,6 +983,9 @@ func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 		if orig == nil || orig.S3Key == "" {
 			continue // original not found / not yet located; leave as-is
 		}
+		if loc.storedChange(orig) != "" {
+			continue // #2309: its object holds other bytes
+		}
 		f.S3Key = orig.S3Key
 		f.ChunkID = orig.ChunkID
 		f.ShardID = orig.ShardID
@@ -994,6 +996,65 @@ func (b *Builder) PatchDuplicateLocations(index *FileDeduplicationIndex) {
 			f.ContentHash = orig.ContentHash // #987: the same bytes, so the same MD5
 		}
 	}
+}
+
+// originalsByPath returns the builder's entries but duplicates, by path. The
+// caller holds b.mu.
+func (b *Builder) originalsByPath() map[string]*FileEntry {
+	out := make(map[string]*FileEntry)
+	for i := range b.manifest.Files {
+		if f := &b.manifest.Files[i]; !f.IsDuplicate {
+			out[f.Path] = f
+		}
+	}
+	return out
+}
+
+// UnheldDuplicate is a duplicate whose original was stored as it was after it
+// changed (#2309): no object holds the duplicate's bytes.
+type UnheldDuplicate struct {
+	// Path is the duplicate's path, and Original its original's.
+	Path, Original string
+	// Change says how the original changed after it was hashed.
+	Change string
+}
+
+// UnheldDuplicates returns the duplicates (FileEntry.IsDuplicate) whose
+// original the builder records as stored with other content than index
+// hashed (#2309): another size or modification time, or, when the entry has
+// one, another checksum. The scan hashed the original, and recorded each
+// later file of the same content as a duplicate of it, which isn't stored.
+// A change to the original before it was read again to be stored was
+// stored, so its object doesn't hold the duplicates' bytes, and a restore
+// of one failed after the upload had succeeded. PatchDuplicateLocations
+// doesn't point them at it; the caller leaves them out. Call it once the
+// originals are stored.
+func (b *Builder) UnheldDuplicates(index *FileDeduplicationIndex) []UnheldDuplicate {
+	if index == nil {
+		return nil
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
+	origByPath := b.originalsByPath()
+	var out []UnheldDuplicate
+	for _, f := range b.manifest.Files {
+		if !f.IsDuplicate {
+			continue
+		}
+		loc := index.FindFile(f.DuplicateOfHash)
+		if loc == nil {
+			continue
+		}
+		orig := origByPath[loc.Path]
+		if orig == nil || orig.S3Key == "" {
+			continue
+		}
+		if change := loc.storedChange(orig); change != "" {
+			out = append(out, UnheldDuplicate{Path: f.Path, Original: orig.Path, Change: change})
+		}
+	}
+	return out
 }
 
 // Finalize completes the manifest and returns it (thread-safe). It records the

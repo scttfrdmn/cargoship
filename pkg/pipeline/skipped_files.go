@@ -385,7 +385,39 @@ func (p *Pipeline) capSkipped(r *Result) {
 // in left, files the run left out (#1766). A copy has no object of its own:
 // its entry points at its original's, which the run didn't store, so it is
 // left out too, for the same reason.
+//
+// #2309: and the copies of an original the run stored as it was after it
+// changed, since the scan hashed it (manifest.Builder.UnheldDuplicates). Its
+// object doesn't hold their bytes, so they are left out as changed: the
+// upload exited 0, and a restore of one failed.
 func (p *Pipeline) skippedCopies(left []SkippedFile) []SkippedFile {
+	out := p.copiesOfSkipped(left)
+	if !p.dedupEnabled || p.dedupIndex == nil || p.manifestBuilder == nil {
+		return out
+	}
+	index, ok := p.dedupIndex.(*manifest.FileDeduplicationIndex)
+	builder, bok := p.manifestBuilder.(*manifest.Builder)
+	if !ok || !bok {
+		return out
+	}
+	listed := make(map[string]bool, len(left)+len(out))
+	for _, f := range append(slices.Clone(left), out...) {
+		listed[f.Path] = true
+	}
+	for _, d := range builder.UnheldDuplicates(index) {
+		if listed[d.Path] {
+			continue
+		}
+		listed[d.Path] = true
+		out = append(out, SkippedFile{Path: d.Path, Reason: SkipChanged,
+			Detail: fmt.Sprintf("a copy of %s, which changed after it was hashed and was stored as it was then, "+
+				"so no object holds the copy's bytes: %s", d.Original, d.Change)})
+	}
+	return out
+}
+
+// copiesOfSkipped is skippedCopies' copies of the files in left.
+func (p *Pipeline) copiesOfSkipped(left []SkippedFile) []SkippedFile {
 	if len(left) == 0 || !p.dedupEnabled || p.dedupIndex == nil || p.manifestBuilder == nil {
 		return nil
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/scttfrdmn/cargoship/internal/noatime"
 )
@@ -44,6 +45,10 @@ type FileLocation struct {
 	Path    string // Original file path
 	Size    int64  // File size in bytes
 	ModTime int64  // Modification time (Unix timestamp)
+
+	// modTime is the file's modification time as it was hashed, at the file
+	// system's precision, which ModTime truncates to the second (#2309).
+	modTime time.Time
 
 	// Reference counting
 	RefCount int32 // Number of times this file is referenced
@@ -99,7 +104,7 @@ func (d *FileDeduplicationIndex) AddOpenedFile(f *os.File, filePath string, shar
 
 // add records a file of content hash in the index, and returns whether an
 // earlier file had that content, and that file's location if so.
-func (d *FileDeduplicationIndex) add(hash string, size, modTime int64, filePath string, shardID, chunkID int,
+func (d *FileDeduplicationIndex) add(hash string, size int64, modTime time.Time, filePath string, shardID, chunkID int,
 	s3Key string) (bool, *FileLocation) {
 	// Increment hash computation counter
 	atomic.AddInt64(&d.stats.HashComputations, 1)
@@ -126,7 +131,8 @@ func (d *FileDeduplicationIndex) add(hash string, size, modTime int64, filePath 
 		S3Key:    s3Key,
 		Path:     filePath,
 		Size:     size,
-		ModTime:  modTime,
+		ModTime:  modTime.Unix(),
+		modTime:  modTime,
 		RefCount: 1,
 	}
 
@@ -199,29 +205,51 @@ func (d *FileDeduplicationIndex) UpdateFileLocation(hash string, shardID, chunkI
 }
 
 // computeFileHash computes the SHA-256 hash of a file
-// Returns: hash (hex string), size (bytes), modTime (Unix timestamp), error
-func (d *FileDeduplicationIndex) computeFileHash(filePath string) (string, int64, int64, error) {
+// Returns: hash (hex string), size (bytes), modification time, error
+func (d *FileDeduplicationIndex) computeFileHash(filePath string) (string, int64, time.Time, error) {
 	// Open file
 	file, err := noatime.Open(filePath) // #1551: --auto-tier reads access times
 	if err != nil {
-		return "", 0, 0, fmt.Errorf("failed to open file: %w", err)
+		return "", 0, time.Time{}, fmt.Errorf("failed to open file: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	return hashOpenedFile(file)
 }
 
 // hashOpenedFile returns the SHA-256 hash of f's content from its current
-// offset, and its size and modification time (Unix seconds).
-func hashOpenedFile(f *os.File) (string, int64, int64, error) {
+// offset, and its size and modification time.
+func hashOpenedFile(f *os.File) (string, int64, time.Time, error) {
 	fi, err := f.Stat()
 	if err != nil {
-		return "", 0, 0, fmt.Errorf("failed to stat file: %w", err)
+		return "", 0, time.Time{}, fmt.Errorf("failed to stat file: %w", err)
 	}
 	hasher := sha256.New()
 	if _, err := io.Copy(hasher, f); err != nil {
-		return "", 0, 0, fmt.Errorf("failed to hash file: %w", err)
+		return "", 0, time.Time{}, fmt.Errorf("failed to hash file: %w", err)
 	}
-	return hex.EncodeToString(hasher.Sum(nil)), fi.Size(), fi.ModTime().Unix(), nil
+	return hex.EncodeToString(hasher.Sum(nil)), fi.Size(), fi.ModTime(), nil
+}
+
+// storedChange says how entry, the manifest's entry for the file loc
+// records, describes other content than the file had when it was hashed
+// (#2309): its size, its modification time, or, when it has one, its
+// checksum differs. It is "" when entry records the file as it was hashed.
+//
+// The scan hashes a file and records each later file of the same content as
+// a duplicate of it, which isn't stored: its entry points at the original's
+// object. The original is read again to be stored, and a change in between
+// is stored, so the object holds other bytes than the duplicate's.
+func (loc *FileLocation) storedChange(entry *FileEntry) string {
+	switch {
+	case entry.Size != loc.Size:
+		return fmt.Sprintf("it was %d bytes when it was hashed and %d when it was stored", loc.Size, entry.Size)
+	case !entry.ModTime.Equal(loc.modTime):
+		return fmt.Sprintf("it was modified at %s when it was hashed and at %s when it was stored",
+			loc.modTime.UTC().Format(time.RFC3339Nano), entry.ModTime.UTC().Format(time.RFC3339Nano))
+	case entry.Checksum != "" && entry.Checksum != loc.Hash:
+		return fmt.Sprintf("its SHA-256 was %s when it was hashed and %s when it was stored", loc.Hash, entry.Checksum)
+	}
+	return ""
 }
 
 // ExportToManifest converts the deduplication index to manifest deduplication metadata
