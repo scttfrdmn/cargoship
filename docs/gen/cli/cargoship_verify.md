@@ -131,7 +131,7 @@ cargoship verify [s3://bucket/prefix/uploads/upload-id ...] [flags]
   -p, --prefix string                S3 prefix for upload (default: empty)
       --quick                        Quick validation (metadata only, fast)
   -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
       --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
   -u, --upload-id string             Upload ID to verify (or provide S3 URL as argument)
   -v, --verbose                      Show detailed error and warning information

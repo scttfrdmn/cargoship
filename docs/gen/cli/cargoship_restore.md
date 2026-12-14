@@ -100,7 +100,7 @@ cargoship restore S3_URL OUTPUT_DIR [flags]
       --restore-days int32           Days to keep a Glacier restored copy available (1 or more) (default 7)
       --skip-existing                Keep files that already exist at the destination and restore the rest
       --tier string                  Glacier retrieval tier: expedited (1-5 min; not for DEEP_ARCHIVE), standard (default; 3-5 h, Deep Archive within 12 h), bulk (5-12 h, Deep Archive within 48 h)
-      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
       --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
       --version int                  With --dataset-id: the version ordinal to restore (default: latest)
       --wait                         Block until Glacier restoration completes before downloading

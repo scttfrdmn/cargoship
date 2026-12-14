@@ -45,6 +45,17 @@ func TestManifestKeys_TakesOneKeyEach(t *testing.T) {
 	require.NoError(t, k.Set(arn))
 	require.NoError(t, k.Set("1234abcd-12ab-34cd-56ef-1234567890ab"))
 	assert.Equal(t, arn+",1234abcd-12ab-34cd-56ef-1234567890ab", k.String(), "repeatable")
+
+	// #2300 review: a comma list is the keys it lists, each checked, not one
+	// key that names none.
+	var list manifestKeys
+	require.NoError(t, list.Set(arn+", 1234abcd-12ab-34cd-56ef-1234567890ab"))
+	assert.Equal(t, manifestKeys{arn, "1234abcd-12ab-34cd-56ef-1234567890ab"}, list)
+	var bad manifestKeys
+	require.Error(t, bad.Set(arn+",alias/my-key"))
+	assert.Empty(t, bad, "nothing is taken from a list with a key it refuses")
+	require.Error(t, bad.Set(arn+","))
+	assert.Empty(t, bad)
 }
 
 // TestVerify_RefusesAnAliasAsATrustedKey pins that an alias given to

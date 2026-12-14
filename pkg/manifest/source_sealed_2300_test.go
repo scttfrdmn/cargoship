@@ -45,6 +45,9 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 	// v0.43.0 some --kms-key-id uploads stored their data under the bucket's
 	// default encryption (#946).
 	before := func(e ObjectEncryption) storedObject { return storedObject{e, kmsManifestsSince.Add(-time.Hour)} }
+	// oldData is how an upload's data object stored then is dated: before its
+	// manifest.
+	oldData := func(e ObjectEncryption) *storedObject { return &storedObject{e, kmsManifestsSince.Add(-2 * time.Hour)} }
 	bucketKey := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/bucket-default"}
 	mrkWest := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-west-2:111122223333:key/mrk-1"}
 	mrkEast := ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "arn:aws:kms:us-east-1:111122223333:key/mrk-1"}
@@ -117,19 +120,78 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 				data: data(ObjectEncryption{Algorithm: "aws:kms"})}},
 			read: []string{chunkOf("v1")}, wantRefus: "v1"},
 		{name: "a single version stored before v0.44.0, its data under the bucket's default key",
-			chain: []chainVersion{{id: "v1", encrypted: true, manifest: before(k1), data: data(bucketKey)}},
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: before(k1), data: oldData(bucketKey)}},
 			read:  []string{chunkOf("v1")}, wantNote: "before v0.44.0"},
 		{name: "the same, over a version stored then",
-			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k1), data: data(bucketKey)},
-				{id: "v1", encrypted: true, manifest: before(k1), data: data(bucketKey)}},
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k1), data: oldData(bucketKey)},
+				{id: "v1", encrypted: true, manifest: before(k1), data: oldData(bucketKey)}},
 			read: []string{chunkOf("v2"), chunkOf("v1")}, wantNote: "before v0.44.0"},
+		// #2300 review: the data is dated too. An object stored since v0.44.0
+		// wasn't stored by the release that wrote a manifest before it, which
+		// stores its data first.
+		{name: "the same, its data stored since v0.44.0",
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: before(k1), data: data(bucketKey)}},
+			read:  []string{chunkOf("v1")}, wantRefus: "v1", wantWant: bucketKey.KMSKeyID},
 		{name: "a version stored before v0.44.0 sealed under another key than the one it builds on",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: before(k2), data: data(bucketKey)},
 				{id: "v1", encrypted: true, manifest: before(k1), data: data(bucketKey)}},
 			read: []string{chunkOf("v1")}, wantRefus: "v2", wantWant: k1.KMSKeyID},
+		// #2300 review: no CargoShip writer since v0.43.0 stores an encrypted
+		// version's data outside KMS, so a planted one naming objects anyone
+		// may write under SSE-S3 is refused, as one under another key is.
 		{name: "a single version whose data isn't under a KMS key",
 			chain: []chainVersion{{id: "v1", encrypted: true, manifest: at(k1), data: data(sses3)}},
-			read:  []string{chunkOf("v1")}},
+			read:  []string{chunkOf("v1")}, wantRefus: "v1"},
+		{name: "the same, stored before v0.44.0",
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: before(k1), data: oldData(sses3)}},
+			read:  []string{chunkOf("v1")}, wantNote: "before v0.44.0"},
+		{name: "the same, over a plaintext version whose data isn't under a KMS key either",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), data: data(sses3)},
+				{id: "v1", manifest: at(sses3), data: data(sses3)}},
+			read: []string{chunkOf("v2"), chunkOf("v1")}, wantRefus: "v2"},
+		{name: "an object of its own outside KMS, read through a version over one sealed under its key",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(sses3)},
+				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
+			read: []string{chunkOf("v1"), chunkOf("v2")}, wantRefus: "v2"},
+		{name: "a version that names another upload's objects outside KMS",
+			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
+				extra: map[string]storedObject{chunkOf("z"): at(sses3), UploadKey("p", "z", EncryptedManifestFileNameGZ): at(k1)}}},
+			read: []string{chunkOf("z")}, wantRefus: "x"},
+		// #2300 review: one that names an object stored since v0.44.0 under
+		// the root of a version stored before isn't noted for that version's
+		// age: anyone who may write to the bucket can store one there.
+		{name: "a version that names an object planted under the root of a version stored before v0.44.0",
+			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
+				extra: map[string]storedObject{chunkOf("z"): at(sses3), UploadKey("p", "z", ManifestFileNameGZ): before(sses3)}}},
+			read: []string{chunkOf("z")}, wantRefus: "x"},
+		{name: "the same under a KMS key",
+			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
+				extra: map[string]storedObject{chunkOf("z"): at(bucketKey), UploadKey("p", "z", ManifestFileNameGZ): before(bucketKey)}}},
+			read: []string{chunkOf("z")}, wantRefus: "x", wantWant: bucketKey.KMSKeyID},
+		{name: "a version that names the data of a version stored before v0.44.0",
+			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
+				extra: map[string]storedObject{chunkOf("z"): *oldData(sses3), UploadKey("p", "z", ManifestFileNameGZ): before(sses3)}}},
+			read: []string{chunkOf("z")}, wantNote: "before v0.44.0"},
+		// #2300 review: the data's age is its own version's. A version whose
+		// manifest was stored before v0.44.0 may have its data under the
+		// bucket's default encryption (#946), so that data shows no key.
+		{name: "an encrypted version over a plaintext one stored before v0.44.0, its data under the bucket's default key",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v1", manifest: before(bucketKey), data: oldData(bucketKey)}},
+			read: []string{chunkOf("v2"), chunkOf("v1")}, wantNote: "before v0.44.0"},
+		{name: "the same, under an encrypted version below it",
+			chain: []chainVersion{{id: "v3", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v2", manifest: before(bucketKey), data: oldData(bucketKey)},
+				{id: "v1", encrypted: true, manifest: before(k2), data: oldData(bucketKey)}},
+			read: []string{chunkOf("v3")}, wantRefus: "v3", wantWant: k2.KMSKeyID},
+		{name: "the same, the data below stored since v0.44.0",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v1", manifest: before(bucketKey), data: data(bucketKey)}},
+			read: []string{chunkOf("v2")}, wantRefus: "v2", wantWant: bucketKey.KMSKeyID},
+		{name: "the same, its data under another key since v0.44.0",
+			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k1), data: data(k1)},
+				{id: "v1", manifest: at(bucketKey), data: data(bucketKey)}},
+			read: []string{chunkOf("v2")}, wantRefus: "v2", wantWant: bucketKey.KMSKeyID},
 		{name: "a version that names another upload's objects under another key",
 			chain: []chainVersion{{id: "x", encrypted: true, manifest: at(k2), foreign: []string{chunkOf("z")},
 				extra: map[string]storedObject{chunkOf("z"): at(k1), UploadKey("p", "z", EncryptedManifestFileNameGZ): at(k1)}}},
@@ -163,10 +225,12 @@ func TestManifestStorageGuard_JudgesEncryptedVersionsByTheirKey(t *testing.T) {
 			chain: []chainVersion{{id: "v1", encrypted: true, manifest: at(k1),
 				data: data(ObjectEncryption{Algorithm: "aws:kms", KMSKeyID: "one"})}},
 			read: []string{chunkOf("v1")}},
-		{name: "a version whose key the read didn't learn isn't judged",
+		// #2300 review: KMS didn't say which key opened it, so nothing shows
+		// it is the dataset's.
+		{name: "a version the read opened without learning its key",
 			chain: []chainVersion{{id: "v2", encrypted: true, manifest: at(k2), unsealed: true},
 				{id: "v1", encrypted: true, manifest: at(k1), data: data(k1)}},
-			read: []string{chunkOf("v1")}},
+			read: []string{chunkOf("v1")}, wantRefus: "v2"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -248,6 +312,19 @@ func TestManifestStorageGuard_ManifestKeyErrorSays(t *testing.T) {
 		{name: "against another version's data under the AWS managed key",
 			err:  &ManifestKeyError{UploadID: "x", Location: "s3://b/m", Key: "K2", DataKey: "p/uploads/z/c", DataUploadID: "z"},
 			want: []string{"but it names data stored with SSE-KMS under the AWS managed key (object p/uploads/z/c, of upload z).", "(a sync with --kms-key-id K2), pass"}},
+		{name: "against its own data outside KMS",
+			err: &ManifestKeyError{UploadID: "v1", Location: "s3://b/m", Key: "K2", DataKey: "p/uploads/v1/c",
+				Data: &ObjectEncryption{Algorithm: "AES256"}},
+			want: []string{"but it names data stored with SSE-S3 (AES256), not under a KMS key (object p/uploads/v1/c).",
+				"(a sync with --kms-key-id K2), pass --trust-manifest-key K2"}},
+		{name: "against the data outside KMS of the plaintext version it builds on",
+			err: &ManifestKeyError{UploadID: "v2", Location: "s3://b/m", Key: "K2", Parent: "v1", Below: "v1",
+				DataKey: "p/uploads/v1/c", Data: &ObjectEncryption{}},
+			want: []string{"but the data of upload v1, the version it builds on, is stored with no server-side encryption reported (object p/uploads/v1/c)."}},
+		{name: "a key KMS didn't report",
+			err: &ManifestKeyError{UploadID: "v1", Location: "s3://b/m"},
+			want: []string{"upload v1's encrypted manifest s3://b/m was read, but KMS didn't report which key unwrapped its data key",
+				"so it is not trusted; --trust-manifest-key can't name a key that wasn't reported"}},
 		{name: "unchecked",
 			err:  &ManifestKeyError{UploadID: "v1", Location: "s3://b/m", Key: "K2", Err: errors.New("HEAD failed")},
 			want: []string{"is sealed under KMS key K2, and couldn't be checked against how the data it reads is stored: HEAD failed."}},
@@ -287,9 +364,20 @@ func TestManifestStorageGuard_CheckHeadJudgesTheKeys(t *testing.T) {
 				{id: "v2", encrypted: true, manifest: sealedAt(sealedK2)},
 				{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}},
 			wantRefus: "v2"},
-		{name: "a single version resealed: a HEAD of its data, and one of its manifest for when it was stored",
+		{name: "a single version resealed: a HEAD of its data, which was stored since v0.44.0, so none of its manifest",
 			chain:     []chainVersion{{id: "v1", encrypted: true, manifest: sealedAt(sealedK2), data: sealedData(sealedK1)}},
+			wantRefus: "v1", wantHeads: 1},
+		{name: "the same, its data stored before v0.44.0: and one of its manifest for when it was stored",
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: sealedAt(sealedK2),
+				data: &storedObject{sealedK1, kmsManifestsSince.Add(-time.Hour)}}},
 			wantRefus: "v1", wantHeads: 2},
+		{name: "a single version whose data is outside KMS",
+			chain: []chainVersion{{id: "v1", encrypted: true, manifest: sealedAt(sealedK1),
+				data: sealedData(ObjectEncryption{Algorithm: "AES256"})}},
+			wantRefus: "v1"},
+		{name: "a single version the read opened without learning its key",
+			chain:     []chainVersion{{id: "v1", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1), unsealed: true}},
+			wantRefus: "v1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, chain := buildChain(tc.chain)
@@ -366,6 +454,15 @@ func TestCheckManifestKeys(t *testing.T) {
 	notes, err = CheckManifestKeys(nil, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
+
+	// #2300 review: one opened without learning its key is refused too.
+	_, unknown := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), unsealed: true},
+		{id: "v1", encrypted: true, manifest: sealedAt(sealedK1)}})
+	_, err = CheckManifestKeys(unknown, []string{sealedK1.KMSKeyID})
+	require.ErrorAs(t, err, &ke)
+	assert.Equal(t, "v2", ke.UploadID)
+	assert.Empty(t, ke.Key)
+	assert.Contains(t, err.Error(), "didn't report which key")
 }
 
 func TestCheckListedManifestKeys(t *testing.T) {
@@ -395,4 +492,37 @@ func TestCheckListedManifestKeys(t *testing.T) {
 	notes, err = CheckListedManifestKeys(listed[:2], srcs, nil)
 	assert.NoError(t, err)
 	assert.Empty(t, notes)
+}
+
+// TestManifestStorageGuard_CheckHeadDoesntBlameAnOlderVersionsMissingData pins
+// #2300 review item 6: an encrypted version whose own data is there is judged
+// as a plaintext one is, so plain verify checked it, and doesn't say no data
+// it looked for was found because the version it builds on lost an object.
+// That object is still reported missing: a restore would fail on it.
+func TestManifestStorageGuard_CheckHeadDoesntBlameAnOlderVersionsMissingData(t *testing.T) {
+	f, chain := buildChain([]chainVersion{{id: "v2", encrypted: true, manifest: sealedAt(sealedK1), data: sealedData(sealedK1)},
+		{id: "v1", manifest: sealedAt(sealedK1), data: sealedData(sealedK1)}})
+	delete(f.objects, chunkOf("v1"))
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain)
+	err := g.CheckHead(context.Background())
+	require.NoError(t, err)
+	assert.NotErrorIs(t, err, ErrDataObjectMissing)
+	assert.Equal(t, []string{chunkOf("v1")}, g.Missing())
+}
+
+// TestManifestStorageGuard_ReadsOutsideKMSTakeNoRequestWithoutAnEncryptedManifest
+// pins that judging objects outside KMS read through an encrypted manifest
+// (#2300 review item 2) costs a dataset without one nothing: the guard reads
+// nothing more for data that isn't under a KMS key, as before.
+func TestManifestStorageGuard_ReadsOutsideKMSTakeNoRequestWithoutAnEncryptedManifest(t *testing.T) {
+	sses3 := ObjectEncryption{Algorithm: "AES256"}
+	f, chain := buildChain([]chainVersion{{id: "v2", manifest: sealedAt(sses3), data: sealedData(sses3)},
+		{id: "v1", manifest: sealedAt(sses3), data: sealedData(sses3)}})
+	g := NewManifestStorageGuard(f, "b", "p", "v2").Chain(chain).FailReads()
+	for _, k := range []string{chunkOf("v2"), chunkOf("v1")} {
+		_, err := g.GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("b"), Key: aws.String(k)})
+		require.NoError(t, err)
+	}
+	assert.NoError(t, g.Err())
+	assert.Zero(t, f.heads, "HEAD requests")
 }

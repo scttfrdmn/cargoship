@@ -6,9 +6,12 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -151,6 +154,70 @@ func TestReaders_RefuseAManifestPlantedFromMetadataUnderAnotherKey(t *testing.T)
 			assertNoFiles(t, dest)
 		})
 	}
+}
+
+// plantOutsideKMS2300 stores files as anyone who may write to the bucket can:
+// uploaded with no KMS key, so under the bucket's default encryption, then
+// copied under upload id's root at prefix, and returns a manifest naming
+// them there as upload id's, building on no version.
+func (e *uploadEmulator) plantOutsideKMS2300(t *testing.T, files map[string]string, prefix, id string) *manifest.Manifest {
+	t.Helper()
+	const staged = "staged2300"
+	require.NoError(t, e.sync(t, writeSourceTree(t, files), staged))
+	ms := e.manifestsUnder(t, staged)
+	require.Len(t, ms, 1)
+	m := ms[0]
+	from, to := staged+"/uploads/"+m.UploadID+"/", prefix+"/uploads/"+id+"/"
+	for _, k := range e.keys(t, staged) {
+		rest, ok := strings.CutPrefix(k, from)
+		if !ok || isFinalManifestName(rest) {
+			continue
+		}
+		_, err := e.s3.CopyObject(context.Background(), &s3.CopyObjectInput{Bucket: aws.String(e.bucket),
+			CopySource: aws.String(e.bucket + "/" + k), Key: aws.String(to + rest)})
+		require.NoError(t, err)
+	}
+	rekey := func(k string) string { return strings.Replace(k, from, to, 1) }
+	for i := range m.Chunks {
+		m.Chunks[i].S3Key = rekey(m.Chunks[i].S3Key)
+	}
+	for i := range m.Files {
+		m.Files[i].S3Key = rekey(m.Files[i].S3Key)
+	}
+	for i := range m.Shards {
+		for j := range m.Shards[i].ChunkKeys {
+			m.Shards[i].ChunkKeys[j] = rekey(m.Shards[i].ChunkKeys[j])
+		}
+	}
+	m.UploadID, m.Prefix, m.PreviousManifestID = id, prefix, ""
+	return m
+}
+
+// TestReaders_RefuseAManifestPlantedOverDataOutsideKMS pins #2300 review item
+// 2. An encrypted manifest's data was judged only when it was under a KMS
+// key: a read of an object outside KMS went unjudged, and so did a version
+// whose own data was. So a manifest sealed under another key, building on no
+// version and naming files anyone may store under SSE-S3, decided what
+// restore wrote: the planter's files, with exit 0. No CargoShip writer since
+// v0.43.0 stores an encrypted version's data outside KMS, so it is refused.
+func TestReaders_RefuseAManifestPlantedOverDataOutsideKMS(t *testing.T) {
+	e := newUploadEmulator(t)
+	key, other := e.newKey(t), e.newKey(t)
+	const prefix = "outsidekms2300"
+	_, v2 := encryptedDataset2300(t, e, prefix, key)
+	url := "s3://" + e.bucket + "/" + prefix + "/uploads/" + v2.UploadID
+
+	planted := e.plantOutsideKMS2300(t, map[string]string{"a.txt": "cargoship-test 2300 planted a\n"}, prefix, v2.UploadID)
+	e.sealUnder(t, planted, other)
+
+	assertEveryReaderRefuses(t, url, "a.txt")
+	t.Run("the refusal says how the data is stored", func(t *testing.T) {
+		out, err := runOut(t, NewVerifyCmd(), url, "--deep", "--region", testRegion)
+		require.Error(t, err, out)
+		assert.ErrorIs(t, err, manifest.ErrManifestKeyNotTrusted)
+		assert.Contains(t, err.Error(), "not under a KMS key")
+		assert.NotContains(t, out, "Deep verification PASS")
+	})
 }
 
 // TestReaders_AKeyRotationOfAnEncryptedDatasetIsTrustedOnRequest pins how a

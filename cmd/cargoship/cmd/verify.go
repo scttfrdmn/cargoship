@@ -654,14 +654,16 @@ func addTrustPlaintextManifestFlag(cmd *cobra.Command, v *bool) {
 // reads an upload's data or its chain's manifests (#2300).
 func addTrustManifestKeyFlag(cmd *cobra.Command, v *manifestKeys) {
 	cmd.Flags().Var(v, "trust-manifest-key",
-		"Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its "+
-			"dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, "+
-			"or its data, is not trusted")
+		"Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a "+
+			"comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the "+
+			"version it builds on, or its data, is not trusted")
 }
 
 // manifestKeys is --trust-manifest-key's value: the KMS keys, each named by
 // its key ARN or key ID, whose sealed manifests are trusted (#2300). An alias
-// is refused: it names whichever key it points at now.
+// is refused: it names whichever key it points at now. A value may list keys
+// separated by commas, as pflag's string slices take them (#2300 review): no
+// key ARN or ID holds one.
 type manifestKeys []string
 
 // String joins the keys.
@@ -670,14 +672,18 @@ func (k *manifestKeys) String() string { return strings.Join(*k, ",") }
 // Type names the value in help.
 func (k *manifestKeys) Type() string { return "key-arn" }
 
-// Set adds one key.
+// Set adds the keys s lists, separated by commas; none when any of them
+// doesn't name one key.
 func (k *manifestKeys) Set(s string) error {
-	s = strings.TrimSpace(s)
-	if !encryption.NamesOneKey(s) {
-		return fmt.Errorf("%q doesn't name one KMS key: give its key ARN (an alias names whichever key it points at "+
-			"now; 'aws kms describe-key --key-id ALIAS' shows the ARN of the one it does)", s)
+	keys := strings.Split(s, ",")
+	for i, key := range keys {
+		keys[i] = strings.TrimSpace(key)
+		if !encryption.NamesOneKey(keys[i]) {
+			return fmt.Errorf("%q doesn't name one KMS key: give its key ARN (an alias names whichever key it points at "+
+				"now; 'aws kms describe-key --key-id ALIAS' shows the ARN of the one it does)", keys[i])
+		}
 	}
-	*k = append(*k, s)
+	*k = append(*k, keys...)
 	return nil
 }
 

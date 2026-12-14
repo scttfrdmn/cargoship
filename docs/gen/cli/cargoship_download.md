@@ -80,7 +80,7 @@ cargoship download S3_URL [OUTPUT_DIR] [flags]
   -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
       --shard-ids ints               Comma-separated shard IDs to download, from 0 to the upload's shard count minus 1 ('info --verbose' lists them)
       --skip-existing                Keep files that already exist at the destination and restore the rest
-      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
       --trust-plaintext-manifest     Accept a plaintext manifest that isn't stored under the KMS key of its upload's data (written by a CargoShip older than v0.44.0, or by hand); without it one is refused, as it may have replaced an encrypted manifest
   -v, --verbose                      List each selected file before downloading, and every recorded failure after
       --workers int                  Chunks (or direct-mode objects) to download and extract in parallel (default 16)

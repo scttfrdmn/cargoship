@@ -539,11 +539,21 @@ now points at a new key. Find out which it is:
 If the key is the dataset's, pass `--trust-manifest-key NEW_KEY_ARN` to each read
 (`restore`, `restore jobs download`, `download`, `browse`, `shell`, `verify`, the
 `dvc` commands, and `list`, `info`, `dataset list`, `dataset versions` and
-`dataset diff`, which only warn). The flag takes a key ARN or
-key ID, not an alias, and can be repeated. To stop needing it, write a full version
-under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If the key
+`dataset diff`, which only warn). The flag takes a key ARN or key ID, not an
+alias, and can be repeated or given a comma list. To stop needing it, write a full
+version under the new key: `sync --force --kms-key-id NEW --encrypt-manifest`. If the key
 isn't the dataset's, treat it as an incident, as above, and give readers
 `kms:Decrypt` on the dataset's keys only.
+
+If the refusal says the manifest names data stored with SSE-S3, or with no
+server-side encryption, not under a KMS key, no CargoShip writer since v0.43.0
+stored that data. Either the objects were copied without naming the key (S3
+stores a copy under the destination's default encryption unless the copy names
+one, as `--sse aws:kms --sse-kms-key-id KEY` does), or someone else stored them
+there. If you copied them, copy them again under the dataset's key. Otherwise
+treat it as an incident. If it says KMS didn't report which key unwrapped the
+manifest's data key, the read went through a KMS endpoint that doesn't report it.
+AWS KMS always does, so read it through AWS KMS.
 
 ### A chunk fails verification / looks damaged
 

@@ -50,7 +50,7 @@ cargoship info [s3://bucket/prefix/uploads/upload-id] [flags]
       --json                         Output manifest as JSON for scripting
   -p, --prefix string                S3 prefix for upload (default: empty)
   -r, --region string                AWS region (default: AWS_REGION / profile, else the config file's aws.region, else the bucket's region)
-      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
+      --trust-manifest-key key-arn   Trust an encrypted manifest sealed under this KMS key (a key ARN or key ID, not an alias; repeatable, or a comma list) as its dataset's, as after a key rotation; without it, one sealed under another key than the version it builds on, or its data, is not trusted
   -u, --upload-id string             Upload ID to inspect (or provide S3 URL as argument)
   -v, --verbose                      Show detailed per-shard statistics
 ```
