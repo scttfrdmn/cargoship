@@ -39,7 +39,7 @@ Two positional arguments:
 
 1. **Scans** `./my-data`, recording each regular file's path, size and modification
    time. Symbolic links inside it (which aren't followed), FIFOs, sockets, devices
-   and empty directories are skipped, and each skipped link or special file is
+   and empty directories are not scanned, and each such link or special file is
    named in a warning on stderr. If `./my-data` is itself a link to a directory,
    CargoShip follows it and backs up that directory (see
    [what is and isn't backed up](/intro/data-safety)). A source that holds nothing else fails with "nothing to
@@ -50,7 +50,14 @@ Two positional arguments:
    content (a chunk of mostly already-compressed files is stored as plain `.tar`).
 4. **Uploads** chunks concurrently, then writes a **manifest** describing where
    everything went. By default the manifest records a SHA-256 and an MD5 for every
-   file.
+   file. A file that vanishes, is replaced or changes while CargoShip reads it is
+   **left out** (since v0.53.0): the upload stores every other file, writes its
+   manifest without that one, names it on stderr and in `--json`'s
+   `skipped_files`, and exits `1`. That exit `1` means "stored without these
+   files", not "nothing stored". Run the upload again once they hold still, or
+   back up files that are always being written, such as a live database, from
+   a snapshot (see
+   [Files that change during the upload](/intro/data-safety#files-that-change-during-the-upload)).
 5. Prints a summary with the upload's `s3://…/uploads/<upload-id>` URL and the
    commands to verify, inspect and list it. The upload ID is the date plus 16 hex
    digits, like `20261203-9f3a6c2e1b0d4f57` (an upload made before v0.51.0 has 8,

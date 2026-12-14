@@ -37,11 +37,23 @@ loop should treat it as fatal. Pass `--resume`, so a retry continues an
 interrupted upload: without it, each attempt in a script starts a new upload
 under a new ID.
 
+Since v0.53.0 an exit `1` can also mean the upload completed **without some
+files**: they vanished, were replaced or changed while it read them (see
+[Notes](#notes)). It stored its manifest, so there is nothing to resume, and a
+retry would be a new upload of the whole tree under a new ID. With `--json`,
+such a run's result has `skipped_files` and the upload's `upload_id`, so the
+loop stops on it rather than retrying:
+
 ```bash
 for attempt in 1 2 3; do
-  cargoship upload ./data s3://my-bucket/archives/ --resume && break
+  out=$(cargoship upload ./data s3://my-bucket/archives/ --resume --json)
   status=$?
+  [ "$status" -eq 0 ] && break
   [ "$status" -eq 2 ] && { echo "not retryable"; exit 2; }
+  if [ "$status" -eq 1 ] && jq -e '.skipped_files' <<<"$out" >/dev/null; then
+    echo "stored without: $(jq -r '[.skipped_files[].path] | join(", ")' <<<"$out")" >&2
+    break
+  fi
   sleep $((attempt * 5))
 done
 ```
@@ -50,13 +62,6 @@ A `1` from a refusal, such as a restore into a directory that already holds the
 files, or a `sync` whose previous manifest can't be read, fails the same way on
 every retry. Read the message before retrying; the
 [recovery runbook](/reference/recovery) covers each one.
-
-An upload that left files out because they changed while it read them also
-exits `1` (since v0.53.0, see [Notes](#notes)), but it completed and stored its
-manifest. The loop above retries it, and with nothing left to resume the retry
-is a new upload of the whole tree, under a new ID. To tell the two apart, run
-it with `--json`: such a run prints `skipped_files`, with the upload's
-`upload_id`.
 
 ## Pending restores (`75`)
 

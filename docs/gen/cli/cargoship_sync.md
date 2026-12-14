@@ -114,7 +114,7 @@ cargoship sync SOURCE_DIR S3_URL [flags]
       --ignore-budget              Skip the pre-sync budget/volume cap check, including the refusal when the budget store can't be loaded (#991, #1078)
       --json                       Print one JSON result object on stdout when the run ends (progress and logs go to stderr)
       --kms-key-id string          AWS KMS key ID or ARN for encryption (data and manifests stored with SSE-KMS); default: the config file's storage.kms_key_id
-      --max-delete-percent int     Refuse a sync that records more than this share (1-100) of the previous version's files deleted, or a --force version that leaves out more than this share of the dataset's files; 100 turns the cap off (default 50)
+      --max-delete-percent int     Refuse a sync that records more than this share (1-100) of the previous version's files deleted, or a --force version that drops more than this share of the dataset's files. It is also the largest share of the source's files a sync may leave out because they vanished, were replaced or changed while it read them. 100 turns these caps off (default 50)
       --no-file-checksums          Disable per-file content checksums (faster, but 'verify --deep' can't confirm per-file integrity)
       --project string             Project ID the sync's volume and cost count against ('cargoship budget set <project>'); empty = the global ceiling only
   -q, --quiet                      Quiet mode (minimal output)
