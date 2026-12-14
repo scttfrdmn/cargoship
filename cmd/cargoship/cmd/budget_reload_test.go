@@ -46,9 +46,10 @@ func TestEnforceBudgetCaps_BudgetSetAfterLoad(t *testing.T) {
 		t.Fatalf("no budget yet, so a $5 cycle passes: %v", err)
 	}
 
-	if err := gateManager(t, store).SetProjectBudget("w1", 0.01, 0, 0.8, 0.8); err != nil {
-		t.Fatalf("SetProjectBudget: %v", err)
-	}
+	// A fixed window of today's month and more, not the calendar month: the
+	// gate charges a load what it accrues to the window's end, which in the
+	// last hours of a calendar month is too little to refuse.
+	setWindowBudget(t, store, "w1", 0.01, fixedWindow(-1, 30))
 
 	err := enforceBudgetCaps(ctx, io.Discard, agent, "w1", "STANDARD", "us-east-1", budgetLoad{sizeGB: gibFor(5), objects: 1})
 	var be *cost.BudgetExceededError
@@ -64,8 +65,14 @@ func TestEnforceBudgetCaps_TwoAgentsShareTheCeiling(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	ctx := context.Background()
 	store := filepath.Join(t.TempDir(), "budgets.json")
-	if err := gateManager(t, store).SetGlobalBudget(1, 0, 0.8, 0.8); err != nil {
-		t.Fatalf("SetGlobalBudget: %v", err)
+	// A fixed window from yesterday to 30 days from today, so each $0.90 a
+	// month accrues about $0.90 in it whatever the date. In the calendar
+	// month, a load stored after the 14th accrues under half its monthly
+	// cost, and two of them fit under $1: this test failed every month from
+	// then on.
+	usd := 1.0
+	if _, err := gateManager(t, store).UpdateGlobalBudget(cost.BudgetLimitsUpdate{MaxBudget: &usd, Window: fixedWindow(-1, 30)}); err != nil {
+		t.Fatalf("UpdateGlobalBudget: %v", err)
 	}
 
 	a, b := gateManager(t, store), gateManager(t, store)
