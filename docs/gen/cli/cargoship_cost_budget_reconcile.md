@@ -259,11 +259,11 @@ Examples:
   # Close the entries in a bucket you deleted
   cargoship budget reconcile --bucket-gone old-bucket --apply
 
-  # Book an upload moved with S3 Replication, copied on 31 January
-  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2027-01-31 --apply
+  # Book an upload moved with S3 Replication, copied on 30 November
+  cargoship budget reconcile project1 --adopt --moved-at 1a2b3c=2026-11-30 --apply
 
-  # Attribute by hand a copy whose it is no run can tell, made on 31 January
-  cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2027-01-31 \
+  # Attribute by hand a copy whose it is no run can tell, made on 30 November
+  cargoship budget reconcile project1 --adopt --attribute 1a2b3c:GLACIER_IR=2026-11-30 \
     --note "replicated for project1, by the bucket's tags" --apply
 
   # The plan as JSON, with a code for each change
