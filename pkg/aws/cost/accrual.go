@@ -286,6 +286,19 @@ type AccrualEntry struct {
 	// own data, which stands for every other data object of it, a balance
 	// chunk no open entry's range holds among them (cohort.go).
 	Chunks *ChunkRange `json:"chunks,omitempty"`
+	// Small is the entry's data objects under 128 KB, their count and bytes,
+	// when its record knew each object's size (#2198). Each object is then
+	// billed at its class's minimum size, and INTELLIGENT_TIERING's fee
+	// charged on each of 128 KB or more, as S3 bills them. Once part of the
+	// entry is closed, which objects are left isn't known, and what is left,
+	// or closed, is billed as if as many of its small objects as can be are
+	// among them (pricingfallback.SmallObjects.Bound), erring high. nil when
+	// not known: the minimum is then applied to the average object size,
+	// which errs low on a mix of sizes, and the fee charged on as many
+	// objects as the bytes can hold (pricingfallback.MonitoredAtMost), which
+	// errs high. A build before v0.53.0 doesn't read it, and bills the entry
+	// so.
+	Small *pricingfallback.SmallObjects `json:"small_objects,omitempty"`
 	// Repricings are the changes of the entry's rate that `budget reconcile`
 	// found (#1883), in the order of their At: from each one's At on, what
 	// the entry stores accrues at its Rate, and Rate until the first. Each
@@ -931,11 +944,27 @@ func fraction(part, whole int64) float64 {
 	return float64(part) / float64(whole)
 }
 
+// validateSmall reports why e's Small can't be its small objects: they are
+// part of its own, and an entry whose objects aren't known has none to say.
+func (e *AccrualEntry) validateSmall() error {
+	if e.Small == nil {
+		return nil
+	}
+	if e.Objects <= 0 {
+		return errors.New("it records its small objects, but not how many objects it stores")
+	}
+	if err := e.Small.Validate(e.Objects, e.PricedBytes()); err != nil {
+		return fmt.Errorf("its small objects: %w", err)
+	}
+	return nil
+}
+
 // monthly is a calendar month of bytes stored as objects objects in e's
 // class at e's rate, as S3 bills it and as EstimateArchivalCost prices it:
-// the billed size (pricingfallback.BilledStorageGB) at the class's price, the
+// the billed size (pricingfallback.BilledObjects) at the class's price, the
 // archive classes' 8 KB an object at STANDARD's, and Intelligent-Tiering's
-// monitoring fee.
+// monitoring fee. Each object is billed at the class's minimum where e knows
+// its small objects (Small), and on the average where it doesn't (#2198).
 func (e *AccrualEntry) monthly(bytes, objects int64) pricelist.Amount {
 	return e.monthlyAt(&e.Rate, bytes, objects)
 }
@@ -946,17 +975,17 @@ func (e *AccrualEntry) monthlyAt(r *AccrualRate, bytes, objects int64) pricelist
 		return pricelist.Amount{}
 	}
 	bytes = max(bytes, 0)
-	sizeGB := float64(bytes) / (1 << 30)
 	if objects <= 0 {
-		objects = AssumedObjects(sizeGB)
+		objects = AssumedObjects(float64(bytes) / (1 << 30))
 	}
-	avgObjectKB := float64(bytes) / float64(objects) / 1024
-	billed := pricingfallback.BilledStorageGB(e.Class, int(objects), sizeGB, avgObjectKB)
+	// #2198: each object at the class's minimum, and the fee on each of 128
+	// KB or more, where e knows its small objects.
+	billed, monitored := pricingfallback.BilledObjects(e.Class, objects, bytes, e.Small, e.Objects, e.PricedBytes())
 	m := pricelist.Rate{List: r.List, Net: r.Net}.Cost(billed.ClassGB)
 	if billed.StandardGB > 0 {
 		m = m.Plus(pricelist.Rate{List: r.StandardList, Net: r.StandardNet}.Cost(billed.StandardGB))
 	}
-	if fee := pricingfallback.MonitoringCost(e.Class, int(objects), avgObjectKB); fee > 0 {
+	if fee := pricingfallback.MonitoringCostOf(e.Class, monitored); fee > 0 {
 		thousands := fee / pricingfallback.IntelligentTieringMonitoringFee
 		m = m.Plus(pricelist.Rate{List: r.MonitoringList, Net: r.MonitoringNet}.Cost(thousands))
 	}
@@ -1092,6 +1121,9 @@ func (e *AccrualEntry) validate() error {
 		return err
 	}
 	if err := e.validateChunks(); err != nil {
+		return err
+	}
+	if err := e.validateSmall(); err != nil {
 		return err
 	}
 	switch e.Left {

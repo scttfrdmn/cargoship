@@ -322,8 +322,9 @@ deleting an upload doesn't lower its recorded spend.
 
 ### How an upload is priced
 
-The budget gate and the recorded cost price each object the upload stores (each
-chunk, or each file of a direct upload) as S3 bills it:
+The budget gate and the recorded cost price the objects the upload stores (each
+chunk, or each file of a direct upload) as S3 bills them, as far as their
+number and total size tell (see below):
 
 - **Storage**: at least the class's minimum billable size (128 KB in
   STANDARD_IA, ONEZONE_IA and GLACIER_IR). GLACIER and DEEP_ARCHIVE add 40 KB to
@@ -338,6 +339,22 @@ chunk, or each file of a direct upload) as S3 bills it:
   counted one PUT per 100 MB.
 - **Monitoring**: in INTELLIGENT_TIERING, the monthly fee for each object of
   128 KB or more.
+
+The 128 KB minimum and the monitoring fee depend on each object's size, and
+CargoShip doesn't yet record each object's size with an upload
+([#2198](https://github.com/scttfrdmn/cargoship/issues/2198)). It knows how
+many objects there are and their total, so:
+
+- **The 128 KB minimum is applied to the average object size**, which errs low
+  when small and large objects mix. 900 objects of 4 KB and 100 of 5 MB, in
+  STANDARD_IA, are billed about 18% low: the average, 515 KB, is over the
+  minimum, so none of the 900 is billed at 128 KB. This mostly affects direct
+  uploads, which store one object per file. A chunked upload's chunks are
+  mostly large.
+- **The monitoring fee is charged on as many objects as the bytes can hold at
+  128 KB each**, and at most on all of them, which errs high. Before v0.53.0
+  it was charged on all of them or none, by their average size, which erred
+  either way.
 
 The cost recorded after an upload is priced on the objects it stored. Before
 it, the gate knows a direct upload's objects (one per file); a chunked upload's
