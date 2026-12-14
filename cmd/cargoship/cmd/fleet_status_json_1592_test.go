@@ -20,7 +20,7 @@ func TestFleetStatusRows_WrongWriterHeartbeat(t *testing.T) {
 		{WriterID: "A", Unparseable: true, WrongWriterID: "B", LastActivity: now},
 		{WriterID: "C", Unparseable: true, LastActivity: now},
 		{WriterID: "D", LastActivity: now},
-	})
+	}, now, fleet.DefaultStaleThreshold)
 	got, err := json.Marshal(rows)
 	if err != nil {
 		t.Fatal(err)

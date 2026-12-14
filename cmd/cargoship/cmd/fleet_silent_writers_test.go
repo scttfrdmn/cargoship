@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func TestFleetStatusRows_JSON(t *testing.T) {
 	rows := fleetStatusRows([]fleet.WriterStatus{st}, []fleet.SilentWriter{
 		{WriterID: "b", LastActivity: now},
 		{WriterID: "c", Unparseable: true, ListErr: errors.New("denied")},
-	})
+	}, now, fleet.DefaultStaleThreshold)
 	got, err := json.Marshal(rows)
 	if err != nil {
 		t.Fatal(err)
@@ -61,12 +62,21 @@ func TestFleetStatusRows_JSON(t *testing.T) {
 		t.Fatalf("rows = %s", got)
 	}
 
+	// #2207: with "stale" added, and otherwise unchanged.
+	if stale, ok := decoded[0]["stale"]; !ok || stale != false {
+		t.Errorf("heartbeat row's stale = %v (present %v), want false", stale, ok)
+	}
+	delete(decoded[0], "stale")
 	before, err := json.Marshal(st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first, _ := json.Marshal(rows[0]); string(first) != string(before) {
-		t.Errorf("heartbeat row = %s, want it unchanged: %s", first, before)
+	var want map[string]any
+	if err := json.Unmarshal(before, &want); err != nil {
+		t.Fatal(err)
+	}
+	if first, _ := json.Marshal(decoded[0]); !reflect.DeepEqual(decoded[0], want) {
+		t.Errorf("heartbeat row = %s, want it unchanged but for stale: %s", first, before)
 	}
 	if b := decoded[1]; b["writer_id"] != "b" || b["heartbeat"] != "missing" || b["completed_backup"] != false || b["last_activity"] != now.Format(time.RFC3339) {
 		t.Errorf("silent row = %v", b)
@@ -85,7 +95,7 @@ func TestRenderFleetTable_SilentWriters(t *testing.T) {
 	cmd.SetOut(&out)
 	err := renderFleetTable(cmd, "s3://b/p", nil, []fleet.SilentWriter{
 		{WriterID: "w-new", LastActivity: now.Add(-time.Minute)},
-	}, now)
+	}, now, fleet.DefaultStaleThreshold)
 	if err != nil {
 		t.Fatalf("renderFleetTable: %v", err)
 	}

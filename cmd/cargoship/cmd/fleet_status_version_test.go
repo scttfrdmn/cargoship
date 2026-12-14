@@ -64,7 +64,7 @@ func TestRenderFleetTable_VersionAndConfig(t *testing.T) {
 	cmd := NewFleetCmd()
 	var out bytes.Buffer
 	cmd.SetOut(&out)
-	if err := renderFleetTable(cmd, "s3://b/p", statuses, silent, now); err != nil {
+	if err := renderFleetTable(cmd, "s3://b/p", statuses, silent, now, fleet.DefaultStaleThreshold); err != nil {
 		t.Fatalf("renderFleetTable: %v", err)
 	}
 	rows := fleetTableCells(t, out.String())

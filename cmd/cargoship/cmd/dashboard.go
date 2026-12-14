@@ -16,6 +16,7 @@ import (
 	pricingpkg "github.com/scttfrdmn/cargoship/pkg/aws/pricing"
 	"github.com/scttfrdmn/cargoship/pkg/aws/pricingfallback"
 	s3pkg "github.com/scttfrdmn/cargoship/pkg/aws/s3"
+	"github.com/scttfrdmn/cargoship/pkg/fleet"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/tui"
 )
@@ -208,20 +209,22 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 		return nil, err
 	}
 	out := make([]tui.WriterSummary, 0, len(statuses))
+	now := time.Now()
 	for _, st := range statuses {
 		out = append(out, tui.WriterSummary{
-			WriterID:         st.WriterID,
-			Hostname:         printable(st.Hostname), // #1613 review: the writer wrote these
-			Healthy:          st.Healthy(),
+			WriterID: st.WriterID,
+			Hostname: printable(st.Hostname), // #1613 review: the writer wrote these
+			// #2207: as fleet status shows it, against fleet monitor's default
+			// threshold: a stale writer isn't healthy, whatever its heartbeat says.
+			Healthy:          st.HealthyAt(now, fleet.DefaultStaleThreshold),
 			Sources:          len(st.Sources),
 			CargoshipVersion: printable(st.CargoshipVersion),
 			ConfigVersion:    st.ConfigVersion,
-			LastError:        writerLastError(st), // fleet status's LAST ERROR (#1418, #1613)
-			UpdatedAt:        st.CheckedInAt(),    // #1418: not later than S3 stored it
+			LastError:        dashLastError(st, now),
+			UpdatedAt:        st.CheckedInAt(), // #1418: not later than S3 stored it
 		})
 	}
 	// #1342: so is a writer with data but no usable heartbeat.
-	now := time.Now()
 	for _, s := range silent {
 		out = append(out, tui.WriterSummary{WriterID: s.WriterID, LastError: silentWriterDetail(s, now)})
 	}
@@ -232,6 +235,22 @@ func (d dashFleet) ListWriters(ctx context.Context) ([]tui.WriterSummary, error)
 		}
 	}
 	return out, nil
+}
+
+// dashLastError is the dashboard's last error for a writer whose heartbeat
+// was read: fleet status's LAST ERROR (#1418, #1613), after how long the
+// writer has gone without checking in when it is stale (#2207), which the
+// dashboard's HEALTHY column doesn't say.
+func dashLastError(st fleet.WriterStatus, now time.Time) string {
+	last := writerLastError(st)
+	if !st.Stale(now, fleet.DefaultStaleThreshold) {
+		return last
+	}
+	stale := "stale: no check-in for " + humanizeAge(st.Age(now))
+	if last == "" {
+		return stale
+	}
+	return stale + "; " + last
 }
 
 // dashInventory adapts manifest.ListAllManifests to tui.InventoryProvider.

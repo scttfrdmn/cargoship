@@ -71,7 +71,7 @@ func TestRenderFleetTable_ClockSkew(t *testing.T) {
 	err := renderFleetTable(cmd, "s3://b/nas", []fleet.WriterStatus{
 		{WriterID: "fast", UpdatedAt: stored.Add(30 * 24 * time.Hour), StoredAt: stored, Sources: ok},
 		{WriterID: "fine", UpdatedAt: stored.Add(-time.Second), StoredAt: stored, Sources: ok},
-	}, nil, now)
+	}, nil, now, 4*time.Hour) // over their 3h age: neither is stale (#2207), which this test isn't about
 	if err != nil {
 		t.Fatal(err)
 	}

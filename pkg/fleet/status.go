@@ -310,6 +310,22 @@ func (w WriterStatus) StaleThreshold(threshold time.Duration) time.Duration {
 	return max(threshold, allowance)
 }
 
+// Stale reports whether the writer has gone longer than its stale threshold
+// (StaleThreshold of threshold) without checking in, as of now: what fleet
+// monitor alerts on as a stale writer (#2207).
+func (w WriterStatus) Stale(now time.Time, threshold time.Duration) bool {
+	return w.Age(now) > w.StaleThreshold(threshold)
+}
+
+// HealthyAt reports whether the writer is healthy as of now: Healthy, and not
+// Stale against threshold. #2207: fleet status and the dashboard showed a
+// writer whose last heartbeat was 30 days old as healthy, from Healthy, which
+// reads only what that heartbeat says, while fleet monitor alerted on it as
+// stale.
+func (w WriterStatus) HealthyAt(now time.Time, threshold time.Duration) bool {
+	return w.Healthy() && !w.Stale(now, threshold)
+}
+
 // ClockSkew is how far the writer's clock ran ahead of S3's when it wrote the
 // heartbeat: UpdatedAt minus StoredAt. Negative when it ran behind, and zero
 // when StoredAt isn't known.
@@ -325,6 +341,10 @@ func (w WriterStatus) ClockSkew() time.Duration {
 // wasn't refused. #1613: a writer with a ConfigError runs the last config it
 // adopted, which fleet monitor alerts on (#1420); fleet status showed it
 // healthy.
+//
+// It reads only what the heartbeat says, as of when it was written: a writer
+// that stopped checking in keeps the health its last heartbeat reported
+// (#2207). HealthyAt judges the heartbeat's age too; it is what to show.
 func (w WriterStatus) Healthy() bool {
 	if len(w.Sources) == 0 || w.ClockSkew() > MaxClockSkew || w.ConfigError != "" {
 		return false
