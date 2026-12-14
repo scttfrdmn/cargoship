@@ -450,7 +450,12 @@ came from:
    (`aws s3 cp` without `--sse aws:kms`, or a copy to another bucket) is stored
    under the bucket's default encryption, and so is one written by a CargoShip older
    than v0.44.0 after that release. Compare it with your own record of the upload,
-   such as `upload --json` output or the files you expect it to hold.
+   such as `upload --json` output or the files you expect it to hold. A version
+   that records only deletions, written by `sync --track-deletes` after
+   `--kms-key-id` changed, was refused this way by v0.52.x, naming the old key
+   as the data's and the new one as the manifest's. That was a false refusal
+   ([#2194](https://github.com/scttfrdmn/cargoship/issues/2194)), and a release
+   with the fix reads it without the flag.
 
 If the manifest is genuine, pass `--trust-plaintext-manifest` to the command (the
 DVC remote can't pass it; see

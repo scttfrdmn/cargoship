@@ -79,7 +79,15 @@ v0.51.0 a reader checks how the manifest object is stored before it trusts it
   writer can replace its own manifests with ones that pass. Data that isn't under a
   KMS key leaves nothing to check against. The check shows only that a plaintext
   manifest was written by someone who may use the key; an encrypted manifest is
-  what authenticates the contents.
+  what authenticates the contents. A dataset's key may change between versions.
+  So the check accepts a version whose plaintext manifest is stored under the
+  same KMS key as its own data, whichever key that is. Since
+  [#2194](https://github.com/scttfrdmn/cargoship/issues/2194) it also accepts a
+  version that names no data, as a deletion-only sync writes one, when its
+  manifest is stored under a KMS key and records one. Either way, anyone who may
+  store objects in the bucket under some KMS key can write a manifest the check
+  accepts. The AWS managed `aws/s3` key lets any principal of the account that
+  may write to the bucket do that.
 - **Which commands refuse** (exit `1`): `restore` (and so a `dvc pull`), `restore jobs download`,
   `download`, `browse`, the archive shell's
   `get`, `cat` and `head`, and `verify --deep`. **Which warn:** plain `verify` and

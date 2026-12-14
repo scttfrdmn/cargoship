@@ -964,11 +964,34 @@ type walk struct {
 // not under a KMS key, or not seen, doesn't end the search: a version that
 // names one such object of its own can't choose what is read of the versions
 // below it unjudged.
+//
+// #2194: a version that names no data, as a deletion-only sync writes one,
+// and records a KMS key for its data is judged as stored, as judgeClaim
+// judges a version whose data a writer can't see: its manifest stored under
+// a KMS key isn't refused. Judged against an older version's data, one
+// written after a key rotation (`sync --kms-key-id K2` on a dataset under
+// K1, which refuseWeakerEncryption allows) was refused, and with it the
+// dataset, by every reader and every later sync. Its manifest is stored
+// under K2, the key it records, and it has no data under K2 to be judged
+// against. The key stored isn't compared with the key recorded: an alias, as
+// --kms-key-id takes one, names no ARN a HEAD reports, and the writer of a
+// manifest writes what it records. A planted manifest that names no data
+// still needs a KMS key to be stored under, as one that names a data object
+// of its own under that key, which judge accepts, already does (#1615): one
+// under the bucket's SSE-S3 default, or that records no key, is judged as
+// before.
 func (g *ManifestStorageGuard) judgeVersion(ctx context.Context, i int) walk {
 	var w walk
-	sm := g.manifestOf(ctx, g.chain.versions[i].id)
+	v := g.chain.versions[i]
+	sm := g.manifestOf(ctx, v.id)
 	if sm.encrypted {
 		return w
+	}
+	if len(v.own) == 0 && v.foreign == "" && v.claim != "" {
+		g.stat(ctx, sm)
+		if sm.err == nil && sm.found && sm.enc.KMS() {
+			return w
+		}
 	}
 	for j := i; j < len(g.chain.versions); j++ {
 		o := g.ownOf(ctx, j)
