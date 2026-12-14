@@ -320,7 +320,8 @@ By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
 Use --older-than to specify a custom age threshold. Give one or the other.
 Give an upload ID to remove that upload's state alone, whatever its age, as
-a refused resume says to.
+a refused resume says to. It removes a state file that can't be read too,
+which the other forms skip, and warns that it couldn't be read.
 
 Examples:
   # Clean states older than 24 hours (default)
@@ -348,7 +349,7 @@ Each file is typically 10-50 KB.
 				return fmt.Errorf("%w: --completed and --older-than each choose which states to remove; give one", ErrUsage)
 			}
 			if len(args) == 1 {
-				return cleanUploadState(cmd.OutOrStdout(), args[0], cleanCompleted || olderThan != "")
+				return cleanUploadState(cmd.OutOrStdout(), cmd.ErrOrStderr(), args[0], cleanCompleted || olderThan != "")
 			}
 			if olderThan != "" {
 				maxAge, err = parseAge(olderThan)
@@ -400,7 +401,13 @@ Each file is typically 10-50 KB.
 // deleted; `resume clean` removed only states of an age, so it removed every
 // other one that old too, or none. filtered is set when --completed or
 // --older-than was given as well, which choose states another way.
-func cleanUploadState(w io.Writer, id string, filtered bool) error {
+//
+// #2211: a state file that can't be read or parsed is removed too, and warn
+// says so. LoadState failed on it, so `resume clean <id>` exited 1, the other
+// forms skip such a file, and every `resume` and `resume list` warned of it
+// from then on. The ID is checked first, so only the state directory's file
+// for it is removed.
+func cleanUploadState(w, warn io.Writer, id string, filtered bool) error {
 	if filtered {
 		return fmt.Errorf("%w: an upload ID names the one state to remove, and --completed and --older-than choose "+
 			"states another way; give one", ErrUsage)
@@ -409,7 +416,10 @@ func cleanUploadState(w io.Writer, id string, filtered bool) error {
 		return fmt.Errorf("%w: %w", ErrUsage, err)
 	}
 	if _, err := resume.LoadState(id); err != nil {
-		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+		if errors.Is(err, resume.ErrStateNotFound) {
+			return fmt.Errorf("remove the resume state of upload %s: %w", id, err)
+		}
+		_, _ = fmt.Fprintf(warn, "⚠️  The local resume state of upload %s can't be read (%v); removing it anyway\n", id, err)
 	}
 	if err := resume.DeleteState(id); err != nil {
 		return fmt.Errorf("remove the resume state of upload %s: %w", id, err)

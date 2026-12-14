@@ -10,7 +10,8 @@ By default, cleans up state files older than 24 hours.
 Use --completed to remove only fully completed uploads, whatever their age.
 Use --older-than to specify a custom age threshold. Give one or the other.
 Give an upload ID to remove that upload's state alone, whatever its age, as
-a refused resume says to.
+a refused resume says to. It removes a state file that can't be read too,
+which the other forms skip, and warns that it couldn't be read.
 
 Examples:
   # Clean states older than 24 hours (default)

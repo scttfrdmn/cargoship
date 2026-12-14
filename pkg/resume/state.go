@@ -266,9 +266,17 @@ type SkippedState struct {
 	Err      error
 }
 
-// String says what was skipped, as a warning line, without the newline.
+// String says what was skipped, as a warning line, without the newline, and
+// how to be rid of it (#2211): `cargoship resume clean <id>` removes a state
+// file that can't be read, which nothing else does. A file whose name can't
+// be an upload ID (ValidateUploadID) is named in the state directory instead.
 func (s SkippedState) String() string {
-	return fmt.Sprintf("the local resume state of upload %s can't be read, so it is skipped: %v", s.UploadID, s.Err)
+	way := fmt.Sprintf("`cargoship resume clean %s` removes it", s.UploadID)
+	if ValidateUploadID(s.UploadID) != nil {
+		way = fmt.Sprintf("remove %s%s from the state directory", s.UploadID, StateFileExtension)
+	}
+	return fmt.Sprintf("the local resume state of upload %s can't be read, so it is skipped: %v; %s",
+		s.UploadID, s.Err, way)
 }
 
 // ListStates returns all resumable upload states, sorted by start time
