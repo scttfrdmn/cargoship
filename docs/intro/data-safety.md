@@ -83,9 +83,11 @@ Before v0.53.0 each of these failed the upload: no manifest, and the files
 already stored deleted, so a busy share's every sync cycle failed.
 
 A change within the file system's timestamp resolution isn't seen, nor, on
-Windows, a same-size rewrite whose writer sets the modification time back.
-Direct mode checks the size and modification time only. For data that changes
-during a backup, upload from a filesystem snapshot, or pause the writers.
+Windows, a same-size rewrite whose writer sets the modification time back: on
+Windows both modes compare only the size and modification time. For data that
+changes during a backup, upload from a filesystem snapshot at a fixed path or
+from an application's dump, or pause the writers; see
+[Backing up live data](/guides/backing-up-live-data).
 
 ### Symbolic links
 
