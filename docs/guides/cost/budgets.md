@@ -741,12 +741,24 @@ quota counts both. A cost budget's window counts what was stored from when
 the upload's first run started (the state's start time), or from the
 window's start when that is later, with what is left from now. Before, the
 part already stored was recorded without ever being checked, so a resume
-that fitted the budget could take it over. A resume that the whole upload
-doesn't fit is refused before it stores anything. What the interrupted runs
-stored stays stored and billed either way: delete the upload, or raise the
-budget, to go on. The resume's record still starts the upload's
-[accrual entry](#the-accrual-ledger) at the resume, so the storage between
-the interruption and the resume isn't booked there yet (#2199).
+that fitted the budget could take it over. `upload --resume` and `create
+upload --resume` checked the whole source, but priced all of it from now;
+they now price the part the interrupted runs stored from the first run's
+start too. (`create upload --resume` on a host without the upload's local
+state takes that start, and what was stored, from the partial manifest.) A
+resume that the whole upload doesn't fit is refused before it stores
+anything. What the interrupted runs stored stays stored and billed either
+way: delete the upload, or raise the budget, to go on.
+
+Each of these resumes records the upload with an
+[accrual entry](#the-accrual-ledger) that starts when the first run did.
+From then until the resume's record, the entry books what the interrupted
+runs stored, at what S3 stores of it, and from the record on it books the
+whole upload. Before v0.53.0 the entry started at the resume, so the storage
+between the interruption and the resume was never booked. A resume that
+finds the upload already stored (its final manifest written) books the whole
+upload from the first run's start. A state saved without a start time is
+booked from the record, as before.
 
 Without `--project`, only the global ceiling applies. Each of these takes
 `--ignore-budget` to skip the check. It skips only the check: what the

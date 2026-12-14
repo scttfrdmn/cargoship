@@ -311,16 +311,13 @@ func (p *Pipeline) noteReplacedDeleted(class types.StorageClass, o ClassTotal) {
 // addUndeleted adds what deleteReplaced couldn't delete to r (#1959): to
 // Undeleted, and to StoredByClass, under the class each is in, with what S3
 // stores of it and whether that is an estimate (#1702, #2094 review).
+// #2199: and to ResumedByClass, since a run before the resume stored it.
 func (p *Pipeline) addUndeleted(r *Result) {
-	for class, t := range p.undeleted {
+	for _, t := range p.undeleted {
 		r.Undeleted.add(t)
-		if r.StoredByClass == nil {
-			r.StoredByClass = make(map[types.StorageClass]ClassTotal, 1)
-		}
-		sum := r.StoredByClass[class]
-		sum.add(t)
-		r.StoredByClass[class] = sum
 	}
+	addClassTotals(&r.StoredByClass, p.undeleted)
+	addClassTotals(&r.ResumedByClass, p.undeleted)
 }
 
 // droppedNamed is how many of the files a resume left out noteDropped names.

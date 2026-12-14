@@ -219,7 +219,8 @@ Each state file contains upload progress, configuration, and file hashes.
 				if refused := refusedRun(ctx, s3Client, state.Bucket, state.Prefix, state.UploadID, result.Errors, role, state,
 					heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID,
 						storageClass: state.StorageClass, region: state.Region, uploadID: state.UploadID, tags: tags,
-						location: cost.UploadLocation(state.Bucket, state.Prefix)})); refused != nil {
+						location: cost.UploadLocation(state.Bucket, state.Prefix),
+						resumed:  resumedRunOf(state, result)})); refused != nil { // #2199
 					return refused
 				}
 				// #1622: the pipeline doesn't print an unconfirmed manifest's
@@ -236,13 +237,15 @@ Each state file contains upload progress, configuration, and file hashes.
 			// the chunks the interrupted runs stored too. And with its --tag values.
 			// #2043 review M1: with the early deletion of what its sweep deleted.
 			// #1702: its storage priced on what S3 stores of it.
+			// #2199: and what the interrupted runs stored booked from when the
+			// first one started.
 			bytes := resumeRecordedBytes(pipe.GetManifest(), result, max(state.TotalBytes, result.TotalBytes))
 			stored := resumeRecordedStored(pipe.GetManifest(), result, result.StoredBytes())
 			recordResumeCost(ctx, cmd.ErrOrStderr(), costMgr, completedCost{
 				projectID: projectID, storageClass: state.StorageClass, region: state.Region,
 				uploadID: state.UploadID, objects: result.StoredObjects(), bytes: bytes, stored: stored,
 				usage: uploadClassUsage(state.StorageClass, result, bytes, stored), tags: tags,
-				location: cost.UploadLocation(state.Bucket, state.Prefix),
+				location: cost.UploadLocation(state.Bucket, state.Prefix), resumed: resumedRunOf(state, result),
 			}, result)
 			fmt.Printf("✅ Upload %s resumed and completed.\n", uploadID)
 			return leftOutError(cmd.ErrOrStderr(), result) // #1766: the files it left out exit 1

@@ -357,7 +357,9 @@ type ResumedUsage struct {
 	// zero Since, or one not before the record, records the class as an
 	// upload is recorded, from the record's time.
 	Since time.Time
-	// Bytes is the raw bytes they stored (resume.UploadState.CompletedBytes).
+	// Bytes is what they stored, on the class's priced basis: what S3 stores
+	// of it when the record measures that (ClassUsage.StoredBytes), else the
+	// raw bytes (resume.UploadState.CompletedBytes, for a direct upload).
 	// The entry books no more than its own size from Since: its stored
 	// bytes, when measured, or its raw bytes. A class an --auto-tier upload
 	// stored only part of them in may be given them all, which errs high.

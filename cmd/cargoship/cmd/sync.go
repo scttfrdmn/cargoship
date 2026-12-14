@@ -1167,6 +1167,11 @@ type completedCost struct {
 	// prefix), which each class's accrual entry records (#1472), so a delete
 	// there closes it and reconcile checks it unasked.
 	location string
+	// resumed is, for a resume's record of the whole upload, what the
+	// upload's interrupted runs stored before it, which each class's
+	// accrual entry books from the first run's start (#2199); nil for any
+	// other record.
+	resumed *resumedRun
 }
 
 // recordCompletedCost records c against its project and the global ceiling
@@ -1193,7 +1198,8 @@ func recordCompletedCost(ctx context.Context, warn io.Writer, mgr *cost.Manager,
 		usage = []cost.ClassUsage{{StorageClass: cargoconfig.StorageClass(c.storageClass), SizeBytes: c.bytes, StoredBytes: c.stored,
 			Objects: c.objects}}
 	}
-	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, locatedUsage(usage, c.location), c.region, c.uploadID, c.projectID, c.tags); err != nil {
+	usage = c.resumed.usage(locatedUsage(usage, c.location)) // #2199
+	if err := mgr.RecordCompletedUploadByClass(ctx, c.uploadID, usage, c.region, c.uploadID, c.projectID, c.tags); err != nil {
 		_, _ = fmt.Fprintf(warn, "⚠️  cost tracking failed: %v\n", err)
 		return false
 	}

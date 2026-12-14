@@ -773,7 +773,10 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			load := budgetLoad{sizeGB: float64(dirBytes) / (1024 * 1024 * 1024),
 				objects: gateObjects(ctx, &dirConfig, dir, len(files)), classes: autoTierClasses(pipelineConfig.TierSelector)}
 			load.members = gateMembers(load.objects, &dirConfig, dir, files) // #1970
-			loads = append(loads, load)
+			// #2199: a resume's record books what the interrupted runs stored
+			// from when the first started, so the gate does. --resume takes
+			// one directory.
+			loads = append(loads, resumedLoad(load, found.gateState(resumed)))
 		}
 		if err := enforceBudgetCaps(ctx, cmd.ErrOrStderr(), costMgr, projectID, cargoconfig.StorageClass(storageClass), region, loads...); err != nil {
 			return err
@@ -875,7 +878,7 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			if refused := refusedRun(ctx, s3Client, bucket, prefix, result.UploadID, result.Errors, role, resumed,
 				heldRecorder(ctx, cmd.ErrOrStderr(), costMgr, completedCost{projectID: projectID, storageClass: storageClass,
 					region: region, uploadID: result.UploadID, location: cost.UploadLocation(bucket, prefix),
-					tags: pipelineConfig.Tags})); refused != nil {
+					tags: pipelineConfig.Tags, resumed: found.resumedRun(resumed, result)})); refused != nil { // #2199
 				return refused
 			}
 			// #1622: the final manifest may be stored. Nothing was deleted, and
@@ -990,6 +993,9 @@ func runCreateUpload(cmd *cobra.Command, args []string, results io.Writer) (retE
 			// records them: the state's, which a resume applies; none for a new
 			// upload, which create upload takes none for.
 			tags: pipelineConfig.Tags,
+			// #2199: what the interrupted runs stored, booked from when the
+			// first one started.
+			resumed: found.resumedRun(resumed, result),
 		}, result)
 
 		// Print newline after progress display (if TUI mode was active)
@@ -1258,6 +1264,35 @@ type createResumeFound struct {
 	local   *resume.UploadState
 	partial *manifest.Manifest
 	done    *pipeline.CompletedUploadError
+}
+
+// resumedRun is what the record of a create upload --resume that returned
+// result books of what the upload's interrupted runs stored, from when the
+// first of them started (#2199): its local state's, state, or, with no state
+// on this host, its partial manifest's. nil for a run that resumed nothing.
+func (f *createResumeFound) resumedRun(state *resume.UploadState, result *pipeline.Result) *resumedRun {
+	if run := resumedRunOf(state, result); run != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
+		return run
+	}
+	return &resumedRun{since: f.partial.CreatedAt, result: result}
+}
+
+// gateState is the state the gate prices a create upload --resume by
+// (resumedLoad, #2199): its local state, state, or, with none on this host,
+// what its partial manifest records: when the upload started, and the files
+// it names stored. nil for a run that resumes nothing.
+func (f *createResumeFound) gateState(state *resume.UploadState) *resume.UploadState {
+	if state != nil || f == nil || f.partial == nil || f.partial.CreatedAt.IsZero() {
+		return state
+	}
+	st := &resume.UploadState{StartTime: f.partial.CreatedAt}
+	for _, e := range f.partial.Files {
+		if e.S3Key != "" {
+			st.CompletedFiles++
+			st.CompletedBytes += e.Size
+		}
+	}
+	return st
 }
 
 // findCreateResume reads upload id's local resume state and plaintext partial

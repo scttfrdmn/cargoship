@@ -14,6 +14,7 @@ import (
 	"github.com/scttfrdmn/cargoship/pkg/config"
 	"github.com/scttfrdmn/cargoship/pkg/manifest"
 	"github.com/scttfrdmn/cargoship/pkg/pipeline"
+	"github.com/scttfrdmn/cargoship/pkg/resume"
 )
 
 // loadBudgetGate loads the cost manager the pre-write budget gate enforces
@@ -251,6 +252,47 @@ type budgetLoad struct {
 func (l budgetLoad) pricedBytes() int64 {
 	raw := int64(math.Round(l.sizeGB * (1 << 30)))
 	return raw + l.members.Allowance(raw)
+}
+
+// resumedLoad is load, the gate's load of the whole source of an upload a
+// run resumes (upload --resume, create upload --resume), as the resume's
+// record books it (#2199): what the upload's interrupted runs stored, its
+// state's CompletedBytes in CompletedFiles files, priced from when the first
+// run started (budgetLoad.stored), and the rest from now. The volume quota
+// counts the whole, as before. Gated from now alone, the storage of what was
+// stored, from the first run to the resume, was booked without ever being
+// checked. Each part's archive allowance counts each of its files at the
+// most (ArchiveMembers.Summed unset), which errs high. With no state, or one
+// that records nothing stored or no start, it is load.
+func resumedLoad(load budgetLoad, state *resume.UploadState) budgetLoad {
+	if state == nil || state.StartTime.IsZero() || state.CompletedBytes <= 0 || load.stored != nil {
+		return load
+	}
+	// No more than the whole: a part of n of whole, and the rest. (The
+	// package's tests declare a min of ints.)
+	part := func(n, whole int64) (int64, int64) {
+		n = max(n, 0)
+		if n > whole {
+			n = whole
+		}
+		return n, whole - n
+	}
+	done, rest := part(state.CompletedBytes, int64(math.Round(load.sizeGB*(1<<30))))
+	// Each part is built, not copied from load, so a figure of the whole
+	// isn't given to both.
+	stored := budgetLoad{sizeGB: float64(done) / (1 << 30), classes: load.classes}
+	left := budgetLoad{sizeGB: float64(rest) / (1 << 30), classes: load.classes}
+	if load.objects > 0 { // a direct upload: one object a file
+		stored.objects, left.objects = part(state.CompletedFiles, load.objects)
+	}
+	if m := load.members; m.Files > 0 {
+		each := pipeline.ArchiveMembers{LongestName: m.LongestName, FrameSize: m.FrameSize}
+		stored.members, left.members = each, each
+		stored.members.Files, left.members.Files = part(state.CompletedFiles, m.Files)
+	}
+	stored.since = state.StartTime
+	left.stored = &stored
+	return left
 }
 
 // gateMembers is the ArchiveMembers the gate prices an upload of files, a
