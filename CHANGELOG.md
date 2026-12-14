@@ -13,11 +13,12 @@ in place while it is read is no longer stored torn (#2200, #2235). Every resume 
 skips is still stored, and refuses a source that lacks more of the stopped run's files than its
 cap allows (#2201, #2204). Budgets book a resumed upload from its first run, bill small objects at
 their class's minimum size, and no longer book an overstatement every month, for a record adopted
-outside us-east-1 or for carried-forward totals (#2198, #2199, #2266, #2278). A restore compares names as the destination does, and
-refuses more of what it would fail before any Glacier retrieval (#2192, #2193, #2234, #2235). The
-plaintext-manifest guard judges a version over an encrypted one by the dataset's key (#2232). The
-manifest and archive formats are unchanged. The accrual ledger's entries gain two optional fields,
-which releases before this one ignore (#2198, #2199).
+outside us-east-1 or for carried-forward totals (#2198, #2199, #2266, #2278). A restore compares
+names as the destination does, and refuses more of what it would fail before any Glacier
+retrieval (#2192, #2193, #2234, #2235). The plaintext-manifest guard judges a version over an
+encrypted one by the dataset's key (#2232). The manifest and archive formats are unchanged. The
+accrual ledger's entries gain two optional fields, which releases before this one ignore (#2198,
+#2199).
 
 ### Upgrade notes
 What to do for each change is on the upgrading page (`docs/start/upgrading.md`).
